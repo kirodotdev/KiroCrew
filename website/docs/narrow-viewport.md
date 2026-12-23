@@ -315,8 +315,8 @@ iOS engine) and focus zoom on small fields, both left to a check by hand on an i
 `visualViewport.scale` reads the Zoom Level factor when nobody pinched, so
 `pinchZoomed()` (`hooks/useVisualViewport.ts`), the keyboard lift
 (`hooks/useKeyboardLift.ts`) and the chat keyboard viewport
-(`hooks/useKeyboardChatViewport.ts`) compare against `pageScale()` from
-`utils/viewportScale.ts`, never against 1. A new reader of the scale does the same.
+(`hooks/useKeyboardChatViewport.ts`) read `userPinchScale()` from
+`utils/viewportScale.ts`, never the raw scale against 1. A new reader of the scale does the same.
 The desktop app keeps native zoom and never takes this path, so the two never stack.
 
 **A trackpad is a third input class, not a touchscreen.** A trackpad pinch emits no

@@ -73,8 +73,14 @@ const POP_TEXT_MASK_BELOW =
   '[mask-image:linear-gradient(to_bottom,black_calc(100%-32px),color-mix(in_srgb,black_35%,transparent))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-32px),color-mix(in_srgb,black_35%,transparent))]'
 const POP_TEXT_MASK_ABOVE =
   '[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_32px)] [-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_32px)]'
-// Both edges at once: each ramp is held to 40% of the box, so a ~50px box keeps
-// a band of full-opacity text between the two fades.
+// Both edges at once: each ramp is held to 40% of the box, so a box just over
+// three lines keeps a band of full-opacity text between the two fades.
+/** Below about three lines (13px text, relaxed leading) the box gets no fade: two
+ *  32px ramps would leave one readable word between them. */
+const POP_TEXT_MIN_FADE_PX = 64
+/** The card's height outside its text box (padding, border, action row) before
+ *  the first measure. */
+const POP_CHROME_FALLBACK_PX = 150
 const POP_TEXT_MASK_BOTH =
   '[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_min(32px,40%),black_calc(100%-min(32px,40%)),color-mix(in_srgb,black_35%,transparent))] [-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_min(32px,40%),black_calc(100%-min(32px,40%)),color-mix(in_srgb,black_35%,transparent))]'
 
@@ -284,6 +290,22 @@ export default function OnboardingFlow({
   const [attachPopText, popTextEdges, remeasurePopText] = useScrollEdgesY<HTMLDivElement>()
   useEffect(remeasurePopText)
   const popTextOverflows = popTextEdges.top || popTextEdges.bottom
+  // The text box's cap comes from the card itself: the card's height less the
+  // text box's is what the padding and the action row take. Measured after each
+  // render; it does not depend on the cap, so setting it cannot loop.
+  const popCardRef = useRef<HTMLDivElement>(null)
+  const [popChrome, setPopChrome] = useState<number | null>(null)
+  const [popTextShort, setPopTextShort] = useState(false)
+  const measurePopCard = useCallback(() => {
+    const card = popCardRef.current
+    const text = card?.querySelector<HTMLElement>('[data-testid="onboarding-pop-text"]')
+    if (!card || !text) return
+    const chrome = Math.ceil(card.offsetHeight - text.offsetHeight)
+    if (chrome > 0) setPopChrome(prev => (prev === chrome ? prev : chrome))
+    const short = text.clientHeight > 0 && text.clientHeight < POP_TEXT_MIN_FADE_PX
+    setPopTextShort(prev => (prev === short ? prev : short))
+  }, [])
+  useLayoutEffect(measurePopCard)
   // The focus trap queries the dialog element. Inside a persistent shell host
   // the dialog is host-owned, so use its ref; standalone we own it locally.
   const shellHost = useContext(OnboardingShellContext)
@@ -903,9 +925,10 @@ export default function OnboardingFlow({
   const isLastPop = step === LAST_STEP
 
   return <OverlayPortal>
-    <div className="fixed z-[120] w-[min(288px,calc(100vw-24px))] animate-rise" style={{ left: coords.left, top: coords.top }}>
+    <div className="@container fixed z-[120] w-[min(288px,calc(100vw-24px))] animate-rise" style={{ left: coords.left, top: coords.top }}>
       <div
-        className="relative bg-card border border-accent p-5"
+        ref={popCardRef}
+        className="relative bg-card border border-accent p-5 @max-[200px]:p-4"
         style={{ boxShadow: RING_SHADOW, borderRadius: '0px 24px 24px 24px' }}
       >
         <div className="absolute" style={{ bottom: 'calc(100% + 6px)', left: -4 }}>
@@ -913,16 +936,18 @@ export default function OnboardingFlow({
         </div>
         {/* Only the text scrolls, and only on a short screen (a page scaled by
             Zoom Level is as short as ~330 CSS px): the box keeps its overhanging
-            mascot and ring, and the buttons stay in view. 150 is the card's
-            padding and border plus the action row, wrapped. */}
+            mascot and ring, and the buttons stay in view. The cap is the room
+            below the card's top less what its padding and action row take,
+            measured (popChrome). */}
         {/* While the text overflows, the box is a Tab stop named by the card's
             heading, so a keyboard user can scroll it with the arrow keys (Safari
             focuses no scroller without a tabIndex). Once it fits it keeps -1,
             not no tabIndex: a box that stops overflowing under focus would
             otherwise drop focus to the page. The mask would clip a ring
-            drawn on the box itself, so the wrapper draws the house accent ring.
+            drawn on the box itself, so the wrapper draws the ring: a thin muted
+            one, since an accent ring here reads as a field to type in.
             `key={step}` gives each card a fresh box that opens at the top. */}
-        <div className="rounded-[6px] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent">
+        <div className="rounded-[6px] has-[:focus-visible]:outline-1 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-muted">
         <div
           key={step}
           ref={attachPopText}
@@ -930,8 +955,8 @@ export default function OnboardingFlow({
           // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tab stop IS the fix: an overflowing scroller with nothing focusable inside is unreachable by keyboard in Safari.
           tabIndex={popTextOverflows ? 0 : -1}
           {...(popTextOverflows ? { role: 'region', 'aria-labelledby': 'onboarding-pop-title' } : {})}
-          className={`overflow-y-auto focus-visible:outline-none ${popTextEdges.top && popTextEdges.bottom ? POP_TEXT_MASK_BOTH : popTextEdges.top ? POP_TEXT_MASK_ABOVE : popTextEdges.bottom ? POP_TEXT_MASK_BELOW : ''}`}
-          style={{ maxHeight: Math.max(48, window.innerHeight - coords.top - 12 - 150) }}
+          className={`overflow-y-auto focus-visible:outline-none ${popTextShort ? '' : popTextEdges.top && popTextEdges.bottom ? POP_TEXT_MASK_BOTH : popTextEdges.top ? POP_TEXT_MASK_ABOVE : popTextEdges.bottom ? POP_TEXT_MASK_BELOW : ''}`}
+          style={{ maxHeight: Math.max(48, window.innerHeight - coords.top - 12 - (popChrome ?? POP_CHROME_FALLBACK_PX)) }}
         >
         <h3 id="onboarding-pop-title" className="text-[18px] font-semibold text-text-strong leading-tight">{i18nT(POP_TITLE_KEY[pop.navId])}</h3>
         <p className="text-[13px] text-muted mt-2.5 leading-relaxed">
@@ -949,7 +974,12 @@ export default function OnboardingFlow({
         </p>
         </div>
         </div>
-        <div className="flex flex-wrap items-center gap-y-2 mt-[18px]">
+        {/* Skip and Next share one row. On a narrow card (Zoom Level 200% on a
+            phone) the dots move above them, and the arrow and some padding go,
+            so in English the row stays one line and the text keeps room. A
+            longer translation (de "Überspringen") still wraps Skip above Next
+            rather than running past the card. */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mt-[18px] @max-[200px]:mt-3">
           <div className="flex items-center gap-1.5">
             {[0, 1, 2].map(i => (
               <span
@@ -959,7 +989,7 @@ export default function OnboardingFlow({
               />
             ))}
           </div>
-          <div className="ml-auto flex flex-wrap justify-end items-center gap-x-4 gap-y-2">
+          <div className="ml-auto flex flex-wrap justify-end items-center gap-x-4 gap-y-2 @max-[200px]:gap-x-3 whitespace-nowrap">
             {/* Skip is hidden on the last popover: it finishes the flow itself,
                 so a "Skip" beside "Done" would be a second way to do what the
                 primary already does. Escape is not wired for the popovers (they
@@ -984,7 +1014,7 @@ export default function OnboardingFlow({
                 : i18nT('components.onboardingFlow.next')}
               {/* No arrow on the last popover — a forward arrow next to "Done"
                   advertises more tour than there is. */}
-              {!isLastPop && <ArrowRight size={15} />}
+              {!isLastPop && <ArrowRight size={15} className="@max-[200px]:hidden" />}
             </button>
           </div>
         </div>

@@ -16,7 +16,7 @@
  *  (Playwright 1.58 Chromium, mobile, 390x844).
  *
  *  `visualViewport.scale` reads the factor while nobody pinches, so code that
- *  steps aside for a pinch compares against `pageScale()`, not against 1.
+ *  steps aside for a pinch reads `userPinchScale()`, not the raw scale.
  *
  *  The pinch stays off: `minimum-scale` equals `maximum-scale`, `user-scalable=no`
  *  is kept, and `utils/pageZoom.ts` still cancels the WebKit gesture.
@@ -44,13 +44,6 @@ const SCALE_KEYS = new Set(['width', 'initial-scale', 'minimum-scale', 'maximum-
 let baseContent: string | null = null
 /** The factor the meta was last set to (1 when it was never rewritten). */
 let appliedFactor = 1
-
-/** The page scale this module set, as a factor (1 = none). `visualViewport.scale`
- *  reads this factor when nobody pinched, so code that asks "did the person pinch
- *  the page?" divides by it first (`userPinchScale`). */
-export function pageScale(): number {
-  return appliedFactor
-}
 
 /** `visualViewport.scale` with the page scale taken out: 1 means no pinch. Code
  *  that steps aside for a pinch (the keyboard lift, the drawer swipes) reads this,
@@ -102,36 +95,61 @@ export function applyViewportScale(pct: number): void {
 /** How far `visualViewport.scale` may drift from the page scale and still count
  *  as held (the same margin the keyboard readers use). */
 const SCALE_TOLERANCE = 0.01
-/** How long after `orientationchange` the rotation check waits for its resize. */
+/** How long after `orientationchange` the rotation check keeps watching. */
 const ROTATION_SETTLE_MS = 1000
+/** The share of the screen's height the visible page keeps with no keyboard. A
+ *  phone keyboard leaves about half or less; browser bars take far less. */
+const KEYBOARD_FREE_SHARE = 0.65
+
+/** A soft keyboard is on screen: a text field has focus and the visible page is
+ *  much shorter than the screen. Measured in screen points (`visualViewport` CSS px
+ *  times its scale), so a dropped page scale does not change the answer. Closing
+ *  the keyboard with Android's Back keeps the focus, so focus alone is not enough.
+ *  With no screen size to compare against, focus alone counts, as before. A
+ *  floating or undocked keyboard (iPad, some Android keyboards) does not shrink
+ *  the visible page, so it reads as closed here. */
+function keyboardOpen(vv: VisualViewport | null | undefined): boolean {
+  if (!isTypingElement(deepActiveElement())) return false
+  const sw = window.screen?.width
+  const sh = window.screen?.height
+  if (!vv || !sw || !sh || !vv.width || !vv.height) return true
+  const scale = typeof vv.scale === 'number' && vv.scale > 0 ? vv.scale : 1
+  // A keyboard does not change the width, so the width says which side of the
+  // screen is the height now.
+  const width = vv.width * scale
+  const screenHeight = Math.abs(width - sw) <= Math.abs(width - sh) ? sh : sw
+  return vv.height * scale < screenHeight * KEYBOARD_FREE_SHARE
+}
 
 /** After a rotation, put the page scale back when the browser dropped it.
  *
  *  A browser may pick its own scale when the phone turns (WebKit refits the page
  *  to the new width), and the viewport meta is written only when Zoom Level
- *  changes, so nothing else would set it again. Each rotation gets one check:
- *  on `orientationchange` and on the `visualViewport` resizes that follow it,
- *  until the rotation's resize has landed. When the scale no longer matches,
- *  the meta is written once with a scale a hair off and then with the real one,
- *  because a browser applies a viewport meta only when its content changes.
+ *  changes, so nothing else would set it again. Each rotation opens a check that
+ *  runs on `orientationchange`, on every `visualViewport` resize and once more
+ *  `ROTATION_SETTLE_MS` later. A resize that still reads the saved scale does not
+ *  close it: the browser may drop the scale on a later resize. The check closes
+ *  after one corrective write, or at the deadline when the scale held. The write
+ *  sets the meta a hair off and then to the real scale, because a browser applies
+ *  a viewport meta only when its content changes.
  *
  *  The check waits while two fingers are down (a pinch is the person's, not the
- *  rotation's) and while a text field has focus (the keyboard is open, and the
- *  keyboard code reads the scale at that moment). The resize that the closing
- *  keyboard fires runs it then.
+ *  rotation's) and while a soft keyboard is on screen (the keyboard code reads
+ *  the scale at that moment). The resize that the closing keyboard fires runs it
+ *  then, even when the field keeps focus.
  *
  *  Returns the teardown. */
 export function installViewportScaleRotationReapply(): () => void {
   if (typeof window === 'undefined') return () => {}
   const vv = window.visualViewport
   let pending = false
-  let rotationResized = false
+  let pastDeadline = false
   let touches = 0
   let frame = 0
   let settle = 0
 
   const check = () => {
-    if (!pending || touches > 1 || isTypingElement(deepActiveElement())) return
+    if (!pending || touches > 1 || keyboardOpen(vv)) return
     const scale = vv?.scale
     const meta = viewportMeta()
     if (appliedFactor === 1 || typeof scale !== 'number' || !meta || baseContent === null) {
@@ -139,7 +157,8 @@ export function installViewportScaleRotationReapply(): () => void {
       return
     }
     if (Math.abs(scale / appliedFactor - 1) <= SCALE_TOLERANCE) {
-      if (rotationResized) pending = false
+      // Held so far. Keep watching until the deadline; a later resize may drop it.
+      if (pastDeadline) pending = false
       return
     }
     // One write per rotation: a browser that refuses the scale must not loop.
@@ -150,16 +169,16 @@ export function installViewportScaleRotationReapply(): () => void {
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => { frame = 0; meta.setAttribute('content', real) })
   }
-  // A browser may fire the rotation's resize before `orientationchange`, so a
-  // second look a moment later stands in for a resize that never comes.
+  // A browser may fire the rotation's resize before `orientationchange`, so the
+  // look at the deadline stands in for a resize that never comes.
   const onRotate = () => {
     pending = true
-    rotationResized = false
+    pastDeadline = false
     check()
     clearTimeout(settle)
-    settle = window.setTimeout(() => { if (pending) rotationResized = true; check() }, ROTATION_SETTLE_MS)
+    settle = window.setTimeout(() => { pastDeadline = true; check() }, ROTATION_SETTLE_MS)
   }
-  const onResize = () => { if (pending) rotationResized = true; check() }
+  const onResize = () => check()
   const onTouches = (e: TouchEvent) => { touches = e.touches.length; if (touches < 2) check() }
 
   window.addEventListener('orientationchange', onRotate)

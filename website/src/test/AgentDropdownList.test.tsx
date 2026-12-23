@@ -65,6 +65,16 @@ describe('AgentDropdownList', () => {
     expect(checked).toBeGreaterThan(0)
   })
 
+  it('shows the whole name in a narrow picker: the name wraps and the Default badge moves below', () => {
+    render(<AgentDropdownList agents={agents} activeAgent="kirocrew" defaultAgent="kirocrew" onSelect={() => {}} />)
+    const name = screen.getAllByText('kirocrew').find(el => el.className.includes('font-mono'))!
+    expect(name.className).not.toContain('truncate')
+    expect(name.className).toContain('[overflow-wrap:anywhere]')
+    const row = name.parentElement!.parentElement!
+    expect(row.className).toContain('flex-wrap')
+    expect(row.textContent).toContain('Default')
+  })
+
   it('draws the keyboard focus ring inside each row, so the host scroller cannot clip it', () => {
     // Rows sit flush with the host's `overflow-y-auto` edge. The global
     // `:focus-visible` outline is offset 2px OUTSIDE the box, so on the first

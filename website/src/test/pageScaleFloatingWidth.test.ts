@@ -91,11 +91,11 @@ describe('floating boxes fit a 195px layout viewport (Zoom Level 200%)', () => {
     expect(src).toContain('left: Math.max(8, Math.min(menuRect.right - Math.min(250, window.innerWidth - 16), window.innerWidth - Math.min(250, window.innerWidth - 16) - 8))')
   })
 
-  it('the onboarding bubble wraps its buttons and scrolls only its text when the screen is short', () => {
+  it('the onboarding bubble keeps Skip and Next on one row and scrolls only its text when the screen is short', () => {
     const src = readFileSync(resolve(SRC, 'components/OnboardingFlow.tsx'), 'utf8')
-    expect(src).toContain('maxHeight: Math.max(48, window.innerHeight - coords.top - 12 - 150)')
-    expect(src).toContain('ml-auto flex flex-wrap justify-end items-center')
-    expect(src).toContain('flex flex-wrap items-center gap-y-2 mt-[18px]')
+    expect(src).toContain('maxHeight: Math.max(48, window.innerHeight - coords.top - 12 - (popChrome ?? POP_CHROME_FALLBACK_PX))')
+    expect(src).toContain('ml-auto flex flex-wrap justify-end items-center gap-x-4 gap-y-2 @max-[200px]:gap-x-3 whitespace-nowrap')
+    expect(src).toContain('flex flex-wrap items-center gap-x-3 gap-y-2 mt-[18px]')
   })
 
   it('the hook skills box clamps its left edge so it stays on screen', () => {

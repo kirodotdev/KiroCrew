@@ -797,7 +797,8 @@ describe('OnboardingFlow — end of the tour', () => {
   // On a short screen (Zoom Level 200% on a phone) each popover's text box is
   // capped and scrolls, and its scrollbar hides at rest. A fade at the bottom
   // edge is the only sign more text is below. happy-dom does no layout, so the
-  // text box's heights are stubbed: 300px of text in a 48px box, or text that fits.
+  // text box's heights are stubbed: 300px of text in a 120px box, or text that
+  // fits. A box under about three lines (48px) gets no fade.
   const stubPopTextHeights = (scroll: number, client: number) => {
     const isPopText = (el: HTMLElement) => el.dataset.testid === 'onboarding-pop-text'
     const real = (name: 'scrollHeight' | 'clientHeight') =>
@@ -817,7 +818,7 @@ describe('OnboardingFlow — end of the tour', () => {
     { card: 'Apps', title: /^Extend what you can do with/, nexts: 1 },
     { card: 'Sessions', title: 'Start your first session', nexts: 2 },
   ])('the $card card fades its text edge when the text runs below the fold', async ({ title, nexts }) => {
-    stubPopTextHeights(300, 48)
+    stubPopTextHeights(300, 120)
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
     advanceToStep2()
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -828,8 +829,49 @@ describe('OnboardingFlow — end of the tour', () => {
     await waitFor(() => expect(screen.getByTestId('onboarding-pop-text').className).toContain('mask-image'))
   })
 
-  it('Next opens the next card with its text scrolled to the top', async () => {
+  it('a text box under three lines tall scrolls with no fade', async () => {
     stubPopTextHeights(300, 48)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+
+    // Still a scrollable Tab stop, but two 32px fades would leave one word readable.
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Work that runs on time' })).toHaveAttribute('tabindex', '0'))
+    expect(screen.getByTestId('onboarding-pop-text').className).not.toContain('mask-image')
+  })
+
+  it('sizes the text box from the card, not a flat allowance', async () => {
+    // The card is 200px tall with a 120px text box, so its padding and action row take 80.
+    const isCard = (el: HTMLElement) => !!el.querySelector?.(':scope > div > [data-testid="onboarding-pop-text"]')
+    const isText = (el: HTMLElement) => el.dataset.testid === 'onboarding-pop-text'
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return isCard(this) ? 200 : isText(this) ? 120 : 0
+    })
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    const box = screen.getByTestId('onboarding-pop-text')
+    const top = parseFloat((box.closest('.fixed') as HTMLElement).style.top)
+    await waitFor(() => expect(box.style.maxHeight).toBe(`${Math.max(48, window.innerHeight - top - 12 - 80)}px`))
+  })
+
+  it('Skip and Next sit in one row, each kept whole', async () => {
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    const skip = screen.getByRole('button', { name: 'Skip' })
+    const next = screen.getByRole('button', { name: 'Next' })
+    expect(skip.parentElement).toBe(next.parentElement)
+    expect(skip.parentElement!.className).toContain('whitespace-nowrap')
+    // The dots are not in the buttons' row, so on a narrow card they wrap above it.
+    expect(skip.parentElement!.querySelector('.rounded-full')).toBeNull()
+  })
+
+  it('Next opens the next card with its text scrolled to the top', async () => {
+    stubPopTextHeights(300, 120)
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
     advanceToStep2()
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -846,7 +888,7 @@ describe('OnboardingFlow — end of the tour', () => {
   })
 
   it('overflowing text is a Tab stop named by the card heading', async () => {
-    stubPopTextHeights(300, 48)
+    stubPopTextHeights(300, 120)
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
     advanceToStep2()
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -856,7 +898,7 @@ describe('OnboardingFlow — end of the tour', () => {
   })
 
   it('text that fits is not in the Tab order', async () => {
-    stubPopTextHeights(48, 48)
+    stubPopTextHeights(120, 120)
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
     advanceToStep2()
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -868,7 +910,7 @@ describe('OnboardingFlow — end of the tour', () => {
   })
 
   it('focus stays on the text box when it stops overflowing', async () => {
-    stubPopTextHeights(300, 48)
+    stubPopTextHeights(300, 120)
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
     advanceToStep2()
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -879,7 +921,7 @@ describe('OnboardingFlow — end of the tour', () => {
     expect(document.activeElement).toBe(box)
 
     vi.restoreAllMocks()
-    stubPopTextHeights(48, 48)
+    stubPopTextHeights(120, 120)
     fireEvent.scroll(box)
 
     await waitFor(() => expect(box).toHaveAttribute('tabindex', '-1'))
@@ -887,7 +929,7 @@ describe('OnboardingFlow — end of the tour', () => {
   })
 
   it('the fade clears once the text fits', async () => {
-    stubPopTextHeights(300, 48)
+    stubPopTextHeights(300, 120)
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
     advanceToStep2()
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -896,7 +938,7 @@ describe('OnboardingFlow — end of the tour', () => {
     await waitFor(() => expect(box.className).toContain('mask-image'))
 
     vi.restoreAllMocks()
-    stubPopTextHeights(48, 48)
+    stubPopTextHeights(120, 120)
     fireEvent.scroll(box)
 
     await waitFor(() => expect(box.className).not.toContain('mask-image'))
