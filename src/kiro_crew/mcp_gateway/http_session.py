@@ -158,6 +158,8 @@ class _Granted:
         #: holds a request for the organization rule: set and read by :mod:`http_rule`.
         self.granted_at = time.monotonic()
         self.start_outlasted_rule_wait = False
+        #: When its re-grant last ran out of time, 0 for never: it then goes last.
+        self.stalled_at = 0.0
 
 
 #: stub session token -> its live grant. Ended by :func:`revoke_http_session`; a
@@ -660,16 +662,22 @@ async def _resend_revokes(socket_path: str) -> None:
             return
 
 
-def _pass_rank(item: tuple[str, _Granted]) -> int:
+#: How long the pass waits for one re-grant before it starts the next beside it.
+_SLOW_GRANT_SECS = 1.0
+#: The re-grants one pass has on the wire at most.
+_MAX_SLOW_GRANTS = 8
+
+
+def _pass_rank(item: tuple[str, _Granted]) -> tuple[float, int]:
     """A session a person waits on is re-granted first, then a conductor's, then the rest.
 
-    The pass is serial and can outlast a held request's patience; ``sorted`` keeps the
+    One whose re-grant ran out of time goes behind them all, the longest untried first. The pass is serial and can outlast a held request's patience; ``sorted`` keeps the
     order within each group.
     """
     caller = item[1].frame.get("caller")
     origin = caller.get("origin") if isinstance(caller, dict) else None
     first = (ORIGIN_PERSON, ORIGIN_CONDUCTOR)
-    return first.index(origin) if origin in first else len(first)
+    return item[1].stalled_at, first.index(origin) if origin in first else len(first)
 
 
 async def keep_handshakes(socket_path: str) -> None:
@@ -723,6 +731,43 @@ async def keep_handshakes(socket_path: str) -> None:
         _HEARD[socket_path] = (daemon, answer["seq"])
 
 
+async def _regrant(
+    socket_path: str,
+    daemon_pid: int,
+    held: int,
+    stub: str,
+    record: _Granted,
+    before: Optional[Callable[[str], Awaitable[Any]]],
+) -> bool:
+    """Grant *record* again; whether the daemon took it. Raises when it did not answer."""
+    if before is not None:
+        await before(stub)
+        if _GRANTED.get(stub) is not record:
+            return False
+    frame = dict(record.frame, regrant=True)
+    try:
+        port, now_pid, _, _ = await asyncio.wait_for(
+            _grant(socket_path, frame), _GRANT_TIMEOUT_SECS
+        )
+    except asyncio.TimeoutError:
+        record.stalled_at = time.monotonic()
+        raise
+    record.stalled_at = 0.0
+    if _GRANTED.get(stub) is not record:
+        # The session ended while the grant was on the wire: its revoke may have
+        # reached the daemon before this grant did, so it is sent again, and owed
+        # until a daemon answers it.
+        _spawn_revoke(socket_path, stub)
+        return False
+    if port != held or now_pid != daemon_pid:
+        _GRANTED.pop(stub, None)
+        return False
+    record.daemon_pid = now_pid
+    record.rule_taken = frame.get("rule")
+    http_rule.resend_if_changed(stub, record, frame.get("rule"))
+    return True
+
+
 async def regrant_after_restart(
     socket_path: str,
     daemon_pid: Any,
@@ -742,6 +787,12 @@ async def regrant_after_restart(
     arrive in, on every daemon: each revoke still owed is sent first, a record is read
     again right before its grant is sent, and a session that ended while its grant
     was on the wire is revoked again.
+
+    One slow re-grant (gatewayd reads a server's files, which may be on a mount that
+    hangs) holds no other up: past :data:`_SLOW_GRANT_SECS` the next starts beside it. One
+    that ran out of time is tried again on later passes, behind the rest, and the first
+    of those to run out again ends the pass. The pass's end is told only when each
+    record was granted or dropped.
     """
     from kiro_crew.platform_compat import pid_exists
 
@@ -750,50 +801,53 @@ async def regrant_after_restart(
     if daemon_pid != http_listener.serving_daemon(socket_path):
         return 0
     held = http_listener.held_port(socket_path)
-    granted = 0
+    sent: list[asyncio.Task[bool]] = []
+    over = False
     await _resend_revokes(socket_path)
     await http_rule.resend_owed(socket_path, daemon_pid)
-    for stub, record in sorted(_GRANTED.items(), key=_pass_rank):
-        if _GRANTED.get(stub) is not record:
-            # The session ended after the pass took its list; its revoke is owed.
-            continue
-        if record.socket_path != socket_path:
-            continue
-        if not pid_exists(int(record.frame.get("pid") or 0)):
-            # Its engine exited without ending the session: nothing else drops the row.
-            _GRANTED.pop(stub, None)
-            continue
-        if record.daemon_pid == daemon_pid:
-            continue
-        if record.port != held:
-            _GRANTED.pop(stub, None)
-            continue
-        if before is not None:
-            await before(stub)
+    try:
+        for stub, record in sorted(_GRANTED.items(), key=_pass_rank):
             if _GRANTED.get(stub) is not record:
+                # The session ended after the pass took its list; its revoke is owed.
                 continue
-        frame = dict(record.frame, regrant=True)
-        try:
-            port, now_pid, _, _ = await asyncio.wait_for(
-                _grant(socket_path, frame), _GRANT_TIMEOUT_SECS
+            if record.socket_path != socket_path:
+                continue
+            if not pid_exists(int(record.frame.get("pid") or 0)):
+                # Its engine exited without ending the session: nothing else drops the row.
+                _GRANTED.pop(stub, None)
+                continue
+            if record.daemon_pid == daemon_pid:
+                continue
+            if record.port != held:
+                _GRANTED.pop(stub, None)
+                continue
+            again = record.stalled_at > 0
+            task = asyncio.ensure_future(
+                _regrant(socket_path, daemon_pid, held, stub, record, before)
             )
-        except (OSError, ValueError, asyncio.TimeoutError) as exc:
-            logger.info("http MCP re-grant failed (%s); retried next ping", type(exc).__name__)
-            return granted
-        if _GRANTED.get(stub) is not record:
-            # The session ended while the grant was on the wire: its revoke may have
-            # reached the daemon before this grant did, so it is sent again, and owed
-            # until a daemon answers it.
-            _spawn_revoke(socket_path, stub)
-            continue
-        if port != held or now_pid != daemon_pid:
-            _GRANTED.pop(stub, None)
-            continue
-        record.daemon_pid = now_pid
-        record.rule_taken = frame.get("rule")
-        granted += 1
-        http_rule.resend_if_changed(stub, record, frame.get("rule"))
-    if _PASS_TOLD.get(socket_path) != daemon_pid:
+            sent.append(task)
+            await asyncio.wait({task}, timeout=None if again else _SLOW_GRANT_SECS)
+            failure = task.exception() if task.done() else None
+            if failure is not None and (again or not isinstance(failure, asyncio.TimeoutError)):
+                break  # no daemon to ask, or the rest ran out of time before as well
+            if sum(not t.done() for t in sent) >= _MAX_SLOW_GRANTS:
+                break
+        else:
+            over = True
+        if sent:
+            await asyncio.wait(sent)
+    finally:
+        for task in sent:
+            task.cancel()
+    failures = [exc for t in sent if (exc := t.exception()) is not None]
+    granted = sum(t.result() for t in sent if t.exception() is None)
+    for exc in failures:
+        if not isinstance(exc, (OSError, ValueError, asyncio.TimeoutError)):
+            raise exc
+        logger.info("http MCP re-grant failed (%s); retried next ping", type(exc).__name__)
+    if any(not isinstance(exc, asyncio.TimeoutError) for exc in failures):
+        return granted
+    if over and not failures and _PASS_TOLD.get(socket_path) != daemon_pid:
         # The daemon holds the requests of tokens it does not know until this pass is
         # over (``http_front._authorized_or_held``); told once per daemon.
         try:

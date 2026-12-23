@@ -3219,7 +3219,11 @@ start or by the claim (`test_mcp_gateway_claim_order_after_restart.py`,
 `test_mcp_gateway_regrant_before_claims.py`, `test_manager_http_regrant_lanes.py`,
 `test_mcp_gateway_restart_replay_side_by_side.py`). The pass sends one frame after another, sessions a person waits
 on first (the grant's `caller.origin` is `person`), then a conductor's, then the rest,
-each group in its old order (`_pass_rank`, `test_mcp_http_regrant_order.py`). A projection a
+each group in its old order (`_pass_rank`, `test_mcp_http_regrant_order.py`). A re-grant
+that takes longer than `_SLOW_GRANT_SECS` (1 s; gatewayd reads the server's files, which
+may be on a mount that hangs) holds no other up: the next starts beside it, at most
+`_MAX_SLOW_GRANTS` (8) at once. One that runs out of time stays pending and goes last on
+later pongs, where the first to run out again ends the pass. A projection a
 person's turn re-sends (`apply_pending_mcp_reinjection`) loads with that turn's priority
 (`cpu_lane.PRIORITY`), so the grant its load mints is a person's too. A conductor's own
 turn, which its budget claim raises to the person's lane (`session_parts.claims._budget_claim`),
@@ -3239,7 +3243,7 @@ pipelined behind it is parsed and answered only after it, in order, and a client
 away during the hold is not seen until the hold ends. It is parked under its bearer's digest
 (`_STATE["held"]`, an entry it removes as it leaves) and judged again once parked, when its
 own token's grant is recorded (`_wake_held(digest)`: another token's grant wakes nothing, so
-held requests cost a grant nothing), when the gateway says the pass is over
+held requests cost a grant nothing), when the gateway says the pass is over, each record granted or dropped
 (an owner-checked `http_grant` frame with `regrant_done`, sent once per daemon that
 answers `http-regrant-done`, and again at the next ping when refused; it carries no grant,
 and a frame with both is taken as the marker only), when
