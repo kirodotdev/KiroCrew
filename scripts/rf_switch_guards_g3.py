@@ -66,6 +66,18 @@ def modified_test_files(base: str) -> list[str]:
     return sorted(files)
 
 
+def selected_test_files(paths: Sequence[str], modified: Sequence[str]) -> list[str]:
+    """*paths* with each directory replaced by the *modified* test files under it."""
+    files: list[str] = []
+    for path in paths:
+        rel = Path(os.path.relpath(REPO / path, REPO)).as_posix()
+        if (REPO / rel).is_dir():
+            files += [m for m in modified if rel == "." or m.startswith(f"{rel}/")]
+        else:
+            files.append(rel)
+    return list(dict.fromkeys(files))
+
+
 def runnable_main_tests(files: Sequence[str], base: str) -> tuple[list[str], list[tuple[str, str]]]:
     """Split *files* into main test files Guard 3 can run and the rest, with why: only a
     ``test/**/test_*.py`` that exists at *base* has a main copy to run."""
@@ -144,6 +156,10 @@ def private_tree(repo: Path = REPO) -> Iterator[Path]:
         )
         if index.is_file():  # what is staged in *repo* is staged here
             shutil.copyfile(index, own)
+            # A split index names a second file beside it, which holds most entries.
+            shared = _git(repo, "rev-parse", "--path-format=absolute", "--shared-index-path")
+            if shared := shared.strip():
+                shutil.copyfile(shared, own.with_name(Path(shared).name))
         listed = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
         for rel in dict.fromkeys(r for r in listed.split("\0") if r):
             src = repo / rel
