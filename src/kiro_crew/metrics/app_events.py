@@ -146,6 +146,11 @@ FIRST_DRAIN_DELAY_SECS = 30.0
 _ID_RE = re.compile(r"[0-9a-f]{32}")
 #: Why a read failed when what sits at the name is not a regular file (it will not pass).
 _NOT_A_FILE = frozenset({errno.ELOOP, errno.EISDIR, errno.ENOTDIR, errno.ENXIO, errno.EINVAL})
+#: A claim read failing with one of these may pass (no descriptor or memory free, an I/O
+#: hiccup): the claim is kept. Any other read error deletes it, so it cannot hold a slot.
+_TRANSIENT = frozenset(
+    {errno.EMFILE, errno.ENFILE, errno.EIO, errno.EINTR, errno.EAGAIN, errno.ENOMEM}
+)
 #: A claim's time in its name: ASCII digits only, at most 19 (nanoseconds since 1970).
 _STAMP_RE = re.compile(r"[0-9]{1,19}")
 
@@ -290,6 +295,11 @@ class _KeepClaim(Exception):
     """The claim was not counted for a reason that may pass (a ledger read or write failed,
     or the consent moved before its ids were entered): keep it for the next pass, whose
     ledger check counts each line once."""
+
+
+class _ConsentMoved(Exception):
+    """The consent moved while a claim's rows were being counted: the rows not counted yet
+    stay for the next pass."""
 
 
 class _Folder:
@@ -730,13 +740,24 @@ def _drain_claim(
         _write_json(folder, LEDGER, {"ids": (seen + [r["id"] for r in fresh])[-MAX_LEDGER_IDS:]})
     except OSError as exc:
         raise _KeepClaim() from exc
-    run.dropped.update(cut)
     recorded = 0
-    for row in fresh:
+    for done, row in enumerate(fresh):
         try:
             recorded += _count_row(app, spec, row, run)
+        except _ConsentMoved:
+            # The rows not counted yet leave the ledger and the claim stays: the next pass
+            # counts them under the newer recorder, or discards them after an off.
+            counted = [r["id"] for r in fresh[:done]]
+            try:
+                _write_json(folder, LEDGER, {"ids": (seen + counted)[-MAX_LEDGER_IDS:]})
+            except OSError:
+                # Their ids stay entered, so those rows go uncounted: never counted twice.
+                run.dropped["ledger_not_rewound"] += len(fresh) - done
+                logger.debug("app telemetry ledger not rewound", exc_info=True)
+            raise _KeepClaim() from None
         except Exception:  # one odd row must not cost the claim's other rows
             logger.debug("app telemetry row skipped", exc_info=True)
+    run.dropped.update(cut)
     return recorded, examined
 
 
@@ -762,14 +783,12 @@ def _count_row(app: str, spec: Any, row: dict[str, Any], run: _Pass) -> int:
         run.dropped["series_over_cap"] += 1
         return 0
     if not run.consent_holds():
-        # The consent changed during the pass: nothing more is recorded under it, and the
-        # row goes uncounted rather than to a recorder its writer was never told about.
-        # shortcut: best effort, not atomic with the counter write below. An off landing
-        # between the two still records this one row into the pass's own recorder, and a
-        # change after the ledger write drops the claim's remaining rows; a lock shared
-        # with the provider's detach and install would close both, if they ever matter.
-        run.dropped["consent_changed"] += 1
-        return 0
+        # The consent changed during the pass: nothing more is recorded under it. The row
+        # waits for the next pass rather than going to a recorder its writer was not told of.
+        # shortcut: not atomic with the counter write below, so an off landing between the
+        # two still records this one row into the pass's own recorder; a lock shared with
+        # the provider's detach and install would close it, if it ever matters.
+        raise _ConsentMoved()
     if amount is not None:
         if run.added + amount > MAX_AMOUNT_PER_PASS:
             run.dropped["amounts_over_cap"] += 1
@@ -863,7 +882,7 @@ def _drain_pinned(app: str, folder: _Folder, spec: Any, now: float | None, run: 
     recorded = read = 0
     for claim in claims:
         # Each claim on its own: one that cannot be read is deleted, not retried forever;
-        # one this pass had no room or no ledger for waits for the next pass.
+        # one this pass had no room, no ledger or no descriptor for waits.
         if read >= MAX_LINES_PER_PASS or not run.consent_holds():
             break  # what is left waits; a pass under a changed consent discards it
         try:
@@ -875,6 +894,13 @@ def _drain_pinned(app: str, folder: _Folder, spec: Any, now: float | None, run: 
             # unparsed, so a failing ledger cannot buy one app more than one claim's parse.
             logger.debug("app telemetry claims kept for the next pass", exc_info=True)
             break
+        except OSError as exc:
+            if exc.errno in _TRANSIENT:
+                # A read that may pass: the claim stays, and ages out after
+                # MAX_CLAIM_AGE_S if it never reads.
+                logger.debug("app telemetry claim kept for the next pass", exc_info=True)
+                continue
+            logger.debug("app telemetry claim dropped", exc_info=True)
         except Exception:
             logger.debug("app telemetry claim dropped", exc_info=True)
         try:

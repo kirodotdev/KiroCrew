@@ -301,9 +301,10 @@ def note_change(change: object) -> None:
 
     The consent worker reads the config only after the watcher's detach, so an off
     and on again written before that read would never install an off recorder; the
-    written off is counted here instead. A write that leaves export off is noted too,
-    so a later install that exports counts as an opt-in. Reads the config files, so
-    the watcher runs it off the event loop. Never raises.
+    written off is counted here instead. A write that leaves export off, or personal
+    app ids off, is noted too, so a later install that exports or names personal apps
+    counts as an opt-in. Reads the config files, so the watcher runs it off the event
+    loop. Never raises.
     """
     try:
         new = getattr(change, "new", None)
@@ -314,8 +315,14 @@ def note_change(change: object) -> None:
         )
         if consent is False:
             note_built(False)
-        elif consent is True and not outbound_consented(new):  # type: ignore[arg-type]
-            note_built(True, False)
+        elif consent is True:
+            telemetry = getattr(new, "telemetry", None)
+            note_built(
+                True,
+                _UNSET if outbound_consented(new) else False,  # type: ignore[arg-type]
+                # Off as personal_app_ids.wanted_by reads it: anything but True.
+                _UNSET if getattr(telemetry, "personal_app_ids", True) is True else False,
+            )
     except Exception:
         logger.debug("config change not checked for a recording opt-out", exc_info=True)
 

@@ -1125,6 +1125,24 @@ def test_lines_queued_before_an_export_opt_in_are_discarded(tmp_path, spec, rec)
     assert rec.counters == []
 
 
+@pytest.mark.parametrize(("personal_ids", "count"), [(False, 1), (True, 0)])
+def test_a_config_write_that_turns_personal_ids_off_makes_the_next_naming_count(
+    monkeypatch, personal_ids, count
+):
+    """Off and on again between two builds: what was queued while off is not named."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(consent_pins, "_consent_enabled", lambda tel: True)
+    monkeypatch.setattr(consent_pins, "_held_consent", lambda full, consent: consent)
+    monkeypatch.setattr(consent_pins, "outbound_consented", lambda cfg: True)
+    consent_pins.note_built(True, True, True)
+    written = SimpleNamespace(telemetry=SimpleNamespace(personal_app_ids=personal_ids))
+    consent_pins.note_change(SimpleNamespace(new=written))
+    assert consent_pins.opt_out_count() == 0
+    consent_pins.note_built(True, True, True)  # the rebuild after the write turned back on
+    assert consent_pins.opt_out_count() == count
+
+
 def test_a_config_write_that_leaves_export_off_makes_the_next_export_count(monkeypatch):
     from types import SimpleNamespace
 
@@ -1334,7 +1352,7 @@ def test_a_consent_change_before_the_ledger_keeps_the_claim(tmp_path, spec, rec,
 
 
 @pytest.mark.usefixtures("public")
-def test_a_consent_change_during_the_pass_stops_it(tmp_path, spec, rec, monkeypatch, caplog):
+def test_a_consent_change_during_the_pass_stops_it(tmp_path, spec, rec, monkeypatch):
     tdir = tmp_path / ae.TELEMETRY_DIR
     _outbox(tmp_path, _line("el.run_started"), _line("el.run_started"))
     ae.drain_app("experiment-loop", tmp_path, spec)
@@ -1349,15 +1367,83 @@ def test_a_consent_change_during_the_pass_stops_it(tmp_path, spec, rec, monkeypa
             _opt_in_meanwhile()
 
     monkeypatch.setattr(ae, "_write_json", opt_in_after_the_ledger)
-    with caplog.at_level("WARNING", logger=ae.logger.name):
-        assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
     assert rec.counters == []
-    assert any("consent_changed=2" in r.getMessage() for r in caplog.records)
+    # Both claims stay, and the uncounted ids left the ledger again.
+    assert len(list(tdir.glob(ae.CLAIM_PREFIX + "*"))) == 2
+    assert json.loads((tdir / ae.LEDGER).read_text()) == {"ids": []}
     # The next pass sees the count moved and discards what is left.
     monkeypatch.setattr(ae, "_write_json", real)
     ae.drain_app("experiment-loop", tmp_path, spec, now=_later())
     assert not list(tdir.glob(ae.CLAIM_PREFIX + "*"))
     assert rec.counters == []
+
+
+@pytest.mark.usefixtures("public")
+def test_a_rebuild_mid_claim_keeps_the_rows_not_yet_counted(tmp_path, spec, rec, monkeypatch):
+    """A recorder replaced under the same consent after the ledger write: the rows counted
+    stay counted once, and the rest are counted by the next pass."""
+    from kiro_crew.metrics import provider
+
+    tdir = tmp_path / ae.TELEMETRY_DIR
+    _outbox(tmp_path, _line("el.run_started"), _line("el.run_started"))
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    real = ae.record_app_event
+
+    def rebuild_after_one(*args, **kwargs):
+        ok = real(*args, **kwargs)
+        provider._recorder = _Rec()
+        return ok
+
+    with patch("kiro_crew.metrics.provider._recorder", rec):
+        monkeypatch.setattr(ae, "record_app_event", rebuild_after_one)
+        ae.drain_app("experiment-loop", tmp_path, spec, now=_later())
+        monkeypatch.setattr(ae, "record_app_event", real)
+    assert len(rec.counters) == 1
+    assert len(json.loads((tdir / ae.LEDGER).read_text())["ids"]) == 1
+    assert len(list(tdir.glob(ae.CLAIM_PREFIX + "*"))) == 1
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
+    assert len(rec.counters) == 2
+    assert not list(tdir.glob(ae.CLAIM_PREFIX + "*"))
+
+
+@pytest.mark.usefixtures("public")
+def test_a_claim_that_cannot_be_read_just_now_is_kept(tmp_path, spec, rec, monkeypatch):
+    """No descriptor free (EMFILE) is not a bad claim: it is counted on a later pass."""
+    tdir = tmp_path / ae.TELEMETRY_DIR
+    _outbox(tmp_path, _line("el.run_started"))
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    real = ae._read
+
+    def no_descriptor(folder, name, *args):
+        if name.startswith(ae.CLAIM_PREFIX):
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real(folder, name, *args)
+
+    monkeypatch.setattr(ae, "_read", no_descriptor)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert len(list(tdir.glob(ae.CLAIM_PREFIX + "*"))) == 1
+    monkeypatch.setattr(ae, "_read", real)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
+    assert not list(tdir.glob(ae.CLAIM_PREFIX + "*"))
+
+
+@pytest.mark.usefixtures("public")
+def test_a_claim_that_cannot_be_read_for_good_is_deleted(tmp_path, spec, rec, monkeypatch):
+    """A lasting refusal (EACCES) would hold a claim slot every pass: the claim goes."""
+    tdir = tmp_path / ae.TELEMETRY_DIR
+    _outbox(tmp_path, _line("el.run_started"))
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    real = ae._read
+
+    def refused(folder, name, *args):
+        if name.startswith(ae.CLAIM_PREFIX):
+            raise OSError(errno.EACCES, "Permission denied")
+        return real(folder, name, *args)
+
+    monkeypatch.setattr(ae, "_read", refused)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert not list(tdir.glob(ae.CLAIM_PREFIX + "*"))
 
 
 @pytest.mark.usefixtures("public")
