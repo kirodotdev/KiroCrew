@@ -50,9 +50,8 @@ from kiro_crew import agent_scratch
 from kiro_crew import agent_scratch_trees_fabric as trees_fabric
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-from kiro_crew.atomic_write import atomic_write, rename_with_retry
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.aws_vend.helper import CONFIG_DIR_NAME
-from kiro_crew.bounded_read import bounded_read_regular_file
 
 if TYPE_CHECKING:
     from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
@@ -82,8 +81,6 @@ _LOCK = threading.Lock()
 _MOVE_LOCK = threading.Lock()
 #: Most names tried for one directory's files in a chat's folder.
 _MAX_EARLIER = 1000
-#: Most read of a file that names the other half of a git worktree: one path.
-_GIT_LINK_BYTES = 1 << 16
 #: Folders remembered per session: two starts of one chat can each be given one.
 _FOLDERS_PER_KEY = 4
 #: How long a directory with files a chat is still owed is kept from the scratch sweep.
@@ -130,17 +127,18 @@ def note_earlier(session_key: str, tree: Path, *, alone: bool) -> None:
     keep(_EARLIER, session_key, (tree, alone))
 
 
-def note_owners(tree: Path, owners: frozenset[str]) -> None:
-    """Record *tree* for each of *owners* that has a folder there, on disk. Blocking.
+def note_owners(tree: Path, owners: frozenset[str]) -> bool:
+    """Record *tree* for each of *owners* that has a folder there; whether that, and all this
+    process had still to record, is on disk. Blocking.
 
-    Asked before their bindings to *tree* are weighed: a directory of two session trees is
+    Asked before their bindings to *tree* are retired: a directory of two session trees is
     unbound from all of them at the first one's resume, and the others still have to find
     their folders in it.
     """
+    if tree.parent != agent_scratch.scratch_root():
+        return True
     with_folder = [k for k in owners if not trees_fabric.gone(_folder(tree, k))]
-    if not with_folder or tree.parent != agent_scratch.scratch_root():
-        return
-    trees_fabric.set_places({(key, tree.name): trees_fabric.Place() for key in with_folder})
+    return trees_fabric.set_places({(key, tree.name): trees_fabric.Place() for key in with_folder})
 
 
 def _in_use(session_key: str, tree: Path, window: Path, loose: bool) -> bool:
@@ -151,6 +149,8 @@ def _in_use(session_key: str, tree: Path, window: Path, loose: bool) -> bool:
     has no record of is a sub-agent's own process while the chat has a sub-agent. A second
     start of the chat at this moment makes an unplaced process, or this one, its too. The top
     of *tree* (*loose*) is also where every session of its process keeps temporary files.
+    Then by what outlived those processes and still works on the files, as the sweep does
+    (Linux only); a live one's environment may name the folder of a chat long gone from it.
     """
     from kiro_crew import runtime_ownership
 
@@ -168,6 +168,7 @@ def _in_use(session_key: str, tree: Path, window: Path, loose: bool) -> bool:
         }
     except (OSError, ValueError, agent_scratch.ScratchBoundaryError):
         pass
+    env_keys: tuple[str, ...] = agent_scratch.SCRATCH_ENV_KEYS
     for pid in pids:
         if pid == os.getpid():  # a process is being launched on *tree*
             if unplaced_is_its:
@@ -175,13 +176,15 @@ def _in_use(session_key: str, tree: Path, window: Path, loose: bool) -> bool:
             continue
         if not agent_scratch._pgroup_alive(pid):
             continue
+        env_keys = ()
         placed = table.keys_of_pid(pid)
         keys = (placed or frozenset()) | runtime_ownership.RUNTIME_TENANCY.tenant_keys_on_pid(pid)
         if (loose and keys) or any(top_of(_PARENTS, key) == session_key for key in keys):
             return True
         if placed is None and not keys and unplaced_is_its:
             return True
-    return False
+    used = tree if loose else _folder(tree, session_key)
+    return used.name in agent_scratch.agent_scratch_users.scratch_users(used.parent, env_keys)
 
 
 def _is_marker(path: Path) -> bool:
@@ -311,33 +314,12 @@ def _not_the_chats(entry: Path) -> bool:
     return named and (_is_marker(entry) or stat.S_ISDIR(os.lstat(entry).st_mode))
 
 
-def _repoint_worktrees(source: Path, to: Path) -> None:
-    """In what moved from *source* to *to*, rename *source* in the absolute paths by which a
-    repository and a linked worktree of it name each other. A worktree of a repository
-    elsewhere needs nothing: it names that one, and git itself renews the way back. Looks for
-    a repository in *to*, its entries and theirs; writes through no link; only logs a failure."""
-    old, new = (os.fsencode(Path(os.path.realpath(p)).as_posix() + "/") for p in (source, to))
-    base = Path(os.fsdecode(new))
-    for up in ("", "*/", "*/*/"):
-        for link in list(base.glob(f"{up}.git/worktrees/*/gitdir")):
-            try:
-                there = bounded_read_regular_file(str(link), _GIT_LINK_BYTES)
-                if not there.startswith(old):
-                    continue
-                worktree = Path(os.fsdecode(there.replace(old, new, 1).rstrip(b"\r\n")))
-                for path in (worktree, link):
-                    if Path(os.path.realpath(path)) != path:
-                        raise OSError(errno.ELOOP, "reached through a link", str(path))
-                    text = bounded_read_regular_file(str(path), _GIT_LINK_BYTES)
-                    atomic_write(path, text.replace(old, new, 1))
-            except (OSError, ValueError):
-                logger.warning("agent-scratch: git worktree link %s not moved", link, exc_info=True)
-
-
 def _move_entries(source: Path, folder: Path, tree: str, *, loose: bool) -> None:
     """Move *source*'s entries, of a *loose* one only the chat's, into a directory made for
     them. One that cannot move does not stop the others; the first such error is raised at
     the end."""
+    if not agent_scratch._is_plain_dir(source):  # Windows has no descriptor to refuse a junction
+        raise NotADirectoryError(errno.ENOTDIR, "not a folder of its own", str(source))
     src = parent = dst = None
     failed: OSError | None = None
     try:
@@ -363,8 +345,6 @@ def _move_entries(source: Path, folder: Path, tree: str, *, loose: bool) -> None
                     os.rename(name, name, src_dir_fd=src, dst_dir_fd=dst)  # rename-ok: POSIX only
             except OSError as exc:
                 failed = failed or exc
-        if names:
-            _repoint_worktrees(source, to)
         if failed is not None:
             if names:
                 with contextlib.suppress(OSError):

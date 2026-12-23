@@ -28,6 +28,7 @@ from kiro_crew import runtime_ownership_leases_fabric as leases_fabric
 from kiro_crew import session_scratch_fabric as scratch
 from kiro_crew.acp.types import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 from kiro_crew.session_allocation_parts import scratch_ownership
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import default_timeout
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -481,47 +482,103 @@ def _git(cwd: Path, *args: str) -> str:
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 @pytest.mark.parametrize("repo_moves", [False, True], ids=["repo-elsewhere", "both-inside"])
-@pytest.mark.parametrize("loose", [False, True])
-def test_a_git_worktree_works_after_the_move(windows, tmp_path, loose, repo_moves) -> None:
+def test_a_git_worktree_comes_along(windows, tmp_path, repo_moves) -> None:
+    """With its repository in the folder too, git's own repair is one command away."""
     old, new = windows
-    source = old if loose else _open(CHAT_A, old)
-    repo = source / "repo" if repo_moves else tmp_path / "repo"
+    source = _open(CHAT_A, old)
+    repo = (source if repo_moves else tmp_path) / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
     (repo / "a.txt").write_text("a")
     _git(repo, "add", "a.txt")
     _git(repo, "commit", "-q", "-m", "one")
-    trees = [source / "wt"] + ([repo / ".worktrees" / "deep"] if repo_moves else [])
-    for tree in trees:
-        _git(repo, "worktree", "add", "-q", "--detach", str(tree))
-        (tree / "a.txt").write_text("not committed")
-    if loose:
-        scratch.note_earlier(CHAT_A, old, alone=True)
+    _git(repo, "worktree", "add", "-q", "--detach", str(source / "wt"))
+    (source / "wt" / "a.txt").write_text("not committed")
     folder = _open(CHAT_A, new)
-    for tree in trees:
-        moved = folder / tree.relative_to(source)
-        assert _git(moved, "status", "--porcelain").strip() == "M a.txt"
-        assert (moved / "a.txt").read_text() == "not committed"
     if repo_moves:
-        assert "prunable" not in _git(folder / "repo", "worktree", "list", "--porcelain")
-    assert trees_fabric.places_of(CHAT_A).keys() == {new.name}
+        _git(folder / "repo", "worktree", "repair", str(folder / "wt"))
+    assert _git(folder / "wt", "status", "--porcelain").strip() == "M a.txt"
+    assert (folder / "wt" / "a.txt").read_text() == "not committed"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="needs a symlink")
-def test_a_worktree_link_that_leads_outside_is_not_written(windows, tmp_path, caplog) -> None:
+@pytest.mark.asyncio
+async def test_no_binding_is_retired_before_every_owners_folder_is_recorded(
+    windows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def two_trees(owners: frozenset[str]) -> tuple[set[str], bool]:
+        return set(owners), True
+
+    monkeypatch.setattr(scratch_ownership, "_owner_roots", two_trees)
+    monkeypatch.setattr(scratch_ownership, "_lineage_unavailable_reason", lambda: "")
     old, new = windows
-    source = _open(CHAT_A, old)
-    record = source / "repo" / ".git" / "worktrees" / "wt"
-    record.mkdir(parents=True)
+    for key in (CHAT_A, CHAT_B):
+        (_open(key, old) / "note.txt").write_text(key)
+        assert agent_scratch_trees.record_tree(key, old)
+    _restart()
+    log = logging.getLogger("test")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(trees_fabric, "_FILES_MAX_BYTES", 0)
+        assert await scratch_ownership._recorded_tree_of_own_session_tree(CHAT_A, log) is None
+    assert agent_scratch_trees.recorded_tree(CHAT_B) == old
+    _restart()
+    trees_fabric._FILES_UNSAVED.clear()
+    assert await scratch_ownership._recorded_tree_of_own_session_tree(CHAT_B, log) is None
+    assert (_open(CHAT_B, new) / "note.txt").read_text() == CHAT_B
+
+
+def test_what_waits_to_be_written_is_added_to_never_replaced(windows, monkeypatch) -> None:
+    old, _new = windows
+    with monkeypatch.context() as scoped:
+        _unwritable(scoped)
+        first = trees_fabric.Place(loose=True, owed_since=5.0)
+        assert not trees_fabric.set_places({(CHAT_A, old.name): first})
+        assert not scratch.note_owners(old, frozenset({CHAT_B}))
+        assert not trees_fabric.set_places({(CHAT_A, old.name): trees_fabric.Place()})
+    # Nobody has a folder there, yet what waits is written first.
+    assert scratch.note_owners(old, frozenset({CHAT_B}))
+    trees_fabric._FILES_UNSAVED.clear()
+    assert trees_fabric.places_of(CHAT_A) == {old.name: first}
+
+
+@pytest.mark.parametrize("without_descriptors", [False, True])
+def test_a_link_in_place_of_the_old_folder_is_not_emptied(
+    windows, tmp_path, monkeypatch, without_descriptors
+) -> None:
+    """Without descriptors, as on Windows, nothing but the look before stops at a junction."""
+    old, new = windows
     outside = tmp_path / "outside"
     outside.mkdir()
-    text = f"gitdir: {os.path.realpath(source)}/repo/.git/worktrees/wt\n"
-    (outside / ".git").write_text(text)
-    (source / "wt").symlink_to(outside)
-    (record / "gitdir").write_text(f"{os.path.realpath(source)}/wt/.git\n")
-    folder = _open(CHAT_A, new)
-    assert (folder / "repo").is_dir() and (outside / ".git").read_text() == text
-    assert "git worktree link" in caplog.text
+    (outside / "keep.txt").write_text("k")
+    make_dir_link(scratch._folder(old, CHAT_A), outside)
+    scratch.note_owners(old, frozenset({CHAT_A}))
+    if without_descriptors:
+        monkeypatch.setattr(os, "supports_dir_fd", set())
+    assert list(_open(CHAT_A, new).iterdir()) == []
+    assert (outside / "keep.txt").exists()
+    assert trees_fabric.places_of(CHAT_A)[old.name].owed_since > 0
+
+
+@pytest.mark.parametrize("loose", [False, True])
+def test_a_program_that_outlived_its_engine_keeps_the_files_it_works_on(
+    windows, monkeypatch, loose
+) -> None:
+    old, new = windows
+    source = old if loose else _open(CHAT_A, old)
+    (source / "run.log").write_text("mine")
+    if loose:
+        scratch.note_earlier(CHAT_A, old, alone=True)
+    _end(old, monkeypatch)
+    asked: list[tuple[Path, object]] = []
+
+    def users(root: Path, keys: object) -> dict[str, int]:
+        asked.append((root, keys))
+        return {source.name: 1} if len(asked) == 1 else {}
+
+    monkeypatch.setattr(agent_scratch.agent_scratch_users, "scratch_users", users)
+    assert list(_open(CHAT_A, new).iterdir()) == []
+    assert (source / "run.log").exists()
+    assert (_open(CHAT_A, new) / "run.log").read_text() == "mine"
+    assert asked == [(source.parent, agent_scratch.SCRATCH_ENV_KEYS)] * 2
 
 
 def test_off_nothing_is_noted(windows, monkeypatch: pytest.MonkeyPatch) -> None:
