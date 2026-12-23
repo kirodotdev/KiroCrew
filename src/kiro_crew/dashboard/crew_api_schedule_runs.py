@@ -161,6 +161,11 @@ class ScheduleRuns:
     #: same way writes no row once that claim's row is written, and no Response once one
     #: was kept. Memory only: after a restart the first refusal writes its row again.
     refused: dict[str, tuple[str, bool, Any, int | None]] = field(default_factory=dict)
+    #: The cron claim of the run that was to write the history row of each queued
+    #: one-shot's paused-grant wait, by cron job id, until the wait ends: a later skip
+    #: of the same wait writes no row once that claim's row is written. Memory only:
+    #: after a restart the wait stays quiet behind the row the last process wrote.
+    paused: dict[str, Any] = field(default_factory=dict)
     _tasks: set[asyncio.Task[Any]] = field(default_factory=set)
 
     def expect(self, job_id: str) -> str | None:
@@ -802,6 +807,8 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
         sent = [text for _role, text in parsed.items]
         if request_bytes(sent, parsed.ignored) <= MAX_REQUEST_BYTES:
             items = await asyncio.to_thread(_input_items, parsed)
+        # Taken off now: any run but another skip of the wait ends the wait.
+        wait_row = runs.paused.pop(job.id, None)
 
         async def skipped(*, late: bool = False) -> str:
             # The grant is paused, at the judgement or (*late*) at a check after it.
@@ -809,13 +816,19 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             job.run_skipped = True
             # A one-shot stays queued and is retried on every timer pass while its
             # grant is paused, so only the pass that opened the wait writes a row to
-            # the history index every job shares (as the host sign-in wait does). A
-            # person's own Run keeps its row.
-            job.quiet_run = (
-                job.schedule.kind == "at"
-                and job.last_result == GRANT_PAUSED_SKIP
-                and (claim is None or claim.trigger != "manual")
+            # the history index every job shares (as the host sign-in wait does), and
+            # a pass after one whose row was not written writes it instead. A person's
+            # own Run keeps its row.
+            automatic_one_shot = job.schedule.kind == "at" and (
+                claim is None or claim.trigger != "manual"
             )
+            job.quiet_run = (
+                automatic_one_shot
+                and job.last_result == GRANT_PAUSED_SKIP
+                and (wait_row is None or wait_row.history_written)
+            )
+            if automatic_one_shot:
+                runs.paused[job.id] = wait_row if job.quiet_run else claim
             job.set_run_result(GRANT_PAUSED_SKIP)
             if promised is not None or late:
                 # The promised id, or the one a later check's run may have announced in

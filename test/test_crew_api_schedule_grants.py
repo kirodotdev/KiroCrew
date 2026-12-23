@@ -6,6 +6,7 @@ The harness is ``test_crew_api_schedules``'s.
 from __future__ import annotations
 
 import asyncio
+import errno
 import time
 from typing import Any, Literal
 
@@ -112,6 +113,32 @@ async def test_a_paused_one_shot_writes_one_history_row_while_it_waits(
     assert await crons.run_job(job_id)
     rows, _total = await crons.get_history().get_job_history(job_id)
     assert len(rows) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_paused_one_shot_whose_history_row_was_lost_writes_it_on_the_next_skip(
+    client, monkeypatch  # noqa: F811
+) -> None:
+    # The wait stays quiet only behind a row that was written: when the first skip's
+    # append fails, the next skip writes the row instead.
+    _, created = await _create(client, {**ASK, "schedule": {"at": int(time.time()) + 3600}})
+    job_id = created["id"].removeprefix("sch_")
+    client.grants.rows[GRANT]["status"] = la.PAUSED
+    crons = client.state.crons
+    history = crons.get_history()
+    write = history._append_sync
+    full = [OSError(errno.ENOSPC, "No space left on device")]
+
+    def append_once_full(record: Any) -> None:
+        if full:
+            raise full.pop()
+        write(record)
+
+    monkeypatch.setattr(history, "_append_sync", append_once_full)
+    for _ in range(3):
+        assert await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
+    rows, _total = await history.get_job_history(job_id)
+    assert len(rows) == 1
 
 
 @pytest.mark.asyncio
