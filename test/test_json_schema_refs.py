@@ -580,6 +580,13 @@ def test_one_of_drops_an_alternative_for_a_number_that_does_differ(lost, value):
     validate_mcp_tool_arguments({"a": value}, _one({"oneOf": [{}, lost]}))
 
 
+@pytest.mark.parametrize("enum", ["ab", {"a": 1}, 7, None])
+@pytest.mark.parametrize("wrap", [lambda sub: sub, lambda sub: {"oneOf": [sub, {}]}])
+def test_an_enum_that_is_no_list_makes_the_schema_unusable(wrap, enum):
+    with pytest.raises(jsa.SchemaUnusable, match="malformed `enum`"):
+        validate_mcp_tool_arguments({"a": "a"}, _one(wrap({"enum": enum})))
+
+
 def test_any_of_drops_an_alternative_for_its_pattern_or_its_count():
     schema = _one({"anyOf": [{"pattern": "^caf\u00e9$"}, {"type": "null"}]})
     validate_mcp_tool_arguments({"a": "caf\u00e9"}, schema)
