@@ -99,6 +99,8 @@ def off_settings_cli(
     summary names the *spec* section."""
     import tempfile
 
+    import rf_switch_guards_rows as rows  # the CLI put this folder on sys.path
+
     with tempfile.TemporaryDirectory(prefix="rf-guard-settings-") as tmp:
         (home := Path(tmp) / "home").mkdir()
         extract(base, Path(tmp), ["src"])
@@ -107,8 +109,11 @@ def off_settings_cli(
         lines = ["off-settings: a probe printed no settings paths"]
     else:
         lines = judge_off_settings(head, main, extra)
+    lines_out = list(lines)
+    if row := rows.off_settings_hint(repo, lines):
+        lines_out.append(row)
     hint = f"; what this guard proves and how to clear it: {spec}" if lines else ""
-    print("\n".join(lines) + f"\nGuard off-settings: {len(lines)} finding(s){hint}")
+    print("\n".join(lines_out) + f"\nGuard off-settings: {len(lines)} finding(s){hint}")
     return 1 if lines else 0
 
 

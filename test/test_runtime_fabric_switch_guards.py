@@ -287,7 +287,10 @@ def test_every_caller_of_a_switch_valued_function_is_pinned() -> None:
         for caller in _callers_by_name(fn.rpartition(".")[2], is_fabric)
         if caller not in pinned
     }
-    assert not loose, _red(sorted(loose))
+    assert not loose, _red(
+        f"{fn} is called in {module}:{qual}\n{g._rows.seam_hint(module, qual)}"
+        for fn, (module, qual) in sorted(loose)
+    )
 
 
 def test_the_returner_scan_finds_a_method_and_the_boolean_shapes() -> None:
@@ -1358,7 +1361,10 @@ def test_every_main_function_this_branch_edits_is_a_pinned_row() -> None:
     found = gu.edited_main_functions(g, DATA, REPO, _main_here())
     rows = {k: r.digest for k, r in g.read_rows().items() if r.kind == gu.UNGATED}
     unpinned, gone = sorted(set(found) - set(rows)), sorted(set(rows) - set(found))
-    assert unpinned == [] and gone == [], _red([f"no row: {unpinned}", f"no edit: {gone}"])
+    rows_to_add = [g._rows.guard4_hint(g, DATA, *key, REPO, gu.UNGATED) for key in unpinned]
+    assert unpinned == [] and gone == [], _red(
+        [f"no row: {unpinned}", *rows_to_add, f"no edit: {gone}"]
+    )
 
 
 def test_every_main_docstring_the_branch_rewords_is_a_row() -> None:
@@ -1484,6 +1490,7 @@ def test_off_all_is_mains_plus_the_written_additions(held_main: tuple[Path, Path
             added[name] = frozenset(extra)
     found += [
         f"{name}: adds {sorted(added.get(name, ()))}, written {sorted(DATA.OFF_ALL_ADDED.get(name, ()))}"
+        + (f"\n{g._rows.off_all_hint(name, added[name])}" if name in added else "")
         for name in sorted(set(added) | set(DATA.OFF_ALL_ADDED))
         if added.get(name) != DATA.OFF_ALL_ADDED.get(name)
     ]

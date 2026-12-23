@@ -39,6 +39,7 @@ if TYPE_CHECKING:  # the names this body reads from the module that runs it
         _parents,
         _qualname,
         _report,
+        _rows,
         _scope_chain,
         module_of,
     )
@@ -593,6 +594,7 @@ def check_projection(
                     0,
                     "G4-unpinned",
                     f"{module}:{qual} has no row (off digest {digest_of(text)})",
+                    _rows.guard4_hint(sys.modules[__name__], data, module, qual, root),
                 )
             )
             continue

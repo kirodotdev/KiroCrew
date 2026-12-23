@@ -37,7 +37,8 @@ The guards, one data module (``test/runtime_fabric_guard_data.py``, the seam tab
     carry main's change; ``test_fabric_copies_follow_main.py`` judges them.
 
 Each guard takes paths (``--paths``) or a lane (``--lane``) so a lane checks only its
-own files, and prints one line per finding: ``path:line: RULE: detail``.
+own files, and prints one line per finding: ``path:line: RULE: detail``. Under a finding a
+table row would clear, it prints that row and its file (``rf_switch_guards_rows.py``).
 """
 
 from __future__ import annotations
@@ -52,7 +53,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Callable, Iterable, Iterator, Sequence
@@ -97,9 +98,12 @@ class Finding:
     line: int
     rule: str
     detail: str
+    #: The row that lists it and the file it goes in (``rf_switch_guards_rows``), or empty.
+    add: str = ""
 
     def __str__(self) -> str:
-        return f"{self.path}:{self.line}: {self.rule}: {self.detail}"
+        said = f"{self.path}:{self.line}: {self.rule}: {self.detail}"
+        return f"{said}\n{self.add}" if self.add else said
 
 
 def module_of(rel: str) -> str:
@@ -370,6 +374,7 @@ def scan_switch_reads(
                     line,
                     "G1-not-a-seam",
                     f"{what} read in {module}:{qual}, not on SWITCH_SEAMS",
+                    _rows.seam_hint(module, qual),
                 )
             )
     return sorted(out, key=lambda f: f.line)
@@ -642,7 +647,11 @@ def judge_off_start(
         extra = loaded - set(base_loaded) - allowed
         out += [
             Finding(
-                m, 0, "G2-new-off", "loaded off at the head, not by main, not on OFF_LOAD_ALLOWED"
+                m,
+                0,
+                "G2-new-off",
+                "loaded off at the head, not by main, not on OFF_LOAD_ALLOWED",
+                _rows.off_load_hint(REPO, m),
             )
             for m in sorted(extra)
             if not is_fabric(m)
@@ -676,6 +685,7 @@ def _sibling(name: str) -> ModuleType:
 
 _g3 = _sibling("rf_switch_guards_g3")
 _gm = _sibling("rf_switch_guards_merge")
+_rows = _sibling("rf_switch_guards_rows")
 _git_env, MAIN_COPY_SUFFIX, RUN_ARTIFACT = _g3._git_env, _g3.MAIN_COPY_SUFFIX, _g3.RUN_ARTIFACT
 modified_test_files, runnable_main_tests = _g3.modified_test_files, _g3.runnable_main_tests
 main_copy_name, original_id, failed_ids = _g3.main_copy_name, _g3.original_id, _g3.failed_ids
@@ -915,7 +925,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.lane:
             found = [f for f in found if _report_lane(data, f.path) == args.lane]
         return _report(
-            [Finding(f"src/{f.path.replace('.', '/')}.py", 0, f.rule, f.detail) for f in found],
+            [replace(f, path=f"src/{f.path.replace('.', '/')}.py") for f in found],
             data,
             "Guard 2 off-start",
         )
@@ -943,6 +953,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     for key in _g3.VERDICT_LINES:
         for line in verdict[key]:
             print(f"{key}: {line}")
+    if hint := _rows.guard3_hint(verdict["new"]):
+        print(hint)
     red = main_tests_red(verdict)
     record = {"main": held, "main_why": held_why, "files": files, "pytest_exit": code}
     _g3.write_artifact(out, REPO, {**record, "pytest_args": extra, "verdict": verdict, "red": red})
