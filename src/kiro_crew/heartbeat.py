@@ -421,8 +421,8 @@ class HeartbeatService:
         With the shared clock driving the beats (routing part ``scheduler`` on), from
         ``start()`` until ``stop()``: between beats no task exists to read.
         """
-        if self._clock_mode == "on":
-            return self._started
+        if getattr(self, "_clock_mode", "off") == "on":
+            return getattr(self, "_started", False)
         return self._task is not None and not self._task.done()
 
     def stop(self) -> None:

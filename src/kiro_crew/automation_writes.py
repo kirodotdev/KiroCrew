@@ -29,9 +29,25 @@ PART = "automation"
 F = TypeVar("F", bound=Callable[..., Any])
 
 
+def _mode() -> str:
+    """This part's mode. A tool write runs in a stdio MCP server with no config
+    watcher, so it reads the file when no live snapshot exists; unreadable is off."""
+    from kiro_crew.config import live
+
+    try:
+        cfg = live.snapshot()
+        if cfg is None:
+            from kiro_crew.config.loader import KiroCrewConfig
+
+            cfg = KiroCrewConfig.load()
+    except Exception:
+        return "off"
+    return routing_core.mode(PART, cfg)
+
+
 def route(tool: str, args: Mapping[str, Any], write: Callable[[Mapping[str, Any]], Any]) -> Any:
     """*write(args)*, through the automation model when the part is on."""
-    mode = routing_core.mode(PART)
+    mode = _mode()
     if mode == "on":
         request = request_for(tool, args)
         return AutomationWrites({tool: lambda a: write(args)}).apply(request)

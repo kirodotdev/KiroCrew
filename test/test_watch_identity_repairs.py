@@ -449,9 +449,16 @@ async def test_live_enable_does_not_change_running_off_service(svc, monkeypatch)
     [("off", (), False), ("shadow", (), False), ("on", ("watches",), False), ("on", (), True)],
 )
 def test_watch_id_is_advertised_only_while_watches_is_on(monkeypatch, core, fallback, advertised):
+    from kiro_crew.config import live
+    from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.mcp_tools.control_parts.schemas import schemas
 
     _mode(monkeypatch, core, fallback)
+    # The schema builder reads the config's own routing section (a stdio server has
+    # no watcher and loads the file), so the config it reads carries the mode.
+    cfg = KiroCrewConfig()
+    cfg.routing = RoutingConfig(core=core, fallback=list(fallback))
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
     by_name = {tool["name"]: tool for tool in schemas()}
     for name in ("autonudge_stop", "monitor_stop", "monitor_update"):
         properties = by_name[name]["inputSchema"]["properties"]
@@ -485,9 +492,14 @@ def test_a_process_with_no_config_watcher_reads_the_mode_from_disk(monkeypatch):
     disk = SimpleNamespace(routing=RoutingConfig(core="on", fallback=[]))
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: disk))
     monkeypatch.setattr(routing_core, "routing_of", lambda cfg: cfg.routing)
-    assert routing_core.mode("watches") == "on"
+    from kiro_crew import automation_writes
+
+    # The shared helper never reads the file (a gateway caller must not block on
+    # disk); the stdio readers pass the config they read themselves.
+    assert routing_core.mode("watches") == "off"
     by_name = {tool["name"]: tool for tool in schemas()}
     assert "watch_id" in by_name["monitor_stop"]["inputSchema"]["properties"]
+    assert automation_writes._mode() == "on"
 
 
 @pytest.mark.asyncio

@@ -16,7 +16,6 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from kiro_crew import routing_core
 from kiro_crew.autonudge_judge_phrases import ending_phrase, screen_phrase
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.mcp_tools._limits import _MONITOR_DEFAULT_MAX_CYCLES
@@ -152,7 +151,18 @@ def _watch_id_property() -> dict[str, Any]:
     With ``routing.core`` off (or ``watches`` in ``routing.fallback``) a session holds
     one watch, so the three addressing tools keep today's schema byte for byte.
     """
-    if routing_core.mode("watches") != "on":
+    from kiro_crew.config import live
+
+    try:
+        # The stdio server runs no config watcher, so it reads the file itself, as
+        # the structured-arming preference above does. ``RoutingConfig.mode`` is the
+        # answer ``routing_core.mode`` gives, read without loading that module here.
+        cfg = live.snapshot() or KiroCrewConfig.load()
+        watches_mode = cfg.routing.mode("watches")
+    except Exception:
+        logger.debug("routing config unreadable; watch_id not advertised", exc_info=True)
+        return {}
+    if watches_mode != "on":
         return {}
     return {
         "watch_id": {

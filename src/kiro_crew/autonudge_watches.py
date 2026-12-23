@@ -111,7 +111,7 @@ _PR_URL = re.compile(r"^pr:https?://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)/?
 def canonical_watch_id(watch_id: str) -> str:
     """*watch_id* with a GitHub PR URL written as ``pr:owner/repo#n``, the form the
     tools advertise; any other id unchanged. Used only to compare ids."""
-    match = _PR_URL.match(str(watch_id or "").strip())
+    match = _PR_URL.fullmatch(str(watch_id or "").strip())
     if match is None:
         return str(watch_id or "").strip()
     owner, repo, number = match.groups()

@@ -18,6 +18,7 @@ import pytest
 
 import kiro_crew.event_handlers as handlers_pkg
 from kiro_crew.event_core import EVENT_VERSION, Event, EventRouter, Handler, NullRuntime, Outcome
+from kiro_crew.testing.wait import await_until
 
 MODULES = sorted(
     f"{handlers_pkg.__name__}.{info.name}" for info in pkgutil.iter_modules(handlers_pkg.__path__)
@@ -118,7 +119,7 @@ async def test_every_handler_passes_cancellation_through(source) -> None:
     for evt in events:
         started.clear()
         task = asyncio.create_task(registry.resolve(evt).handler.handle(evt, NullRuntime()))
-        await asyncio.wait_for(started.wait(), 5)
+        await await_until(started)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task

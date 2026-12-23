@@ -31,7 +31,6 @@ from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.service.wake_timer import CRON_TIMER_ID
 from kiro_crew.cron_service.store import CronStoreBusy, quarantine_unreadable_store
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
-from kiro_crew.deadline_clock import mode_at_start
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -134,6 +133,8 @@ async def start(self: CronService) -> None:
     # re-runs the crash.
     await asyncio.to_thread(self._apply_loop_stall_breaker)
     # Routing part ``scheduler``, read once per start: a flip applies at the next one.
+    from kiro_crew.deadline_clock import mode_at_start  # lazy: off-mode tools never load it
+
     self._clock_mode = mode_at_start(getattr(self, "deadline_clock", None), "cron")
     self._arm_timer()
     logger.info("Cron service started with %d jobs", len(self._jobs))

@@ -36,7 +36,7 @@ from kiro_crew.deadline_clock import DeadlineClock, DueFanout
 from kiro_crew.event_core import DeferWhenBusy, SkipWhenBusy
 from kiro_crew.heartbeat import HEARTBEAT_TICK_ID, HeartbeatService
 from kiro_crew.testing.clock import ManualClock
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 def _set_mode(monkeypatch: pytest.MonkeyPatch, core: str) -> None:
@@ -133,7 +133,7 @@ async def _cron_timeline(
                 assert left == delays[-1]  # the delay today's timer would wait
                 manual.advance(left)
                 assert clock.fire_due() == 1
-                await asyncio.wait_for(service._timer_task, 10)
+                await await_until(service._timer_task)
         else:
             await async_wait_until(lambda: manual.time() >= end and not service._on_timer_running)
         await _settle_runs(service)
@@ -147,7 +147,7 @@ async def _cron_timeline(
 async def _settle_runs(service: CronService) -> None:
     tasks = [c.task for c in service._claims.values() if c.task is not None]
     if tasks:
-        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 10)
+        await await_until(asyncio.gather(*tasks, return_exceptions=True))
 
 
 @pytest.mark.asyncio
@@ -225,7 +225,7 @@ async def _heartbeat_ticks(monkeypatch: pytest.MonkeyPatch, core: str, tmp_path:
                 assert key == HEARTBEAT_TICK_ID and left == 60
                 manual.advance(left)
                 assert clock.fire_due() == 1
-                await asyncio.wait_for(svc._task, 10)
+                await await_until(svc._task)
         else:
             await async_wait_until(lambda: manual.time() >= end)
     finally:

@@ -783,7 +783,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         schemas,
     )
 if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still served here
-    from kiro_crew import autonudge, session_directive  # noqa: F401
+    from kiro_crew import autonudge  # noqa: F401
+    from kiro_crew import session_directive  # noqa: F401
+    from kiro_crew import autonudge_watches as watches  # noqa: F401
     from kiro_crew.agent_sdk.mcp_problems import MCP_SERVER_WAIT_SECS  # noqa: F401
     from kiro_crew.autonudge_judge import ending_phrase, screen_phrase  # noqa: F401
     from kiro_crew.autonudge_judge_phrases import ungated_cost_phrase  # noqa: F401

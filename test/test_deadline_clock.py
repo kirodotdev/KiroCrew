@@ -14,7 +14,7 @@ from kiro_crew import deadline_clock as dc
 from kiro_crew.deadline_clock import DeadlineClock, DueFanout
 from kiro_crew.event_core import KIND_DUE, DueSink, Event
 from kiro_crew.testing.clock import ManualClock
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 class _Sink:
@@ -141,7 +141,7 @@ async def test_sleep_wakes_when_due_and_cancelling_it_removes_the_key() -> None:
     assert [key for key, _left in clock.pending()] == ["loop:a"]
     manual.advance(30)
     clock.fire_due()
-    await asyncio.wait_for(sleeper, 5)
+    await await_until(sleeper)
 
     parked = asyncio.ensure_future(clock.sleep("loop:b", 30))
     await asyncio.sleep(0)
@@ -285,7 +285,7 @@ async def test_a_sleep_that_raises_raises_into_the_parked_sleeps_it_was_for() ->
     clock.start()
     try:
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(clock.sleep("nap", 10), 5)
+            await await_until(asyncio.ensure_future(clock.sleep("nap", 10)))
         assert clock.pending() == []
         assert clock.running  # the clock itself goes on
     finally:

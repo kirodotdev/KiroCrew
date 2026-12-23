@@ -55,6 +55,9 @@ _EXEMPT: set[str] = {
     "yarl",
     # httpx is optional for quip connector; guarded.
     "httpx",
+    # mcp_types ships as the mcp-types distribution, which mcp==2.3.0 requires
+    # exactly (mcp-types==2.3.0); always present when mcp is.
+    "mcp_types",
 }
 
 # Sub-trees within kiro_crew that are NOT core startup and have their own

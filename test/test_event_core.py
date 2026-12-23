@@ -30,6 +30,7 @@ from kiro_crew.event_core import (
     event,
 )
 from kiro_crew.event_core.adapters import CallableHandler
+from kiro_crew.testing.wait import await_until
 
 
 def _ticks():
@@ -210,7 +211,7 @@ async def test_cancelling_the_caller_cancels_the_handler_and_passes_through() ->
 
     router = _router(Binding("only", _yes, CallableHandler("only", run, arg="job")))
     task = asyncio.create_task(router.dispatch(_evt(job=1)))
-    await asyncio.wait_for(started.wait(), 5)
+    await await_until(started)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
