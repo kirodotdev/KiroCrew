@@ -84,7 +84,7 @@ a terminal:
 3. Run `kirocrew config get agent.codex_external_sandbox`. If it says `false`, run
    `kirocrew config set agent.codex_external_sandbox true`.
 4. Unset `CODEX_CONFIG` and `CODEX_PATH` in the gateway's environment and in `agent.env`, if
-   you set them.
+   you set them. After a change in the gateway's environment, restart the gateway.
 5. Start a new chat.
 
 Under WSL, if the row points under `/mnt/c/`, Crew may be picking up the Windows npm
