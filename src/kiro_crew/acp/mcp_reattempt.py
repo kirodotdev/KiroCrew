@@ -66,6 +66,7 @@ from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeError
 from kiro_crew.acp.transport_errors import is_auth_failure_output
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kas_registry_loopback import LOOPBACK_HOST
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.backend_handshake import INITIALIZE_DEADLINE_REASON
 from kiro_crew.mcp_utils import KIRO_OAUTH_KEY, kiro_entry_client_id
 
@@ -171,6 +172,29 @@ def is_start_timeout_failure(error_message: object) -> bool:
 #: under it; KAS reports a failed connect's ``error.message`` whole, so the cause
 #: that names which never reaches the status entry.
 _FETCH_FAILED = "fetch failed"
+
+
+def is_front_connection_failure(
+    error_message: object, stub_session_token: str, server: str
+) -> bool:
+    """Whether a failed server lost its connection to Crew's loopback HTTP front.
+
+    A stopping gatewayd closes its keep-alive connections, and a POST the engine
+    writes onto one fails with :data:`_FETCH_FAILED`; the next connect waits on the
+    socket the gateway holds and reaches the next daemon. Only for a *server* this
+    session (*stub_session_token*) was granted on the front: an engine-run http
+    server's ``fetch failed`` says nothing about gatewayd. The front runs only with
+    the Runtime Fabric on; off this is always ``False``.
+    """
+    if not runtime_fabric_on():
+        return False
+    if error_message != _FETCH_FAILED:
+        return False
+    from kiro_crew.mcp_gateway import http_session  # noqa: PLC0415
+
+    return http_session.served_on_front(stub_session_token, server)
+
+
 #: What KAS reports for a POST the front answered with an error status and no body, as
 #: it does while it cannot open the session (a restarting daemon, no descriptors left).
 _FRONT_REFUSED = "Error POSTing to endpoint:"
@@ -182,32 +206,24 @@ _SHORTAGE = re.compile(
     r"^MCP gateway at capacity for |^backend gone: |^Connection closed$"
     r"|^spawn .* (?:EAGAIN|EMFILE|ENFILE|ENOMEM)$|named no organization rule for this session within"
 )
+#: :func:`start_reattempt_reason`'s answer for a lost front connection, the one failure
+#: that is over within seconds and so is re-attempted at once (:func:`reattempt_front_now`).
+LOST_FRONT = "lost its front connection starting"
 
 
-def is_front_connection_failure(
-    error_message: object, stub_session_token: str, server: str
-) -> bool:
-    """Whether a failed server lost its connection to Crew's loopback HTTP front.
+def is_passing_shortage(error_message: object, stub_session_token: str, server: str) -> bool:
+    """Whether a failed server's start met a shortage that a later start may not.
 
-    A stopping gatewayd closes its keep-alive connections, and a POST the engine
-    writes onto one fails with :data:`_FETCH_FAILED`; the next connect waits on the
-    socket the gateway holds and reaches the next daemon. A front that cannot open the
-    session yet answers with an empty 503 (:data:`_FRONT_REFUSED`). Only for a *server* this
-    session (*stub_session_token*) was granted on the front: an engine-run http
-    server's ``fetch failed`` says nothing about gatewayd. The front runs only with
-    the Runtime Fabric on; off this is always ``False``.
-
-    A start that met a passing shortage (:data:`_SHORTAGE`) counts too, on whichever
-    path the server runs: one shared engine's death moves dozens of chats at once, so
-    the shortage that killed it would take the server from all of them for good.
+    One shared engine's death moves dozens of chats at once, so the shortage that killed
+    it (no process or descriptor left, gatewayd's breaker open) would take the server from
+    all of them for good. The front's empty refusal (:data:`_FRONT_REFUSED`) counts only
+    for a *server* this session was granted there. Off this is always ``False``.
     """
-    if not runtime_fabric_on():
-        return False
-    if not isinstance(error_message, str):
+    if not runtime_fabric_on() or not isinstance(error_message, str):
         return False
     if _SHORTAGE.search(error_message) is not None:
         return True
-    if error_message != _FETCH_FAILED and error_message.strip() != _FRONT_REFUSED:
+    if error_message.strip() != _FRONT_REFUSED:
         return False
     from kiro_crew.mcp_gateway import http_session  # noqa: PLC0415
 
@@ -215,15 +231,54 @@ def is_front_connection_failure(
 
 
 def start_reattempt_reason(error_message: object, handle: Any, server: str) -> str:
-    """Why a failed start may be re-attempted, as the readiness barrier logs it, or ``""``."""
+    """Why a failed start may be re-attempted, as the barrier's log line says, or ``""``."""
     if is_start_timeout_failure(error_message):
         return "timed out starting"
     if not runtime_fabric_on():
         return ""
     token = getattr(handle, "stub_session_token", "") or ""
     if is_front_connection_failure(error_message, token, server):
-        return "lost its connection starting"
+        return LOST_FRONT
+    if is_passing_shortage(error_message, token, server):
+        return "met a passing shortage starting"
     return ""
+
+
+def reattempt_front_now(handle: Any, names: list[str]) -> None:
+    """Connect *names* again at once: servers whose front connection closed under the connect.
+
+    A gatewayd restart is over within seconds and the reconnect waits for the next daemon,
+    so these need not wait for the next turn start. Each attempt counts in the session's
+    per-server budget (:data:`MAX_ATTEMPTS`). A server of Crew's own is left out: the
+    readiness barrier re-attempts it, and a reset already under way would refuse the
+    barrier's. One the runtime refuses now stays waiting for the next turn start.
+    """
+    if not names or not handle._session_id:
+        return
+    begin = getattr(handle._runtime, "begin_mcp_reattempt", None)
+    if begin is None:
+        return
+    from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text  # noqa: PLC0415
+
+    session_id = handle._session_id
+    if (report := getattr(handle, "_mcp_report", None)) is not None:
+        # The chat waits for these instead of being told they failed (``mcp_problems``).
+        running: set[tuple[str, str]] = getattr(handle._runtime, "_mcp_reattempts", set())
+        report.reconnecting = lambda name: (session_id, name) in running
+    for name in names:
+        attempts = handle._mcp_reattempt_counts.get(name, 0)
+        if name in KIROCREW_BIN_MCP_SERVERS or attempts >= MAX_ATTEMPTS:
+            continue
+        if not begin(handle._session_id, name):
+            continue
+        # A failed entry the host sent before it acts on the reset is the old failure.
+        handle._mcp_reattempt_phase[name] = "sent"
+        handle._mcp_reattempt_counts[name] = attempts + 1
+        logger.info(
+            "MCP server %s on %s lost its front connection starting; re-attempting it now",
+            sanitize_sink_text(name, NAME_CAP),
+            handle._session_id,
+        )
 
 
 #: How the legacy SSE transport reports a stream request answered with anything but

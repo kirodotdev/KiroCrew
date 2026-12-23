@@ -20,7 +20,7 @@ import pytest
 import pytest_asyncio
 from mcp_http_front_helpers import hold, release
 
-from kiro_crew.mcp_gateway import http_front
+from kiro_crew.mcp_gateway import http_front, http_rule
 from kiro_crew.testing.wait import async_wait_until, finished
 
 TOKEN = "d" * 64
@@ -51,6 +51,8 @@ class _Daemon:
 
     def __init__(self) -> None:
         self.release = asyncio.Event()
+        #: A connection waits for its backend until released, then is closed with no verdict.
+        self.hold_starts = False
         self.held = asyncio.Event()
         self.stop_event = asyncio.Event()
         self.task: asyncio.Task[None] | None = None
@@ -62,6 +64,11 @@ class _Daemon:
         json.loads(await reader.readline())
         writer.write(b'{"type":"registered"}\n')
         json.loads(await reader.readline())
+        if self.hold_starts:
+            self.held.set()
+            await self.release.wait()
+            writer.close()
+            return
         writer.write(b'{"type":"ready"}\n')
         await writer.drain()
         while line := await reader.readline():
@@ -131,13 +138,30 @@ def _url(d: _Daemon) -> str:
     return f"http://127.0.0.1:{d.port}/mcp/kirocrew-core"
 
 
-async def _session(http: aiohttp.ClientSession, d: _Daemon) -> dict[str, str]:
+_AUTH = {"Authorization": f"Bearer {TOKEN}"}
+_INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+
+#: How the front serves the grant's server: one backend for every chat, or one copy per chat.
+served = pytest.mark.parametrize("per_chat", [False, True], ids=["shared", "per_chat"])
+
+
+def _grant(per_chat: bool = False) -> http_front._Grant:
     assert http_front.apply_grant(_grant_frame(), os.getpid(), os.getpid())["type"] == (
         "http-granted"
     )
-    auth = {"Authorization": f"Bearer {TOKEN}"}
-    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
-    async with http.post(_url(d), json=init, headers=auth) as resp:
+    grant = http_front._GRANTS[http_front.token_digest(TOKEN)]
+    if per_chat:
+        keys = ("copy-of-drain", f"record-of-{os.environ['KIROCREW_HOME']}", object())
+        grant.per_chat["kirocrew-core"] = keys
+    return grant
+
+
+async def _session(
+    http: aiohttp.ClientSession, d: _Daemon, per_chat: bool = False
+) -> dict[str, str]:
+    _grant(per_chat)
+    auth = _AUTH
+    async with http.post(_url(d), json=_INIT, headers=auth) as resp:
         assert resp.status == 200
         return {**auth, "Mcp-Session-Id": resp.headers["Mcp-Session-Id"]}
 
@@ -171,13 +195,16 @@ async def test_a_call_that_finishes_inside_the_drain_returns_its_real_result(dae
         await finished(daemon.task, "the clean stop")
 
 
+@served
 @pytest.mark.asyncio
-async def test_a_call_that_outlasts_the_drain_gets_the_ended_sessions_error(daemon, monkeypatch):
+async def test_a_call_that_outlasts_the_drain_gets_the_ended_sessions_error(
+    daemon, monkeypatch, per_chat
+):
     from kiro_crew.mcp_gateway import gatewayd as gw
 
     monkeypatch.setattr(gw, "_SHUTDOWN_DRAIN_SECS", 0.0)
     async with aiohttp.ClientSession() as http:
-        headers = await _session(http, daemon)
+        headers = await _session(http, daemon, per_chat)
         call = asyncio.ensure_future(_held_call(http, daemon, headers))
         await finished(daemon.held.wait(), "the call reaching its server")
         daemon.stop_event.set()
@@ -229,3 +256,93 @@ async def test_a_stop_with_nothing_in_flight_and_an_idle_stream_open_is_prompt(d
         daemon.stop_event.set()
         await finished(daemon.task, "the clean stop")
         events.release()
+
+
+async def _closed_unanswered(call: Any, d: _Daemon) -> None:
+    """The engine reads this as ``fetch failed`` and connects again; an error ends its connect."""
+    with pytest.raises(aiohttp.ServerDisconnectedError):
+        await finished(call, "the request's end")
+    await finished(d.task, "the clean stop")
+
+
+@served
+@pytest.mark.asyncio
+async def test_a_list_the_stop_cuts_is_closed_unanswered(daemon, monkeypatch, per_chat):
+    """Also one held past the plain-JSON wait: a stream cut later is answered with an error."""
+    from kiro_crew.mcp_gateway import gatewayd as gw
+
+    monkeypatch.setattr(gw, "_SHUTDOWN_DRAIN_SECS", 0.0)
+    monkeypatch.setattr(http_front, "_ANSWER_AS_JSON_SECS", 0.0)
+    async with aiohttp.ClientSession() as http:
+        headers = await _session(http, daemon, per_chat)
+        ask = {"jsonrpc": "2.0", "id": 8, "method": "tools/list", "params": {"name": "hold"}}
+        call = asyncio.ensure_future(http.post(_url(daemon), json=ask, headers=headers))
+        await finished(daemon.held.wait(), "the list reaching its server")
+        daemon.stop_event.set()
+        await _closed_unanswered(call, daemon)
+
+
+@served
+@pytest.mark.parametrize("ended_by", ["the_closed_gate", "the_drains_end"])
+@pytest.mark.asyncio
+async def test_an_initialize_waiting_for_its_backend_is_closed_unanswered(
+    daemon, monkeypatch, per_chat, ended_by
+):
+    from kiro_crew.mcp_gateway import gatewayd as gw
+
+    if ended_by == "the_drains_end":
+        monkeypatch.setattr(gw, "_SHUTDOWN_DRAIN_SECS", 0.0)
+    daemon.hold_starts = True
+    async with aiohttp.ClientSession() as http:
+        _grant(per_chat)
+        call = asyncio.ensure_future(http.post(_url(daemon), json=_INIT, headers=_AUTH))
+        await finished(daemon.held.wait(), "the start waiting for its backend")
+        await _stop_begun(daemon)
+        if ended_by == "the_closed_gate":
+            daemon.release.set()
+        await _closed_unanswered(call, daemon)
+
+
+class _Waited(asyncio.Event):
+    """An event that says when something waits for it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waiting = asyncio.Event()
+
+    async def wait(self) -> bool:
+        self.waiting.set()
+        return await super().wait()
+
+
+@pytest.mark.asyncio
+async def test_an_initialize_waiting_for_the_sessions_rule_is_closed_unanswered(daemon):
+    """The stop ends its grant before the verdict came: the next daemon has it, not a refusal."""
+    async with aiohttp.ClientSession() as http:
+        grant = _grant()
+        grant.registers["memory"] = {"type": "register", "server_name": "memory"}
+        assert grant.rule == http_rule.PENDING
+        grant.rule_known = waited = _Waited()
+        url = _url(daemon).replace("kirocrew-core", "memory")
+        call = asyncio.ensure_future(http.post(url, json=_INIT, headers=_AUTH))
+        await finished(waited.waiting.wait(), "the wait for the rule")
+        daemon.stop_event.set()
+        await _closed_unanswered(call, daemon)
+
+
+@pytest.mark.asyncio
+async def test_the_front_stops_taking_work_before_the_spawn_gate_closes(daemon, monkeypatch):
+    """So a connect the closed gate meets is left for the next daemon, not refused."""
+    from kiro_crew.mcp_gateway.admission import Admission
+
+    seen: list[bool] = []
+    real_close = Admission.close
+
+    async def _close(self: Admission) -> None:
+        seen.append(http_front.stopping())
+        await real_close(self)
+
+    monkeypatch.setattr(Admission, "close", _close)
+    daemon.stop_event.set()
+    await finished(daemon.task, "the clean stop")
+    assert seen == [True]

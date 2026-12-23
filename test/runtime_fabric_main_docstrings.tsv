@@ -77,6 +77,7 @@ src/kiro_crew/mate_capability_catalog.py	_lookup_names
 src/kiro_crew/mate_capability_catalog.py	lookup
 src/kiro_crew/mcp_gateway/abort.py	build_abort_frame
 src/kiro_crew/mcp_gateway/backend.py	spawn_backend
+src/kiro_crew/mcp_gateway/backend_liveness.py	<module>
 src/kiro_crew/mcp_gateway/backend_record.py	<module>
 src/kiro_crew/mcp_gateway/claim.py	replay_claims
 src/kiro_crew/mcp_gateway/claim.py	send_claim

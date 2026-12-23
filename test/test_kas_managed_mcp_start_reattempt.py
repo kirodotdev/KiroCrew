@@ -380,9 +380,19 @@ def is_front_connection_failure(error: object, token: str, server: str) -> bool:
     return mcp_reattempt.is_front_connection_failure(error, token, server)
 
 
-def test_fetch_failed_on_a_front_server_qualifies(granted):
+def is_passing_shortage(error: object, server: str) -> bool:
+    from kiro_crew.acp import mcp_reattempt
+
+    return mcp_reattempt.is_passing_shortage(error, _TOKEN, server)
+
+
+@pytest.mark.parametrize("error", ["Error POSTing to endpoint: ", "Error POSTing to endpoint:"])
+def test_the_fronts_empty_refusal_is_a_shortage_only_on_a_front_server(granted, error):
     granted("kirocrew-cron")
-    assert is_front_connection_failure(_FETCH_FAILED, _TOKEN, "kirocrew-cron") is True
+    assert is_passing_shortage(error, "kirocrew-cron") is True
+    assert is_passing_shortage(error, "github") is False
+    refused = error + '{"error": "unavailable"}'  # a server's own answer says why
+    assert is_passing_shortage(refused, "kirocrew-cron") is False
 
 
 @pytest.mark.parametrize(
@@ -400,9 +410,9 @@ def test_a_start_that_met_a_passing_shortage_qualifies_on_any_path(granted, erro
     from kiro_crew.acp import mcp_reattempt
 
     granted()  # nothing on the front: the server runs as a stub or on its own
-    assert is_front_connection_failure(error, _TOKEN, "github") is True
+    assert is_passing_shortage(error, "github") is True
     monkeypatch.setattr(mcp_reattempt, "runtime_fabric_on", lambda: False)
-    assert mcp_reattempt.is_front_connection_failure(error, _TOKEN, "github") is False
+    assert is_passing_shortage(error, "github") is False
 
 
 @pytest.mark.parametrize(
@@ -410,16 +420,12 @@ def test_a_start_that_met_a_passing_shortage_qualifies_on_any_path(granted, erro
 )
 def test_a_fault_of_the_server_itself_is_left_alone(granted, error):
     granted()
-    assert is_front_connection_failure(error, _TOKEN, "github") is False
+    assert is_passing_shortage(error, "github") is False
 
 
-@pytest.mark.parametrize("error", ["Error POSTing to endpoint: ", "Error POSTing to endpoint:"])
-def test_the_fronts_empty_refusal_qualifies_only_on_a_front_server(granted, error):
+def test_fetch_failed_on_a_front_server_qualifies(granted):
     granted("kirocrew-cron")
-    assert is_front_connection_failure(error, _TOKEN, "kirocrew-cron") is True
-    assert is_front_connection_failure(error, _TOKEN, "github") is False
-    refused = error + '{"error": "unavailable"}'  # a server's own answer says why
-    assert is_front_connection_failure(refused, _TOKEN, "kirocrew-cron") is False
+    assert is_front_connection_failure(_FETCH_FAILED, _TOKEN, "kirocrew-cron") is True
 
 
 @pytest.mark.parametrize(
@@ -551,7 +557,7 @@ async def test_fetch_failed_on_a_server_not_served_on_the_front_fails_the_start(
     ("error", "why"),
     [
         (_GATEWAY_DEADLINE, "timed out starting"),
-        (_FETCH_FAILED, "lost its connection starting"),
+        (_FETCH_FAILED, "lost its front connection starting"),
     ],
 )
 async def test_the_reattempt_log_line_names_the_rule_that_fired(granted, caplog, error, why):

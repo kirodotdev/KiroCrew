@@ -904,9 +904,9 @@ function createGatewaySupervisor({
       resolve(false);
       return;
     }
-    // The gateway owns its data root. Create it before deriving the redirected
-    // bytecode cache, honoring an explicit KIROCREW_HOME without touching the
-    // deprecated legacy directory on a clean install.
+    // The gateway owns its data root. Create it, honoring an explicit
+    // KIROCREW_HOME without touching the deprecated legacy directory on a clean
+    // install.
     const kirocrewDir = processObj.env.KIROCREW_HOME || canonicalHome();
     try {
       fs.mkdirSync(kirocrewDir, { recursive: true, mode: 0o700 });
@@ -1072,11 +1072,7 @@ function createGatewaySupervisor({
         ...bundledKasEnvironment(fs, path, processObj.resourcesPath, {
           log: glog,
         }),
-        ...gatewayBytecodeEnvironment(
-          processObj.platform,
-          path.join(kirocrewDir, "cache", "pycache"),
-          app.isPackaged,
-        ),
+        ...gatewayBytecodeEnvironment(processObj.platform, app.isPackaged),
       }, { bundled, platform: processObj.platform, discoverProxyEnv: discoverGatewayProxyEnv }),
     });
     setOwnedChild(child);

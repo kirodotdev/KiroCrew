@@ -27,6 +27,11 @@ because several sessions share the copy's one connection. A start that fails ans
 that call with a JSON-RPC error naming the failure; the server stays listed, and the
 next start is tried only after a delay that doubles per failure (bounded).
 
+A copy that ends by itself (it crashed, or was killed) after a request that can hold state
+loses that state. The next such call of each session that made one is answered that it is
+gone, and is not run; the call after it runs on the new copy. A call the end cut says so in
+its own answer.
+
 A request the copy's server sends (an elicitation, a sampling request) reaches one
 session, under an id of the copy's own, and is kept under the server's generation and
 its own id (:meth:`PerChatCopy._ask`). The generation moves on each time the server
@@ -47,7 +52,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
 
 from kiro_crew import kas_mcp_lazy
-from kiro_crew.mcp_gateway import per_chat_record
+from kiro_crew.mcp_gateway import per_chat_record, resource_holder
 from kiro_crew.mcp_gateway.backend_leases import (
     _RESOURCE_SUBSCRIPTIONS_MAX_PER_STUB,
     RESOURCE_URI_MAX_LEN,
@@ -61,6 +66,7 @@ from kiro_crew.mcp_gateway.http_front_events import (
     is_ask,
     sized,
 )
+from kiro_crew.mcp_gateway.http_front_stop import leaves_to_next_daemon, stopping
 from kiro_crew.mcp_gateway.http_front_stream import OUTCOME_UNKNOWN
 from kiro_crew.mcp_gateway.resource_holder import (
     _DAEMON_ERROR_CODE,
@@ -80,6 +86,11 @@ _LIST_CHANGED = {
 #: Lists a copy keeps the digest of its chat's answer to, the oldest dropped first: as
 #: many as one record keeps answers.
 _MAX_GIVEN_LISTS = per_chat_record.MAX_LISTS
+#: What a call reads once after its chat's copy ended with state in it.
+STATE_GONE = (
+    "Anything it held for this chat (an open page, a login, variables) is gone: "
+    "check its state before you go on."
+)
 #: The longest a failed start waits before the next one is tried.
 _MAX_RETRY_DELAY_SECS = 60.0
 #: How long a start waits in all for the server's answers to what it asks for itself.
@@ -94,6 +105,12 @@ _INTERNAL_ERROR = -32603
 #: asked before one is void. A "restarted mid-call" answer is written after the
 #: replacement runs, so it may follow that server's own first requests.
 _SERVER_LOST_PREFIXES = (_GONE_PREFIX, _REPLACED_PREFIX)
+
+#: The daemon's answer to a request it did not send on, because the copy's process had ended
+#: before it and was replaced (``daemon.connection``).
+NOT_RUN_PREFIX = "backend replaced before this call, which was not run: "
+#: The daemon's answer to a call whose backend ended under it, once the next one runs.
+_RESTARTED_PREFIX = resource_holder._RESTARTED_PREFIX
 
 #: copy key -> the chat's copy.
 _COPIES: dict[str, "PerChatCopy"] = {}
@@ -175,16 +192,32 @@ def _error(req_id: Any, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": _INTERNAL_ERROR, "message": message}}
 
 
+def _unserved(msg: dict[str, Any], why: str) -> dict[str, Any]:
+    """The error for *msg*, which its server did not answer.
+
+    Raises ``ConnectionError`` instead for a request of the engine's connect while the
+    daemon stops: the front then closes the connection unanswered, and the engine
+    connects again to the next daemon (``http_front._answer``, as for a shared server).
+    """
+    if leaves_to_next_daemon(msg.get("method")):
+        raise ConnectionError(why)
+    return _error(msg.get("id"), why)
+
+
 def server_lost(reply: dict[str, Any]) -> bool:
     """Whether *reply* is the daemon's answer that the backend under the connection ended."""
+    return "method" not in reply and _daemon_says(reply, *_SERVER_LOST_PREFIXES)
+
+
+def _daemon_says(reply: dict[str, Any], *prefixes: str) -> bool:
+    """Whether *reply* is an error the daemon wrote that starts with one of *prefixes*."""
     error = reply.get("error")
     message = error.get("message") if isinstance(error, dict) else None
     return (
-        "method" not in reply
-        and isinstance(error, dict)
+        isinstance(error, dict)
         and error.get("code") == _DAEMON_ERROR_CODE
         and isinstance(message, str)
-        and message.startswith(_SERVER_LOST_PREFIXES)
+        and message.startswith(prefixes)
     )
 
 
@@ -364,6 +397,7 @@ class PerChatCopy:
             now = time.monotonic()
             if now < self._retry_at:
                 return self._last_failure
+            self._note_state_lost()
             virtual, serve = open_virtual()
             self._starting = virtual
             try:
@@ -590,7 +624,10 @@ class PerChatCopy:
         to a ping sent behind a closed session's cancels clears those calls; any other
         answer names a request nothing waits for and reaches no session.
         """
-        if server_lost(reply):
+        if _daemon_says(reply, NOT_RUN_PREFIX):
+            self._note_state_lost()  # a notification found the copy's process ended
+        elif server_lost(reply):
+            self._note_state_lost()
             self._new_server("the MCP server ended")
             return
         self.settle_left(reply.get("id"))
@@ -805,21 +842,24 @@ class PerChatCopy:
                 session.outstanding.pop(inner, None)
 
     async def _forward(
-        self, session: "PerChatSession", msg: dict[str, Any], inner: str
+        self, session: "PerChatSession", msg: dict[str, Any], inner: str, resent: bool = False
     ) -> dict[str, Any]:
         failure = await self._ensure(session.open_virtual, session.admit)
         if inner not in session.unsent:
-            return _error(msg.get("id"), "request cancelled")
+            return _unserved(msg, "request cancelled")
         session.unsent.discard(inner)
         if failure is not None:
-            return _error(msg.get("id"), failure)
+            return _unserved(msg, failure)
         if self.closed:
-            return _error(msg.get("id"), "the chat's session ended")
+            return _unserved(msg, "the chat's session ended")
         virtual = self.virtual
         if virtual is None or virtual.closed:
-            return _error(msg.get("id"), f"the MCP server {self.server!r} ended mid-call")
+            return _unserved(msg, f"the MCP server {self.server!r} ended mid-call")
         method = str(msg.get("method"))
-        if method not in kas_mcp_lazy.STATELESS_REQUESTS:
+        stateful = method not in kas_mcp_lazy.STATELESS_REQUESTS
+        if stateful:
+            if session.state_lost:
+                return self._state_lost_answer(session, msg)
             self.pinned = True
         held_before = session in self._subscribers.get(_uri(msg) or "", ())
         if method in (_SUBSCRIBE, _UNSUBSCRIBE) and self._shared_subscription(session, msg):
@@ -841,7 +881,11 @@ class PerChatCopy:
             reply = await virtual.request(out)
         except ConnectionError:
             lost = f"the MCP server {self.server!r} ended mid-call, so {OUTCOME_UNKNOWN}"
-            return _error(msg.get("id"), lost)
+            self._note_state_lost()
+            if stateful and session.state_lost:
+                session.state_lost = False  # said here
+                lost = f"{lost}. {STATE_GONE}"
+            return _unserved(msg, lost)
         except asyncio.CancelledError:
             if not session.closed:
                 self._left[inner] = session
@@ -851,6 +895,21 @@ class PerChatCopy:
                 callers.pop(inner, None)
             self._progress_to.pop(named, None)
             self.last_activity = time.monotonic()
+        if _daemon_says(reply, NOT_RUN_PREFIX, _RESTARTED_PREFIX, *_SERVER_LOST_PREFIXES):
+            self._note_state_lost()
+            if _daemon_says(reply, NOT_RUN_PREFIX):
+                if stateful and session.state_lost:
+                    return self._state_lost_answer(session, msg)
+                if self.running and not resent:
+                    # Nothing of this session's is gone: the new process takes it.
+                    session.unsent.add(inner)
+                    return await self._forward(session, msg, inner, resent=True)
+            elif stateful and session.state_lost:
+                session.state_lost = False  # said here
+                said = f"{reply['error']['message']}. {STATE_GONE}"
+                reply = dict(reply, error=dict(reply["error"], message=said))
+        elif stateful:
+            session.stateful = True
         if method in _LIST_METHODS:
             digest = _list_digest(reply)
             if digest is not None:
@@ -863,6 +922,21 @@ class PerChatCopy:
             params = msg.get("params")
             self.log_level = params.get("level") if isinstance(params, dict) else None
         return dict(reply, id=msg.get("id"))
+
+    def _note_state_lost(self) -> None:
+        """The copy's process ended: each session with a call that ran on it is owed one notice.
+
+        A session it only answered a handshake or lists had nothing there to lose.
+        """
+        for session in self.sessions.values():
+            session.state_lost, session.stateful = session.state_lost or session.stateful, False
+
+    def _state_lost_answer(self, session: "PerChatSession", msg: dict[str, Any]) -> dict[str, Any]:
+        """The first call after the copy ended: not run, and why. The next one runs."""
+        session.state_lost = False
+        logger.info("http_per_chat: %r restarted; its chat is told its state is gone", self.server)
+        said = f"the MCP server {self.server!r} had stopped and was started again. {STATE_GONE}"
+        return _error(msg.get("id"), f"{said} This call was not run.")
 
     def idle_stop_due(self, now: float) -> bool:
         """The launcher's rule (``kas_mcp_lazy.LazyServer.idle_stop_due``) for a copy."""
@@ -1095,6 +1169,11 @@ class PerChatSession:
         #: Those of them still waiting for the copy to start, not sent yet: a cancel or
         #: the close takes one off, and it never is (:meth:`PerChatCopy.forward`).
         self.unsent: set[str] = set()
+        #: Whether a call of this session that can hold state ran on the copy now running,
+        #: and whether that copy ended since with this session not told
+        #: (:meth:`PerChatCopy._note_state_lost`).
+        self.stateful = False
+        self.state_lost = False
         self.closed = False
         #: Set by :meth:`close`: wakes this session's GET streams (``http_front._next_event``).
         self.ended = asyncio.Event()
@@ -1115,9 +1194,7 @@ class PerChatSession:
         """Queue *msg*; the server requests a full queue dropped for it, for the caller to refuse."""
         if self.closed:
             return []
-        dropped = self.events.make_room(msg)
-        self.events.put_nowait(msg)
-        return [frame for frame in dropped if is_ask(frame)]
+        return [frame for frame in self.events.admit(msg) if is_ask(frame)]
 
     def _refuse_dropped(self, dropped: dict[str, Any], why: str) -> None:
         """Answer *dropped* when it is a server request, which this session's client never saw."""
@@ -1169,7 +1246,7 @@ class PerChatSession:
         if answered is not None:
             return answered
         failure = await self.copy._ensure(self.open_virtual, self.admit)
-        if failure is not None and self.copy._failures == 1:
+        if failure is not None and self.copy._failures == 1 and not stopping():
             # A first start lost (a config save between its sandbox pass and pin):
             # the engine drops a server whose handshake fails, so wait for the
             # copy's own next start, already scheduled, before answering.
@@ -1177,14 +1254,14 @@ class PerChatSession:
             while (left := due - time.monotonic()) > 0:
                 await asyncio.sleep(left)  # a timer may fire up to the clock's grain early
             if self.closed:
-                return _error(msg.get("id"), "the chat's session ended")
+                return _unserved(msg, "the chat's session ended")
             failure = await self.copy._ensure(self.open_virtual, self.admit)
         if failure is not None:
-            return _error(msg.get("id"), failure)
+            return _unserved(msg, failure)
         answered = await self.copy.answer_from_record(msg)
         if answered is not None:
             return answered
-        return _error(msg.get("id"), f"the MCP server {self.server!r} gave no handshake answer")
+        return _unserved(msg, f"the MCP server {self.server!r} gave no handshake answer")
 
     async def send(self, msg: dict[str, Any]) -> None:
         if "method" not in msg:

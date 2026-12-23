@@ -10,6 +10,13 @@ connections, its backends' pipes and its logs. Shares of the soft limit:
 * a pair opens only while the two stay at five eighths, so an engine whose sessions are
   open can still connect to use them.
 
+Each line leaves a sixteenth of the limit (an eighth of the connections) for a session a
+person started, or a conductor's: a background one (a worker, a schedule) stops short of
+it. A grant names whose session it is (``caller.origin``), so a background grant is
+refused at its own line and keeps its stubs. A connection does not say whose it is until
+its first request, so one accepted past the background line is noted and closed there when
+that request is not a person's (:func:`turn_away_late`), as one past the cap is at once.
+
 A pair is reserved in the step that opens it (:func:`open_pair`) and each end is given
 back when its socket closes, or is collected unclosed, whichever path ended the session.
 Where no limit can be read (unlimited, Windows, a failed read) pairs have no bound.
@@ -21,6 +28,8 @@ at call time so a test's patch there reaches this code.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import errno
 import logging
 import socket
@@ -28,14 +37,26 @@ import time
 import weakref
 from typing import Any
 
+from kiro_crew.mcp_caller import ORIGINS
+
 logger = logging.getLogger("kiro_crew.mcp_gateway.http_front")
 
 #: The connections the listener holds at once where no descriptor limit can be read.
 _MIN_CONNECTIONS = 1024
 #: Descriptors one session's pair holds.
 _PAIR = 2
+#: How long a session waits for a pair while none fits: under the 30 s an engine gives a
+#: server to connect. Nothing says when one fits (the limit itself may be raised), so it looks.
+ROOM_WAIT_SECS = 25.0
+_ROOM_POLL_SECS = 0.25
 #: The pair ends open now, in one cell.
 _HELD = [0]
+#: Connections accepted past the background line, until their first request.
+_LATE: set[Any] = set()
+_BACKGROUND_FULL = (
+    "http MCP front refused a background session: its %d descriptors in use reach the share "
+    "kept for people; raise ulimit -n"
+)
 _FULL = "http MCP front refused: its %d descriptors in use fill its budget; raise ulimit -n"
 
 
@@ -83,10 +104,38 @@ def _connections() -> int:
     return len(getattr(server, "_connections", ()))
 
 
-def room_for_pairs(count: int) -> bool:
-    """Whether *count* more sessions' pairs fit the budget now. Reserves nothing."""
+def room_for_pairs(count: int, background: bool = False) -> bool:
+    """Whether *count* more sessions' pairs fit the budget now. Reserves nothing.
+
+    A *background* session's stop a sixteenth of the limit sooner.
+    """
     soft = _soft_limit()
-    return soft <= 0 or _connections() + _HELD[0] + _PAIR * count <= soft * 5 // 8
+    line = soft * 9 // 16 if background else soft * 5 // 8
+    return soft <= 0 or _connections() + _HELD[0] + _PAIR * count <= line
+
+
+def is_background(grant: Any) -> bool:
+    """Whether no person waits on *grant*'s session: neither theirs nor a conductor's."""
+    return getattr(getattr(grant, "caller", None), "origin", "") not in ORIGINS
+
+
+def turn_away_late(request: Any, grant: Any) -> None:
+    """Close *request*'s connection if it came past the background line and is not a person's.
+
+    Judged once, at the connection's first request: from there it is that session's.
+    """
+    handler = getattr(request, "protocol", None)
+    if handler is None or handler not in _LATE:
+        return
+    _LATE.discard(handler)
+    if not is_background(grant):
+        return
+    from aiohttp import web
+
+    _warn(_BACKGROUND_FULL, _connections() + _HELD[0])
+    if request.transport is not None:
+        request.transport.close()
+    raise web.HTTPServiceUnavailable()
 
 
 def open_pair() -> tuple[socket.socket, socket.socket]:
@@ -100,6 +149,27 @@ def open_pair() -> tuple[socket.socket, socket.socket]:
         raise OSError(errno.EMFILE, "the http MCP front's descriptor budget is used up")
     mine, theirs = socket.socketpair()
     return _PairEnd(mine), _PairEnd(theirs)
+
+
+async def pair_when_room(ended: asyncio.Event) -> tuple[socket.socket, socket.socket]:
+    """:func:`open_pair`, waiting up to :data:`ROOM_WAIT_SECS` for descriptors to come free.
+
+    An engine whose ``initialize`` is refused does not ask for that server again in the
+    chat, so a shortage that passes must not cost the chat its server. *ended* is the
+    session's own close, which ends the wait.
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+
+    by = time.monotonic() + ROOM_WAIT_SECS
+    while True:
+        try:
+            return front.open_pair()
+        except OSError as exc:
+            if exc.errno not in (errno.EMFILE, errno.ENFILE) or time.monotonic() >= by:
+                raise
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(ended.wait(), _ROOM_POLL_SECS)
+            raise ConnectionError("the MCP session is closed")
 
 
 def _warn(line: str, value: int) -> None:
@@ -131,6 +201,9 @@ def _cap_connections(server: Any) -> None:
         elif soft > 0 and held + _HELD[0] > max(1, soft * 3 // 4):
             _warn(_FULL, held + _HELD[0])
         else:
+            _LATE.intersection_update(server._connections)
+            if held > cap - cap // 8 or (soft > 0 and held + _HELD[0] > soft * 11 // 16):
+                _LATE.add(handler)
             return
         transport.close()
 

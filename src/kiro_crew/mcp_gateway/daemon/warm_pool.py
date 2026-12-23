@@ -12,6 +12,7 @@ import asyncio
 import time
 from typing import TYPE_CHECKING, Callable, Optional
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway.admission import Admission
 from kiro_crew.mcp_gateway.backend import Backend
 from kiro_crew.mcp_gateway.daemon import logger
@@ -148,12 +149,17 @@ async def _drain_and_rewarm_on_credential_change(
     next credential change or the top-up sweeper once they idle out.
     """
     try:
-        # First evict truly idle backends (refcount==0) immediately — they
-        # have no in-flight work and can be killed outright.
-        idle_drained = await pool.evict_idle(0.0, include_pinned=True)
-        # Move in-use backends (refcount>0) to the draining list for
-        # blue-green cutover — they finish in-flight work then get reaped.
-        moved = await pool.drain_all_to_bluegreen()
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+            idle_drained, moved = await gatewayd_fabric.drain_for_new_credential(pool)
+        else:
+            # First evict truly idle backends (refcount==0) immediately — they
+            # have no in-flight work and can be killed outright.
+            idle_drained = await pool.evict_idle(0.0, include_pinned=True)
+            # Move in-use backends (refcount>0) to the draining list for
+            # blue-green cutover — they finish in-flight work then get reaped.
+            moved = await pool.drain_all_to_bluegreen()
         logger.info(
             "credential file changed: blue-green cutover — evicted %d idle, "
             "moved %d in-use to draining (deadline=%ds)",

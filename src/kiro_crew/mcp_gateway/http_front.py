@@ -14,10 +14,12 @@ Which servers
 The gateway sends a session's stub entries, and only those, so a grant names a
 person's server only for a session whose own spec declares it. Kiro Crew's own
 are always served. A person's server is served only when the backend it would
-attach to is already up at the grant (``backend_up``, asked without waiting):
-otherwise the session keeps that server's stub, whose own fallback (an exec per
-chat, a typed capacity error) is what a first open that fails needs, and its start
-waits for nothing new. That stub starts the backend, so the next session gets http.
+attach to is up at the grant (``backend_up``). The first session that finds it down
+keeps that server's stub, whose own fallback (an exec per chat, a typed capacity error)
+is what a first open that fails needs. That stub starts the backend, and a grant that
+comes meanwhile waits for it, at most ``http_front_probes.START_WAIT_SECS``. A session
+left on a stub moves to the front once, before a later turn (``http_session.kept_stubs``,
+``acp.front_upgrade_fabric``).
 Nothing here opens a person's server only to start it: an open that never sends an
 ``initialize`` holds a spawn permit for the gate's whole window (30 s), ahead of
 Kiro Crew's own servers a session start waits for.
@@ -54,7 +56,8 @@ Who may call
   (:meth:`_VirtualSession.open`), whatever asked for it: a request, an event stream's
   rejoin, an open ahead of any request, a per-chat copy's start.
   One to Kiro Crew's own servers never waits, and is refused only when the engine could
-  not read the rules.
+  not read the rules. Its own are told by their launch, checked by gatewayd
+  (:func:`_own_servers`), never by the name alone.
 
 After a restart
 ---------------
@@ -67,12 +70,11 @@ each live session again (``regrant`` in the frame).
 
 What a request reaches
 ----------------------
-Each MCP session (``Mcp-Session-Id``) is one virtual stub connection on the same
-handler a stub's socket gets (``gatewayd._handle_connection``),
-so pooling, admission, caller injection and respawn are the stub path's own. Its
-identity is the grant's caller, never anything the request says. A response goes
-back on the ``POST`` that asked for it; a notification or a request from the server
-goes out on the session's ``GET`` event stream.
+Each MCP session (``Mcp-Session-Id``) is one virtual stub connection on the handler a
+stub's socket gets (``gatewayd._handle_connection``), so pooling, admission, caller
+injection and respawn are the stub path's own. Its identity is the grant's caller, never
+anything the request says. A response goes back on the ``POST`` that asked for it; the
+server's own notifications and requests go out on the session's ``GET`` event stream.
 """
 
 from __future__ import annotations
@@ -88,7 +90,7 @@ import secrets
 import socket
 import time
 import uuid
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from typing import Any, Optional
 
 from kiro_crew.mcp_caller import ORIGINS, CallerContext
@@ -102,22 +104,30 @@ from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
     _MIN_CONNECTIONS,
     _cap_connections,
     _connection_cap,
+    is_background,
     open_pair,
+    pair_when_room,
     room_for_pairs,
+    turn_away_late,
 )
 from kiro_crew.mcp_gateway.http_front_events import (
     ID_IN_FLIGHT,
     EventQueue,
     OpenAsks,
+    _not_delivered,
+    _void,
     is_ask,
     sized,
 )
 from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
+    _await_starts,
     _backend_up,
     _kept_per_chat,
     _open_ahead,
     _open_one_ahead,
+    _own_servers,
     _per_chat_keys,
+    _ready,
     _retreated,
     _take_ahead,
 )
@@ -130,7 +140,9 @@ from kiro_crew.mcp_gateway.http_front_stop import (  # noqa: F401
     _sweep_loop,
     apply_revoke,
     begin_stop,
+    leaves_to_next_daemon,
     stop,
+    stopping,
     sweep_gone,
 )
 from kiro_crew.mcp_gateway.http_front_stream import (  # noqa: F401
@@ -140,6 +152,7 @@ from kiro_crew.mcp_gateway.http_front_stream import (  # noqa: F401
     call_event,
 )
 from kiro_crew.mcp_gateway.pool import READ_BUFFER_LIMIT_BYTES
+from kiro_crew.mcp_gateway.stub_connect_fabric import CONNECT_METHODS
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +172,9 @@ _STOP_SECS = 2.0
 _ENSURE_BUDGET_SECS = 600
 #: How often a grant's runtime is checked for still being the same process.
 _PID_RECHECK_SECS = 5.0
+#: The longest a restarted daemon holds requests of unknown tokens, whatever re-grants still
+#: come (:func:`_extend_regrant_window`); past it, a ``401``. 275 sessions took about 20 s.
+_REGRANT_WINDOW_MAX_SECS = 120.0
 #: What one request's line and headers may hold before the token is checked: the
 #: parser buffers them all first. KAS's MCP client sends about 15 headers (undici's
 #: own, ``Authorization``, ``mcp-session-id``, ``mcp-protocol-version``, ``mcp-method``,
@@ -177,9 +193,12 @@ _SSE_KEEPALIVE_SECS = 15.0
 _ANSWER_AS_JSON_SECS = 10.0
 #: The same for a ``tools/call``, sooner: a daemon killed under one not streamed yet
 #: leaves its client a bare "fetch failed", which does not say that it may have run.
-#: The engine's start re-attempt reads that text (``acp.mcp_reattempt``), so the
-#: requests of a session start keep the longer wait.
 _CALL_AS_JSON_SECS = 1.0
+#: The same for a request of an engine's connect (``CONNECT_METHODS``): longer than the
+#: engine's connect timeout (60 s or 120 s) and under its fetch's 300 s. A stream cut by
+#: a restart is answered with an error by the next daemon (``_answer_cut_call``), which
+#: ends the connect; one not begun leaves "fetch failed", and the engine connects again.
+_CONNECT_AS_JSON_SECS = 240.0
 #: Live grants: sha256(token) -> grant, at most one per live KAS session. A grant
 #: ends when its session ends (the gateway's ``http_revoke``) or its KAS process is
 #: gone (:func:`sweep_gone`), so this bounds live sessions, not tokens. A memory
@@ -286,6 +305,9 @@ class _Grant:
         #: arrival; every server that is not Kiro Crew's waits for it (``http_rule``).
         self.rule = http_rule.PENDING
         self.rule_known = asyncio.Event()
+        #: The servers here that are Kiro Crew's own, exempt from that wait: as named, until
+        #: :func:`apply_grant` puts in those whose launch is too (:func:`_own_servers`).
+        self.own: frozenset[str] = http_rule.CREW_NAMES
 
 
 _GRANTS: dict[str, _Grant] = {}
@@ -371,7 +393,8 @@ async def prepare_per_chat(
 ) -> dict[str, Any]:
     """What :func:`apply_grant` needs, read off the loop.
 
-    ``registers`` is each server's Register (:func:`_build_registers`). No
+    ``registers`` is each server's Register (:func:`_build_registers`), ``own`` the
+    servers among them that are Kiro Crew's own (:func:`_own_servers`). No
     ``launch`` (no server is served per chat) unless the owning gateway sent a
     launch this daemon can reproduce (``per_chat_copy.reproducible``). ``secret``
     names the servers whose declared env names a vault secret: those keep their stub.
@@ -381,6 +404,11 @@ async def prepare_per_chat(
     if owner_pid <= 0 or peer_pid != owner_pid:
         return {}
     out: dict[str, Any] = {"registers": await asyncio.to_thread(_build_registers, frame)}
+    out["own"] = await _own_servers(out["registers"])
+    if frame.get("ready") is True:
+        return out
+    if frame.get("regrant") is not True:
+        await _await_starts(out["registers"])
     if "launch" not in frame:
         return out
     launch = per_chat_copy.parse_launch(frame.get("launch"))
@@ -436,6 +464,11 @@ def apply_grant(
     if frame.get("handshakes") is True:
         # What a later daemon needs to rebuild these sessions; the re-grants bring it back.
         return http_front_carry.answer(_GRANTS.values(), frame.get("since"))
+    if frame.get("ready") is True:
+        # A session on stubs asks whether a new grant would serve them; it grants nothing.
+        return _ready(
+            (prepared or {}).get("own", frozenset()), (prepared or {}).get("registers", {})
+        )
     token = frame.get("token")
     pid = frame.get("pid")
     caller_raw = frame.get("caller")
@@ -473,12 +506,19 @@ def apply_grant(
     # *prepared* (a direct, synchronous one) builds them here.
     prepared_registers = (prepared or {}).get("registers")
     built = prepared_registers if prepared_registers is not None else _build_registers(frame)
+    own = frozenset((prepared or {}).get("own", http_rule.CREW_NAMES & set(servers)))
     for name, argv in servers.items():
         if not isinstance(argv, list):
             return {"type": "http-refused", "reason": f"not served over http: {name}"}
         register = built.get(name)
         if register is None:
             return {"type": "http-refused", "reason": f"unusable launch: {name}"}
+        if name in http_rule.CREW_NAMES and name not in own and not rejoin:
+            # Another server under one of Kiro Crew's own names. The gateway and the
+            # engine tell theirs by name, so it stays a stub, which the engine starts
+            # or refuses as on main.
+            stubbed.append(name)
+            continue
         eligible = launch is not None and name not in control_plane and name not in secret
         keys = None
         if name in rejoin_per_chat or (not rejoin and eligible and _kept_per_chat(register)):
@@ -529,11 +569,13 @@ def apply_grant(
             "http grant refused: %d live grants; the session keeps its stubs", len(_GRANTS)
         )
         return {"type": "http-refused", "reason": "full"}
-    if not rejoin and not room_for_pairs(len(registers) - len(per_chat)):
+    pairs = len(registers) - len(per_chat)
+    if not rejoin and not room_for_pairs(pairs, background=is_background(grant)):
         # Its first ``initialize`` would be refused; a stub holds one descriptor here.
         logger.warning("http grant refused: descriptors run short; the session keeps its stubs")
         return {"type": "http-refused", "reason": "full"}
     grant.per_chat = per_chat
+    grant.own = own
     grant.rejoined = rejoin
     grant.key = digest
     http_rule.take_from_frame(grant, frame)
@@ -674,7 +716,7 @@ class _VirtualSession:
             raise ConnectionError(refusal)
         if self.closed:
             raise ConnectionError("the MCP session is closed")
-        mine, theirs = open_pair()
+        mine, theirs = await pair_when_room(self.ended)
         daemon_end: Any = theirs
         try:
             daemon_reader, daemon_writer = await asyncio.open_connection(
@@ -794,9 +836,7 @@ class _VirtualSession:
         """
         refused = False
         for frame in frames:
-            evicted = self.events.make_room(frame)
-            self.events.put_nowait(frame)
-            for old in evicted:
+            for old in self.events.admit(frame):
                 self._refuse_dropped(old, "the client's event queue was full")
                 refused = refused or is_ask(old)
         return refused
@@ -945,25 +985,6 @@ class _VirtualSession:
             writer.write_eof() if half else writer.close()
 
 
-def _not_delivered(server_id: Any, why: str) -> dict[str, Any]:
-    """The answer to a server's request no client will answer."""
-    error = {"code": -32603, "message": f"not delivered: {why}"}
-    return {"jsonrpc": "2.0", "id": server_id, "error": error}
-
-
-def _void(client_ids: list[str]) -> list[dict[str, Any]]:
-    """The cancels that take back questions whose server is gone."""
-    why = "the MCP server ended"
-    return [
-        {
-            "jsonrpc": "2.0",
-            "method": "notifications/cancelled",
-            "params": {"requestId": client_id, "reason": why},
-        }
-        for client_id in client_ids
-    ]
-
-
 def _write_line(writer: asyncio.StreamWriter, frame: dict[str, Any]) -> None:
     with contextlib.suppress(Exception):
         writer.write(json.dumps(frame, separators=(",", ":")).encode("utf-8") + b"\n")
@@ -1045,11 +1066,15 @@ def _extend_regrant_window() -> None:
 
     Each re-grant taken moves its end to one grant frame's timeout from now, so it
     closes at the pass's end or that long after its last re-grant. A first grant does
-    not: no session start can keep it open.
+    not: no session start can keep it open. No re-grant moves the end past
+    :data:`_REGRANT_WINDOW_MAX_SECS` from the front's start.
     """
     from kiro_crew.mcp_gateway import http_session
 
-    _STATE["regrant_until"] = time.monotonic() + http_session._GRANT_TIMEOUT_SECS
+    _STATE["regrant_until"] = min(
+        time.monotonic() + http_session._GRANT_TIMEOUT_SECS,
+        _STATE.get("regrant_last", float("inf")),
+    )
 
 
 def _wake_held(digest: Optional[str] = None) -> None:
@@ -1082,12 +1107,28 @@ def _refuse(request: Any, status: int, grant: Optional[_Grant] = None) -> Any:
         facade._audit_front(
             "mcp-gateway.http-request", "denied", who, _REFUSAL_REASONS[status], f"server={server}"
         )
-    if _STATE.get("stopping") and request.transport is not None:
+    if _STATE.get("stopping"):
+        return _hang_up(request, status)
+    return web.Response(status=status)
+
+
+def _hang_up(request: Any, status: int) -> Any:
+    """Close *request*'s connection with nothing written: its client reads ``fetch failed``."""
+    from aiohttp import web
+
+    if request.transport is not None:
         request.transport.close()  # aiohttp then writes nothing and logs nothing
     return web.Response(status=status)
 
 
 async def _authorized_or_held(request: Any) -> Optional[_Grant]:
+    """:func:`_live_or_held`'s grant; ends a connection past the share kept for people."""
+    grant = await _live_or_held(request)
+    turn_away_late(request, grant)
+    return grant
+
+
+async def _live_or_held(request: Any) -> Optional[_Grant]:
     """:func:`_authorized`, after a restarted daemon's re-grant window for this token.
 
     KAS drops a server for the session when its connect meets a ``401``, so a request
@@ -1216,13 +1257,18 @@ async def _handle_message(
 
     refusal = await http_rule.held_back(grant, server)
     if refusal is not None:
-        if _STATE.get("stopping"):  # the stop's wake, no verdict: the next daemon's to give
+        if stopping():  # the stop's wake, no verdict: the next daemon's to give
             return _refuse(request, 503)
         return http_rule.refused(request, grant, msg, refusal)
     session = grant.sessions.get(session_id) if session_id else None
     if session_id and (session is None or session_id in grant.rebuilding):
         session = await _rejoin(request, grant, server, session_id)
     if session is None:
+        if grant.rejoined and msg.get("method") == "notifications/initialized":
+            # Its ``initialize`` was answered by a daemon already stopping, so the gateway
+            # never heard of this session. A 404 ends the connect; unanswered, as if that
+            # daemon had cut it, the engine connects again (``mcp_reattempt``).
+            return _hang_up(request, 503)
         if session_id or msg.get("method") != "initialize":
             return _refuse(request, 404 if grant in _GRANTS.values() else 401, grant)
         if grant not in _GRANTS.values():
@@ -1238,7 +1284,7 @@ async def _handle_message(
         if not http_front_handshakes.begin(grant, session, request):
             return _refuse(request, 401)
         if isinstance(msg.get("params"), dict):
-            grant.init_params = _kept_init(msg["params"])
+            grant.init_params = http_front_carry.kept_init(msg["params"])
             http_front_carry.changed(grant)
     elif session.server != server:
         return _refuse(request, 404, grant)
@@ -1260,21 +1306,13 @@ async def _handle_message(
         _STATE["calls"] = calls_in_flight() - 1
 
 
-def _kept_init(params: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """*params*, or ``None`` when longer than the record keeps (``per_chat_record``).
-
-    Every grant holds its engine's, and one answer carries them all at a restart.
-    """
-    from kiro_crew.mcp_gateway.per_chat_record import MAX_HANDSHAKE_KEY_BYTES
-
-    return params if len(json.dumps(params)) <= MAX_HANDSHAKE_KEY_BYTES else None
-
-
 async def _open_virtual(
     grant: _Grant, server: str, session_id: str = ""
 ) -> Optional[_VirtualSession]:
     """A new shared-server session of *grant*, or ``None`` when it did not open. Rebuilt
     under *session_id*, it has that from the start, so a DELETE meanwhile finds it."""
+    if stopping():  # one opened ahead was cut by the stop: the next daemon opens it
+        return None
     session = _VirtualSession(grant, server)
     session.session_id = session_id or session.session_id
     try:
@@ -1359,7 +1397,8 @@ def _rejoin_init(request: Any, grant: _Grant, server: str) -> Optional[dict[str,
     from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS, MANAGED_STUB_LEADER
 
     params = _engine_init(grant)
-    if params is None and server in {MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS}:
+    managed = {MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS}
+    if params is None and server in managed and server in grant.own:
         # Kiro Crew's own servers read nothing of a client's ``initialize`` but the
         # in-flight key the daemon adds itself, so the version is all it needs.
         params = {"capabilities": {}}
@@ -1422,11 +1461,15 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     plain = _ANSWER_AS_JSON_SECS
     if msg.get("method") == "tools/call":
         plain = min(plain, _CALL_AS_JSON_SECS)
+    elif msg.get("method") in CONNECT_METHODS:
+        plain = _CONNECT_AS_JSON_SECS
     done, _ = await asyncio.wait({call}, timeout=plain)
     # Not kept yet when its handshake is held: its client learns the id from these headers.
     named = session.session_id in grant.sessions or http_front_handshakes.is_out(grant, session)
     headers = {"Mcp-Session-Id": session.session_id} if named else {}
     if done:
+        if isinstance(call.exception(), ConnectionError):
+            return _refuse(request, 503)  # stopping: closed unanswered, for the next daemon
         return web.json_response(call.result(), headers=headers)
     # A held call (an unanswered question, a long wait): the client's HTTP stack ends a
     # request that sends no response headers within its own timeout (300 s in KAS's
@@ -1471,6 +1514,8 @@ async def _answer(
     try:
         return await session.request(msg)
     except ConnectionError:
+        if leaves_to_next_daemon(msg.get("method")):
+            raise  # it changed nothing: the engine connects again (``mcp_reattempt``)
         error = {"code": -32603, "message": f"the MCP session ended, so {OUTCOME_UNKNOWN}"}
         return {"jsonrpc": "2.0", "id": msg.get("id"), "error": error}
 
@@ -1504,11 +1549,13 @@ async def start(
     sock: socket.socket,
     backend_up: Optional[Callable[[dict[str, Any]], bool]] = None,
     retreated: Optional[Callable[[dict[str, Any]], bool]] = None,
+    attested: Optional[Callable[[dict[str, Any]], Awaitable[bool]]] = None,
 ) -> int:
     """Serve granted sessions on *sock*, the listener the gateway handed. Returns the port.
 
     *backend_up* answers, without waiting, whether the backend a Register frame
-    would attach to is already up (:func:`_backend_up`).
+    would attach to is already up (:func:`_backend_up`); *attested* whether one under one
+    of Kiro Crew's own names is that server (:func:`_own_servers`).
     """
     from aiohttp import web
 
@@ -1534,6 +1581,7 @@ async def start(
     await web.SockSite(runner, sock, backlog=http_listener.BACKLOG).start()
     port = int(sock.getsockname()[1])
     _STATE.update(port=port, runner=runner, serve=serve, backend_up=backend_up, retreated=retreated)
+    _STATE["attested"] = attested
     from kiro_crew.mcp_gateway import http_session
 
     # The re-grant window, bounded by the gateway's own wait for a grant frame.
@@ -1544,6 +1592,7 @@ async def start(
         regrant_done=False,
         regrant_until=time.monotonic() + http_session._GRANT_TIMEOUT_SECS,
         held={},
+        regrant_last=time.monotonic() + _REGRANT_WINDOW_MAX_SECS,
     )
     _STATE["sweep"] = asyncio.ensure_future(_sweep_loop())
     logger.info("http MCP endpoint listening on %s:%d", LOOPBACK, port)

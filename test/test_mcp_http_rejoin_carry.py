@@ -572,6 +572,24 @@ async def test_a_session_the_gateway_never_heard_of_is_resumed_on_crews_servers_
 
 
 @pytest.mark.asyncio
+async def test_a_connect_the_restart_cut_after_its_initialize_is_closed_unanswered(
+    daemon, monkeypatch
+):
+    """The engine reads ``fetch failed`` and connects again; it meets a 404 with an SSE try."""
+    regrant, _sid = await _crashed(daemon, monkeypatch)
+    port = await _front(daemon, regrant)
+    try:
+        note = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+        async with aiohttp.ClientSession() as http:
+            with pytest.raises(aiohttp.ServerDisconnectedError):
+                await http.post(f"http://127.0.0.1:{port}/mcp/time", json=note, headers=_headers())
+        # Any other request says the session is older than its connect, and stays 404.
+        assert (await _post(port, _headers(), server="time"))[0] == 404
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("told", ["x", {"s": 1}, {"s": ["d"]}, {"s": None}])
 async def test_carried_sessions_of_another_shape_are_not_taken(daemon, told):
     await _front(daemon, _frame(regrant=True, **{http_session.SESSIONS_FIELD: told}))

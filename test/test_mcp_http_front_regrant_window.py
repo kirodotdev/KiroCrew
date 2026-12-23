@@ -93,6 +93,25 @@ async def test_with_no_marker_it_ends_one_grant_timeout_after_the_last_re_grant(
 
 
 @pytest.mark.asyncio
+async def test_rf_row_61_re_grants_never_keep_it_open_past_its_total_bound(clock):
+    await start_front(_daemon, regrant_pending=True)
+    try:
+        last = clock.now + http_front._REGRANT_WINDOW_MAX_SECS
+        n = 0
+        while clock.now + BOUND / 2 < last:
+            clock.now += BOUND / 2
+            n += 1
+            assert _take(n) == "http-granted"
+            assert _open_at(clock, clock.now)
+        assert _open_at(clock, last - 0.001)
+        clock.now = last
+        assert _take(n + 1) == "http-granted"  # still granted, and it reopens nothing
+        assert not _open_at(clock, last)
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
 async def test_a_first_grant_does_not_move_it(clock):
     await start_front(_daemon, regrant_pending=True)
     try:
