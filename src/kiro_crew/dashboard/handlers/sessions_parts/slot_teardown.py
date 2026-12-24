@@ -17,10 +17,11 @@ from typing import Any, Callable
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.handlers.sessions_parts.delete_claim import (
     _capture_history_delete_claim,
-    _history_delete_candidate_keys,
     _HistoryDeleteClaim,
     _live_slot_sid,
     _release_cron_ownership,
+    _row_crew_log_slots,
+    _row_slot_spellings,
 )
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import transcript_stem, transcript_stems
@@ -205,19 +206,17 @@ async def _remove_slot_for_history_key(
     #   that has not landed a turn has no ACP id, and a carry can land in it after the
     #   exclusion read it carry-free, so only taking it here keeps that carry from
     #   serving the deleted conversation's state to the next one on the slot key.
-    # * A row with no open slot takes none. Its claim proves no unit id, and the slot
-    #   key its headers name is recyclable: another conversation that reused it
-    #   leaves superseded units the session map does not name, which a header
-    #   match alone would hand to this delete. They are left to retention.
-    crew_log_slots = {
-        key,
-        transcript_stem(key),
-        key.removeprefix("dashboard:"),
-        *_history_delete_candidate_keys(key),
-    }
+    # * A row with no open slot takes the units listed before the unlink whose own
+    #   opening entry records this row's session key (``_closed_row_units``). The slot
+    #   key in a header is recyclable, so a header match alone would hand another
+    #   conversation's units to this delete. An incomplete claim takes none: an open
+    #   slot whose transcript could not be read may be this row's.
+    row_slots = _row_slot_spellings(key)
     crew_log_units: frozenset[str] = frozenset()
+    if claim.slot is None and claim.complete:
+        crew_log_units = claim.closed_row_units
     if slot is not None:
-        crew_log_slots.update(
+        row_slots.update(
             spelling
             for spelling in (
                 getattr(claim.slot, "key", None),
@@ -235,7 +234,7 @@ async def _remove_slot_for_history_key(
             proved.add(served)
         crew_log_units = frozenset(proved)
     if crew_log_units:
-        spellings = frozenset(crew_log_slots)
+        spellings = frozenset(row_slots | _row_crew_log_slots(key))
 
         def live_units() -> "frozenset[str]":
             return _live_session_units(state) | frozenset(
@@ -252,7 +251,8 @@ async def _remove_slot_for_history_key(
             live_units=live_units,
         )
 
-    await _remove_browser_recordings(state, key, crew_log_slots)
+    # Replays carry no proof of their chat, so only the row's own spellings are removed.
+    await _remove_browser_recordings(state, key, row_slots)
 
     # Cron ownership is different from the independent sidecars above: every key
     # here came from the strict store scan or from linked_session_key while the
