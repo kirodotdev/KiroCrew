@@ -461,6 +461,9 @@ impl App {
                     "file_upload",
                     json!({"conversation": conv, "size": r["size"]}),
                 );
+                if let Some(ts) = r["message_id"].as_str() {
+                    self.grants.own(bot, conv, ts);
+                }
                 Ok(r)
             }
             "download_file" => {
