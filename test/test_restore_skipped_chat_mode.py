@@ -287,6 +287,86 @@ async def test_with_no_skipped_chat_the_record_holds_what_it_always_did(
     assert held == chat_trust_restart._held_now(state) | frozenset(entries[:-1]) and sized == []
 
 
+class _Died(BaseException):
+    """The process dies: nothing after this point runs, and no shutdown save."""
+
+
+# Where the process dies in the start that skips the chat, and what the disk then holds for it.
+CRASHES = {
+    "before-the-entry-is-saved": "trust",  # the last record, untouched: that start never ended
+    "as-the-restore-ends": "normal",
+    "the-disk-refuses-the-write": None,  # no record at all
+}
+
+
+@pytest.mark.parametrize("damage", list(DAMAGE))
+@pytest.mark.parametrize("crash", list(CRASHES))
+async def test_a_crash_at_any_point_never_gives_a_skipped_chat_its_trust_back(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch, crash: str, damage: str
+) -> None:
+    path = await _started_holding(data_home, "trust")
+    good = path.read_bytes()
+    path.write_bytes(good.replace(*DAMAGE[damage], 1))
+
+    with monkeypatch.context() as patch:
+        if crash == "before-the-entry-is-saved":
+            patch.setattr(chat_trust_restart, "record_acknowledged", MagicMock(side_effect=_Died))
+            with pytest.raises(_Died):
+                await _start(data_home)
+        else:
+            if crash == "the-disk-refuses-the-write":
+                patch.setattr(kept_grants, "commit_then_publish", lambda *a, **k: False)
+            # No ``_stop``: the process dies right after the restore, before any later write.
+            assert (await _start(data_home)).get_slot(KEY) is None
+
+    on_disk = [(e["key"], e["mode"], e["own_pick"]) for e in _entries(data_home)]
+    assert (
+        on_disk
+        == {
+            "trust": [(KEY, "trust", False)],
+            "normal": [(KEY, "normal", True)],
+            None: [],
+        }[CRASHES[crash]]
+    )
+    if crash == "before-the-entry-is-saved":
+        # The file is as damaged as it was: the next start skips the chat again and saves.
+        assert (await _start(data_home)).get_slot(KEY) is None
+        assert [(e["mode"], e["own_pick"]) for e in _entries(data_home)] == [("normal", True)]
+    path.write_bytes(good)
+
+    slot = (await _start(data_home)).get_slot(KEY)
+
+    marked = crash != "the-disk-refuses-the-write"  # no record: a chat with no entry, as on main
+    assert (slot._trust, slot._trust_reads, slot._mode_own_pick) == (False, False, marked)
+
+
+async def test_an_entry_that_does_not_fit_takes_no_room_from_a_later_one(data_home: Path) -> None:
+    state = await _start(data_home)
+    state.get_slot(KEY)._trust = True
+    writer = getattr(state, chat_trust_restart._WRITER_ATTR)
+
+    def entry(key: str) -> HeldMode:
+        return HeldMode(key, "normal", f"dashboard:{key}", True, own_pick=True)
+
+    def size(*entries: HeldMode) -> int:
+        return len(json.dumps(chat_trust_restart._chats_body(frozenset(entries))))
+
+    small = entry("chat-9-small")
+    room = kept_grants._MAX_RECORD_BYTES * 7 // 8 - size(*chat_trust_restart._held_now(state))
+    each = size(entry("chat-8-000".ljust(220, "f")))
+    fill = [entry(f"chat-8-{n:03d}".ljust(220, "f")) for n in range((room - size(small)) // each)]
+    # The record is full: this one is larger than the room the others left, the last is not.
+    wide = entry("chat-8-wide".ljust(220 + each, "w"))
+    assert size(small) <= room - len(fill) * each < size(wide)
+    chat_trust_restart._set_pending(state, frozenset(), skipped=(*fill, wide, small))
+
+    with writer.commit:
+        held = chat_trust_restart._held_or_pending(state, writer)
+
+    assert {wide} == {*fill, wide, small} - held
+    assert size(*held) <= kept_grants._MAX_RECORD_BYTES * 7 // 8
+
+
 @pytest.mark.parametrize("mode", MODES[:4])
 async def test_a_chat_that_was_not_skipped_keeps_its_mode_and_its_entry(
     data_home: Path, mode: str

@@ -226,6 +226,40 @@ async def test_chats_skipped_past_the_count_are_named_in_one_warning(
     assert warned == ([(left,)] if left else [])
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("driver", ["async", "sync"])
+async def test_a_first_line_damaged_between_two_reads_is_not_left_out_in_silence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, driver: str
+) -> None:
+    """A sync tool swaps the file for a damaged copy right after the driver's read of its
+    first line said readable. No later read of that line may then answer "nothing to build"."""
+    state = _make_state(tmp_path, monkeypatch)
+    path = _write(tmp_path, BAD, text=ROW_TEXT)
+    log = state.conversation_log
+    real = log.get_metadata_status
+    # The async driver judges every chat once before its loop; the swap follows the loop's read.
+    reads_left = [2 if driver == "async" else 1]
+
+    def status(key: str) -> tuple[dict, bool]:
+        answer = real(key)
+        if key == BAD_KEY:
+            reads_left[0] -= 1
+            if reads_left[0] == 0:
+                _bad_first_line(path, monkeypatch)
+        return answer
+
+    monkeypatch.setattr(log, "get_metadata_status", status)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        restored = await _restore(state, driver)
+
+    assert reads_left[0] <= 0 and real(BAD_KEY) == ({}, False), "the swap did not happen"
+    # The sync driver reads every row next, meets the damaged line and skips the chat by
+    # name; the async one builds a row from the tail, with the line as it was read.
+    skipped = BAD in getattr(state, chat_trust_restart._SKIPPED_ATTR, ())
+    assert skipped is (driver == "sync") and (BAD in state._slots) is not skipped
+    assert (restored, len(_skip_records(caplog))) == (len(GOOD) + (not skipped), int(skipped))
+
+
 class _Halt(BaseException):
     """Not an ``Exception``: what a stop of the process raises."""
 
