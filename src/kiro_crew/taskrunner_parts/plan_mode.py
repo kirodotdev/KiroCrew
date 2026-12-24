@@ -365,17 +365,19 @@ async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict)
         if not isinstance(t, str) or not t.strip():
             raise ValueError("title must be a non-empty string")
         t = t.strip()
-        if len(t) > 500:
+        # Text sent back as read, masked, is not an edit: it is kept, with no limit.
+        kept = unmasked_step_text(t, task.title, strip=True)
+        if kept == t and len(t) > 500:
             raise ValueError("title too long")
-        # The panel sends back the text it read, masked: that is not an edit.
-        changes["title"] = unmasked_step_text(t, task.title, strip=True)
+        changes["title"] = kept
     if "description" in updates:
         d = updates["description"]
         if not isinstance(d, str):
             raise ValueError("description must be a string")
-        if len(d) > 5000:
+        kept = unmasked_step_text(d, task.description)
+        if kept == d and len(d) > 5000:
             raise ValueError("description too long")
-        changes["description"] = unmasked_step_text(d, task.description)
+        changes["description"] = kept
     if "depends_on" in updates:
         deps = updates["depends_on"]
         if not isinstance(deps, list):

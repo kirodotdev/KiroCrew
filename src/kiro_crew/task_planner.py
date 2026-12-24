@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import re
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -684,8 +685,9 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
         for masked_as, raw in ((masked_titles, old.title), (masked_descriptions, old.description)):
             if raw:
                 masked_as.setdefault(masked_step_text(raw), set()).add(raw)
-    sent_titles = [item.get("title") for item in tasks if isinstance(item, dict)]
-    sent_descriptions = [item.get("description") for item in tasks if isinstance(item, dict)]
+    rows = [item for item in tasks if isinstance(item, dict)]
+    sent_titles = Counter(t for r in rows if isinstance(t := r.get("title"), str))
+    sent_descriptions = Counter(d for r in rows if isinstance(d := r.get("description"), str))
     for i, item in enumerate(tasks, 1):
         if not isinstance(item, dict) or "title" not in item:
             continue
@@ -696,11 +698,11 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
         title = item["title"]
         if i in existing_map:
             old = existing_map[i]
-            if sent_titles.count(title) == 1 and masked_titles.get(title) == {old.title}:
+            if sent_titles[title] == 1 and masked_titles.get(title) == {old.title}:
                 title = old.title
             if (
                 desc is not None
-                and sent_descriptions.count(desc) == 1
+                and sent_descriptions[desc] == 1
                 and masked_descriptions.get(desc) == {old.description}
             ):
                 desc = old.description

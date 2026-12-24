@@ -1151,7 +1151,6 @@ class TestUpdatePlan:
         assert resp.status == 200
         assert (run.tasks[0].title, run.tasks[0].description) == stored
         assert run.tasks[1].description == "Write a short summary"
-        # The answer is masked as before: the first step reads as the page sent it.
         answer = _body(resp)["steps"][0]
         assert (answer["title"], answer["description"]) == (
             steps[0]["title"],

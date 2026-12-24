@@ -468,8 +468,23 @@ class TestStepTextSentBackMasked:
 
         step = run.tasks[1]
         assert (step.title, step.description, step.depends_on) == (_UPLOAD_TITLE, _UPLOAD, [1])
-        # The answer goes back to the page, so it stays masked.
         assert (answer["title"], answer["description"]) == (page["title"], page["description"])
+
+    @pytest.mark.asyncio
+    async def test_a_masked_answer_over_the_limit_can_be_sent_back(self, tmp_path: Path) -> None:
+        """Kept text has no limit; new text, and long masked text that matches nothing, do."""
+        runner = _make_runner(tmp_path)
+        step = _planned_run(runner).tasks[1]
+        secret = f"password={_GH_TOKEN[-12:]}"
+        stored = {"title": secret.ljust(499) + ".", "description": secret.ljust(5000)}
+        answer = await runner.update_task("plan_test", 2, stored)
+        assert len(answer["title"]) > 500 and len(answer["description"]) > 5000
+        back = {"title": answer["title"], "description": answer["description"], "depends_on": []}
+        await runner.update_task("plan_test", 2, back)
+        assert (step.title, step.description, step.depends_on) == (*stored.values(), [])
+        for field, text in (("title", "x" * 501), ("description", answer["description"] + "x")):
+            with pytest.raises(ValueError, match="too long"):
+                await runner.update_task("plan_test", 2, {field: text})
 
     @pytest.mark.asyncio
     async def test_title_is_compared_after_the_strip(self, tmp_path: Path) -> None:
