@@ -8,7 +8,9 @@ rest, each group in the order it always had.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import os
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -104,6 +106,9 @@ class _Daemon:
         monkeypatch.setattr(http_session, "_ask", self.ask)
         monkeypatch.setattr(http_session.http_listener, "serving_daemon", lambda path: DAEMON)
         monkeypatch.setattr(http_session.http_listener, "held_port", lambda path: 1)
+        # Two grants can run out of time within one step of the host's clock.
+        steps = itertools.count(1.0)
+        monkeypatch.setattr(http_session, "time", SimpleNamespace(monotonic=lambda: next(steps)))
 
     async def grant(self, _path: str, frame: dict[str, Any]) -> tuple[int, int, Any, list[str]]:
         stub = frame["stub_session_token"]

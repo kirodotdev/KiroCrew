@@ -50,6 +50,7 @@ def test_run_as_a_file_it_needs_nothing_of_the_package(tmp_path: Path) -> None:
 
 
 # -- the handshake ---------------------------------------------------------------
+@pytest.mark.skipif(sys.platform == "win32", reason="AF_UNIX: no list socket on Windows")
 def test_a_handshake_is_relayed_with_no_descriptor_left_for_the_list_socket(
     relay: _Relay, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
