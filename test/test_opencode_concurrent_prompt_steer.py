@@ -97,7 +97,7 @@ class _Harness:
         # its frames are fed, the way a real write parks on ``drain()``.
         self.write_gate: asyncio.Event | None = None
 
-        async def _write(data: bytes, request_id: int, method: str) -> None:
+        async def _write(data: bytes, request_id: int, method: str, **_kwargs: Any) -> None:
             frame = json.loads(data)
             if frame["method"] == METHOD_PROMPT:
                 self.prompts.append((request_id, frame["params"]))
