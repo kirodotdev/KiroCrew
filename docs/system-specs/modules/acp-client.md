@@ -4024,7 +4024,11 @@ server with a 10 s budget failed the first prompt from the block and connected
 0.25 s after the first of Crew's own from the array. The cost: a `session/load` no
 person waits on resumes in the agent itself, KAS queues the block first, and the
 servers left there and Crew's own start ahead of the moved waited one. Every other server of
-the array still goes ahead of the stubs (`_managed_first`). The
+the array still goes ahead of the stubs (`_managed_first`). With the Runtime Fabric on, an
+`http` element Crew's front put in a stub's place takes that stub's place in this order
+(`kas_legacy_negotiation_fabric.front_rank`): Crew's own first, the others last. It is
+known by the token the gateway minted for it, so a remote server a user gave one of those
+names is not moved. The
 session-level array reaches every agent of the batch, so
 each other entry gets `@<server>` in its `excludedTools` for every user server
 moved, as it never saw the server in the active agent's block. A sub-agent the

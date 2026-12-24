@@ -5,6 +5,7 @@ HTTP front, and the session array carries an ``http`` element in each stub's pla
 (``mcp_gateway.http_session.stands_for_stub``). Main's pass leaves such an element as
 it is: it has no argv. Here it gets the ``timeout`` the stub it replaced would get (a
 server that declares ``waitForReady`` stays a stub), and :data:`FRONT_CALL_LIMIT_MS`.
+:func:`front_rank` gives it the stub's place in the start order.
 Read only with the switch on.
 """
 
@@ -53,3 +54,21 @@ def pin_front_elements(servers: list[dict[str, Any]], stub_timeout_ms: int) -> l
             element = {**element, "_meta": {**meta, "kiro": kiro}}
         out.append(element)
     return out
+
+
+def front_rank(element: Any, last: tuple[str, ...]) -> tuple[int, int] | None:
+    """Where ``kas_agents_session_hoist._managed_first`` puts a front ``http`` element, or
+    ``None`` for any other, which main's rule places.
+
+    It has no ``command``, so main's rule reads it as a user's remote server. Kiro Crew's
+    own goes first, *last* being the ones started last among them: session start waits for
+    it, and behind a chat's other servers it held the start for as long as they took. Every
+    other one goes last, as its stub does. Known by the token this gateway minted, never by
+    its name: a remote server a user named like one of Kiro Crew's stays where it was.
+    """
+    if not isinstance(element, dict) or not stands_for_stub(element):
+        return None
+    name = element.get("name")
+    if name in _MANAGED_MCP_SERVER_NAMES:
+        return 0, last.index(name) + 1 if name in last else 0
+    return 3, 0

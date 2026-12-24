@@ -30,6 +30,7 @@ from kiro_crew.acp.kas_settings_mcp import (
     excluded_whole,
 )
 from kiro_crew.acp.mcp_mount_check import stub_server
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_cleanup import mcp_entry_is_registry_governed
 
 logger = logging.getLogger("kiro_crew.acp.kas_agents")
@@ -96,6 +97,10 @@ def _managed_first(servers: list[dict[str, Any]]) -> list[dict[str, Any]]:
             return 1, 0
         return (3 if stub_server(element) else 2), 0
 
+    if runtime_fabric_on():
+        from kiro_crew.acp.kas_legacy_negotiation_fabric import front_rank  # noqa: PLC0415
+
+        return sorted(servers, key=lambda e: front_rank(e, _STARTED_LAST) or rank(e))
     return sorted(servers, key=rank)
 
 
