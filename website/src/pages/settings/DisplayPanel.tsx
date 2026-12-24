@@ -43,7 +43,6 @@ import { ThemeExperienceSettings } from './ThemeExperienceSettings'
 import { TaskRunnerSetting } from './TaskRunnerSetting'
 import { ThemeScheduleMethodSetting } from './ThemeScheduleMethodSetting'
 import { ChannelsSetting } from './ChannelsSetting'
-import { KeepBotsRosterOpenSetting } from './KeepBotsRosterOpenSetting'
 import ErrorNotice from '../../components/ErrorNotice'
 import { REMOTE_EDITORS } from '../../utils/remoteEditorUrl'
 import { useImeGuard } from '../../hooks/useImeGuard'
@@ -914,10 +913,10 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             </>
           )}
 
-          {allThemes.filter(t => t.custom).length > 0 && (
+          {allThemes.filter(t => t.custom && !t.official).length > 0 && (
             <div className="flex flex-col gap-1.5 pt-2">
               <span className="text-[12px] text-muted font-medium uppercase tracking-[.04em]">{i18nT('pages.settings.displayPanel.custom_installed_themes')}</span>
-              {allThemes.filter(t => t.custom).map(t => (
+              {allThemes.filter(t => t.custom && !t.official).map(t => (
                 <div key={t.value} className="flex items-center justify-between px-3 py-2 rounded-md bg-bg-elevated border border-border">
                   <span className="text-[13px] text-text font-medium">{t.label}</span>
                   <div className="flex items-center gap-2">
@@ -1054,7 +1053,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             checked={!discoverHidden}
             onChange={on => { if (on === discoverHidden) toggleAppNavHidden(BUILTIN_SURFACE_NAV.apps.navId) }}
           />
-          <KeepBotsRosterOpenSetting />
           <ChannelsSetting />
         </SettingsCard>
       </SettingsSection>

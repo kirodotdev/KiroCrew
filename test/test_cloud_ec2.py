@@ -57,7 +57,9 @@ class TestSubTemplateSyntax:
         assert "c43161714546e5d65752727747aa2cec49248b03429bc26d406a8c1b097cee85" in text
         assert "041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463" in text
 
-    @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="POSIX bash + GNU sort")
+    @pytest.mark.skipif(
+        os.name == "nt" or shutil.which("bash") is None, reason="POSIX bash + GNU sort"
+    )
     @pytest.mark.parametrize(
         ("version", "ok"),
         [
@@ -120,12 +122,10 @@ class TestSubTemplateSyntax:
         )
         # And the banner is excluded anyway: the log APPENDS across re-runs of
         # the unit, so a previous attempt's banner can still be the last match.
-        assert "grep -av 'BOOTSTRAP FAILED'" in text, (
-            "a prior attempt's banner lingers in the appended log; exclude it"
-        )
-        reason = next(
-            line for line in text.splitlines() if line.strip().startswith('reason="')
-        )
+        assert (
+            "grep -av 'BOOTSTRAP FAILED'" in text
+        ), "a prior attempt's banner lingers in the appended log; exclude it"
+        reason = next(line for line in text.splitlines() if line.strip().startswith('reason="'))
         assert "err1" in reason and "tail_ctx" in reason, reason
         assert reason.index("err1") < reason.index("tail_ctx"), (
             "the error line must precede the log tail in the reason, or a "
@@ -136,39 +136,30 @@ class TestSubTemplateSyntax:
         assert "head -c 1000" in text
         assert "tail -c 900" in text
 
-    def test_download_failure_is_reported_as_a_download_not_an_install(self):
-        # The curl that fetches the archive is judged on its own, because a host
-        # that will not resolve is a network fault -- calling it "did not install"
-        # points the reader at permissions and glibc/musl instead of at DNS.
+    def test_the_box_installs_no_kiro_cli(self):
+        # Every chat runs Kiro Crew's own KAS engine: nothing fetches, unpacks or
+        # checks for a kiro-cli binary any more.
         text = ec2.load_template()
-        assert 'fail "could not DOWNLOAD kiro-cli from $KIRO_URL' in text, (
-            "the download must fail with its own message naming the URL"
-        )
-        # The install keeps its deliberately tolerant path plus the binary check,
-        # so a genuine install failure is still reported as an install failure.
-        assert "install returned nonzero" in text
-        assert 'fail "kiro-cli did not install' in text
-        # And the download must be judged BEFORE the install runs.
-        assert text.index("could not DOWNLOAD kiro-cli") < text.index(
-            "install returned nonzero"
-        )
+        for token in ("kiro-cli", "kirocli", "KIRO_URL", "prod.download.cli.kiro.dev"):
+            body = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
+            assert not [ln for ln in body if token in ln], token
 
-    def test_kiro_cli_is_the_pinned_release_from_a_host_the_preflight_checks(self):
-        # An interface VPC endpoint's zone can own a name under *.amazonaws.com.
+    def test_the_kas_engine_is_installed_and_judged_after_install_sh(self):
+        # install.sh only warns on a failed engine download, so the bootstrap runs
+        # `kirocrew kas install` itself and fails the WaitCondition when it cannot.
         text = ec2.load_template()
-        (url,) = re.findall(r'KIRO_URL="([^"]+)"', text)
-        host = urlsplit(url).hostname
+        assert "kirocrew kas install' \\\n" in text
+        assert "fail \"could not install Kiro Crew's KAS engine from kas.crew.kiro.dev" in text
+        assert text.index("bash /tmp/kcfetch.sh") < text.index("kirocrew kas install'")
+
+    def test_the_engine_host_is_the_bundle_default_and_the_preflight_checks_it(self):
+        from kiro_crew.config.sections import KAS_BUNDLE_DEFAULT_URL
+
+        host = urlsplit(KAS_BUNDLE_DEFAULT_URL).hostname
         assert host in ec2._BOOTSTRAP_DOWNLOAD_HOSTS, host
+        # An interface VPC endpoint's zone can own a name under *.amazonaws.com.
         assert not host.endswith(".amazonaws.com"), host
-        pin = (_ROOT / "packaging" / "kiro-cli-version").read_text(encoding="utf-8").strip()
-        assert url.endswith(f"/stable/{pin}/kirocli-$KIRO_ARCH-linux-musl.zip"), (url, pin)
-        shas = dict(re.findall(r"KIRO_ARCH=(\w+) KIRO_SHA=([0-9a-f]{64})\n", text))
-        assert set(shas) == {"x86_64", "aarch64"}, shas
-        pinned = (_ROOT / "packaging" / "kiro-cli-sha256").read_text(encoding="utf-8").splitlines()
-        for arch, sha in shas.items():
-            assert f"{sha}  {pin}/kirocli-{arch}-linux-musl.zip" in pinned, arch
-        # The zip is checksummed before anything in it is unpacked or run.
-        assert text.index("kiro-cli zip checksum mismatch") < text.index("unzip -o -q kirocli.zip")
+        assert "prod.download.cli.kiro.dev" not in ec2._BOOTSTRAP_DOWNLOAD_HOSTS
 
     def test_source_fetch_failure_is_not_asserted_to_be_an_install_failure(self):
         # kcfetch.sh runs under `set -e`, so a failing `aws s3 cp`, `git clone`
@@ -180,9 +171,9 @@ class TestSubTemplateSyntax:
         # step it cannot know.
         text = ec2.load_template()
         assert 'fail "kirocrew source fetch or install failed"' in text
-        assert 'fail "kirocrew install.sh failed"' not in text, (
-            "this message asserts the install step for what may be a fetch fault"
-        )
+        assert (
+            'fail "kirocrew install.sh failed"' not in text
+        ), "this message asserts the install step for what may be a fetch fault"
 
 
 class TestValidation:
@@ -373,13 +364,14 @@ class TestTemplate:
         # The CLI cap it mirrors:
         assert ec2._TAG_RE.pattern == r"^[a-zA-Z0-9-]{1,51}\Z"
 
-    def test_bootstrap_verifies_kiro_cli_before_success(self):
-        # The install step tolerates a nonzero exit; the template must then
-        # verify the binary and `fail` the WaitCondition if it's missing, so a
+    def test_bootstrap_verifies_the_kas_engine_before_success(self):
+        # install.sh tolerates a failed engine download; the template must then
+        # install it itself and `fail` the WaitCondition when it cannot, so a
         # broken chat backend can't be signaled healthy.
         text = ec2.load_template()
-        assert "command -v kiro-cli" in text
-        assert 'fail "kiro-cli did not install' in text
+        assert "kirocrew kas install'" in text
+        assert "the chat backend would not work" in text
+        assert text.index("kirocrew kas install'") < text.index("cfn-signal -e 0")
 
     def test_bootstrap_verifies_dashboard_built_before_success(self):
         # install.sh treats a frontend build failure as non-fatal (legacy
@@ -393,7 +385,7 @@ class TestTemplate:
         # The failure reason must fold the real build error from the setup log, so it
         # is diagnosable even when the crew ran a cloned install.sh that did not itself
         # hard-fail (the default clone-of-main path).
-        assert 'grep -aiE' in text and '"$LOG"' in text
+        assert "grep -aiE" in text and '"$LOG"' in text
         assert "Build errors:" in text
 
     def test_bootstrap_requires_the_frontend_build(self):
@@ -465,6 +457,14 @@ class TestTemplate:
         service = unit.split("[Service]", 1)[1].split("[Install]", 1)[0]
         assert "LimitCORE=0" in [line.strip() for line in service.splitlines()]
 
+    def test_gateway_unit_turns_the_journal_level_prefix_off(self):
+        """With the prefix on, a logged line that starts with ``<N>`` sets its own
+        journal priority. The gateway never writes that prefix itself."""
+        text = ec2.load_template()
+        unit = text.split("cat > /etc/systemd/system/kirocrew.service <<UNIT", 1)[1]
+        service = unit.split("[Service]", 1)[1].split("[Install]", 1)[0]
+        assert "SyslogLevelPrefix=no" in [line.strip() for line in service.splitlines()]
+
     def test_instance_enforces_imdsv2(self):
         text = ec2.load_template()
         assert "MetadataOptions" in text
@@ -513,13 +513,13 @@ class TestTemplate:
         # nothing runs the template's bash. The negative control (no printable filter)
         # proves the assertions can fail.
         log_lines = [b"padding line %d" % i for i in range(25)] + [
-            b'step one ok',
-            b'Installing npm dependencies for the dashboard',
-            b'INSTALLING KIROCREW AND DEPENDENCIES',
-            b'Building React App (vite)',
+            b"step one ok",
+            b"Installing npm dependencies for the dashboard",
+            b"INSTALLING KIROCREW AND DEPENDENCIES",
+            b"Building React App (vite)",
             b'\x1b[31mnpm error\x1b[0m: build "failed"',
-            b'caf\xc3\xa9 \xe4\xb8\xad\xe6\x96\x87 glyphs',
-            b'bell\x07done back\\slash\r',
+            b"caf\xc3\xa9 \xe4\xb8\xad\xe6\x96\x87 glyphs",
+            b"bell\x07done back\\slash\r",
         ]
 
         def printable(data: bytes) -> bytes:
@@ -1003,7 +1003,7 @@ class TestDnsPreflight:
 
         monkeypatch.setattr(aws, "checked_json", fake_json)
         hits = ec2.shadowed_download_hosts("vpc-1", "dev", "us-east-1")
-        assert hits == [("prod.download.cli.kiro.dev", "kiro.dev")]
+        assert hits == [("kas.crew.kiro.dev", "kiro.dev")]
 
     def test_clean_vpc_has_no_hits(self, monkeypatch):
         def fake_json(args, profile="", region="", *, action, timeout=aws.DEFAULT_TIMEOUT):
@@ -1035,7 +1035,7 @@ class TestDnsPreflight:
         with pytest.raises(aws.AWSError) as err:
             ec2.assert_download_hosts_resolvable("vpc-0123456789abcdef0", "dev", "us-east-1")
         msg = str(err.value)
-        assert "prod.download.cli.kiro.dev is inside private zone kiro.dev" in msg
+        assert "kas.crew.kiro.dev is inside private zone kiro.dev" in msg
         assert "(the Subnet ID field, or `--subnet <subnet-id>`)" in msg[:400]  # kept by launch_job
 
 
@@ -1482,7 +1482,8 @@ class TestStatusAndList:
         assert st is not None and st["StackName"] == "kirocrew-t1"
 
     def test_describe_absent(self, monkeypatch):
-        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (255, "", "does not exist"))
+        gone = "ValidationError: Stack with id kirocrew-t1 does not exist"
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (255, "", gone))
         r = ec2.describe("t1", "dev", "us-east-1")
         assert r == {"tag": "t1", "exists": False}
 
@@ -1490,9 +1491,16 @@ class TestStatusAndList:
         monkeypatch.setattr(
             aws,
             "run_aws",
-            lambda *a, **k: (255, "", "ValidationError: Stack ... does not exist"),
+            lambda *a, **k: (255, "", "ValidationError: Stack with id kirocrew-t1 does not exist"),
         )
         assert ec2.find_stack("t1", "dev", "us-east-1") is None
+
+    def test_find_stack_raises_on_an_sso_token_that_does_not_exist(self, monkeypatch):
+        # An expired sign-in also says "does not exist": it is a failure, not an absent stack.
+        sso = "Error loading SSO Token: Token for my-sso does not exist"
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (255, "", sso))
+        with pytest.raises(aws.AWSError):
+            ec2.find_stack("t1", "dev", "us-east-1")
 
     def test_find_stack_raises_on_access_denied(self, monkeypatch):
         # A permission/throttle error must NOT be mistaken for 'stack absent'.

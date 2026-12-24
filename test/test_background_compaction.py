@@ -121,6 +121,9 @@ class _Sessions:
     def first_turn_history_owed_pending(self, key: str) -> bool:
         return self.history_owed
 
+    def rotation_replay_owed(self, key: str) -> int:
+        return 0
+
     def consume_replay_suppression(self, key: str) -> bool:
         suppressed, self.suppressed = self.suppressed, False
         return suppressed
@@ -230,6 +233,8 @@ async def test_a_summary_starts_at_a_turn_end_past_the_start_line(tmp_path, prev
     sessions = _Sessions(69.9, autocompact=90.0)
     state, slot = _chat(tmp_path, sessions)
     slot.append("user", "hello there", "msg u-1")
+    # Stamped before the snapshot, so the summary covers it on any clock resolution.
+    slot.messages[-1]["ts"] = "2026-12-17T00:00:01+00:00"
     assert await _start(state, slot, sessions) == "below_start"
     assert bg_calls == []
 

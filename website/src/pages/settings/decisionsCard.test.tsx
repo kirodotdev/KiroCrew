@@ -21,7 +21,7 @@
  * use are in src/test/decisionsCardTestUtils.tsx.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { act, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { act, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../api/client'
 import { modelsQueryKey } from '../../hooks/useAvailableModels'
@@ -38,6 +38,8 @@ import {
   pointRow,
   openPoint,
   toolArgsSwitch,
+  DERIVE_ON_CONFIG,
+  PANEL_DRAWS,
   stubGateway,
   stubHostedProvider,
 } from '../../test/decisionsCardTestUtils'
@@ -279,7 +281,7 @@ describe('Decisions preview card', () => {
   })
 
   it('holds the switch and says why while no decision model is chosen', async () => {
-    stubGateway({ enabled: false })
+    stubGateway({ enabled: false, configured_endpoint: 'none' })
     vi.spyOn(api, 'system').mockResolvedValue({ mem_total_gb: 16 } as never)
     vi.spyOn(api, 'getDecisionsProvider').mockResolvedValue({
       presets: [], active: 'none', loopback: false, configured_endpoint: 'none',
@@ -297,7 +299,7 @@ describe('Decisions preview card', () => {
     // The gateway reports `active: "none"` for the hosted default a ceiling refuses,
     // while `configured_endpoint` still names the hosted address. The card must not
     // present that address as where messages go, and an enabling write would be a 403.
-    stubGateway({ enabled: false })
+    stubGateway({ enabled: false, configured_endpoint: 'https://api.example/v1/systemone' })
     vi.spyOn(api, 'system').mockResolvedValue({ mem_total_gb: 16 } as never)
     vi.spyOn(api, 'getDecisionsProvider').mockResolvedValue({
       presets: [], active: 'none', loopback: false,
@@ -320,7 +322,7 @@ describe('Decisions preview card', () => {
   })
 
   it('reads a SageMaker address the ceiling refuses as no model and names no destination', async () => {
-    stubGateway({ enabled: false })
+    stubGateway({ enabled: false, configured_endpoint: 'sagemaker://decision-model-a?region=us-west-2' })
     vi.spyOn(api, 'system').mockResolvedValue({ mem_total_gb: 16 } as never)
     vi.spyOn(api, 'getDecisionsProvider').mockResolvedValue({
       presets: [], active: 'none', loopback: false,
@@ -344,7 +346,7 @@ describe('Decisions preview card', () => {
   })
 
   it('reads a SageMaker address as no model when its own region is refused though another region is permitted', async () => {
-    stubGateway({ enabled: false })
+    stubGateway({ enabled: false, configured_endpoint: 'sagemaker://decision-model-a?region=us-west-2' })
     vi.spyOn(api, 'system').mockResolvedValue({ mem_total_gb: 16 } as never)
     vi.spyOn(api, 'getDecisionsProvider').mockResolvedValue({
       presets: [], active: 'none', loopback: false,
@@ -389,14 +391,15 @@ describe('Decisions preview card', () => {
   })
 
   it('keeps a standing consent revocable after switching to no model', async () => {
-    stubGateway({ enabled: true })
+    stubGateway({ enabled: true, configured_endpoint: 'none' })
     vi.spyOn(api, 'system').mockResolvedValue({ mem_total_gb: 16 } as never)
     vi.spyOn(api, 'getDecisionsProvider').mockResolvedValue({
       presets: [], active: 'none', loopback: false, configured_endpoint: 'none',
     } as never)
     renderSection()
     await waitFor(() => {
-      expect(screen.getByText(/No decision model is chosen\. Pick one below/)).toBeInTheDocument()
+      // Not "pick one to turn this on": the switch reads on.
+      expect(document.getElementById('decisions-egress-note')).toHaveTextContent(/^No decision model runs, and nothing is sent to one\./)
     })
     expect(decisionsSwitch().getAttribute('aria-disabled')).not.toBe('true')
   })
@@ -404,7 +407,7 @@ describe('Decisions preview card', () => {
   it('says the text stays on this machine while a local preset answers', async () => {
     // Any address on this machine -- a preset or a hand-written loopback address --
     // makes "over the internet" false. Only a remote address keeps that sentence.
-    stubGateway({ enabled: true })
+    stubGateway({ enabled: true, configured_endpoint: 'http://127.0.0.1:8104/v1/systemone' })
     const preset = {
       id: 'laya', name: 'Laya', model: 'english', default_port: 8104, jev_relative_pct: 67,
       hard_relative_pct: 47, peak_ram_gb: 6, recommended_total_ram_gb: 24, p50_secs: 0.17,
@@ -435,6 +438,7 @@ describe('Decisions preview card', () => {
 
     cleanup()
     read.mockResolvedValue(provider('custom', false))
+    vi.spyOn(api, 'getDecisionsConsent').mockResolvedValue(consentOf(true, { configured_endpoint: 'https://proxy.example/v1/systemone' }))
     renderSection()
     await waitFor(() => {
       expect(screen.getByText(/sent over the internet to the decision model/i)).toBeInTheDocument()
@@ -451,13 +455,13 @@ describe('Decisions preview card', () => {
     // per id and no array of ids, so this set is the gateway's answer.
     expect(screen.getAllByRole('tab').map(el => el.textContent)).toEqual([
       expect.stringContaining('Automatic skill choice'),
-      expect.stringContaining('Risky tool-call notes'),
       expect.stringContaining('Mid-turn message handling'),
       expect.stringContaining("Model for the turn's difficulty"),
       expect.stringContaining('Which tool calls a compaction would keep'),
       expect.stringContaining('Which recalled memories reach the prompt'),
       expect.stringContaining('Quiet check-ins: wake or skip'),
       expect.stringContaining('Browser steps: pick and check'),
+      expect.stringContaining('Voice: speech meant for Kiro Crew'),
     ])
     expect(screen.getByText(/what the decision model decides while this is on/i)).toBeInTheDocument()
   })
@@ -519,8 +523,22 @@ describe('Decisions preview card', () => {
     // Consent stands but this point's egress category was never granted. NOT "off":
     // the fix is a switch on its own panel, and "off" would send the reader back to
     // the main switch they already turned on.
-    expect(pointRow('Risky tool-call notes').textContent).toContain('Needs your OK')
-    expect(pointRow('Risky tool-call notes').getAttribute('aria-current')).toBeNull()
+    expect(pointRow('Which tool calls a compaction would keep').textContent).toContain('Needs your OK')
+    expect(pointRow('Which tool calls a compaction would keep').getAttribute('aria-current')).toBeNull()
+  })
+
+  it('says the selected model is too slow on a point it cannot answer in time, in the needs-attention colour', async () => {
+    const points = pointsOf(true, false, false, 'auto', false, true, true).map(row =>
+      row.id === 'voice.addressed' ? { ...row, status: 'too_slow' } : row,
+    )
+    stubGateway({ enabled: true, desktop_text: true, points })
+    renderSection()
+    const row = await waitFor(() => pointRow('Voice: speech meant for Kiro Crew'))
+    expect(row.textContent).toContain('Model too slow')
+    expect(row.textContent).not.toContain('Switched on')
+    // Not running, so not marked as one of the running rows.
+    expect(row.getAttribute('aria-current')).toBeNull()
+    expect(within(row).getByText('Model too slow').className).toContain('text-warn')
   })
 
   it('reads each point\'s hidden status as its own paragraph, worded by one catalog message', async () => {
@@ -546,8 +564,8 @@ describe('Decisions preview card', () => {
       expect(pointRow('スキルの自動選択')).toHaveAccessibleDescription(
         'いま送ったメッセージがどのスキルを読み込むか、あるいはどれも合わないかを選びます。オン',
       )
-      expect(pointRow('危険なツール呼び出しの注意')).toHaveAccessibleDescription(
-        'ツール呼び出しを自分で承認するセッションで、見直す価値のある呼び出しに印を付けます。呼び出しを止めることはありません。許可が必要',
+      expect(pointRow('呼び出した記憶のどれがプロンプトに入るか')).toHaveAccessibleDescription(
+        'アシスタントが自身の記憶に問い合わせたとき、役に立たない記憶を除きます。除くだけで、記憶を追加することはありません。許可が必要',
       )
     } finally {
       await act(async () => { await i18next.changeLanguage('en') })
@@ -571,7 +589,7 @@ describe('Decisions preview card', () => {
       // is answering.
       if (row.textContent?.includes('Quiet check-ins')) {
         expect(row.getAttribute('aria-current')).toBe('true')
-        expect(row.textContent).toContain('Judged by the small model')
+        expect(row.textContent).toContain('Your model provider decides')
         continue
       }
       expect(row.getAttribute('aria-current')).toBeNull()
@@ -589,7 +607,9 @@ describe('Decisions preview card', () => {
     })
     // The first row's panel, unasked: one panel is always rendered.
     expect(screen.getByRole('tabpanel').textContent).toContain('which one of your skills')
-    expect(screen.getByRole('tabpanel').textContent).toContain('skills.select')
+    expect(within(screen.getByRole('tabpanel')).getByTitle('logged as skills.select')).toBeInTheDocument()
+    // The id is in the tip, not the panel's copy.
+    expect(screen.getByRole('tabpanel').textContent).not.toContain('logged as')
     openPoint('Mid-turn message handling')
     await waitFor(() => {
       expect(screen.getByRole('tabpanel').textContent).toContain('steers that turn')
@@ -611,19 +631,20 @@ describe('Decisions preview card', () => {
     stubGateway({ enabled: true })
     renderSection()
     const first = await waitFor(() => pointRow('Automatic skill choice'))
-    const panel = () => screen.getByRole('tabpanel').textContent ?? ''
+    // The point the panel is for, by the id its tip names.
+    const panel = () => within(screen.getByRole('tabpanel')).queryByTitle(/^logged as /)?.getAttribute('title') ?? ''
     // The panel rides a chunk boundary, so its first paint is awaited like any other.
     await waitFor(() => expect(panel()).toContain('skills.select'))
 
     fireEvent.keyDown(first, { key: 'ArrowDown' })
-    await waitFor(() => expect(panel()).toContain('tool.risk'))
-    fireEvent.keyDown(pointRow('Risky tool-call notes'), { key: 'ArrowUp' })
+    await waitFor(() => expect(panel()).toContain('message.steer'), PANEL_DRAWS)
+    fireEvent.keyDown(pointRow('Mid-turn message handling'), { key: 'ArrowUp' })
     await waitFor(() => expect(panel()).toContain('skills.select'))
 
     // End and Home are the ends of the PROJECTED list, whatever the gateway sent.
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: 'End' })
-    await waitFor(() => expect(panel()).toContain('browser.step'))
-    fireEvent.keyDown(pointRow('Browser steps: pick and check'), {
+    await waitFor(() => expect(panel()).toContain('voice.addressed'))
+    fireEvent.keyDown(pointRow('Voice: speech meant for Kiro Crew'), {
       key: 'Home',
     })
     await waitFor(() => expect(panel()).toContain('skills.select'))
@@ -631,8 +652,8 @@ describe('Decisions preview card', () => {
     // ArrowRight/ArrowLeft are the same move: a horizontal list is what some platforms
     // read this shape as, and a reader should not have to know which.
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: 'ArrowRight' })
-    await waitFor(() => expect(panel()).toContain('tool.risk'))
-    fireEvent.keyDown(pointRow('Risky tool-call notes'), { key: 'ArrowLeft' })
+    await waitFor(() => expect(panel()).toContain('message.steer'), PANEL_DRAWS)
+    fireEvent.keyDown(pointRow('Mid-turn message handling'), { key: 'ArrowLeft' })
     await waitFor(() => expect(panel()).toContain('skills.select'))
 
     // Named on purpose and inert on purpose, and an unhandled key is not swallowed.
@@ -655,7 +676,9 @@ describe('Decisions preview card', () => {
     stubHostedProvider()
     renderSection()
     const field = await waitFor(() => screen.getByLabelText('Jev API key'), HOSTED_KEY_DRAWS)
-    expect(screen.getByRole('button', { name: 'Save key' })).toBeDisabled()
+    // Save draws once the vault's read has answered, which can be a frame after the field.
+    const saveKey = await waitFor(() => screen.getByRole('button', { name: 'Save key' }), HOSTED_KEY_DRAWS)
+    expect(saveKey).toBeDisabled()
     fireEvent.change(field, { target: { value: 'sk-live-not-a-real-key' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save key' }))
     await waitFor(() => {
@@ -675,8 +698,10 @@ describe('Decisions preview card', () => {
     stubHostedProvider()
     renderSection()
     const field = await waitFor(() => screen.getByLabelText('Jev API key'), HOSTED_KEY_DRAWS)
+    // Save draws once the vault's read has answered, which can be a frame after the field.
+    const saveKey = await waitFor(() => screen.getByRole('button', { name: 'Save key' }), HOSTED_KEY_DRAWS)
     fireEvent.change(field, { target: { value: 'sk-first-not-a-real-key' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save key' }))
+    fireEvent.click(saveKey)
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1), HOSTED_KEY_DRAWS)
     fireEvent.change(screen.getByLabelText('Jev API key'), { target: { value: 'sk-second-not-a-real-key' } })
     vi.spyOn(api, 'secretsList').mockResolvedValue({ names: ['TYPESAFE_API_KEY'] } as never)
@@ -722,14 +747,14 @@ describe('Decisions preview card', () => {
     // being used right now. The small-model lane sends nothing there, so the chip has
     // to say which judge answers.
     stubGateway(
-      { enabled: false, points: pointsOf(false, false, false, false, 'llm') },
+      { enabled: false, points: pointsOf(false, false, false, 'llm') },
       { decisions: { bucket: 100, nudge_wake: { provider: 'llm', llm_model: '' } } },
     )
     renderSection()
     await waitFor(() => {
       expect(pointRow('Quiet check-ins: wake or skip')).toBeInTheDocument()
     })
-    expect(screen.getByText('Judged by the small model')).toBeInTheDocument()
+    expect(screen.getByText('Your model provider decides')).toBeInTheDocument()
   })
 
   it('keeps the generic active word when Jev is the lane that would answer', async () => {
@@ -737,14 +762,14 @@ describe('Decisions preview card', () => {
     // the address in force, Jev is what decides and the heading is accurate, so the row
     // must not claim a small-model judge.
     stubGateway(
-      { enabled: true, permits: true, points: pointsOf(true, true, true, true, 'jev') },
+      { enabled: true, permits: true, points: pointsOf(true, true, true, 'jev') },
       { decisions: { bucket: 100, nudge_wake: { provider: 'jev', llm_model: '' } } },
     )
     renderSection()
     await waitFor(() => {
       expect(pointRow('Quiet check-ins: wake or skip')).toBeInTheDocument()
     })
-    expect(screen.queryByText('Judged by the small model')).not.toBeInTheDocument()
+    expect(screen.queryByText('Your model provider decides')).not.toBeInTheDocument()
   })
 
   it('offers nudge.wake its provider and model pickers, reachable with consent off', async () => {
@@ -752,7 +777,7 @@ describe('Decisions preview card', () => {
     // other point's controls are withheld here, so this also pins that the judge's two
     // are deliberately not gated on the switch.
     stubGateway(
-      { enabled: false, points: pointsOf(false, false, false, false, 'llm') },
+      { enabled: false, points: pointsOf(false, false, false, 'llm') },
       { decisions: { bucket: 100, nudge_wake: { provider: 'llm', llm_model: '' } } },
     )
     renderSection()
@@ -761,35 +786,39 @@ describe('Decisions preview card', () => {
     })
     openPoint('Quiet check-ins: wake or skip')
     await waitFor(() => {
-      expect(screen.getByText('Which judge answers')).toBeInTheDocument()
-    })
-    expect(screen.getByText('Model for the small-model judge')).toBeInTheDocument()
+      expect(screen.getByText('Who decides whether to wake')).toBeInTheDocument()
+    }, PANEL_DRAWS)
+    expect(screen.getByText('Model at your model provider')).toBeInTheDocument()
     const panelText = screen.getByRole('tabpanel').textContent ?? ''
     // The chosen provider reads as the small model, and the model reads as INHERIT --
     // no model id is named for the reader, for the same reason a tier names none.
-    expect(panelText).toContain('The small model \u2014 stays with your current provider')
+    expect(panelText).toContain('Your model provider')
+    // What that choice means stands under the closed select, not cut off inside it.
+    expect(panelText).toContain('What the loop read goes to the provider that already runs your chats.')
     // The judge's INHERIT names the JUDGE agent's model, not the session's: an empty
     // `llm_model` resolves the judge agent's own, a different model from the one an
     // unpinned tier keeps.
-    expect(panelText).toContain("Keep the judge agent's own model")
+    expect(panelText).toContain('Keep the default model')
     // The card's own frame speaks for the Jev endpoint: its heading says "while this is
     // on" and its intro says nothing is sent while it is off. Both are beside the point
     // on this lane, so the panel states which lane answers and where the evidence goes.
-    expect(panelText).toContain('switch above does not govern it')
+    expect(screen.getByTestId('decisions-judge-lane-note').textContent).toContain(
+      'A loop with its own wake or quiet conditions sends what it reads to your model provider. To stop that, stop the loop in its chat.',
+    )
   })
 
   it('opens the judge point when a link asks for its provider or model', async () => {
     // Settings search links each select by its config key, All settings by its
     // search id; both are drawn only in the judge point's panel, so it must open.
     stubGateway(
-      { enabled: false, points: pointsOf(false, false, false, false, 'llm') },
+      { enabled: false, points: pointsOf(false, false, false, 'llm') },
       { decisions: { bucket: 100, nudge_wake: { provider: 'llm', llm_model: '' } } },
     )
     const judge = SETTINGS_REGISTRY.filter(e => e.configKey?.startsWith('decisions.nudge_wake.'))
     expect(judge.map(e => e.configKey).sort()).toEqual(['decisions.nudge_wake.llm_model', 'decisions.nudge_wake.provider'])
     for (const target of judge.flatMap(e => [e.id, `key:${e.configKey}`])) {
       const { unmount } = renderSection(`/settings/developer/feature-previews?highlight=${encodeURIComponent(target)}`)
-      expect(await screen.findByText('Which judge answers', {}, { timeout: 5000 })).toBeInTheDocument()
+      expect(await screen.findByText('Who decides whether to wake', {}, { timeout: 5000 })).toBeInTheDocument()
       unmount()
     }
   })
@@ -800,7 +829,7 @@ describe('Decisions preview card', () => {
     // every judge decision. The picker is the place that must not offer it: picking it
     // would only earn the reader a refusal. Every other advertised id stays listed.
     stubGateway(
-      { enabled: false, points: pointsOf(false, false, false, false, 'llm') },
+      { enabled: false, points: pointsOf(false, false, false, 'llm') },
       { decisions: { bucket: 100, nudge_wake: { provider: 'llm', llm_model: '' } } },
     )
     vi.spyOn(api, 'models').mockResolvedValue([
@@ -813,7 +842,7 @@ describe('Decisions preview card', () => {
       expect(pointRow('Quiet check-ins: wake or skip')).toBeInTheDocument()
     })
     openPoint('Quiet check-ins: wake or skip')
-    fireEvent.click(await screen.findByRole('combobox', { name: 'Model for the small-model judge' }))
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Model at your model provider' }, PANEL_DRAWS))
     // Waited for, so the live list has landed before the absence below is read.
     expect(await screen.findByRole('option', { name: 'example-model' })).toBeInTheDocument()
     expect(screen.queryByRole('option', { name: 'example-model[1m]' })).not.toBeInTheDocument()
@@ -824,7 +853,7 @@ describe('Decisions preview card', () => {
     // predates the mark saved its rows unmarked, so a `[1m]` id there reads as pinnable.
     // The judge picker waits for the live answer, as a picker that writes from the list does.
     stubGateway(
-      { enabled: false, points: pointsOf(false, false, false, false, 'llm') },
+      { enabled: false, points: pointsOf(false, false, false, 'llm') },
       { decisions: { bucket: 100, nudge_wake: { provider: 'llm', llm_model: '' } } },
     )
     saveUnmarkedModelList()
@@ -835,10 +864,10 @@ describe('Decisions preview card', () => {
       expect(pointRow('Quiet check-ins: wake or skip')).toBeInTheDocument()
     })
     openPoint('Quiet check-ins: wake or skip')
-    const trigger = await screen.findByRole('combobox', { name: 'Model for the small-model judge' })
+    const trigger = await screen.findByRole('combobox', { name: 'Model at your model provider' }, PANEL_DRAWS)
     fireEvent.click(trigger)
     const offered = await screen.findAllByRole('option')
-    expect(offered.map(o => o.textContent)).toEqual(["Keep the judge agent's own model"])
+    expect(offered.map(o => o.textContent)).toEqual(['Keep the default model'])
     fireEvent.keyDown(offered[0], { key: 'Escape' })
     await act(async () => {
       answer([
@@ -847,7 +876,7 @@ describe('Decisions preview card', () => {
         { model_name: 'example-model[1m]', judge_pinnable: false },
       ])
     })
-    fireEvent.click(await screen.findByRole('combobox', { name: 'Model for the small-model judge' }))
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Model at your model provider' }, PANEL_DRAWS))
     expect(await screen.findByRole('option', { name: 'example-model' })).toBeInTheDocument()
     expect(screen.queryByRole('option', { name: 'example-model[1m]' })).not.toBeInTheDocument()
   })
@@ -856,7 +885,7 @@ describe('Decisions preview card', () => {
     // A failed `/api/models` read resolves with the saved list and flags it degraded, so
     // the query reads as a success over rows a build that predates the mark saved unmarked.
     stubGateway(
-      { enabled: false, points: pointsOf(false, false, false, false, 'llm') },
+      { enabled: false, points: pointsOf(false, false, false, 'llm') },
       { decisions: { bucket: 100, nudge_wake: { provider: 'llm', llm_model: '' } } },
     )
     saveUnmarkedModelList()
@@ -878,9 +907,9 @@ describe('Decisions preview card', () => {
       await new Promise(resolve => setTimeout(resolve, 0))
     })
     openPoint('Quiet check-ins: wake or skip')
-    fireEvent.click(await screen.findByRole('combobox', { name: 'Model for the small-model judge' }))
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Model at your model provider' }, PANEL_DRAWS))
     const offered = await screen.findAllByRole('option')
-    expect(offered.map(o => o.textContent)).toEqual(["Keep the judge agent's own model"])
+    expect(offered.map(o => o.textContent)).toEqual(['Keep the default model'])
   })
 
   it('leaves the lane note out when Jev is the lane that would answer', async () => {
@@ -888,7 +917,7 @@ describe('Decisions preview card', () => {
     // card's frame IS the whole story, and a second line there would contradict nothing
     // and explain nothing.
     stubGateway(
-      { enabled: true, points: pointsOf(true, false, false, false, 'jev') },
+      { enabled: true, points: pointsOf(true, false, false, 'jev') },
       { decisions: { bucket: 100, nudge_wake: { provider: 'jev', llm_model: '' } } },
     )
     renderSection()
@@ -897,11 +926,9 @@ describe('Decisions preview card', () => {
     })
     openPoint('Quiet check-ins: wake or skip')
     await waitFor(() => {
-      expect(screen.getByText('Which judge answers')).toBeInTheDocument()
-    })
-    expect(screen.getByRole('tabpanel').textContent ?? '').not.toContain(
-      'switch above does not govern it',
-    )
+      expect(screen.getByText('Who decides whether to wake')).toBeInTheDocument()
+    }, PANEL_DRAWS)
+    expect(screen.queryByTestId('decisions-judge-lane-note')).toBeNull()
   })
 
   it('fades the egress note only when the gateway cannot run this at all', async () => {
@@ -914,7 +941,7 @@ describe('Decisions preview card', () => {
     // the rest of the card instead of shouting beside a switch that cannot move.
     // Same opacity as the disabled row: a muted colour alone still reads darker
     // than a row at 40%, which is the fade "just missing".
-    expect(screen.getByText(/sent over the internet to the decision model/i).className).toContain('opacity-40')
+    expect(document.getElementById('decisions-egress-note')?.className).toContain('opacity-40')
     // And the notice says WHERE to act, not just that something must be updated.
     expect(screen.getByText(/Settings › About/)).toBeInTheDocument()
   })
@@ -1071,7 +1098,7 @@ describe('Decisions preview card', () => {
       fireEvent.change(budgetBox(), { target: { value: '4000' } })
       fireEvent.blur(budgetBox())
       await waitFor(() => {
-        expect(ceiling).toHaveBeenCalledWith(4000)
+        expect(ceiling).toHaveBeenCalledWith(4000, ENDPOINT)
       })
       expect(patch).not.toHaveBeenCalled()
     })
@@ -1089,8 +1116,14 @@ describe('Decisions preview card', () => {
         fireEvent.change(budgetBox(), { target: { value: typed } })
         fireEvent.blur(budgetBox())
       }
-      await new Promise(resolve => setTimeout(resolve, 20))
-      expect(ceiling).not.toHaveBeenCalled()
+      // A value it CAN read, last: once its save is out, any earlier blur that saved
+      // would already be on record, so the barrier is this call rather than a timer.
+      fireEvent.change(budgetBox(), { target: { value: '5000' } })
+      fireEvent.blur(budgetBox())
+      await waitFor(() => {
+        expect(ceiling).toHaveBeenCalled()
+      })
+      expect(ceiling.mock.calls).toEqual([[5000, ENDPOINT]])
     })
 
     it('takes an explicit 0, which is how prior turns are handed back', async () => {
@@ -1103,7 +1136,7 @@ describe('Decisions preview card', () => {
       fireEvent.change(budgetBox(), { target: { value: '0' } })
       fireEvent.blur(budgetBox())
       await waitFor(() => {
-        expect(ceiling).toHaveBeenCalledWith(0)
+        expect(ceiling).toHaveBeenCalledWith(0, ENDPOINT)
       })
     })
   })
@@ -1298,6 +1331,10 @@ describe('Decisions preview card', () => {
         expect(screen.queryByRole('button', { name: 'Save key' })).toBeNull()
       }, HOSTED_KEY_DRAWS)
       release()
+      // The DELETE settling closes the question; wait for that, not past it.
+      await waitFor(() => {
+        expect(screen.queryByText(/cannot be undone/i)).toBeNull()
+      }, HOSTED_KEY_DRAWS)
     })
   })
 
@@ -1451,79 +1488,81 @@ describe('Decisions preview card', () => {
     it('is absent while the main switch is off, because nothing is sent at all then', async () => {
       // A second egress control under an off switch would describe a state that
       // cannot happen, and would invite a grant nothing could act on.
-      stubGateway({ enabled: false })
+      stubGateway({ enabled: false }, DERIVE_ON_CONFIG)
       renderSection()
       await waitFor(() => {
         expect(decisionsSwitch().getAttribute('aria-disabled')).not.toBe('true')
       })
-      openPoint('Risky tool-call notes')
-      expect(screen.queryByRole('switch', { name: /tool-call arguments/ })).toBeNull()
+      openPoint("Model for the turn's difficulty")
+      // The routing panel's first tier picker draws in the same render as the switch would.
+      await screen.findByText('Model for a simple turn', {}, PANEL_DRAWS)
+      expect(screen.queryByRole('switch', { name: /sub-agent tasks/ })).toBeNull()
     })
 
-    it('lives on its own point\'s panel, not beside the main switch', async () => {
-      // Which is the whole point of the redesign: what belongs to one point is one
-      // level down, so the top of the card stays scannable.
-      stubGateway({ enabled: true })
+    it('lives on the model-routing panel, not beside the main switch', async () => {
+      // What belongs to one point is one level down, so the top of the card stays
+      // scannable. A chat turn's routing question needs no such scope, which is why
+      // it is drawn here rather than as the point's own \`needs_scope\`.
+      stubGateway({ enabled: true }, DERIVE_ON_CONFIG)
       renderSection()
       await waitFor(() => {
         expect(pointRow('Automatic skill choice')).toBeInTheDocument()
       })
-      expect(screen.queryByRole('switch', { name: /tool-call arguments/ })).toBeNull()
-      openPoint('Risky tool-call notes')
+      expect(screen.queryByRole('switch', { name: /sub-agent tasks/ })).toBeNull()
+      openPoint("Model for the turn's difficulty")
       await waitFor(() => {
         expect(toolArgsSwitch()).toBeInTheDocument()
-      })
+      }, PANEL_DRAWS)
     })
 
     it('appears unchecked once consent is on, for a keystone that never recorded it', async () => {
       // The state every install consented before this scope existed is in: sending
-      // is allowed, tool arguments are not, and the card must draw exactly that
+      // is allowed, a sub-agent's task is not, and the card must draw exactly that
       // rather than inferring the scope from the main switch.
-      stubGateway({ enabled: true })
+      stubGateway({ enabled: true }, DERIVE_ON_CONFIG)
       renderSection()
       await waitFor(() => {
-        expect(pointRow('Risky tool-call notes')).toBeInTheDocument()
+        expect(pointRow("Model for the turn's difficulty")).toBeInTheDocument()
       })
-      openPoint('Risky tool-call notes')
+      openPoint("Model for the turn's difficulty")
       await waitFor(() => {
         expect(toolArgsSwitch()).toBeInTheDocument()
-      })
+      }, PANEL_DRAWS)
       expect(toolArgsSwitch().getAttribute('aria-checked')).toBe('false')
     })
 
     it('reflects a recorded scope', async () => {
-      stubGateway(consentOf(true, { tool_args: true }))
+      stubGateway(consentOf(true, { tool_args: true }), DERIVE_ON_CONFIG)
       renderSection()
       await waitFor(() => {
-        expect(pointRow('Risky tool-call notes')).toBeInTheDocument()
+        expect(pointRow("Model for the turn's difficulty")).toBeInTheDocument()
       })
-      openPoint('Risky tool-call notes')
+      openPoint("Model for the turn's difficulty")
       await waitFor(() => {
         expect(toolArgsSwitch().getAttribute('aria-checked')).toBe('true')
-      })
+      }, PANEL_DRAWS)
     })
 
     it('grants the scope WITHOUT restating consent to an address', async () => {
-      stubGateway({ enabled: true })
+      stubGateway({ enabled: true }, DERIVE_ON_CONFIG)
       const scope = vi.spyOn(api, 'saveDecisionsScope').mockResolvedValue(
         consentOf(true, { tool_args: true }),
       )
       const save = vi.spyOn(api, 'saveDecisionsConsent')
       renderSection()
       await waitFor(() => {
-        expect(pointRow('Risky tool-call notes')).toBeInTheDocument()
+        expect(pointRow("Model for the turn's difficulty")).toBeInTheDocument()
       })
-      openPoint('Risky tool-call notes')
+      openPoint("Model for the turn's difficulty")
       await waitFor(() => {
         expect(toolArgsSwitch()).toBeInTheDocument()
-      })
+      }, PANEL_DRAWS)
       toolArgsSwitch().click()
       await waitFor(() => {
-        // The scope alone. `enabled` is omitted and no endpoint is echoed: echoing an
-        // endpoint is a REVIEW of an address, and a scope switch is not one. The
-        // gateway preserves the recorded switch and refuses the write outright unless
-        // consent already stands for the address config names.
-        expect(scope).toHaveBeenCalledWith('tool_args', true)
+        // The scope and the address its switch was shown for. `enabled` is omitted: a
+        // scope switch is not a review of an address. The gateway preserves the recorded
+        // switch and refuses the write unless consent already stands for that address.
+        expect(scope).toHaveBeenCalledWith('tool_args', true, ENDPOINT)
       })
       expect(save).not.toHaveBeenCalled()
     })
@@ -1531,24 +1570,24 @@ describe('Decisions preview card', () => {
     it('revokes it with an explicit false rather than by omission', async () => {
       // Omission PRESERVES the recorded scope on this route, so a revoke has to send
       // the boolean. A card that omitted it would leave the scope granted.
-      stubGateway(consentOf(true, { tool_args: true }))
+      stubGateway(consentOf(true, { tool_args: true }), DERIVE_ON_CONFIG)
       const scope = vi.spyOn(api, 'saveDecisionsScope').mockResolvedValue(consentOf(true))
       renderSection()
       await waitFor(() => {
-        expect(pointRow('Risky tool-call notes')).toBeInTheDocument()
+        expect(pointRow("Model for the turn's difficulty")).toBeInTheDocument()
       })
-      openPoint('Risky tool-call notes')
+      openPoint("Model for the turn's difficulty")
       await waitFor(() => {
         expect(toolArgsSwitch().getAttribute('aria-checked')).toBe('true')
-      })
+      }, PANEL_DRAWS)
       toolArgsSwitch().click()
       await waitFor(() => {
-        expect(scope).toHaveBeenCalledWith('tool_args', false)
+        expect(scope).toHaveBeenCalledWith('tool_args', false, ENDPOINT)
       })
     })
 
     it('leaves the scope unmentioned when the MAIN switch is flipped', async () => {
-      // The main switch says nothing about tool arguments, and the route preserves a
+      // The main switch says nothing about sub-agent tasks, and the route preserves a
       // recorded scope for an absent field. So an ordinary flip must send two
       // arguments, not three: a third would make the main switch able to grant or
       // erase an egress scope the owner did not touch.
@@ -1564,23 +1603,27 @@ describe('Decisions preview card', () => {
       })
     })
 
-    it('states what the extra data is, and that it changes no permission', async () => {
-      stubGateway({ enabled: true })
+    it('states what the extra data is and that a task holding a credential stays home, naming no config key', async () => {
+      stubGateway({ enabled: true }, DERIVE_ON_CONFIG)
       renderSection()
       await waitFor(() => {
-        expect(pointRow('Risky tool-call notes')).toBeInTheDocument()
+        expect(pointRow("Model for the turn's difficulty")).toBeInTheDocument()
       })
-      openPoint('Risky tool-call notes')
+      openPoint("Model for the turn's difficulty")
       await waitFor(() => {
         expect(toolArgsSwitch()).toBeInTheDocument()
-      })
+      }, PANEL_DRAWS)
       // Read off the whole rendered section: the description is a sibling of the
       // switch inside SettingsToggle, and walking a fixed number of parents pins a
       // DOM shape this test has no business asserting.
       const body = document.body.textContent ?? ''
-      expect(body).toContain('name and arguments of each call')
-      expect(body).toContain('Passwords and keys are replaced')
-      expect(body).toContain('changes nothing about which tool calls are allowed')
+      expect(body).toContain(
+        'Lets the decision model read the task of a sub-agent started without a model, and pick a model for it.',
+      )
+      expect(body).toContain('A task that matches a known key or token pattern is not sent.')
+      // The switch is drawn only while that key is on, so the copy has no reason to
+      // name a config key a reader cannot follow.
+      expect(body).not.toContain('model_route_derive')
     })
   })
 

@@ -18,8 +18,7 @@
 #
 # Options:
 #   --voice   Install optional voice extras (pip install -e .[voice])
-#   --no-kas  Use Kiro CLI only: saves agent.kas_bundle off and skips
-#             downloading the KAS engine this release pins. By default
+#   --no-kas  Skip downloading the KAS engine this release pins. By default
 #             the installer runs `kirocrew kas install` after installing,
 #             because a checkout prefers the built-in engine once you sign in
 #             to Kiro; a failed download prints the command to retry and the
@@ -482,8 +481,9 @@ fi
 # ══════════════════════════════════════════════════════════════════════
 step "Optional Agent Backend"
 
-# A fresh configuration defaults to Kiro CLI. Keep installing the public ACP
-# adapter as an available alternative, but do not misrepresent it as selected.
+# A fresh configuration defaults to Kiro Crew's own KAS engine. Keep installing
+# the public ACP adapter as an available alternative, but do not misrepresent it
+# as selected.
 if has claude-agent-acp; then
     ok "claude-agent-acp ($( which claude-agent-acp ))"
 elif has npm; then
@@ -506,9 +506,8 @@ fi
 if [ "$WITH_KAS" -eq 1 ]; then
     info "The built-in KAS engine will be downloaded after install (skip with --no-kas); Kiro Crew uses it once you sign in to Kiro Crew."
 else
-    warn "The default Kiro agent requires Kiro CLI; this installer does not install or sign in to it."
-    detail "Install it separately from https://kiro.dev/cli/ and run: kiro-cli login"
-    detail "Or run kirocrew kas install after install to download the built-in engine instead (no kiro-cli)."
+    warn "The built-in KAS engine is not downloaded now (--no-kas); the first Kiro chat downloads it."
+    detail "Or run kirocrew kas install after install to download it now."
 fi
 
 # ══════════════════════════════════════════════════════════════════════
@@ -806,57 +805,96 @@ export PATH="$HOME/.local/bin:$KIROCREW_APP_DIR/bin:$PATH"
 _path_line="export PATH=\"\$HOME/.local/bin:\$PATH\""
 _marker="# KiroCrew"
 
-_add_to_rc() {
-    local rc="$1"
-    [ ! -f "$rc" ] && return
-    if grep -qF "$_marker" "$rc" 2>/dev/null; then
-        local _tmp
-        _tmp="$(mktemp)"
-        awk "/$_marker/{skip=2} skip>0{skip--; next} 1" "$rc" > "$_tmp" && mv "$_tmp" "$rc"
-    fi
-    echo "" >> "$rc"
-    echo "$_marker" >> "$rc"
-    echo "$_path_line" >> "$rc"
-    ok "Added to $(basename "$rc")"
-}
-
 # Also persist KIROCREW_PROJECT_DIR so kirocrew works from any directory
 _proj_line="export KIROCREW_PROJECT_DIR=\"$KIROCREW_APP_DIR\""
 
-_add_proj_to_rc() {
-    local rc="$1"
-    [ ! -f "$rc" ] && return
-    if grep -qF "KIROCREW_PROJECT_DIR" "$rc" 2>/dev/null; then
-        local _tmp
-        _tmp="$(mktemp)"
-        grep -v "KIROCREW_PROJECT_DIR" "$rc" > "$_tmp" && mv "$_tmp" "$rc"
+# Put the installer's three-line block (marker, PATH line, project line) into a
+# shell startup file. A block is the exact marker line directly followed by the
+# exact PATH line, plus the project line after them; it is replaced where it
+# stands. Every other line belongs to the user and is kept, even one that
+# mentions the marker or KIROCREW_PROJECT_DIR.
+#
+# The new content is staged beside the real file, behind any symlink, and renamed
+# over it only once complete. A dotfiles link stays a link, the mode and extended
+# attributes are kept (cp -a), and a full disk cannot leave a cut-off startup file.
+#
+# $1 file, $2 PATH line, $3 regex for a project line this installer wrote
+# (a whole line with an absolute path, so a command or a path of the user's own
+# is kept), $4 project line
+_write_rc_block() {
+    local rc="$1" _target="$1" _link _new=""
+    # -f follows the link, so a link that leads nowhere or to itself is not walked.
+    while [ -f "$rc" ] && [ -L "$_target" ]; do
+        _link="$(readlink "$_target")"
+        case "$_link" in
+            /*) _target="$_link" ;;
+            *) _target="$(dirname "$_target")/$_link" ;;
+        esac
+    done
+    # Values go through the environment because awk -v expands backslashes.
+    # The C locale keeps awk from rejecting bytes that are not valid UTF-8.
+    # A hard link to a managed file would be cut by the rename, so it is not edited.
+    if [ -f "$_target" ] && [ -w "$_target" ] && [ -z "$(find "$_target" -links +1)" ] \
+        && _new="$(mktemp "$_target.XXXXXX" 2>/dev/null)" \
+        && cp -a "$_target" "$_new" \
+        && LC_ALL=C _KC_MARKER="$_marker" _KC_PATH="$2" _KC_OURS="$3" _KC_PROJ="$4" awk '
+        BEGIN {
+            marker = ENVIRON["_KC_MARKER"]; path_line = ENVIRON["_KC_PATH"]
+            ours = ENVIRON["_KC_OURS"]; proj_line = ENVIRON["_KC_PROJ"]
+        }
+        function put_block() {
+            # A copy right after another adds nothing. One further on may run
+            # where the first does not (inside an "if"), so it stays.
+            if (!adjacent) { print marker; print path_line; print proj_line }
+            placed = adjacent = 1
+        }
+        held {
+            held = 0
+            if ($0 == path_line) { put_block(); in_block = 1; next }
+            print marker; adjacent = 0
+        }
+        in_block { in_block = 0; if ($0 ~ ours) next }
+        $0 == marker { held = 1; next }
+        { print; adjacent = 0 }
+        END {
+            if (held) print marker
+            if (!placed) {
+                if (NR) print ""
+                put_block()
+            }
+        }
+    ' "$_target" > "$_new"; then
+        if cmp -s "$_new" "$_target"; then
+            rm -f "$_new"
+            ok "Already in $(basename "$rc")"
+            return 0
+        elif mv -f "$_new" "$_target"; then
+            ok "Added to $(basename "$rc")"
+            return 0
+        fi
     fi
-    echo "$_proj_line" >> "$rc"
+    [ -z "$_new" ] || rm -f "$_new"
+    warn "Could not update $rc; it was left unchanged. Add these lines to it yourself:"
+    detail "$2"
+    detail "$4"
 }
 
 export KIROCREW_PROJECT_DIR="$KIROCREW_APP_DIR"
 
 for _rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
     if [ -f "$_rc" ]; then
-        _add_to_rc "$_rc"
-        _add_proj_to_rc "$_rc"
+        _write_rc_block "$_rc" "$_path_line" '^export KIROCREW_PROJECT_DIR="/[^"$`]*"$' "$_proj_line"
     fi
 done
 
 # ── Fish shell ──
 _fish_config="$HOME/.config/fish/config.fish"
 if [ -f "$_fish_config" ] || [ "$(basename "${SHELL:-}")" = "fish" ]; then
-    mkdir -p "$HOME/.config/fish"
-    if grep -qF "$_marker" "$_fish_config" 2>/dev/null; then
-        _tmp="$(mktemp)"
-        awk -v marker="$_marker" 'BEGIN{s=0} $0==marker{s=1;next} s&&/^(fish_add_path|set -gx KIROCREW)/{next} {s=0;print}' "$_fish_config" > "$_tmp" && mv "$_tmp" "$_fish_config"
-    fi
-    {
-        echo "$_marker"
-        echo "fish_add_path -g ~/.local/bin"
-        echo "set -gx KIROCREW_PROJECT_DIR $KIROCREW_APP_DIR"
-    } >> "$_fish_config"
-    ok "Added to config.fish"
+    # A failure to create the file is reported by _write_rc_block, not fatal.
+    mkdir -p "$HOME/.config/fish" 2>/dev/null || true
+    [ -f "$_fish_config" ] || { : > "$_fish_config"; } 2>/dev/null || true
+    _write_rc_block "$_fish_config" "fish_add_path -g ~/.local/bin" \
+        '^set -gx KIROCREW_PROJECT_DIR[[:blank:]]+/[^;&|()$[:blank:]]*([[:blank:]]+[^#;&|()$[:blank:]][^;&|()$[:blank:]]*)*$' "set -gx KIROCREW_PROJECT_DIR $KIROCREW_APP_DIR"
 fi
 
 # Save project dir for kirocrew to find
@@ -895,7 +933,7 @@ if [ -n "$_kirocrew" ]; then
     if [ "$WITH_KAS" -eq 1 ]; then
         # The engine this release pins, fetched from the project's CDN and
         # verified against the pin baked into this checkout. The switch is left
-        # unset: a checkout already prefers the engine (acp/kas_build_default.py).
+        # unset: every KAS spawn runs the engine (acp/kas_route.py).
         # A failed download (offline host, CDN outage) fails the install at the
         # end, after the next steps, so it is never "installed" without the engine.
         info "Downloading the built-in KAS engine (kirocrew kas install)…"
@@ -919,14 +957,6 @@ elif [ "$WITH_KAS" -eq 1 ]; then
     KAS_DOWNLOAD_FAILED=1
     warn "kirocrew not in PATH — the built-in KAS engine was not downloaded."
     detail "After reloading your shell, run: kirocrew kas install"
-fi
-# --no-kas means "Kiro CLI only", never "on with no engine": the choice is saved off.
-if [ "$WITH_KAS" -eq 0 ] && [ -n "$_kirocrew" ]; then
-    if "$_kirocrew" config set agent.kas_bundle false >/dev/null 2>&1; then
-        ok "KAS will use Kiro CLI (--no-kas). Change it in Settings → Agent Harness."
-    else
-        warn "Could not save the Kiro CLI choice. Run: kirocrew config set agent.kas_bundle false"
-    fi
 fi
 
 ok "Run ${CYAN}kirocrew setup${RESET} to configure agent, workspace, and integrations"
@@ -964,13 +994,14 @@ case "$(basename "${SHELL:-}")" in
 esac
 echo ""
 echo "    ${CYAN}2.${RESET} Set up the default Kiro agent (skip if you selected another ACP backend):"
-echo "       ${GREEN}Install Kiro CLI from https://kiro.dev/cli/${RESET}"
-echo "       ${GREEN}kiro-cli login${RESET}"
 if [ "$WITH_KAS" -eq 1 ] && [ "$KAS_HOST_UNSUPPORTED" -eq 0 ]; then
-echo "       Or use the built-in KAS engine (no Kiro CLI): sign in to Kiro from the dashboard."
 if [ "$KAS_DOWNLOAD_FAILED" -eq 1 ]; then
 echo "       ${GREEN}kirocrew kas install${RESET}  (the download failed during install; retry it first)"
 fi
+echo "       ${GREEN}kirocrew kas login${RESET}  (or sign in to Kiro from the dashboard)"
+else
+echo "       ${GREEN}kirocrew kas install${RESET}  (then kirocrew kas login; a host that cannot run it has no Kiro agent:"
+echo "       pick another agent harness in Settings > Agent Harness)"
 fi
 echo ""
 echo "    ${CYAN}3.${RESET} Run the setup wizard:"

@@ -141,6 +141,10 @@ class Backend:
     stdout: asyncio.StreamReader
     created_at: float
     last_used_at: float
+    # When a stub last attached; 0 until one does, so a prewarmed backend never
+    # outranks a build a chat reached. The idle sweep keeps only a kept-alive
+    # server's most recently attached build (``evict_idle``).
+    last_attached_at: float = 0.0
     supports_caller_identity: bool = False
     # The backend advertised ``mcp_shared.INFLIGHT_CAPABILITY_KEY``: it sends
     # ``notifications/kirocrew/inflight`` for its parked calls, so the wedge
@@ -933,6 +937,10 @@ async def spawn_backend(
     backend._stderr_tail = stderr_tail
     backend.start_id = start_id
     backend.temp_dir = backend_tmp
+    # Imported here so the facade's star-import surface stays as it was.
+    from kiro_crew.mcp_gateway.backend_caller_scope import note_saved_profile
+
+    note_saved_profile(backend, [command, *args])
     if backend_tmp is not None:
         # Liveness anchor for the daemon-boot sweep: a SIGKILL'd daemon can
         # leave this backend running (start_new_session), and the next boot
@@ -1182,8 +1190,23 @@ async def _sandboxed_backend_argv(
 async def _spawn_backend_process(
     argv: list[str], *, sandboxed: bool, **kwargs: Any
 ) -> asyncio.subprocess.Process:
-    """Start *argv*: a sandboxed backend with the session-host resource limits."""
+    """Start *argv*: a sandboxed backend with the session-host resource limits.
+
+    An unsandboxed Windows ``.cmd`` or ``.bat`` head starts as the one ``cmd.exe``
+    line :func:`~kiro_crew.deploy.engine.aws_spawn_command` writes, so each argument
+    reaches the server as given.
+    """
     if not sandboxed:
+        # Imported here so the facade's star-import surface stays as it was.
+        from kiro_crew.deploy.engine import aws_spawn_command
+        from kiro_crew.shell_quoting import WindowsCommandLine
+
+        # Off the loop: finding the system cmd.exe can walk PATH.
+        command = await asyncio.to_thread(aws_spawn_command, argv)
+        if isinstance(command, WindowsCommandLine):
+            from kiro_crew.platform_compat_offloop_spawn import create_subprocess_command_line
+
+            return await create_subprocess_command_line(command, program=argv[0], **kwargs)
         return await asyncio.create_subprocess_exec(*argv, **kwargs)
     from kiro_crew.sandbox_rlimit import RLIMIT_PROFILE_SESSION_HOST, create_subprocess_limited
 
@@ -1326,6 +1349,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_success_response,
     )
     from kiro_crew.mcp_gateway.backend_liveness import (  # noqa: F401
+        _EXITED_TREE_RETRY_SECS,
         _LISTEN_METHOD,
         _RECYCLE_EXEMPT_METHODS,
         _STDERR_DRAIN_WAIT_SECS,

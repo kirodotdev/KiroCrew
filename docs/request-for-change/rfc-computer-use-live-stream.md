@@ -3,10 +3,10 @@ title: Computer Use streams the window it drives to its owner (read-only, each f
 status: partial
 author: bolichen97
 created: 2026-12-07
-last-audited: 2026-12-08
-audited-at: 579c069257
+last-audited: 2026-12-22
+audited-at: b3e283b9c8
 doc-pr: 49357
-implementation-prs: []
+implementation-prs: [49706, 51883, 56767]
 tracking-issues: [49336]
 supersedes: []
 superseded-by: []
@@ -29,6 +29,88 @@ tick's walk and its capture in a frame, so every frame leaves on a walk read aft
 capture, and that walk serves as the walk before the next frame's capture, so a running
 stream still walks once per frame. Part O (on by default)
 waits for the defaults pull request, which sets `implemented`.
+
+Amended 2026-12-20 at the maintainer's request (below, [Amendment: the live view in the
+chat, many streams, Linux X11](#amendment-the-live-view-in-the-chat-many-streams-linux-x11)):
+the live view is a card in the chat on macOS, Windows and Linux, several sessions stream
+at once, and part X adds the Linux X11 source. The amendment is signed off
+([the sign-off on #56767](https://github.com/kirodotdev/KiroCrew/pull/56767#issuecomment-7929522533))
+and #56767 built it, with `computer_use.live.enabled` still off. Re-audited against main
+`b3e283b9c8`: part C shipped in #49706, parts L, M and W in #51883, and the amendment in
+#56767.
+
+## Amendment: the live view in the chat, many streams, Linux X11
+
+- Status: signed off 2026-12-21 on behalf of maintainer bolichen97 in
+  [the sign-off on #56767](https://github.com/kirodotdev/KiroCrew/pull/56767#issuecomment-7929522533),
+  and on main since #56767. Where this section differs from the accepted text, this
+  section stands. The sign-off covers the section as #56767 merged it, not the last
+  bullet, "Changed since, not signed off".
+- **What the maintainer asked for, in plain words:** show the live view of the window the
+  agent drives inside the chat, in real time, on macOS, Windows and Linux, not in a small
+  floating window; and let several chats show their live views at the same time.
+- **The card (replaces "The panel keeps its placement and states" under Transport, auth
+  and audience).** The live view is a card in the chat transcript, one per turn that
+  drives a window, placed after the turn's last Computer Use call and in the browser
+  card's shell, on all three systems. It replaces the floating panel, which is removed.
+  The card watches while its turn runs and it is on screen or expanded in a visible tab,
+  which is condition f's "panel open and visible". While the turn runs its header stays
+  in view as the chat scrolls past it, and once the turn ends it keeps its last picture.
+  The chat page, a crewmate's chat and each pane of a split view or of the session grid
+  draw their own card, and each card watches under its own client id. With the setting off the card says
+  so, and its link, "Turn on in Settings", opens Settings at the switch; the chat never
+  turns the setting on. The header names the window's app alone ("Agent's window" when
+  the picture names none), a picture the card no longer updates says "Not updating"
+  beside its time whichever capture it came from, and before the first picture the card
+  says "No picture yet." with the password rule in an info tip beside it.
+- **Many streams (replaces "At most one stream runs per gateway. A second session gets
+  `busy`" under Process model).** Each watched session that drives a window gets its own
+  stream, up to `MAX_LIVE_STREAMS` (3, one fewer than the dispatch pool, so a model call
+  always has a worker). All streams run on the one `computer-use-live` thread and take
+  turns under one shared duty budget: `LIVE_TARGET_DUTY` (0.25) bounds the walks and
+  captures of all streams together, not of each one, and each stream keeps its own
+  `max_fps` cap, rung, ack, pause and audit records. A new stream's first tick waits for
+  the shared duty gap alone, and its `max_fps` cap counts from that tick on. A session past the cap is told
+  `busy` once and starts when another stream ends. When the stream whose turn it is has
+  its own model call running, the next tick waits up to `LIVE_TURN_HOLD_SECS` (1 s) for it.
+- **Part X, Linux X11 (replaces the Linux non-goal and the deferred "Linux X11 source").**
+  Route `x` streams: a real X11 session and the private desktop's Xvfb. Each tick asks the
+  session bus's screen savers whether the screen is locked and pauses with
+  `screen_locked` on any lock, error or timeout (fail closed); walks the window over the
+  AT-SPI connection the model shares, yielding the tick when a model call holds it and
+  telling the stream `paused` with `another_window` until its own next tick returns a
+  frame; reads the window with `GetImage` in memory; and walks again before the frame
+  leaves. Wayland (routes `wa` and `wx`) is reported `unsupported` once: the backend says
+  so before a stream opens (`live_streams_here`), so no stream opens and no start and stop
+  records are written. Xwayland that only its server shows refuses its `DISPLAY` for 60 s, and a
+  tick then asks again, so an X11 login on the same `DISPLAY` streams with no restart. Exit, base then head with the same commands on a Linux cloud host in an
+  X11 session:
+  - base sends no live frame; head with the setting on gives at least 1 fps while
+    typing in a text editor, and the ended card keeps the last live frame;
+  - two and three chats driving windows at once all stream, and a fourth is told `busy`
+    once and starts when another stream ends;
+  - a model call that holds the AT-SPI connection makes the tick yield with nothing sent,
+    and the stream reads `another_window`, not `live`, until its own next frame;
+  - a tick that returns at its 1.5 s deadline on a window that does not answer tells
+    every other stream `another_window` when it returns, before the hub's held check;
+  - a Wayland session's dispatches open no stream and write no start or stop record,
+    shown on a real Wayland session where the host can run one and stated as not
+    proven where it cannot;
+  - the private desktop streams.
+- **Unchanged:** the floor on every frame, the audience, the closed set of reasons (one
+  added, `another_window`, above), the setting (off by default), part O and its defaults pull request, and every non-goal
+  except Linux on X11.
+- **Changed since, not signed off.** The pull request that follows #56767 changes
+  three sentences above, on its own authority:
+  - The caption rule. "Not updating" for every still picture hid which one it was. A live
+    frame that stopped now says "Last live picture" with its time, and the agent's own
+    screenshot "Agent's screenshot" with its time.
+  - The lock sources. Each tick asks the screen savers on every session bus, not the first
+    one, and also xscreensaver's property on the display and the login manager's
+    `LockedHint`. Any one of them that says locked pauses the stream; an error or a timeout
+    still does.
+  - The closed set of reasons. It gains a second one, `not_allowed`: a policy or this
+    edition keeps Computer Use off, so the switch cannot turn it on.
 
 ## Summary
 
@@ -77,7 +159,7 @@ Paths are under `src/kiro_crew/` unless they start with `docs/`, `test/` or `web
   `gate.permitted_observation_channels`. It then POSTs base64 to the loopback
   `/api/computer-use/frame` ingress on a daemon thread, and the ingress sends a
   `computer_use_frame` event to every owner socket. One SEL line is written per frame.
-- **It is a relay by design.** The [computer-use spec](../system-specs/modules/computer-use.md#the-live-view-pip)
+- **It is a relay by design.** The [computer-use spec](../system-specs/modules/computer-use.md#the-live-view-in-the-chat)
   says there is no timer, no second capture and no way for the panel to ask for a frame, so
   opening it cannot make the agent screenshot anything. Its Known limitations say the panel is
   sparse and the Settings copy must not imply otherwise. No `docs/decisions/` entry records this
@@ -131,7 +213,8 @@ Paths are under `src/kiro_crew/` unless they start with `docs/`, `test/` or `web
 - **Takeover**, or any input from the viewer. It gets its own RFC, on a maintainer request after
   part O, modelled on the browser's input lock, op fence and hold (`browser_harness/takeover.py`).
 - **A stream from a remote executor** ([rfc-remote-computer-use](rfc-remote-computer-use.md)) or
-  from the downloaded driver, and **Linux**.
+  from the downloaded driver, and **Linux on Wayland**, which is reported `unsupported`
+  once. Linux on X11 is part X (Amendment).
 - **Recording**, **display or desktop capture**, a hosted or link-bearer viewer, H.264, and any new
   binary or Python dependency.
 - **Any change to the 11 `computer_*` tools**, and no new `computer_use` scope, capability row or
@@ -253,9 +336,15 @@ least once a second.
 
 - Stage 1 runs in the gateway on one dedicated daemon thread, `computer-use-live`, never on the
   shared `executors.subprocess_executor` pool or a computer-use dispatch pool.
-- At most one stream runs per gateway. A second session gets `busy`.
+- Up to `MAX_LIVE_STREAMS` (3) streams run at once and share one duty budget; a session
+  past the cap gets `busy` (Amendment; the accepted text allowed one stream per gateway).
 - A native call that does not return holds only that thread, until the target recovers or exits.
-  While it is held, the hub answers new streams with `stalled`.
+  While it is held past `LIVE_SLOW_CALL_SECS`, and when such a tick returns, the session
+  whose tick it holds is told `stalled`, and every other running stream is told `paused`
+  with `another_window` (the picture waits for another chat's window), and its own state
+  again once its own next tick returns a frame or a reason of its own. A tick that yields
+  to another chat's model call tells its own stream the same (Amendment; the accepted
+  text answered every new stream `stalled`).
 - Frames reach the event loop through `loop.call_soon_threadsafe`: no loopback POST and no thread
   per frame.
 - On Windows the thread sets up its own MTA and its own per-thread COM client, as dispatch
@@ -294,7 +383,8 @@ least once a second.
 - **Network.** No new listener. Remote viewing goes through an SSH tunnel, with `-C` advised.
 - **Audit.** One SEL record at start and one at stop: stream id, frames sent, duration and stop
   reason. Never pixels, app or title. It cannot name the viewer.
-- **Card.** The panel keeps its placement and states. While a stream is live it paints through the
+- **Card.** The live view is a card in the chat on macOS, Windows and Linux, in place of
+  the floating panel (Amendment). While a stream is live it paints through the
   shared decode-and-paint module from part L: one bitmap, newest frame wins, no replay ring and no
   buffer of past frames. The live path is a new hook, `website/src/hooks/useComputerUseLive.ts`,
   beside `website/src/hooks/useComputerUseFrame.ts`. A hidden document or a closed panel posts
@@ -335,6 +425,7 @@ Each lettered part below is one change. The parts ship in three pull requests:
 |---|---|---|
 | A core Computer Use pull request | C | a config move, with no behaviour change |
 | The stream pull request | L, M and W | the stream on macOS and Windows, with `computer_use.live.enabled` off |
+| The in-chat pull request | X, and the Amendment's card and many streams | the card in the chat on all three systems, up to 3 streams, the Linux X11 source, with `computer_use.live.enabled` off |
 | The defaults pull request, later | O | the setting on by default, and the `docs/decisions/` entry |
 
 Each pull request updates the computer-use spec and the user guide when it changes what they say.
@@ -356,7 +447,8 @@ Exit, for the pull request as a whole:
 
 - an unauthenticated loopback request and an app-scoped token are refused by both routes, and a
   teammate socket never receives a frame, on both machines;
-- on Linux, every backend answers `live_frame` with `unsupported` and sends no binary frame;
+- on Linux, every backend answers `live_frame` with `unsupported` and sends no binary frame
+  (the stream pull request's exit; the in-chat pull request replaces it with part X's);
 - the spec's live view section and Known limitations bullet are rewritten, the drift above is
   fixed, and this RFC is `partial`.
 
@@ -535,12 +627,14 @@ Each is bounded. None is declared safe.
 
 ## Deferred
 
-This RFC licenses none of these. Each waits for its trigger.
+This RFC licenses none of these. Each waits for its trigger. The Linux X11 source left
+this list for part X (Amendment).
 
 - **Takeover:** its own RFC, on a maintainer request after part O.
 - **A remote-executor stream:** only through [rfc-remote-computer-use](rfc-remote-computer-use.md)
   and its author.
-- **A Linux X11 source:** after a native Linux driver ships.
+- **A Wayland source:** only with a capture path that reads the driven window alone and
+  asks the person nothing on each stream; until then Wayland is reported `unsupported`.
 - **An indicator at the machine:** on a maintainer request, or if part M shows macOS gives none.
 - **A marker of where the agent acts on the live view:** on a maintainer request after the stream
   pull request ships. It would carry a point in frame pixels and no label or title, to the same

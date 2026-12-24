@@ -123,6 +123,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_agent_turn_hold_end": ("data", False, "", ""),
     "_agent_turn_reading": ("data", False, "", ""),
     "_agent_turn_start": ("data", False, "", ""),
+    "_live_wire": ("data", False, "", ""),
     "_job_wake_open": ("data", False, "", ""),
     "wake_request_ids": ("data", False, "", ""),
     "job_wake_seq": ("data", False, "", ""),
@@ -279,7 +280,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "b60c5fea256e",
         "session_handle_model_selection",
     ),
-    "_probe_mcp_sign_in": ("function", False, "e1215a3a5237", "session_handle_mcp"),
+    "_probe_mcp_sign_in": ("function", False, "4884e375e8e8", "session_handle_mcp"),
     "_push_model_config_option": (
         "function",
         True,
@@ -422,6 +423,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "cd7af0b62a79",
         "session_handle_native_children",
     ),
+    "forget_refused_steer": ("function", False, "9e96a1c9a874", "session_handle_steering"),
     "get_valid_effort_levels": (
         "function",
         False,

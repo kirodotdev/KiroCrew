@@ -307,6 +307,9 @@ class TestCli:
                 "home": str(c.home_dir("demo")),
                 # The pin names no directory, so there is no checkout to look in.
                 "provisioned": None,
+                # Never booted: no boot recorded a sign-in mode.
+                "sign_in": None,
+                "sign_in_problem": None,
             }
         ]
 
@@ -330,6 +333,28 @@ class TestCli:
         handle = json.loads(capsys.readouterr().out)
         assert handle["home_kept"] is True and handle["cpu"] == "800%"
         assert handle["checkout"] == str(tmp_path / "wts" / "demo")
+
+    def test_restart_refuses_a_pod_pinned_to_another_checkout_before_anything(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_16g_8cpu: None
+    ) -> None:
+        """``--expect-checkout`` is compared under the pod's lock, before the limit write."""
+        c = self._prep(tmp_path, monkeypatch, active=True)
+        (tmp_path / "other").mkdir()
+        rt.write_env_file(c, "demo", {"CHECKOUT": str(tmp_path / "wts" / "demo")})
+        monkeypatch.setattr(rt, "restart_pod", lambda cfg, n: pytest.fail("must not restart"))
+        with pytest.raises(SystemExit):
+            pod_cli._restart(
+                c,
+                argparse.Namespace(
+                    name="demo",
+                    json=True,
+                    wait_secs=None,
+                    memory="12G",
+                    cpu=None,
+                    expect_checkout=str(tmp_path / "other"),
+                ),
+            )
+        assert "MEMORY" not in rt.read_env_file(c, "demo")
 
     def test_restart_handle_carries_the_expanded_checkout(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, host_16g_8cpu: None

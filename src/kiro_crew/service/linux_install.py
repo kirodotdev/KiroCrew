@@ -4,8 +4,9 @@ Writes the unit and the operator-editable overrides file as root, refuses a host
 that systemd did not boot, one where SELinux proves the system unit cannot start
 (:func:`selinux_refusal`, whose remedy embeds a rendered user unit) and one whose
 account already has our unit enabled or running in its own manager
-(:func:`user_unit_refusal`, which prints the cleanup and disables nothing), enables
-and starts the service (:func:`install`), turns linger on for the unit's account
+(:func:`user_unit_refusal`, which prints the cleanup and disables nothing) and one
+whose data home a gateway started by hand already serves
+(:mod:`kiro_crew.service.running_gateway`), enables and starts the service (:func:`install`), turns linger on for the unit's account
 (:func:`enable_service_account_linger`), and installs or removes the userns
 AppArmor profiles for the service and for a directly launched app. Imports
 :mod:`kiro_crew.service.linux_unit` and :mod:`kiro_crew.service.linux_systemctl`.
@@ -21,16 +22,18 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shlex
 import subprocess
 import tempfile
 from pathlib import Path
 
 from kiro_crew.platform_compat import trusted_system_bin
-from kiro_crew.service import apparmor, selinux
+from kiro_crew.service import apparmor, running_gateway, selinux
 from kiro_crew.service.common import SERVICE_NAME, kirocrew_bin, service_attach_path
 from kiro_crew.service.linux_systemctl import (
     ServiceInstallError,
+    _loaded_property,
     _privilege_prefix,
     _require_privilege,
     _sudo_run,
@@ -321,6 +324,33 @@ def user_unit_refusal(state: _UnitState) -> str:
     )
 
 
+def _running_gateway_refusal(user: str) -> str | None:
+    """Refusal text when a gateway outside the system unit holds the lock of the
+    data home the unit would use (:func:`running_gateway.refusal`), else ``None``.
+
+    Nothing is refused when the overrides file or a drop-in changes a home variable, the
+    account, the command or the mounts the unit sees, or cannot be read: its home is unknown.
+    """
+    # On disk too: systemd loads no drop-in for a unit that is not installed yet.
+    sources = [str(ENV_FILE_PATH), *map(str, Path(f"{UNIT_PATH}.d").glob("*.conf"))]
+    sources += (_loaded_property("DropInPaths", user=False) or "").split()
+    moves_home = r"^(?!\s*[#;]).*\b(KIROCREW_)?HOME\b"
+    moves_home += r"|^\s*(Environment\s*=\s*$|ProtectHome\s*=\s*tmpfs|(EnvironmentFile|User"
+    moves_home += r"|ExecStart|Root\w+|Bind\w*Paths|MountImages|TemporaryFileSystem)\s*=)"
+    for source in sources:
+        try:
+            text = Path(source).read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        if re.search(moves_home, text, re.MULTILINE):
+            return None
+    return running_gateway.refusal(
+        _home_for_user(user), running_gateway.in_system_unit, account=user
+    )
+
+
 def selinux_start_failure_hint() -> str:
     """SELinux context to append when the unit was written but would not start.
 
@@ -439,8 +469,32 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
     if user_state.starts_gateway:
         raise ServiceInstallError(user_unit_refusal(user_state))
 
+    refusal = _running_gateway_refusal(user)
+    if refusal is not None:
+        raise ServiceInstallError(refusal)
+
     needs_profile, profile_reason = apparmor.should_install()
-    write_res = _write_unit_via_sudo(render_unit(headless=headless))
+
+    def _unit_snapshot() -> object:
+        try:
+            st = UNIT_PATH.lstat()  # never followed: a link's target may be a stalled mount
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return object()  # cannot look: never "unchanged"
+        if UNIT_PATH.is_symlink():
+            return object()  # `sudo install` may write past a link: never "unchanged"
+        return (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid, st.st_ctime_ns)
+
+    # A Ctrl+C here (the first sudo prompt) is a cancel, not a crash, when the unit is no link
+    # and its inode, mode, owner and ctime are as before; otherwise it is raised unchanged.
+    unit_before = _unit_snapshot()
+    try:
+        write_res = _write_unit_via_sudo(render_unit(headless=headless))
+    except KeyboardInterrupt:
+        if _unit_snapshot() == unit_before:
+            raise ServiceInstallError("Cancelled: nothing was installed or changed.") from None
+        raise
     if write_res.returncode != 0:
         raise ServiceInstallError(
             "Failed to write the unit file. The sudo step is required because "

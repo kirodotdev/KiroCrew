@@ -18,6 +18,7 @@ from pathlib import Path
 from kiro_crew.service import linux, macos
 from kiro_crew.service.common import (
     LAUNCHD_LABEL,
+    RESTART_NOT_UP,
     RESTART_REFUSED,
     SERVICE_NAME,
     Platform,
@@ -372,7 +373,20 @@ def install_service(headless: "bool | None" = None) -> int:
         except linux.ServiceInstallError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
-        print("kirocrew service installed and started.")
+        # `systemctl restart` exits 0 once the process is forked, so only the
+        # state read after it says whether the gateway stayed up.
+        started = linux.confirm_installed_unit()
+        if started.kind == RESTART_NOT_UP:
+            print(
+                f"Error: the kirocrew service was installed but is not running: "
+                f"{started.reason}.\n"
+                f"   To see why: {started.hint}{linux.selinux_start_failure_hint()}",
+                file=sys.stderr,
+            )
+        elif started.ok:
+            print("kirocrew service installed and started.")
+        else:
+            print(f"kirocrew service installed. Warning: {started.reason}.")
         print(f"   unit: {linux.UNIT_PATH}")
         stated = _print_install_mode(mode, chosen=headless is not None)
         # Reported here, but performed inside linux.install() before the unit is
@@ -388,9 +402,16 @@ def install_service(headless: "bool | None" = None) -> int:
         # The gateway's one-time catch-up for older installs reads this record.
         from kiro_crew.service import linger_keep
 
-        linger_keep.note_install_step(
-            "not_needed" if linger is None else ("turned_on" if linger[0] else "refused")
-        )
+        if linger is None:
+            outcome = "not_needed"
+        elif linger[0]:
+            outcome = "turned_on"
+        else:
+            outcome = "refused"
+        linger_keep.note_install_step(outcome)
+        # Only now: the unit is enabled, so a later start needs the steps above too.
+        if started.kind == RESTART_NOT_UP:
+            return 1
         _print_headless_auth_warning()
         _print_dropped_host_env_warning(plat)
         print()

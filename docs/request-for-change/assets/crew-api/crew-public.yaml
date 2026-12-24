@@ -215,12 +215,10 @@ paths:
       - app
       x-crew-not-served-yet:
         request-body:
-        - background
         - input[].content[].type=input_image
         - input[].type=function_call_output
         - input[].type=mcp_approval_response
         - reasoning.summary
-        - text.format.type=json_schema
         - tool_choice=none
         - tools
         response-headers:
@@ -291,7 +289,41 @@ paths:
         upload, an expired or deleted one and an id no file has are 404 not_found, the owner included for an
         app''s file; a file whose bytes cannot be read now is 503 instance_unavailable. (4) An image file in
         an `input_file` part, and every `input_image` part, are 422 capability_unavailable: no turn takes an
-        image yet. Capabilities report `input_modalities` [text, file] for every agent.'
+        image yet. Capabilities report `input_modalities` [text, file] for every agent.
+        Amendment, 2026-12-18, proposed, in place of the sentence on structured_output_invalid: (1) `text.format`
+        of type `json_schema` is served for every agent, and capabilities report `structured_output` true. (2) The
+        gateway gives the turn''s session one tool, `submit_result`, whose input schema is the request''s `schema`,
+        and ends the prompt with a line that tells the agent to call it. Arguments that do not match the schema are
+        answered as the tool''s error, so the agent can call again in the same turn. The call runs without asking
+        the owner, also in an app''s turn: the tool only hands the result to this turn, so it is the one exception
+        to item (2) of the 2026-12-03 amendment, for that tool on that turn alone. A call only a person may
+        approve (an operator confirm pattern or an ask rule) still asks. (3) The answer''s `output_text`
+        is the last matching arguments, as JSON, with each string in it redacted as reply text is; a result whose
+        redaction would change a property name or break the schema is answered as the tool''s error instead. The
+        reply''s own text is not sent, and a stream sends the result as one delta once the turn has ended. (4) A turn that ends
+        without a result is asked once more, on the same session; with still none it is `incomplete`,
+        `incomplete_details.reason` `output_schema_mismatch`, with no output; an agent whose own spec withholds
+        the kirocrew-core server cannot call the tool, so its turn ends this way. A turn that is cancelled, fails
+        or runs out of time keeps its status and has no output, and a turn whose stop was asked for between its
+        two attempts is `cancelled` and starts no second one. (5) A format with an unknown field, a `name` that is not
+        1 to 64 letters, digits, `_` or `-`, a `schema` outside the subset the gateway checks, or a `schema` and
+        `description` larger than 64 KiB together as JSON (a proposed limit) is 400 invalid_request.
+        Amendment, 2026-12-18, proposed: (1) The Response''s `output` is what the turn did, in order: one
+        `message` item per run of reply
+        text, one `mcp_call` item per tool call and one `mcp_approval_request` item per approval the turn raised,
+        with the approval''s `apr_` id. A tool call or an approval ends the text before it, so the text after it is
+        a new `message` item. The same holds for the stream (ResponseStreamEvent). (2) What an app credential is
+        given of a call and an approval is in McpCallItem and McpApprovalRequestItem: never its arguments or its
+        output. (3) The tool items are in the live answer only. The stored response is what earlier builds
+        store, the reply only: GET /v1/responses/{response_id}, its stream read back, the conversation''s items
+        and a later turn of the conversation give the reply''s text as one `message` item, with the status the
+        turn''s outcome gives, and none of the turn''s tool calls or approvals. The reply''s text is the same in
+        the live answer. A live answer that ended `incomplete` at a bound of its tool items, with
+        `tool_call_limit` or `turn_token_limit`, belongs to a turn that ran to its end: it reads back
+        `completed`, without `crew.omitted_tool_items`. (4) In a turn whose `text.format` is `json_schema`,
+        the `submit_result` call is the gateway''s own: it is no `mcp_call` or `mcp_approval_request` item,
+        and no bound or `crew.omitted_tool_items` counts it. The output is the turn''s other tool items, then
+        its result as one `message` item once the turn completed with one; the reply''s own text is no item.'
       requestBody:
         required: true
         content:
@@ -340,7 +372,9 @@ paths:
       - name: starting_after
         in: query
         required: false
-        description: Resume after the Nth stream event (sequence_number).
+        description: Resume after the Nth stream event (sequence_number). Never an empty stream; N at the last
+          event sends that event alone, and N past it (a cursor the live stream gave after a tool call) sends the
+          whole stream again from response.created, so the client rebuilds the reply from it.
         schema:
           type: integer
       responses:
@@ -822,7 +856,36 @@ paths:
         carries no Retry-After, and nothing is written. A turn run in one of them or a delete makes room; waiting
         does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each
         take the last place. A turn that starts a conversation is not refused by this limit, and the machine
-        owner has no such limit.'
+        owner has no such limit.
+        Workspace amendment, 2026-12-18, proposed. (1) `crew.workdir` is the working directory every turn of
+        the conversation runs in; `crew` holds no other field. The turn runs at this Kiro Crew''s own sandbox
+        tier: the working directory changes where it starts, not what it may reach. (2) The working directory
+        must sit strictly inside a folder the caller''s grant gives: an installed App''s grant gives the App''s
+        own work folder, `<workspace root>/apps/<App name>`, which the gateway makes outside the Kiro Crew data
+        home and marks (a folder already at that name that holds files and no mark of this gateway''s is not
+        the App''s), and `GET /v1/crew/grant` reports in `workspace_roots`. Work folder amendment, 2026-12-20,
+        proposed: a local grant gives the folders the owner gave it in the decision on its request
+        (`workspace_roots`), each while the same directory is at its path, and the machine owner has the
+        workspace root, the folder that holds the Bots'' projects; a caller with no folder is 403
+        workspace_not_granted. (3) A path is absolute, written without `.` or `..`, an existing directory (400
+        mount_not_found) and goes through no symbolic link (400 mount_is_link); one outside the grant''s
+        folders is 403 mount_outside_grant, refused before anything is read, whether or not it exists. A working
+        directory is 403 mount_forbidden when it, or a folder between it and its grant folder, holds an
+        engine''s own settings (an entry in `.kiro/agents`, a file in `.kiro/settings` that Kiro Crew does not
+        write, `.claude/settings.json`, a `.claude/settings.local.json` that is not Kiro Crew''s own,
+        `.mcp.json` or `.codex`). A field that is given is judged, so `crew` or `workdir` sent as null, and any
+        other field in `crew`, is 400 invalid_request. (4) Every turn checks the working directory again
+        against the grant as it is then: a grant that does not give its folder then is 403 workspace_not_granted,
+        engine settings written there since are 403 mount_forbidden, and a folder that changed is 409 with
+        its code. Each start of the turn''s agent process is refused when the name reaches another folder than
+        the one the turn checked, or none, before anything is made or written there. (5) `POST /v1/crew/schedules`
+        refuses to name a conversation made with `crew` (400 invalid_request, `param` conversation), because a
+        scheduled run does not bind its working directory. (6) An uninstall that deletes the App''s data keeps
+        its work folder, lists its path for the owner to look at, and withdraws the record that grants it, so a
+        later App under that name gets no work folder while a marked folder is at that path. (7) The answer''s `crew` holds
+        `workdir` as stored; a gateway that predates this amendment ignores the field, so a caller checks
+        that it is there. A brief goes in as a file the app writes into the working directory, and a patch or
+        report comes out as a file the turn writes there.'
       requestBody:
         required: true
         content:
@@ -1499,6 +1562,10 @@ paths:
               - chat.updated
               - chat.closed
               - chat.turn.started
+              - response.completed
+              - response.failed
+              - response.incomplete
+              - response.cancelled
               - channel.message.created
               - channel.reaction.added
               - channel.reaction.removed
@@ -1603,7 +1670,13 @@ paths:
         retention setting and the instance ceiling on concurrent streams are not built.
         The instance stream also holds bot.turn.completed for the wakes of POST /v1/crew/bots/{bot_id}/wake: the
         owner''s own wakes on the owner''s stream, and a grant''s wakes on its own stream, served to a local app
-        credential whose token holds bots:wake. Amendments, 2026-11-27,
+        credential whose token holds bots:wake. It also holds, proposed 2026-12-21, the end of each POST
+        /v1/responses turn sent with background: true, as response.completed, response.failed,
+        response.incomplete or response.cancelled, on the stream of the caller that started it: the owner''s,
+        or the grant''s, served to a local app credential whose token holds conversations:read. While a conversation''s stream or a grant''s
+        instance stream is open, a credential that loses a scope that gave it these events is sent no more of them: a wait is answered
+        403 insufficient_scope, and an SSE stream ends with no frame. The next request is judged by the scopes
+        left. Amendments, 2026-11-27,
         accepted by a maintainer on 2026-12-02, except item (4), which stays proposed: (1) A conversation''s
         `seq` counts the events the gateway wrote for that conversation, from 1, whichever engine session each turn ran on. (2) A conversation''s events are
         kept as long as the conversation, less the oldest ones a full stream drops (5), and deleted with it; a
@@ -2108,7 +2181,6 @@ paths:
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
       - $ref: ./components.yaml#/components/parameters/RequestId
-      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
       responses:
         '201':
           description: The Bot that was created; it joins this grant's app_created range automatically
@@ -2143,19 +2215,62 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFound
         '422':
           $ref: ./components.yaml#/components/responses/Unprocessable
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLarge
       x-crew-tier: public
       x-crew-scope: bots:create
       x-crew-phase: '2'
+      x-crew-status: available
+      x-crew-available-to:
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
-      - None; new work.
+      - src/kiro_crew/apps/app_members_sdk.py:560 (AppMembersSDK.create, the ctx.members.create an App already
+        calls inside the gateway)
       x-crew-coverage: done
       x-crew-entitlement: bots.create
+      x-crew-stability: preview
       description: 'For apps built around Bot collaboration: creates a Bot that does one small job, such as a secretary
         or a reviewer. Needs the restricted entitlement bots.create and the scope bots:create. The prompt and tools
         come only from a template in the manifest''s bundle.bot_templates that the user consented to; a template
         name not in the manifest is 404. The request cannot carry prompt text or choose a model: the model is the
         helper-Bot tier the owner picked in the Kiro Crew settings. At most 16 per grant (a proposal); past that,
-        422 capability_unavailable. The created Bot has its own private memory, which the app cannot read.'
+        422 capability_unavailable. The created Bot has its own private memory, which the app cannot read.
+        Amendments, 2026-12-21, accepted by maintainer Bolin Chen on 2026-12-22, as recorded in
+        https://github.com/kirodotdev/KiroCrew/pull/56721#issuecomment-7940580569: what follows replaces the sentences above about the manifest''s
+        bundle.bot_templates, the model, the helper-Bot tier and the 16 per grant. (1) Only the credential of
+        a grant of kind installed may call it: the scope bots:create and the entitlement bots.create are held
+        only by such a grant, and only while the App''s manifest lists bots:create in permissions.crewApi and
+        the owner approved it. The call also needs permissions.members, declared and approved: without it
+        it is 403 entitlement_required and no Bot is made. Local authorization offers neither. A
+        credential of another kind is 403 entitlement_required, and the machine owner''s own session is 422
+        capability_unavailable: the owner makes Bots in the dashboard. Behind the installed_app_crew_api feature
+        preview: while it is off, an installed App''s credential that holds the scope is 403 grant_paused (its grant is
+        paused, as on every route that serves an app), one without the scope is 403 entitlement_required, and
+        a credential of another kind or a signed-in session is 404 not_found. (2) The consent
+        is the App''s install: the
+        trust prompt shows permissions.members, the bots:create line and the App''s agents, and no second card
+        is raised for each Bot. (3) template names one of the App''s own agents, the agent files its manifest
+        ships; any other name is 404 not_found. name is required, and is held to the dashboard''s Bot name
+        rules: an invalid one is 400 invalid_request, and a name another Bot or an agent already has is 409
+        name_taken. The request carries no other field, so no prompt text, model or tools: any other is 400
+        unsupported_parameter. (4) The Bot is made as ctx.members.create(name, agent=template) makes one: its
+        own file, a private memory store and workspace, the App as its source, and the template''s servers,
+        skills, resources and directions. The add grants nothing: a template whose agent holds an approval or a
+        tool setting that lets a tool run without asking is 422 capability_unavailable, and no Bot is kept. The
+        Bot runs on the model a new Bot gets in the dashboard; the request cannot choose one. (5) There is no per-grant cap of
+        its own; the App''s limit on Bots of its own (64, a proposal) is 422 capability_unavailable. (6) The
+        Bot joins the grant''s Bots for bots:chat and bots:read at once, after the Bots the owner ticked, while
+        the App may still make Bots; reading the grant shows them apart from the ticked ones (bots.mode
+        app_created, or bots.app_created_ids beside ticked ones); the owner removes it in the dashboard as any Bot. (7) The answer is the
+        Bot as GET /v1/crew/bots lists it. Idempotency-Key is not read: a retry of a create that went through
+        is 409 name_taken and makes no second Bot.'
       requestBody:
         required: true
         content:
@@ -2655,6 +2770,502 @@ paths:
         chat that closes mid-read does not end the read; any other after is 400 invalid_request, and after a
         gateway restart the read starts again. The one ETag covers every page.'
       x-crew-stability: preview
+    post:
+      operationId: post_v1_crew_chats
+      summary: Create an empty chat in the owner's dashboard
+      tags:
+      - chats
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      responses:
+        '201':
+          description: The chat was created. The answer is its row in GET /v1/crew/chats.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChatSummary
+        '400':
+          description: '400: invalid_request, for a body that is not empty and not {}, or an Idempotency-Key that is
+            not valid. A caller that comes through a relay or a private network can get another code from it. Nothing
+            was created.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                invalid_request:
+                  summary: The body is not empty and not {}, or the Idempotency-Key is not valid.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: invalid_request
+                      message: The body is not empty and not {}, or the Idempotency-Key is not valid.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '401':
+          description: '401: invalid_token, token_revoked, stale_session_reauth. Nothing was created.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            WWW-Authenticate:
+              $ref: ./components.yaml#/components/headers/WWW-Authenticate
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                invalid_token:
+                  summary: No credential, or one that does not verify.
+                  value:
+                    error:
+                      type: authentication_error
+                      code: invalid_token
+                      message: No credential, or one that does not verify.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                token_revoked:
+                  summary: The grant was revoked.
+                  value:
+                    error:
+                      type: authentication_error
+                      code: token_revoked
+                      message: The grant was revoked.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                stale_session_reauth:
+                  summary: This session signed in before an owner was configured. Sign in again.
+                  value:
+                    error:
+                      type: authentication_error
+                      code: stale_session_reauth
+                      message: This session signed in before an owner was configured. Sign in again.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '403':
+          description: '403: owner_only, a caller that is not the machine owner: an app credential, a person the
+            owner let into a Shared Crew, or any other dashboard caller; or an owner credential on a
+            request the gateway cannot tell comes from the machine owner, so that the chat list would leave the chat out. lts_gate_closed, an LTS build whose Kiro
+            sign-in was lost while it runs. origin_not_allowed, the Host header, or the Origin of a request that a bearer
+            token alone does not carry, is not one this Kiro Crew serves. A caller that comes through a relay or a private network can get
+            another code from it. On the web address of an app or of a relayed Crew, and for a request the
+            HTTP server itself refuses, the answer is not this error object. Nothing was created.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                owner_only:
+                  summary: The caller is not the machine owner.
+                  value:
+                    error:
+                      type: permission_error
+                      code: owner_only
+                      message: The caller is not the machine owner.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                lts_gate_closed:
+                  summary: Kiro Crew is locked until the owner signs in to Kiro.
+                  value:
+                    error:
+                      type: permission_error
+                      code: lts_gate_closed
+                      message: Kiro Crew is locked until the owner signs in to Kiro.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                origin_not_allowed:
+                  summary: The Host or Origin header is not allowed.
+                  value:
+                    error:
+                      type: permission_error
+                      code: origin_not_allowed
+                      message: The Host or Origin header is not allowed.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '404':
+          description: '404: not_found, or slot_not_found when the dashboard''s create saw it first. The chat was
+            closed before the answer.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                not_found:
+                  summary: The chat closed as it was created.
+                  value:
+                    error:
+                      type: not_found_error
+                      code: not_found
+                      message: The chat closed as it was created.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                slot_not_found:
+                  summary: The chat closed as it was created.
+                  value:
+                    error:
+                      type: not_found_error
+                      code: slot_not_found
+                      message: The chat closed as it was created.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '409':
+          description: '409: idempotency_key_in_use, the first request with this key still runs.
+            agent_choice_unavailable, the default agent cannot be used now. session_rebound, the chat was replaced as
+            it was created. No chat is open from this request.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            Retry-After:
+              $ref: ./components.yaml#/components/headers/Retry-After
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                idempotency_key_in_use:
+                  summary: A request with this Idempotency-Key is still running. Retry after it ends.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: idempotency_key_in_use
+                      message: A request with this Idempotency-Key is still running. Retry after it ends.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                agent_choice_unavailable:
+                  summary: The default agent is not available.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: agent_choice_unavailable
+                      message: The default agent is not available.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                session_rebound:
+                  summary: The chat was replaced as it was created.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: session_rebound
+                      message: The chat was replaced as it was created.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '415':
+          description: '415: unsupported_media_type, the Content-Type of a body is not JSON.
+            unsupported_content_encoding, the body is compressed. Nothing was created.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                unsupported_media_type:
+                  summary: The body is not declared as JSON.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: unsupported_media_type
+                      message: The body is not declared as JSON.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                unsupported_content_encoding:
+                  summary: The body is compressed.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: unsupported_content_encoding
+                      message: The body is compressed.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '422':
+          description: '422: capability_unavailable, Shared Crew is on; open the chat in the dashboard. idempotency_key_reused, this
+            caller sent the same Idempotency-Key to another route. Nothing was created.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                capability_unavailable:
+                  summary: Shared Crew is on.
+                  value:
+                    error:
+                      type: capability_error
+                      code: capability_unavailable
+                      message: Shared Crew is on.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                idempotency_key_reused:
+                  summary: The same Idempotency-Key was sent with a different request.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: idempotency_key_reused
+                      message: The same Idempotency-Key was sent with a different request.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '429':
+          description: '429: rate_limited, too many Idempotency-Key results are kept for this caller. Nothing was created.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            Retry-After:
+              $ref: ./components.yaml#/components/headers/Retry-After
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                rate_limited:
+                  summary: Too many Idempotency-Key results are kept for this caller.
+                  value:
+                    error:
+                      type: rate_limit_error
+                      code: rate_limited
+                      message: Too many Idempotency-Key results are kept for this caller.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: public
+      x-crew-scope: []
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - The dashboard's own create, POST /api/chat/slots.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendment, 2026-12-23, proposed: Creates an empty chat in the user''s own dashboard, so another
+        client of the owner''s own, such as an editor or a terminal, can open one. For the machine owner only; no scope
+        reaches it yet. When the gateway cannot tell that a request comes from the machine
+        owner, so that GET /v1/crew/chats would leave the chat out, the answer is 403 owner_only and nothing is
+        made. For example, with
+        dashboard.tailscale.trust_identity on, the gateway does not currently recognize the owner on a request Tailscale
+        names as the owner''s own login. A request made on the gateway''s own computer, directly to its loopback address,
+        works. While Shared Crew is on, a create is 422 capability_unavailable and makes nothing; the owner can open a
+        chat in the dashboard. When Shared Crew is turned
+        on later, an empty chat made here before stays in the dashboard''s chat list, but GET /v1/crew/chats can
+        leave it out, and its id is then 404 until Shared Crew is off again. (1) The chat is made as the
+        dashboard makes one: it shows in the owner''s chat list, and
+        its id works at once on every route that takes a chat id. It holds no message and starts no turn. The default
+        folder, approval mode, memory mode, Crew Mode, previous chat''s working directory and default color the owner set
+        for new chats are not applied. The chat starts on Normal, the strictest approval mode. It is a persistent chat,
+        whatever default memory mode the owner set. It reads and writes memory. (2) The body is empty or {}. Any field is 400 invalid_request, so a request picks
+        neither the chat''s key nor its working directory. A body over 64 KiB is 413 payload_too_large, a number we
+        chose. A body whose Content-Type is not JSON is 415 unsupported_media_type; a request with no body
+        needs no Content-Type. (3) While the gateway opens the saved chats after a start, a create is 503
+        instance_unavailable and makes nothing. When the gateway cannot save the list of open chats and read it back,
+        a create is 503 too, and works again once it can; no restart is needed. While the gateway tidies the Bot
+        roster after a start, a create waits, and after 60 seconds it is 503 prune_in_progress and makes nothing. A client that disconnects does not
+        stop the create. (4) With an Idempotency-Key, a retry gets
+        the chat the first request made only within 24 hours of that request''s arrival and while the gateway has not
+        stopped. After 24 hours the same key makes another chat. A gateway that stops
+        before it keeps the answer can leave an empty chat, and a retry after the restart makes another. So can a create
+        that ends in 404, 409 session_rebound or 5xx after the chat was made. A request without a key is
+        never matched to an earlier one.'
+  /v1/crew/chats/{chat_id}:
+    patch:
+      operationId: patch_v1_crew_chats_chat_id
+      summary: Rename a chat, or change its language model
+      tags:
+      - chats
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: chat_id
+        in: path
+        required: true
+        description: A chat id GET /v1/crew/chats lists to the caller.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 'The chat after the change, with `crew`: the language model it is set to, and whether that one
+            waits for the running turn to end.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChatSummary
+        '400':
+          description: '400: invalid_request, a body that does not hold exactly one of the fields, or a value the
+            field does not take. model_unavailable or model_switch_refused, the chat''s agent engine does not serve
+            the language model or refused it.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                invalid_request:
+                  summary: The body holds two fields.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: invalid_request
+                      message: the body must hold exactly one of title and llm
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          description: '403: owner_only, a caller that is not the machine owner: an app credential, a person the
+            owner let into a Shared Crew, or any other dashboard caller.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                owner_only:
+                  summary: The caller is not the machine owner.
+                  value:
+                    error:
+                      type: permission_error
+                      code: owner_only
+                      message: The caller is not the machine owner.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          description: '409: the chat cannot take the change now, and nothing was changed. turn_in_flight,
+            slot_subagents_running or session_rebound: something runs in the chat, or changed it at the same
+            time; send it again later. crewmate_harness_unavailable: the engine of the Bot''s chat cannot run.
+            chat_read_only: the chat has no saved file of its own to keep the change. It continues another
+            transcript (a scheduled job''s chat, the chat opened on a task''s result) or only shows a saved run;
+            or it was never saved, or it was deleted. A new chat that was never saved can be changed once a
+            message in it is saved: send one first. A chat POST /v1/crew/chats made is saved from the start.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                turn_in_flight:
+                  summary: A turn started while the language model changed.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: turn_in_flight
+                      message: a turn is in flight
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLarge
+        '415':
+          description: '415: unsupported_media_type, the Content-Type of the body is not JSON. Nothing was changed.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                unsupported_media_type:
+                  summary: The body is not declared as JSON.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: unsupported_media_type
+                      message: The body is not declared as JSON.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: []
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_title_explicit.py (the rename)
+      - src/kiro_crew/dashboard/chat_api/slot_model.py (the change of language model)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/UpdateChatRequest
+      description: 'Amendment, 2026-12-23, proposed: (1) The machine owner changes one thing about one chat: its
+        title, or its language model (llm). No scope serves it to an app. The agent that runs the chat and the
+        approval mode are not changed here. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to
+        the caller now; any other id, a closed chat''s included, is 404 not_found. (3) Each change takes the
+        dashboard''s own path, and what the dashboard refuses is refused here. A title is stricter: one over 200
+        characters or with a control character is 400 invalid_request, not cut. (4) While a turn runs,
+        a change of llm is taken: crew.deferred is true, and the new language model starts with the next turn. (5) The 200
+        comes only once the change is saved. When the save is not confirmed the answer is 503: the
+        change can already show in the dashboard, and a retry with the same body is safe. (6) Two changes at once are applied one after the other, and the last one stands; the answer to the first can already show
+        the second.'
   /v1/crew/chats/{chat_id}/items:
     get:
       operationId: get_v1_crew_chats_chat_id_items
@@ -2826,7 +3437,9 @@ paths:
           description: The running turn as SSE, from its first event (or after starting_after), live until the
             turn ends. The stream closes after the terminal event. An item whose text the turn withdraws (a model
             fallback after a refusal, a clear, an agent switch) ends incomplete and is left out of the Response's
-            output.
+            output. Amendment, 2026-12-23, proposed - each mcp_call and mcp_approval_request item carries in crew
+            what the engine said of the call or the approval, and the terminal event's Response says in
+            crew.stop_reason why the engine ended the turn.
           headers:
             X-Request-Id:
               $ref: ./components.yaml#/components/headers/X-Request-Id
@@ -2929,8 +3542,11 @@ paths:
         response.incomplete with status cancelled. It also closes, with no event, when the chat leaves the list or
         the credential fails its check. A run whose text passes 8 MiB, the most one event stream keeps, ends
         response.incomplete there and the turn runs on. When no turn runs the answer is 404 turn_not_running and the chat''s
-        items hold the reply. Known limit: a tab whose turns the scheduler runs on its own cron session opens no
-        turn in the chat, so its stream is 404 turn_not_running while the list may say running (#53358). A client
+        items hold the reply. A cron job''s scheduled run in its tab streams the same way; no chat.turn.started or
+        chat.turn.completed names its turn. A run of a job hidden from chat, a run whose session has KAS background
+        jobs on (the kas_background_jobs Feature Preview), and a run that starts while the tab runs a turn of its
+        own or waits to start one (the owner''s turn waiting for the job''s session included) open no stream: while
+        one runs the list may say running and the stream answers 404 turn_not_running. A client
         reads the stream once and resumes with response_id and starting_after itself; in the TypeScript SDK that is
         streamChat, while the generated getChatStream retries a refused or ended stream on its own (#53488).
         Amendment, 2026-12-17, proposed: between the message items, in turn order, the stream also carries one
@@ -2942,7 +3558,240 @@ paths:
         stream; a refusal is on the call in the chat''s items once the turn ends. An mcp_approval_request is added
         and done at once, with the instance-wide approval id that GET /v1/crew/owner/approvals lists; how the
         approval ended arrives as its call''s result. An approval that ended before a reader reached it, or whose
-        record cannot be written, has no item. The text bound counts the texts of tool calls and approvals too.'
+        record cannot be written, has no item. The text bound counts the texts of tool calls and approvals too.
+        Past 1024 tool calls and approvals in one run (each frame that refines a call counts as one more) the
+        later ones have no item, or no later refinement; the reply and the results of
+        the calls the stream holds still come, and a run whose turn completes ends response.incomplete with
+        incomplete_details.reason tool_call_limit. A cron job''s scheduled run carries neither kind of item: its
+        tab shows none of its tool calls, and a call only ends the open message item. Amendment, 2026-12-23,
+        proposed: the Response that response.created, response.in_progress and the terminal event hold carries
+        crew.message_ids, the ids POST
+        /v1/crew/chats/{chat_id}/messages answered for the messages this turn took, all of them, in order. It is
+        empty when the turn took none. A message steered into a running turn is not in that turn''s list. No other
+        route gives crew.message_ids, and metadata holds only chat and turn.'
+  /v1/crew/chats/{chat_id}/messages:
+    post:
+      operationId: post_v1_crew_chats_chat_id_messages
+      summary: Send a message to one of the user's chats
+      tags:
+      - chats
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      - name: chat_id
+        in: path
+        required: true
+        description: A chat id GET /v1/crew/chats lists to the machine owner.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/ChatMessageRequest
+      responses:
+        '202':
+          description: The chat took the message. status says what became of it.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChatMessage
+              example:
+                id: msg_0123456789abcdef0123456789abcdef
+                object: chat.message
+                chat: chat_0123456789abcdef0123456789abcdef
+                status: started
+                response_id: resp_0123456789abcdef0123456789abcdef
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          description: '403: owner_only, a caller that is not the machine owner: an app credential, a person the
+            owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro
+            sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer
+            token alone does not carry, is not one this Kiro Crew serves. A caller that comes through a relay or a private network can get
+            another code from it. On the web address of an app or of a relayed Crew, and for a request the
+            HTTP server itself refuses, the answer is not this error object. Nothing was sent.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                owner_only:
+                  summary: The caller is not the machine owner.
+                  value:
+                    error:
+                      type: permission_error
+                      code: owner_only
+                      message: The caller is not the machine owner.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                lts_gate_closed:
+                  summary: Kiro Crew is locked until the owner signs in to Kiro.
+                  value:
+                    error:
+                      type: permission_error
+                      code: lts_gate_closed
+                      message: Kiro Crew is locked until the owner signs in to Kiro.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                origin_not_allowed:
+                  summary: The Host or Origin header is not allowed.
+                  value:
+                    error:
+                      type: permission_error
+                      code: origin_not_allowed
+                      message: The Host or Origin header is not allowed.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          description: 'chat_read_only: the chat shows a finished record and takes no message.
+            idempotency_key_in_use: the first request with this key still runs. Any other code is the dashboard''s
+            own refusal of the message. Nothing was sent.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '415':
+          description: '415: unsupported_media_type, the Content-Type of the body is not JSON.
+            unsupported_content_encoding, the body is compressed. Nothing was sent.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                unsupported_media_type:
+                  summary: The body is not declared as JSON.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: unsupported_media_type
+                      message: The body is not declared as JSON.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                unsupported_content_encoding:
+                  summary: The body is compressed.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: unsupported_content_encoding
+                      message: The body is compressed.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '422':
+          $ref: ./components.yaml#/components/responses/UnprocessableNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: public
+      x-crew-scope: []
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - The dashboard's own send, POST /api/chat.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendment, 2026-12-23, proposed: Sends a text message to one of the user''s dashboard chats, so
+        another client of the owner''s own, such as an editor or a terminal, continues a chat the owner opened in the
+        dashboard. For the machine owner only; no scope reaches it yet. (1) The message takes the path a message typed
+        in the dashboard takes: the chat''s own agent, model and approval mode apply, and the request sets none of
+        them. A body whose Content-Type is not JSON is 415 unsupported_media_type. The body takes text only; any other field is 400 invalid_request, and a body over 1 MiB is 413
+        payload_too_large. (2) A chat the list does not show the machine owner, one closed while the message is sent
+        included, is 404 not_found, and no chat is ever created. A chat that closes just after it took the message, before
+        the wait of (4), is 404 too: the message is in the chat, and no turn answers it. When the chat is reset while the message is sent, the
+        message can land in that same chat after the reset. (3) While a turn runs, the message joins it
+        (steered), as the dashboard''s default does. That declines an approval the turn is waiting on. When the
+        message cannot join, it waits in the chat''s queue for a later turn (queued), and the running turn goes on.
+        queued is also the answer when no turn runs but something else holds the queue, such as a waiting
+        message that is open for editing. An agent that took a steered message confirms it.
+        When the turn ends without that, the gateway sends the message once more, in a new turn, as it does for a
+        message typed in the dashboard. The agent can then read it twice, and the chat holds it twice: id names the
+        first of the two, and the new turn''s crew.message_ids leave it out. A Bot''s own chat differs, as it does in
+        the dashboard. There a message can stop the running turn: at once when it cannot join that turn, and after 3
+        seconds when it joined and the agent has not confirmed it. The stopped turn''s stream ends with
+        response.incomplete, what it wrote stays in the chat, and the message runs in the next turn, whose
+        crew.message_ids name it. When the turn was stopped at once,
+        the answer is started, or queued when the next turn has not opened yet. A steered answer still names the stopped turn in response_id, so a client that
+        does not see its message answered there looks in the next turn. While a turn in a Bot''s own chat waits on an
+        approval or a question, a message neither stops it nor answers for the owner: the approval or question stays
+        open, and the message is queued. (4) The answer is 202 once the message''s turn
+        opens (started, with the turn''s response_id). It waits for that at most 30 seconds, a number we chose and did
+        not measure; after that, status is accepted and response_id null. accepted says that the chat took the
+        message and that no turn is confirmed to have opened for it; one can still open. Wait on the chat''s stream
+        for the turn whose crew.message_ids hold the message''s id, or read the chat''s items once that turn has
+        ended. Do not send the message again as a new one, or the chat gets it twice. no_turn, with response_id null, says that the message is settled and
+        no turn will ever open for it: Kiro Crew answered it itself, as it does /clear on most engines, or its turn
+        failed before it started, or the chat refused to run it. Kiro Crew''s own answer is in the chat''s items.
+        The error of a turn that failed before it started, or of a chat that refused to run, is not: only the
+        chat''s own record in the dashboard shows it. Do not send the message again for it: a send with a new key
+        or none is a new message, so the chat holds it twice, and a retry with the same Idempotency-Key sends
+        nothing: it answers no_turn again, or accepted when the gateway stopped before it kept that answer (6).
+        It is a 202, not an error: the
+        chat took the message. no_turn is given only when that is certain; every other end is accepted, an engine
+        that did not start, a sign-in that is missing, a prompt file that cannot be read and a turn the owner
+        stopped before it opened included. The status is what was true when the gateway looked at the chat,
+        right after its last save of the message. What happens later is told by the chat''s stream and items,
+        not by this answer. The answer kept for the key is that same answer, so a retry gives what the first
+        request saw. A chat closed
+        during the wait is 404, as in (2). A message that waits in the queue again by then is queued, unless its
+        turn had opened: then it is started. Do not send the message again. (5) The reply is not in the
+        answer: read it on GET /v1/crew/chats/{chat_id}/stream, or in the chat''s items once the turn ends. (6) A
+        retry with the same Idempotency-Key within 24 hours never adds a send of its own. Unlike amendment (9)
+        of that header, this holds when no first answer was kept: the gateway stopped, or the answer was the 503 of (7) or
+        the 404 of a chat that closed with the message in it. The retry is then 202 accepted with the id of the first message when the saved chat holds it,
+        also for a message that opens no turn. A kept first answer is given again as it was: no_turn stays no_turn, and accepted stays accepted even when the message has since settled with no turn.
+        Otherwise it is not known whether the message was sent, and the retry is 404 idempotency_result_gone. The message can then
+        still wait in the chat''s queue, and the chat''s items do not show a waiting message. So do not send it with
+        a new key because the items lack it: the agent could get it twice. Retry with the same key instead: within
+        the 24 hours each retry looks again and sends nothing, and 202 says that the chat holds the message, waiting
+        or not. After the 24 hours the key is new: a request with it sends the message, and the
+        agent can get it twice. While the retry is 404,
+        nothing in this API shows whether the message waits; the dashboard shows the messages that wait in a chat.
+        Send it with a new key only once the owner has seen there that the chat neither shows the message nor has it
+        waiting. Even then the agent can have read it, just before the gateway stopped. When the key cannot be kept, the request is
+        503 instance_unavailable and nothing is sent. (7) The 202 comes only once the message is saved with the chat,
+        so the chat still has it after the gateway stops. A message still queued then does not run by itself after the
+        restart: it waits in the chat until the owner sends it in the dashboard, as a message typed there does, and a
+        retry of (6) is still accepted. The one exception is a message that waited for a free turn on a Shared Crew
+        gateway: it runs after the restart. When the save is not confirmed within 5 seconds, the answer is 503
+        instance_unavailable, and it is not known whether the message will reach the agent: it can still
+        wait in the chat. Retry with the same key, and send it with a new key, or again when you sent none, only as
+        (6) says. The 5 seconds are proposed, a number we chose and
+        did not measure, so that a request does not hang while a save does.
+        A message that has to wait in a queue already too long or too large to save whole gets the same 503 at once.'
   /v1/crew/artifacts:
     get:
       operationId: get_v1_crew_artifacts
@@ -4740,7 +5589,8 @@ paths:
         whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement
         it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches
         the same knowledge library the dashboard searches, archived items left out, and answers at most limit
-        rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title,
+        rows, best first. The machine owner searches every source; a delegated credential searches the Global
+        sources only, never a source the owner gave to one bot. A query that matches nothing is 200 with an empty results. (3) A row carries title,
         snippet (at most 200 characters), score and source_id, each text passed through the gateway''s
         credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that
         is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10,
@@ -5049,6 +5899,705 @@ paths:
         and a paused grant's `pause` holds `by` user and `at`, without `reason` (proposed in the pause amendments
         of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04). Its `entitlements` are those the owner gave in the
         decision and has not taken back (proposed amendment, 2026-12-07).
+  /v1/crew/bot-messaging/users:
+    get:
+      operationId: get_v1_crew_bot_messaging_users
+      summary: List the Kiro bot messaging people and Bots
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      responses:
+        '200':
+          description: The owner (me) and every Bot, by id
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
+  /v1/crew/bot-messaging/conversations:
+    get:
+      operationId: get_v1_crew_bot_messaging_conversations
+      summary: List the Kiro bot messaging channels
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      responses:
+        '200':
+          description: Every channel with its members, listen modes and the owner's unread count
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                type: array
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
+  /v1/crew/bot-messaging/conversations/{conversation_id}/messages:
+    get:
+      operationId: get_v1_crew_bot_messaging_conversations_conversation_id_messages
+      summary: Read a channel's messages
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: conversation_id
+        in: path
+        required: true
+        description: conversation id
+        schema:
+          type: string
+      - name: before
+        in: query
+        required: false
+        description: The id of the oldest row already shown; the page of up to 200 rows above
+          it. Without it, the latest page. A full page means older rows may be left.
+        schema:
+          type: string
+          pattern: ^[0-9]{1,18}$
+      responses:
+        '200':
+          description: Up to 200 messages and membership changes, oldest first
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                type: array
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
+    post:
+      operationId: post_v1_crew_bot_messaging_conversations_conversation_id_messages
+      summary: Post the owner's message in a channel
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: conversation_id
+        in: path
+        required: true
+        description: conversation id
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - text
+              properties:
+                text:
+                  type: string
+                  minLength: 1
+      responses:
+        '201':
+          description: The posted message
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
+  /v1/crew/bot-messaging/conversations/{conversation_id}/read:
+    post:
+      operationId: post_v1_crew_bot_messaging_conversations_conversation_id_read
+      summary: Mark a channel read for the owner
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: conversation_id
+        in: path
+        required: true
+        description: conversation id
+        schema:
+          type: string
+      - name: through
+        in: query
+        required: false
+        description: The newest message id the reader has on screen; read up to it. Unset, up to the latest.
+        schema:
+          type: integer
+          minimum: 1
+      responses:
+        '204':
+          description: Marked
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
+  /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}:
+    put:
+      operationId: put_v1_crew_bot_messaging_conversations_conversation_id_messages_message_id_reactions_name
+      summary: Add the owner's reaction
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: conversation_id
+        in: path
+        required: true
+        description: conversation id
+        schema:
+          type: string
+      - name: message_id
+        in: path
+        required: true
+        description: message id
+        schema:
+          type: string
+      - name: name
+        in: path
+        required: true
+        description: name
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Added
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
+    delete:
+      operationId: delete_v1_crew_bot_messaging_conversations_conversation_id_messages_message_id_reactions_name
+      summary: Remove the owner's reaction
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: conversation_id
+        in: path
+        required: true
+        description: conversation id
+        schema:
+          type: string
+      - name: message_id
+        in: path
+        required: true
+        description: message id
+        schema:
+          type: string
+      - name: name
+        in: path
+        required: true
+        description: name
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Removed
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
+  /v1/crew/bot-messaging/channels:
+    post:
+      operationId: post_v1_crew_bot_messaging_channels
+      summary: Make a channel
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - name
+              properties:
+                name:
+                  type: string
+                members:
+                  type: array
+                  items:
+                    type: string
+                private:
+                  type: boolean
+      responses:
+        '201':
+          description: The new channel
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
+  /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}:
+    put:
+      operationId: put_v1_crew_bot_messaging_conversations_conversation_id_members_member
+      summary: Add a person or Bot to a channel
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: conversation_id
+        in: path
+        required: true
+        description: conversation id
+        schema:
+          type: string
+      - name: member
+        in: path
+        required: true
+        description: member
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Added
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
+    delete:
+      operationId: delete_v1_crew_bot_messaging_conversations_conversation_id_members_member
+      summary: Remove a member from a channel
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: conversation_id
+        in: path
+        required: true
+        description: conversation id
+        schema:
+          type: string
+      - name: member
+        in: path
+        required: true
+        description: member
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Removed
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
+  /v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen:
+    put:
+      operationId: put_v1_crew_bot_messaging_conversations_conversation_id_bots_bot_listen
+      summary: Set what a Bot hears in a channel
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: conversation_id
+        in: path
+        required: true
+        description: conversation id
+        schema:
+          type: string
+      - name: bot
+        in: path
+        required: true
+        description: bot
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - mode
+              properties:
+                mode:
+                  enum:
+                  - all
+                  - mentions
+      responses:
+        '204':
+          description: Set
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
+  /v1/crew/bot-messaging/status:
+    get:
+      operationId: get_v1_crew_bot_messaging_status
+      summary: Kiro bot messaging's server and delivery status
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      responses:
+        '200':
+          description: Whether the server runs, the event log's head, and each Bot channel session's last delivery
+            and error
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
+  /v1/crew/bot-messaging/bots/{bot}/home:
+    put:
+      operationId: put_v1_crew_bot_messaging_bots_bot_home
+      summary: Open a Bot's home channel, the chat its Bot page shows
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: bot
+        in: path
+        required: true
+        description: The Bot's member slug
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The Bot's home channel, made on first open, with the caller among its people
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
   /v1/crew/token:
     post:
       operationId: post_v1_crew_token
@@ -7366,9 +8915,9 @@ x-crew-scopes:
     progress and reports (with body). No private chat, briefing or rules.'
   bots:wake: Wake a Bot in the grant's range, passing only a reference number ref; the gateway writes a fixed reminder;
     rate limited per Bot and per grant (unchecked by default)
-  bots:create: Create helper Bots such as a secretary or a reviewer (POST /v1/crew/bots). The prompt and tools come
-    from a template in the manifest and the owner picks the model; needs the entitlement bots.create (unchecked
-    by default)
+  bots:create: Make Bots from the App's own agents, the agent files its manifest ships (POST /v1/crew/bots); needs
+    the entitlement bots.create, so only a grant of kind installed may hold it (amendment, 2026-12-21, accepted by
+    maintainer Bolin Chen on 2026-12-22, as recorded in https://github.com/kirodotdev/KiroCrew/pull/56721#issuecomment-7940580569)
   chats:list: List the user's chats, metadata only, never message text. Incognito and temporary chats, other apps'
     chats and channel chats are never listed (unchecked by default)
   artifacts:read: Read this grant's artifacts and comments
@@ -7411,7 +8960,9 @@ x-crew-entitlements:
     2026-12-10, as recorded in #50485)
   quota.elevated: The elevated tier, at most 500 credits a day (the manifest's requested_quota)
   bots.create: The bundle may have kind bot and create a Bot with private memory in the user's crew; also gates
-    the scope bots:create (creating helper Bots at run time)
+    the scope bots:create (making Bots at run time), and as that gate is issued only to a grant of kind installed,
+    while it holds that scope (amendment, 2026-12-21, accepted by maintainer Bolin Chen on 2026-12-22, as recorded
+    in https://github.com/kirodotdev/KiroCrew/pull/56721#issuecomment-7940580569)
   github.run: Holds the scope github:run; issued only to a grant of kind installed, while it holds that scope
     (amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111; it rests on the sentence a maintainer accepted
     on 2026-12-10, as recorded in #50485)

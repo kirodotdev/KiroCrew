@@ -15,7 +15,7 @@ Instance fields written: ``_activated_model``, ``_drain_mode_reports``, ``_last_
 
 Instance fields read: ``_active_tool_calls``, ``_agent``, ``_agent_version``, ``_buffer``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``_kill_sent``, ``_mcp_report``, ``_mode_frame_awaited``,
-``_native_skill_projection``, ``_process``, ``_session_id``, ``_stderr_lines``,
+``_native_skill_projection``, ``_process``, ``_session_id``, ``_session_key``, ``_stderr_lines``,
 ``_stderr_task``, ``_turn_done``, ``memory_mode``.
 """
 
@@ -89,6 +89,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS,
     ADVERTISED_PROMPT_TYPE,
 )
+from kiro_crew.computer_use.live_source import WireTurns, own_turn
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_gateway.claim import send_agent_binding, stub_entry_agents
 from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
@@ -214,7 +215,8 @@ def _ends_agent_started_turn(msg: JsonRpcMessage) -> bool:
     if not isinstance(meta, dict) or "_claude/origin" not in meta:
         return "cost" in update
     origin = meta["_claude/origin"]
-    return isinstance(origin, dict) and origin.get("kind") in _CLAUDE_AUTONOMOUS_ORIGIN_KINDS
+    source = origin.get("kind") if isinstance(origin, dict) else None
+    return isinstance(source, str) and source in _CLAUDE_AUTONOMOUS_ORIGIN_KINDS
 
 
 def _supersedes(newer: JsonRpcMessage, older: JsonRpcMessage) -> bool:
@@ -384,6 +386,11 @@ async def _write_request_bounded(
     ``ensure_ready`` kills the child before spawning its replacement.
     """
     assert self._process is not None and self._process.stdin is not None
+    from kiro_crew.acp.launch import refuse_moved_workspace_on_open
+
+    # Every request frame passes here, so a session-open frame checks its bound
+    # working directory last, with nothing written yet.
+    await refuse_moved_workspace_on_open(method, getattr(self, "_session_key", None))
     result = await write_request_frame_bounded(
         self._process.stdin,
         self._stdin_write_lock(),
@@ -543,6 +550,7 @@ def _install_idle_reader(self: AcpClient) -> None:
     if self._idle_reader_installed:
         return
     self._idle_reader_installed = True
+    self._live_wire = WireTurns()
     gate = self._agent_turn_gate = asyncio.Lock()
     read_message, prompt_loop, kill_process, reset_state = (
         self._read_message,
@@ -591,6 +599,7 @@ def _install_idle_reader(self: AcpClient) -> None:
 
     def reset() -> None:
         self._cancel_idle_reader()
+        self._live_wire = WireTurns()
         reset_state()
 
     # A prompt entry point resets _cancelled and _turn_done and writes its
@@ -712,6 +721,7 @@ async def _read_turn(
     """
     first_unsent_id = self._next_id
     unanswered_steering = self._unanswered_steering_ids()
+    start = self._agent_turn_start if req_id == _AGENT_STARTED_REQUEST_ID else None
     await self._claim_stdout()
     try:
         # An end marker read before this turn's first activity belongs to an
@@ -731,6 +741,7 @@ async def _read_turn(
                 if msg.method is None and isinstance(msg.id, int) and msg.id >= first_unsent_id:
                     self._buffer.appendleft(msg)
                 else:
+                    own_turn(getattr(self, "_session_key", ""), msg)
                     yield action, msg
                     saw_activity = saw_activity or _starts_agent_turn(msg, self.backend)
                     if saw_activity:
@@ -748,6 +759,8 @@ async def _read_turn(
                 yield "complete", JsonRpcMessage(id=req_id, result=result)
                 return
     finally:
+        if self._live_wire is not None:
+            self._live_wire.reader_left(prompt=req_id, wake=start.live_turn if start else None)
         self._release_stdout()
 
 
@@ -998,6 +1011,16 @@ async def _read_message(
             or self.backend in ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS
         ):
             self._note_advertised_commands(msg)
+        # Here, the one place a frame leaves the wire: what _buffer replays was told already.
+        # Not while a session starts, whose load replays the turns it had.
+        if self._live_wire is not None and self._session_id:
+            self._live_wire.frame(
+                getattr(self, "_session_key", ""),
+                msg,
+                starts=_starts_agent_turn(msg, self.backend),
+                # A reply may answer a later request here, which ends no turn (``_read_turn``).
+                ends=msg.method is not None and _ends_agent_started_turn(msg),
+            )
         return msg
 
 
@@ -1011,8 +1034,31 @@ ADVERTISED_COMMAND_NAME_MAX_CHARS = 128
 ADVERTISED_COMMAND_DESCRIPTION_MAX_CHARS = 1024
 ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS = 256
 
+#: The count each omission warning of :func:`bounded_commands` last named, per session.
+#: A session re-sends its whole list (KAS after each prompt's answer, claude after its
+#: first prompt), so a WARNING names a session's omission once, and again only when it
+#: grows; the repeats go to DEBUG. Bounded: a key already held is updated in place, and a
+#: new key at the bound evicts the oldest one, whose session is then told once more.
+_SAID_OMITTED: dict[tuple[str, str], int] = {}
+_SAID_OMITTED_MAX = 1024
 
-def bounded_commands(session_id: str, commands: Any) -> list[dict[str, str]]:
+
+def _say_omitted(what: str, session_id: str, count: int, message: str, *args: object) -> None:
+    """Log *message* at WARNING when *count* is more than this session's last *what*
+    omission named, at DEBUG otherwise."""
+    key = (what, session_id)
+    if count <= _SAID_OMITTED.get(key, 0):
+        logger.debug(message, *args)
+        return
+    if key not in _SAID_OMITTED and len(_SAID_OMITTED) >= _SAID_OMITTED_MAX:
+        del _SAID_OMITTED[next(iter(_SAID_OMITTED))]
+    _SAID_OMITTED[key] = count
+    logger.warning(message, *args)
+
+
+def bounded_commands(
+    session_id: str, commands: Any, *, prompts_only: bool = False
+) -> list[dict[str, str]]:
     """The name and description of each command in *commands*, scrubbed, within the
     bounds.
 
@@ -1020,8 +1066,11 @@ def bounded_commands(session_id: str, commands: Any) -> list[dict[str, str]]:
     string the harness reports back (``client_permissions._scrub_observed``). A row
     KAS marks ``_meta.kiro.type: "prompt"`` also keeps ``type`` and, when it is a
     string within the name's bound, its ``originalName`` as ``original_name``, which
-    the slash gate matches a typed ``/<name>`` against. What a bound leaves out is
-    counted and logged once per list.
+    the slash gate matches a typed ``/<name>`` against. With *prompts_only* (a KAS
+    list, which only that gate reads) every other row is skipped before the bounds
+    count it: KAS lists each custom agent and skill ahead of its prompts, so a host
+    with a few hundred of them would otherwise put every prompt past the bound. What
+    a bound leaves out is counted, and logged once per session until it grows.
     """
     rows = commands if isinstance(commands, list) else []
     # Read over the whole list, before any bound drops a row: KAS looks a prompt up
@@ -1041,6 +1090,9 @@ def bounded_commands(session_id: str, commands: Any) -> list[dict[str, str]]:
         name = command.get("name") if isinstance(command, dict) else None
         if not isinstance(name, str) or not name:
             continue
+        prompt = name not in shadowed and _kas_row_type(command) == ADVERTISED_PROMPT_TYPE
+        if prompts_only and not prompt:
+            continue
         if len(name) > ADVERTISED_COMMAND_NAME_MAX_CHARS:
             overlong += 1
             continue
@@ -1054,21 +1106,28 @@ def bounded_commands(session_id: str, commands: Any) -> list[dict[str, str]]:
             "name": _scrubbed(name),
             "description": _scrubbed(text)[:ADVERTISED_COMMAND_DESCRIPTION_MAX_CHARS],
         }
-        if name not in shadowed:
+        if prompt:
             row.update(_prompt_fields(command))
         kept.append(row)
+    session = session_id[:ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS]
     if omitted:
-        logger.warning(
+        _say_omitted(
+            "past the bound",
+            session,
+            omitted,
             "session %s advertised %d command(s) past the %d kept; the kept list omits them",
-            session_id[:ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS],
+            session,
             omitted,
             ADVERTISED_COMMANDS_MAX,
         )
     if overlong:
-        logger.warning(
+        _say_omitted(
+            "name over its bound",
+            session,
+            overlong,
             "session %s advertised %d command(s) with a name over %d characters; the "
             "kept list omits them",
-            session_id[:ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS],
+            session,
             overlong,
             ADVERTISED_COMMAND_NAME_MAX_CHARS,
         )
@@ -1099,7 +1158,9 @@ def _note_advertised_commands(self: AcpClient, msg: JsonRpcMessage) -> None:
     Each ``available_commands_update`` replaces the whole list, scrubbed and kept
     within the bounds of :func:`bounded_commands`. The session id rides along
     because ``new_conversation`` swaps the session on this same process; a list
-    naming an id over its bound is not kept.
+    naming an id over its bound is not kept. The ``/`` menu reads every row of a
+    harness that runs its own commands; any other list here is KAS's, which only
+    the slash gate reads, so only its prompt rows are kept.
     """
     kind, update = _session_update_kind(msg)
     commands = update.get("availableCommands")
@@ -1108,7 +1169,9 @@ def _note_advertised_commands(self: AcpClient, msg: JsonRpcMessage) -> None:
     session_id = str(msg.params.get("sessionId") or "")
     if len(session_id) > ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS:
         return
-    self._advertised_commands = (session_id, tuple(bounded_commands(session_id, commands)))
+    menu = self.backend in ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS
+    kept = bounded_commands(session_id, commands, prompts_only=not menu)
+    self._advertised_commands = (session_id, tuple(kept))
 
 
 def _scrubbed(text: str) -> str:

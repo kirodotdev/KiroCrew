@@ -187,7 +187,7 @@ custom-rules:
       - `start_dashboard()` (the gateway's default dashboard) up to
         `await site.start()` on the reserved `SockSite`
       - `start_api_server()` (the `--no-dashboard` API-only path) up to
-        `await _start_site(site, port)`
+        `await site.start()` on its reserved `SockSite`
       - any `_init_*()`, `setup_*_routes()`, `register()` / `register_all()` /
         `register_routes()` route registrar reached from those
       - `cli.py`'s gateway command before `asyncio.run()`, and
@@ -621,6 +621,37 @@ custom-rules:
           early (`assert 34 not in {34: [...]}`, run 50338807016). Fire the
           signal only for the subject's own key or id (testing-conventions §
           Leaked async objects).
+      23. A raw `os.killpg` / `os.kill` in a test's reap or teardown, aimed at
+          a process group that may already have exited, that catches only
+          `ProcessLookupError`. Linux answers ESRCH for that group, but macOS
+          answers EPERM (`PermissionError`) when every member left is a zombie
+          (an exited leader not yet reaped), so the teardown errors on macOS
+          alone and only the macOS Nightly sees it (run 50452320893, fixed in
+          #55699). Catch both `ProcessLookupError` and `PermissionError`, and
+          catch a group that really lives on by waiting for its leader to
+          exit under a bounded deadline, never by the kill error
+          (testing-conventions § Rules, the process-group reap rule).
+          `platform_compat_kill._killpg` reads the same EPERM for `src/`.
+      24. A real host path written into a test's input as plain data
+          (`path="/opt/homebrew/bin/..."`, `/usr/local/...`) where the code under
+          test, or a check the same change adds on that path, resolves it
+          (`os.path.realpath`) or stats what it leads to. The verdict then
+          follows the host: the GitHub macOS runner's Homebrew cask link leads
+          into an AWS tree another account owns, so the test reds on every
+          macOS shard alone while Linux and `main` stay green (run 50684552800,
+          seven PRs). Build the path under `tmp_path` and point the module
+          constants the check reads at `tmp_path` too (testing-conventions §
+          A faked host condition changes with the check that reads it).
+      25. A stand-in process (a `-c` script, a helper child) that sends itself a
+          fatal signal with `os.kill(os.getpid(), SIG...)` and then reaches an
+          exit on the next lines (`os._exit(1)`, `sys.exit`, the end of the
+          script), while the test asserts the signal's return code (`-9`).
+          `kill()` can return before the kill lands: macOS may hand the signal
+          to another thread, so the exit races it and the process ends with 1
+          on macOS alone (#57704's `[sigkill]` case, `(1, '') == (-9, '')`,
+          run 51430066434, four PRs). Block after the self-signal (`while
+          True: time.sleep(1)`) or use `signal.raise_signal`
+          (testing-conventions § Rules, a stand-in that signals itself).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -763,6 +794,8 @@ custom-rules:
       - "src/kiro_crew/sandbox_aliases.py"
       - "src/kiro_crew/sandbox_staging.py"
       - "src/kiro_crew/sandbox_workspace.py"
+      - "src/kiro_crew/sandbox_run_dir.py"
+      - "src/kiro_crew/sandbox_session_services.py"
       - "src/kiro_crew/sandbox_argv.py"
       - "src/kiro_crew/sandbox_artifact_sweep.py"
       - "src/kiro_crew/sandbox_delegation.py"
@@ -1173,62 +1206,92 @@ custom-rules:
   - id: yolo-and-trust-stay-unbound
     blocking: true
     file-patterns:
+      - "src/kiro_crew/dashboard/answering_mode.py"
       - "src/kiro_crew/dashboard/grant_answers.py"
+      - "src/kiro_crew/dashboard/session_approvals.py"
       - "src/kiro_crew/dashboard/chat_turn/grant_override.py"
+      - "src/kiro_crew/dashboard/chat_turn/override_card.py"
       - "src/kiro_crew/dashboard/chat_turn/permission_prompt.py"
       - "src/kiro_crew/dashboard/chat_turn/elicitation_prompt.py"
       - "src/kiro_crew/dashboard/chat_turn/tool_approval.py"
       - "src/kiro_crew/dashboard/deny_override.py"
       - "src/kiro_crew/dashboard/chat_api/slot_approval.py"
+      - "src/kiro_crew/dashboard/chat_api/slot_approve.py"
+      - "src/kiro_crew/dashboard/background_tasks.py"
+      - "src/kiro_crew/dashboard/child_deny_override.py"
+      - "src/kiro_crew/dashboard/outside_text.py"
+      - "src/kiro_crew/dashboard/workflow_step_mode.py"
+      - "src/kiro_crew/dashboard/chat_turn/turn_entry.py"
+      - "src/kiro_crew/dashboard/handlers/browser_card_ask.py"
+      - "src/kiro_crew/dashboard/handlers/workflow_start_ask.py"
+      - "src/kiro_crew/aws_vend/*.py"
+      - "src/kiro_crew/person_ask.py"
+      - "src/kiro_crew/tool_permission.py"
+      - "src/kiro_crew/cron_service/run_mode.py"
+      - "src/kiro_crew/kas_workflows/router_gate.py"
+      - "src/kiro_crew/security/soft_confirm.py"
+      - "src/kiro_crew/slack/gateway_runtime/turn_approvals.py"
+      - "src/kiro_crew/subagent_manager/run.py"
+      - "src/kiro_crew/subagent_manager/admission/*.py"
       - "src/kiro_crew/dashboard/state_parts/chat_slot.py"
       - "src/kiro_crew/dashboard/state_parts/slot_turns.py"
       - "src/kiro_crew/safety_override*.py"
       - "src/kiro_crew/acp/elicitation.py"
       - "src/kiro_crew/security/denied_rules*.py"
       - "src/kiro_crew/security/deny_waiver.py"
+      - "src/kiro_crew/security/deny_scope.py"
       - "src/kiro_crew/hook_runtime/denied_commands.py"
     rule: |
-      What a live YOLO and an owner-set "Trust all tools" allow is a recorded
-      maintainer decision:
-      docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md
-      (#49727), restated in #50546, and narrowed by
-      docs/decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md
-      and widened by
-      docs/decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md.
-      On an owner-sent dashboard turn either grant answers a deny-rule override
-      card and an MCP confirm-only ask with no card, every time, with no limit;
-      only the maintainer's held set (`grant_answers.HELD_FOR_A_PERSON_RULE_IDS`
-      and `HELD_FOR_A_PERSON_PREFIXES`) keeps its card, and only under Trust: a
-      live YOLO answers it too. A live YOLO also answers the override card of a
-      sub-agent's call and of a call on the chat's background turns
-      (`deny_override.turn_follows_chat_mode`), and passes a spawned
-      sub-agent's unlocked deny-rule hit (`tool_permission._deny_rule_pass`);
-      Trust does not. This rule exists so that a
-      later session or review round cannot add the limits back one reasonable
+      What Trust and a live YOLO ask is a recorded maintainer decision, one table
+      for every kind of session (the owner's chat, a conductor, its workers and
+      their `session_send` turns, a Bot's thread and workers, a job's wake, loop
+      and nudge turns, sub-agents, a workflow's steps, cron runs):
+      docs/decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md.
+      Neither shows a card for an ordinary tool, a browser operation or the AWS
+      access tool's first use. Trust shows one card whose yes lasts for the
+      session (`dashboard/session_approvals.py`) for a dangerous cloud command
+      (per CLI and service), a denied command (per rule family) and a held Bot
+      limit; YOLO shows none for these. The held set
+      (`deny_scope.HELD_FOR_A_PERSON_RULE_IDS` and `HELD_FOR_A_PERSON_PREFIXES`)
+      shows its card on every call under both. This rule exists so that a
+      later session or review round cannot add limits back one reasonable
       sounding condition at a time.
 
       - FLAG a change that adds a new condition, card, held-list entry, scope
         check, rate or count limit, session cap or extra approval, beyond
-        what the 2026-12-08 and 2026-12-12 decisions name, to what a live
-        YOLO or an owner-set Trust allows: in
-        `grant_answers.held_for_a_person`, `grant_answering`,
-        `is_confirm_only`, `elicitation_answered_by` or
-        `override_answered_by`, in `chat_turn/grant_override.py`, on the
-        `_yolo_covers` path in `chat_turn/permission_prompt.py`, or on the
-        slot's Trust owner marker (`_trust_owner_set`), unless the SAME pull
-        request adds a new maintainer decision entry under docs/decisions/
-        whose `Supersedes:` line names one of the entries above. A safety
-        argument, a review finding or "defence in depth" is not that entry.
+        what that decision names, to what a live YOLO or Trust allows: in
+        `deny_scope.held_for_a_person`, `grant_answers.turn_grant`,
+        `grant_answering`, `is_confirm_only`, `elicitation_answered_by` or
+        `override_answered_by`, in `chat_turn/grant_override.py`, or on the
+        card path in `chat_turn/tool_approval.py`, unless the SAME pull
+        request adds a new decision entry under docs/decisions/ that is
+        decided by the owner, @bolichen97, quotes the owner's words, links
+        the owner's comment that holds them, and names the entry above on
+        its `Supersedes:` line
+        (docs/decisions/2026-12-22-only-the-owner-adds-an-approval-card.md).
+        An entry by anyone else, or one with no such link, does not count. A
+        safety argument, a review finding or "defence in depth" is not that
+        entry.
+      - FLAG a new kind of session or turn (a background turn, a worker, a
+        channel's bot, a scheduled run) whose calls do not take the chat's
+        Trust and YOLO as the table says, or that has no row in
+        test/test_trust_yolo_rule_table.py or
+        test/test_trust_yolo_rule_table_children.py: keeping a mode from a
+        turn is adding cards to it. The callers named under "Still findings"
+        below are the only ones that take neither.
+      - FLAG a surface that decides for itself which mode answers a session's
+        call, or which deny rules or held limits that mode passes, in place of
+        asking `dashboard/answering_mode.py` (or, for a chat's own turn,
+        `dashboard/grant_answers.py`): two copies of that decision drift apart.
       - Review lanes: do NOT raise a finding that ASKS for such a limit (a
         cap, a held rule, a card, a narrower scope) on a change that keeps
         within the decision. Asking for one is outside what review decides.
 
       Still findings (flag these as usual; they are defects, not limits):
-      - A grant that reaches a caller the decisions do not name: a
-        non-owner, a turn neither the owner sent nor one of the chat's
-        background turns, a card turn (`_no_auto_approve`), a sub-agent's
-        request under Trust, an app-, cron-, channel- or Slack-bound slot, or
-        a Trust the owner did not set. One exception, by
+      - A grant that reaches a caller the decision does not name: a Shared
+        Crew teammate's turn, a turn a Dashboard card's reply, an app or an
+        untrusted channel sender opened (`_card_origin`), a sub-agent such a
+        turn started, or an app-bound slot. One exception, by
         docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md:
         on a Bot connected to Slack through a channel server, a message the
         Bot's own server proved live, from a sender whose id is written in
@@ -1236,17 +1299,37 @@ custom-rules:
         chat's approval settings as a message typed in the dashboard does
         (the chat's Trust, the Trust a Bot with no mode set opens in
         included; a live YOLO grant; the always-allow patterns the owner
-        already saved). Still findings there: a deny-rule override card, a
+        already saved). Proven live, by
+        docs/decisions/2026-12-20-a-slack-message-a-channel-server-read-from-slack-in-its-current-run-is-proven-live.md,
+        is every message that server read from Slack itself in its current
+        run: off the socket, from an envelope Slack sent again, or from
+        Slack's history on a backfill. A message it read back from its own
+        files (the journal, `inbox.json`) or a `live` mark a file claims is
+        not. By
+        docs/decisions/2026-12-21-a-listed-id-a-bots-included-and-everyone-in-a-listed-channel-under-star-follow-a-slack-bots-trust.md,
+        the written id counts whoever posts under it, another Bot or an
+        app's post included, and a "*" in that list is every person in a
+        conversation the Bot's `allow_conversations` lists. By
+        docs/decisions/2026-12-23-star-in-a-slack-bots-sender-list-includes-other-bots-and-a-thread-takes-a-bounded-run-of-their-posts.md,
+        that "*" is every other bot or app's post there too, and a thread
+        takes at most `slack.trusted_bot_turn_limit` posts in a row from
+        bots heard only through "*" until a person writes there. Still findings
+        there: a deny-rule override card, a
         confirm-only MCP ask or Approve-for-me answered on such a turn; a new
         "Always allow" saved by anything but the owner's own click in the
-        dashboard; a grant for a sender heard only through "*", an app's
-        post, a message not proven live or an MCP event wake; and any Slack
+        dashboard; a grant through "*" in a
+        one-to-one direct message or on a Bot that lists no conversation;
+        a Bot that hears its own post, or a run of posts from bots heard
+        only through "*" that nothing bounds;
+        a grant for a message not proven live or an MCP event wake; the
+        owner label on a post that is not a person's own; and any Slack
         turn that is trusted while the YOLO grant armed by the gateway's
         `--approval yolo` launch flag stands.
       - A grant that skips the re-judge with only the offered key waived,
         PreToolUse hooks, the transport floor, a self-guard key or the
         `deny_exception` / `auto_approved` audit rows.
-      - A Trust that answers a held rule, a grant that answers a key the
+      - A Trust or YOLO that answers a held rule, or a yes to one that is
+        remembered while either is on; a grant that answers a key the
         override card is never offered for (a self-guard key, a governance
         pin, an overlay pattern), a form that asks for values or a URL ask.
 
@@ -1254,8 +1337,7 @@ custom-rules:
       does not record and that the list above does not name, fixes that keep
       the recorded behaviour, tests, and the existing `agent.yolo_duration`
       lifetime. Two limits are within the decision and also allowed: a held
-      rule id, held under Trust only, in a category the decision already
-      holds (a whole-disk or home
+      rule id in a category the decision already holds (a whole-disk or home
       wipe, mkfs, dd onto a device, a push the protected-branch rules refuse,
       a reverse shell), and a scope check that closes a leak to a caller the
       decision does not name (the first item under "Still findings").
@@ -1828,6 +1910,8 @@ custom-rules:
       - "src/kiro_crew/sandbox_aliases.py"
       - "src/kiro_crew/sandbox_staging.py"
       - "src/kiro_crew/sandbox_workspace.py"
+      - "src/kiro_crew/sandbox_run_dir.py"
+      - "src/kiro_crew/sandbox_session_services.py"
       - "src/kiro_crew/sandbox_argv.py"
       - "src/kiro_crew/sandbox_artifact_sweep.py"
       - "src/kiro_crew/sandbox_delegation.py"
@@ -2281,9 +2365,9 @@ custom-rules:
       `sandboxed_git` and kept the scan, so it made 230 spawns. It grew to
       177 s on `Backend Tests (macOS) (7)` as the removal path grew, then ran
       past `--timeout=180` on four pull requests and the Nightly (fixed in
-      #54182). See "Sandbox only the cases whose subject is the sandbox" and
-      "Scan only the cases whose subject is the hook scan" in
-      docs/system-specs/common/testing-conventions.md.
+      #54182; the removal case now runs plain git). See "Sandbox only the
+      cases whose subject is the sandbox" and "Scan only the cases whose
+      subject is the hook scan" in docs/system-specs/common/testing-conventions.md.
 
       - FLAG a new or edited test that asks for the real sandbox
         (`sandboxed_git`, or no `sandboxed_spawn_argv` stub) and runs a code
@@ -2292,6 +2376,38 @@ custom-rules:
 
       Allowed (do NOT flag): the one case per module whose subject is the
       hook scan under the sandbox (today
-      `test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch`);
+      `test_one_git_call_runs_its_hook_scan_under_the_sandbox`);
       tests in `test_git_config_hooks.py` and `test_worktree_create.py`;
       tests that run plain git.
+  - id: an-agent-record-quotes-the-persons-permission
+    blocking: true
+    file-patterns:
+      - ".github/scripts/agent_signoff.py"
+      - ".github/scripts/sensitive_change_review.py"
+      - ".github/scripts/pr_size.py"
+      - ".github/workflows/ai-review-human-override.yml"
+      - ".github/workflows/pr-size-override.yml"
+      - ".github/workflows/sensitive-change-review*.yml"
+      - "src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/**"
+    rule: |
+      An AI agent may override or sign off any review gate a person can
+      override, for the person whose account it posts from: it asks the person,
+      and on their yes posts a labelled agent sign-off itself (`post_signoff.py`)
+      whose `Human permission:` line states the yes and the question in
+      English, never the person's words verbatim. No grant
+      entry is required. Recorded decision:
+      docs/decisions/2026-12-22-every-agent-sign-off-quotes-the-persons-permission.md.
+
+      - FLAG a change that lets an agent sign-off count without the label or
+        the `Human permission:` line, or that reads a malformed
+        sign-off as the person's own record.
+      - FLAG a new comment-driven override or approval command that does not
+        judge an agent sign-off through `agent_signoff.py`.
+      - FLAG skill text that tells an agent to post an override or a waiver
+        from a person's account without the sign-off, or to hand the person
+        text to paste instead of asking and posting it on their yes.
+      - FLAG a change that brings back a required grant entry for agent
+        sign-off.
+
+      Allowed (do NOT flag): a person's own record with no marker, judged as
+      before; the fork and lane `all` refusals.

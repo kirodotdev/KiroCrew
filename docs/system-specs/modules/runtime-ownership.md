@@ -113,7 +113,9 @@ leaves out the same fields (`CLAUDE_PER_SESSION_FIELDS`): the spawn reads none o
 and each session writes its own settings seed and envelope from its own agent and
 model, after the spec freshness gate for its own agent (`ClaudeHarness.prepare_session`).
 Only a harness whose founder's spec decides the process's tool surface keys the spec
-for it (`keys_tool_surface`, KAS). `chat_runtime_cap`
+for it (`keys_tool_surface`, KAS). A Bot worker pinned there takes a process of its
+own, because the Bot's own file, merged into its spec per session, is not a key field.
+`chat_runtime_cap`
 reads `agent.chat_runtime_sharing_max_sessions`, forced back to `CHAT_RUNTIME_CAP`
 whenever the preview is off. With the preview off the paragraph above is the
 shipped behaviour exactly.
@@ -127,7 +129,9 @@ finds one held and returns. Four inputs a running process cannot shed (the agent
 spec generation, the account era, the governed sandbox tier and the
 SSH_AUTH_SOCK-forwarding consent) are keyed before the acquisition and re-read
 after it; a mismatch releases and retries on the fresh key, and a joiner also
-passes the fork-governance admission the founder passed inside `spawn()`. The key
+passes the fork-governance admission the founder passed inside `spawn()`. On codex the key
+also holds `agent.codex_external_sandbox`, read and re-read the same way, because Codex is
+told at spawn whether to offer the mode. The key
 carries the raw `agent.sandbox` value the spawn starts with beside the governed
 tier, so a chat recycled for a stricter value founds its own process rather than
 rejoining one spawned at a looser raw value with the same governed tier. A field
@@ -457,7 +461,11 @@ the same critical section, so the last tenant to leave is handed the runtime
 (`test_runtime_ownership.py::test_a_teardown_refused_by_a_live_tenant_is_handed_back_by_the_last_one`). The provider killer (`_sync_kill_provider`) asks once more with `idle_only=True` when refused (live claims checked and the barrier raised under one lock, epoch not consulted): its provider is already out of every registry, so a refusal on the epoch alone would have no later drain. A tenant on the pid still refuses that second ask (`test_runtime_ownership.py::test_the_provider_killer_commits_once_the_turn_that_came_and_went_has_left`). A claim arriving after
 the commit is refused with `RuntimeTeardownCommitted` rather than granted. The
 barrier is dropped on every exit from the signal path, including a raise — a pid
-left committed is one no tenant can claim for the life of the gateway.
+left committed is one no tenant can claim for the life of the gateway. The barrier
+counts its holders: when two kill paths commit one pid, it stays committed until the
+last of them releases, so each granted commit is paired with exactly one release and a
+refused commit with none
+(`test_runtime_ownership.py::test_overlapping_kill_paths_keep_the_pid_barred_until_the_last_one_is_done`).
 
 ### Kill paths outside the runtime gate
 
@@ -522,6 +530,18 @@ death reaches its command alone. No start runs while such a session has members,
 start folder is kept, and locked, until then, so a second gateway on the same data home
 leaves it as well. The owner signals no process and adds no kill site; an in-place restart stops
 it first through `pre_exec_stops`, and the gateway exiting closes every pipe in the kernel.
+
+A pod is the opposite case: it must outlive the `kirocrew pod up` that started it, so no
+descriptor of its starter can own it. Where a pod is a `systemd --user` unit, launchd agent
+or scheduled task, that manager owns it. On a Linux host with no user manager the pod is a
+detached process (`pod/detached.py`, [pod README](../../../src/kiro_crew/pod/README.md),
+"Linux without systemd"), owned by a run record the starter writes while the child is
+still its unreaped child: pid, start id, incarnation and a random run id the child carries
+in its exec-time environment. `pod down` signals only the recorded process while its
+incarnation matches and its environment carries that run id, through
+`platform_compat.signal_pid_pinned`, then the processes carrying the run id through
+`terminate_pids_pinned`. No pod process is an agent runtime, so `authorize_runtime_kill` is
+not asked, and these calls add no kill site to the ratchet below.
 
 ## A death is a process event
 

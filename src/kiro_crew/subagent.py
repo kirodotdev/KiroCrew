@@ -325,6 +325,8 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _agent_spawns_wrapped,
     _agents_slice_available_gb,
     _agents_slice_binding,
+    _agents_slice_ceiling_gb,
+    _agents_slice_levels,
     _attributed_count,
     _auto_ceiling,
     _available_memory_gb,
@@ -343,6 +345,7 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _memory_check_cause,
     _memory_controller_off,
     _proc_subtree_sample,
+    _read_agent_memory_total_gb,
     _read_cgroup_flags,
     _read_cgroup_text,
     _read_int_file,
@@ -351,6 +354,7 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _slice_dir_headroom_gb,
     _subtree_cpu_jiffies,
     _working_set,
+    agent_memory_total_gb,
     check_memory_available,
     compute_max_subagents,
     compute_memory_sized_parallel_cap,
@@ -376,6 +380,7 @@ from kiro_crew.subagent_parts.model_choice import (  # noqa: F401
     _resolved_model_of,
     _route_unpinned_start,
     _spawn_effective_model,
+    _spawn_pin_out_of_scope,
     _subagent_default_effort,
     _subagent_default_model,
     _task_kind_pins_model,
@@ -552,6 +557,7 @@ from kiro_crew.subagent_wait_reasons import (  # noqa: F401 - re-exported: the g
     QUEUED_REASON_MEMORY_PRESSURE,
     QUEUED_WAIT_EXPIRED_TEXT,
 )
+from kiro_crew.unscoped_agents import unscoped_agent_running  # noqa: F401 - read by host_memory
 from kiro_crew.validation import _AGENT_NAME_RE, is_registered_agent_name
 
 # Standalone ClaudeCodeProvider removed (KiroACP-only). Name kept as None so the

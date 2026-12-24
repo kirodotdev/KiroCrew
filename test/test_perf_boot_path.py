@@ -271,17 +271,34 @@ class TestDashboardImportIsLeaf:
         (no-new-work-on-gateway-boot-path clause 5 — gate the import, not just
         the handler). A cold import of a low fan-out entry (``chat_folders``)
         must also succeed: the eager handlers/__init__ re-export this test pins
-        against once closed a boot-order cycle through session_control."""
+        against once closed a boot-order cycle through session_control. The
+        low-battery note and its battery reader are off by default, so the
+        heartbeat imports them only once the setting is on; the ``/api/system``
+        collector imports the reader on its first collection, after boot."""
         result = _probe(
             "import json, sys\n"
             "import kiro_crew.dashboard.server\n"
             "import kiro_crew.dashboard.chat_folders\n"
+            "boot = set(sys.modules)\n"
+            "from aiohttp import web\n"
+            "from kiro_crew.dashboard.routes import system\n"
+            "from kiro_crew.dashboard.server_runtime import mcp_routes\n"
+            "app = web.Application()\n"
+            "mcp_routes._register_mcp_routes(app)\n"
+            "system.register(app)\n"
+            "paths = {r.resource.canonical for r in app.router.routes() if r.resource}\n"
             "print(json.dumps({\n"
-            "    'mcp_apps': 'kiro_crew.dashboard.handlers.mcp_apps' in sys.modules,\n"
-            "    'backend': 'kiro_crew.mcp_gateway.backend' in sys.modules,\n"
-            "    'service': 'kiro_crew.memory_graph_service' in sys.modules,\n"
-            "    'layout': 'kiro_crew.memory_graph_layout' in sys.modules,\n"
-            "    'numpy': 'numpy' in sys.modules,\n"
+            "    'sessions_bound': sorted(p for p in paths if 'desktop-agent-sessions' in p\n"
+            "        or p.endswith('/opened')),\n"
+            "    'sessions_loaded': sorted(m for m in sys.modules\n"
+            "        if 'desktop_agent_sessions' in m or m.endswith('.desktop_sessions')),\n"
+            "    'mcp_apps': 'kiro_crew.dashboard.handlers.mcp_apps' in boot,\n"
+            "    'backend': 'kiro_crew.mcp_gateway.backend' in boot,\n"
+            "    'service': 'kiro_crew.memory_graph_service' in boot,\n"
+            "    'layout': 'kiro_crew.memory_graph_layout' in boot,\n"
+            "    'numpy': 'numpy' in boot,\n"
+            "    'battery_note': 'kiro_crew.dashboard.low_battery_notice' in boot,\n"
+            "    'battery_reader': 'kiro_crew.platform_compat_battery' in boot,\n"
             "}))\n"
         )
         assert result["mcp_apps"] is False, "mcp_apps must load on first request, not at boot"
@@ -290,6 +307,16 @@ class TestDashboardImportIsLeaf:
         assert result["service"] is False
         assert result["layout"] is False
         assert result["numpy"] is False
+        assert result["battery_note"] is False, "the low-battery note must load only once it is on"
+        assert result["battery_reader"] is False
+        # Only a desktop agent chat on macOS asks for these, so they load on a first request.
+        assert result["sessions_bound"] == [
+            "/api/computer-use/desktop-agent/opened",
+            "/api/desktop-agent-sessions/find",
+            "/api/desktop-agent-sessions/open",
+            "/api/desktop-agent-sessions/overview",
+        ]
+        assert result["sessions_loaded"] == []
 
     def test_importing_origin_pulls_no_handler_tree(self) -> None:
         result = _probe(
@@ -587,7 +614,9 @@ class TestChannelPresetsReadIsCached:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         cfg = tmp_path / "config.json"
-        cfg.write_text(json.dumps({"channel_presets": [{"id": "a"}]}), encoding="utf-8")
+        cfg.write_text(
+            json.dumps({"channel_presets": [{"id": "a", "agents": []}]}), encoding="utf-8"
+        )
         monkeypatch.setattr(handlers_channel, "config_path", lambda: cfg)
         monkeypatch.setattr(handlers_channel, "_presets_cache", None, raising=False)
 
@@ -604,28 +633,33 @@ class TestChannelPresetsReadIsCached:
         for _ in range(10):
             resp = await handlers_channel.api_channel_presets(MagicMock())
 
-        assert json.loads(resp.body)["presets"] == [{"id": "a"}]
+        assert json.loads(resp.body)["presets"] == [{"id": "a", "agents": []}]
         assert reads["n"] == 1, f"config.json was read {reads['n']} times, expected 1"
 
     @pytest.mark.asyncio
-    async def test_edit_is_picked_up(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        cfg = tmp_path / "config.json"
-        cfg.write_text(json.dumps({"channel_presets": [{"id": "a"}]}), encoding="utf-8")
-        monkeypatch.setattr(handlers_channel, "config_path", lambda: cfg)
+    async def test_edit_is_picked_up(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        cfg = handlers_channel.config_path()
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(
+            json.dumps({"channel_presets": [{"id": "a", "agents": []}]}), encoding="utf-8"
+        )
         monkeypatch.setattr(handlers_channel, "_presets_cache", None, raising=False)
 
         resp = await handlers_channel.api_channel_presets(MagicMock())
-        assert json.loads(resp.body)["presets"] == [{"id": "a"}]
+        assert json.loads(resp.body)["presets"] == [{"id": "a", "agents": []}]
 
         cfg.write_text(
-            json.dumps({"channel_presets": [{"id": "b"}, {"id": "c"}]}),
+            json.dumps({"channel_presets": [{"id": "b", "agents": []}, {"id": "c", "agents": []}]}),
             encoding="utf-8",
         )
         st = cfg.stat()
         os.utime(cfg, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
 
         resp = await handlers_channel.api_channel_presets(MagicMock())
-        assert json.loads(resp.body)["presets"] == [{"id": "b"}, {"id": "c"}]
+        assert json.loads(resp.body)["presets"] == [
+            {"id": "b", "agents": []},
+            {"id": "c", "agents": []},
+        ]
 
 
 # ── Optional MCP servers stay off the CLI import graph ─────────────────────

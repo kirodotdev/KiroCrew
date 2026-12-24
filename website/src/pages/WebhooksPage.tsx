@@ -1268,7 +1268,7 @@ export default function WebhooksPage() {
           )
           : undefined}
       />
-      <div className={TABS_RAIL_ROW_CLASS}>
+      <div className={`${TABS_RAIL_ROW_CLASS} pl-rail-offset-0 pr-rail-offset-0`}>
       <Tablist
         tabs={buildWebhooksPlanes(view.tokens.length, view.contexts.length + view.runs.length)}
         value={plane}

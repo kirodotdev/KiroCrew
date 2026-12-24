@@ -70,6 +70,7 @@ from typing import Any, Final
 
 from aiohttp import web
 
+from kiro_crew.chat_names import ClearedName
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import app_bot_wake
 from kiro_crew.dashboard import crew_api_bot_wake_view as wake_view
@@ -460,9 +461,10 @@ def _new_slot(state: Any, wake: _Wake) -> Any:
     """The session a wake turn runs on, with the wake text as its prompt row."""
     suffix = uuid.uuid4().hex
     if wake.grant_id is None:
-        slot = state.get_or_create_slot(OWNER_WAKE_PREFIX + suffix, memory_mode="incognito")
+        key = ClearedName(OWNER_WAKE_PREFIX + suffix)
+        slot = state.get_or_create_slot(key, memory_mode="incognito")
     else:
-        key = GRANT_WAKE_PREFIX + suffix
+        key = ClearedName(GRANT_WAKE_PREFIX + suffix)
         _GRANT_WAKE_SLOTS.add(key)
         slot = state.get_or_create_slot(
             key,

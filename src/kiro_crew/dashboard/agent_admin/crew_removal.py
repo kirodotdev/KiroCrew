@@ -10,6 +10,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.agents import (
+        _CLOSED_WORKER_CLEANUP_WAIT_SECS,
         KiroCrewConfig,
         UnknownMemoryStore,
         _AmbiguousTemplateName,
@@ -369,7 +370,9 @@ async def _remove_member_leftovers(
     goal check-in schedules (skipped when *crons* is ``None``), its pinned
     thread's sessions and Bot pause records (skipped when *sessions*, the gateway's
     session manager, is ``None``: only the process that holds the map and the pause
-    state in memory may rewrite them), the git
+    state in memory may rewrite them), the open sessions its threads still manage
+    (:func:`_close_member_thread_workers`, before the worktrees, which a live worker
+    keeps), the git
     worktrees its workers ran in, and its private template copy. *cfg* is the config
     captured while the record was still in it and *bound_template* the binding
     read inside the delete's critical section, as each step documents. *state* is
@@ -438,11 +441,15 @@ async def _remove_member_leftovers(
         if roots is None:
             report.append(("failed", "pause", ""))
         report.extend(("removed", "pause", root) for root in roots or ())
+    # A worker's close never removes the Bot's shared worktree, so one kept for a
+    # worker this teardown closes later would stay for good.
+    closed = await _close_member_thread_workers(state, name, cfg)
     # One with uncommitted changes is kept; its branches and the repositories'
     # own checkouts are never touched.
     # Worktrees sit under the slug, so a slug another live crew still derives
     # keeps them, as it keeps the goal check-ins.
     from kiro_crew.dashboard.crewmate_worktree_scope import (
+        fence_deleted_bot_workers,
         live_worker_keys,
         remove_for_deleted_bot,
     )
@@ -450,7 +457,10 @@ async def _remove_member_leftovers(
     from kiro_crew.members import member_slug
 
     # Read on the loop just before the removal: a worker whose turn or start is
-    # still working in its worktree keeps it, clean or not.
+    # still working in its worktree keeps it, clean or not. The workers closed above
+    # are fenced in the same step, so a start on one that has not asked for its key
+    # by now is refused instead of running in a worktree the removal takes.
+    fence_deleted_bot_workers(state, closed)
     live = None if state is None else live_worker_keys(state)
     # A state without a slot map, or a slot without a key, has no open transcript.
     slots = [s for s in getattr(state, "_slots", {}).values() if hasattr(s, "key")]
@@ -494,8 +504,8 @@ async def _remove_member_leftovers(
     return report
 
 
-async def _close_member_thread_workers(state: Any, name: str, cfg: KiroCrewConfig) -> None:
-    """Close the open sessions a removed Bot's threads still manage. Never raises.
+async def _close_member_thread_workers(state: Any, name: str, cfg: KiroCrewConfig) -> list[str]:
+    """Close the open sessions a removed Bot's threads still manage; their keys. Never raises.
 
     The managed close the person's own close of the thread tab runs
     (``api_chat_slot_delete``), for ``member-<slug>`` and every open
@@ -503,25 +513,74 @@ async def _close_member_thread_workers(state: Any, name: str, cfg: KiroCrewConfi
     leftovers use. The thread slot itself stays: a same-name adopt retires it with
     its grant (``retire_stale_member_slot``). *state* without a slot table (the CLI,
     ``None``) closes nothing.
+
+    :func:`_remove_member_leftovers` runs it right before its worktree step, which
+    keeps what a live worker may still use and counts a worker whose key a close
+    cleanup holds as live. So it returns once each closed worker's cleanup, and any start
+    already queued behind it, has given up the key, or after
+    ``_CLOSED_WORKER_CLEANUP_WAIT_SECS``: the cleanup of a worker's
+    own folder waits for any start still running there, and the delete and the sync
+    prune hold the config lock. A worker with a start still running is not waited for,
+    since the step keeps what it uses anyway; one still held at the bound is logged.
+    The keys it returns are the ones the step fences (``fence_deleted_bot_workers``).
     """
+    closed: list[str] = []
     if state is None or not hasattr(state, "_slots"):
-        return
+        return closed
     try:
         from kiro_crew.dashboard.chat_handlers import _close_managed, _conductor_line
         from kiro_crew.members import MEMORY_STORE_SLOT_SUFFIX, member_slot_key, member_slug
 
         slug = member_slug(name, cfg)
         if await asyncio.to_thread(_member_slug_is_claimed, slug):
-            return
+            return closed
         prefix = member_slot_key(slug) + MEMORY_STORE_SLOT_SUFFIX
         keys = [member_slot_key(slug)]
         keys += sorted(k for k in list(state._slots) if k.startswith(prefix))
         for key in keys:
             line = _conductor_line(state, key)
             if line:
-                await _close_managed(state, key, line)
+                done, _failed = await _close_managed(state, key, line)
+                closed += done
+        holders = getattr(state, "_worker_key_holders", {})
+        starts = getattr(state, "_worker_starts", {})
+        cleanups = {holders[k]: k for k in closed if k in holders and k not in starts}
+        if cleanups:
+            _, held = await asyncio.wait(cleanups, timeout=_CLOSED_WORKER_CLEANUP_WAIT_SECS)
+            for place in held:
+                logger.warning(
+                    "removed Bot %r: worker %s still held its key %.0fs into its close "
+                    "cleanup; the worktree step keeps what it may still use",
+                    name,
+                    cleanups[place],
+                    _CLOSED_WORKER_CLEANUP_WAIT_SECS,
+                )
     except Exception:
         logger.warning("could not close the workers of removed Bot %r", name, exc_info=True)
+    return closed
+
+
+async def _revoke_bot_messaging_keys(name: str, cfg: Any) -> None:
+    """Drop a deleted Bot's bot messaging keys now, so its model tools stop at once.
+
+    *cfg* is the config read while the record was still in it, for the slug. A slug
+    another Bot record holds now is left alone. Best-effort: a running server that
+    cannot be told still loses the keys when it restarts without them.
+    """
+    try:
+        from kiro_crew.channel_host import bot_messaging
+        from kiro_crew.members import member_slug
+
+        chat = bot_messaging.running()
+        if chat is None:
+            return
+        slug = member_slug(name, cfg)
+        now = await asyncio.to_thread(lambda: bot_messaging.bots_of(KiroCrewConfig.load()))
+        if slug in now:
+            return
+        await chat.forget_bot(slug)
+    except Exception:
+        logger.warning("could not revoke the bot messaging keys of %r", name, exc_info=True)
 
 
 async def _delete_crew_member(
@@ -712,7 +771,7 @@ async def _delete_crew_member(
                 from kiro_crew.dashboard import agent_folders
 
                 await agent_folders.announce_written(state)
-    await _close_member_thread_workers(state, name, cfg)
+    await _revoke_bot_messaging_keys(name, cfg)
     return "deleted"
 
 

@@ -11,8 +11,11 @@ the Owner routes' answers for it.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
+import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -35,12 +38,13 @@ from test_crew_api_app_credential import clear_nonces as _clear_nonces_fixture
 from test_crew_api_app_credential import clock as _clock_fixture
 from test_crew_api_app_credential import store as _store_fixture
 
-from kiro_crew import edition_locks
+from kiro_crew import edition_locks, platform_compat
 from kiro_crew.apps import crew_api_grant, host_exec_grants
 from kiro_crew.apps.manifest_sections import Permissions
 from kiro_crew.dashboard import app_crew_api_token
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard import local_authorization_installed as installed
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: The gateway's own reader of the switch, before any test here replaces it.
 REAL_PREVIEW_ON = edition_locks.preview_on
@@ -58,6 +62,10 @@ BOTS = ["alpha"]
 IDS = {"alpha": "m-alpha", "beta": "m-beta"}
 #: The first install of :data:`APP`: the identity of its gateway secret :data:`SECRET`.
 INSTALL = crew_api_grant.install_digest(SECRET)
+#: A tool an App lists for unattended turns, and every kind of access an App may declare.
+UNASKED = "turns.unattended:fs_read"
+EVERYTHING = [*installed.INSTALLED_SCOPES, UNASKED]
+INSTALLED_ENTITLEMENTS = [*crew_api_grant.INSTALLED_ONLY_SCOPES.values()]
 
 
 def installed_preview(read):
@@ -432,15 +440,19 @@ async def test_the_exchange_gives_a_crew_api_token_only_for_the_crew_api_audienc
         b"audience=crew-api",
         b'{"audience": "crew-api"',
         b'{"audience": "crew-api", "pad": "' + b"x" * 2048 + b'"}',
+        b"\xff\xfe",
+        b'{"scope": "x"}',
+        b"[" * 1000,
     ],
 )
-async def test_an_unknown_or_malformed_body_is_400_with_no_token_of_either_kind(
+async def test_a_body_that_does_not_ask_for_the_crew_api_gets_the_app_kit_token_as_before(
     exchange, store, raw
 ):
+    """Only ``{"audience": "crew-api"}`` changes the exchange: an App that sends anything
+    else gets what it got before the preview existed, and never a Crew API token."""
     _on(store, "responses:write")
     status, body = await _post(exchange, raw=raw)
-    assert status == 400 and body["code"] == "invalid_request"
-    assert "token" not in body and "access_token" not in body
+    assert status == 200 and set(body) == {"token", "expires_in"}
 
 
 @pytest.mark.asyncio
@@ -637,9 +649,37 @@ async def test_the_app_kit_recheck_after_the_body_runs_off_the_loop(exchange, st
 
     monkeypatch.setattr(app_crew_api_token, "still_this_install", recheck)
     _on(store, "responses:write")
-    status, answer = await _post(exchange)
+    status, answer = await _post(exchange, {})
     assert status == 200 and set(answer) == {"token", "expires_in"}
     assert on_loop == [False]
+
+
+@pytest.mark.asyncio
+async def test_with_the_preview_on_a_request_with_no_body_reads_nothing_and_is_rechecked(
+    exchange, store, monkeypatch
+):
+    """What every App Kit client sends: no body. Nothing is read, and the install it
+    proved is still checked before the App Kit token is minted."""
+    from kiro_crew.dashboard import app_crew_api_token
+
+    async def untouched(*_args, **_kwargs):
+        raise AssertionError("the exchange read the body of a request that has none")
+
+    rechecked: list[str] = []
+
+    def recheck(name, presented_install):
+        rechecked.append(name)
+        return True
+
+    monkeypatch.setattr(app_crew_api_token, "requested_audience", untouched)
+    monkeypatch.setattr(app_crew_api_token, "still_this_install", recheck)
+    _on(store, "responses:write")
+    status, answer = await _post(exchange)
+    assert status == 200 and set(answer) == {"token", "expires_in"}
+    assert rechecked == [APP]
+    monkeypatch.setattr(app_crew_api_token, "still_this_install", lambda *_a: False)
+    status, answer = await _post(exchange)
+    assert (status, answer["code"]) == (403, "invalid_secret")
 
 
 @pytest.mark.asyncio
@@ -662,10 +702,11 @@ async def test_with_the_preview_off_the_exchange_reads_no_body_and_serves_the_ol
 class TestWithThePreviewOff:
     """The real App lifecycle, with the preview read from the config as the gateway does.
 
-    Off is the default: an App that declares ``permissions.crewApi`` is installed,
-    enabled, disabled, enabled again and removed with the same results as one that does
-    not, and no Crew API grant is ever written. Turned on, the same steps make, pause,
-    resume and revoke its grant; turned off again, the App works as before.
+    On is the default, and an App that does not
+    declare ``permissions.crewApi`` runs exactly as it does with the switch off: the
+    same results and no Crew API grant. Turned off by the owner, an App that declares it
+    runs as one that does not. Turned on, the same steps make, pause, resume and revoke
+    its grant; turned off again, the App works as before.
     """
 
     reads_the_real_preview = True
@@ -704,11 +745,53 @@ class TestWithThePreviewOff:
         steps = [enable_app(name), disable_app(name), enable_app(name), uninstall_app(name)]
         return [json.loads(json.dumps(r.to_dict()).replace(name, "<app>")) for r in steps]
 
-    def test_off_by_default_an_app_that_declares_crew_api_runs_as_one_that_does_not(
+    @staticmethod
+    def _switch(app_home, on: bool) -> None:
+        """Save the owner's own value of the switch, as the Feature previews page does."""
+        path = app_home / "config.json"
+        saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        dashboard = saved.setdefault("dashboard", {})
+        dashboard.setdefault("feature_previews", {})["installed_app_crew_api"] = on
+        path.write_text(json.dumps(saved), encoding="utf-8")
+
+    def test_on_by_default_an_app_without_crew_api_runs_as_with_the_switch_off(
         self, tmp_path, app_home
     ):
         from kiro_crew.apps.manager import install_app
 
+        saved = json.loads((app_home / "config.json").read_text(encoding="utf-8"))
+        assert "installed_app_crew_api" not in saved.get("dashboard", {}).get(
+            "feature_previews", {}
+        )
+        assert edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) is True
+        plain, _ = self._sources(tmp_path)
+        assert install_app(plain).ok
+        on_steps = self._run("plain-app")
+        assert all(step["ok"] for step in on_steps)
+        assert self._grants(app_home) == {}
+        self._switch(app_home, False)
+        assert edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) is False
+        assert install_app(plain).ok
+        assert self._run("plain-app") == on_steps
+        assert self._grants(app_home) == {}
+
+    def test_on_by_default_only_an_app_that_declares_crew_api_gets_a_grant(
+        self, tmp_path, app_home
+    ):
+        from kiro_crew.apps.manager import enable_app, install_app
+
+        plain, crew = self._sources(tmp_path)
+        assert install_app(plain).ok and install_app(crew).ok
+        assert enable_app("plain-app").ok and enable_app("crew-app").ok
+        (grant,) = self._grants(app_home).values()
+        assert (grant["app"], grant["kind"], grant["status"]) == ("crew-app", "installed", "active")
+
+    def test_turned_off_an_app_that_declares_crew_api_runs_as_one_that_does_not(
+        self, tmp_path, app_home
+    ):
+        from kiro_crew.apps.manager import install_app
+
+        self._switch(app_home, False)
         plain, crew = self._sources(tmp_path)
         assert install_app(plain).ok and install_app(crew).ok
         plain_steps, crew_steps = self._run("plain-app"), self._run("crew-app")
@@ -799,6 +882,169 @@ class TestARealUpdate:
             "active",
             ["responses:write"],
         )
+
+    @staticmethod
+    @contextmanager
+    def _record_held(store, monkeypatch):
+        """The record's lock file is held elsewhere, and no change waits for it."""
+        store._path.parent.mkdir(parents=True, exist_ok=True)
+        with monkeypatch.context() as at_once:
+            at_once.setattr(la, "RECORD_LOCK_SECS", 0, raising=False)
+            with platform_compat.open_lock_file(f"{store._path}.lock") as fd:
+                with platform_compat.file_lock(fd):
+                    yield
+
+    @pytest.mark.parametrize("was_on", [False, True])
+    def test_an_enable_whose_lock_file_cannot_be_used_names_the_file_and_the_fault(
+        self, tmp_path, monkeypatch, was_on
+    ):
+        from kiro_crew.apps.manager import app_enabled_state, enable_app, install_app
+
+        assert install_app(self._source(tmp_path, "1.0.0", "responses:write")).ok
+        if was_on:
+            assert enable_app("crew-app").ok
+        store = la.gateway_local_authorization()
+        sent = Mock(spec=["log_api_access"])
+        with monkeypatch.context() as broken:
+            denied = PermissionError(errno.EACCES, "Permission denied")
+            broken.setattr(platform_compat, "open_lock_file", Mock(side_effect=denied))
+            broken.setattr("kiro_crew.sel.sel", lambda: sent)
+            refused = enable_app("crew-app")
+        assert not refused.ok
+        assert f"{store._path}.lock cannot be used (PermissionError)" in refused.error
+        # Trying again in a moment would not help.
+        assert "once that is fixed." in refused.error and "moment" not in refused.error
+        rows = [call.kwargs for call in sent.log_api_access.call_args_list]
+        assert [r["error"] for r in rows if r["operation"] == "local_auth.installed.enable"] == [
+            "PermissionError"
+        ]
+        assert app_enabled_state("crew-app") is was_on
+        assert enable_app("crew-app").ok
+
+    @pytest.mark.parametrize("was", ["never on", "off", "on"])
+    def test_an_enable_whose_grant_cannot_be_written_in_time_is_not_a_success(
+        self, tmp_path, app_home, monkeypatch, was
+    ):
+        from kiro_crew.apps import protected_app_state
+        from kiro_crew.apps.manager import app_enabled_state, disable_app, enable_app, install_app
+
+        assert install_app(self._source(tmp_path, "1.0.0", "responses:write")).ok
+        store = la.gateway_local_authorization()
+        if was != "never on":
+            assert enable_app("crew-app").ok
+        if was == "off":
+            assert disable_app("crew-app").ok
+        # The owner deleted one of its cron jobs, which no enable brings back.
+        protected_app_state.remember_deleted_app_cron("crew-app", "nightly")
+
+        def as_it_was():
+            return store.grants(), protected_app_state.deleted_app_crons("crew-app")
+
+        before = as_it_was()
+        audited = Mock(wraps=crew_api_grant._audit_failed)
+        monkeypatch.setattr(crew_api_grant, "_audit_failed", audited)
+        with self._record_held(store, monkeypatch):
+            refused = enable_app("crew-app")
+        next_step = (
+            "still on with the access it had. Try" if was == "on" else "still off. Enable it"
+        )
+        assert not refused.ok and f"{next_step} again in a moment." in refused.error
+        assert "approved" not in refused.error  # nothing was approved in this call
+        assert "enable" in [call.args[0] for call in audited.call_args_list]
+        # Nothing is half on: the App and its grant are as they were.
+        assert app_enabled_state("crew-app") is (was == "on")
+        assert host_exec_grants.host_exec_granted("crew-app") is (was == "on")
+        assert as_it_was() == before
+        assert enable_app("crew-app").ok
+        assert app_enabled_state("crew-app") is True
+        assert [g["status"] for g in store.grants()] == ["active"]
+
+    @pytest.mark.parametrize("fault", ["the file reads off", "the mark cannot be written"])
+    def test_an_app_put_back_off_keeps_the_owners_disable_or_says_it_is_not_off(
+        self, tmp_path, monkeypatch, fault
+    ):
+        from kiro_crew.apps import protected_app_state
+        from kiro_crew.apps.manager import app_dir, disable_app, enable_app, install_app
+
+        assert install_app(self._source(tmp_path, "1.0.0", "responses:write")).ok
+        assert enable_app("crew-app").ok and disable_app("crew-app").ok
+        real_set = protected_app_state.set_owner_disabled
+
+        def set_owner_disabled(name, disabled):
+            if disabled and fault == "the mark cannot be written":
+                raise OSError("disk full")
+            real_set(name, disabled)
+
+        def not_in_time(name):
+            if fault == "the file reads off":
+                path = app_dir(name) / "installed.json"
+                record = json.loads(path.read_text(encoding="utf-8"))
+                path.write_text(json.dumps({**record, "enabled": False}), encoding="utf-8")
+            return crew_api_grant.GrantUnwritten("in time", "in a moment")
+
+        monkeypatch.setattr(protected_app_state, "set_owner_disabled", set_owner_disabled)
+        monkeypatch.setattr(crew_api_grant, "after_enable", not_in_time)
+        refused = enable_app("crew-app")
+        assert not refused.ok
+        if fault == "the file reads off":
+            assert protected_app_state.owner_disabled("crew-app")
+            assert "still off" in refused.error
+        else:
+            assert "could not be turned off again. Disable it" in refused.error
+
+    @pytest.mark.parametrize("then", ["off_and_on", "approve_again"])
+    def test_an_approval_whose_grant_cannot_be_written_in_time_is_saved_and_can_be_finished(
+        self, tmp_path, monkeypatch, then
+    ):
+        from kiro_crew.apps.manager import (
+            disable_app,
+            enable_app,
+            get_app_manifest,
+            install_app,
+            update_app,
+        )
+
+        both = ["responses:write", "conversations:read"]
+        assert install_app(self._source(tmp_path, "1.0.0", both[0])).ok
+        assert enable_app("crew-app").ok
+        assert update_app(self._source(tmp_path, "1.1.0", *both)).ok
+        store = la.gateway_local_authorization()
+
+        def approved_and_granted():
+            row = crew_api_grant.crew_api_grant_row("crew-app", get_app_manifest("crew-app"))
+            (grant,) = store.grants()
+            return row["crewApiGrant"]["approved"], grant["scopes"]
+
+        def approve(*scopes):
+            shown = {"api": [], "events": [], "crewApi": list(scopes)}
+            return enable_app("crew-app", grants_consent=shown)
+
+        assert approved_and_granted() == ([both[0]], [both[0]])
+        with self._record_held(store, monkeypatch):
+            nothing_new = approve("bots:chat")  # not declared, so not saved
+            refused = approve(both[1])
+        assert not nothing_new.ok and "approved" not in nothing_new.error
+        assert not refused.ok
+        assert "you approved are saved. They may not all be in effect yet." in refused.error
+        assert "Turn the app off and on again in a moment." in refused.error
+        assert "jobs of the app that you deleted will come back." in refused.error
+        # A page loaded now has nothing left to approve, so the error cannot ask for that.
+        assert approved_and_granted() == (both, [both[0]])
+        if then == "off_and_on":
+            assert disable_app("crew-app").ok
+            assert enable_app("crew-app").ok
+        else:  # the page that is still open keeps its button
+            assert approve(both[1]).ok
+        assert approved_and_granted() == (both, both)
+
+    def test_an_app_that_asks_for_no_crew_api_access_is_enabled_while_the_record_is_held(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.apps.manager import enable_app, install_app
+
+        assert install_app(self._source(tmp_path, "1.0.0")).ok
+        with self._record_held(la.gateway_local_authorization(), monkeypatch):
+            assert enable_app("crew-app").ok
 
     @pytest.fixture
     def live_grant(self, tmp_path, ticked):
@@ -919,7 +1165,7 @@ class TestARealUpdate:
         else:
             # The install identity cannot be read (``install_of`` answers ``None``).
             monkeypatch.setattr(crew_api_grant, "install_of", lambda name: None)
-        crew_api_grant.reconcile_at_start(manager.list_apps())
+        crew_api_grant.reconcile_at_start()
         # The App may still be there: the grant and its id stay for when it reads again.
         assert _record(store)["grants"][gid]["status"] == la.ACTIVE
 
@@ -930,8 +1176,31 @@ class TestARealUpdate:
 
         store, gid, _token = live_grant
         shutil.rmtree(manager.app_dir("crew-app"))
-        crew_api_grant.reconcile_at_start(manager.list_apps())
+        crew_api_grant.reconcile_at_start()
         assert _record(store)["grants"][gid]["status"] == "revoked"
+
+    @pytest.mark.parametrize("left", ["data", "data in an update", "data and a file", "unlistable"])
+    def test_a_start_ends_a_grant_whose_app_left_only_its_kept_data(
+        self, live_grant, monkeypatch, left
+    ):
+        import shutil
+
+        from kiro_crew.apps import manager
+
+        store, gid, _token = live_grant
+        shutil.rmtree(manager.app_dir("crew-app"))
+        manager.app_data_dir("crew-app")
+        if left == "data in an update":
+            monkeypatch.setattr(manager, "_update_in_progress", lambda name: True)
+        elif left == "data and a file":
+            (manager.app_dir("crew-app") / "installed.json").write_text("{not json")
+        elif left == "unlistable":
+            monkeypatch.setattr(
+                type(manager.app_dir("crew-app")), "iterdir", Mock(side_effect=PermissionError)
+            )
+        crew_api_grant.reconcile_at_start()
+        status = _record(store)["grants"][gid]["status"]
+        assert status == ("revoked" if left == "data" else la.ACTIVE)
 
     @pytest.mark.asyncio
     async def test_the_start_reconcile_holds_each_app_s_lifecycle_lock(
@@ -945,9 +1214,9 @@ class TestARealUpdate:
         seen: list[bool] = []
         real = crew_api_grant.reconcile_at_start
 
-        def reconcile(apps):
+        def reconcile():
             seen.append(manager.app_lifecycle_lock("other-app").locked())
-            real(apps)
+            real()
 
         monkeypatch.setattr(crew_api_grant, "reconcile_at_start", reconcile)
         # The App is gone and another one is listed: its lock is held while the grant ends.
@@ -1112,6 +1381,415 @@ class TestARealUpdate:
             ["conversations:read"],
         )
 
+    @pytest.fixture
+    def narrowed_while_held(self, tmp_path, ticked, monkeypatch):
+        """``run(how, left)``: a real App's update to the entries *left* while the record's
+        lock is held elsewhere. Gives the store, the grant's id and *only_left*, which
+        checks that every reader of the grant uses *left* and nothing it dropped."""
+        from kiro_crew.apps import manager
+        from kiro_crew.dashboard import crew_api_scopes, crew_api_unattended
+
+        self.sent = Mock(spec=["log_api_access"])
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: self.sent)
+
+        def register(version, scopes):
+            manifest = json.loads(
+                (self._source(tmp_path, version, *scopes) / "app.json").read_text(encoding="utf-8")
+            )
+            return manager.register_external_app(
+                "crew-app", version, "Crew App", manifest_data=manifest
+            )
+
+        def change(how, version, scopes):
+            if how == "update_app":
+                return manager.update_app(self._source(tmp_path, version, *scopes))
+            if how == "registration":
+                return register(version, scopes)
+
+            async def on_the_loop():  # as a self-managed App's registry update does
+                return register(version, scopes)
+
+            return asyncio.run(on_the_loop())
+
+        def run(how, left):
+            if how == "update_app":
+                assert manager.install_app(self._source(tmp_path, "1.0.0", *EVERYTHING)).ok
+            else:
+                assert register("1.0.0", EVERYTHING).ok
+            assert manager.enable_app("crew-app").ok
+            ticked["crew-app"] = ["m-alpha"]
+            store = la.gateway_local_authorization()
+            (gid,) = _record(store)["grants"]
+            old = installed.access_token(store, "crew-app", ISSUER)["access_token"]
+            call = SimpleNamespace(
+                mcp_identity_trusted=True, tool_name="fs_read", mcp_server_name=""
+            )
+            scopes = set(installed.installed_scopes(left))
+
+            def readers(store) -> dict:
+                credential = store.verify(old)
+                issued = installed.access_token(store, "crew-app", ISSUER)["access_token"]
+                in_process = app_crew_api_token.issue_in_process_crew_api_token("crew-app", ISSUER)
+                return {
+                    "old token": set(credential.scopes),
+                    "new token": set(store.verify(issued).scopes),
+                    "new token says": set(store._claims(issued)["scope"].split()),
+                    "in process": set(store._claims(in_process)["scope"].split()),
+                    "listed": set(store.grant(gid)["scopes"]),
+                    "a turn's scopes": {s for s in EVERYTHING if store.holds_scope(gid, s)},
+                    "a turn's Bots": store.bots_a_turn_may_run(gid, IDS),
+                    "runs unasked": crew_api_unattended.listed_call(gid, call),
+                    "routes": {
+                        key
+                        for key in crew_api_scopes.ROUTES
+                        if crew_api_scopes.refusal_for(
+                            key, credential.scopes, (), credential.entitlements
+                        )
+                        is None
+                    },
+                }
+
+            def expected(scopes, entries) -> dict:
+                every = [*la.ENTITLED_SCOPES.values(), *INSTALLED_ENTITLEMENTS]
+                return {
+                    **dict.fromkeys(
+                        (
+                            "old token",
+                            "new token",
+                            "new token says",
+                            "in process",
+                            "listed",
+                            "a turn's scopes",
+                        ),
+                        scopes,
+                    ),
+                    "a turn's Bots": BOTS if "bots:chat" in scopes else [],
+                    "runs unasked": ("crew-app", "fs_read") if UNASKED in entries else None,
+                    "routes": {
+                        key
+                        for key in crew_api_scopes.ROUTES
+                        if crew_api_scopes.refusal_for(key, scopes, (), every) is None
+                    },
+                }
+
+            assert readers(store) == expected(set(EVERYTHING) - {UNASKED}, EVERYTHING)
+
+            def only_left(store=store):
+                assert readers(store) == expected(scopes, left)
+
+            tried = []
+            real_narrow = installed.narrow
+
+            def narrow(*args, **kwargs):
+                only_left()  # while the change still waits for the lock
+                tried.append(how)
+                return real_narrow(*args, **kwargs)
+
+            with self._record_held(store, monkeypatch):
+                with monkeypatch.context() as watched:
+                    watched.setattr(installed, "narrow", narrow)
+                    assert change(how, "1.1.0", left).ok
+                assert tried  # the update did try to write the grant, and could not
+                assert ("local_auth.installed.narrow", "RecordBusy") in self._failed(self.sent)
+                assert set(EVERYTHING) - {UNASKED} == set(_record(store)["grants"][gid]["scopes"])
+                only_left()
+                self.sent.reset_mock()
+                self._restart()
+                only_left(la.gateway_local_authorization())
+                # The start could not write it either, and says so.
+                assert self._failed(self.sent) == [("local_auth.installed.narrow", "RecordBusy")]
+            return store, gid, only_left, change
+
+        return run
+
+    @staticmethod
+    def _failed(sent) -> list[tuple[str, str]]:
+        """The changes of a grant whose audit row in *sent* says they failed, and why."""
+        return [
+            (c.kwargs["operation"], c.kwargs["error"])
+            for c in sent.log_api_access.call_args_list
+            if c.kwargs["outcome"] == "failed"
+        ]
+
+    def test_an_update_that_drops_nothing_does_not_need_the_record(
+        self, live_grant, tmp_path, monkeypatch
+    ):
+        from kiro_crew.apps.manager import update_app
+
+        store, gid, _token = live_grant
+        sent = Mock(spec=["log_api_access"])
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: sent)
+        same = ["responses:write", "bots:chat", "bots:read"]
+        with self._record_held(store, monkeypatch):
+            assert update_app(self._source(tmp_path, "1.1.0", *same)).ok
+            self._restart()
+        assert self._failed(sent) == []
+        assert _record(store)["grants"][gid]["scopes"] == same
+
+    @staticmethod
+    def _restart() -> None:
+        """What a gateway start does to the grants: nothing in memory, then its reconcile."""
+        la._STOPPED.clear()
+        asyncio.run(crew_api_grant.reconcile_after_listen())
+
+    @pytest.mark.parametrize("how", ["update_app", "registration", "registration on the loop"])
+    @pytest.mark.parametrize("left", [["responses:write"], ["responses:write", "bots:read"], []])
+    def test_an_update_that_drops_access_while_the_record_is_held_never_leaves_it_usable(
+        self, narrowed_while_held, how, left
+    ):
+        store, gid, only_left, _change = narrowed_while_held(how, left)
+        only_left()  # the lock is free, the record still names what the update dropped
+        self._restart()
+        # The next start writes what the update could not.
+        grant = _record(store)["grants"][gid]
+        if left:
+            only_left()
+            assert (grant["scopes"], grant["entitlements"]) == (left, [])
+        else:
+            assert grant["status"] == "revoked"
+
+    @pytest.mark.parametrize("how", ["update_app", "registration", "registration on the loop"])
+    def test_access_dropped_while_the_record_is_held_does_not_come_back_with_a_later_version(
+        self, narrowed_while_held, monkeypatch, how
+    ):
+        store, gid, only_left, change = narrowed_while_held(how, ["responses:write"])
+        with self._record_held(store, monkeypatch):
+            assert change(how, "1.2.0", EVERYTHING).ok
+            only_left()
+        self._restart()
+        only_left()
+        assert _record(store)["grants"][gid]["scopes"] == ["responses:write"]
+
+    @pytest.mark.parametrize("then", ["disable", "uninstall", "uninstall and install"])
+    def test_an_app_stopped_or_removed_while_the_record_is_held_has_no_usable_grant(
+        self, live_grant, tmp_path, monkeypatch, then
+    ):
+        from kiro_crew.apps import manager
+
+        store, gid, token = live_grant
+        digest = crew_api_grant.install_digest
+        monkeypatch.setattr(crew_api_grant, "install_of", REAL_INSTALL_OF)
+        # The fixture made the grant under a stubbed install; give it the App's own.
+        state = _record(store)
+        secret = manager.protected_app_state.read_secret("crew-app")
+        state["grants"][gid]["install"] = digest(secret)
+        store._path.write_text(json.dumps(state), encoding="utf-8")
+        assert store.verify(token).paused is False
+        sent = Mock(spec=["log_api_access"])
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: sent)
+        with self._record_held(store, monkeypatch):
+            if then == "disable":
+                assert manager.disable_app("crew-app").ok
+            else:
+                assert manager.uninstall_app("crew-app").ok
+            if then == "uninstall and install":
+                assert manager.install_app(self._source(tmp_path, "2.0.0", "bots:chat")).ok
+            assert store.verify(token).paused is True
+            self._restart()
+            assert store.verify(token).paused is True
+            assert _record(store)["grants"][gid]["status"] == la.ACTIVE  # nothing was written
+        verb = "pause" if then == "disable" else "revoke"
+        assert (f"local_auth.installed.{verb}", "RecordBusy") in self._failed(sent)
+        self._restart()
+        after = _record(store)["grants"][gid]
+        assert after["status"] == ("paused" if then == "disable" else "revoked")
+        assert manager.enable_app("crew-app").ok is (then != "uninstall")
+        grants = [(g["grant_id"] == gid, g["scopes"]) for g in store.grants()]
+        assert (
+            grants
+            == {
+                "disable": [(True, ["responses:write", "bots:chat", "bots:read"])],
+                "uninstall": [],
+                "uninstall and install": [(False, ["bots:chat"])],
+            }[then]
+        )
+
+    def test_an_install_while_the_record_is_held_writes_no_grant_and_its_enable_still_can(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.apps.manager import enable_app, install_app
+
+        store = la.gateway_local_authorization()
+        with self._record_held(store, monkeypatch):
+            assert install_app(self._source(tmp_path, "1.0.0", "responses:write")).ok
+            assert not store._path.exists()
+        assert enable_app("crew-app").ok
+        assert [g["scopes"] for g in store.grants()] == [["responses:write"]]
+
+    @pytest.mark.parametrize("late", ["narrow", "turn_off", "remove"])
+    def test_a_start_leaves_the_grant_of_an_app_another_writer_is_changing(
+        self, live_grant, monkeypatch, late
+    ):
+        from kiro_crew.apps import manager
+
+        store, gid, token = live_grant
+        with monkeypatch.context() as unwritten:  # the App's change, its grant's not
+            unwritten.setattr(installed, late, Mock())
+            if late == "narrow":
+                manager._write_approved_grants("crew-app", {"crewApi": ["responses:write"]})
+            elif late == "turn_off":
+                assert manager.disable_app("crew-app").ok
+            else:
+                assert manager.uninstall_app("crew-app").ok
+        stored = _record(store)["grants"][gid]
+        sent = Mock(spec=["log_api_access"])
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: sent)
+
+        def held():
+            with manager.app_record_lock("crew-app"):
+                yield
+
+        with _in_a_thread(held) as let_go:
+            self._restart()
+            assert not let_go.is_set()
+        # Nothing was written, and nothing the App lost is usable meanwhile.
+        assert self._failed(sent) == []
+        assert _record(store)["grants"][gid] == stored
+        now = store.verify(token)
+        assert now.scopes == {"responses:write"} if late == "narrow" else now.paused is True
+        self._restart()
+        after = _record(store)["grants"][gid]
+        assert (after["status"], after.get("scopes") == ["responses:write"]) == {
+            "narrow": (la.ACTIVE, True),
+            "turn_off": (la.PAUSED, False),
+            "remove": ("revoked", False),
+        }[late]
+
+    def test_every_change_takes_the_app_s_lock_before_the_grant_record_s(
+        self, live_grant, tmp_path, monkeypatch
+    ):
+        """One order everywhere, so no two of them can wait for each other."""
+        from kiro_crew.apps import manager, manager_records
+
+        _store, _gid, _token = live_grant
+        path_of, one_writer = manager_records._record_lock_path, la._one_writer
+        early, holds = [], []
+
+        def app_lock(name):
+            early.append(la._WRITER.locked() or la._LOCK.locked())
+            return path_of(name)
+
+        def record_lock(path):
+            holds.append("crew-app" in manager_records._record_lock_state.held)
+            return one_writer(path)
+
+        monkeypatch.setattr(manager_records, "_record_lock_path", app_lock)
+        monkeypatch.setattr(la, "_one_writer", record_lock)
+        manager._write_approved_grants("crew-app", {"crewApi": ["responses:write", "bots:chat"]})
+        steps = {
+            "start": self._restart,
+            "update": lambda: manager.update_app(self._source(tmp_path, "1.1.0", "bots:chat")),
+            "disable": lambda: manager.disable_app("crew-app"),
+            "enable": lambda: manager.enable_app("crew-app"),
+            "uninstall": lambda: manager.uninstall_app("crew-app"),
+        }
+        for step, change in steps.items():
+            early.clear()
+            holds.clear()
+            change()
+            assert early and not any(early), step
+            assert holds and all(holds), step
+
+    @pytest.mark.parametrize("lock", ["record", "streams"])
+    @pytest.mark.parametrize("left", [["responses:write"], ["responses:write", "bots:read"], []])
+    def test_a_registration_on_the_event_loop_waits_for_no_lock_of_the_grant(
+        self, tmp_path, monkeypatch, lock, left
+    ):
+        from kiro_crew.apps import manager
+
+        before = ["responses:write", "bots:read"]
+
+        def register(version, scopes):
+            app = self._source(tmp_path, version, *scopes) / "app.json"
+            return manager.register_external_app(
+                "crew-app",
+                version,
+                "Crew App",
+                manifest_data=json.loads(app.read_text(encoding="utf-8")),
+            )
+
+        assert register("1.0.0", before).ok
+        assert manager.enable_app("crew-app").ok
+        store = la.gateway_local_authorization()
+        (gid,) = _record(store)["grants"]
+        token = installed.access_token(store, "crew-app", ISSUER)["access_token"]
+        sent = Mock(spec=["log_api_access"])
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: sent)
+
+        async def on_the_loop():  # as a self-managed App's registry update does
+            return register("1.1.0", left)
+
+        with _in_a_thread(lambda: _holding(lock)) as let_go:
+            assert asyncio.run(on_the_loop()).ok
+            assert not let_go.is_set()  # the loop went on while the lock was held
+        drops = left != before
+        assert self._failed(sent) == [("local_auth.installed.narrow", "RecordBusy")] * drops
+        assert _record(store)["grants"][gid]["scopes"] == before
+        assert store.verify(token).scopes == set(left)
+        self._restart()
+        grant = _record(store)["grants"][gid]
+        assert grant["scopes"] == left if left else grant["status"] == "revoked"
+
+    @pytest.mark.parametrize("lock", ["record", "streams"])
+    def test_a_pause_on_the_event_loop_waits_for_no_lock_of_the_grant(
+        self, live_grant, monkeypatch, lock
+    ):
+        from kiro_crew.apps import manager
+
+        store, gid, token = live_grant
+        # The write also drops an expired grant, whose event stream is to be removed.
+        state = _record(store)
+        state["grants"]["grt_old"] = {**state["grants"][gid], "app": "old", "expires_at": 1}
+        store._path.write_text(json.dumps(state), encoding="utf-8")
+        sent = Mock(spec=["log_api_access"])
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: sent)
+
+        async def on_the_loop():
+            return manager.disable_app("crew-app")
+
+        with _in_a_thread(lambda: _holding(lock)) as let_go:
+            assert asyncio.run(on_the_loop()).ok
+            assert not let_go.is_set()
+        # A pause needs the record's lock and not the streams'.
+        late = lock == "record"
+        assert self._failed(sent) == [("local_auth.installed.pause", "RecordBusy")] * late
+        assert _record(store)["grants"][gid]["status"] == (la.ACTIVE if late else la.PAUSED)
+        assert ("grt_old" in _record(store)["grants"]) is late
+        assert store.verify(token).paused is True
+        self._restart()
+        assert _record(store)["grants"][gid]["status"] == la.PAUSED
+        assert store.verify(token).paused is True
+
+
+def _holding(lock: str):
+    """Holds the grant record's lock in this process, or the event streams' lock."""
+    from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
+
+    with la._LOCK if lock == "record" else RETENTION_LOCK:
+        yield
+
+
+@contextmanager
+def _in_a_thread(hold):
+    """Another thread inside *hold*, a generator that yields while it holds something. Gives
+    the event set when it lets go: at the end, or when the body waited for it too long."""
+    holding, leave, let_go = threading.Event(), threading.Event(), threading.Event()
+
+    def run():
+        with contextmanager(hold)():
+            holding.set()
+            leave.wait(FALLBACK_TIMEOUT_SECS)
+            let_go.set()
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    try:
+        assert holding.wait(FALLBACK_TIMEOUT_SECS)
+        yield let_go
+    finally:
+        leave.set()
+        thread.join(FALLBACK_TIMEOUT_SECS)
+
 
 def _settings(previews: dict) -> object:
     from types import SimpleNamespace
@@ -1195,6 +1873,27 @@ def test_a_failed_revoke_at_uninstall_leaves_no_usable_token_and_a_reinstall_get
     assert store.refused_as(token) == (la.REVOKED, first)
 
 
+def test_a_failed_pause_when_the_app_is_turned_off_is_audited_and_its_token_is_refused(
+    store, enabled, rows, monkeypatch
+):
+    grant_id = _on(store, "responses:write")
+    token = _token(store)
+    sent = Mock(spec=["log_api_access"])
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: sent)
+    monkeypatch.setattr(crew_api_grant, "_store", lambda: store)
+    monkeypatch.setattr(installed, "turn_off", Mock(side_effect=la.RecordBusy("busy")))
+    enabled.discard(APP)
+    crew_api_grant.after_record_write(APP, enabled=False)  # the App is off all the same
+    row = sent.log_api_access.call_args.kwargs
+    assert (row["operation"], row["outcome"], row["error"], row["resources"]) == (
+        "local_auth.installed.pause",
+        "failed",
+        "RecordBusy",
+        f"grant={grant_id} app={APP}",
+    )
+    assert store.verify(token).paused is True
+
+
 def test_the_gateway_start_revokes_a_removed_apps_grant_and_pauses_one_that_is_off(
     store, enabled, rows, monkeypatch
 ):
@@ -1204,33 +1903,15 @@ def test_the_gateway_start_revokes_a_removed_apps_grant_and_pauses_one_that_is_o
     installs = {"other-app": INSTALL}
     monkeypatch.setattr(crew_api_grant, "install_of", lambda name: installs.get(name))
     monkeypatch.setattr(crew_api_grant, "_tree_may_exist", lambda name: name in installs)
+    monkeypatch.setattr("kiro_crew.apps.manager._read_installed", installs.get)
     # notes-app is uninstalled; other-app is installed but off.
-    crew_api_grant.reconcile_at_start([{"name": "other-app"}])
+    crew_api_grant.reconcile_at_start()
     assert store.grant(gone) is None
     assert store.grant(other)["pause"]["by"] == la.PAUSED_BY_APP_OFF
     # A start never makes or resumes a grant.
     enabled.add("other-app")
-    crew_api_grant.reconcile_at_start([{"name": "other-app"}])
+    crew_api_grant.reconcile_at_start()
     assert store.grant(other)["status"] == "paused"
-
-
-def test_a_start_keeps_a_grant_made_after_it_read_the_record(store, enabled):
-    gone = _on(store, "responses:write")
-    late: list[str] = []
-
-    def still_there(name):
-        # The window after the first read: an App the start never listed is enabled.
-        enabled.add("late-app")
-        late.append(
-            installed.turn_on(store, "late-app", _terms("responses:write"), caller="app_enable")
-        )
-        return False
-
-    ended = installed.reconcile(store, {}, enabled, caller="app_start", still_there=still_there)
-    assert ended == [gone]
-    assert store.grant(gone) is None
-    # The start judged only the grants it read; the later one is the enable's to keep.
-    assert store.grant(late[0])["status"] == la.ACTIVE
 
 
 @pytest.mark.asyncio

@@ -264,7 +264,7 @@ async def test_a_pair_that_does_not_decrypt_asks_for_a_reconnect_and_disconnect_
     _seal_under_another_key(tmp_path, crew_oauth.token_entry_name("github"))
     store = TokenStore(vault)
     with pytest.raises(Exception) as err:
-        await crew_oauth.access_token("github", store=store)
+        await crew_oauth.access_grant("github", store=store)
     assert isinstance(err.value, CrewOAuthError) and err.value.code == "needs_auth"
     result = await crew_oauth.disconnect("github", store=store)
     assert result == {"removed": True, "revoked": False}
@@ -283,7 +283,7 @@ async def test_a_malformed_pair_asks_for_a_reconnect_and_disconnect_removes_it(t
     doc["entries"][crew_oauth.token_entry_name("github")]["nonce"] = "not hex"
     path.write_text(json.dumps(doc))
     with pytest.raises(Exception) as err:
-        await crew_oauth.access_token("github", store=store)
+        await crew_oauth.access_grant("github", store=store)
     assert isinstance(err.value, CrewOAuthError) and err.value.code == "needs_auth"
     result = await crew_oauth.disconnect("github", store=store)
     assert result == {"removed": True, "revoked": False}
@@ -297,7 +297,7 @@ async def test_a_vault_key_that_opens_no_entry_keeps_the_pair_and_raises(tmp_pat
     store = TokenStore(SecretVault(tmp_path))
     store.replace("github", Tokens("a1", "r1", None, ""))
     (tmp_path / ".vault" / ".vault_key").write_bytes(b"\x07" * 32)
-    for call in (crew_oauth.access_token, crew_oauth.disconnect):
+    for call in (crew_oauth.access_grant, crew_oauth.disconnect):
         with pytest.raises(Exception) as err:
             await call("github", store=store)
         assert isinstance(err.value, ValueError) and "Restore the original" in str(err.value)
@@ -318,6 +318,41 @@ async def test_a_failed_revoke_still_deletes_the_pair(tmp_path, monkeypatch):
         }
     finally:
         await server.close()
+    assert store.read("github") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("issued_by", "sent", "outcome"),
+    [
+        # Issued by an app the owner has since replaced: today's secret is not sent.
+        ("Iv1.old", False, "partial"),
+        ("Iv1.abc", True, "ok"),
+        # An older store kept no issuing client: revoked with today's, as before.
+        (None, True, "ok"),
+    ],
+)
+async def test_a_github_pair_is_revoked_only_as_the_client_that_issued_it(
+    tmp_path, monkeypatch, issued_by, sent, outcome
+):
+    import base64
+
+    seen: list = []
+    audits: list = []
+    server = await _with_vendor(monkeypatch, {"token": (200, "{}"), "revoke": 204}, seen)
+    monkeypatch.setattr(crew_oauth, "_client", lambda slug: _client_ns())
+    monkeypatch.setattr(crew_oauth, "_audit", lambda *args: audits.append(args))
+    store = TokenStore(SecretVault(tmp_path))
+    store.replace("github", Tokens("a1", "r1", None, "", None, issued_by))
+    try:
+        result = await crew_oauth.disconnect("github", store=store)
+    finally:
+        await server.close()
+    assert result == {"removed": True, "revoked": sent}
+    assert [(kind, base64.b64decode(auth[6:]).decode(), body) for kind, auth, body in seen] == (
+        [("revoke", "Iv1.abc:sec", {"access_token": "a1"})] if sent else []
+    )
+    assert audits == [("connections_crew_oauth_disconnect", outcome, "github")]
     assert store.read("github") is None
 
 
@@ -776,10 +811,10 @@ async def test_only_a_dead_grant_asks_the_user_to_reconnect(monkeypatch, code, s
     monkeypatch.setattr(crew_oauth, "manages", lambda slug: True)
     monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: True)
 
-    async def _token(slug, *, force=False, store=None):
+    async def _token(slug, *, force=False, refused=None, store=None):
         raise CrewOAuthError(code)
 
-    monkeypatch.setattr(crew_oauth, "access_token", _token)
+    monkeypatch.setattr(crew_oauth, "access_grant", _token)
     monkeypatch.setattr(crew_oauth_proxy, "_bridges", {})
     crew_oauth_proxy.register_bridge(
         version="v1",

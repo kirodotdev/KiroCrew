@@ -52,7 +52,26 @@ AS_OWNER = {"X-Test-User": OWNER}
 
 
 def _as_grant(grant_id: str = GRANT, scopes: str = CHAT) -> dict[str, str]:
-    return {"X-Test-Grant": grant_id, "X-Test-Scopes": scopes}
+    return {
+        "Authorization": f"Bearer test.{grant_id}.{scopes.replace(' ', '+')}",
+        "X-Test-Grant": grant_id,
+        "X-Test-Scopes": scopes,
+    }
+
+
+def _credential(grant_id: str, scopes: str) -> LocalCredential:
+    return LocalCredential(
+        client_id="notely-desktop",
+        grant_id=grant_id,
+        scopes=frozenset(scopes.split()),
+        namespace="default",
+    )
+
+
+def _verify(token: str) -> LocalCredential:
+    """The credential of an :func:`_as_grant` token, as local authorization reads one."""
+    _test, grant_id, scopes = token.split(".")
+    return _credential(grant_id, scopes.replace("+", " "))
 
 
 @web.middleware
@@ -66,19 +85,16 @@ async def _identity(request: web.Request, handler: Any) -> web.StreamResponse:
     request["user"] = f"app:{grant_id}"
     request["app"] = f"local-grant:{grant_id}"
     request["is_dashboard_user"] = False
-    request[CREDENTIAL_KEY] = LocalCredential(
-        client_id="notely-desktop",
-        grant_id=grant_id,
-        scopes=frozenset(request.headers["X-Test-Scopes"].split()),
-        namespace="default",
-    )
+    request[CREDENTIAL_KEY] = _credential(grant_id, request.headers["X-Test-Scopes"])
     return await handler(request)
 
 
 @pytest.fixture
 def grants(monkeypatch) -> Mock:
     """The grant store: grant ``GRANT`` may run ``BOT``, with memory setting ``read``."""
-    store = Mock(spec=["bots_a_turn_may_run", "memory_setting"])
+    store = Mock(spec=["bots_a_turn_may_run", "memory_setting", "holds_scope", "verify"])
+    store.verify.side_effect = _verify
+    store.holds_scope.return_value = True
     store.bots_a_turn_may_run.side_effect = lambda grant_id, now_is: (
         [BOT] if grant_id in (GRANT, OTHER_GRANT) else []
     )
@@ -646,6 +662,8 @@ async def test_a_kept_result_that_names_another_callers_turn_is_gone_to_this_one
     def asking(credential: Any) -> Any:
         request = MagicMock()
         request.app = app
+        request.path = PATH
+        request.headers = _as_grant(OTHER_GRANT)
         request.get = {CREDENTIAL_KEY: credential, "user": "x"}.get
         return request
 
@@ -688,6 +706,7 @@ async def test_pausing_a_grant_stops_the_turn_the_route_started_for_it(client) -
         "scopes": CHAT.split(),
         "bots": {"mode": "selected", "ids": [BOT]},
         "entitlements": [],
+        "workspace_roots": [],
         "memory": "read",
         "chat_titles": None,
         "status": "paused",

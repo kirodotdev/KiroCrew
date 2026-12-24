@@ -65,6 +65,7 @@ export function CopyCommandButton({ text, label, verbatim = false, onResult }: {
         title={title}
         aria-label={title}
         aria-live="polite"
+        data-testid="copy-command-button"
       >
         {state === 'copied' ? <Check size={11} /> : state === 'failed' ? <X size={11} /> : <Copy size={11} />}
       </button>

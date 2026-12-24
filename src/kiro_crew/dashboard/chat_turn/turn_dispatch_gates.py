@@ -28,6 +28,7 @@ from kiro_crew.dashboard.recovery_replays import (
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
 from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 from kiro_crew.dashboard.state import row_mid
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.hooks import HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.metrics.feature_usage import record_approval_mode_turn, record_context_composition
@@ -73,6 +74,7 @@ if TYPE_CHECKING:
         _prompt_typed_in_dashboard,
         app_link_verdicts,
     )
+    from kiro_crew.dashboard.chat_turn.recovery import _replay_vetoed_at_consume
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
     from kiro_crew.dashboard.chat_turn.turn_context import _detach_appended_context
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
@@ -994,7 +996,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # cancelled. Synchronous, beside the stop gate, before the stream
     # registers the turn. Stops are already covered by _stop_pressed above.
     if _is_refusal_retry_turn and (
-        bool(getattr(slot, "_pending_steers", None)) or _has_user_queued_followup(slot)
+        bool(person_pending_steers(slot)) or _has_user_queued_followup(slot)
     ):
         replays_of(slot).disarm(ReplayFamily.CONTENT_FILTER)
         slot.append(
@@ -1017,6 +1019,20 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         )
         # This phase runs inside _run_chat's try: its finally's tail runs the newer message.
         return _Flow.END
+    if ReplayFamily.NO_REPLY in turn._replay:
+        # Its record is still armed (``consume_keeps_record``), so the same re-check covers
+        # the preparation. Accepted here, its prompt goes out and its budget is spent.
+        _no_reply = frozenset({ReplayFamily.NO_REPLY})
+        if await _replay_vetoed_at_consume(state, slot, _no_reply, "before_allowances"):
+            crew_log_emit.on_turn_refused(
+                _crew_log_sid,
+                _crew_log_turn_no,
+                "replay_superseded_before_dispatch",
+                turn._crew_log_actor,
+                depth=_prompt_depth,
+            )
+            return _Flow.END
+        replays_of(slot).disarm(ReplayFamily.NO_REPLY)
     if monitor_completion is not None:
         monitor_completion.mark_accepted()
     # Append-only the session's log (flag-gated, fail-soft). Emitted HERE, after
@@ -1177,7 +1193,13 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     from kiro_crew.dashboard import crew_api_chat_list_events, crew_api_chat_stream
 
     # The live turn stream's record first, so a reader told of the start finds it.
-    crew_api_chat_stream.open_turn(turn.state, slot, _crew_log_turn_no, _turn_start_mid or "")
+    crew_api_chat_stream.open_turn(
+        turn.state,
+        slot,
+        _crew_log_turn_no,
+        _turn_start_mid or "",
+        crew_api_chat_stream.sent_ids(turn),
+    )
     crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
     # And the chat's own stream's ``turn.started``, when a caller opened it.
     from kiro_crew.dashboard import crew_api_chat_events

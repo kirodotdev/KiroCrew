@@ -752,6 +752,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _POSTTOKEN_RECOVER_MSG,
         _PROMISE_ONLY_CONTINUE_MSG,
         _QUIET_END_REFUSED_CONTINUE_MSG,
+        _REFUSED_CALL_NO_REPLY_CONTINUE_MSG,
         _SYNTHETIC_RECOVERY_MSGS,
         _SYSTEM_INJECTION_KINDS,
         APP_AGENT_REFUSED_KIND,
@@ -796,8 +797,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SUBAGENT_HEALTH_PROMPT_KIND,
         SYNTHETIC_RECOVERY_KIND,
         TEXT_INJECTED_META_KEY,
+        TOOLS_WITHHELD_NOTICE_KIND,
         TRANSIENT_RETRY_KIND,
         USAGE_LIMIT_KIND,
+        WIRE_AUTOMATION_META_KEY,
         WORKFLOW_FOLLOWUP_KIND,
         RecoveryPayload,
         RecoveryProvenance,
@@ -902,6 +905,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         EMPTY_CAUSE_THINKING_ONLY,
         EMPTY_CAUSE_TOOL_ONLY,
         EMPTY_CAUSE_VISIBLE_PARTIAL,
+        EMPTY_RUNG_CAPACITY_RETRY,
         EMPTY_RUNG_CONTINUE,
         EMPTY_RUNG_GIVE_UP,
         EMPTY_RUNG_REPLAY,
@@ -1010,6 +1014,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.hooks import (  # noqa: F401
         _HOST_READ_ONLY_BUILTIN_TOOLS,
         safe_read_file,
+    )
+    from kiro_crew.imessage.plaintext import (  # noqa: F401
+        _grapheme_boundary,
     )
     from kiro_crew.memory_stores import (  # noqa: F401
         UnknownMemoryStore,

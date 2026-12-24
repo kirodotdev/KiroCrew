@@ -33,11 +33,10 @@ import CrewDashboardTab from './CrewDashboardTab'
 import { useDashboardPanelLinkOpener } from './dashboardPanelLinks'
 import BotSessionsPanelTab from './BotSessionsPanelTab'
 import BotSessionListSwitches from './BotSessionListSwitches'
+import { memberCapabilitiesLink, type CapabilityFix } from '../chat/ErrorCard'
 import { isDashboardPreview, withoutDashboardPreview } from './dashboardPreview'
 import { claimDashboardOnLoad } from './dashboardOnLoad'
-import { appendPaneDraftReply, suggestPaneDraft } from '../../utils/chatPaneDrafts'
 import { sendCardReply } from './sendCardReply'
-import { revealComposer } from '../chat/composerFocus'
 import { sessionTitleRoster } from '../../utils/sessionRoster'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
@@ -73,6 +72,7 @@ import { lookupClosedSession, noLaterPick, openClosedSession } from '../../lib/o
 import type { ClosedSessionActions } from '../../components/markdown/contexts'
 import { hearConfirms } from '../../components/ConfirmDialog'
 import { useAppDispatch, type RootState } from '../../store'
+import { stageDashboardDraft } from './crewDashboardStage'
 
 /** The chat side panel's right-dock mount preset — module-pure, so one
  *  constant serves every render. */
@@ -660,11 +660,28 @@ export function useMembersPageSidePanel({
   const requestCloseOverlay = useCallback(() => {
     closeOverlay()
   }, [closeOverlay])
+  // An error card's fix in this bot's chat or one of its sessions. Its own
+  // Agent harness setting opens here, on the Profile tab; every other fix goes
+  // where the chat page sends it. Both leave the Schedules form, so they ask first.
+  const openBotCapabilities = useCallback((member: string, fix: CapabilityFix) => {
+    const open = fix === 'profile' && member === activeMemberName
+      ? () => {
+          // As an overlay the panel would cover the card the Profile tab opens in.
+          if (!beside) closeOverlay()
+          openProfile('profile', 'acp_backend')
+        }
+      : () => {
+          const { to, state } = memberCapabilitiesLink(member, fix)
+          navigate(to, { state })
+        }
+    if (!schedAtStakeRef.current()) { open(); return }
+    void schedGuardRef.current().then((ok) => { if (ok) open() })
+  }, [activeMemberName, beside, closeOverlay, openProfile, navigate, schedAtStakeRef, schedGuardRef])
 
   return {
     panelDefaultW, profileCardW, activeMemberKey, tabsCtl, projectDir, hiddenViews, openMemberSideChat,
     activeThreadRunning: activeLiveSlot?.running === true,
-    openCrewWorkLog, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
+    openCrewWorkLog, openBotCapabilities, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
     threadsOn, openThreadMid, threadsQuery, closeReplyThread, threadHooks, setShownTabId,
     dashboardVisitedFor, closeOverlay, sidePanelOnScreen,
     sidePanelHiddenNow, actionError, setActionError, actionInfo, showActionError, revealPanelAfterOpen, openArtifact,
@@ -715,7 +732,7 @@ export function MembersPageSidePanel({
     openFile, openWorkingTreeDiff, saveFile, submitComments, dashboardPreviewLink, leaveDashboardPreview, showActionError,
     requestCloseOverlay, drivingSessions, openPanelSession, setOpenPanelSession, openSessionGuarded, slotsLoaded,
     setPanelSessionFocused, historySearchOpen, historySearchOnScreen, setHistorySearchHost, openHistorySearch, closeHistorySearch,
-    browserFollowKeys, browserFollowTitles, watchSessionBrowser, sessionLinkKey, settleSessionLink,
+    browserFollowKeys, browserFollowTitles, watchSessionBrowser, sessionLinkKey, settleSessionLink, openBotCapabilities,
   } = sidePanel
   const { reduceMotion } = profileFlight
   const { openArtifactInPanel } = navigation
@@ -764,9 +781,11 @@ export function MembersPageSidePanel({
           // box; the person sends it. The composer is revealed (focused on
           // desktop) so the result of the click is where the reader looks. A
           // suggested prompt replaces the one before it while untouched...
-          onAct={activeSlot ? (text: string) => { suggestPaneDraft(activeSlot, text); revealComposer() } : undefined}
+          // With the Bot's home channel on its page, the click shows the Bot's
+          // own chat, where the draft is (stageDashboardDraft).
+          onAct={activeSlot ? (text: string) => stageDashboardDraft(activeSlot, activeSlug, text, false) : undefined}
           // ...while a page's reply is added after the others, so several cards are answered in one message.
-          onActKeep={activeSlot ? (text: string) => { appendPaneDraftReply(activeSlot, text); revealComposer() } : undefined}
+          onActKeep={activeSlot ? (text: string) => stageDashboardDraft(activeSlot, activeSlug, text, true) : undefined}
           // One click sends it into THIS crewmate's thread, only when the person turned
           // "Send replies in one click" on for it (off, the default: no send is offered,
           // so a page's `send` fills the composer exactly as `act` does and nothing
@@ -839,6 +858,7 @@ export function MembersPageSidePanel({
           // Only while the panel can show the Preview tab (the thread is
           // confirmed), so Live always lands in this panel.
           onWatchBrowser={confirmedSlot ? watchSessionBrowser : undefined}
+          onOpenCapabilities={openBotCapabilities}
         />
       ),
     },
@@ -970,22 +990,22 @@ export function MembersPageSidePanel({
                       transition={instantPlacement ? { duration: 0 } : { duration: 0.18, ease: [0.2, 0, 0, 1] }}
                       className={panelSlides
                         ? isMobile
-                          ? `fixed ${historySearchOnScreen ? 'top-safe z-[60]' : 'top-safe-offset-[42px] z-40'} bottom-safe left-safe right-safe flex justify-end`
+                          ? `fixed ${historySearchOnScreen ? 'top-safe z-[60]' : 'top-safe-offset-[42px] z-40'} bottom-safe inset-x-safe-shell flex justify-end`
                           // Desktop drag: no scrim, and the uncovered chat keeps its pointer.
-                          : 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-40 flex justify-end pointer-events-none [&>*]:pointer-events-auto'
+                          : 'fixed top-safe-offset-[42px] bottom-safe inset-x-safe-shell z-40 flex justify-end pointer-events-none [&>*]:pointer-events-auto'
                         : beside
                         ? 'h-full overflow-visible flex justify-end shrink-0'
                         /* Both placements are dismissable, and the overlay carries a
                            second dismiss on top of the strip's close: the scrim,
                            the drawer convention. On a phone the panel is
-                           handed the window width (`fillWidth`) so it fills the
-                           scrim; on a tablet-width window the panel keeps its own
+                           given a `fillWidth` that accounts for the side insets;
+                           on a tablet-width window the panel keeps its own
                            (resizable, persisted) width against the dimmed chat. */
                         // The history search in front covers the topbar too on a
                         // phone, so only its own field and Cancel are at the top.
                         : isMobile && historySearchOnScreen
-                        ? 'fixed top-safe bottom-safe left-safe right-safe z-[60] flex justify-end bg-bg'
-                        : 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-40 flex justify-end bg-bg/60 backdrop-blur-xs'}
+                        ? 'fixed top-safe bottom-safe inset-x-safe-shell z-[60] flex justify-end bg-bg'
+                        : 'fixed top-safe-offset-[42px] bottom-safe inset-x-safe-shell z-40 flex justify-end bg-bg/60 backdrop-blur-xs'}
                       style={sidePanelHiddenNow ? { display: 'none' } : undefined}
                       // The scrim dismisses only the side panel. The Profile card is a
                       // sibling and stays mounted, including any schedule draft it holds.
@@ -1009,7 +1029,7 @@ export function MembersPageSidePanel({
                           ? { style: { x: sidePanelX } }
                           : { initial: innerMotion.initial, animate: innerMotion.animate, exit: innerMotion.exit })}
                         transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
-                        className={beside && !panelSlides ? 'h-full flex justify-end relative' : 'h-full flex justify-end max-w-full relative'}
+                        className={`h-full flex justify-end relative${beside && !panelSlides ? '' : ' max-w-full'}${isMobile ? ' bg-bg' : ''}`}
                         data-testid="member-side-panel-slide"
                       >
                         {/* The open reply thread covers the panel's tabs while it is on
@@ -1054,9 +1074,8 @@ export function MembersPageSidePanel({
                              reserve. */
                           onClose={beside ? closeDocked : closeOverlay}
                           extraReserveW={beside && rosterShown ? roster.width + PANEL_GAPS_W : 0}
-                          /* Phone only (see panelFillWidth): the overlay fills the
-                             window. Off the phone this is undefined and the panel
-                             sizes itself. */
+                          /* Phone only: the panel fills the space inside the side
+                             insets. Off the phone it sizes itself. */
                           fillWidth={panelFillWidth}
                           // The Dashboard chip is a guide target (`members.dashboard-tab`).
                           segments={[{ key: CREW_DASHBOARD_TAB_ID, label: t('pages.membersPage.dashboard_tab'), ...uiLocation('members.dashboard-tab') }]}

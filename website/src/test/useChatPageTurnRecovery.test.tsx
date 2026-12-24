@@ -80,11 +80,15 @@ describe('error-row fixes', () => {
     act(() => { hook.result.current.openKiroSignIn() })
     act(() => { hook.result.current.openMemberCapabilities('Ops & QA') })
     act(() => { hook.result.current.openMemberCapabilities('Ops & QA', 'member') })
+    act(() => { hook.result.current.openMemberCapabilities('Ops & QA', 'profile') })
+    act(() => { hook.result.current.openMemberCapabilities('', 'harness') })
     expect((opts.navigate as ReturnType<typeof vi.fn>).mock.calls).toEqual([
       [settingsPath({ tab: 'chat', sub: 'models', highlight: SETTINGS_DEFAULT_MODEL_ID })],
       [KIRO_SIGN_IN_PATH],
       ['/capabilities?tab=crews&crew=Ops%20%26%20QA&pane=capabilities'],
       ['/capabilities?tab=crews&crew=Ops%20%26%20QA'],
+      ['/members?member=Ops%20%26%20QA', { state: { openMateSessions: true, tab: 'profile', setting: 'acp_backend' } }],
+      ['/settings/agent'],
     ])
   })
 })

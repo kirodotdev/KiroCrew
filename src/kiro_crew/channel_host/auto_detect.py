@@ -101,13 +101,13 @@ def session_harness_events(state: Any, session_key: str) -> HarnessEvents | None
     if provider is None:
         return _cold_session_harness(session_key)
     backend = capabilities_of(provider).backend
-    version = _field(provider, "kas_bundle_engine_version") or _field(
-        provider, "kas_relay_engine_version"
-    )
+    version = _field(provider, "kas_bundle_engine_version")
     if backend == ACP_BACKEND_KAS and not version:  # harness-ok: KAS engine version
-        from kiro_crew.agent_sdk.kas_engine import relay_engine_version
+        # Every KAS spawn runs Crew's own engine, so its installed version answers
+        # until the session records its own; kiro-cli's is never read.
+        from kiro_crew.agent_sdk.kas_engine import bundle_engine_version
 
-        version = relay_engine_version()
+        version = bundle_engine_version()
     init = getattr(provider, "initialize_result", None)
     if not isinstance(init, dict) or not init:
         init = getattr(getattr(provider, "client", None), "initialize_result", None)
@@ -150,22 +150,13 @@ def _cold_session_harness(session_key: str) -> HarnessEvents | None:
         return None
     version = ""
     if backend == ACP_BACKEND_KAS:  # harness-ok: KAS engine version
-        from kiro_crew.agent_sdk.kas_bundle import kas_spawn_takes_bundle
-        from kiro_crew.agent_sdk.kas_engine import bundle_engine_version, relay_engine_version
+        from kiro_crew.agent_sdk.kas_engine import bundle_engine_version
 
-        # The route the next KAS spawn takes, ``agent.kas_bundle`` or the automatic
-        # switch: Crew's own bundle is judged by its installed engine, the relay by
-        # kiro-cli's extract.
-        from kiro_crew.crewmate_harness import route_pin
-
-        # With the Bot's own KAS pin, as provider allocation judges the route.
-        if kas_spawn_takes_bundle(cfg.agent, route_pin(cfg, session_key, pick)):
-            version = bundle_engine_version()
-            if not version:
-                # Not installed yet: its engine is known only once it starts.
-                return None
-        else:
-            version = relay_engine_version()
+        # Every KAS spawn runs Crew's own engine, judged by its installed version.
+        version = bundle_engine_version()
+        if not version:
+            # Not installed yet: its engine is known only once it starts.
+            return None
     got = harness_mcp_events(backend, version)
     return HarnessEvents(got.native, f"{got.why} (no harness running yet)")
 

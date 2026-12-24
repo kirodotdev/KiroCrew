@@ -106,7 +106,13 @@ the way the Stop button does, creating opens an empty session, and sending
 delivers a message that the target runs as its next turn. `session_queue` adds
 no new content to the target: its `move` arm reorders an entry already in the
 target's queue, and the queued transcript row that mirrors it, and only for
-entries the caller itself queued. It has no `cancel`, because a queued send to a
+entries the caller itself queued, keeping a put-back group whole as the card's
+reorder does (`session_control_queue._keep_put_back_runs`: an entry lands after a
+group it would split, one of a group moved earlier takes the group along and one
+moved later stays with it, and the reply's `position` is where the entry landed).
+A group a Run now split stays as its parts, because joining them could carry an
+entry past one the `move_blocked` gate never checked.
+It has no `cancel`, because a queued send to a
 ledger-bound worker can already be the recorded hand-back. `move` takes the queue
 card's own path (`PUT .../queue/order`): the change
 lands in memory, the same tab frame is broadcast, and the periodic flush saves
@@ -133,6 +139,21 @@ sharpest verb and is bounded accordingly: the body is redacted through
 session <caller> via <verb>]` envelope so the target's transcript can never
 render it as something the person typed, and channel agents are blocked from it
 outright.
+
+**What a turn sends takes no more of the target's Trust or YOLO than the turn itself
+does.** A turn that follows no chat mode (a Dashboard card's, an app's, a messaging
+channel's, another dashboard user's, or one such text was steered into) hands that on,
+and so does a Slack reply's turn on a scheduled job's session; the owner's own turn in a
+Discord or Telegram direct message does not:
+the turn its message starts, or steers, in the target follows none either
+(`dashboard/outside_text.sender_is_outside`, carried as `session_deliver.Origin.outside_text`).
+`send_to_target` reads it once, before its first await, and `broadcast_to_targets` once for
+the whole audience, so the sender's next turn cannot answer for this one; every arm then
+says it: the started turn, the queue entry (`OUTSIDE_TEXT_META_KEY`), the steer, a steer held
+for a tool boundary, and the queued copy of a steer that could not be delivered. An idle
+chat, a scheduled job and the owner's own turn send as the crew. Only text the calling
+session's turn wrote is read this way (`_TURN_WRITTEN_VIAS`): a workflow script's send
+belongs to its run, whose caller passes `outside_text` itself.
 
 A send from a work-ledger conductor to the worker it bound also hands that
 worker's waiting item back (`work_ledger.read_send_handback` before delivery,
@@ -939,8 +960,11 @@ an ordinary folder the person may rename, move or delete. Agent sync does the
 same for each V2 store it retires (`installed_agents`). Nothing else unlocks a
 home; a config read that finds no Bot never does. Accepted gap: a Bot removed
 by hand-editing `config.json` leaves its home locked. The sidebar draws the subtree
-the same way: no menu, no new-chat control, no rename, no drag, no drop
-(`isMateManaged`). Folders a Bot
+the same way: no write in its menu, no new-chat control, no rename, no drag, no
+drop (`isMateManaged`). The home and every folder inside it other than an empty
+one open a menu, by right-click or ⋯, holding one item that opens the Bot on the
+Bots page (`MateFolderOpenItem`). The item is disabled while no roster row names
+the Bot, and in the IDE's embedded Sessions pane. Folders a Bot
 made before this rule are left where they are. Pinned in
 `test/test_mate_folders.py`.
 
@@ -1134,7 +1158,8 @@ that key never triggers. An empty list, a non-list and an over-long key are
 refused (`invalid_skills`, `invalid_field_type`). An accepted list is set on the
 slot (`slot.trigger_skills`) and rides the birth metadata line as
 `trigger_skills`, a codec row that is set once and never cleared, like `backend`,
-so restore brings it back. With `crew` the remote create refuses it as a
+so restore brings it back, and a fork inherits it beside the pick
+(`_shape_fork_child`). With `crew` the remote create refuses it as a
 local-only field. What the list does at each turn is in
 [context-management](../../architecture/context-management.md).
 
@@ -1222,7 +1247,8 @@ pending-rewrite flush being the fork's own save; then the rotated-archive rebuil
 through the child's mint, message copy, save and the deleted-source rollback. The
 session-control verb calls the same two, so what an agent's fork copies and what
 it inherits — agent, model, memory store and mode bound at birth, project,
-folder, tags, sidebar color, `forked_from`, the harness pick (`slot.backend`) —
+folder, tags, sidebar color, `forked_from`, the harness pick (`slot.backend`), a
+worker's trigger list (`slot.trigger_skills`) —
 is by construction what a person's
 fork copies and inherits, except the sidebar pin (last table row) and the folder of a
 conductor mode caller's child, which is cleared (§ `session_create`'s conductor mode
@@ -1318,18 +1344,13 @@ load (`_SECURITY_BOUNDED_FIELDS`) with a SEL `config_bounds_clamped` event.
 else 1-32, `BOT_MAX_WORKERS_MAX` in `config/sections_session.py`) bounds how many
 sessions that run as one Bot, and that a session-control verb opened, are live at
 once.
-While the Bot's `worker_conducts` switch is on, 0 reads as
-`BOT_MAX_WORKERS_CONDUCTING` (4), so a tree of conducting workers is bounded when
-the owner chose no number; a limit the owner set is used as is.
+The Bot's `worker_conducts` switch does not change it: 0 sets no limit while
+the switch is on too
+([decision](../../decisions/2026-12-22-conducting-bot-no-fixed-worker-cap.md)).
 `session_create` (from the Bot's chat, a worker, or any session those opened),
-`session_revive` and `session_fork` ask
-`mate_worker_conducts.effective_worker_cap_refusal` with the execution record the
-new slot will run under, for any record that carries a member id. It is `worker_cap_refusal`
-(`dashboard/state_parts/bot_worker_cap.py`) except for a Bot with no limit whose
-switch is on, or whose caller holds the conducting kit
-(`mate_worker_conducts.holds_conducting_kit`: a conducting worker keeps the bound
-it started under until its next start), which it asks `bot_worker_cap_refusal`
-under the bound. A create past it is
+`session_revive` and `session_fork` ask `worker_cap_refusal`
+(`dashboard/state_parts/bot_worker_cap.py`) with the execution record the
+new slot will run under, for any record that carries a member id. A create past it is
 refused `bot_worker_cap_reached` (409) with nothing minted; a handoff opens nothing
 and is not asked. A slot counts while it is live in `state._slots` and its key is
 one of the Bot's own workers (`members.crewmate_worker_member_id`, unchanged: that
@@ -1421,7 +1442,7 @@ the sid is written to the transcript, which an agent's file tools can edit, so a
 metadata edit cannot forge the gateway-authored lineage the fenced crew log
 records (see `crew-log-emitter.md`).
 
-**Approval posture** — the caller's `_trust` and `_trust_reads` transfer, so a
+**Approval posture** — the caller's `_trust` (a Crew Mode card trust included) and `_trust_reads` transfer, so a
 trusted operator's dispatched worker does not stall on a prompt nobody is
 watching. This is the posture `parent_trusted` already gives a `spawn_run`
 subagent, which reads the parent's stored `"auto"` policy, so the same delegation
@@ -3400,7 +3421,7 @@ Wave 1 of [rfc-conductor-remote-dispatch.md](../../request-for-change/rfc-conduc
 
 | Verb | Peer call |
 |---|---|
-| create | `POST api/chat/slots` `{memory_mode, agent?, model?}`, then `PATCH api/chat/slots/{s}/title` when a title was given |
+| create | `POST api/chat/slots` `{memory_mode, agent?, model?, refuse_unserved_model?}`; with a work item the title rides it, otherwise `PATCH api/chat/slots/{s}/title` follows when a title was given |
 | send | `POST api/chat?ws=1` `{message, slot, turn_origin: "agent", steer?}` |
 | read | `GET api/chat/slots/{s}?limit=N` (1-100); with `since=S`, `?before=S+N&limit=N` |
 | stop | `POST api/chat/slots/{s}/stop` |
@@ -3421,7 +3442,7 @@ A crew read returns each row's `index` and a `next_since`, like the local read, 
 
 Every send carries `turn_origin: "agent"` (`dashboard/agent_origin.py`), so the crew runs it as an agent's turn that holds no person-only right. Outgoing message and title text passes the exfiltration-URL then the credential redactor; an incognito or temporary caller is refused `ephemeral_caller`.
 
-A crew create takes only `title`, `agent`, `agent_kind`, `model`, `work_item` and `requires` (`crew_field_unsupported` for anything else; `_CREATE_FIELDS`). It also takes the `request_id` and `request_attempt` the tool posts once per call with (`session_control_replay`), which stay on the hub. `requires` is read on this hub only (below) and never sent to the peer. `agent_kind` takes the local create's one value, `template`, and rides the peer create so a same-named crew member there is not selected; any other value is refused `invalid_agent_kind`, and a kind with no `agent` `agent_kind_requires_agent`, before any peer call. Without it the peer resolves `agent` name-first, a bare `kirocrew-worker` included. `memory_mode` is always this hub's `dashboard.default_memory_mode`. An omitted `agent` sends none, so the crew applies its own default. A crew create without `work_item` arms no patrol.
+A crew create takes only `title`, `agent`, `agent_kind`, `model`, `work_item` and `requires` (`crew_field_unsupported` for anything else; `_CREATE_FIELDS`). It also takes the `request_id` and `request_attempt` the tool posts once per call with (`session_control_replay`), which stay on the hub. `requires` is read on this hub only (below) and never sent to the peer. `agent_kind` takes the local create's one value, `template`, and rides the peer create so a same-named crew member there is not selected; any other value is refused `invalid_agent_kind`, and a kind with no `agent` `agent_kind_requires_agent`, before any peer call. Without it the peer resolves `agent` name-first, a bare `kirocrew-worker` included. `memory_mode` is always this hub's `dashboard.default_memory_mode`. An omitted `agent` sends none, so the crew applies its own default. A named `model` rides with `refuse_unserved_model: true`, and the crew's create then judges it as a local `session_create` does (`_child_model_pin`), on the harness its unnamed chat launches on: an id that harness does not serve is refused `model_rejected` before anything is made there, which the hub answers as `model_rejected` (400) with the crew's reason; a Kiro CLI alias is stored as the harness's own id, and the reply's `model` is the pin the crew stored. Without the field, the crew's create keeps a model as written, as a crew that predates it does. A crew create without `work_item` arms no patrol.
 
 ### Wave 4: a crew worker born bound, its reports pulled on read
 
@@ -3429,7 +3450,7 @@ A crew create takes only `title`, `agent`, `agent_kind`, `model`, `work_item` an
 
 With the switch on, a peer's `crew_busy` refusal of the create keeps its code (`crew_busy`, 503) instead of `crew_peer_refused`. Its message names the short resource and what the peer measured, read from the typed fields of the reply's `headroom` only (`remote_dispatch_headroom.busy_detail`: `mem_free_gb`, `disk_free_gb` or `load_per_cpu` by the short word, and `open_workers`), as `short on memory (23.4 GB available, 4 open hub workers each holding one estimate)`: the gate refuses memory or disk when the free reading minus one estimate per open hub worker leaves no room for one more, so a host with ample memory is refused once enough workers are open, and the bare word would send the operator to the wrong place. A field that is missing or not a reading is left out, and a `load_per_cpu` under the 1.0 threshold too, since the execution cap refused then and the snapshot does not carry it. The peer logs the same line at info when it refuses (`crew_busy_response`); without it the refusal left only an audit event.
 
-With the switch on, `work_ledger_read` first pulls each open remote item (at most 32 per read, 4 s each and 6 s per read, tried longest-ago first), reading the roster under the board lock: the crew's slot list (`running`, `pending_approval`, and `closed` when a complete list lacks the slot) and `GET api/chat/slots/{s}/work-item`. The work-item read asks for the newest 50 events (`PULL_EVENT_LIMIT`); when that tail holds none of the peer event ids already filed and is not the peer's whole log, it asks again for the whole log (`work_ledger.MAX_EVENTS_PER_ITEM`). Under the board lock, and only while the item still names the same crew and slot, every peer report event after where ingest stands is filed, oldest first, as an ordinary recorded `report` (actor `worker`, `by` the peer slot, `board_copy`) carrying the peer's own event id verbatim as `peer_event_id` and as the hub event's id (`dashboard/handlers/remote_ingest_peer.py`). Where ingest stands is never stored: it is folded from the crew log, as the newest report in the peer's log whose id the work fold holds as filed on the item's current binding (`projection_work._work_peer_report`, reset by `bind` and `retire`), so a kill, a refused append or a ledger rebuild leaves it where the crew log says. The fold files each peer event id once, so a repeat is a no-op, and, as the peer coalesces, a progress id replaces the progress id filed just before it (a `decide` in between stops that), so progress churn never pushes a question, blocked or done id out of the fold's 200-id window. Earlier events carry only `status` and `summary` (stamped with the event's `ts`, never later than the peer item's `last_report_at`); the newest, when it says what the peer item says, is filed with the item's latest fields (`artifacts`, `pr`, `reason`, its `last_report_at`). Once a binding has filed by peer id, only peer ids decide where ingest stands, never stamps (the binding's stamp floor no longer gates the pull), so a peer clock that steps back reorders nothing; a peer log that holds none of the filed ids makes every report in it new. A pull whose paging choice could not read the fold files nothing from its short tail (`work_fold_unreadable`); the next pull pages. A filing that fails with `crew_log_unrecorded` or `ledger_write_failed` stops the pull before any later report; one that can never file is passed over, and its id rides as seen (`peer_seen`) on the next filing that lands, so it is never counted again. Each passed-over report, and a peer log at its cap that holds no filed id (it may have rolled past), is counted once on the next filing that lands (`peer_skipped`) and shown as the row's `remote_reports_skipped`. A binding whose reports were filed before peer ids (a floor but no id) files only the newest report, and that filing records the ids of the retained reports before it as seen (`peer_seen`). When the item still lacks the peer's latest fields after that (a same-second repeat with a new reason, artifacts or pr keeps its event id), they are filed alone, deduped against the item. The report passes the peer's own report schema, redaction and one-line fit; one that fails is not filed and the row says why. What the pull learnt is kept in `work-ledger/remote/<board>/<item>.json`, outside the board directory, so a rebuild never prunes it. A crew that is down, skewed or unreadable keeps the last answers and sets `crew_state`, `crew_down_since` and `remote_error`; nothing is ever invented as a status.
+With the switch on, `work_ledger_read` first pulls each open remote item (at most 32 per read, 4 s each and 6 s per read, tried longest-ago first), reading the roster under the board lock: the crew's slot list (`running`, `pending_approval`, and `closed` when a complete list lacks the slot) and `GET api/chat/slots/{s}/work-item`. The work-item read asks for the newest 50 events (`PULL_EVENT_LIMIT`); when that tail holds none of the peer event ids already filed and is not the peer's whole log, it asks again for the whole log (`work_ledger.MAX_EVENTS_PER_ITEM`). Under the board lock, and only while the item still names the same crew and slot, every peer report event after where ingest stands is filed, oldest first, as an ordinary recorded `report` (actor `worker`, `by` the peer slot, `board_copy`) carrying the peer's own event id verbatim as `peer_event_id` and as the hub event's id (`dashboard/handlers/remote_ingest_peer.py`). Where ingest stands is never stored: it is folded from the crew log, as the newest report in the peer's log whose id the work fold holds as filed on the item's current binding (`projection_work._work_peer_report`, reset by `bind` and `retire`), so a kill, a refused append or a ledger rebuild leaves it where the crew log says. The fold files each peer event id once, so a repeat is a no-op, and, as the peer coalesces, a progress id replaces the progress id filed just before it (a `decide` in between stops that), so progress churn never pushes a question, blocked or done id out of the fold's 200-id window. Earlier events carry only `status` and `summary` (stamped with the event's `ts`, never later than the peer item's `last_report_at`); the newest, when it says what the peer item says, is filed with the item's latest fields (`artifacts`, `deliverables`, `pr`, `reason`, its `last_report_at`). Of the peer's deliverable rows it takes only those numbered above the highest peer row `seq` the binding has taken (`peer_deliverable_seq` on the filed entry, folded per binding and reset by `bind` and `retire`), merged into the hub item's own rows as a local report's are, so a path a later report names again is a new row and wakes the conductor. A row the hub takes from a remote worker names that worker's crew (`worker_instance_id`, the item's own at filing); a path reported again replaces a row only when the same crew saved it, so a local report never replaces a remote worker's row. The merged list is sized as the local report route sizes a report, with every field a local worker cannot shorten (its session key, the round, `pr`, `wake_at`, the stamps and the event text) at its widest, so a later local report with a short summary and nothing else new carries it (an entry that carries no list is sized by what it writes); past one crew-log line it loses its oldest rows until the entry fits, and when not even the newest row fits the report is filed without its new rows and logged (`remote_ingest_report._file_one`). Once a binding has filed by peer id, only peer ids decide where ingest stands, never stamps (the binding's stamp floor no longer gates the pull), so a peer clock that steps back reorders nothing; a peer log that holds none of the filed ids makes every report in it new. A pull whose paging choice could not read the fold files nothing from its short tail (`work_fold_unreadable`); the next pull pages. A filing that fails with `crew_log_unrecorded` or `ledger_write_failed` stops the pull before any later report; one that can never file is passed over, and its id rides as seen (`peer_seen`) on the next filing that lands, so it is never counted again. Each passed-over report, and a peer log at its cap that holds no filed id (it may have rolled past), is counted once on the next filing that lands (`peer_skipped`) and shown as the row's `remote_reports_skipped`. A binding whose reports were filed before peer ids (a floor but no id) files only the newest report, and that filing records the ids of the retained reports before it as seen (`peer_seen`). When the item still lacks the peer's latest fields after that (a same-second repeat with a new reason, artifacts or pr keeps its event id), they are filed alone, deduped against the item. The report passes the peer's own report schema, redaction and one-line fit; one that fails is not filed and the row says why. What the pull learnt is kept in `work-ledger/remote/<board>/<item>.json`, outside the board directory, so a rebuild never prunes it. A crew that is down, skewed or unreadable keeps the last answers and sets `crew_state`, `crew_down_since` and `remote_error`; nothing is ever invented as a status.
 
 Each crew is read once per pull with `POST api/chat/work-items/pull` (`dashboard/handlers/remote_batch_pull.py` on the hub, `remote_work_items_pull.py` on the peer; owner token, read only, the same preview gate and redaction as the per-slot read), every crew at once, each cut off at one item's 4 s budget. Per item the hub sends its slot, up to 16 of the peer event ids the fold holds as filed (newest last), the binding's newest filed peer stamp and a digest of its worker fields (`remote_ingest_peer.worker_digest`); nothing new is stored for it. The peer answers each item's `live`, `running`, `pending_approval` and `trust_active` from its own slot table (`closed` is a slot that is not live), and the copy with its events from the newest report the hub filed onward (the whole log when it holds none of them) only when that report is not its newest, its `last_report_at` differs from the stamp, or the digest differs. Each answered item is filed exactly as above, before any per-item read, so a stalled crew never spends their deadline. A crew that answers a plain 404 or anything that is not a batch reply, or one not connected or version-matched, is read per item as described above.
 
@@ -3482,6 +3503,24 @@ Only the current binding is read. Ingest pulls only the pair the item holds, so 
 Closing a remote item (RFC §5c): after a write that closes a crew-bound item, the record route (`work_ledger_conductor._close_remote_item`, then `remote_ingest.close_remote_item`) records a `retire` on the CLOSED item with reason `owner_closed` or `item_closed` (operation `work_ledger_record.close`; the store admits these two reasons only on a closed item and every other reason only on an open one; the schema never offers them to a conductor), then sends `PATCH trust: false` to the pair the item held, then starts the close (`_schedule_closes`). When the retire did not record and the peer did not take that PATCH, `_resend_revoke` resends it in memory with the failed-close backoff until the peer takes it or `REVOKE_RESEND_SECS` (24 h, the ceiling on a grant's lifetime) passes; a hub restart drops the resend. `owner_closed` means the close ran in a turn that passes the `session_close(crew=)` gate (`agent.session_control` and `authorize_remote_dispatch`, verb `item_close`; any refusal or error reads as not the owner): the slot is deleted as soon as its crew reads connected. Any other reason (`item_closed`, and any reason not in `_CLOSE_AT_ONCE_REASONS`) is closed only when a full slot-list read shows the slot neither running nor waiting on an approval and the peer's `GET .../work-item` says `status: done`, or the list does not hold the slot (`_slot_idle_and_done`); a check that does not pass counts as a failed close and backs off. The entry is the same `retired` history entry a retire leaves, so `close_pending`, the boot and patrol sweep, `holds_retired_slot` and `destroy` all apply, across a hub restart. A closed item still bound to its crew with no such entry (the hub stopped between the close and its retire, or that retire did not land) is found by the same sweep, which records the retire itself with reason `item_closed` (`remote_puller._retire_left_bound`) once the item closed before this hub process started (`state.start_time`) or at least `LEFT_BOUND_GRACE_SECS` (600 s) ago, so a close this process made recently is left to its own step; the slot then closes as any `item_closed` entry does, its `trust: false` PATCH first, started as soon as that retire lands. This also reaches an item closed while the switch was off, or before closes recorded a retire. It records that retire only while the item's crew reads connected (`remote_ingest._crew_state`, checked just before the retire is written), so the close can follow at once: an item of a crew that is down stays as it was until the crew is back, and one whose crew was removed from this hub (no tunnel, so no status) stays as it was for good, with no retired entry and no `close_pending` on its row, as before. One try per slot an hour, kept apart from the close's own retries: a retire the store refuses (`retired_history_full`, for one) or that the sweep's time limit cuts off is tried again an hour later, not on each sweep, and a second sweep meanwhile leaves it to the first. That hour is in memory (`_LEFT_BOUND_DUE`): each sweep drops the entries whose hour has passed. Known limit: the grace is an age, not a handshake, so a close step stalled past it, or one whose own retire did not land, loses its `owner_closed` reason to the sweep's `item_closed`. A wake-turn close writes a `denied` audit row for `item_close` (the gate's own refusal); the close itself is `ok`.
 
 The read row of an item with retired bindings adds `redispatch_due` (open and unbound), `retired_crews` and `close_pending` (its retired slots not yet closed), compact rows included. The redispatch is the conductor's own `session_create(work_item=)`, so it needs a turn the owner sent, as every crew create does: a patrol wake shows `redispatch_due` and cannot place. Placement skips every crew in `retired_crews`, and its reply carries `previous_branch`, the retired worker's last pushed branch, for the seed; the conductor names a new branch, so two workers never push to one. The peer half (replacing a closed worker on the same crew, removing an empty `hub:` mailbox list) is wave 8b.
+
+## The desktop agent's session tools
+
+The desktop agent's chat has three tools of its own that read the owner's sessions
+and bring one up: `sessions_overview`, `sessions_find` and `open_in_app`, on
+`kirocrew-core`, not `kirocrew-dashboard` (computer-use.md, "Sessions and places in
+Kiro Crew"). They are not session-control verbs. `agent.session_control` does not gate
+them and `authorize_target` does not judge them, because nothing they do reaches into a
+session: they read the owner's sidebar list (less app-scoped, incognito and temporary
+sessions, sessions bound to a crew member's private store, and the desktop agent's own
+chats), its cached summaries and the dashboard's content search over those sessions,
+and `open_in_app` brings the main window forward on one of them as a click in the
+sidebar does. They never send to, steer, stop, close, rename or change a session. Only
+a desktop agent chat lists them (`desktop_tools` in the session tool policy), and each
+route refuses any other caller with 403 `not_desktop_agent`. That chat keeps the session
+tools every chat has, which find a closed chat. The desktop agent acts on
+no session; the verbs above, under their own gates, stay the only way one session acts
+on another.
 
 ## Configuration
 

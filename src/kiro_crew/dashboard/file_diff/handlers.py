@@ -9,9 +9,10 @@
 - ``GET /api/file-diff/lines?diff_id=&side=old|new&start=&count=`` (1-based,
   ``count`` at most :data:`LINES_PAGE_MAX`), for the context between hunks. A
   page stops at ``engine.PAGE_MAX_BYTES`` of text, so the client steps by the
-  lines it received.
+  lines it received. With ``offset=<byte>`` it answers one part of line ``start``
+  from that byte, the rest of a line cut at ``index.LINE_CUT_BYTES``.
 - ``GET /api/file-diff/blob?diff_id=&side=old|new``: a ``media`` diff's raw side,
-  with HTTP Range.
+  with HTTP Range, under that side's own type (``media_mime``).
 
 Every route is the dashboard owner's only (``require_owner_dashboard_request``)
 and is registered through the remote-chat guard like ``/api/file-diff``. A
@@ -26,7 +27,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import mimetypes
 import ntpath
 import os
 import urllib.parse
@@ -35,7 +35,7 @@ from typing import Any, cast
 
 from aiohttp import web
 
-from kiro_crew.dashboard.file_diff import engine
+from kiro_crew.dashboard.file_diff import disposition, engine
 
 #: How long the summary request waits for the computation before ``computing``.
 SUMMARY_WAIT_SECS = 3.0
@@ -125,9 +125,13 @@ def _sensitive_verdict(files: Any, path: str) -> str:
     """
     if not files.is_sensitive_path(path):
         return ""
-    from kiro_crew.security.paths import is_unverifiable_path_refusal, sensitive_path_refusal
+    from kiro_crew.security.paths import (
+        as_written_refusal,
+        is_unverifiable_path_refusal,
+        sensitive_path_refusal,
+    )
 
-    reason = sensitive_path_refusal(path)
+    reason = sensitive_path_refusal(path) or as_written_refusal(path)
     return "busy" if reason and is_unverifiable_path_refusal(reason) else "sensitive"
 
 
@@ -373,13 +377,9 @@ async def api_file_diff_summary(request: web.Request) -> web.Response:
         return web.json_response(engine.computing_summary(job.diff_id))
     summary = dict(summary)
     status = int(summary.pop("_http_status", 200))
-    _audit(
-        request,
-        "file_diff_summary",
-        "denied" if status == 403 else "allowed",
-        f"path={path}",
-        str(summary.get("reason", "")),
-    )
+    # A safety refusal is a denial whatever its status: one table decides (``disposition``).
+    outcome, error = disposition.summary_outcome(summary)
+    _audit(request, "file_diff_summary", outcome, f"path={path}", error)
     if status == 403:
         return web.json_response({"error": "Access denied", "code": "access_denied"}, status=403)
     if status == 404:
@@ -444,23 +444,14 @@ async def api_file_diff_lines(request: web.Request) -> web.Response:
         return _bad("side must be old or new", "invalid_side")
     start = _int_param(request, "start", 1, 1, 10**12)
     count = _int_param(request, "count", LINES_PAGE_MAX, 1, LINES_PAGE_MAX)
-    if start is None or count is None:
+    # ``offset``: one part of line ``start`` from that byte, the rest of a cut line.
+    offset = _int_param(request, "offset", 0, 0, 10**12) if "offset" in request.query else None
+    if start is None or count is None or ("offset" in request.query and offset is None):
         return _bad("invalid page", "invalid_page")
-    page = await asyncio.to_thread(engine.lines_page, diff_id, side, start, count)
+    page = await asyncio.to_thread(engine.lines_page, diff_id, side, start, count, offset)
     if page is None:
         return _gone()
     return web.json_response(page)
-
-
-def _media_type(path: str, kind: str) -> str:
-    guessed, _ = mimetypes.guess_type(path)
-    if kind == "svg":
-        return "image/svg+xml"
-    if kind == "pdf":  # the content decides, whatever the name says
-        return "application/pdf"
-    if guessed and guessed.split("/", 1)[0] in ("image", "video", "audio"):
-        return guessed
-    return "application/octet-stream"
 
 
 async def api_file_diff_blob(request: web.Request) -> web.StreamResponse:
@@ -474,7 +465,8 @@ async def api_file_diff_blob(request: web.Request) -> web.StreamResponse:
     found = await asyncio.to_thread(engine.media_side, diff_id, side)
     if found is None:
         return _gone()
-    content_type = _media_type(found.name, found.kind)
+    # This side's own type, from its bytes (``media_mime``): never the name's, nor the other side's.
+    content_type = found.content_type
     headers = {
         "Content-Type": content_type,
         "X-Content-Type-Options": "nosniff",

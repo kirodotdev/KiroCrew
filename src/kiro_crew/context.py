@@ -18,7 +18,8 @@ and steering), ``member`` (member identity and the V2 essentials envelope),
 ``turn`` (follow-up turn additions and the user's own turn text) and
 ``output_contract`` (the critical rules and the UI-language steer). The builder's
 methods are composed from ``session_start`` (``build_session_context``),
-``turn_message`` (``build_message``), ``agent_spec`` (the agent prompt, its templates
+``turn_message`` (``build_message``, with its triggered skills in
+``turn_message_skills``), ``agent_spec`` (the agent prompt, its templates
 and the agent-spec reads), ``delivery_records`` (what each session was already sent)
 and ``member_gates`` (the member desk and dispatch gates and the member entry
 points). Their names stay importable from here, and the names callers rebind on
@@ -89,6 +90,7 @@ from kiro_crew.context_assembly import store_admission as _store_admission  # no
 from kiro_crew.context_assembly import tool_names as _tool_names  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import turn as _turn  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import turn_message as _turn_message  # noqa: F401 - loaded eagerly
+from kiro_crew.context_assembly import turn_message_skills as _turn_message_skills  # noqa: F401
 from kiro_crew.context_assembly import worker_mcp as _worker_mcp  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly.agent_spec import (  # noqa: F401
     _load_steering_resources,
@@ -158,6 +160,7 @@ from kiro_crew.context_assembly.markers import (  # noqa: F401
     _TODO_FENCE_OPEN_RE,
     _TURN_LESSON_FRAME_RES,
     _UNTRUSTED_FENCE_RES,
+    _VIEW_SPECIAL_RE,
     UNTRUSTED_CALENDAR_FENCE_CLOSE,
     UNTRUSTED_CALENDAR_FENCE_OPEN,
     UNTRUSTED_TODO_FENCE_CLOSE,
@@ -890,6 +893,17 @@ def _member_marker_spans(text: str) -> list[tuple[int, int]]:
         i = 0
         length = len(text)
         while i < length:
+            # Each ASCII char followed by another ASCII char is a one-char
+            # sequence with no fold, so a run of them is copied in one step.
+            # The run's last char is left to the loop body when a non-ASCII
+            # char follows it, since that char may be a combining mark.
+            next_special = _VIEW_SPECIAL_RE.search(text, i)
+            run_end = next_special.start() - 1 if next_special else length
+            if run_end > i:
+                norm.append(text[i:run_end])
+                origin.extend(zip(range(i, run_end), range(i + 1, run_end + 1)))
+                i = run_end
+                continue
             if unicodedata.category(text[i]) == "Cf":
                 i += 1  # invisible for matching; still inside any marker's original span
                 continue
@@ -1303,7 +1317,11 @@ def _replay_rows(
     """Tail of the chain under per-role quotas, in chronological order.
 
     Conversation rows get the full quota whatever the inject volume, which a
-    single bounded query cannot guarantee.
+    single bounded query cannot guarantee. Compaction notices tied to a rotation
+    method are left out (``_quota_tail``'s *skip_rotation_notices*): they exist
+    only where a turn or a rotation read a rotation method, so a transcript
+    without one is unchanged, and they stay out after the method is set back to
+    ``native``.
 
     Only rows after the newest ``/clear`` row are replayed: the clear kept the
     transcript but not the agent's memory of it, so a later replay must not
@@ -1321,6 +1339,7 @@ def _replay_rows(
                 _rows_since_clear(rows),
                 conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
                 inject_max=_REPLAY_INJECT_MAX_ROWS,
+                skip_rotation_notices=True,
             )
 
         return conversation_log.read_newest_first(session_key, _newest, chained=True)
@@ -1351,7 +1370,10 @@ def _replay_rows(
             messages = messages[i + 1 :]
             break
     return _replay._quota_tail(
-        messages, conv_max=_REPLAY_CONVERSATION_MAX_ROWS, inject_max=_REPLAY_INJECT_MAX_ROWS
+        messages,
+        conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
+        inject_max=_REPLAY_INJECT_MAX_ROWS,
+        skip_rotation_notices=True,
     )
 
 
@@ -1404,6 +1426,8 @@ def build_session_replay(
     current_message: dict | None = None,
     budget_chars: int = _REPLAY_BUDGET_CHARS,
     exclude_messages: list[dict] | None = None,
+    clip_newest: bool = False,
+    legacy_prefix: bool = False,
 ) -> str | None:
     """Build session replay from KiroCrew's conversation_log.
 
@@ -1426,6 +1450,14 @@ def build_session_replay(
     smaller model just like the capped sections do, or it would dominate a 200K
     window). ``None`` ⇒ the 1M reference (unchanged default). The budget is
     scaled by the same factor as the section caps and floored to one message.
+
+    *clip_newest* applies to the first replay after a rotation. The rotation
+    projection charges exactly this budget for the tail. Content is redacted and
+    folded before an inject cap, then each formatted line is rendered as its
+    prompt path will render it before budgeting and clipping. *legacy_prefix*
+    selects the legacy dashboard-prefix render; the default is the context-builder
+    render. Every other replay carries the newest row whole. Rotation notices are
+    left out either way (``_replay_rows``).
     """
     messages = _replay_rows(
         conversation_log,
@@ -1438,7 +1470,32 @@ def build_session_replay(
     if not messages:
         return None
 
-    replay = _replay.replay_text(messages, model_window, budget_chars=budget_chars)
+    if clip_newest:
+        # Redact and fold before the inject cap can cut through a credential or
+        # expand the text. Line-anchored prompt escapes run after replay_text adds
+        # the role label, matching the later builder and legacy prompt passes.
+        rendered: list[dict] = []
+        with redaction_seams.output_seam(redaction_seams.ACP_PROMPT):
+            for message in messages:
+                content, _ = redact_credentials(message.get("content", ""))
+                rendered.append({**message, "content": content.translate(_MULTIBYTE_TABLE)})
+        messages = rendered
+
+        def render_line(line: str) -> str:
+            with redaction_seams.output_seam(redaction_seams.ACP_PROMPT):
+                line, _ = redact_credentials(line)
+            line = line.translate(_MULTIBYTE_TABLE)
+            if legacy_prefix:
+                return _neutralize_structural_markers(line)
+            return _markers._neutralize_context_payload(_markers.neutralize_replay_sender_tag(line))
+
+    replay = _replay.replay_text(
+        messages,
+        model_window,
+        budget_chars=budget_chars,
+        clip_newest=clip_newest,
+        render_line=render_line if clip_newest else None,
+    )
     # An output seam: the owner's redaction setting may stand the credential pass down here.
     # The credential pass masks a credential inside a URL as well; no URL is replaced whole.
     with redaction_seams.output_seam(redaction_seams.ACP_PROMPT):
@@ -1804,8 +1861,8 @@ class ContextBuilder:
         # what was sent, so turning `enforce` on later skips nothing unsent.
         self._lessons_shadow_shown: OrderedDict[str, _ShownLessons] = OrderedDict()
         # Each session's last request a person sent (up to the message cap), under
-        # the same key, lock and session bound: a turn that matches no skill ranks a
-        # re-send after a compaction by it (`store_admission.lesson_query`). In memory only.
+        # the same key, lock and session bound: a turn that matches no skill ranks its session
+        # start, re-sends and per-message read by it (`store_admission.lesson_query`). In memory.
         # The count is how many requests that bound has dropped since start.
         self._lesson_queries: OrderedDict[str, str] = OrderedDict()
         self._lesson_queries_dropped = 0

@@ -76,7 +76,15 @@ crew members and is its one task board (the panel shows no **Dashboard** tab the
 and the Sessions list draws it as a crew card with a **Conductor
 mode** filter. Its crew members are listed there, not as rows of your list. To
 start every new chat in conductor mode, turn on **Settings → Chat → Sessions →
-Start New Chats in conductor mode** (off by default). The first time you open a
+Start New Chats in conductor mode** (off by default). For one chat of the other
+type, open the caret beside the sidebar's **New** button: under **New chat** it
+offers **New chat with conductor mode** while new chats start plain, and **New chat
+without conductor mode** while they start in conductor mode. The row is left out
+when your default agent is already a conductor and when new chats start Incognito
+or Temporary, where conductor mode cannot run. When your default folder is pinned
+to a conductor, the plain row's chat still starts in conductor mode, and a notice
+says to click **Conductor mode** in the composer before your first message to keep
+it plain. The first time you open a
 conductor mode chat, its side panel opens on the **Board**. To keep the panel
 closed instead, turn off **Settings → Chat → Side panel → Auto-Open Board in Side
 Panel** (on by default). Conductor mode used to be a Feature Preview; a switch for
@@ -99,11 +107,14 @@ to the window, so a quick second click cannot send the prompt before you have re
 text in the box and sends nothing. The dialog appears for as long as the box holds
 text from the link, including after you edit it or reload the page, and ends once you
 submit or empty the box. Text you share into the installed dashboard from another app
-opens the same way and asks first too. Text that reaches the box another way in the
-dashboard window (a session link, an app, the command bar) sends on the first press
-as before. When a popped-out chat has no dashboard window to hand that text to, it
-opens a new tab; if that tab starts a new chat, it uses a link of this kind, so the
-text asks first there as well. A
+opens the same way and asks first too, and so does the prompt of a session link,
+`<dashboard>/chat?sid=<session key>&prefill=<URL-encoded prompt>`, which puts it in
+that existing chat's box. Text that reaches the box another way in the dashboard
+window (an app, the command bar) sends on the first press. When a popped-out chat
+has no dashboard window to hand that text to, it opens a new tab; if that tab starts
+a new chat, it uses a link of this kind, so the text asks first there as well, and
+text it hands to an existing chat sends on the first press, except from a Remote
+Crew's pop-out in the desktop app. A
 bookmark, a browser userscript or an issue page can build these links.
 
 The LTS edition does not offer conductor mode:

@@ -239,12 +239,14 @@ def start_guards(
 # --- What configuration gives ----------------------------------------------------
 
 
-def run_origin(session_key: str) -> str:
+def run_origin(session_key: str, state: Any = None) -> str:
     """The chat a delegated session's work came from.
 
     A workflow step's key names its run, whose registry entry records the chat that
     started it (as ``subagent_wiring._spawn_parent_slot`` reads it); any other key
-    is its own origin. ``""`` when the run is unknown.
+    is its own origin. ``""`` when the run is unknown. The run is read from *state*,
+    else from the dashboard state ``slack.handler`` holds, which only a gateway with
+    Slack installs.
     """
     if not session_key.startswith(_WORKFLOW_STEP_PREFIXES):
         return session_key
@@ -252,7 +254,8 @@ def run_origin(session_key: str) -> str:
 
     run_id = session_key.split(":", 2)[1]
     try:
-        service = getattr(get_dashboard_state(), "workflow_service", None)
+        source = state if state is not None else get_dashboard_state()
+        service = getattr(source, "workflow_service", None)
         registry = getattr(service, "registry", None)
         handle = registry.get(run_id) if run_id and registry is not None else None
     except Exception:  # noqa: BLE001 - an unknown run has no origin
@@ -456,12 +459,19 @@ def harness_that_runs(lost: tuple[str, ...], backend: str, config: Any) -> str |
     Blocking: probes the machine.
     """
     from kiro_crew.acp_failover_chain import _available_backends
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKEND_KAS,
+        ACP_BACKEND_KIRO,
+        resolve_selected_backend,
+    )
 
     if not lost or GUARD_UNREADABLE in lost:
         return None
     try:
-        available = [b for b in _available_backends() if b != backend]
+        # ``""`` (no choice) runs KAS, so it is the same harness as ``kas``, never
+        # another one to switch to.
+        runs_on = resolve_selected_backend(backend)
+        available = [b for b in _available_backends() if resolve_selected_backend(b) != runs_on]
         if lost == (GUARD_HOOK,):
             runs = [b for b in available if _runs_spec_hooks(b)]
         elif ACP_BACKEND_KIRO in available:

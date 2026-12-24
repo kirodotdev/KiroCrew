@@ -652,9 +652,20 @@ def night(monkeypatch, tokyo_clock, tmp_path):
     )
     monkeypatch.setattr("kiro_crew.update_boot_apply.hosted_by_desktop", lambda: knobs.desktop)
     monkeypatch.setattr(update_overnight, "overnight_enabled", lambda: knobs.enabled)
-    monkeypatch.setattr(update_overnight, "waiting_version", lambda running: knobs.waiting)
+
+    def route(knob):
+        # Like the real reads, one that finds nothing names a reason.
+        def answer(running, why=None):
+            value = getattr(knobs, knob)
+            if not value and why is not None:
+                why.append(f"no {knob}")
+            return value
+
+        return answer
+
+    monkeypatch.setattr(update_overnight, "waiting_version", route("waiting"))
     knobs.relaunch_first = ""
-    monkeypatch.setattr(update_overnight, "relaunch_first", lambda running: knobs.relaunch_first)
+    monkeypatch.setattr(update_overnight, "relaunch_first", route("relaunch_first"))
     monkeypatch.setattr(
         update_overnight, "_record_path", lambda: tmp_path / "overnight_update.json"
     )
@@ -700,12 +711,12 @@ class TestRunNight:
         monkeypatch.setattr(
             update_next_start,
             "arm_if_unarmed",
-            lambda version: armed.append(version) or SimpleNamespace(armed_at=1.0),
+            lambda version, **kw: armed.append((version, kw)) or SimpleNamespace(armed_at=1.0),
         )
         night.waiting = ""
         night.relaunch_first = "9.9.9"
         assert _run() == "restarted"
-        assert armed == ["9.9.9"]
+        assert armed == [("9.9.9", {"by": "overnight"})]
         record = json.loads(night.record.read_text())
         assert record["to"] == "9.9.9" and "relaunched" not in record
         # Still the same night after the start: nothing restarts again.
@@ -720,7 +731,9 @@ class TestRunNight:
         from kiro_crew import update_next_start
 
         monkeypatch.setattr(
-            update_next_start, "arm_if_unarmed", lambda version: SimpleNamespace(armed_at=42.0)
+            update_next_start,
+            "arm_if_unarmed",
+            lambda version, **_kw: SimpleNamespace(armed_at=42.0),
         )
         disarmed = []
         monkeypatch.setattr(update_next_start, "disarm", lambda at: disarmed.append(at))
@@ -740,7 +753,9 @@ class TestRunNight:
         from kiro_crew import update_next_start
 
         monkeypatch.setattr(
-            update_next_start, "arm_if_unarmed", lambda version: SimpleNamespace(armed_at=42.0)
+            update_next_start,
+            "arm_if_unarmed",
+            lambda version, **_kw: SimpleNamespace(armed_at=42.0),
         )
         disarmed = []
         monkeypatch.setattr(update_next_start, "disarm", lambda at: disarmed.append(at))
@@ -1520,9 +1535,9 @@ class TestTheNightsArm:
         gate = _Gate()
         real = update_next_start.arm_if_unarmed
 
-        def slow_arm(version):
+        def slow_arm(version, **kw):
             gate.hold()
-            return real(version)
+            return real(version, **kw)
 
         monkeypatch.setattr(update_next_start, "arm_if_unarmed", slow_arm)
         _cancel_once(gate, _DEADLINE)
@@ -1603,6 +1618,66 @@ class TestTheNightsArm:
         assert events == ["admit", "release"]
         assert not update_next_start.read().armed
         relaunch.restart.assert_not_awaited()
+
+
+class TestTheHeadlessDesktopNightStagesFirst:
+    """The night fetches and verifies the installer before it arms, while the gateway serves."""
+
+    @pytest.fixture
+    def headless(self, night, monkeypatch):
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        night.waiting = ""
+        night.relaunch_first = "9.9.9"
+        night.prepared = []
+        night.stage_refusal = None
+        monkeypatch.setattr("kiro_crew.update_boot_apply._headless_desktop", lambda: True)
+
+        async def prepare(running, *, expected_version=None):
+            night.prepared.append(expected_version)
+            if night.stage_refusal is not None:
+                raise night.stage_refusal
+            return SimpleNamespace()
+
+        monkeypatch.setattr(desktop, "prepare", prepare)
+        return night
+
+    def test_an_installer_the_next_start_would_refuse_restarts_nothing(self, headless, caplog):
+        from kiro_crew import update_next_start
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        headless.stage_refusal = desktop.DesktopUpdateError(
+            desktop.ERR_FEED_UNREACHABLE, "The release feed answered HTTP 503."
+        )
+        with caplog.at_level("WARNING", logger=update_overnight.logger.name):
+            assert _run() == "refused"
+        assert headless.prepared == ["9.9.9"]
+        headless.restart.assert_not_awaited()
+        state = update_next_start.read()
+        assert not state.armed
+        # Where the start's own refusal shows: the About page reads it.
+        assert state.pending_apply_error == "The release feed answered HTTP 503."
+        assert not headless.record.exists()
+        assert "The release feed answered HTTP 503." in caplog.text
+
+    def test_a_refusal_leaves_a_person_s_arm_as_it_is(self, headless):
+        from kiro_crew import update_next_start
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        mine = update_next_start.arm("9.9.8")
+        headless.stage_refusal = desktop.DesktopUpdateError(desktop.ERR_DIGEST, "mismatch")
+        assert _run() == "refused"
+        state = update_next_start.read()
+        assert state.armed_at == mine.armed_at and state.armed_version == "9.9.8"
+        assert state.pending_apply_error == ""
+        headless.restart.assert_not_awaited()
+
+    def test_a_staged_installer_is_armed_and_restarted_onto(self, headless):
+        from kiro_crew import update_next_start
+
+        assert _run() == "restarted"
+        assert headless.prepared == ["9.9.9"]
+        assert update_next_start.read().armed_version == "9.9.9"
 
 
 def test_a_cancel_waiting_on_failed_work_still_cancels():

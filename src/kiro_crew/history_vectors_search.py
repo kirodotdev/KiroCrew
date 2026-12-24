@@ -31,6 +31,9 @@ from collections import OrderedDict
 from collections.abc import Callable, Container, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew.search_fold import letter_start
+from kiro_crew.search_shown_text import WITHHELD, installed_text, rules_added, shown_text
+
 if TYPE_CHECKING:
     from kiro_crew.history_vectors import SessionVectorStore
 
@@ -81,16 +84,30 @@ class Routed(NamedTuple):
     hit: MeaningHit | None
 
 
+class _ChunkRef(NamedTuple):
+    """Where one matrix row's chunk sits: its session and its span in the transcript."""
+
+    key: str
+    message_index: int
+    char_start: int
+    char_end: int
+
+
 class _Matrix:
     """The live space's vectors, normalised, one row per chunk reference."""
 
     def __init__(
-        self, signature: str, chunker: str, fingerprint: object, rows: list, array: Any
+        self,
+        signature: str,
+        chunker: str,
+        fingerprint: object,
+        rows: list[_ChunkRef],
+        array: Any,
     ) -> None:
         self.signature = signature
         self.chunker = chunker
         self.fingerprint = fingerprint
-        self.rows = rows  # (key, message_index, char_start, char_end), aligned with array
+        self.rows = rows
         self.array = array
         self.loaded_at = time.monotonic()
 
@@ -214,7 +231,7 @@ class VectorLeg:
         scores = matrix.array @ query_vector
         best: dict[str, tuple[float, int]] = {}
         for position, score in enumerate(scores.tolist()):
-            key = matrix.rows[position][0]
+            key = matrix.rows[position].key
             if key in candidates and score > best.get(key, (-2.0, 0))[0]:
                 best[key] = (score, position)
         ranked = sorted(
@@ -336,13 +353,13 @@ def _load_matrix(
     except Exception:  # noqa: BLE001 -- an unreadable store answers nothing
         _LOGGER.warning("Session vectors could not be read", exc_info=True)
         return None
-    keep: list[tuple[str, int, int, int]] = []
+    keep: list[_ChunkRef] = []
     vectors = []
     for key, message_index, char_start, char_end, blob in rows:
         vector = np.frombuffer(blob, dtype=np.float32)
         if vector.shape[0] != dim:
             continue
-        keep.append((key, message_index, char_start, char_end))
+        keep.append(_ChunkRef(key, message_index, char_start, char_end))
         vectors.append(vector)
     if not vectors:
         return _Matrix(signature, chunker, fingerprint, [], np.zeros((0, dim), dtype=np.float32))
@@ -460,6 +477,8 @@ def chunk_snippet(
         centre = (start + end) // 2
         start = max(start, centre - width // 2)
         end = min(end, start + width)
+    # A chunk is cut by length, so its own ends can part a letter from its marks too.
+    start, end = letter_start(text, start), letter_start(text, end)
     frag = " ".join(text[start:end].split())
     prefix = "…" if start > 0 else ""
     suffix = "…" if end < len(text) else ""
@@ -481,7 +500,7 @@ def meaning_snippet(log: Any, key: str, hit: MeaningHit) -> str | None:
     try:
         with log._locked(key):
             log._withhold_if_restricted(key)
-            texts = list(log._iter_message_texts(key, roles=CHUNK_ROLES))
+            texts = list(log._iter_message_texts(key, roles=CHUNK_ROLES, raw=rules_added()))
     except TranscriptWithheld:
         return None
     except _history_lock_timeout():
@@ -490,6 +509,13 @@ def meaning_snippet(log: Any, key: str, hit: MeaningHit) -> str | None:
         return ""
     from kiro_crew.security import redact
 
+    if rules_added() and 0 <= hit.message_index < len(texts):
+        # The chunk's offsets are in the core-redacted message.
+        message = texts[hit.message_index]
+        core = texts[hit.message_index] = shown_text(message)
+        chunk = core[max(0, hit.char_start) : hit.char_end]
+        if installed_text(message) != core or installed_text(chunk) != shown_text(chunk):
+            return WITHHELD
     return chunk_snippet(texts, hit, log._SNIPPET_MAX, redact)
 
 

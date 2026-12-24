@@ -27,13 +27,10 @@ mapping to get wrong. `test_publish_feed_contract.py` pins the channel set
 against `publish-cli.yml`, and `cli.sh` rejects anything outside it before
 touching the CDN.
 
-Every build prefers Kiro Crew's own KAS engine for an unset
-`agent.kas_bundle`, a source checkout included: neither the distribution
+Every build runs KAS on Kiro Crew's own pinned engine, a source checkout
+included (`acp/kas_route.py`): neither the distribution
 `scripts/stamp-distribution.sh` bakes nor the lane decides, so nightly, insider
-and stable behave alike and a stable that ships the insider candidate's bytes
-behaves exactly as that candidate did
-(`acp/kas_build_default.kas_bundle_preferred_by_build`). Pinned by
-`test_kas_bundle_nightly_default.py`.
+and stable behave alike.
 
 Channel is derived from the tag, and nothing else. `release.yml`'s `version` job
 treats **any** prerelease label as insider and maps it to a PEP 440 `rcN` wheel
@@ -222,58 +219,19 @@ code.
      `release/X.Y` before the RC is cut. Rebuilt stable bytes already carry the
      bare stamp, but insider, legacy promoted installs, and the byte-reuse escape
      hatch still depend on the display contract.
-   - *kiro-cli pin (every release: the published Docker image installs exactly
-     this version, and a `BUNDLE_KIRO_CLI=1` desktop build bundles it)*:
-     compare `packaging/kiro-cli-version` with the version the release
-     manifest names today
+   - *kiro-cli pin (the Kiro CLI harness's tested release; no image, app or
+     cloud box installs kiro-cli)*: `packaging/kiro-cli-version` names the
+     release the Kiro CLI harness was tested against
+     (`acp/client_turn_control.py`, `test/test_real_adapter_fixture_pins.py`).
+     Compare it with the version the release manifest names today
      (`https://desktop-release.q.us-east-1.amazonaws.com/latest/manifest.json`)
-     and decide whether to bump it — after testing the app against the newer
-     release, never blind. That manifest names the newest release only;
-     `index.json` on the same host lists every release with its sha256s, for
-     a pin older than latest. No 3.x release publishes `Kiro CLI.dmg`, the
-     file the macOS bundle stages. A bump is two files in one commit: the
-     version in `packaging/kiro-cli-version`, and in
-     `packaging/kiro-cli-sha256` the
-     manifest's `sha256` for each staged artifact (`<version>/Kiro CLI.dmg`,
-     `<version>/kirocli-x86_64-linux.zip`, `<version>/kirocli-aarch64-linux.zip`,
-     `<version>/kiro-cli-x86_64-pc-windows-msvc.msi`, and the two
-     `<version>/kirocli-<arch>-linux-musl.zip`) as
-     `<sha>  <version>/<file>` lines, replacing the previous version's. The
-     EC2 bootstrap (`src/kiro_crew/cloud/templates/kirocrew-ec2.yaml`) carries
-     the version and the two musl sha256s as literals, and
-     `test/test_cloud_ec2.py` fails until they match both files. A
-     Linux pin bump must also measure each staged binary's highest `GLIBC_*`
-     requirement as described in [desktop-app](desktop-app.md); neither arch
-     may exceed the desktop app's documented `GLIBC_2.34` compatibility floor.
-     A version bump without its sha lines FAILS a `BUNDLE_KIRO_CLI=1` desktop
-     build with that
-     procedure in the error, never by shipping unverified bytes. A stale pin is
-     not a build failure: the pinned artifact stays downloadable under its own
-     version prefix, which is also why a hotfix rebuild of an older tag keeps
-     working after upstream releases. See [desktop-app](desktop-app.md) "Bundled
-     kiro-cli". Whether or not you bump the kiro-cli pin, compare the trigger
-     alias table of the engine the newest kiro-cli release runs with
-     Kiro Crew's, as the paragraph after "Bumping:" in
-     `src/kiro_crew/acp/kas_pin.py` describes, and open an issue for any
-     difference no open issue already tracks and no `docs/decisions/` entry
-     settles: that engine can be newer than the pin, and a spelling Kiro Crew
-     lacks is a spec hook it refuses.
-   - *VC++ runtime pin (read by the same `BUNDLE_KIRO_CLI=1` Windows build)*:
-     `packaging/vc-runtime-pin.json` pins the Microsoft Visual C++
-     redistributable whose `vcruntime140*.dll` and `msvcp140*.dll` are staged
-     beside `kiro-cli.exe`. Bump it when a newer kiro-cli needs a newer runtime
-     (it was built with a newer MSVC toolset), or for a Microsoft runtime fix.
-     Resolve `https://aka.ms/vs/17/release/vc_redist.x64.exe` to the immutable
-     `download.visualstudio.microsoft.com/download/pr/<id>/<SHA256>/VC_redist.x64.exe`
-     URL it redirects to (`curl -sI`), download it
-     (`curl -fsSLo VC_redist.x64.exe <that url>`), then run
-     `python3 packaging/vc_runtime.py pin <that url> VC_redist.x64.exe`: it
-     prints the new installer and DLL sha256 values; fill in `version` with the
-     redistributable's ProductVersion and replace the file in one commit. Run
-     `test/test_vc_runtime_pin.py`, and prove the bump with a
-     `BUNDLE_KIRO_CLI=1` Windows packaging probe, whose `--version` probe runs
-     the staged binary against the staged runtime. A sha mismatch fails the
-     build closed; a stale pin is not a failure, since the URL is immutable.
+     and bump it only after testing the harness against the newer release.
+     Whether or not you bump it, compare the trigger alias table of the engine
+     the newest kiro-cli release runs with Kiro Crew's, as the paragraph after
+     "Bumping:" in `src/kiro_crew/acp/kas_pin.py` describes, and open an issue
+     for any difference no open issue already tracks and no `docs/decisions/`
+     entry settles: that engine can be newer than the pin, and a spelling Kiro
+     Crew lacks is a spec hook it refuses.
    - *Installer tool pins*: the source installers download mise
      (`scripts/lib/pinned-mise.sh`) and the AWS CLI and Session Manager plugin
      (`packaging/pins/aws-tools.env`) at pinned versions and refuse a sha256
@@ -353,7 +311,7 @@ concurrency group, and their version derivation.
 | `sign-and-notarize.yml` | reusable publish | Four chained jobs (`sign`, `notarize`, `blockmap`, `publish`) covering the whole macOS trust chain and the mac feed write. `blockmap` holds no credentials and builds the differential-update blockmap from the notarized zip with the pinned electron-builder; `publish` writes it beside the zip before the feed, only when it was built from the bytes the CDN serves, and goes on without it when it is missing (that version's updates are then full downloads). Called THREE TIMES by each trigger: once for the universal DMG (`feed/<channel>/latest-mac.yml`) and once per single-arch DMG with `mac_variant: arm64 \| x64` + `mac_artifact`, which suffixes every shared key, artifact and in-artifact zip name with the arch and writes `feed/<channel>/<arch>/latest-mac.yml`. All three are required lanes on `release.yml`, and the promotion bundle carries all three zip/DMG pairs (`mac_zip[_<arch>]` / `dmg[_<arch>]` roles). |
 | `publish-docker.yml` | reusable publish | Multi-arch (`linux/amd64,linux/arm64`) image built from the same wheel, pushed to `ghcr.io/<owner>/kirocrew`. A stable release also moves `:insider` when the insider guard advances. |
 | `publish-installer.yml` | independent publish | Publishes `cli.sh` to the distribution bucket root. Triggered by a push to `main` touching `cli.sh` (path-filtered), plus manual dispatch. **Not** part of a channel release. |
-| `publish-helm.yml` | independent publish | Packages `deploy/helm/kiro-crew` and pushes it to `oci://ghcr.io/<owner>/charts/kiro-crew` under its own `Chart.yaml` version, attests the digest and checks an anonymous pull. Manual dispatch from `main`, or a GitHub Release a person publishes. A chart version already in the registry is never pushed again. **Not** part of a channel release: the chart is versioned separately and pins its Kiro Crew image by digest. |
+| `publish-helm.yml` | reusable publish | Packages `deploy/helm/kiro-crew` and pushes it to `oci://ghcr.io/<owner>/charts/kiro-crew`, attests the digest and checks an anonymous pull. `release.yml` calls it after `publish-docker` on every insider and stable release: the chart version and `appVersion` become the release version and `image.digest` the digest `publish-docker` pushed or promoted, so the chart always pins its own release's image; the stamp also rewrites the chart README's `--version` commands. The release page and both promotion records require this lane, as they require `publish-docker`. Manual dispatch from `main` (or a GitHub Release a person publishes) packages the chart under its committed `Chart.yaml` version; `publish=false` is a dry run. A chart version already in the registry is never pushed again. |
 | `publish-crew-sdk-ts.yml` | independent publish | Builds `packages/crew-sdk/typescript`, checks the tarball and publishes it to npm as `@aws/kiro-crew` with npm trusted publishing (`npm` environment, no stored token, with provenance). Triggered by a pushed `kiro-crew-ts-v<version>` tag that matches the package's `package.json` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
 | `publish-crew-ui-ts.yml` | independent publish | Builds `packages/crew-ui/typescript`, checks the tarball and publishes it to npm as `@aws/kiro-crew-ui` the same way, in its own file because npm's trusted publisher names one workflow file. Triggered by a pushed `kiro-crew-ui-ts-v<version>` tag that matches the package's `package.json` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
 | `publish-client-py.yml` | independent publish | Builds `packages/kirocrew-client-py` and uploads it to PyPI as `kirocrew-client` with Trusted Publishing (`pypi` environment, no stored token). Triggered by a pushed `kirocrew-client-v<version>` tag that matches the package's `pyproject.toml` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
@@ -533,7 +491,7 @@ AWS credentials but never `contents: write`.
 `CHANGELOG.md`; for a promotion, bytes insiders actually received), so the lanes
 then publish independently of one another. `github-release` therefore waits on
 the complete required set -- `publish-cli`, all six Linux format/arch lanes,
-`publish-docker`, `sign-and-notarize`, `sign-and-notarize-arm64` and
+`publish-docker`, `publish-helm`, `sign-and-notarize`, `sign-and-notarize-arm64` and
 `sign-and-notarize-x64` -- rather than on macOS alone, so a
 version cannot become publicly visible while a required lane failed. It is the
 same set `record-promotion` requires, and
@@ -613,10 +571,12 @@ to npm as `@aws/kiro-crew` by `publish-crew-sdk-ts.yml`. A maintainer releases i
 by pushing a `kiro-crew-ts-v<version>` tag; the run fails unless the tag version
 equals the `version` in `packages/crew-sdk/typescript/package.json`. The `build`
 job, which holds only `contents: read`, runs the offline tests, copies the
-repository's `LICENSE` and `NOTICE` into the package, packs it, and fails unless
+repository's `LICENSE` into the package, packs it, and fails unless
 the tarball holds only `package.json`, `README.md`, `LICENSE`, `NOTICE` and the
-built `dist/src` files, with `LICENSE` and `NOTICE` byte for byte the
-repository's own and no source maps. The `publish` job holds only
+built `dist/src` files, with `LICENSE` byte for byte the repository's own,
+`NOTICE` byte for byte the package's own and no source maps. Each client
+package keeps its own `NOTICE` beside its manifest. It names only what that
+package ships, and `test/test_client_package_notices.py` checks it. The `publish` job holds only
 `id-token: write`, runs in the `npm` environment, never checks out code, and
 publishes that tarball with `--provenance`. npm keeps the README that the
 package page shows only from a publish to `latest`; a publish to another
@@ -737,8 +697,8 @@ so a release bumps them with `pyproject.toml`;
 `publish-client-py.yml` runs on a pushed `kirocrew-client-v<version>` tag, and
 fails unless the tag version equals the `version` in
 `packages/kirocrew-client-py/pyproject.toml`. It copies the repository's
-`LICENSE` and `NOTICE` into the package, builds the sdist and the wheel, fails
-unless both carry those two files unchanged, runs `twine check --strict`, and uploads them with PyPI Trusted
+`LICENSE` into the package, beside the package's own `NOTICE`, builds the sdist
+and the wheel, fails unless both carry those two files unchanged, runs `twine check --strict`, and uploads them with PyPI Trusted
 Publishing from the `pypi` environment. No API token is stored. To retry a
 failed upload, a maintainer uses "Re-run failed jobs" on the original run, which
 reuses the files the `build` job checked. The upload sets `skip-existing`, so a
@@ -767,8 +727,8 @@ crates.io as `kiro-crew` by `publish-crew-sdk-rs.yml`. A maintainer releases it
 by pushing a `kiro-crew-rs-v<version>` tag; the run fails unless the tag version
 equals the `version` in `packages/crew-sdk/rust/Cargo.toml`. The `build` job,
 which holds only `contents: read`, runs the offline tests, copies the
-repository's `LICENSE` and `NOTICE` into the crate, fails unless those two are
-the only uncommitted files and the crate holds only the library sources, the
+repository's `LICENSE` into the crate, beside the crate's own `NOTICE`, fails
+unless that copy is the only uncommitted file and the crate holds only the library sources, the
 spec stamp and the top-level files, packages it (which also builds the packaged
 copy), and records the `.crate`'s SHA-256. The `publish` job runs in the
 `crates-io` environment with `id-token: write`. It packages the same commit
@@ -1402,7 +1362,11 @@ of the new build resumes. It does not wait for idle. With nothing staged, the
 night's first look is the lane's full check; every 15 minutes after it until
 06:00 it looks again with `check({ installedOnly: true })` (`overnight.RECHECK_MS`),
 so a build an install manager installs later that night still comes in that
-night. A managed `checkCommand` that honours `KIROCREW_UPDATE_CHECK_SCOPE`
+night. When the first tick past a night's 06:00 end finds that the night never
+ran while the app was running (the computer asleep from before its window until
+after it, say), it leaves one `[update]` line naming that night. After a sleep
+through several nights only the last is named, and a wake inside a later night's
+window runs that night and names none. A managed `checkCommand` that honours `KIROCREW_UPDATE_CHECK_SCOPE`
 makes no remote lookup for these looks; one that ignores it runs its full check,
 and the feed lane skips them. It runs on macOS, Windows
 and a Linux AppImage (`overnight.installsUnattended`); a .deb or .rpm asks for a
@@ -1966,6 +1930,29 @@ underscores, for example `components.tipCard.curated.interface_cli_mode_body`) i
 `website/src/i18n/locales/en.manual.json`, and its translations, then run
 `npm run i18n:pseudo` in `website/`. The report is advice and has no exit code
 on findings, so it never blocks a release.
+
+### Tip drafts from the release notes
+
+Pushing a stable tag `vX.Y.Z` starts `tips-release-draft.yml`. It reads that tag's
+`CHANGELOG.md` section and what the dashboard changed since the previous stable tag, asks
+Bedrock (the role `ship-report.yml` already uses) to classify each item as new, changed,
+removed or skip and to draft tips, and opens a pull request that edits the banks:
+
+- **Add**: a card tip (with a route button when the notes name a real page, and its
+  translations in every language) or a thinking-row tip for each new feature, tagged
+  with the release as `source`.
+- **Update**: a renamed label or a moved Settings tab is rewritten by rule in English and
+  every language. Any other rewrite is listed for a person.
+- **Retire**: a tip whose route, control or label is gone, with its catalog rows.
+
+Every draft has to pass the checks CI runs (`test/test_tips_freshness.py` and the tips
+tests); a draft that fails is dropped and named in the pull request. The job never merges:
+the pull request gets the normal review (CODEOWNERS). Without the Bedrock role only the
+rule-based updates and retirements run. Re-run it for any release with
+`gh workflow run tips-release-draft.yml -f version=X.Y.Z` (an existing draft branch is kept
+unless you also pass `-f replace=true`), or locally with
+`python3 scripts/tips_from_release.py run --version X.Y.Z --out /tmp/tips`, then
+`npm --prefix website run i18n:pseudo` when it touched a catalog (the workflow does this itself).
 
 ## LTS edition releases
 

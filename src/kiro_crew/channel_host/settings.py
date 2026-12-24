@@ -46,6 +46,16 @@ def valid_name(value: object) -> bool:
     return isinstance(value, str) and bool(_NAME.fullmatch(value))
 
 
+#: A bot id: a configured server's bot is a plain name; a Bot record's member id
+#: (``members.member_slug``) runs to 80 characters, the bot messaging server's own
+#: id rule (``kirocrew_channel_bot_messaging.common._ID``).
+_BOT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+
+
+def valid_bot_id(value: object) -> bool:
+    return isinstance(value, str) and bool(_BOT_ID.fullmatch(value))
+
+
 @dataclass(frozen=True)
 class BotSpec:
     name: str
@@ -57,6 +67,10 @@ class BotSpec:
     crew_bot: str = ""
     #: The conversation ids this bot takes events from; empty is every conversation.
     allow_conversations: tuple[str, ...] = ()
+    #: The Crew owner's own chat user id on this entry's app, as the owner wrote it
+    #: on the Bot's card; "" when unset. Kept as written: the gateway's owner check
+    #: (``channel_boot._channel_owner``) decides whether it is a well-formed id.
+    owner_id: str = ""
 
     def listens_in(self, conversation: str, channel_type: str = "") -> bool:
         """Whether this bot takes an event from *conversation* of a *channel_type* app.
@@ -66,8 +80,58 @@ class BotSpec:
         """
         if not self.allow_conversations or conversation in self.allow_conversations:
             return True
+        return is_direct_message(conversation, channel_type)
+
+    def lists_channel(self, conversation: str, channel_type: str = "") -> bool:
+        """Whether *conversation* is written in this bot's list and is no one-to-one
+        direct message: where a ``*`` in ``allow_senders`` stands for everyone in it.
+
+        No for every conversation of a chat app with no direct-message rule (an
+        entry that names no ``channel_type`` included): a direct message there
+        cannot be told from a channel.
+        """
         dm = _DM_PREFIX.get(channel_type)
-        return dm is not None and conversation.startswith(dm)
+        return (
+            dm is not None
+            and conversation in self.allow_conversations
+            and not conversation.startswith(dm)
+        )
+
+
+def is_direct_message(conversation: str, channel_type: str) -> bool:
+    """Whether *conversation* is a one-to-one direct message of a *channel_type* app."""
+    dm = _DM_PREFIX.get(channel_type)
+    return dm is not None and conversation.startswith(dm)
+
+
+@dataclass(frozen=True)
+class ClaimConflict:
+    """Two bots of one shared server that would both take one conversation."""
+
+    #: ``shared_conversation`` (both list *conversation*) or ``shared_no_list``
+    #: (neither lists any, so each would take what nobody lists).
+    code: str
+    first: BotSpec
+    second: BotSpec
+    conversation: str = ""
+
+
+def claim_conflict(bots: tuple[BotSpec, ...]) -> ClaimConflict | None:
+    """The first pair of *bots* that would take one conversation on a shared server."""
+    open_bot: BotSpec | None = None
+    claimed: dict[str, BotSpec] = {}
+    for bot in bots:
+        if not bot.allow_conversations:
+            if open_bot is not None:
+                return ClaimConflict("shared_no_list", open_bot, bot)
+            open_bot = bot
+        for conversation in bot.allow_conversations:
+            if conversation in claimed and claimed[conversation] is not bot:
+                return ClaimConflict(
+                    "shared_conversation", claimed[conversation], bot, conversation
+                )
+            claimed[conversation] = bot
+    return None
 
 
 @dataclass(frozen=True)
@@ -80,10 +144,30 @@ class ServerSpec:
     #: The chat app this server speaks: the ``channels`` policy member.
     #: Two bots on one app are two entries (``<app>-a``, ``<app>-b``) with one type.
     channel_type: str = ""
+    #: Set by the host on the one server it runs for several entries that hold the
+    #: same credentials (:mod:`kiro_crew.channel_host.grouping`).
+    shared: bool = False
 
     @property
     def policy_member(self) -> str:
         return self.channel_type or self.name
+
+    def takes(self, bot: BotSpec, conversation: str) -> bool:
+        """Whether *bot* takes an event from *conversation* on this server.
+
+        A server of one entry asks the bot's own list (:meth:`BotSpec.listens_in`).
+        On a shared one each conversation goes to one bot: the bot that lists it,
+        and what no bot lists, a direct message included, to the bot with no list.
+        """
+        if not self.shared:
+            return bot.listens_in(conversation, self.policy_member)
+        if bot.allow_conversations:
+            return conversation in bot.allow_conversations
+        return not any(conversation in other.allow_conversations for other in self.bots)
+
+    def direct_message_bot(self) -> BotSpec | None:
+        """The bot of a shared server that takes direct messages: the one with no list."""
+        return next((b for b in self.bots if not b.allow_conversations), None)
 
 
 def _bad(server: str, why: str) -> None:
@@ -134,12 +218,20 @@ def _bot(server: str, name: object, raw: object) -> BotSpec | None:
     ):
         _bad(server, f"bot {name!r}: allow_conversations must be a list of conversation ids")
         return None
+    # An unreadable owner id names nobody and keeps the bot: it only picks a label.
+    owner_id = raw.get("owner_id", "")
+    if not isinstance(owner_id, str) or len(owner_id) > _USER_ID_MAX:
+        logger.warning(
+            "channel host: server %r bot %r: owner_id is unreadable; ignored", server, name
+        )
+        owner_id = ""
     return BotSpec(
         name,
         str(session).strip(),
         tuple(senders),
         crew_bot.strip(),
         tuple(c.strip() for c in conversations),
+        owner_id.strip(),
     )
 
 

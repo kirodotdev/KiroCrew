@@ -1338,14 +1338,10 @@ def _doctor_cli_installer_residue(issues: list[str]) -> None:
     print("\nkiro-cli installer residue")
     print(f"  files:       ⚠️  {count_label} in {where}")
     print(f"  reclaimable: {size_label}")
-    print("               Auto-update downloads that could not be applied while")
-    print("               kiro-cli was running, and are not cleaned up. Crew starts")
-    print("               a kiro-cli per session, so one accumulates per start.")
-    print(f"               Fix: delete {_CLI_INSTALLER_GLOB} from {where}, then stop")
-    print("               the gateway and run `kiro-cli update` deliberately.")
-    print("               To stop the downloads: `kiro-cli settings")
-    print("               app.disableAutoupdates true` — note this is per-user, so it")
-    print("               also pauses updates for your own interactive kiro-cli.")
+    print("               kiro-cli auto-update downloads that could not be applied")
+    print("               while kiro-cli was running, and are not cleaned up. Kiro")
+    print("               Crew does not run kiro-cli, so these are left from earlier.")
+    print(f"               Fix: delete {_CLI_INSTALLER_GLOB} from {where}.")
     issues.append("kiro-cli installer residue in temp")
 
 
@@ -1378,6 +1374,68 @@ def _doctor_agents_janitor(issues: list[str], sweep_backups: bool) -> None:
     _doctor_skill_view_census(agents_dir)
     _doctor_skill_view_residue(agents_dir)
     _doctor_run_dirs()
+    _doctor_kas_watched_trees()
+
+
+def _doctor_kas_watched_trees() -> None:
+    """Report macOS ``.kiro`` watch trees that can exhaust process descriptors.
+
+    Advisory and read-only. KAS uses kqueue on macOS, where its recursive watcher
+    keeps one descriptor per watched entry. Other platforms do not share that
+    descriptor model. The files are the person's, so this check only names a
+    directory; it never moves anything. An incomplete census is reported instead
+    of being rendered as an all-clear.
+    """
+    from kiro_crew import kas_watch_census
+    from kiro_crew.config import paths
+
+    if sys.platform != "darwin":
+        print(
+            f"  kas watch:   ⏹ not measured ({sys.platform} — the per-watched-entry "
+            "descriptor diagnosis is macOS-only)"
+        )
+        return
+
+    trees = kas_watch_census.watched_trees(
+        [paths.kiro_home()], janitor_agents_dir=paths.kiro_agents_dir()
+    )
+    heavy = sorted(
+        (tree for tree in trees if tree.entries >= kas_watch_census.WATCH_ENTRY_WARN),
+        key=lambda tree: tree.entries,
+        reverse=True,
+    )
+    incomplete = [tree for tree in trees if tree.unreadable is not None or tree.truncated]
+    if not heavy and not incomplete:
+        print(
+            f"  kas watch:   ✅ no watched kiro-home .kiro directory holds "
+            f"{kas_watch_census.WATCH_ENTRY_WARN}+ files"
+        )
+        return
+    for tree in incomplete:
+        if tree.unreadable is not None:
+            print(
+                f"  kas watch:   ⚠ could not inspect {str(tree.unreadable)!r}; "
+                f"the count for {str(tree.path)!r} is incomplete"
+            )
+        if tree.truncated:
+            print(
+                f"  kas watch:   ⚠ stopped after {tree.entries}+ watched entries in "
+                f"{str(tree.path)!r}; the count is incomplete"
+            )
+    for tree in heavy:
+        print(f"  kas watch:   ⚠ {kas_watch_census.describe(tree, lambda p: repr(str(p)))}")
+    if heavy:
+        advice = (
+            "inspect a named watched root and move only unrelated files inside it out of "
+            ".kiro; never move the watched root itself"
+            if any(tree.heaviest == tree.path for tree in heavy)
+            else "move the named nested directories out of .kiro"
+        )
+        print(
+            f"{render._INDENT}on macOS the agent engine holds one descriptor per watched "
+            "entry and starts no MCP server past about 10,240 (spawn EBADF); "
+            f"{advice}"
+        )
 
 
 # Orphaned sidecars or leftover ``<alias>.lock`` files above which the doctor

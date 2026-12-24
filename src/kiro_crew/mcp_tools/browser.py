@@ -66,7 +66,14 @@ from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
     schemas,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.validation import ASK_WAIT_SLICE_SECS, TextWithImage, format_ask_answers
+from kiro_crew.validation import (
+    ASK_WAIT_SLICE_SECS,
+    FieldSpec,
+    TextWithImage,
+    ToolSchema,
+    coerce_mcp_tool_args,
+    format_ask_answers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +88,12 @@ KEEPALIVE_PATH = "/api/session-keepalive"
 #: both reset on it, and the dispatch loop's MCP progress heartbeat beats at the same
 #: rate.
 HOLD_KEEPALIVE_SECS = 30.0
+
+# The flag names ``browser_harness.recording._FLAG_ARGS`` keeps; the op reads each by truthiness.
+_FLAG_SCHEMA = ToolSchema(
+    "browser", [FieldSpec(name, bool) for name in ("submit", "doubleClick", "load")]
+)
+
 # Derived from the gateway's own waits (``browser_harness.budgets``), with a
 # margin, so this shim never gives up on an op the gateway is still running: a
 # "did not answer" here while the click lands there is a click the model retries.
@@ -435,12 +448,13 @@ def _read_text(result: dict[str, Any]) -> str:
     content = str(result.get("content", ""))
     offset = result.get("offset", 0)
     offset = offset if isinstance(offset, int) else 0
-    head = f"Browser read of {url}"
+    head = f"Browser read {'(html) ' if result.get('format') == 'html' else ''}of {url}"
     head += f"\ncharacters {offset}-{offset + len(content)} of {result.get('total', len(content))}"
     if isinstance(result.get("digest"), str):
         head += f"; digest {result['digest']}"
     if result.get("next_offset") is not None:
-        head += f"; more: call read again with offset {result['next_offset']}"
+        head += "; more: call read again with the same format and ref, and offset "
+        head += str(result["next_offset"])
     if result.get("truncated"):
         head += "; the page is longer than the gateway reads, the content stops there"
     # The gateway's own fixed text (ops.py), never page content.
@@ -701,6 +715,10 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         return "Error: args must be a JSON object"
     if not _args_are_scalar(op, op_args):
         return "Error: args values must be strings, numbers, or booleans (or lists of those)"
+    # A runtime that sends boolean arguments as text sends a flag as "false", which an
+    # op reads as true: the exact texts "true" and "false" of these flags become the
+    # boolean, so the op, its recording and its card read the boolean.
+    op_args = coerce_mcp_tool_args(op_args, _FLAG_SCHEMA, scalar_strings=True)
 
     # The navigate gate, applied to every URL an op would open (see _gated_url).
     gated = _gated_url(op, op_args)

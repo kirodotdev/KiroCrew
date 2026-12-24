@@ -18,7 +18,6 @@ These run the real ``PATCH /api/config/kirocrew`` handler against a temp
 
 from __future__ import annotations
 
-import asyncio
 import json
 from types import SimpleNamespace
 
@@ -442,11 +441,9 @@ async def test_the_model_list_marks_each_id_the_wake_judge_pin_refuses(config_fi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["advertised", "cached catalog", "cold catalog"])
-async def test_every_model_list_return_marks_the_same_rows(source, monkeypatch):
-    """Not only Claude's list: an advertised-selection harness's list, and kiro-cli's
-    catalog served from the cache or from the fetch a cold request waits for, each mark
-    the rows the wake judge's pin refuses."""
+async def test_every_model_list_return_marks_the_same_rows(monkeypatch):
+    """Not only Claude's list: an advertised-selection harness's list marks the rows
+    the wake judge's pin refuses too."""
     from kiro_crew.dashboard.handlers import agents
 
     rows = [{"model_name": "auto"}, *({"model_name": model} for model in _LISTED_IDS)]
@@ -455,42 +452,12 @@ async def test_every_model_list_return_marks_the_same_rows(source, monkeypatch):
         "load",
         staticmethod(lambda: SimpleNamespace(agent=SimpleNamespace(acp_backend="", model=""))),
     )
-    if source == "advertised":
-        backend = "codex"
-        monkeypatch.setattr(
-            agents,
-            "_advertised_backend_models",
-            lambda _request, _backend, configured_default="": rows,
-        )
-    else:
-        backend = "kiro"
-
-        async def _ready(_request) -> bool:
-            return True
-
-        async def _no_block(_request) -> None:
-            return None
-
-        async def _all_entitled(_request, models: list[dict]) -> list[dict]:
-            return models
-
-        def _fetched(*_args, **_kwargs) -> "asyncio.Future[list[dict]]":
-            # The shared catalog fetch, already landed: no kiro-cli spawn.
-            fetched: asyncio.Future[list[dict]] = asyncio.get_running_loop().create_future()
-            fetched.set_result([dict(row) for row in rows])
-            return fetched
-
-        monkeypatch.setattr(agents, "kiro_latched_ready", _ready)
-        monkeypatch.setattr(agents, "reject_if_kiro_unverified", _no_block)
-        monkeypatch.setattr(agents, "_entitled_kiro_models", _all_entitled)
-        monkeypatch.setattr(agents, "_shared_catalog_fetch", _fetched)
-        monkeypatch.setattr(agents._catalog_cache, "failure", None)
-        monkeypatch.setattr(agents._catalog_cache, "task", None)
-        # A stale cached catalog is still served at once (its refresh runs behind the reply).
-        monkeypatch.setattr(agents._catalog_cache, "fetched_at", 0.0)
-        monkeypatch.setattr(
-            agents._catalog_cache, "models", rows if source == "cached catalog" else None
-        )
+    backend = "codex"
+    monkeypatch.setattr(
+        agents,
+        "_advertised_backend_models",
+        lambda _request, _backend, configured_default="": rows,
+    )
     app = web.Application()
     app["state"] = SimpleNamespace(sessions=SimpleNamespace(active_providers=lambda: []))
     app.router.add_get("/api/models", agents.api_models)

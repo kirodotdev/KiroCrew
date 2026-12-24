@@ -659,7 +659,9 @@ def _bounded_slot_page(
     oracle there, and fetches only the older range intersecting the requested
     page. Unlimited callers keep using the complete-reader path.
 
-    The on-disk suffix is always read, a pending rewrite included: the full
+    The suffix is the window's own rows while an unrotated file is the slot's last
+    save and each of those rows has its own id (``slot_saved_suffix``). Else it is
+    the on-disk suffix, a pending rewrite included: the full
     reader keeps the pre-rewind rows until the rewrite flushes, and the same
     reconciliation walk resolves them here, so both paths index one corpus and a
     ``before`` cursor from either response addresses the same rows.
@@ -671,7 +673,9 @@ def _bounded_slot_page(
     when the window starts on disk where its row count says (``archived_prefix``).
     """
     disk_older_count, _window = snapshot
-    if disk_older_count != durable_prefix_count:
+    # The base also counts the rows size rotation moved out of the live files.
+    rotated_rows = int(getattr(slot, "_disk_older_rotated_rows", 0) or 0)
+    if disk_older_count + rotated_rows != durable_prefix_count:
         # Deterministic for this snapshot (both counters are slot state, not file
         # state), so retrying re-reads nothing new: hand over to the full reader.
         raise _DurablePrefixMismatch("raw and durable history prefix counters differ")
@@ -683,16 +687,12 @@ def _bounded_slot_page(
     revision = total_probe.revision
     prefix_total = min(disk_older_count, durable_total)
 
-    suffix_count = durable_total - prefix_total
-    disk_suffix = (
-        conversation_log.read_messages_chained_page(
-            history_key,
-            limit=suffix_count,
-            before=durable_total,
-            expected_revision=revision,
-        ).messages
-        if suffix_count > 0
-        else []
+    # Imported here, not at module scope: this function runs on the handlers
+    # module's globals.
+    from kiro_crew.dashboard.slot_saved_suffix import suffix_rows
+
+    disk_suffix = suffix_rows(
+        conversation_log, slot, history_key, snapshot, total_probe, prefix_total, rotated=rotated
     )
     if rotated:
         from kiro_crew.dashboard.archived_prefix import window_starts_on_disk
@@ -812,6 +812,8 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         ``cursor.from`` naming the first row sent. Only a reader that pages
         older with ``before=next_before`` sends it (the dashboard store); the
         app-sdk embed does not, so its window is not cut.
+      - ``identity``: 404 unless the slot shows this conversation
+        (``desktop_agent_sessions.slot_identity``), for a link that names one.
 
     Either param being a non-integer is a 400, not an uncaught 500 out of the
     handler.
@@ -827,7 +829,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     denied = deny_app_slot_access(request.get("app", ""), slot, name, "slot_detail")
     if denied is not None:
         return denied
-    _note_owner_focus(request, state, name)
+    identity = request.query.get("identity", "")
+    if not identity:
+        _note_owner_focus(request, state, name)
 
     limit_raw = request.query.get("limit")
     before_raw = request.query.get("before")
@@ -1626,6 +1630,14 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         except Exception:
             logger.warning("slot-detail render/encode failed for %s", slot.key, exc_info=True)
             return history_corpus_unreadable()
+    if identity:
+        from kiro_crew.dashboard.desktop_agent_sessions import slot_identity
+
+        # Asked once all is read: the session can close, or its key show another
+        # conversation, meanwhile.
+        if state._slots.get(name) is not slot or slot_identity(slot) != identity:
+            return slot_not_found()
+        _note_owner_focus(request, state, name)
     if fill:
         wire_render.schedule_fill(
             memo_scope, messages, running, live_child=live_child, workspace=workspace

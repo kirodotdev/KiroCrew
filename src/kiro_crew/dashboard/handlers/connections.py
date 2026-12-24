@@ -623,7 +623,7 @@ async def api_connections_mint(request: web.Request) -> web.Response:
     # enforce it in a subprocess -- hoisting either to module scope turns them red.
     from kiro_crew.connections.warm import adopt_shared_mint
 
-    if await asyncio.to_thread(_signs_in_on_kas, slug):
+    if await asyncio.to_thread(_connect_signs_in_on_kas, slug):
         # A warm URL was minted by kiro-cli, whose grant a KAS chat never reads; the
         # cold path signs in on the KAS engine instead (``connections.mint_kas``).
         # The same rule the cold path applies, read after the card wrote the entry.
@@ -714,6 +714,10 @@ async def api_connections_mint_state(request: web.Request) -> web.Response:
         payload["rejected_endpoint"] = view["rejected_endpoint"]
     if view.get("port"):
         payload["port"] = view["port"]
+    if view.get("not_saved"):
+        # A ``granted`` sign-in the KAS engine keeps in memory only; the card
+        # says it was not saved.
+        payload["not_saved"] = True
     return web.json_response(payload)
 
 
@@ -805,8 +809,8 @@ async def api_connections_test(request: web.Request) -> web.Response:
             slug=slug,
         )
     if await asyncio.to_thread(_signs_in_on_kas, slug):
-        # The same for a Connect that signs in on the KAS engine: it saves the
-        # sign-in in Crew's grant vault and leaves kiro-cli no grant to test with.
+        # The same for a Connect that saves its sign-in in Crew's grant vault for
+        # KAS chats: it leaves kiro-cli no grant to test with.
         return _conflict(
             "Kiro Crew holds this sign-in; try the Connection from a chat instead",
             "kas_sign_in_test_unsupported",
@@ -895,13 +899,23 @@ def _routed_through_crew_oauth(slug: str) -> bool:
 
 
 def _signs_in_on_kas(slug: str) -> bool:
-    """Whether *slug*'s Connect signs in on the KAS engine (``connections.mint_kas``). Blocking.
+    """Whether *slug*'s Connect saves its sign-in for KAS chats (``connections.mint_kas``). Blocking.
 
     Function-local import, for the boot-path reason the mint handlers give.
     """
     from kiro_crew.connections.mint_kas import kas_sign_in_entry
 
     return kas_sign_in_entry(slug) is not None
+
+
+def _connect_signs_in_on_kas(slug: str) -> bool:
+    """Whether *slug*'s Connect runs on the KAS engine, saved or not (``connections.mint_kas``). Blocking.
+
+    Function-local import, for the boot-path reason the mint handlers give.
+    """
+    from kiro_crew.connections.mint_kas import kas_connect_entry
+
+    return kas_connect_entry(slug) is not None
 
 
 def _open_project_dirs(state: Any) -> tuple[Path, ...]:
@@ -1022,8 +1036,8 @@ async def api_connections_disconnect(request: web.Request) -> web.Response:
         for label in await asyncio.to_thread(surviving_grant_artifacts, grant_url):
             if label not in surviving:
                 surviving.append(label)
-    # A Connect made while chats run on KAS saved its sign-in in Crew's grant
-    # vault, which the card reads beside kiro-cli's cache. Removed inside the lock
+    # A Connect made while chats ran on KAS, with sign-ins saved, put its sign-in in
+    # Crew's grant vault, which the card reads beside kiro-cli's cache. Removed inside the lock
     # by the same census (only the urls no surviving entry reads); reported here.
     kas_removed = scope.kas_sign_ins_removed
     if scope.kas_sign_ins_unproven and _KAS_SIGN_IN_LABEL not in surviving:

@@ -577,6 +577,8 @@ async def test_each_channel_attempt_builds_the_parent_turn_from_its_session(
         "context_provider": done.client,
         "resumed": False,
         "skill_trigger_text": "",
+        # An ordinary thread: the builder's own default, so reads stay on.
+        "blocks_reads": False,
     }
     assert ("stream", f"built:{args[0]}") in done.calls
     assert info._report_delivered is True

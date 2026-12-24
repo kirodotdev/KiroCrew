@@ -19,7 +19,9 @@ A second gateway, its engine the packaged backend behind
 whose tool call waits on an approval. A live reader sees the call's ``mcp_call`` item
 and the approval's ``mcp_approval_request`` item, whose id is the one
 ``GET /v1/crew/owner/approvals`` lists, before the turn ends; once the owner allows it
-through the Owner route, the call ends ``completed`` and the stream ends.
+through the Owner route, the call ends ``completed`` and the stream ends. What the
+engine said of the call, of its approval and of the turn's end is in the stream, on the
+Owner approval and, its kind and status alone once the turn ended, in the chat's items.
 
 Gated like the other real-gateway modules (``docs/ci/e2e-gate.md``): ``KIROCREW_E2E``
 lifts the skip, and the module runs with ``-n0``.
@@ -126,7 +128,7 @@ async def _record_chunks(gateway: Gateway, chunks: dict[str, list[str]], ready: 
                     if frame.get("type") == "chat_chunk":
                         data = frame["data"]
                         chunks.setdefault(data["slot"], []).append(data["content"])
-                    elif frame.get("type") == "chat.turn.completed":
+                    elif frame.get("type") == "chat_done":
                         chunks.setdefault("done:" + frame["data"]["slot"], []).append("1")
 
 
@@ -195,10 +197,12 @@ async def test_every_reader_gets_the_turns_chat_chunk_text(
             await asyncio.wait_for(
                 asyncio.gather(a.task, b.task, c.task), FALLBACK_TIMEOUT_SECS * 2
             )
-            # The chat_chunk frames for the turn have all arrived once it ended.
+            # chat_done comes after every chat_chunk frame of the turn, and once the chat is
+            # free. chat.turn.completed and the stream's end come while the turn still holds
+            # the chat, when a regenerate is refused with 409.
             deadline = time.monotonic() + FALLBACK_TIMEOUT_SECS
             while not chunks.get("done:" + key):
-                assert time.monotonic() < deadline, "the turn's end frame never came"
+                assert time.monotonic() < deadline, "the chat_done frame never came"
                 await asyncio.sleep(0.05)  # flake-ok: polls a frame list another task fills
             wire = "".join(chunks.get(key, []))
 
@@ -275,6 +279,18 @@ def _done_items(events: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]
     ]
 
 
+async def _finished_items(session: aiohttp.ClientSession, url: str) -> list[dict[str, Any]]:
+    """The chat's items once the turn's own rows are among them."""
+    deadline = time.monotonic() + FALLBACK_TIMEOUT_SECS
+    while True:
+        async with session.get(url, params={"order": "asc"}) as read:
+            body = await read.json() if read.status == 200 else {"data": []}
+        if any(item["type"] == "mcp_call" for item in body["data"]):
+            return body["data"]
+        assert time.monotonic() < deadline, f"the turn's items never came: {read.status}"
+        await asyncio.sleep(0.05)  # flake-ok: waits for the turn to end on the gateway
+
+
 @pytest.mark.asyncio
 async def test_a_live_reader_sees_the_tool_call_and_its_approval_before_the_turn_ends(
     gated: tuple[Gateway, Path],
@@ -305,7 +321,8 @@ async def test_a_live_reader_sees_the_tool_call_and_its_approval_before_the_turn
             await asyncio.sleep(0.05)  # flake-ok: polls a list another task fills
         waiting = list(reader.events)
         listed = await asyncio.to_thread(gateway._owner_call, "GET", "/v1/crew/owner/approvals")
-        (approval_id,) = [row["id"] for row in _json(listed, 200, "approvals")["data"]]
+        (row,) = _json(listed, 200, "approvals")["data"]
+        approval_id = row["id"]
         decided = await asyncio.to_thread(
             gateway._owner_call,
             "POST",
@@ -314,6 +331,7 @@ async def test_a_live_reader_sees_the_tool_call_and_its_approval_before_the_turn
         )
         _json(decided, 200, "the owner's answer")
         await asyncio.wait_for(reader.task, FALLBACK_TIMEOUT_SECS)
+        items = await _finished_items(session, _url(gateway, chat).replace("/stream", "/items"))
     await asyncio.to_thread(_dash, gateway, "DELETE", f"/api/chat/slots/{key}")
 
     terminal = ("response.completed", "response.failed", "response.incomplete")
@@ -334,3 +352,21 @@ async def test_a_live_reader_sees_the_tool_call_and_its_approval_before_the_turn
     # The gated engine reports the command and runs nothing.
     assert not target.exists()
     print(json.dumps({"events": len(events), "output": output}))
+
+    # What the engine said, in the stream and on the approval; the items keep a part of it.
+    said = call["crew"]
+    assert said["status"] == "completed", said
+    assert said["input"]["command"] == f"touch {target}" and said["input_truncated"] is False
+    assert approval["crew"]["tool_call_id"] == said["tool_call_id"] == row["crew"]["tool_call_id"]
+    assert approval["crew"]["options"] == row["crew"]["options"] != []
+    assert {option["kind"] for option in row["crew"]["options"]} >= {"allow_once"}
+    assert row["crew"]["chat"] == chat
+    assert events[-1]["response"]["crew"] == {"stop_reason": "end_turn", "message_ids": []}
+    (kept,) = [i for i in items if i["type"] == "mcp_call" and i["crew"]["tool_call_id"]]
+    names = ("tool_call_id", "kind", "status")
+    assert {k: v for k, v in kept["crew"].items() if k != "ts" and v is not None} == {
+        name: said[name] for name in names
+    }
+    print(
+        json.dumps({"call": said, "approval": row["crew"], "end": events[-1]["response"]["crew"]})
+    )

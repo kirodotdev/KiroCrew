@@ -321,7 +321,11 @@ from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
     _close_entry_port,
     _entry_listener_probe,
     _listener_closed_before_arming,
+    _listener_lost,
+    _listener_restored,
     _live_sibling_port,
+    _login_host_lock,
+    _loopback_literal,
     _note_listener_sidecar,
     _reclose_entry_listeners,
     _reconcile_listener_publication,
@@ -329,6 +333,7 @@ from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
     _republish_listener_sidecar,
     _request_listener_lost_exit,
     _secondary_listener_given_up,
+    _sync_login_host,
     _withdraw_listener_sidecar,
     _write_instance_credentials,
     _write_secret_file,
@@ -336,6 +341,7 @@ from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
 from kiro_crew.dashboard.server_runtime.maintenance import (  # noqa: F401
     _kick_connections_warm_scavenge,
     _kick_display_verdicts,
+    _kick_kiro_cli_carry_over,
     _kick_knowledge_orphan_reclaim,
     _kick_local_decision_model,
     _kick_otel_crew_log_subscriber,
@@ -523,6 +529,7 @@ if TYPE_CHECKING:
         SubagentManager,
         TaskRunner,
     )
+    from kiro_crew.dashboard.low_battery_notice import LowBatteryNotifier  # noqa: F401
     from kiro_crew.dashboard.ssm_gate import GateRef as SsmGateRef
     from kiro_crew.dashboard.tailnet_direct import DirectGate, GateRef  # noqa: F401
     from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
@@ -778,6 +785,7 @@ async def start_dashboard(
     schedule_memory_preparation: "Callable[[DashboardState], asyncio.Task[None] | None] | None" = None,
     approval_mode: str | None = None,
     headless: bool = False,
+    gateway_approval_mode: str = "",  # --approval, else agent.approval_mode
 ) -> tuple[web.AppRunner, DashboardState]:
     """Start the dashboard web server.  Returns ``(runner, state)``.
 
@@ -811,6 +819,7 @@ async def start_dashboard(
         slack_client=slack_client,
         owner_id=owner_id,
     )
+    state.gateway_approval_mode = gateway_approval_mode  # a model's workflow start reads it
     # Before anything can serve a request: until _restore_dashboard_sessions has
     # rebuilt the slot set, a list read here would be missing every tab it has
     # not reached yet.
@@ -906,6 +915,9 @@ async def start_dashboard(
         )
     app["kiro_prerequisite_service"] = kiro_prerequisite_service
     state.kiro_prerequisite_service = app["kiro_prerequisite_service"]
+    from kiro_crew.dashboard import usage_limit_refresh
+
+    usage_limit_refresh.bind(state)  # the usage read a Kiro 402 waits for, before any poll
     # LTS build only: the gate starts open on that sign-in and closes if
     # it is lost. The middleware chain installed below reads it.
     from kiro_crew.dashboard.lts_gate_middleware import (
@@ -1458,8 +1470,8 @@ async def start_dashboard(
     _kick_pinned_order_load(state)
     # (No _export_bound_port republish here: the reservation above already
     # exported this same socket's name before the spawn pass — the one
-    # authoritative write on this path. The headless entrypoint, which binds
-    # via _start_site with no reservation step, still exports post-listen.)
+    # authoritative write on this path. The headless entrypoint, which spawns
+    # no app backends before it serves, still exports post-listen.)
     _kick_default_app_installs(state)
     _kick_builtin_adoption_staging(state)
     _kick_interrupted_update_sweep(state)
@@ -1556,7 +1568,7 @@ async def start_dashboard(
     # (no-new-work-on-gateway-boot-path).
     _kick_workflow_initialization(state)
     _kick_connections_warm_scavenge(state)
-    _kick_session_search_index(state)
+    _kick_session_search_index(state, after=state.startup_tabs_rebuilt)
     _kick_config_watch(app, state)
     _kick_local_decision_model(state)
     # Same shape for the knowledge store's writer-locked orphan sweep: it left
@@ -1564,9 +1576,11 @@ async def start_dashboard(
     # worker thread once requests are already being served.
     _kick_knowledge_orphan_reclaim(state)
     # And for the data home's owner-only mode repair, whose walk grows with the
-    # files the user has accumulated.
-    _kick_owner_only_sweep(state)
+    # files the user has accumulated. Both this and the search warm-up walk that
+    # history, so they start once the saved chats are back.
+    _kick_owner_only_sweep(state, after=state.startup_tabs_rebuilt)
     _kick_display_verdicts(state)
+    _kick_kiro_cli_carry_over(state)
     # Bind the crew-log push to this loop and register it with the session emitter,
     # once the listener is serving: installing it imports and builds the publisher,
     # which the crew log's default-on flag would otherwise put in front of the bind.
@@ -1702,10 +1716,6 @@ async def start_dashboard(
         idempotent, so the two paths need no branch between them.
         """
         _clear_override_derived_trust(state, source)
-        # A background job that ran under the grant that just ended stops too.
-        from kiro_crew.dashboard.background_tasks import on_timed_grant_expired
-
-        on_timed_grant_expired(state)
         state.broadcast_ws("yolo_expired", {"source": source})
         state.push_slots_update()
         # Slack notification (prevent GC with background_tasks set)
@@ -1800,6 +1810,12 @@ async def start_dashboard(
     _notice_task = asyncio.create_task(offer_upgrade_notices(state))
     state._background_tasks.add(_notice_task)
     _notice_task.add_done_callback(state._background_tasks.discard)
+
+    # Remove the hosts apps launched once their lifetime passes (``ctx.hosts``); the
+    # first pass waits two minutes, off the boot path.
+    from kiro_crew.dashboard import cloud_app_hosts_sweep
+
+    cloud_app_hosts_sweep.start(state)
 
     # Relaunch agents in non-archived channels. A gateway defers this batch
     # until its restore/open task completes; a standalone dashboard preserves

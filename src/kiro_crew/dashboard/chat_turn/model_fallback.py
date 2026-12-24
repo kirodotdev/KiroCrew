@@ -17,6 +17,7 @@ from kiro_crew.dashboard.chat_utils import (
     payload_for_replay,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.llm_helpers import (
     TURN_FALLBACK_ATTR,
     FallbackState,
@@ -65,6 +66,10 @@ if TYPE_CHECKING:
         _requeue_owed_completion,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
+    from kiro_crew.dashboard.chat_turn.turn_settle import (
+        _decline_context_tokens,
+        _decline_log_fields,
+    )
 
 
 def _app_allocation_kwargs(slot: "_ChatSlot") -> dict[str, str]:
@@ -1243,6 +1248,7 @@ async def _refusal_fallback_retry(turn) -> bool:
     _cand = _resolve_refusal_fallback_target(turn._turn_refusal, turn.client)
     if not _cand:
         return False
+    _context = _decline_context_tokens(turn.client)
     _primary = await _refusal_fallback_swap(slot, turn.client, _cand, session_key=session_key)
     if _primary is None:
         return False
@@ -1352,14 +1358,13 @@ async def _refusal_fallback_retry(turn) -> bool:
         meta={"kind": TRANSIENT_RETRY_KIND},
     )
     logger.warning(
-        "Model refusal for slot %s (category=%s) — %s on "
-        "refusal fallback %r (primary=%r, tool_calls=%d)",
+        "Model refusal for slot %s (category=%s) — %s on refusal fallback %r (tool_calls=%d) %s",
         slot.key,
         _cat or "-",
         "continuing once" if turn._turn_tool_calls > 0 else "retrying once",
         _safe_cand,
-        _safe_primary,
         turn._turn_tool_calls,
+        _decline_log_fields(turn, _primary, _context),
     )
     return True
 
@@ -1623,7 +1628,7 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
                     elif (
                         not _should_suppress_requeue(slot)
                         and not _stop_pressed(turn)
-                        and not bool(getattr(slot, "_pending_steers", None))
+                        and not bool(person_pending_steers(slot))
                         and not _has_user_queued_followup(slot)
                     ):
                         # Snapshot the stop counter, so the drain can drop

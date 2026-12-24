@@ -849,7 +849,8 @@ describe('AppDetailPage — uncovered surfaces', () => {
     }))
     renderDetail()
     await loaded()
-    await waitFor(() => expect(getAppBotGrants).toHaveBeenCalledTimes(1))
+    const card = await screen.findByTestId('app-bot-grants')
+    await waitFor(() => expect(card).toHaveTextContent('not approved'))
     getAppBotGrants.mockResolvedValue({ bots: [], declaredScopes: ['read'], scopes: ['read'] })
     getApp.mockResolvedValue(installedApp({
       manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], bots: ['read'] } },
@@ -857,7 +858,7 @@ describe('AppDetailPage — uncovered surfaces', () => {
     }))
     fireEvent.click(screen.getByRole('button', { name: 'Approve these permissions' }))
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ bots: ['read'] })))
-    await waitFor(() => expect(getAppBotGrants).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(card).not.toHaveTextContent('not approved'))
   })
 
   it('names the per-tool switches, not disabling the app, when held-back agent tools are shown', async () => {
@@ -907,7 +908,7 @@ describe('AppDetailPage — uncovered surfaces', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, {
       api: ['/api/memory'], events: ['log'], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], linkOpenHosts: [], linkOpenFullUrl: [],
-      api: ['/api/memory'], events: ['log'], bots: [], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], composerActions: [], selectionActions: [], workerAutoApprove: [], members: [], unattended: [], slack: [], pods: [], pullRequests: [], reachableByUserSessions: [], desktopCapabilities: [], frameSources: [], browserSites: [], kiroOperations: [], browserRecipes: [], browser: [],
+      api: ['/api/memory'], events: ['log'], bots: [], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], composerActions: [], selectionActions: [], workerAutoApprove: [], members: [], unattended: [], slack: [], pods: [], pullRequests: [], hosts: [], reachableByUserSessions: [], desktopCapabilities: [], frameSources: [], browserSites: [], kiroOperations: [], browserRecipes: [], browser: [],
     }))
     expect(await screen.findByText('Approved: /api/memory, log. The app can use them now.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve new permissions' })).not.toBeInTheDocument()

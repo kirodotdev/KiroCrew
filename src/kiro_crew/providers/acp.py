@@ -21,6 +21,7 @@ from kiro_crew.acp.client import (  # noqa: F401
     AcpAuthRequired,
     AcpClient,
     AcpError,
+    _claude_adapter_honours_setting_sources,
     _is_config_value_rejection,
     advertised_model_ids,
     catalog_row_would_drop,
@@ -179,6 +180,7 @@ class AcpProvider(LLMProvider):
         extra_env: dict[str, str] | None = None,
         acp_backend: str = "",
         harness_pin: str = "",
+        model_pin_scoped_out: str = "",
         effort_per_model: dict[str, str] | None = None,
         unbound_effort: str = "",
         inherited_effort: str = "",
@@ -265,6 +267,10 @@ class AcpProvider(LLMProvider):
         # The Bot pin the factory's selection used (``crewmate_harness.route_pin``),
         # for the runtimes this provider builds.
         self._harness_pin = harness_pin
+        # The caller's pin the factory's selection scoped out as another harness's
+        # model and did not hand on (``acp_model_selection``); kept here because the
+        # kiro runtime path replaces the client below.
+        self._model_pin_scoped_out = model_pin_scoped_out
         # Start-queue exit/entry callbacks, forwarded to BOTH ``runtime.spawn`` calls
         # (the first spawn and the resume-died respawn: the cold-start admission)
         # and to ``runtime.create_session`` on the fresh-session path
@@ -460,6 +466,18 @@ class AcpProvider(LLMProvider):
         return value if isinstance(value, str) else ""
 
     @property
+    def model_pin_scoped_out(self) -> str:
+        """A pin this session's start scoped out as another harness's model, or ``""``.
+
+        The factory's selection records the caller's pin it fell past; a launch
+        that takes its model as an argument (Strands) records one it left off
+        the command line on the client. Read by a sub-agent spawn, which fails
+        rather than run its own pin's fallback.
+        """
+        value = self._model_pin_scoped_out or getattr(self._client, "model_pin_scoped_out", "")
+        return value if isinstance(value, str) else ""
+
+    @property
     def model_pin_partial(self) -> str:
         """The bare model a ``<model>[<effort>]`` pin landed as, or ``""``.
 
@@ -604,7 +622,11 @@ class AcpProvider(LLMProvider):
         from kiro_crew.agent_sdk.backends import known_limitation_issue
 
         backend = str(getattr(self._client, "backend", "") or "")
-        return known_limitation_issue(backend, getattr(self._client, "acp_config_options", None))
+        return known_limitation_issue(
+            backend,
+            getattr(self._client, "acp_config_options", None),
+            str(getattr(self._client, "agent_version", "") or ""),
+        )
 
     @property
     def agent_prompt_upgrade_notice(self) -> str:
@@ -629,10 +651,17 @@ class AcpProvider(LLMProvider):
         return notice if isinstance(notice, str) else ""
 
     @property
-    def engine_fallback_notice(self) -> str:
-        """The notice that this chat runs on kiro-cli because the build default's
-        first move to Kiro Crew's engine failed, else ``""``. Recorded at the start."""
-        notice = getattr(self._client, "kas_engine_fallback_notice", "")
+    def listed_model_notice(self) -> str:
+        """The notice naming the model this claude session took from the user's enforced
+        list because Claude refused the chat's own, else ``""``, as when a pin applied
+        after the start moved the session off it. Kept on the per-chat client, or on the
+        session's harness state on the shared runtime."""
+        shared = getattr(self._client, "_harness_state_text", None)
+        own = getattr(self._client, "listed_model_notice", None)
+        served = self.served_model
+        if callable(shared):
+            return shared("listed_model_notice", served=served)
+        notice = own(served) if callable(own) else ""
         return notice if isinstance(notice, str) else ""
 
     @property
@@ -668,6 +697,24 @@ class AcpProvider(LLMProvider):
             after = started_without_own_notice(failures, notice)
             notice = "\n\n".join(n for n in (notice, after) if n)
         return notice
+
+    @property
+    def withheld_notice_names_refusal(self) -> bool:
+        """Whether a line of ``withheld_credentials_notice`` says a tool, or a setting a
+        tool server needs, was refused or withheld from the agent: as the session start
+        found, or because the start dropped Crew's own servers."""
+        if getattr(self._client, "kas_notice_names_refusal", False) is True:
+            return True
+        # What that property adds to the recorded text is the dropped servers' part.
+        recorded = getattr(self._client, "kas_withheld_credentials_notice", "")
+        return self.withheld_credentials_notice != (recorded if isinstance(recorded, str) else "")
+
+    @property
+    def shell_refused_notice(self) -> str:
+        """The part of that notice saying the agent's own file refuses every shell
+        command, else ``""``. Recorded when the session was created, not on a load."""
+        notice = getattr(self._client, "shell_refused_notice", "")
+        return notice if isinstance(notice, str) else ""
 
     @property
     def zero_tool_ban_notice(self) -> str:
@@ -1195,6 +1242,25 @@ class AcpProvider(LLMProvider):
         if isinstance(client, AcpSessionProvider):
             return bool(client._harness_state_text("project_memory_source"))
         return isinstance(client, AcpClient) and client.loads_project_memory
+
+    @property
+    def user_memory_loaded(self) -> frozenset[str]:
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            process: AcpClient | AcpRuntime = client._runtime
+            stamps = client._harness_state_text("user_memory_stamps")
+            loaded = frozenset(stamps.split("\0")) if stamps else frozenset()
+        elif isinstance(client, AcpClient):
+            process, loaded = client, client.user_memory_loaded
+        else:
+            return frozenset()
+        # A process with folders of its own hidden may not read the files Crew reads, and an
+        # adapter below the floor can bring a Claude Code that loads no user rules.
+        if process._sandbox_hidden_dirs or not _claude_adapter_honours_setting_sources(
+            process._agent_version
+        ):
+            return frozenset()
+        return loaded
 
     @property
     def local_memory_held(self) -> bool | None:

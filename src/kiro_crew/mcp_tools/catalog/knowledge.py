@@ -23,7 +23,8 @@ def schemas() -> list[dict[str, Any]]:
                 "- Asks a factual question AND mentions a topic you know is in "
                 "their knowledge base\n\n"
                 "Do NOT call for: general coding questions, file operations, "
-                "debugging, or any task you can answer from context alone."
+                "debugging, or any task you can answer from context alone. "
+                "Bots also search before redoing research."
             ),
             "inputSchema": {
                 "type": "object",
@@ -45,20 +46,15 @@ def schemas() -> list[dict[str, Any]]:
                         "type": "string",
                         "description": (
                             "Optional source ID to scope keyword/vector seeding "
-                            "to one knowledge source (graph traversal still "
-                            "surfaces cross-source connections). Discover valid "
-                            "IDs with knowledge_list_sources."
+                            "(the graph still crosses sources). Valid IDs: "
+                            "knowledge_list_sources."
                         ),
                     },
                     "namespace": {
                         "type": "string",
                         "description": (
-                            "Optional namespace to scope keyword/vector seeding "
-                            "to documents filed under one organisational label "
-                            "(graph traversal still surfaces cross-namespace "
-                            "connections). This is a relevance filter, not a "
-                            "security boundary. Discover namespaces in the "
-                            "dashboard Knowledge panel; composes with source_id."
+                            "Optional namespace for keyword/vector seeding; a "
+                            "relevance filter, not a security boundary."
                         ),
                     },
                 },
@@ -84,26 +80,26 @@ def schemas() -> list[dict[str, Any]]:
         {
             "name": "knowledge_add_document",
             "description": (
-                "Add a document you have READ during this task to the user's "
-                "knowledge library, so it stays searchable later. Use it for a "
+                "Add a document you have READ during this task to the "
+                "knowledge library. Use it for a "
                 "document that turned out to be load-bearing -- a design doc, "
                 "spec, RFC, runbook, or wiki page that explains intent, a "
                 "decision, or how something works, and that you would want to "
-                "find again in a future session.\n\n"
-                "It works only when the operator turned on "
-                "knowledge.auto_add_documents (off by default). A refusal naming "
+                "find again.\n\n"
+                "It needs knowledge.auto_add_documents (off by default), except "
+                "for a bot with its own library. A refusal naming "
                 "that key means it is off: tell the user, do not retry.\n\n"
                 "Pass the document TEXT you already have as `content` -- this tool "
-                "never opens files, so read the document with your own tools first, "
-                "then hand over the text. Also pass where it came from as "
-                "`source_uri` (the path or URL you read it from): that is what tells "
+                "never opens files, so read the document first. "
+                "Also pass where it came from as `source_uri`: that is what tells "
                 'two documents apart, so a second "README" does not silently '
                 "replace the first. Adding the same document twice is harmless: "
-                "identical content is refused, not duplicated.\n\n"
+                "identical content is refused.\n\n"
                 "Do NOT add: source code, agent instruction files (AGENTS.md, "
                 "SKILL.md), generated or machine-readable files, chat transcripts, "
-                "your own notes and summaries, or a page you only skimmed. When in "
-                "doubt, skip it -- a polluted library makes every future search "
+                "your own notes and summaries (a bot's SOPs and retros are fine), "
+                "or a page you only skimmed. When in "
+                "doubt, skip it -- a polluted library makes every search "
                 "worse."
             ),
             "inputSchema": {
@@ -111,13 +107,11 @@ def schemas() -> list[dict[str, Any]]:
                 "properties": {
                     "title": {
                         "type": "string",
-                        "description": (
-                            "Human-readable document title, as the user would " "recognise it."
-                        ),
+                        "description": "Document title, as the user would recognise it.",
                     },
                     "content": {
                         "type": "string",
-                        "description": "The document text, as you already have it.",
+                        "description": "The document text.",
                     },
                     "reason": {
                         "type": "string",
@@ -129,18 +123,30 @@ def schemas() -> list[dict[str, Any]]:
                     "source_uri": {
                         "type": "string",
                         "description": (
-                            "Where you read this document from -- a file path, "
-                            "URL, or any stable handle. This is the document's "
-                            "identity: re-adding the same source_uri replaces that "
-                            "document, and two documents with different URIs stay "
-                            "separate even when their titles match. Nothing here "
-                            "is opened or fetched -- it is only stored as a label. "
-                            "Required: without it two documents sharing a title "
-                            "would overwrite each other."
+                            "Where you read it: a path, URL or stable handle. It is "
+                            "the document's identity (the same source_uri replaces "
+                            "that document); it is only stored, never opened."
                         ),
                     },
                 },
                 "required": ["title", "content", "source_uri"],
+            },
+        },
+        {
+            "name": "knowledge_remove_source",
+            "description": (
+                "Remove a source knowledge_list_sources marks [this bot only], "
+                "when the user asks."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source_id": {
+                        "type": "string",
+                        "description": "Id from knowledge_list_sources.",
+                    },
+                },
+                "required": ["source_id"],
             },
         },
         {

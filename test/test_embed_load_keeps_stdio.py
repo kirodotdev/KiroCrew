@@ -344,6 +344,7 @@ def test_the_quiet_block_leaves_the_streams_and_their_descriptors_alone(binding)
 _ALLOWED_REDIRECTS: dict[str, tuple[int, str]] = {
     "_bootstrap.py": (2, "a stream whose writes fail anyway: it discards nothing; then exit 141"),
     "_process_group_supervisor.py": (1, "a forked child, before it execs ps"),
+    "_spawn_exec_shim.py": (3, "a forked group anchor, before it execs cat"),
     "_vendor/llama_cpp/_utils.py": (
         8,
         "upstream's suppress_stdout_stderr; embeddings_native replaces its enter and"
@@ -371,6 +372,11 @@ _ALLOWED_REDIRECTS: dict[str, tuple[int, str]] = {
     "desktop_stdio.py": (1, "first call of an entry point, when the desktop shell names a log"),
     "embeddings_child.py": (4, "first statements of a child's entry point"),
     "pod/cli.py": (1, "`pod prune --json`, a one-shot command; the lines are re-printed"),
+    "pod/detached.py": (
+        2,
+        "the detached pod boot's last step before it execs the gateway: fds 1 and 2 go"
+        " to the pod's own gateway.log, which that gateway rotates; never in the host gateway",
+    ),
     "recall_pool.py": (4, "first statements of a child's entry point"),
     "sandbox_pin_scan_child.py": (2, "first statements of a child's entry point"),
 }

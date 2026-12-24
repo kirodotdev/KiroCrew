@@ -246,6 +246,8 @@ jobs:
               - 'website/electron/runtime/update/**'
               # Loaded by both update lanes: the pre-swap stop's refusal code.
               - 'website/electron/gateway-stop.js'
+              # gateway-stop.js loads it to ask over the gateway's unix socket.
+              - 'website/electron/gateway-socket.js'
               # Loaded by the feed lane: a Restart now is a relaunch, not a Quit.
               - 'website/electron/relaunch-intent.js'
               # gateway-stop.js loads it to pick the shutdown secret.
@@ -992,7 +994,7 @@ jobs:
   # would skip every heavy job behind a green gate.
   #
   # The AI review hold is a step of this job (off unless CI_AI_BLOCK_HOLD is
-  # set). The two blocking line reviewers (Opus 5.5 Review, GPT 6.1 Review) run
+  # set). The two blocking line reviewers (Opus 5.5 Review, GPT 6.2 Review) run
   # in their own workflows and usually publish a verdict before the lint jobs
   # finish. A head one of them BLOCKed is replaced by a new push, so the heavy
   # jobs that start on it test a commit nobody will merge. The hold reads the
@@ -1763,10 +1765,10 @@ jobs:
         run: |
           set -euo pipefail
           echo "::remove-matcher owner=python::"
-          # Worker count as in Backend Tests: one per 2 GiB after 2 GiB for the
-          # host, capped at the core count.
+          # Worker count as in Backend Tests: one per 2.5 GiB after 2 GiB for
+          # the host, capped at the core count.
           mem_mib=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
-          by_mem=$(( (mem_mib - 2048) / 2048 ))
+          by_mem=$(( (mem_mib - 2048) / 2560 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
@@ -2065,13 +2067,15 @@ jobs:
           # An explicit worker count, like the macOS lane's `-n 2`, instead of the
           # xdist budget: that budget reserves 5 GiB a worker for a FULL-suite
           # collection (at 3 GiB it granted a file shard 4 of the fleet runner's 8 cores).
-          # Sized from this shard's own measurement instead: at 8 workers the
-          # heaviest shard peaked at 15,050 of 15,738 MiB (~1.8 GiB a worker), so
-          # one worker per 2 GiB after 2 GiB for the host, capped at the core
-          # count: 6 on the 15 GiB fleet runner, 4 on a 4-core hosted runner.
+          # Sized from the shards' own measurement instead: at 6 workers the
+          # heaviest shard (6) peaked at 14,695-15,101 of 15,738 MiB on pull
+          # requests (~2.3 GiB a worker), and with that little left the host
+          # stalled every worker at once and killed one. So one worker
+          # per 2.5 GiB after 2 GiB for the host, capped at the core count: 5 on
+          # the 15 GiB fleet runner, 4 on a 4-core hosted runner.
           # The step prints its peak memory after the run.
           mem_mib=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
-          by_mem=$(( (mem_mib - 2048) / 2048 ))
+          by_mem=$(( (mem_mib - 2048) / 2560 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
@@ -2681,7 +2685,7 @@ jobs:
             if [ "${#GATES[@]}" -gt 0 ]; then
               printf '%s\n' ${GATES[@]+"${GATES[@]}"} > "$RUNNER_TEMP/leaf-gates.txt"
               echo "::group::leaf corpus gates (${#GATES[@]} file(s), shard ${{ matrix.group }}/$SHARD_COUNT)"
-              python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
+              python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not real_venv" \
                 --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
                 --file-shard-targets="$RUNNER_TEMP/leaf-gates.txt" \
                 --file-shard-targets-sha256="$LEAF_GATES_SHA256"
@@ -2692,13 +2696,13 @@ jobs:
             fi
             for pass in $(seq 1 "$LEAF_REPEAT"); do
               echo "::group::leaf changed files, pass $pass/$LEAF_REPEAT"
-              python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" ${CHANGED[@]+"${CHANGED[@]}"}
+              python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not real_venv" ${CHANGED[@]+"${CHANGED[@]}"}
               echo "::endgroup::"
             done
             exit 0
           fi
           if [ "$REDUCED" = "true" ]; then
-            python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
+            python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not real_venv" \
               --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
               --file-shard-targets="$TARGETS_FILE" \
               --file-shard-targets-sha256="$REDUCED_SHA256"
@@ -2707,14 +2711,16 @@ jobs:
           python -m pytest -p scripts.ci_pytest_progress -p scripts.ci_file_shards -p scripts.ci_main_red_skip \
             -p scripts.ci_shard_retry \
             --ci-progress-dir="$RUNNER_TEMP/pytest-progress" \
-            -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv and not static_scan" \
+            -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not real_venv and not static_scan" \
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
             --file-shard-pins scripts/ci_file_shard_pins_windows.txt
         # The full-suite run deselects `static_scan` (test/static-scan-tests.txt): a test
         # that reads the checkout as text gives Linux's verdict here too, and Linux runs it.
         # The reduced and leaf runs above keep it. They hold only a PR's own files, so a
         # shard of them could be left with nothing to run, and pytest's exit 5 would fail it.
-        # Ordinary shards plus backend-test-ipv6 retain every Windows test.
+        # These shards run the native IPv6 cases too (`ipv6_required`): every Windows runner
+        # has `::1`, and the platform_compat cases bind it with no skip guard, so one without
+        # it fails.
         # Windows has no namespace sandbox, so `userns_available()` is False and every
         # sandbox-dependent test skips. Residual POSIX assumptions in
         # test_dogfood_learnings / test_pr_watchers stay tracked as node ids in
@@ -2764,35 +2770,23 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Native IPv6 loopback is required here, not enabled on the shared fleet.
-  # Keep both OS contracts, including Windows' real IPv6 listener discovery.
+  # Native IPv6 loopback is required here, and the fleet's Linux containers are not
+  # relied on for it, so this Linux lane stays off the fleet. The Windows shards run
+  # the same marked cases themselves.
   #
-  # Both destinations below must therefore supply IPv6 loopback, the larger
-  # runners included. That is not taken on trust: the required cases bind `::1`
-  # with no skip guard and the step asserts a fixed case count with no skips, so
-  # a runner without it REDS this lane rather than passing a weaker check. If
-  # that ever happens on the Windows leg, the fix is to drop the Windows arm
-  # from the expression below, not to relax the assertion.
+  # Both destinations below must therefore supply IPv6 loopback. That is not taken on
+  # trust: the step asserts a fixed case count with only the Windows-only case skipped,
+  # so a runner without it REDS this lane rather than passing a weaker check. The step
+  # names its files: a marked test in a new file must be added there, or no Linux job
+  # runs it.
   backend-test-ipv6:
-    name: Backend Tests (IPv6, ${{ matrix.os }})
+    # The name keeps its `ubuntu-latest`: tools and past runs know the check by it.
+    name: Backend Tests (IPv6, ubuntu-latest)
     needs: [changes, await-fast-gate, lint-gate]
     if: ${{ !cancelled() && needs.lint-gate.result == 'success' }}
-    # Keep matrix.os stable: the check name and the artifact names use it, so
-    # the destination is resolved per leg here instead. Each leg takes its own
-    # platform's larger-runner group, off the enterprise-shared standard pool,
-    # in this repository only -- a fork cannot reach an organization group, so
-    # the inner `||` keeps it on the hosted image. Both definitions are 4 vCPU
-    # and 16 GB, the same as the images they replace, so only queue position
-    # moves. Each by its own LABEL: a bare `group:` dispatches to any member,
-    # and the two platforms live in two groups precisely so neither leg can
-    # land on the other's runner.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest') || matrix.os == 'windows-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' || 'windows-latest') || matrix.os }}
+    # A fork cannot reach an organization runner group, so it keeps the hosted image.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     timeout-minutes: 15
-    strategy:
-      max-parallel: 4
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
     env:
       KIROCREW_TMP_RESIDUE_STRICT: "1"
     defaults:
@@ -2823,7 +2817,7 @@ jobs:
         run: |
           echo "::remove-matcher owner=python::"
           COVERAGE=(--no-cov)
-          if [ "$RUNNER_OS" = "Linux" ] && [ "$ONLY_FRONTEND" != "true" ] && [ "$LEAF_TESTS" != "true" ]; then
+          if [ "$ONLY_FRONTEND" != "true" ] && [ "$LEAF_TESTS" != "true" ]; then
             COVERAGE=(--cov=kiro_crew
               --cov=src/kiro_crew/crew_packaging)
             # The same coverage core as the Linux shards, whose data this lane's
@@ -2840,6 +2834,7 @@ jobs:
             python -m pytest -q -n0 --timeout=120 -m ipv6_required \
               ${COVERAGE[@]+"${COVERAGE[@]}"} --junitxml="$RUNNER_TEMP/ipv6.xml" \
               test/test_platform_compat.py test/test_platform_compat_listening_ports.py \
+              test/test_connections_oauth_relay.py \
               2>&1 | tee "$COVERAGE_LOG"
             if [ "${COVERAGE[0]}" != "--no-cov" ]; then
               python scripts/ci/coverage_core.py check "$COVERAGE_LOG"
@@ -2851,22 +2846,20 @@ jobs:
 
           report = Path(os.environ["RUNNER_TEMP"]) / "ipv6.xml"
           cases = ElementTree.parse(report).findall(".//testcase")
-          assert len(cases) == 2, f"Expected two native IPv6 cases, got {len(cases)}"
+          assert len(cases) == 3, f"Expected three native IPv6 cases, got {len(cases)}"
           skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
-          expected_skips = [] if os.environ["RUNNER_OS"] == "Windows" else [
-              "test_windows_finds_real_ipv6_loopback_listener"
-          ]
+          expected_skips = ["test_windows_finds_real_ipv6_loopback_listener"]
           assert skipped == expected_skips, f"Unexpected IPv6 skips: {skipped}"
           assert not any(case.find("failure") is not None or case.find("error") is not None for case in cases)
           PY
           done
       - name: Stage IPv6 coverage data
-        if: runner.os == 'Linux' && needs.changes.outputs.only_frontend != 'true' && needs.changes.outputs.leaf_tests != 'true'
+        if: needs.changes.outputs.only_frontend != 'true' && needs.changes.outputs.leaf_tests != 'true'
         run: |
           test -f .coverage || { echo "::error::IPv6 lane produced no coverage data"; exit 1; }
           mv .coverage .coverage.ipv6
       - name: Upload IPv6 coverage
-        if: runner.os == 'Linux' && needs.changes.outputs.only_frontend != 'true' && needs.changes.outputs.leaf_tests != 'true'
+        if: needs.changes.outputs.only_frontend != 'true' && needs.changes.outputs.leaf_tests != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: coverage-ipv6
@@ -3331,10 +3324,10 @@ jobs:
   # The leaf-test path (LEAF_REPEAT loop) already repeats changed test files
   # on leaf PRs (test-only, modify-only diffs).  This job closes the gap for
   # non-leaf PRs -- where source changes land alongside new or modified test
-  # files -- by running those test files LEAF_REPEAT times on both hosted
-  # platforms.  GitHub-hosted runners only: the CodeBuild fleet is saturated
-  # by the eight-shard backend-test matrix.  Each leg's hosted runner is its
-  # own platform's larger-runner group rather than the enterprise-shared
+  # files -- by running those test files LEAF_REPEAT times on Linux and on
+  # Windows.  Each leg takes the CodeBuild fleet when `changes` admitted the
+  # run and the pull request changes fewer than 100 files.  Otherwise it takes
+  # its own platform's larger-runner group rather than the enterprise-shared
   # standard pool; a fork cannot reach an organization group and stays
   # standard.
   new-test-stability:
@@ -3346,10 +3339,16 @@ jobs:
       && needs.lint-gate.result == 'success'
       && needs.changes.outputs.leaf_tests != 'true' }}
     # Keep matrix.os stable: the check name uses it, and each leg's
-    # pytest_timeout is keyed to it. Resolve the destination per leg instead,
-    # each leg on its own platform's larger-runner group by LABEL, hosted in a
-    # fork that cannot reach an organization group.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest') || matrix.os == 'windows-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' || 'windows-latest') || matrix.os }}
+    # pytest_timeout is keyed to it. Resolve the destination per leg instead:
+    # the fleet, then each leg's own platform's larger-runner group by LABEL,
+    # hosted in a fork that cannot reach an organization group.
+    #
+    # The file bound is the fleet's own cap. A CodeBuild project ends every build
+    # at its 60-minute timeout, whatever `timeout-minutes` says, and this job's
+    # length follows the pull request's test files: about 400 of them need about
+    # 96 minutes on Windows (below). At that rate fewer than 100 changed files
+    # need under 25; a larger pull request keeps the group and its longer limit.
+    runs-on: ${{ github.event.pull_request.changed_files < 100 && (matrix.os == 'ubuntu-latest' && startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || matrix.os == 'windows-latest' && startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && format('codebuild-kirocrew-gha-windows-{0}-{1} instance-size:large', github.run_id, github.run_attempt)) || matrix.os == 'ubuntu-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest') || matrix.os == 'windows-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' || 'windows-latest') || matrix.os }}
     # The job runs three passes. On a PR modifying about 400 test files one
     # Windows pass took about 32 minutes (about 18 of them collecting), and one
     # Ubuntu pass on a slow runner took 22-24 minutes (about 15 of them
@@ -3369,6 +3368,11 @@ jobs:
     env:
       KIROCREW_TMP_RESIDUE_STRICT: "1"
       LEAF_REPEAT: "3"
+    # Linux tests run unprivileged through ci-shell, as in backend-test. The
+    # steps before the hand-over name bash themselves.
+    defaults:
+      run:
+        shell: ${{ matrix.os == 'ubuntu-latest' && '/usr/local/bin/ci-shell {0}' || 'bash' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3380,6 +3384,10 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
+      - uses: ./.github/actions/setup-windows-tests
+        if: runner.os == 'Windows'
+
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -3392,7 +3400,13 @@ jobs:
             setup.cfg
 
       - name: Install dependencies
+        shell: bash
         run: uv pip install --system -e ".[voice,desktop]" --group dev
+
+      - name: Verify Windows test prerequisites
+        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+        shell: bash
+        run: python .github/actions/setup-windows-tests/probe.py
 
       - name: Select test files to repeat
         id: scope
@@ -3418,12 +3432,16 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # After the scope step, which reads git and writes GITHUB_OUTPUT as the
+      # runner's own user.
+      - uses: ./.github/actions/run-as-runner
+        if: runner.os == 'Linux' && steps.scope.outputs.skip != 'true'
+
       - name: Run test files ${{ env.LEAF_REPEAT }}x (stability check)
         if: steps.scope.outputs.skip != 'true'
         env:
           PYTHONPATH: ${{ github.workspace }}
           TARGETS_FILE: ${{ runner.temp }}/stability-targets.txt
-        shell: bash
         run: |
           set -euo pipefail
           echo "::remove-matcher owner=python::"
@@ -3436,8 +3454,13 @@ jobs:
             rc=0
             # pytest walks test/ once per file argument; the plugin skips that
             # sibling walk and keeps the same node ids in the same order
-            # (scripts/explicit_file_targets.py).
+            # (scripts/explicit_file_targets.py). The progress recorder prints
+            # CI_PROGRESS lines to the live log (at most one per 30 s, naming
+            # the last finished test), so a pass whose runner is lost mid-step
+            # leaves a trace of how far it got. No later step runs on a lost
+            # runner, so its JSONL files are not uploaded.
             pytest -p scripts.explicit_file_targets -q -n auto --timeout=${{ matrix.pytest_timeout }} --no-cov -m "not ipv6_required and not real_venv" \
+              -p scripts.ci_pytest_progress --ci-progress-dir="$RUNNER_TEMP/pytest-progress" \
               --max-worker-restart=0 \
               ${TARGETS[@]+"${TARGETS[@]}"} || rc=$?
             echo "::endgroup::"
@@ -3573,6 +3596,7 @@ jobs:
             test/test_connected_computers_real_sandbox.py \
             test/test_sandbox_git_control_real_sandbox.py \
             test/test_sandbox_kiro_hook_links_real_sandbox.py \
+            test/test_sandbox_permission_rules_seal.py \
             test/test_scratch_root_seal_real_sandbox.py \
             test/test_scratch_root_seal_locked_flags_real_sandbox.py \
             test/test_sandbox_launcher_ssh_includes_real_sandbox.py \
@@ -4029,6 +4053,7 @@ jobs:
             test/test_codex_session_mcp.py \
             test/test_codex_chat_runtime_sharing_real.py \
             test/test_codex_session_mcp_approval.py \
+            test/test_codex_session_mcp_tool_annotations.py \
             test/test_codex_inner_sandbox_approval.py \
             test/test_opencode_session_mcp.py \
             test/test_per_tool_mcp_deny_single_binary.py \
@@ -6273,19 +6298,21 @@ jobs:
   # stay under the 120 s per-test timeout on a loaded CodeBuild shard.
   # This job runs the one real-subprocess test
   # (TestBuildChildEnvironment.test_build_and_verify_a_real_shadow_venv)
-  # on a plain ubuntu-latest runner -- no file-sharding, no shard contention --
+  # on a runner of its own -- no file-sharding, no shard contention --
   # behind KIROCREW_REAL_VENV_TESTS=1, with a 300 s per-test cap that is safely
-  # above the 120 s venv-create timeout even on a slow runner.
+  # above the 120 s venv-create timeout even on a slow runner. The runner is the
+  # default Linux fleet when `changes` admitted the run, else ubuntu-latest.
   wheel-engine-real-venv:
     name: Wheel Engine (real venv build)
     needs: [changes, await-fast-gate, lint-gate]
     if: ${{ !cancelled() && needs.lint-gate.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ startsWith(needs.changes.outputs.linux_runner, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -6297,7 +6324,11 @@ jobs:
             setup.cfg
       - name: Install dependencies
         run: uv pip install --system -e ".[voice,desktop]" --group dev
+      # The test starts the venv's Python in a child with LD_LIBRARY_PATH
+      # dropped; this action registers the tool cache's libpython for it.
+      - uses: ./.github/actions/run-as-runner
       - name: Run real venv build test
+        shell: /usr/local/bin/ci-shell {0}
         run: |
           echo "::remove-matcher owner=python::"
           python -m pytest -v -n0 --no-cov --timeout=300 -m real_venv \

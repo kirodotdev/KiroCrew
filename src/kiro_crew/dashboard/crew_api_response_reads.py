@@ -14,12 +14,17 @@ What these routes serve:
   owner_only`` before anything is read.
 * ``GET /v1/responses/{response_id}``: the ``Response`` the turn was answered with.
   With ``stream=true`` it sends the turn's stream events again and closes;
-  ``starting_after=N`` leaves out the events up to sequence number N. No event is
+  ``starting_after=N`` leaves out the events up to sequence number N; it is never an
+  empty stream (:func:`_resumed`): N at the last event sends that event alone, and N
+  past it, a cursor the live stream gave after a tool call, sends the whole stream
+  again from ``response.created``. No event is
   kept: they are made again from the ``Response`` and, for a turn that was answered
   as a stream, the text of each delta that stream sent, so they come out the same,
   number for number. A turn answered as JSON gets the events of its ``Response``.
   A turn still running reads ``in_progress`` with no output, and its stream is its
   two opening events: the rest of a running stream cannot be followed from here.
+  ``starting_after`` is read against those two by the same rule, so a cursor taken
+  at a tool item of the live stream gets both again.
 * ``GET /v1/responses/{response_id}/input_items``: the turn's input items, paged by
   ``after``, ``limit`` and ``order``. ``instructions`` is not an input item.
 
@@ -44,7 +49,10 @@ from typing import Any, Final, TypeVar
 from aiohttp import web
 
 from kiro_crew.dashboard.chat_handlers import write_sse_or_abort
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import (
+    OWNER_ONLY_PUBLIC_ROUTES,
+    app_credential_refusal_for,
+)
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
     OWNER,
@@ -103,6 +111,9 @@ class _NotScheduled(Exception):
 _READS_ANY: Final = ("conversations:read", "responses:write")
 _SCHEDULES_SCOPE: Final = "schedules:manage"
 _SCHEDULES_ENTITLEMENT: Final = "schedules.manage"
+
+#: The scopes ``POST /v1/responses`` asks an app credential for, asked again of a retry.
+_STARTS_A_TURN: Final = frozenset({"responses:write", "bots:chat"})
 
 
 def _unreadable(request: web.Request) -> web.Response:
@@ -179,6 +190,7 @@ async def _find(
     named: str | None = None,
     caller: Caller = OWNER,
     scheduled_only: bool = False,
+    audited: bool = True,
 ) -> _Built | None:
     """What *build* makes of the turn the path names, or ``None`` when it names none.
 
@@ -197,7 +209,8 @@ async def _find(
     *named* is the turn to read when the path names none (:func:`replay_turn`), and
     *caller* is whose turn it must be: a turn of another caller reads as absent.
     With *scheduled_only*, a turn of *caller* that no schedule's run started raises
-    :class:`_NotScheduled`.
+    :class:`_NotScheduled`. *audited* false leaves the row of a finished read to a caller
+    that judges the credential again first.
     """
     store: ResponseStore = request.app[STORE_KEY]
     response_id = request.match_info["response_id"] if named is None else named
@@ -247,7 +260,8 @@ async def _find(
             exc.filename or "the records directory",
         )
         raise _Unreadable from None
-    await _audit(request, operation, response_id, built is not None)
+    if audited:
+        await _audit(request, operation, response_id, built is not None)
     return built
 
 
@@ -304,6 +318,28 @@ def _redacted(found: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _resumed(events: list[dict[str, Any]], after: int | None) -> list[dict[str, Any]]:
+    """The *events* of a turn, sent to a reader that read up to *after*: all of a turn
+    that ended, or the opening of one still running (``response.created`` and
+    ``response.in_progress``).
+
+    Never an empty stream, and never one without its last event. A cursor the events
+    pass leaves out the events up to it. A cursor at the last event is sent that event
+    alone. A cursor past it was taken after the live stream sent a tool call, an
+    approval or the end of a run of text (``crew_api_response_stream.TOOL_SEQUENCE_START``),
+    which the record does not keep: the reader is sent the whole stream again, from
+    ``response.created``.
+    """
+    if after is None:
+        return events
+    last = events[-1]["sequence_number"]
+    if after > last:
+        return events
+    if after == last:
+        return events[-1:]
+    return [event for event in events if event["sequence_number"] > after]
+
+
 async def _replay(request: web.Request, frames: list[bytes]) -> web.StreamResponse:
     resp = web.StreamResponse()
     resp.content_type = "text/event-stream"
@@ -336,13 +372,13 @@ async def _read(request: web.Request) -> web.StreamResponse:
         if not stream:
             return found["response"]
         if found["running"]:
-            events = opening(found["response"])
+            # The same restart rule as a turn that ended: a cursor the live stream
+            # gave at a tool item, while the turn still runs, gets its opening again.
+            events = _resumed(opening(found["response"]), after)
         else:
-            events = rebuilt(found["response"], found["stream"])
+            events = _resumed(rebuilt(found["response"], found["stream"]), after)
         # Every frame is made before the stream's headers leave.
-        return [
-            encode(event) for event in events if after is None or event["sequence_number"] > after
-        ]
+        return [encode(event) for event in events]
 
     credential = request.get(CREDENTIAL_KEY)
     scheduled_only = credential is not None and not any(map(credential.allows, _READS_ANY))
@@ -392,23 +428,35 @@ async def replay_turn(
     kept, and ``crew_api_idempotency`` answers that the first result is gone. A record
     that cannot be read now raises ``ResultUnreadable``: the record is still there, so
     the key is answered ``503`` as the read route answers it. A turn still running is
-    never replayed: the key's claim holds until the request that runs it ends. An app
-    credential is answered its own grant's turn only, as its keys are its grant's.
+    found only once its request answered: a background turn, whose key's claim ends
+    with its ``queued`` answer. It is answered as JSON as it reads now. An app
+    credential is answered its own grant's turn only, as its keys are its grant's, and
+    is judged again after the read: one that would not be let in now is answered its
+    refusal, which tells nothing of the turn, and the read has no ``allowed`` row.
     """
+    operation = OWNER_ONLY_PUBLIC_ROUTES[READ_PATH]
 
     def answer(found: dict[str, Any]) -> dict[str, Any] | list[bytes] | None:
         if found["running"]:
-            return None
+            # A stream is never a background turn's, so its claim still holds.
+            return None if stream else found["response"]
         if not stream:
             return found["response"]
         return [encode(event) for event in rebuilt(found["response"], found["stream"])]
 
     try:
         built = await _find(
-            request, OWNER_ONLY_PUBLIC_ROUTES[READ_PATH], answer, response_id, caller_of(request)
+            request, operation, answer, response_id, caller_of(request), audited=False
         )
+        unreadable = False
     except _Unreadable:
-        raise ResultUnreadable from None
+        built, unreadable = None, True
+    denied = await app_credential_refusal_for(request, _STARTS_A_TURN)
+    if denied is not None:
+        return denied
+    if unreadable:
+        raise ResultUnreadable
+    await _audit(request, operation, response_id, built is not None)
     if built is None:
         return None
     if isinstance(built, list):

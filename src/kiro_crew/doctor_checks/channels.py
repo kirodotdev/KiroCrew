@@ -20,6 +20,31 @@ if TYPE_CHECKING:
 # installs it stay in that one table.
 _SDK_PACKAGE_NAMES: dict[str, str] = {"teams": "PyJWT", "feishu": "lark-oapi"}
 
+# The config field each roster channel admits senders from. Empty, the gateway
+# starts the channel and rejects every message (fail closed), and the channel's
+# ``GET /api/<channel>/config`` answers ``configured: false``, so Settings shows
+# it as needing setup. Discord's section reports the same state for Discord.
+_SENDER_ALLOW_LISTS: dict[str, str] = {
+    "telegram": "allowed_user_ids",
+    "teams": "allowed_emails",
+    "webex": "allowed_emails",
+    "feishu": "allowed_open_ids",
+    "imessage": "allowed_handles",
+}
+
+
+def _sender_allow_list_empty(cfg: object, channel: str) -> bool:
+    """Whether *channel*'s sender allow-list is a list with nothing on it.
+
+    Only a list counts, as the loader builds it: a value of any other shape is
+    left to the gateway's own warning rather than read as empty here.
+    """
+    attr = _SENDER_ALLOW_LISTS.get(channel)
+    if attr is None:
+        return False
+    value = getattr(getattr(cfg, channel, None), attr, None)
+    return isinstance(value, (list, tuple)) and not value
+
 
 def _print_sdk_fix(command: str) -> None:
     """Say how to add a channel's missing SDK, given its install *command*.
@@ -280,15 +305,28 @@ def _doctor_whatsapp(cfg: KiroCrewConfig, issues: list[str]) -> None:
     present, refused = render._probe_file(store)
     # The store exists from the first gateway start, before any pairing.
     paired = store_has_paired_device(store) if present else False
+    # Every agent sandbox hides ``whatsapp/``: macOS refuses the ``stat``, while
+    # Linux binds one of its stand-ins over the folder, so the store reads as
+    # absent. Only that stand-in makes an absent store prove nothing, and the
+    # vault's check already tells it from a plain folder or a mount of the
+    # operator's own; with no mount list to read it counts a confined Linux
+    # process as masked.
+    masked = False
+    if not present and refused is None:
+        # Through the cron script facade, the import path its owner module names.
+        from kiro_crew.cron_script import _vault_is_masked
+
+        masked = _vault_is_masked(store.parent)
     if paired:
         print(f"  session:     ✅ paired session store at {store}")
-    elif refused is not None:
-        # Not an issue: every agent sandbox hides ``whatsapp/``, so the doctor an
-        # agent runs cannot see a store that is there.
-        print(
-            "  session:     ⚠  could not check the session store "
-            f"({refused.strerror or type(refused).__name__})"
+    elif refused is not None or masked:
+        # Not an issue: the doctor an agent runs cannot see a store that is there.
+        reason = (
+            (refused.strerror or type(refused).__name__)
+            if refused is not None
+            else "hidden from this shell"
         )
+        print(f"  session:     ⚠  could not check the session store ({reason})")
         print(f"               Store: {store}")
         render._print_wrapped(
             "If this shell runs inside an agent sandbox, the sandbox hides the WhatsApp "
@@ -381,7 +419,8 @@ def _doctor_other_channels(
     tool whose whole job is telling them what is wrong. Readiness is derived from
     descriptor data, so the next channel is covered by adding its descriptor.
     Readiness is config-only, so a channel whose gateway also needs an optional
-    SDK is probed here before it is reported as fine.
+    SDK is probed here whatever its config says, and a ready channel whose sender
+    allow-list is empty is reported as failing rather than fine.
     """
     print("\nOther Channels")
     try:
@@ -407,18 +446,29 @@ def _doctor_other_channels(
             continue
         name = row.channel_type
         # The same probe Settings' optional-SDK card uses: a find_spec lookup
-        # (never an import), and a command only where pip can install.
-        installed, _supported, command = (
-            _channel_sdk_status(name) if row.ready else (True, False, "")
-        )
+        # (never an import), and a command only where pip can install. Probed
+        # whatever the config says, as that card is, so a channel missing both
+        # its SDK and a credential names both in one run.
+        installed, _supported, command = _channel_sdk_status(name)
         if not installed:
             package = _SDK_PACKAGE_NAMES.get(name, f"the {name} SDK")
             print(f"  {name + ':':12} ❌ enabled, but {package} is not installed,")
             print("               so the channel cannot start")
             _print_sdk_fix(command)
             issues.append(f"{name}: {package} not installed")
-        elif row.ready:
-            print(f"  {name + ':':12} ✅ enabled, credentials present")
+        if row.ready:
+            if name == "imessage" and not cli_doctor.platform_compat.IS_MACOS:
+                print("  imessage:    ❌ iMessage requires macOS with Messages signed in")
+                issues.append("imessage: requires macOS with Messages signed in")
+            elif installed and _sender_allow_list_empty(cfg, name):
+                attr = _SENDER_ALLOW_LISTS[name]
+                print(f"  {name + ':':12} ❌ enabled, but {name}.{attr} is empty,")
+                print("               so EVERY message is denied")
+                # No restart: the channel's dispatcher applies a saved list live.
+                print("               Fix: add yourself under Settings > Messaging Channels")
+                issues.append(f"{name}: empty {attr} denies every message")
+            elif installed:
+                print(f"  {name + ':':12} ✅ enabled, credentials present")
         else:
             # Credentials and required config are reported separately because they
             # live in different places: a secret belongs in .env, a non-secret like

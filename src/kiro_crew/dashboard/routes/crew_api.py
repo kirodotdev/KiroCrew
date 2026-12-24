@@ -50,9 +50,13 @@ own grant created (``crew_api_artifacts``). ``PATCH`` and ``DELETE`` of one arti
 its ``/versions`` keep that rule (``crew_api_artifact_changes``), and so do its
 ``/comments`` (``crew_api_artifact_comments``). ``/v1/crew/chats`` lists the user's
 dashboard chats as metadata to the machine owner and to an app credential whose grant
-holds the chat list scope (``crew_api_chats``), and
+holds the chat list scope (``crew_api_chats``), and creates one for the machine owner
+alone (``crew_api_chat_create``).
 ``/v1/crew/chats/{chat_id}/items`` reads one listed chat's finished turns to the machine
-owner alone (``crew_api_chat_items``). ``/v1/crew/knowledge/search`` searches the
+owner alone (``crew_api_chat_items``). ``PATCH /v1/crew/chats/{chat_id}`` changes one
+thing about a listed chat for the machine owner alone (``crew_api_chat_edit``).
+``/v1/crew/chats/{chat_id}/messages`` sends one of them a message for the machine owner
+alone (``crew_api_chat_send``). ``/v1/crew/knowledge/search`` searches the
 user's knowledge library for the machine owner and for an app credential that holds
 ``knowledge.read`` and ``knowledge:read`` (``crew_api_knowledge``). ``/v1/crew/notifications``
 puts a note in the user's bell for the machine owner and for an app credential that holds
@@ -79,6 +83,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import (
     crew_api_approvals,
+    crew_api_bot_messaging_routes,
     crew_api_conversations,
     crew_api_embed,
     crew_api_entry_grants,
@@ -103,13 +108,19 @@ from kiro_crew.dashboard.crew_api_artifacts import (
     api_artifact_list,
     api_artifact_read,
 )
+from kiro_crew.dashboard.crew_api_bot_create import api_bot_create
 from kiro_crew.dashboard.crew_api_bot_goals import api_bot_goals, api_bot_reports
 from kiro_crew.dashboard.crew_api_bot_wake import api_bot_wake, lose_running_wakes
 from kiro_crew.dashboard.crew_api_bots import api_bots
+from kiro_crew.dashboard.crew_api_chat_create import api_chat_create
+from kiro_crew.dashboard.crew_api_chat_edit import api_chat_edit
 from kiro_crew.dashboard.crew_api_chat_events import open_chat_event_streams
 from kiro_crew.dashboard.crew_api_chat_items import api_chat_items
+from kiro_crew.dashboard.crew_api_chat_names import CHAT_PATH
 from kiro_crew.dashboard.crew_api_chat_names import ITEMS_PATH as CHAT_ITEMS_PATH
+from kiro_crew.dashboard.crew_api_chat_names import MESSAGES_PATH as CHAT_MESSAGES_PATH
 from kiro_crew.dashboard.crew_api_chat_names import PATH as CHATS_PATH
+from kiro_crew.dashboard.crew_api_chat_send import api_chat_message_send
 from kiro_crew.dashboard.crew_api_chat_stream_route import PATH as CHAT_STREAM_PATH
 from kiro_crew.dashboard.crew_api_chat_stream_route import api_chat_stream
 from kiro_crew.dashboard.crew_api_chat_turn_events import open_chat_turn_streams
@@ -135,6 +146,7 @@ from kiro_crew.dashboard.crew_api_owner_bot_config import (
     read_route,
     update_route,
 )
+from kiro_crew.dashboard.crew_api_owner_bot_register import register_route
 from kiro_crew.dashboard.crew_api_owner_cards import (
     DECIDE_OPERATION,
     api_owner_card_decision,
@@ -143,6 +155,7 @@ from kiro_crew.dashboard.crew_api_owner_cards import (
 )
 from kiro_crew.dashboard.crew_api_owner_goals import owner_goals_route
 from kiro_crew.dashboard.crew_api_public_approvals import api_approval_list, api_approval_read
+from kiro_crew.dashboard.crew_api_response_background import lose_running_backgrounds
 from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
 from kiro_crew.dashboard.crew_api_response_reads import api_response_input_items, api_response_read
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY, ResponseStore
@@ -234,6 +247,9 @@ def register(app: web.Application) -> None:
     # Twins of the Bot profile's routes (/api/members, /api/agents), for the machine owner alone
     # (crew_api_owner_bot_config).
     app.router.add_get("/v1/crew/owner/bots/{slug}", read_route(handlers.api_members))
+    app.router.add_put(
+        "/v1/crew/owner/bots/{slug}", register_route(handlers.api_kirocrew_agents_create)
+    )
     app.router.add_patch(
         "/v1/crew/owner/bots/{slug}", update_route(handlers.api_kirocrew_agent_update)
     )
@@ -318,6 +334,7 @@ def register(app: web.Application) -> None:
     app.on_startup.append(open_chat_event_streams)
     # Before the instance streams close: a running wake's stream is marked lost first.
     app.on_shutdown.append(lose_running_wakes)
+    app.on_shutdown.append(lose_running_backgrounds)
     app.on_shutdown.append(close_event_waits)
     # Read only: the Owner approval routes above keep the records and answer them.
     app.router.add_get("/v1/crew/approvals", api_approval_list)
@@ -334,12 +351,20 @@ def register(app: web.Application) -> None:
     # No bearer and entry port only: an entry grant's secret buys its token here.
     app.router.add_post("/v1/crew/token", crew_api_entry_grants.api_token)
     app.router.add_get("/v1/crew/bots", api_bots)
+    # Only an installed App's credential makes a Bot from its template (crew_api_bot_create).
+    app.router.add_post("/v1/crew/bots", api_bot_create)
     app.router.add_get("/v1/crew/bots/{bot_id}/goals", api_bot_goals)
     app.router.add_get("/v1/crew/bots/{bot_id}/reports", api_bot_reports)
     app.router.add_post("/v1/crew/bots/{bot_id}/wake", api_bot_wake)
     app.router.add_get(CHATS_PATH, api_chats)
+    app.router.add_post(CHATS_PATH, api_chat_create)
+    app.router.add_patch(CHAT_PATH, api_chat_edit)
     app.router.add_get(CHAT_ITEMS_PATH, api_chat_items)
     app.router.add_get(CHAT_STREAM_PATH, api_chat_stream)
+    app.router.add_post(CHAT_MESSAGES_PATH, api_chat_message_send)
+    # Bot messaging for the Bot page, owner only: a light table whose handlers
+    # import crew_api_bot_messaging only once the preview is on.
+    crew_api_bot_messaging_routes.register(app)
     app.router.add_get("/v1/crew/artifacts", api_artifact_list)
     app.router.add_post("/v1/crew/artifacts", api_artifact_create)
     app.router.add_get("/v1/crew/artifacts/{artifact_id}", api_artifact_read)

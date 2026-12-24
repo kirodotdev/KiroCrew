@@ -35,9 +35,6 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: The Feature Preview (Settings > Developer > Feature Previews) that turns KAS jobs on.
-PREVIEW_NAME = "kas_background_jobs"
-
 #: KAS's job client methods (JOBS.md).
 METHOD_JOB_CANCEL = "_kiro/job/cancel"
 METHOD_JOB_OUTPUT = "_kiro/job/output"
@@ -156,13 +153,6 @@ WAKE_GRACE_SECS = 30.0
 WAKE_HOLD_SECS = 3600.0
 #: The key prefix of a native Slack thread's own session (``constants.SLACK_NAMESPACE``).
 _NATIVE_SLACK_PREFIX = "slack:"
-
-
-def preview_on(cfg: Any = None) -> bool:
-    """Whether the ``kas_background_jobs`` Feature Preview is on (stored ``true`` only)."""
-    from kiro_crew.edition_locks import preview_on as _preview_on
-
-    return _preview_on(PREVIEW_NAME, cfg)
 
 
 def _now_iso() -> str:
@@ -1158,13 +1148,29 @@ class BackgroundTaskStore:
 STORE = BackgroundTaskStore()
 
 
+def _session_client(provider: Any) -> Any:
+    """The session provider that holds *provider*'s session handle, or None.
+
+    A chat's ``AcpProvider`` keeps it on ``_client``; a ``spawn_run`` sub-agent on its
+    parent's shared runtime runs on a bare ``AcpSessionProvider``
+    (``subagent_manager.run_start``), which is that session provider itself.
+    """
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+
+    if isinstance(provider, AcpSessionProvider):
+        return provider
+    return getattr(provider, "_client", None)
+
+
 def provider_session(provider: Any) -> tuple[str, str]:
-    """``(ACP session id, backend id)`` of a chat's provider; ``("", "")`` for any other."""
+    """``(ACP session id, backend id)`` of a chat's or a shared sub-agent session's
+    provider; ``("", "")`` for any other."""
+    from kiro_crew.acp.session_provider import AcpSessionProvider
     from kiro_crew.providers.acp import AcpProvider
 
-    if not isinstance(provider, AcpProvider):
+    if not isinstance(provider, (AcpProvider, AcpSessionProvider)):
         return "", ""
-    client = getattr(provider, "_client", None)
+    client = _session_client(provider)
     try:
         session_id = provider.session_id
     except Exception:  # noqa: BLE001 -- no client yet
@@ -1187,13 +1193,16 @@ def provider_running_jobs(provider: Any) -> int:
 class JobCallError(Exception):
     """A job client method the engine refused or did not answer in time.
 
-    *message* is redacted and safe to show; *timed_out* says the engine did not answer.
+    *message* is redacted and safe to show; *timed_out* says the engine did not answer;
+    *refused* says the engine itself answered with an error (``host_refused``), not a
+    lost connection or a dead runtime, where it may still have acted.
     """
 
-    def __init__(self, message: str, *, timed_out: bool = False) -> None:
+    def __init__(self, message: str, *, timed_out: bool = False, refused: bool = False) -> None:
         super().__init__(message)
         self.message = message
         self.timed_out = timed_out
+        self.refused = refused
 
 
 async def provider_job_call(
@@ -1203,7 +1212,11 @@ async def provider_job_call(
 
     Raises :class:`JobCallError` for an error answer or a timeout.
     """
-    from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout, AcpRuntimeError
+    from kiro_crew.acp.session_handle_runtime_contract import (
+        AcpRequestTimeout,
+        AcpRuntimeError,
+        host_refused,
+    )
     from kiro_crew.acp.transport_errors import AcpError
 
     call = getattr(provider, "kas_job_call", None)
@@ -1219,7 +1232,9 @@ async def provider_job_call(
         )
         if timed_out:
             raise JobCallError("The engine did not answer in time.", timed_out=True) from exc
-        raise JobCallError(one_line(str(exc), NOTICE_MAX) or "The engine refused it.") from exc
+        refused = host_refused(exc) or host_refused(exc.__cause__)
+        message = one_line(str(exc), NOTICE_MAX) or "The engine refused it."
+        raise JobCallError(message, refused=refused) from exc
     return result if isinstance(result, dict) else None
 
 
@@ -1227,12 +1242,12 @@ def provider_jobs_on(provider: Any) -> bool:
     """Whether *provider*'s session started with background jobs on.
 
     Decided once, at the session's start or load (``kas_background_jobs.kas_jobs_on``),
-    and read from the queue that start gave it, so switching the preview off later
-    does not take a running job's wake turn out of its safeguards.
+    and read from the queue that start gave it, so a later config change does not
+    take a running job's wake turn out of its safeguards.
     """
     from kiro_crew.acp.session_handle_agent_turns import KasJobsFrameQueue
 
-    handle = getattr(getattr(provider, "_client", None), "_handle", None)
+    handle = getattr(_session_client(provider), "_handle", None)
     return isinstance(getattr(handle, "_queue", None), KasJobsFrameQueue)
 
 
@@ -1242,7 +1257,7 @@ def provider_job_wake_seq(provider: Any) -> tuple[int, int]:
     The pending wake is the one handed off now (its start frame ``_agent_turn_start``);
     with none pending, the newest started.
     """
-    handle = getattr(getattr(provider, "_client", None), "_handle", None)
+    handle = getattr(_session_client(provider), "_handle", None)
     started = getattr(handle, "job_wake_seq", 0)
     ended = getattr(handle, "job_wake_ended_seq", 0)
     if not (isinstance(started, int) and isinstance(ended, int)):
@@ -1263,7 +1278,7 @@ def provider_wake_request(provider: Any, request_id: Any, session_key: str) -> b
     """
     if not (session_key or "").startswith(_NATIVE_SLACK_PREFIX):
         return False
-    handle = getattr(getattr(provider, "_client", None), "_handle", None)
+    handle = getattr(_session_client(provider), "_handle", None)
     return request_id in getattr(handle, "wake_request_ids", ())
 
 
@@ -1271,7 +1286,7 @@ def provider_engine_has_jobs(provider: Any) -> bool | None:
     """Whether *provider*'s engine lists the job client methods; None when unknown."""
     from kiro_crew.acp.kas_background_jobs import engine_has_jobs
 
-    client = getattr(provider, "_client", None)
+    client = _session_client(provider)
     runtime = getattr(client, "_runtime", None)
     caps = getattr(runtime, "_agent_capabilities", None)
     if not isinstance(caps, dict) or not caps:
@@ -1290,6 +1305,10 @@ CHAT_BOT = "bot"
 #: A messaging channel's own session (``slack:``, ``discord:``, ...): its turns do not
 #: run on a dashboard slot, so nothing reads a wake there.
 CHAT_CHANNEL = "channel"
+#: A native Slack thread's own session (``slack:<thread ts>``) that its last typed turn
+#: ran with no Bot binding (:func:`slack_thread_unbound`), on no worker or conductor
+#: agent: the Slack handler reads its wake (``slack.wake_turns``).
+CHAT_SLACK_THREAD = "slack_thread"
 #: A cron run (``cron:<job>``): its session ends with the run.
 CHAT_CRON = "cron"
 #: A ``spawn_run`` sub-agent (``subagent:<id>``): its session ends with its task.
@@ -1297,9 +1316,9 @@ CHAT_SUBAGENT = "subagent"
 #: Any other key shape: off, as every shape not named is.
 CHAT_OTHER = "other"
 
-#: The kinds whose sessions get jobs: each runs its turns on a dashboard slot, which
-#: reads the turn a job's end starts.
-JOB_CHAT_KINDS = frozenset({CHAT_PLAIN, CHAT_WORKER, CHAT_CONDUCTOR})
+#: The kinds whose sessions get jobs: each has a reader of the turn a job's end starts
+#: (a dashboard slot, or the Slack handler for a native thread).
+JOB_CHAT_KINDS = frozenset({CHAT_PLAIN, CHAT_WORKER, CHAT_CONDUCTOR, CHAT_SLACK_THREAD})
 
 
 def chat_kind(session_key: str, agent: str) -> str:
@@ -1307,12 +1326,18 @@ def chat_kind(session_key: str, agent: str) -> str:
 
     A positive test per kind: only a key the owner's gateway minted
     (``is_owner_minted_session_key``) can be a plain chat, a worker or a conductor, and
-    every other key shape is a kind that stays off.
+    only ``slack:<thread ts>`` (``messaging.link.is_legacy_slack_key`` on its thread)
+    a native Slack thread. Every other key shape is a kind that stays off.
     """
-    from kiro_crew.constants import CHANNEL_SESSION_NAMESPACES, is_owner_minted_session_key
+    from kiro_crew.constants import (
+        CHANNEL_SESSION_NAMESPACES,
+        SLACK_NAMESPACE,
+        is_owner_minted_session_key,
+    )
     from kiro_crew.crew_mode import conductor_agents
     from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
     from kiro_crew.members import is_member_app_turn_key, is_member_session_key
+    from kiro_crew.messaging.link import is_legacy_slack_key
     from kiro_crew.worker_guidance import WORKER_AGENT
 
     key = session_key or ""
@@ -1323,7 +1348,17 @@ def chat_kind(session_key: str, agent: str) -> str:
     ):
         return CHAT_BOT
     if not is_owner_minted_session_key(key):
-        namespace = key.split(":", 1)[0] if ":" in key else ""
+        namespace, _, thread = key.partition(":")
+        if (
+            namespace == SLACK_NAMESPACE
+            and is_legacy_slack_key(thread)
+            # A worker or conductor in a thread, and a thread a Bot or a Crew agent
+            # record ran (or no typed turn recorded), stay a channel's session.
+            and agent != WORKER_AGENT
+            and agent not in conductor_agents()
+            and slack_thread_unbound(key)
+        ):
+            return CHAT_SLACK_THREAD
         if namespace == "cron":
             return CHAT_CRON
         if namespace == "subagent":
@@ -1417,30 +1452,17 @@ def slack_thread_unbound(session_key: str) -> bool:
         return _SLACK_BINDINGS.get(session_key) is False
 
 
-def native_slack_gets_jobs(session_key: str, agent: str) -> bool:
-    """Whether a chat of *session_key* on *agent* is a native Slack thread jobs are for."""
-    from kiro_crew.acp.kas_background_jobs import is_native_slack_chat
-
-    return is_native_slack_chat(session_key, agent)
-
-
 def jobs_need_cold_start(session_key: str, agent: str | None) -> bool:
     """Whether a new KAS session for *session_key* must skip the warm pool.
 
     A pooled KAS session started for no session key, so it stated jobs off and its
-    queue reads no wake; a chat that gets jobs cold-starts instead. False while the
-    preview is off, so the pool is used as on main. Blocking (config reads).
+    queue reads no wake; a chat that gets jobs cold-starts instead. Blocking (config
+    reads).
     """
-    from kiro_crew.acp.kas_background_jobs import (
-        chat_type_gets_jobs,
-        run_reads_jobs,
-        started_turns_on,
-    )
+    from kiro_crew.acp.kas_background_jobs import run_reads_jobs, started_turns_on
 
-    return (
-        preview_on()
-        and started_turns_on()
-        and (chat_type_gets_jobs(session_key, agent or "") or run_reads_jobs(session_key))
+    return started_turns_on() and (
+        chat_gets_jobs(session_key, agent or "") or run_reads_jobs(session_key)
     )
 
 
@@ -1480,8 +1502,8 @@ def restore_session_jobs(session_key: str, value: bool | None) -> None:
 def contract_jobs_on(provider_label: str | None, session_key: str) -> bool:
     """Whether a session's operating contract says how background jobs behave.
 
-    Only a KAS chat whose session start stated jobs on, the whole gate included (the
-    preview, ``agent.agent_started_turns``, a kind of chat jobs are for, the engine floor
+    Only a KAS chat whose session start stated jobs on, the whole gate included
+    (``agent.agent_started_turns``, a kind of chat jobs are for, the engine floor
     and its ``initialize`` answer). A session not started yet, or started with jobs off,
     keeps today's contract.
     """
@@ -1500,8 +1522,6 @@ __all__ = [
     "METHOD_JOB_CANCEL",
     "METHOD_JOB_MOVE",
     "METHOD_JOB_OUTPUT",
-    "PREVIEW_NAME",
-    "preview_on",
     "provider_job_call",
     "provider_engine_has_jobs",
     "provider_jobs_on",
@@ -1511,13 +1531,13 @@ __all__ = [
     "CHAT_CRON",
     "CHAT_OTHER",
     "CHAT_PLAIN",
+    "CHAT_SLACK_THREAD",
     "CHAT_SUBAGENT",
     "CHAT_WORKER",
     "JOB_CHAT_KINDS",
     "chat_gets_jobs",
     "chat_kind",
     "is_bot_thread",
-    "native_slack_gets_jobs",
     "note_slack_binding",
     "slack_thread_unbound",
     "contract_jobs_on",

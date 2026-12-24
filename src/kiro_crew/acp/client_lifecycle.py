@@ -14,7 +14,8 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_confirmed_capability_session``, ``_consult_future``, ``_copilot_mcp_config_path``,
 ``_crew_bridge_snapshots``, ``_fork_request``, ``_kill_sent``, ``_last_activity``,
 ``_last_stop_reason``, ``_liveness_oracle``, ``_loaded_capability_template``,
-``_mcp_json_names``, ``_mcp_lag_dropped``, ``_mcp_ref_spec``, ``_mcp_report``,
+``_mcp_json_names``, ``_mcp_lag_dropped``, ``_mcp_launch_left_out``, ``_mcp_ref_spec``,
+``_mcp_report``,
 ``_mcp_report_frame_floor``,
 ``_mcp_spec_dropped``, ``_mcp_stub_lost``, ``_mcp_withheld``, ``_member_stub_allowlist``,
 ``_mimocode_governed_stop``,
@@ -280,7 +281,17 @@ async def _session_work_dir(self: AcpClient) -> str:
     boundary cannot drift; only the error type is this front end's. Fails the
     session rather than falling back to the bind-time spelling; see the runtime's
     method for the residual limit a string cannot close.
+
+    A conversation bound to a working directory is checked again here, right
+    before its cwd goes out, so a folder put at that name during ``initialize``
+    never receives the session (``launch.refuse_moved_workspace``).
     """
+    from kiro_crew import session_mounts
+
+    if session_mounts.confined(self._session_key):
+        from kiro_crew.acp.launch import refuse_moved_workspace
+
+        await asyncio.to_thread(refuse_moved_workspace, self._session_key)
     if self._bound_workspace_fd is None:
         return self._spawn_work_dir
     try:
@@ -398,11 +409,10 @@ async def _snapshot_process_tree(self: AcpClient) -> None:
 
     new_pids = [p for p in descendants if p not in self._child_pids]
     if new_pids:
-        self._child_pids.update(
-            await _loop.run_in_executor(
-                subprocess_executor(), runtime_process_tree._capture_child_records, new_pids
-            )
+        captured = await _loop.run_in_executor(
+            subprocess_executor(), runtime_process_tree._capture_child_records, new_pids
         )
+        self._child_pids.update(runtime_process_tree._identified_children(captured))
 
     if self._child_pids:
         from kiro_crew.session import _track_child_pids
@@ -760,6 +770,7 @@ def _reset_state(self: AcpClient) -> None:
     self._mcp_ref_spec = None
     self._mcp_json_names = ()
     self._mcp_spec_dropped = ()
+    self._mcp_launch_left_out = ()
     self._mcp_withheld = ()
     self._mcp_lag_dropped = ()
     self._mcp_stub_lost = ()

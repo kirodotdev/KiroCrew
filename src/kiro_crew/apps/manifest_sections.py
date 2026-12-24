@@ -895,12 +895,18 @@ class Permissions:
     slack: bool = False
     #: May read a running pod's API, and mint the pod's sign-in token for the owner's own
     #: request, each only for a pod pinned to the checkout it names, through ``ctx.pods``
-    #: (``apps/pods_sdk.py``). A staged grant family (``apps/pods_grant.py``): shown at
-    #: the trust prompt, held on an update that adds it, read on every call.
+    #: (``apps/pods_sdk.py``); on a Linux host without systemd also list pods, read their
+    #: status and logs, and start, restart and delete them through ``ctx.pods.cli``
+    #: (level 107). A staged grant family (``apps/pods_grant.py``): shown at the trust
+    #: prompt, held on an update that adds it, read on every call.
     pods: bool = False
     #: May read a pull request and its checks through ``ctx.source`` (``apps/source_sdk.py``).
     #: A staged grant family like ``pods`` (``apps/pull_requests_grant.py``).
     pullRequests: bool = False  # noqa: N815
+    #: May list, launch and remove remote hosts through core's cloud launcher, only hosts
+    #: it launched and inside the owner's ``app_hosts`` limits, through ``ctx.hosts``
+    #: (``apps/hosts_sdk.py``). A staged grant family like ``pods`` (``apps/hosts_grant.py``).
+    hosts: bool = False
     #: The gateway's own records the app reads or edits, each an entry of the frozen
     #: table in ``apps/host_data_grants.py`` (the deploy profile registry, the artifact
     #: library). An explicit-only staged family; read on every call; shown at the trust
@@ -993,6 +999,8 @@ class Permissions:
             d["pods"] = True
         if self.pullRequests:
             d["pullRequests"] = True
+        if self.hosts:
+            d["hosts"] = True
         if self.hostData:
             d["hostData"] = list(self.hostData)
         if self.harnessRequirements:
@@ -1086,6 +1094,7 @@ class Permissions:
             slack=data.get("slack") is True,
             pods=data.get("pods") is True,
             pullRequests=data.get("pullRequests") is True,  # noqa: N815
+            hosts=data.get("hosts") is True,
             hostData=list(raw_host) if host_ok else [],  # noqa: N815
             bad_host_data=not host_ok,
             harnessRequirements=list(raw_reqs) if reqs_ok else [],  # noqa: N815

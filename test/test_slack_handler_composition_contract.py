@@ -216,6 +216,8 @@ _SPLIT_HELPERS: dict[str, str] = {
     "_bang_agent": "commands",
     "_bang_channel": "commands",
     "_bang_dashboard": "commands",
+    "_bang_jobs": "commands",
+    "_is_jobs_command": "commands",
     "_bang_link_to_dashboard": "commands",
     "_bang_project": "commands",
     "_bang_stop": "commands",
@@ -265,8 +267,11 @@ _SPLIT_HELPERS: dict[str, str] = {
 #: ``notice`` on ``_request_approval`` and keyword-only on ``_build_approval_blocks``
 #: (a held irreversible cloud command's card shows its high-risk line), and
 #: ``team_id`` on ``maybe_route_linked_thread`` (the workspace id the linked route
-#: stores with the sender's id on the row).
-_BASE_SHAPE_DIGEST = "5400a1131acaf41a13bc1d420c46e91ed39b099c854835a01be3223113b3a1d3"
+#: stores with the sender's id on the row), and ``bool`` from ``_safe_update`` (a
+#: stopped wake turn's posted reply stays at the last edit that reached Slack), and the
+#: keyword-only ``offer_trust`` on ``post_linked_approval`` and ``_build_approval_blocks``
+#: (a card whose Approve covers the session has no Trust button).
+_BASE_SHAPE_DIGEST = "b3a196054ae54ab5788e95634bd63e29025740d7c7d89a4b4ecd96d029b5d90f"
 
 #: Definitions that stay in the facade file, each because a repository guard, a
 #: contract or the import-time body reads it there. The reason per entry is in

@@ -50,8 +50,11 @@ from kiro_crew.acp import (
     kas_profile,
     kas_wire,
     mcp_block_refresh,
+    raw_sdk_tasks,
+    workflow_steer,
 )
 from kiro_crew.acp._dispatch import (
+    add_credits,
     classify_notification,
     is_unattributed_error_candidate,
     parse_metadata,
@@ -72,6 +75,7 @@ from kiro_crew.acp.elicitation import (
     is_elicitation_request,
 )
 from kiro_crew.acp.end_token import drop_end_token
+from kiro_crew.acp.failure_text_hold import hold_read_receipts
 from kiro_crew.acp.prompt_blocks import (
     SentImageLedger,
     StagedImages,
@@ -106,6 +110,7 @@ from kiro_crew.acp.types import (
     EVENT_SUBAGENT_LIST,
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_FACTS,
     METHOD_CANCEL,
     METHOD_COMMANDS_EXECUTE,
     METHOD_KAS_SESSION_COMPACT,
@@ -126,6 +131,8 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     claude_steer_runs,
 )
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR
+from kiro_crew.computer_use.live_source import PromptStart
 from kiro_crew.context_assembly.mcp_servers import sign_in_started_block
 from kiro_crew.metrics.chat_runtime_share import (
     chat_leases_on,
@@ -670,7 +677,7 @@ async def _run_turn(
     self._turn_steering_denied = False
     self._steers_proven = []
     self._steers_accepted = []
-    claude_steer_runs(self).reset()
+    claude_steer_runs(self).start_turn(raw_sdk_tasks.track_turn(self))
     self._held_steers_unanswered = set()
     # A goose steer still unechoed was discarded with its run; its caller already
     # queued the text on the turn's teardown (``steer_needs_loss_recovery``).
@@ -1085,7 +1092,8 @@ async def _run_turn(
     self._engine_fallback.begin_prompt(self)
     # Credits reported between turns belong to no turn's window; this turn
     # bills them (see ``_track_metadata``).
-    self.last_prompt_stats.credits += getattr(self, "_between_turn_credits", 0.0)
+    stats = self.last_prompt_stats
+    stats.credits = add_credits(stats.credits, getattr(self, "_between_turn_credits", 0.0))
     self._between_turn_credits = 0.0
 
     # send_request must be inside the turn-state guard: _turn_done was just
@@ -1152,13 +1160,11 @@ async def _run_turn(
             if _mark is not None:
                 _mark(self._session_id, True)
             if observe_idle is None:
-                if prompt_gate is None:
-                    req_id = await self._runtime.send_request(_method, _params)
-                else:
-                    # Asked under the write lock, right before the frame goes out.
-                    req_id = await self._runtime.send_request(
-                        _method, _params, before_write=prompt_gate
-                    )
+                # Its gate is asked under the write lock, right before the frame goes out.
+                start = PromptStart(self, prompt_gate)
+                req_id = await self._runtime.send_request(
+                    _method, _params, on_reserved=start.reserved, before_write=start.under_lock
+                )
                 self._prompt_written = True
                 self._first_event_due_since = platform_compat.awake_now()
                 # getattr: a handle built with ``__new__`` has no count of its own yet.
@@ -1207,11 +1213,15 @@ async def _run_turn(
         self._runtime, "acp_backend", ""
     ) in ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR and not prompt_is_adapter_command(_params)
     _held: list[AcpEvent] = []
-    _dispatch = drop_end_token(
+    _turn_events = (
         self._dispatch_events(req_id, timeout, extract_command_result=extract_command_result)
         if observe_idle is None
         else self._dispatch_events(req_id, timeout, observe_idle=observe_idle)
     )
+    if getattr(self._runtime, "acp_backend", "") in ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR:
+        # A failed request's text must not mark a steer read.
+        _turn_events = hold_read_receipts(_turn_events, claude_steer_runs(self))
+    _dispatch = drop_end_token(_turn_events)
     try:
         if self._cancelled and self._prompt_written:
             # A Stop that landed while this prompt was being built wrote its
@@ -1282,7 +1292,7 @@ async def _run_turn(
                     # caller queue it again.
                     _held.append(_incoming)
                     continue
-                if _held and _incoming.runtime_global:
+                if _held and (_incoming.runtime_global or _incoming.kind == EVENT_TOOL_CALL_FACTS):
                     # Another tenant's fanned-out frame on a shared process
                     # says nothing about how THIS turn ended: pass it through
                     # and keep holding.
@@ -1437,8 +1447,11 @@ async def _run_turn(
             _mark(self._session_id, False)
         self._agent_turn_reading = False
         self._first_event_due_since = None
+        workflow_steer.end_turn(self)
         if not self._turn_done.is_set():
             self._turn_done.set()
+        if self._live_wire is not None and self._abandoned_prompt_id is None:
+            self._live_wire.reader_left(prompt=req_id)
         # A cycle the agent began while this turn read is handed off now: a second
         # Claude cycle, or a second KAS job's wake queued behind the first. A no-op
         # on a queue that reads no agent-started turn (``_rearm_agent_turn``).
@@ -1493,7 +1506,8 @@ async def _close_abandoned_turn(self: AcpSessionHandle, *, bill: bool = False) -
         params = msg.params if isinstance(msg.params, dict) else {}
         action = self._classify(msg)
         if action == "metadata":
-            self.last_prompt_stats.credits += parse_metadata(params)[1]
+            stats = self.last_prompt_stats
+            stats.credits = add_credits(stats.credits, parse_metadata(params)[1])
         elif action == "update" and self._runtime.acp_backend == ACP_BACKEND_KAS:
             update = params.get("update")
             if not isinstance(update, dict) or update.get("sessionUpdate") != UPDATE_SESSION_INFO:

@@ -2,6 +2,14 @@ import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 
 vi.mock("@radix-ui/react-dropdown-menu", async () => await import("./__mocks__/@radix-ui/react-dropdown-menu"))
 vi.mock("@radix-ui/react-popover", async () => await import("./__mocks__/@radix-ui/react-popover"))
+// The card draws the command through a lazily loaded code view. Its chunk
+// would finish loading in whichever test runs next, so the plain text view
+// that the real one shows while it loads stands in for it.
+vi.mock('../pierre', async () => {
+  const actual = await vi.importActual<typeof import('../pierre')>('../pierre')
+  const { PlainCodeFallback } = await vi.importActual<typeof import('../pierre/PlainCodeFallback')>('../pierre/PlainCodeFallback')
+  return { ...actual, PierreCode: ({ file }: { file: { contents: string } }) => <PlainCodeFallback text={file.contents} /> }
+})
 
 import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
@@ -100,7 +108,7 @@ describe('ChatInput approval flow', () => {
     return createTestStore(state)
   }
 
-  it('a soft-confirm card offers Allow once, Always allow and Reject, with its warning and no Trust', () => {
+  it('a soft-confirm card offers Allow once, Always allow and Reject, with its warning and no Trust', async () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: softConfirmCard() })
     const row = screen.getByTestId('approval-actions-row')
     expect(within(row).getByTestId('soft-confirm-allow-once')).toHaveTextContent('Allow once')
@@ -114,15 +122,47 @@ describe('ChatInput approval flow', () => {
     expect(screen.queryByText('Tired of confirming every step?')).toBeNull()
     fireEvent.click(within(row).getByTestId('soft-confirm-allow-once'))
     expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ id: 'ap-123' }), 'approve', expect.stringMatching(/^r_/))
+    // The answer lands: the one-shot receipt shows at once, and the card fades out on its own clock.
+    expect(await screen.findByTestId('approval-receipt')).toHaveTextContent('Allowed once')
+    await waitFor(() => expect(screen.queryByTestId('approval-actions-row')).toBeNull())
+  })
+
+  it.each([
+    ['aws ec2', 'Allow for this session: all aws ec2 commands'],
+    ['aws ec2\nlimit:git push', 'Allow for this session: all aws ec2 commands and git push'],
+  ])('names every scope a yes covers for the session (%j), and leaves no "Allowed once" receipt', async (covers, name) => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: softConfirmCard({ session_allow: covers }) })
+    const allow = screen.getByTestId('soft-confirm-allow-once')
+    expect(allow.textContent).toBe(name)
+    expect(screen.getByTestId('soft-confirm-warning')).not.toHaveTextContent('Allow once')
+    fireEvent.click(allow)
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ id: 'ap-123', scope: 'session' }), 'approve', expect.stringMatching(/^r_/)))
+    await waitFor(() => expect(screen.queryByTestId('approval-actions-row')).toBeNull())
+    expect(document.body.textContent).not.toContain('Allowed once')
+  })
+
+  it.each([
+    ['1', 'Allow for this session'],
+    ['1\nlimit:its rule to ask before a build', 'Allow for this session: its rule to ask before a build'],
+  ])('an ordinary card whose yes covers its kind says so on its primary button (%j), beside a Trust it does not need', (covers, name) => {
+    const state = stateWithApproval()
+    // The server offers no standing grant on such a card (`_note_session_scope`).
+    for (const field of ['trust_grantable', 'trust_command_grantable', 'trust_base_grantable', 'is_read_only']) delete state.chat!.messages[1].meta![field]
+    Object.assign(state.chat!.messages[1].meta!, { session_allow: covers })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    expect(screen.getByRole('button', { name })).toHaveAttribute('data-approval-primary')
+    expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Trust' })).toHaveAccessibleDescription('Not needed: allowing this already covers the session.')
   })
 
   it('an Always allow tier on a soft-confirm card approves the call with no "Allowed once" receipt', async () => {
     // The tier saved a standing allow (or turned the rule off) before the call
     // was approved, so a line saying it asks again next time would be false.
-    renderWithProviders(<ChatInput {...defaultProps} />, { store: softConfirmCard({ soft_confirm_rule: 'aws s3 rb' }) })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: softConfirmCard({ soft_confirm_rule: 'aws s3 rb', session_allow: 'aws s3' }) })
     fireEvent.click(screen.getByTestId('soft-confirm-always'))
     fireEvent.click(await screen.findByTestId('soft-confirm-always-rule'))
-    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ id: 'ap-123' }), 'approve', expect.stringMatching(/^r_/)))
+    // What was saved is the standing answer, so the approve itself covers this one call.
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.not.objectContaining({ scope: 'session' }), 'approve', expect.stringMatching(/^r_/)))
     await act(async () => { await Promise.resolve() })
     expect(screen.queryByTestId('approval-receipt')).not.toBeInTheDocument()
     expect(document.body.textContent).not.toContain('Allowed once')
@@ -839,7 +879,7 @@ describe('ChatInput orphaned approval (404)', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     fireEvent.click(screen.getByText('Allow once'))
     // A replacement process asks again under the same approval id.
-    store.dispatch({ type: 'chat/appendMessage', payload: { role: 'permission', content: 'Running: ls /tmp', meta: { ...first.meta, mid: 'm-new' } } })
+    act(() => { store.dispatch({ type: 'chat/appendMessage', payload: { role: 'permission', content: 'Running: ls /tmp', meta: { ...first.meta, mid: 'm-new' } } }) })
     expect(store.getState().chat.messages.filter(m => m.meta?.approval_id === 'ap-123')).toHaveLength(2)
     reject(new ApiError(409, 'already answered', JSON.stringify({ code: 'already_resolved', decision: winner })))
     await waitFor(() => expect(store.getState().chat.messages.find(m => m.meta?.mid === 'm-old')?.meta?.resolved).toBe('approved'))
@@ -878,7 +918,7 @@ describe('ChatInput orphaned approval (404)', () => {
     await waitFor(() => expect(api.decideApproval).toHaveBeenCalledTimes(1))
     // A replacement request reuses the id with a new card row before the reply.
     const first = store.getState().chat.messages.find(m => m.meta?.mid === 'mid-1')!
-    store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: first.content, meta: { ...first.meta, mid: 'mid-2' } }))
+    act(() => { store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: first.content, meta: { ...first.meta, mid: 'mid-2' } })) })
     rejectCall(notFound())
     await waitFor(() => {
       const rows = store.getState().chat.messages.filter(m => m.meta?.approval_id === 'ap-123')
@@ -979,12 +1019,14 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     expect(store.getState().chat.subagents.a1.approving).toBeFalsy()
   })
 
-  it('clicking a per-agent Reject rejects only that sub-agent', () => {
+  it('clicking a per-agent Reject rejects only that sub-agent', async () => {
     const store = createTestStore(stateWithPendingSpawn(3))
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     fireEvent.click(screen.getByRole('button', { name: 'Reject sub-agent: task 3' }))
     expect(api.decideApproval).toHaveBeenCalledWith(spawnTarget('a3'), 'reject')
     expect(api.decideApproval).toHaveBeenCalledTimes(1)
+    // The accepted rejection ends that sub-agent's card.
+    await waitFor(() => expect(store.getState().chat.subagents.a3.status).toBe('error'))
   })
 
   /**
@@ -1097,11 +1139,13 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     expect(store.getState().chat.subagents.a1.approving).toBe(true)
   })
 
-  it('clicking Reject rejects the pending spawn via the approvals API', () => {
+  it('clicking Reject rejects the pending spawn via the approvals API', async () => {
     const store = createTestStore(stateWithPendingSpawn(1))
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     fireEvent.click(screen.getByRole('button', { name: /^Reject$/ }))
     expect(api.decideApproval).toHaveBeenCalledWith(spawnTarget('a1'), 'reject')
+    // The accepted rejection ends the card.
+    await waitFor(() => expect(store.getState().chat.subagents.a1.status).toBe('error'))
   })
 
   it('a press on a spawn that names no request sends nothing and withdraws it as gone', async () => {
@@ -1268,7 +1312,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
 
     // The chip's poll (or the card's re-read) answers: the inventory holds no
     // row, so the card retires and "couldn't check" is no longer true.
-    await store.dispatch(reconcileGoneSubagent({ slot: 'slot-1', id: 'a1', approval_id: 'spawn:a1' }))
+    await act(async () => { await store.dispatch(reconcileGoneSubagent({ slot: 'slot-1', id: 'a1', approval_id: 'spawn:a1' })) })
     await waitFor(() => expect(screen.queryByTestId('spawn-liveness-error')).not.toBeInTheDocument())
     expect(store.getState().chat.subagents.a1.status).toBe('stopped')
     const gone = i18nT('components.approvalCard.approval_no_longer_pending')

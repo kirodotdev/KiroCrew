@@ -357,9 +357,9 @@ class MemoryConfig:
             "so 4 cannot be pinned where the process may use 4 or fewer, or 12 or "
             "more CPUs (there a 4 runs 6; set 3 or 5 to stay low). Any other "
             "setting is honoured up to that count, which a CPU-set restriction "
-            "(--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) sets "
-            "no mask and is not seen, while a limit a scheduler turns into an "
-            "exclusive cpuset is. All memory stores share one "
+            "(--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) "
+            "lowers the default the same way but not a value you set. "
+            "All memory stores share one "
             "model and inference worker. "
             "V2 message context does not run an embedding search; V1 retains "
             "its session-start retrieval.",
@@ -786,13 +786,13 @@ class MemoryConfig:
         ),
     )
     pinned_memory: str = field(
-        default="off",
+        default="enforce",
         metadata=_meta(
             "Pinned Memory",
             "Keeps the memories pinned to a chat in front of its agent for the "
-            "whole chat; ask the agent in a chat to pin one. 'off' (default) "
-            "sends and changes none; the pins already kept in each chat stay. "
-            "'enforce' keeps and sends them.",
+            "whole chat; ask the agent in a chat to pin one. 'enforce' (default) "
+            "keeps and sends them. 'off' sends and changes none; the pins "
+            "already kept in each chat stay.",
             enum=list(PINNED_MEMORY_MODES),
         ),
     )
@@ -1262,12 +1262,14 @@ class KnowledgeConfig:
         metadata=_meta(
             "Auto-Add Documents",
             "Let the agent add documents it comes across during normal work to the "
-            "Knowledge Library, so they become searchable later. The agent reads the "
+            "Global library, so every chat can search them later. The agent reads the "
             "document with its own tools, under your approval, and hands over the "
             "text -- Kiro Crew fetches nothing itself, so the doc-ingest host "
             "allowlist below does not apply. Added documents appear in a single "
             "aggregate 'Auto-added' source you can remove in one click. Off by "
-            "default: the Library should only hold what you asked it to hold. "
+            "default: the Global library should only hold what you asked it to hold. "
+            "This does not cover a bot's own library, which other bots' searches leave "
+            "out: a bot can add documents there even when this is off. "
             "Renamed from auto_ingest_doc_links, which is still accepted.",
         ),
     )

@@ -490,9 +490,55 @@ async def run_script_hook(
             command=command,
         )
 
+    # The lines the spawn shim's group anchor reads (``_GROUP_ANCHOR_SCRIPT``): an
+    # empty probe line it skips, and the release line that makes it leave. Spelled
+    # here, not imported: importing the shim would run its file from disk in the
+    # gateway. test_script_hooks_gateway_death fails if the release line drifts.
+    anchor_probe = b"\n"
+    anchor_release = b"release\n"
     proc: Any = None
+    # The write end of the pipe the spawn shim's group anchor reads (POSIX).
+    # Only this process holds it, so when the gateway dies abruptly the anchor
+    # reads end of file with no release line and kills the hook's group: the
+    # hook's deadline dies with the gateway's event loop, and so does the hook.
+    group_anchor = -1
+
+    def group_still_anchored() -> bool:
+        # Only the anchor reads the pipe, and a pipe with no reader refuses a
+        # write, so this one lands only while the anchor still holds the id.
+        try:
+            os.write(group_anchor, anchor_probe)
+        except OSError:
+            return False
+        return True
+
+    async def kill_the_hook() -> bool:
+        # SIGKILL the hook's tree, or its group once the shell is reaped. True
+        # when a kill was sent.
+        if proc.returncode is None:
+            try:
+                # Async variant offloads the Windows taskkill spawn — the hook
+                # timeout path already runs on the event loop, so we never want
+                # to stall it further while taskkill.exe walks the tree
+                await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGKILL)
+                return True
+            except ProcessLookupError:
+                # The loop has reaped the shell but not yet run the callback
+                # that publishes its exit: kill its group by the id, below.
+                if not platform_compat.IS_POSIX:
+                    raise
+        if platform_compat.IS_POSIX and group_still_anchored():
+            # The shell has exited and been reaped, but a child it left
+            # running (``cmd &``) may still be in its group. The shell led
+            # a session of its own, so its pid is that group's id, and the
+            # anchor in the group keeps the id from being handed on.
+            platform_compat.kill_process_group(proc.pid, platform_compat.SIGKILL)
+            return True
+        return False
+
     try:
         # circular import: sandbox → registry → apps → hooks, so import at call time
+        from kiro_crew.channel_host.mcp_stdio import _spawn_tier
         from kiro_crew.sandbox import (
             create_subprocess_limited,
             sandboxed_spawn_argv,
@@ -523,6 +569,7 @@ async def run_script_hook(
                 cwd = await timing.hop("hook_cwd", _drive_spelling, cwd) or cwd
         else:
             argv = ["/bin/sh", "-c", command]
+
         # Route argv and the strict hook allowlist through the shared spawn
         # funnel. Besides filesystem isolation and cgroup limits, this lets an
         # outer systemd-run wrapper receive its user-bus locators while inserting
@@ -532,13 +579,28 @@ async def run_script_hook(
         # hook could run.
         # The prepare reads the caller's platform scope and governed sandbox
         # floor, so its own pool runs it in a copy of this task's context.
+        def _prepare_at_hook_tier(
+            argv: list[str], **kwargs: Any
+        ) -> tuple[list[str], dict[str, str], str | None]:
+            # The operator's ``agent.sandbox`` with the governance floor, never looser
+            # than ``standard``, as a channel server gets it: ``strict`` and ``cc`` hide
+            # from a hook what they hide from the agent, since a hook often runs a linter
+            # or test over the agent's folder and so loads files the agent wrote. Read
+            # here, on the prepare pool, because it reads the config.
+            tier = _spawn_tier()
+            # ``standard`` is the chokepoint's own default, so only a stricter tier is
+            # named; that keeps the narrow ``(argv, *, env)`` prepare seam working.
+            if tier != "standard":
+                kwargs["mode"] = tier
+            return sandboxed_spawn_argv(argv, **kwargs)
+
         prepare_phase = timing.begin("prepare")
         wrapped_argv, env, cleanup_path = await sandboxed_spawn_argv_async(
             argv,
             env=env,
             executor=hook_prepare_executor(),
             _prepare=functools.partial(
-                copy_context().run, prepare_phase.worker(sandboxed_spawn_argv)
+                copy_context().run, prepare_phase.worker(_prepare_at_hook_tier)
             ),
         )
         timing.end(prepare_phase)
@@ -588,16 +650,29 @@ async def run_script_hook(
                 creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
             )
         else:
-            proc = await create_subprocess_limited(
-                *wrapped_argv,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=env,
-                cwd=cwd,
-                start_new_session=platform_compat.IS_POSIX,
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
-            )
+            # The anchor keeps the hook's group id from being reissued while the
+            # run may still signal it; the ``finally`` at the end releases it.
+            # It outlives the shell, so a gateway that is pid 1 would adopt it and,
+            # reaping only the children it started, leave it a zombie. There no
+            # anchor starts, so no kill by the reaped shell's id is sent.
+            anchor_fd: int | None = None
+            if platform_compat.IS_POSIX and os.getpid() != 1:
+                anchor_fd, group_anchor = os.pipe()
+            try:
+                proc = await create_subprocess_limited(
+                    *wrapped_argv,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=env,
+                    cwd=cwd,
+                    start_new_session=platform_compat.IS_POSIX,
+                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
+                    group_anchor_fd=anchor_fd,
+                )
+            finally:
+                if anchor_fd is not None:
+                    os.close(anchor_fd)
         timing.end(spawn_phase)
         exit_phase = timing.begin("communicate")
         try:
@@ -679,9 +754,9 @@ async def run_script_hook(
     except asyncio.CancelledError:
         # A cancelled caller (a torn-down session, a cancelled turn) must not leave
         # the hook running: kill its tree, then let the cancellation propagate.
-        if proc is not None and proc.returncode is None:
+        if proc is not None:
             try:
-                await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGKILL)
+                await kill_the_hook()
             except Exception:
                 logger.debug("hook tree kill on cancel failed", exc_info=True)
         raise
@@ -690,11 +765,7 @@ async def run_script_hook(
         # platform_compat: killpg on POSIX, taskkill /T on Windows (os.killpg /
         # signal.SIGKILL are POSIX-only and would AttributeError on win32).
         try:
-            if proc.returncode is None:
-                # Async variant offloads the Windows taskkill spawn — the hook
-                # timeout path already runs on the event loop, so we never want
-                # to stall it further while taskkill.exe walks the tree
-                await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGKILL)
+            if await kill_the_hook():
                 # Reap the killed tree WITHOUT re-buffering: a hook that timed
                 # out having already flooded its pipes must not be able to OOM
                 # us during cleanup. Drain both pipes concurrently under
@@ -738,6 +809,16 @@ async def run_script_hook(
             error=safe_error,
             duration_ms=elapsed,
         )
+    finally:
+        # After the last signal this run sends by the group's id: the release
+        # line makes the anchor leave without touching the group, so a child the
+        # hook left running past a clean exit keeps running.
+        if group_anchor >= 0:
+            try:
+                os.write(group_anchor, anchor_release)
+            except OSError:
+                pass  # no anchor reads the pipe: nothing to release
+            os.close(group_anchor)
 
 
 class ScriptHookStore:
@@ -1118,6 +1199,7 @@ class ScriptHookStore:
         replay: bool = False,
         extra_hooks_tool_response: dict | None = None,
         extra_hooks_tool_id: str | None = None,
+        turn_transcript: list[dict] | None = None,
     ) -> list[ScriptHookResult]:
         """Fire all enabled hooks matching the given event. Returns results.
 
@@ -1191,6 +1273,8 @@ class ScriptHookStore:
         only the ``KIROCREW_HOOK_CONTEXT`` env var is length-capped downstream in
         ``run_script_hook`` (ARG_MAX safety), so a hook keying on the tail of the
         segment reads it from stdin JSON rather than the truncated env var.
+        ``turn_transcript``, when given, goes on a Stop's stdin as is: the turn's
+        text and tool calls in order, which the caller has already redacted.
         """
         results = []
         # Build base hook event (Kiro CLI format)
@@ -1216,6 +1300,8 @@ class ScriptHookStore:
             # Stamped unconditionally so the keys are always present.
             hook_event["hook_continuation_count"] = hook_continuation_count
             hook_event["stop_hook_active"] = hook_continuation_count > 0
+            if turn_transcript is not None:
+                hook_event["turn_transcript"] = turn_transcript
         if tool_name:
             hook_event["tool_name"] = tool_name
         if tool_input is not None:

@@ -3,7 +3,10 @@
 A Crew bot with no pin of its own and no stored ``agent.member_acp_backend`` runs on
 ``agent.acp_backend`` (Settings -> Agent Harness). When that harness is one Crew bots
 cannot run on, the loader runs them on KAS instead and logs why
-(``config.loader_builders._note_member_fallback``, harness-parity H3). The log is for
+(``config.loader_builders._note_member_fallback``, harness-parity H3). Where a policy
+denies KAS it runs them on the harness a Bot pin lands on and logs that, or, when no
+selectable harness carries a Bot, leaves them on the gate's own landing and logs
+nothing. The log is for
 the operator; this note is for the person, in the bell, and it opens the Agent
 Harness panel, which shows the same fact beside the picker.
 
@@ -23,8 +26,7 @@ A person whose unpinned Bots left KAS because they now follow the Settings harne
 (Claude Code, Codex, Pi) gets one more note, once per install (RFC
 ``rfc-crewmate-harness-follows-settings`` section 6): the first time a Bot of theirs
 starts (:func:`deliver_moved`). It is claimed with an ``O_EXCL`` marker under the
-data home before it goes out, as ``kiro_on_kas_notice`` does, so a restart or a
-second gateway never repeats it.
+data home before it goes out, so a restart or a second gateway never repeats it.
 """
 
 from __future__ import annotations

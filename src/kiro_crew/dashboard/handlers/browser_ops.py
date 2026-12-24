@@ -126,6 +126,7 @@ from kiro_crew.browser_harness.live_hub import (
     LiveHub,
     get_live_hub,
 )
+from kiro_crew.browser_harness.recording import clean_url_cut
 from kiro_crew.browser_harness.relay import CdpError, RelayClosed
 from kiro_crew.browser_harness.supervisor import (
     IPC_LEAF,
@@ -137,6 +138,7 @@ from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.handlers import browser_windows
 from kiro_crew.dashboard.handlers.browser_op_pin import pin_to_judged_browser
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
+from kiro_crew.dashboard.handlers.governance_reads import read_permitted
 from kiro_crew.dashboard.state import _normalize_slot_key
 
 logger = logging.getLogger(__name__)
@@ -617,6 +619,10 @@ def _site_gate(sites: tuple[str, ...], own_origins: tuple[str, ...] = ()) -> Any
     return _allowed
 
 
+#: The shared governance read check, kept under this name as the browser's patch seam.
+_read_permitted = read_permitted
+
+
 def _own_origins(caller: Any) -> tuple[str, ...]:
     """The route request's live ``app["allowed_origins"]``, copied for the worker-thread gate.
 
@@ -629,28 +635,6 @@ def _own_origins(caller: Any) -> tuple[str, ...]:
 def session_app(request: web.Request, key: str) -> str:
     """The app that owns the dashboard slot *key*, or ``""`` (no slot, or a person's)."""
     return slot_app(_request_state(request), key)
-
-
-def _read_permitted(session_key: str, agent: str, app: str, path: str) -> bool:
-    """Whether governance lets *session_key* (its slot's *agent* and *app*) read *path*.
-
-    Fail-closed. Blocking.
-    """
-    from kiro_crew.platform.governance_profiles import governance_permits
-
-    try:
-        decision = governance_permits(
-            "filesystem.read",
-            path,
-            session_key=session_key,
-            agent=agent,
-            app=app,
-            log_warning=False,
-            fail_closed=True,
-        )
-    except Exception:  # noqa: BLE001 - unevaluable denies
-        return False
-    return bool(getattr(decision, "permitted", False))
 
 
 def slot_app(state: Any, key: str) -> str:
@@ -1072,14 +1056,19 @@ def _refused_for_tab_move(
     )
 
 
-def _with_tab_move(hub: LiveHub, key: str, answer: Any, *, take: bool = True) -> Any:
+def _with_tab_move(
+    hub: LiveHub, key: str, answer: Any, *, take: bool = True, html: bool = False
+) -> Any:
     """Report the unreported tab move on *answer*, success or refusal alike.
 
     Taking it clears it, so the agent is told exactly once. A non-answer (the
     person holds the browser, or a claim cut the op short) leaves it pending. With
     *take* false (an app's op) the app's own pending move is reported and cleared,
     and the Bot's stays pending, since its next ref would otherwise land on the page
-    it left; the Bot taking its own leaves the app's in place the same way.
+    it left; the Bot taking its own leaves the app's in place the same way. With
+    *html* (an html ``read``) a notice drops its ``title``, which is page text, and
+    its ``url`` is cut by :func:`~kiro_crew.browser_harness.recording.clean_url_cut`,
+    or dropped at :data:`POPUP_URL_CAP`, where the cut may end inside its user part.
     """
     if not isinstance(answer, dict) or answer.get("code") == DENIED_CODE:
         # A governance deny is shown as fixed text, so the move waits for the next answer.
@@ -1089,6 +1078,12 @@ def _with_tab_move(hub: LiveHub, key: str, answer: Any, *, take: bool = True) ->
         return answer
     out = dict(answer)
     for kind, view in notice.items():
+        if html:
+            view = {
+                k: clean_url_cut(v) if k == "url" else v
+                for k, v in view.items()
+                if k != "title" and (k != "url" or len(v) < POPUP_URL_CAP)
+            }
         if kind not in out:
             out[kind] = {**view, "hint": _TAB_MOVE_HINTS[kind]}
     return out
@@ -1703,7 +1698,9 @@ async def _fenced_op(
         # A quick ask's text is its outcome alone (``mcp_tools.browser._ask_text``),
         # so the move would be cleared without being shown: it waits for the next op.
         return answer
-    return _with_tab_move(hub, key, answer, take=not isinstance(request, GatewayCaller))
+    # From the request, so a refused html read gets the same cut notice.
+    html = op == "read" and args.get("format") == "html"
+    return _with_tab_move(hub, key, answer, take=not isinstance(request, GatewayCaller), html=html)
 
 
 async def _run_fenced_op(

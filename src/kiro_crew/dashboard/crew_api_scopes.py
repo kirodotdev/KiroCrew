@@ -143,10 +143,42 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/bots/{bot_id}/reports"): _pub("bots:read"),
     ("POST", "/v1/crew/bots/{bot_id}/wake"): _pub("bots:wake"),
     ("GET", crew_api_chat_names.PATH): _pub(crew_api_chat_names.SCOPE),
+    # No scope yet: the machine owner alone creates a chat.
+    ("POST", crew_api_chat_names.PATH): _pub(),
     # No scope yet: the machine owner alone reads a chat's items.
     ("GET", crew_api_chat_names.ITEMS_PATH): _pub(),
+    # No scope: the machine owner alone changes a chat.
+    ("PATCH", crew_api_chat_names.CHAT_PATH): _pub(),
     # No scope yet: the machine owner alone follows a chat's running turn.
     ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): _pub(),
+    # No scope yet: the machine owner alone sends a message to a chat.
+    ("POST", crew_api_chat_names.MESSAGES_PATH): _pub(),
+    # Bot messaging (crew_api_bot_messaging): owner only today, so no app reaches these.
+    ("GET", "/v1/crew/bot-messaging/users"): _pub("bots:chat"),
+    ("GET", "/v1/crew/bot-messaging/conversations"): _pub("bots:chat"),
+    ("GET", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"): _pub("bots:chat"),
+    ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"): _pub("bots:chat"),
+    ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/read"): _pub("bots:chat"),
+    (
+        "PUT",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+    ): _pub("bots:chat"),
+    (
+        "DELETE",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+    ): _pub("bots:chat"),
+    ("POST", "/v1/crew/bot-messaging/channels"): _pub("bots:chat"),
+    ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"): _pub(
+        "bots:chat"
+    ),
+    ("DELETE", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"): _pub(
+        "bots:chat"
+    ),
+    ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen"): _pub(
+        "bots:chat"
+    ),
+    ("GET", "/v1/crew/bot-messaging/status"): _pub("bots:chat"),
+    ("PUT", "/v1/crew/bot-messaging/bots/{bot}/home"): _pub("bots:chat"),
     ("GET", "/v1/crew/artifacts"): _pub("artifacts:read"),
     ("POST", "/v1/crew/artifacts"): _pub("artifacts:write"),
     ("GET", "/v1/crew/artifacts/{artifact_id}"): _pub("artifacts:read"),
@@ -222,6 +254,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/owner/artifacts/{artifact_id}/versions"): _own("instance:manage"),
     ("GET", "/v1/crew/owner/artifacts/{artifact_id}/comments"): _own("instance:manage"),
     ("GET", "/v1/crew/owner/bots/{slug}"): _own("bots:manage"),
+    ("PUT", "/v1/crew/owner/bots/{slug}"): _own("bots:manage"),
     ("PATCH", "/v1/crew/owner/bots/{slug}"): _own("bots:manage"),
     ("DELETE", "/v1/crew/owner/bots/{slug}"): _own("bots:manage"),
     ("POST", "/v1/crew/owner/bots/{slug}/avatar"): _own("bots:manage"),
@@ -304,6 +337,9 @@ def refusal_for(
             "an app credential may not answer an approval",
             "approval_requires_first_party",
         )
+    if not row.scopes:
+        # The owner alone, on a path another method of which serves an app.
+        return Refusal("owner_only", APP_REFUSED, "no-scope")
     if row.scopes == ANY or not row.scopes.isdisjoint(held):
         return None
     wanted = " or ".join(sorted(row.scopes))

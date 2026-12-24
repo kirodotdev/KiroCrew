@@ -17,6 +17,7 @@ import { mergePaneDraft } from '../../utils/chatPaneDrafts'
 import { cn } from '../../lib/utils'
 import type { ChatMessage } from '../../types'
 import { projectLabel } from './activityDays'
+import { botMessagingView } from './botMessaging/useBotMessaging'
 import {
   WEEK_MAX_ITEMS,
   WEEK_SECONDS,
@@ -298,13 +299,18 @@ export default function TeamView({
     // The chip PRE-FILLS the crewmate's composer and opens its chat; the user
     // presses send there. Answering from outside the chat would post into a
     // conversation the user is not looking at.
-    if (slotKey && text) mergePaneDraft(slotKey, text, [])
+    if (slotKey && text) {
+      mergePaneDraft(slotKey, text, [])
+      // With the Bot's home channel on, its page opens on the Bot's own chat,
+      // where the draft is (it never goes to the shared channel).
+      botMessagingView.showOwnChat(row.slug, true)
+    }
     onOpenMember(row)
   }
 
   return (
     <div className="flex-1 min-h-0 flex flex-col" data-testid="team-view" data-team={team.id}>
-      <header className="flex items-center gap-2.5 px-4 py-2 shrink-0" data-testid="team-header">
+      <header className="flex items-center gap-2.5 pl-rail-offset-4 pr-rail-offset-4 py-2 shrink-0" data-testid="team-header">
         <button
           type="button"
           onClick={onBack}
@@ -406,7 +412,9 @@ export default function TeamView({
                             )}
                             <button
                               type="button"
-                              onClick={() => onOpenMember(item.member.row)}
+                              // The question waits in the Bot's own chat: with the home
+                              // channel on, its page opens there, not on the shared stream.
+                              onClick={() => { botMessagingView.showOwnChat(item.member.row.slug, true); onOpenMember(item.member.row) }}
                               className="ml-auto text-[12px] text-accent hover:underline bg-transparent border-none cursor-pointer p-0 whitespace-nowrap"
                               data-testid="team-inbox-open"
                             >

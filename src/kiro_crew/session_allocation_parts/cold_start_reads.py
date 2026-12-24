@@ -65,15 +65,21 @@ def _claude_spawn_ask_needs_cold_start(
 
 
 def _session_masks_need_cold_start(key: str) -> bool:
-    """Whether the edition hides anything from *key*'s agent, which a pooled process lacks.
+    """Whether *key*'s agent has masks or a folder of its own, which a pooled process
+    lacks: the edition's masks, or its conversation's working directory.
 
     A pooled process was spawned for no session, so its masks were resolved for none. A
     failed answer cold-starts too, where the spawn's own resolution refuses it; a
     companion without the method has asked for nothing. Blocking.
     """
+    from kiro_crew import session_mounts
     from kiro_crew.platform.context import PlatformCompositionError, current_context
     from kiro_crew.platform.interfaces import SpawnIdentity
 
+    # A conversation's own working directory (``session_mounts``): a pooled process
+    # was spawned in another folder.
+    if session_mounts.confined(key):
+        return True
     try:
         ask = getattr(current_context().sandbox, "session_masks", None)
         return bool(ask(SpawnIdentity(key)).hidden_dirs) if ask is not None else False
@@ -81,6 +87,13 @@ def _session_masks_need_cold_start(key: str) -> bool:
         raise
     except Exception:
         return True
+
+
+def _is_desktop_chat_key(key: str) -> bool:
+    """A desktop agent chat (``computer_use.desktop_agent.identity``)."""
+    from kiro_crew.computer_use.desktop_agent.identity import is_desktop_chat_key
+
+    return is_desktop_chat_key(key)
 
 
 def _is_crewmate_worker_key(key: str) -> bool:

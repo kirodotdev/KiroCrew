@@ -83,8 +83,12 @@ def _write_semantic(
     retirement_embedding: list[float] | None = None,
     retirement_embedding_resolved: bool = False,
     retirement_value_json: str | None = None,
+    _proposals: list[tuple[int, bool]] | None = None,
 ) -> str | None:
     """Retain V1 conflict scoring; propose inferred changes in private V2.
+
+    A write kept as a review proposal appends ``(proposal id, the row is removed)``
+    to *_proposals*, so a caller can report it without reading the returned reason.
 
     ``defer_embedding`` skips BOTH blocking embeds this write can reach — the
     value's own vector and the similarity arm of the stale-episodic retirement
@@ -221,6 +225,8 @@ def _write_semantic(
                 )
                 if not _consolidation:
                     self.db.commit()
+                if _proposals is not None:
+                    _proposals.append((proposal_id, bool(existing and existing["is_deleted"])))
                 reason = f"Conflicting update saved for review (proposal {proposal_id}); current fact retained"
                 if not _consolidation:
                     event_id = self._log_event(

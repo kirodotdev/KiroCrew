@@ -337,8 +337,8 @@ class ComputerUseBackend(abc.ABC):
         raise and never move the pointer.
 
         The default refuses with ``unsupported``, so a backend that does not stream
-        (the upstream driver, a remote executor, the Linux drivers) refuses by
-        inheritance and the stream ends for it.
+        (the upstream driver, a remote executor) refuses by inheritance and the stream
+        ends for it.
         """
         # Imported here: the MCP servers load this module before their tool list, under a
         # fixed module budget (test_mcp_listing_import_budget), and only the stream asks.
@@ -354,6 +354,18 @@ class ComputerUseBackend(abc.ABC):
         """
         return None
 
+    def live_streams_here(self) -> bool:
+        """Whether :meth:`live_frame` can return a frame in this session.
+
+        Read with the live view's start facts, before any stream opens: it opens and
+        sends nothing, and it must never raise. ``False`` means no stream opens and each
+        watching panel is told ``unsupported`` once, where every tick would only refuse.
+        The default is True; a backend that keeps the inherited :meth:`live_frame` is
+        found by that instead. The native Linux driver answers False on routes other
+        than ``x``.
+        """
+        return True
+
     def session_refusal(self) -> "str | None":
         """Why no call can run in this process's desktop session, or ``None``.
 
@@ -362,9 +374,9 @@ class ComputerUseBackend(abc.ABC):
         is the whole refusal, returned to the model as final prose, so it names no
         desktop content. The default is no refusal. The native Windows and macOS
         drivers answer it, and so does the native Linux driver while the keystone asks
-        for the private desktop. Otherwise the native Linux driver and the upstream
-        driver refuse a session they cannot drive inside each of their own calls, before
-        they list a window; ``service.session_refusal`` adds the private desktop's offer
+        for the private desktop. The upstream driver answers it for the live view only.
+        Otherwise the native Linux driver and the upstream driver refuse a session they
+        cannot drive inside each of their own calls, before they list a window; ``service.session_refusal`` adds the private desktop's offer
         before either.
         """
         return None

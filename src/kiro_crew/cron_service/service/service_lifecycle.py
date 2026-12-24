@@ -177,7 +177,7 @@ async def stop(self: CronService) -> None:
             await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
         except asyncio.CancelledError:
             # A run not yet settling is still in its callback's teardown, which
-            # the cut ends, as it always has, so the run files before the exit.
+            # the cut ends, so the run files before the exit.
             for claim in claims:
                 if not claim.settling and claim.task is not None:
                     claim.task.cancel()

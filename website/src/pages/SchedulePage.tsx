@@ -33,6 +33,7 @@ import { triggerRefresh } from '../store/dashboardSlice'
 import { SaveCreateLabel, scheduleMinutes } from '../utils/cronUtils'
 import { fmtListSchedule } from '../cards/scheduleText'
 import { runWaitingUntil } from '../utils/cronRunWait'
+import { isAutoPaused } from '../appRunState'
 import { useSortableTable } from '../hooks/useSortableTable'
 import { SortableTableHead } from '../components/SortableHeader'
 import ExecutionsView from '../components/ExecutionsView'
@@ -49,11 +50,12 @@ import ScheduleHostSignInHeld from './ScheduleHostSignInHeld'
 import { useIsMobile } from '../hooks/useIsMobile'
 import ScheduleBotSections, { crewmateForJob, crewmateLabel } from './ScheduleBotSections'
 import { JobRunText } from './SchedulePageJobRunText'
-import { JobWhen, jobStatePill, jobWhenTitle } from './ScheduleJobWhen'
+import { JobWhenCell, jobStatePill } from './ScheduleJobWhen'
 import CronRowActions from '../components/CronRowActions'
 import { useConfirm } from '../components/ConfirmDialog'
 import AddJobSplitButton from '../components/AddJobSplitButton'
 import ScheduleDenyRules from './ScheduleDenyRules'
+import RunBackgroundJobs from '../components/RunBackgroundJobs'
 import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
@@ -493,7 +495,7 @@ export default function SchedulePage() {
   const cronRefreshTrigger = useAppSelector(s => s.dashboard.cronRefreshTrigger)
   useEffect(() => { if (cronRefreshTrigger > 0) { load(); refreshFolders() } }, [cronRefreshTrigger, load, refreshFolders])
 
-  const { running, actionError, setActionError, runNow, openInChat, cancelling, cancelRun } = useCronActions(load)
+  const { running, actionError, setActionError, runNow, toggleEnabled, openInChat, cancelling, cancelRun } = useCronActions(load)
   // Measured overflow state for the jobs table's scroller — drives the fade cue
   // at the pinned Actions column's edge. Measured, not breakpoint-inferred: the
   // table overflows whenever the CONTAINER is narrower than its min-width,
@@ -1194,8 +1196,8 @@ export default function SchedulePage() {
                       <code className="truncate min-w-0 text-[12px] text-muted">{j.script || j.command}</code>
                     </span>
                   : <CollapsibleMessage message={j.safeMessage} />}</TableCell>
-                <TableCell className="text-muted" title={jobWhenTitle(j)}><JobWhen job={j} pillInRow={isMobile} />{!isMobile && !(j.script || j.command) && <ScheduleHostSignInHeld job={j} onChanged={load} />}</TableCell>
-                {/* Run (or Cancel) plus the overflow menu, which holds Delete.
+                <JobWhenCell job={j} pillInRow={isMobile}>{!isMobile && !(j.script || j.command) && <ScheduleHostSignInHeld job={j} onChanged={load} />}</JobWhenCell>
+                {/* Run (Cancel while it runs, Resume once it paused itself after failing) plus the overflow menu, which holds Delete.
                     Anything wider than this is what pushed the column off
                     screen; see CronRowActions.
                     Pinned like the header cell above, on an OPAQUE `bg-card`.
@@ -1217,6 +1219,7 @@ export default function SchedulePage() {
                   <div className="flex items-center justify-end gap-1.5">
                     {j.is_running
                       ? <span title={runWaitingUntil(j) !== null ? i18nT('pages.schedulePage.cancel_waiting_run') : i18nT('pages.schedulePage.cancel_running_execution')}><Btn danger onClick={() => { if (!cancelling.has(j.id)) cancelRun(j.id) }} aria-disabled={cancelling.has(j.id) || undefined} aria-busy={cancelling.has(j.id) || undefined} className="relative aria-disabled:cursor-progress">{cancelling.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={cancelling.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.cancel')}</span></Btn></span>
+                      : isAutoPaused(j) ? <span><Btn onClick={() => void toggleEnabled(j.id, true)} data-testid="schedule-row-resume">{i18nT('pages.schedulePage.resume')}</Btn></span>
                       : <span title={j.enabled ? i18nT('pages.schedulePage.run_now_2') : i18nT('pages.schedulePage.resume_to_run')}><Btn onClick={() => { if (!running.has(j.id)) runNow(j.id) }} disabled={!j.enabled} aria-disabled={running.has(j.id) || undefined} aria-busy={running.has(j.id) || undefined} className="relative aria-disabled:cursor-progress" {...uiLocation('schedule.row-run')}>{running.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={running.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.run')}</span></Btn></span>}
                     <CronRowActions
                       job={j}
@@ -1226,7 +1229,7 @@ export default function SchedulePage() {
                       onRun={() => runNow(j.id)}
                       onCancelRun={() => cancelRun(j.id)}
                       onOpenInChat={() => openInChat(j.id)}
-                      onToggleEnabled={async () => { try { await api.toggleCron(j.id, !j.enabled); load() } catch (e: unknown) { setActionError({ id: j.id, msg: e instanceof Error ? e.message : i18nT('pages.schedulePage.failed') }) } }}
+                      onToggleEnabled={() => void toggleEnabled(j.id, !j.enabled)}
                       onToggleStrict={async () => { try { await api.updateCron(j.id, { strict_schedule: !j.strict_schedule }); load() } catch (e: unknown) { setActionError({ id: j.id, msg: e instanceof Error ? e.message : i18nT('pages.schedulePage.failed') }) } }}
                       onMove={fid => handleMoveJob(j.id, fid)}
                       onNewFolder={handleNewFolder}
@@ -1787,7 +1790,7 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
               layoutId="panel-tab"
             />
             <div className="flex gap-2">
-              <Btn {...uiLocation('schedule.pause')} onClick={async () => { try { await api.toggleCron(job.id, !job.enabled); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{job.enabled ? i18nT('pages.schedulePage.pause') : i18nT('pages.schedulePage.resume')}</Btn>
+              <Btn {...uiLocation('schedule.pause')} onClick={async () => { try { if ((await api.toggleCron(job.id, !job.enabled))?.ok === false) setPanelError(job.enabled ? i18nT('hooks.useCronActions.failed_to_pause_job') : i18nT('hooks.useCronActions.failed_to_resume_job')); else onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{job.enabled ? i18nT('pages.schedulePage.pause') : i18nT('pages.schedulePage.resume')}</Btn>
               {job.is_running
                 ? <Btn danger {...uiLocation('schedule.cancel-run')} onClick={async () => { try { await api.cancelCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{i18nT('pages.schedulePage.cancel_run')}</Btn>
                 : <SendBtn {...uiLocation('schedule.run-now')} onClick={async () => { try { await api.runCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{i18nT('pages.schedulePage.run_now')}</SendBtn>}
@@ -1799,6 +1802,9 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
             <Badge variant="ok">{i18nT('pages.schedulePage.new')}</Badge>
           </div>
         )}
+        {/* A running run's KAS background jobs, each with its Stop.
+            Hand-off on Logs only: Details holds JobForm's unsaved edits. */}
+        {job?.is_running && <RunBackgroundJobs source="cron" id={job.id} askAgent={detailTab === 'logs'} />}
         {detailTab === 'logs' && job ? (
           <JobLogsView jobId={job.id} jobName={job.name} canHideIdle={!!job.script} isRunning={job.is_running} runningSince={job.running_since} waitingUntil={runWaitingUntil(job)} cancelError={panelError} onCancel={async () => { setPanelError(null); try { await api.cancelCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }} />
         ) : (

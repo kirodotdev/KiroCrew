@@ -79,7 +79,7 @@ from kiro_crew.messaging.empty_turn_copy import (
     UNFINISHED_TURN_NOTICE,
 )
 from kiro_crew.messaging.link import CHANNEL_SESSION_NAMESPACES, channel_namespace_of
-from kiro_crew.messaging.person_holds import asks_person, held_for_person, hook_approves
+from kiro_crew.messaging.person_holds import asks_person, held_for_person, mode_approves
 from kiro_crew.messaging.renderer import (
     COMPACTION,
     DONE,
@@ -591,6 +591,9 @@ class TurnDriver:
         ``auto_approve_session``. For a grant that covers the turn sender's own
         calls only: it receives the EVENT so the caller can refuse a helper
         agent's call, which arrives on the same stream.
+    owners_turn:
+        False when the sender is not the channel's owner: no mode then confirms an AWS
+        account and role on this turn (``person_holds.left_to_person``).
     directive_consumer:
         Optional async callback ``(kind, args) -> None``. When set, the driver
         decodes session-directive markers from genuine directive-tool results
@@ -643,6 +646,7 @@ class TurnDriver:
         auto_approve_tool: AutoApprovePredicate | None = None,
         auto_approve_session: Callable[[], bool] | None = None,
         auto_approve_sender: AutoApprovePredicate | None = None,
+        owners_turn: bool = True,
         deny_all_tools: bool = False,
         tool_gate: Callable[[Any], str] | None = None,
         directive_consumer: DirectiveConsumer | None = None,
@@ -684,6 +688,7 @@ class TurnDriver:
         self.auto_approve_tool = auto_approve_tool
         self.auto_approve_session = auto_approve_session
         self.auto_approve_sender = auto_approve_sender
+        self.owners_turn = owners_turn
         self.deny_all_tools = deny_all_tools
         # Audit identity ONLY — injected by the caller (which owns the session
         # key and agent name) so the driver's security-decision audit rows are
@@ -1470,17 +1475,13 @@ class TurnDriver:
                     )
                     await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
-                from kiro_crew.mate_held_rules import held_for
-                from kiro_crew.person_ask import held_past_trust, held_phrases, soft_card_line
+                from kiro_crew.messaging.person_holds import auto_reason, holds_on
+                from kiro_crew.person_ask import soft_card_line
 
-                # A held Bot limit (``mate_held_rules``), or a call only a person
-                # may approve (``person_ask``): only a person
-                # approves it; with no decider ``_approve`` refuses it.
-                _held = list(
-                    await asyncio.to_thread(
-                        held_for, event, session_key=self.audit_session_key, agent=self.audit_agent
-                    )
-                ) + await held_phrases(event, soft_confirm=self._soft_confirm_asks())
+                # A held Bot limit (``mate_held_rules``), or a call no rule may approve
+                # (``person_ask``): a person or a mode answers it (``person_holds``);
+                # with neither ``_approve`` refuses it.
+                _held = await holds_on(self, event)
                 if not self._soft_confirm_asks():
                     from kiro_crew.security import soft_confirm
 
@@ -1560,15 +1561,7 @@ class TurnDriver:
                 # no buttons, no decider wait.
                 #  - hook: auto_approve_subagent_spawn -> spawn_run
                 #  - per-session Trust / global YOLO (injected predicate)
-                _auto_reason = ""
-                if held_past_trust(_held):
-                    pass
-                elif hook_approves(self.auto_approve_tool, event, _held):
-                    _auto_reason = "hook_auto_approve"
-                elif self.auto_approve_session is not None and self.auto_approve_session():
-                    _auto_reason = "session_trust"
-                elif self.auto_approve_sender is not None and self.auto_approve_sender(event):
-                    _auto_reason = "sender_trust"
+                _auto_reason = auto_reason(self, event, _held)
                 if _auto_reason:
                     approval_sent = await self.provider.approve_tool(event.request_id)
                     sel().log_api_access(
@@ -1591,7 +1584,7 @@ class TurnDriver:
                 # so posting buttons would leave the user with dead controls.
                 # The prompt is answerable from its dispatch: its wait starts here.
                 _asked = trace_steps.asked_now()
-                if asks_person(self.approval_mode, _held) and self.decider is not None:
+                if asks_person(self, _held) and self.decider is not None:
                     # The prompt names the tool from the PERMISSION event's own
                     # title, and its purpose from the tool_call that shares the
                     # id. A renderer that instead remembers the last titled
@@ -1956,15 +1949,15 @@ class TurnDriver:
         """
         from kiro_crew.approval_mode_policy import session_mode_permitted
 
-        if held_for_person(self.approval_mode, held):
+        if held_for_person(self, held):
             if self.decider is None:
                 return False
         elif self.approval_mode == APPROVAL_AUTO:
-            return True
+            return mode_approves(self, event)
         # A session mode the ``permission_mode`` policy denies falls through to the
         # interactive ladder below rather than auto-approving.
         elif self.approval_mode == APPROVAL_TRUST and session_mode_permitted("trust"):
-            return True
+            return mode_approves(self, event)
         elif self.approval_mode == APPROVAL_TRUST_READS and session_mode_permitted("trust_reads"):
             return bool(getattr(event, "tool_kind", "") == "read")
         # interactive: deny-by-default unless a decider approves.

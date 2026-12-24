@@ -507,7 +507,7 @@ class FargateSigninHandle:
 #: ``RunTask`` accepts. It correlates a task to the launcher that started it, which
 #: is what the ambiguous-teardown branch reads: a running unmarked task whose
 #: ``startedBy`` is this prefix plus the tag is the case that refuses rather than
-#: guessing. ``kirocrew-cloud-`` plus ``kc-`` plus six hex is 24 characters, inside
+#: guessing. ``kirocrew-cloud-`` plus ``kc-`` plus 16 hex is 34 characters, inside
 #: :data:`STARTED_BY_MAX`.
 _STARTED_BY_PREFIX = "kirocrew-cloud-"
 
@@ -676,7 +676,7 @@ def plan_bounds_sweep(
     """Decide which of *crew*'s sighted tasks are over their lifetime, and which are
     inside it.
 
-    Takes no launch tag: ``launch_job._new_tag`` mints a fresh tag per launch, so a
+    Takes no launch tag: ``launch_job.new_tag`` mints a fresh tag per launch, so a
     sweep scoped to the tag in hand would never reach the leftovers a TTL exists
     for. Each sighting supplies its own tag and ownership is decided per task.
 

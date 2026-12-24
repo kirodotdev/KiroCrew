@@ -56,6 +56,44 @@ and `slack/gateway_runtime/cron_exec.py` wrap the text the same way:
   sign-in hold, memory preparation or an entry already queued. A slot that is
   closing or receives the message during gateway shutdown takes nothing, and the
   notification takes the out-of-session fallback.
+- A send with `steer: true` (`ctx.notify(text, session="origin", steer=True)`)
+  is steered into a running turn instead of queued (`session_deliver.cron(label,
+  steer=True)`). It is a `user` steer row (`user_origin=False`,
+  `automation_origin=True`, `textInjected`), with no human stamp, no cron chip
+  and no sender label, and the wrapper stays in `content`. Like a loop's or a
+  conductor's steer it is the owner's own crew at work: it ends the running
+  turn's chat mode only under the Shared Crew preview
+  (`deny_override.note_steer`), and it reaches the turn ahead of notifications
+  already queued behind it. A turn that cannot take a steer (including a
+  harness that needs `agent.peer_steer_loss_recovery` while that is off), or
+  that ended first, gets the plain notification above, so the text is never
+  dropped, unless the chat's audience changed while the steer was being sent
+  (`newly_held_constraints` against the snapshot it was sent under): then it is
+  delivered nowhere (`DROPPED_AUDIENCE_CHANGED`), as the queue's admission
+  sweep would decide: the chat gets the sweep's dropped notice, the route
+  answers 409 `steer_dropped_audience_changed` with no fallback, and its
+  audit row is an error naming the drop. A steer the turn accepted but ended before reading is requeued as
+  the cron notification it would have been without `steer`
+  (`CRON_NOTIFICATION_KIND`), so it drains as a cron turn whose cron card
+  replaces the steer row. Unlike a fresh cron card it keeps its
+  `steerWireAutomation` mark, so the drain's admission sweep re-checks it
+  against the audience recorded when it was sent. While pending it is not a
+  person stepping in
+  (`steer_wire_origin.person_pending_steers`): no recovery gate that
+  asks whether a person stepped in (promise-only, capacity and post-token
+  retries, replays, stop recovery) counts it. The steer and any resend name the automation
+  origin to the harness (`steer_wire_origin.steer_origin_kwargs`). An idle slot
+  ignores the flag. The route refuses `steer` that is
+  not a boolean (`invalid_steer`) and `steer: true` from anything but a cron
+  caller with `session="origin"` (`steer_needs_origin`), and with 403
+  `steer_unattested` a request not attested as that same cron
+  (`attributable_session_key`, which `ctx.notify`'s session token satisfies),
+  because the origin is resolved from the body's `caller_session`; that refusal
+  writes a denied `send_message` audit row under the attested caller. So the
+  reach stays the job's own chat. The containment held when the steer was
+  sent rides along (`containment_meta`), so a requeue of an unread steer is
+  checked against it. Only a steered send answers `"steered": true`, and its
+  `send_message` audit row reads `session=origin steered=1`.
 - When the origin slot is not in memory it is rehydrated from history. A session
   that is genuinely gone (never persisted, deleted, or closed) resolves to nothing
   and delivery falls back to a dashboard notification (plus a Slack DM when the
@@ -317,8 +355,8 @@ than N pings.
 
 ## Sub-agent health notice
 
-A running sub-agent stalled, or passed a run-time milestone (one hour, then each doubling),
-and its parent decides what to do. `subagent_manager/health_notice.py` builds it and the
+A running sub-agent stalled with no tool call of its own stored by `toolCallId` and a
+liveness reading other than `working`, and its parent decides what to do. `subagent_manager/health_notice.py` builds it and the
 gateway delivers it (`_health_notify`, `slack/gateway_runtime/subagent_wiring.py`):
 
 ```
@@ -330,8 +368,7 @@ This is an automatic notice from Kiro Crew, not a message from the user. It stat
 Read spawn_status for `<id>` before you act. If it is working or has finished, do nothing: its completion event still arrives. If it is stuck or off track, correct it with spawn_steer or end it with spawn_stop (the partial result is kept and spawn_continue can resume it).
 ```
 
-The second line reads `has been running for <elapsed>` for a milestone notice, which has no
-`Liveness check` line. The notice holds only what Kiro Crew measured and fixed text: no agent name,
+The `Liveness check` line is left out when no reading exists. The notice holds only what Kiro Crew measured and fixed text: no agent name,
 task, tool title or liveness evidence. The parent reads the last tool and the transcript with
 `spawn_status`; the evidence text stays in the reaper log. It is queued under `SUBAGENT_HEALTH_PROMPT_KIND` (`subagent_health_prompt`),
 one of `GATEWAY_PROMPT_INJECT_KINDS`, so it is a system injection: an idle parent chat starts a turn
@@ -470,6 +507,18 @@ unconfirmed notice counts as undelivered: skipping wrongly leaves the model with
 kiro-cli's wrong attribution and no correction, while queueing wrongly costs one
 turn the model is told twice — which is what this path cost before in-band
 delivery existed.
+
+A turn that gets no refusal recovery for that reason ends like any other turn.
+`host_refusals._open_refusal_reasons` asks the same gate, and once every refusal was
+explained in-band it reports none, so the empty-response ladder, the post-compaction
+continuation, the provider-budget continuation and the end-of-turn notices all apply.
+Without that, a model that read the notice and then ended with no reply left the chat
+idle with no card. The ladder never replays the message for such a turn, since the
+replay meets the same block: it takes the continuation rung with
+`_REFUSED_CALL_NO_REPLY_CONTINUE_MSG`, which says that no part of a blocked call ran.
+Two checks still read every refusal, explained or not: the promise-only and
+false-tool-blocker recovery and its spent notice, because after a real block the claim
+is true and the announced action can be the blocked one.
 
 **An approval prompt that expires unanswered takes the same in-band path**, with
 its own cause (`approval_timeout`): before the auto-decline is answered on the
@@ -817,13 +866,13 @@ Refusal recovery for a surface's own refusals has no retry cap: the model decide
 when to stop, and the user's Stop button remains the hard breaker. Recovery for
 the handle's recorded refusals is capped. `slot._refusal_recovery_depth` counts
 the refusal recoveries in a row, on the same provenance gate as
-`_hook_continuation_depth`. A Stop-hook continuation between two recoveries keeps
-the count. Every other turn resets it, a person's message and the gateway's own
-turns alike, so a slot that only heartbeats or workflow follow-ups drive still
+`_hook_continuation_depth`. A Stop-hook continuation, or one the runner itself
+writes, between two recoveries keeps the count. Every other turn resets it, a
+person's message and the gateway's own turns alike, so a slot that only heartbeats or workflow follow-ups drive still
 counts recoveries in a row and not over its whole life. A turn whose depth
 has reached `REFUSED_TURN_RESUME_MAX` (3) still shows the rows and still lists
-the reasons in `_refusal_reasons`, which every empty-response retry reads to
-tell a refused turn from an empty one. It also lists them in `_unowed_refusals`,
+the reasons in `_refusal_reasons`, which every empty-response retry reads (through
+`_open_refusal_reasons`) to tell a refused turn from an empty one. It also lists them in `_unowed_refusals`,
 and `_owed_refusal_reasons` leaves those out of the Stop hook's recovery, so no
 further recovery is queued for them.
 
@@ -861,7 +910,8 @@ pass, or one that auto-continues a trivial read — with no round-trip to the us
   the next dispatch (behind the session-reset notice). The second press clears the
   queue outright, which is the hard breaker.
 - Several hooks' instructions keep firing order: each is inserted at the queue
-  front in reverse.
+  front in reverse, behind this turn's own provider-budget or no-reply continuation
+  when one is queued. An instruction that is still waiting is not queued again.
 - Entries carry `kind == "synthetic_recovery"` as well as the prefix, so the
   dequeue path classifies them structurally and the flattened message still
   classifies once the metadata is gone — which is what keeps the continuation out
@@ -880,7 +930,8 @@ pass, or one that auto-continues a trivial read — with no round-trip to the us
   contract defines no cap and neither field, so these are additive: a hook may self-limit
   (`if not stop_hook_active: block` continues at most once), threshold on the count, or
   surface it to the model, while a real gate hook checks its own condition and ignores them.
-  The depth is tracked on the slot and reset by any non-continuation turn; both keys ride
+  The depth is tracked on the slot and reset by any other turn, except a continuation
+  the runner itself writes, which is the rest of the turn it continues; both keys ride
   beside `assistant_text`, stamped on every Stop fire.
 - **Fail-closed by construction**, so no separate guard is needed: with no hook
   store the Stop event produces no stdout, which parses to no instructions and
@@ -992,7 +1043,22 @@ next turn into the same slot:
   actually leave behind. The rescue requires **two consecutive** eligible passes,
   because one observation cannot tell a stranded loop from a slot whose user turn is
   still running or a loop inside another coroutine's mutation window; a user turn
-  starting clears the loop's candidacy, so any sign of life restarts the clock. A
+  starting clears the loop's candidacy, so any sign of life restarts the clock. An
+  active loop whose dashboard slot has a turn running or admitted (`slot.running`, the
+  state the fire path refuses a busy slot on) is not a candidate at all: that
+  turn's end re-arms it, and a delivered nudge turn's end starts the next full
+  interval from there, so a long turn neither gets an early next fire nor a log
+  line calling the loop stranded. A turn that ends without its stop hook leaves the
+  slot idle, and the two passes count from then. An owed replay (a conductor's
+  boot replay, or a worker's push that a person's message cancelled) stays a
+  candidate on a running slot: its rescue runs the pushed tick at once without
+  touching the deadline, so a work-ledger wake still steers into that turn. So
+  does a structured monitor, whose tick is the controller's probe, an
+  approval-held gated loop naming a pull request, whose tick reads it and settles
+  a merge or close, and a work-ledger patrol whose last tick's board needed a
+  remote report pull: these ticks do their work without starting a turn. That remote mark lives in memory,
+  so a patrol has none until its first tick after a restart. A local patrol waits
+  for the turn's end; the running conductor turn reads the board itself. A
   pass that finds the service lock held defers entirely rather than arm a
   mid-rollback shape. Re-arming targets the loop's **own persisted deadline**, so a
   rescue never fires earlier than the schedule the user set. Deliberately skipped

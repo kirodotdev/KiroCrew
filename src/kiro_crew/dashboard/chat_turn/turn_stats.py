@@ -25,6 +25,7 @@ from kiro_crew.dashboard.state import row_mid
 from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.llm_helpers import (
     _NO_PRIOR_STATS,
+    _sum_usage,
     engine_attributed_model,
     provider_active_model,
     usage_has_billing,
@@ -1179,6 +1180,7 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         # bill the turn a second time. Claimed here, the seam sees it
         # recorded and writes nothing.
         turn._turn_usage_persisted = True
+        _note_turn_billed(turn, _u)
         # Late backfill: CC reports model only via the `init`
         # system event which arrives after the run starts, so
         # slot.model may still be empty here even though the
@@ -1439,6 +1441,19 @@ def _emit_ttft_metric(t0: float, session_key: str, *, is_new: bool, resumed: boo
         )
     except Exception:
         logger.debug("TTFT metric emission failed", exc_info=True)
+
+
+def _note_turn_billed(turn: _ChatTurn, usage: TurnUsage) -> None:
+    """Add what the engine billed *turn* to its slot's total (``slot._billed_usage``), once.
+
+    Called where the turn's usage row is written, with the figures the row gets, so a
+    recovery turn on the same slot adds its own and no turn is counted twice.
+    """
+    if turn._turn_usage_noted or not usage_has_billing(usage):
+        return
+    turn._turn_usage_noted = True
+    billed = turn.slot._billed_usage
+    turn.slot._billed_usage = usage if billed is None else _sum_usage(billed, usage)
 
 
 class _AbnormalTurnEvent:

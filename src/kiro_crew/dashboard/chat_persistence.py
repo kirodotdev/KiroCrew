@@ -58,6 +58,7 @@ from kiro_crew.chat_attachments import (  # noqa: F401
     persist_inline_images,
     same_text_modulo_images,
 )
+from kiro_crew.chat_names import ClearedName  # noqa: F401 -- read by slot_builders
 from kiro_crew.config.loader import (  # noqa: F401
     AUTOCOMPACT_PCT_MAX,
     AUTOCOMPACT_PCT_MIN,
@@ -85,6 +86,10 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     slot_history_key,
     slot_transcript_key,
     with_bounded_redaction_records,
+)
+from kiro_crew.dashboard.recent_candidates import (  # noqa: F401
+    recent_candidates,
+    recent_session_wanted,
 )
 from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
     committed_filtered_note_ids,
@@ -119,6 +124,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     is_turn_interrupted,
     row_mid,
 )
+from kiro_crew.effort import EFFORT_LEVEL_SHAPE_RE as _SAFE_EFFORT_RE
 from kiro_crew.effort import EFFORT_LEVELS, EFFORT_VALUES
 from kiro_crew.execution_context import (  # noqa: F401
     EXECUTION_CONTEXT_KEY,
@@ -228,10 +234,8 @@ def get_reasoning_effort_ordered() -> list[str]:
     return list(_reasoning_effort_ordered)
 
 
-# Anchored with ``\Z`` (not ``$``) so a value with a trailing newline such as
-# "low\n" is rejected — ``$`` would match before the newline and let it through
-# to the persistence/subprocess boundary.
-_SAFE_EFFORT_RE = re.compile(r"[a-z][a-z0-9_-]{0,20}\Z")
+# A level read back from disk must have ``_SAFE_EFFORT_RE``'s shape: the one
+# ``kirocrew usage`` checks a stored row's level against (``effort.EFFORT_LEVEL_SHAPE_RE``).
 MAX_EFFORT_LEVELS_PER_CAPABILITY = 32
 MAX_RETAINED_REASONING_EFFORT_VALUES = 256
 # Crew panels are gateway-owned, precreated, and masked under both ordinary and
@@ -707,6 +711,7 @@ def _build_history_prefix(
     conversation_log: ConversationLog | None = None,
     current_message: dict | None = None,
     model_window: int | None = None,
+    clip_newest: bool = False,
 ) -> str:
     """Legacy no-builder entry point; share the canonical merge and budget."""
     from kiro_crew.context import build_session_replay
@@ -717,6 +722,8 @@ def _build_history_prefix(
         pending_messages=list(slot.messages),
         current_message=current_message,
         model_window=model_window,
+        clip_newest=clip_newest,
+        legacy_prefix=True,
     )
     if not replay:
         return ""
@@ -764,6 +771,7 @@ from kiro_crew.dashboard.chat_persistence_parts.restore_drivers import (  # noqa
     _loop_slot_keys,
     _may_restore_as_row,
     _open_slot_restore_plan,
+    _open_slot_transcript_key,
     _over_restore_budget,
     _prefetch_open_slot_inputs,
     _recent_row_tail,
@@ -814,6 +822,7 @@ _facade_compose(
 )
 
 
+from kiro_crew.dashboard import rotated_edit as _rotated_edit  # noqa: E402
 from kiro_crew.dashboard import slot_window_tail as _window_tail  # noqa: E402
 
 # ── Composed owners ─────────────────────────────────────────────────────────────
@@ -886,6 +895,7 @@ from kiro_crew.dashboard.slot_persistence.restore_inputs import (  # noqa: E402,
     _sanitize_open_slot_key,
     _seed_session_tree,
     is_cron_link,
+    is_task_review_link,
 )
 from kiro_crew.dashboard.slot_persistence.takeover_ordering import (  # noqa: E402,F401
     _slot_closed_before,

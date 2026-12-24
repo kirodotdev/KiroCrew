@@ -425,8 +425,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # unisolated `python -c` would let a decoy on the caller's
         # PYTHONPATH/CWD answer for the interpreter under test.
         "dep_sync.py::_probe_interpreter",
-        # The stale-asset watchdog's relaunch probe: `<python> -X utf8 -c "import
-        # kiro_crew.cli, kiro_crew.cli_server"` from `/`, a fixed literal. The interpreter is the one
+        # The relaunch probe behind dep_sync.imports_gateway_entry_point:
+        # `<python> -X utf8 -c "import kiro_crew.cli, kiro_crew.cli_server"`
+        # from `/`, a fixed literal. The interpreter is the one
         # the service manager's own loaded command names, run under that unit's
         # environment, which the supervisor's relaunch would execute anyway; it
         # is unisolated on purpose, because the relaunch is.
@@ -942,7 +943,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # A shared MCP backend: inside the global sandbox through
         # ``_sandboxed_backend_argv`` (the limited spawn below). The unlimited
         # branch is only Kiro Crew's own managed servers, and a host with no
-        # confinement (Windows), as before this spawn moved here.
+        # confinement (Windows), as before this spawn moved here. There a
+        # ``.cmd`` or ``.bat`` head starts through the system ``cmd.exe`` on the
+        # line ``deploy.engine.aws_spawn_command`` writes, with the same argv.
         "mcp_gateway/backend.py::_spawn_backend_process",
         # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run`` (attr
         # ``run`` on base ``asyncio``), used here only to drive the one-shot
@@ -989,7 +992,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # narrow the server's ``tools/list`` answers to that grant; it is not
         # sandboxed for the same reason as ``_fallback_spawn_child``: the stub
         # already runs in the session's own sandbox, and the server must keep the
-        # sidecar's env.
+        # sidecar's env. The codex MCP tool relay (``acp/mcp_tool_relay.py``) runs
+        # through it too: codex starts the relay in place of a stdio server the
+        # session's agent spec mounts, and the child is that server's own command,
+        # args and env, unchanged, the argv codex would have started itself, from
+        # the operator's agent spec through ``acp/harness/codex.py``. Not sandboxed
+        # for the same reason: the relay already runs where codex runs the server.
         "mcp_gateway/stub_fallback.py::_fallback_filtered_child",
         # The KAS MCP launcher's Windows branch, the same shape as the entry above:
         # the KAS engine (already inside Crew's sandbox) starts the launcher, which
@@ -1069,7 +1077,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "platform_compat_ports.py::probe_port_listeners",
         # Read-only kernel socket attribution: trusted absolute lsof binary,
         # fixed flags and a validated numeric port, no shell/user command.
-        "platform_compat_ports.py::_macos_tcp_peer_pid",
+        "platform_compat_ports.py::_macos_tcp_peer_pids",
         "platform_compat_runtime.py::find_python_interpreter",
         # Windows opener child for os.startfile / webbrowser.open. Fixed argv:
         # `sys.executable -I -c` plus a module constant (and an int for `new`); the
@@ -1085,6 +1093,8 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # here under its own row. It cannot import the sandbox, which imports it.
         "platform_compat_kill.py::run_killing_tree_on_timeout",
         "platform_compat_kill.py::stdlib_run_killing_tree_on_timeout",
+        # The same for a child kept in the caller's process group: argv as handed.
+        "platform_compat_kill.py::run_stopping_own_tree_on_timeout",
         "platform_compat_trust.py::reveal_in_file_manager",
         "platform_compat_identity.py::process_command_line",
         # Same class as process_command_line: a read-only process-attribute query
@@ -1112,6 +1122,15 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # resource ceiling adds nothing to a fixed caffeinate/systemd-inhibit.
         "power.py::_spawn_posix_inhibitor",
         "pod/cli.py::_logs",
+        # `kirocrew pod create/up --env KIROCREW_KAS_ENGINE_DIR=<root>` asks the pod
+        # checkout's own venv python (provision.venv_bin_dir, the interpreter
+        # provision.py::_run built) to run the literal _ENGINE_PROBE through the
+        # resolver the pod gateway uses. The only variable is the engine root the
+        # operator typed on their own command line, passed as an env value, never
+        # argv; no shell, cwd is the checkout, bounded timeout, read-only answer.
+        # Same trust as the pod's own gateway start, which runs that checkout
+        # unsandboxed today.
+        "pod/env_overrides.py::engine_root_refusal",
         # launchd twin of pod/runtime.py::_run below: the single chokepoint for
         # `launchctl <verb> gui/<uid>/dev.kirocrew.pod.<name>`. Argv is a fixed
         # verb set plus a label built from a validate_name-checked pod name —
@@ -1184,6 +1203,25 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # the first instruction. It IS the product, not an agent subprocess; the
         # agent-facing spawns inside it go through the normal chokepoints.
         "pod/windows.py::supervise_gateway",
+        # The detached backend's twin of `systemctl --user start`: the pod's own
+        # checkout `kirocrew pod _run <name>` (the command the systemd drop-in runs),
+        # in its own session with a login-only environment. Argv is the venv binary of
+        # the checkout the pod CLI pinned plus a validate_name-checked name, run from
+        # the operator's `pod up` or, on a host whose pods are detached, from an app's
+        # `ctx.pods.cli` `up`/`restart` (`apps/pods_cli.py`): the gateway's own pod CLI
+        # child, behind the pods grant's `detachedLifecycle` approval, a fixed grammar,
+        # a checkout pinned under the pod's lock and a venv it never builds. Never from
+        # an agent turn's shell; `pod up` refuses inside the sandbox, which the pod would
+        # otherwise inherit.
+        "pod/detached.py::_spawn",
+        # ctx.pods.cli on a host whose pods are detached processes: the gateway's own
+        # `python -m kiro_crew pod <args>`, never a path an app names, for the fixed
+        # grammar pods_cli.admission admits (no --provision, --seed, --approval or
+        # --crons), behind the permissions.pods grant, with every credential and the
+        # sandbox markers dropped from its environment. It runs outside the sandbox
+        # because a sandboxed CLI can neither start a detached pod outside it nor read
+        # a pod's identity across the sandbox's user namespace.
+        "apps/pods_cli.py::_spawn_cli",
         "sandbox_probe.py::_probe_sandbox_exec",
         "sandbox_argv.py::_ssh_supports_accept_new",
         # The aggregate slice-ceiling apply: `systemctl --user set-property
@@ -1340,14 +1378,19 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # JSON-Schema ``pattern`` validation for MCP app→gateway tool-call args
         # (validate_mcp_tool_arguments). The spawn's command surface is FULLY
         # fixed and NOT agent-selectable: binary is our own ``sys.executable``,
-        # argv is the constant ``-I -c <_PATTERN_CHILD_SRC>`` (``-I`` = isolated
-        # mode: no env, no user site, no PYTHON* vars), cwd is inherited (never
-        # set from input). The only agent/server-influenced values — the regex
+        # argv is the constant ``-I -S -c <_PATTERN_CHILD_SRC>``, ``env=`` holds
+        # only what an interpreter may need to start (``PATH``, ``SYSTEMROOT``,
+        # the loader paths, the locale names), cwd is inherited (never set from
+        # input). ``-I`` = no PYTHON* vars, no user site, no script directory on
+        # the path. ``-S`` = no ``site`` import, so no ``.pth`` line and no
+        # ``sitecustomize`` in site-packages runs; ``-I`` alone still runs both
+        # and passes the whole environment on. The only agent/server-influenced
+        # values — the regex
         # ``pattern`` (from the server's declared inputSchema) and the ``value``
         # (from the app) — are passed as a JSON **stdin** body, never as argv,
         # and the child does nothing but ``re.search(p, v)`` then exits with a
-        # status code. It cannot exec a shell, import beyond re/json/sys, or run
-        # agent code. The subprocess exists SOLELY so a catastrophic-backtrack
+        # status code. Its source execs no shell and imports only re/json/sys,
+        # from the standard library. The subprocess exists SOLELY so a backtracking
         # (ReDoS) pattern can be hard-KILLED on wall-clock timeout (an in-process
         # thread cannot be stopped — it holds the GIL for the whole match); that
         # ``subprocess.run(timeout=...)`` kill is the DoS bound, plus the pattern
@@ -1355,7 +1398,8 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # interpreter + stdin-only data + killed on timeout ⇒ benign, not routed.
         "validation_parts/json_schema_args.py::_bounded_pattern_search",
         # The same shape for ``spawn_status``'s grep: our own ``sys.executable``
-        # with the constant argv ``-I -c <_CHILD_SRC>``, cwd inherited. The
+        # with the constant argv ``-I -S -c <_CHILD_SRC>`` (no ``site`` import),
+        # ``env=`` only its ``_CHILD_ENV_KEEP``, cwd inherited. The
         # model-written pattern and the transcript lines travel only as a JSON
         # stdin body; the child compiles the pattern, runs ``search`` per line and
         # writes the matching indexes, nothing else. It exists so a backtracking
@@ -1370,6 +1414,11 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # nothing is written to stdin, and the one output line is compared, never
         # run. Fixed argv + read-only output => benign, not routed.
         "powershell_language_mode.py::full_language",
+        # The macOS proxy settings read behind the setup-script (PAC) startup
+        # notice: `/usr/sbin/scutil --proxy` by absolute path, fixed argv, no
+        # shell or cwd, stdin DEVNULL, a 2 s timeout. Its output is parsed for two
+        # keys and never run. Nothing from a request or an agent reaches it.
+        "http_proxy.py::_macos_pac_script_url",
     }
 )
 

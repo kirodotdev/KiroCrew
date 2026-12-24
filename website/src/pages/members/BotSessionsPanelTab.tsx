@@ -18,6 +18,7 @@ import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle, ChevronDown, ChevronLeft, ExternalLink } from 'lucide-react'
 import ChatPane from '../../components/ChatPane'
+import type { CapabilityFix } from '../chat/ErrorCard'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
 import { apiErrorCode, isTerminalApprovalRefusal } from '../../api/apiError'
@@ -39,6 +40,7 @@ import { coordinatorTarget, nativeTarget } from '../../types/approvalTarget'
 import { ApprovalInputText } from '../../components/ApprovalInputText'
 import { COMMAND_WRAP, CuedScrollBox } from '../../components/chat-input/CuedScrollBox'
 import { SoftConfirmWarning } from '../../components/chat-input/SoftConfirmCard'
+import { allowLabel, asNamed } from '../../components/chat-input/sessionAllow'
 import { Btn } from '../../components/ui'
 import MateSessionsList, { MATE_SESSIONS_POLL_MS, MateSessionRecap, mateRecapQueryKey, recapGone, useMateSessionWorkers } from './MateSessionsList'
 import { useSlotActivity } from './useSlotActivity'
@@ -71,9 +73,11 @@ export interface BotSessionsPanelTabProps {
   linkKey?: string | null
   /** The link is done with: answered, or a session the person opened came first. */
   onLinkSettled?: () => void
+  /** An error card's fix that opens a bot's settings (`ChatPaneProps.onOpenCapabilities`). */
+  onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
 }
 
-export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLoaded, openKey, onOpenKey, onOpenInChat, onPaneFocusChange, panelHidden = false, header, onWatchBrowser, linkKey = null, onLinkSettled }: BotSessionsPanelTabProps) {
+export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLoaded, openKey, onOpenKey, onOpenInChat, onPaneFocusChange, panelHidden = false, header, onWatchBrowser, linkKey = null, onLinkSettled, onOpenCapabilities }: BotSessionsPanelTabProps) {
   const { t } = useTranslation()
   // Read only while a link waits; the list and the open session share this answer.
   const { listed, workers } = useMateSessionWorkers(linkKey ? root : '', liveSlots)
@@ -113,7 +117,7 @@ export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLo
   if (openKey) {
     return (
       <BotSessionView key={openKey} root={root} mateName={mateName} sessionKey={openKey} liveSlots={liveSlots} slotsLoaded={slotsLoaded}
-        onBack={() => onOpenKey(null)} onReopened={onOpenKey} onOpenInChat={onOpenInChat} onPaneFocusChange={onPaneFocusChange} panelHidden={panelHidden} />
+        onBack={() => onOpenKey(null)} onReopened={onOpenKey} onOpenInChat={onOpenInChat} onPaneFocusChange={onPaneFocusChange} panelHidden={panelHidden} onOpenCapabilities={onOpenCapabilities} />
     )
   }
   const linkNotice = (
@@ -135,7 +139,7 @@ export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLo
   )
 }
 
-function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, onBack, onReopened, onOpenInChat, onPaneFocusChange, panelHidden }: {
+function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, onBack, onReopened, onOpenInChat, onPaneFocusChange, panelHidden, onOpenCapabilities }: {
   root: string
   mateName: string
   sessionKey: string
@@ -146,6 +150,7 @@ function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, on
   onOpenInChat: (key: string) => void
   onPaneFocusChange?: (focused: boolean) => void
   panelHidden: boolean
+  onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
 }) {
   const { t } = useTranslation()
   const dispatch = useAppDispatch()
@@ -272,6 +277,7 @@ function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, on
       <RunInTerminalScope.Provider value={terminalScope}>
         <ChatPane slotKey={sessionKey} frameless focused={claimsKeys || undefined} pushToTalk={claimsKeys}
           historyKnown={slot.messages > 0}
+          onOpenCapabilities={onOpenCapabilities}
           onFocus={() => setPaneFocused(true)} />
       </RunInTerminalScope.Provider>
     )
@@ -403,7 +409,7 @@ function WakeApproval({ sessionKey, app, approval }: { sessionKey: string; app: 
     if (busy || settled || !target) return
     setBusy(true)
     setFailed(false)
-    try { await api.decideApproval(target, action) } catch (err) {
+    try { await api.decideApproval(asNamed(target, approval.session_allow), action) } catch (err) {
       if (isTerminalApprovalRefusal(err)) setSettled(true)
       else setFailed(true)
     }
@@ -421,7 +427,7 @@ function WakeApproval({ sessionKey, app, approval }: { sessionKey: string; app: 
           <pre className={`m-0 px-2 py-2 rounded-md border border-border bg-bg-elevated text-[12px] leading-5 font-mono whitespace-pre-wrap ${COMMAND_WRAP}`}><ApprovalInputText text={approval.tool_input} /></pre>
         </CuedScrollBox>
       )}
-      {softConfirm && <SoftConfirmWarning why={approval.soft_confirm_why} />}
+      {softConfirm && <SoftConfirmWarning why={approval.soft_confirm_why} sessionAllow={approval.session_allow} />}
       {!approvable && <p className="m-0 text-[12px] text-muted" data-testid="bot-session-wake-blocked">{t('pages.membersPage.sessions_panel_wake_blocked', { app })}</p>}
       {/* No hand-off: the Members page holds unsaved Profile, schedule and crew-editor drafts. */}
       <StatusNotice tone="info" message={settled ? t('components.approvalCard.approval_no_longer_pending') : null} />
@@ -430,7 +436,7 @@ function WakeApproval({ sessionKey, app, approval }: { sessionKey: string; app: 
         {approvable && (
           <Btn primary={!softConfirm} className="min-h-11" disabled={busy || !target} onClick={() => { void decide('approve') }} data-testid="bot-session-wake-approve">
             {softConfirm && <CheckCircle size={12} className="shrink-0" />}
-            {softConfirm ? t('components.chatInput.allow_once') : t('components.crewMode.approval_approve')}
+            {softConfirm || approval.session_allow ? allowLabel(approval.session_allow) : t('components.crewMode.approval_approve')}
           </Btn>
         )}
         {/* Reject answers this one call: a batch's rejection would refuse the calls

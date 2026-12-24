@@ -176,6 +176,9 @@ ALWAYS_REDACTED: tuple[str, ...] = (
     "request-blocking gates, and every refusal gate that compares redact(x) with x",
     "every safety decision and audit row inside a seam, run in full under "
     "redaction_switch.always_scan: ALWAYS_REDACTED_SITES names each",
+    "every request to the decision model: the gate's scrub, each point's own redactor and "
+    "a watching loop's read of the sessions it watches run in full under "
+    "redaction_switch.always_scan",
     "the dashboard's live log stream and its ring replay, which reach non-owner sockets "
     "(dashboard.handlers.updates_streams._stream_safe)",
     "a loaded companion's own extra patterns on log lines",
@@ -194,9 +197,30 @@ ALWAYS_REDACTED: tuple[str, ...] = (
 #: context that no seam reaches.
 ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
     {
+        "chat_names.py": "_changed: decides whether a new chat may have a name; a refusal",
+        "credential_cut.py": (
+            "_spans: where the text of a decision request may be cut is placed by the keys the "
+            "gate's own check finds, and that check runs in full (decisions/gate.py)"
+        ),
         "dashboard/crew_api_bot_wake_view.py": (
             "_reply_of: the start of an app wake turn's reply, kept for the Bot page's "
             "Sessions list, which every dashboard reader of that list sees, not the owner alone"
+        ),
+        "acp/tool_call_facts.py": (
+            "_full_bytes: the size of a tool's output the Crew API gives is that of the text "
+            "redacted in full, so it does not change with the setting; the text is not kept"
+        ),
+        "dashboard/crew_tool_data.py": (
+            "scan: a tool call's input, edits, paths, kind and id, an approval's options and a "
+            "turn's stop reason, which the Crew API gives, are kept and served redacted in full "
+            "whatever the setting; the dashboard gets none of them"
+        ),
+        "dashboard/crew_api_chat_stream.py": (
+            "_full_scan: a tool's text the live record of a POST /v1/responses turn keeps "
+            "for the Crew API's answer, which is redacted whatever the setting, is redacted "
+            "before the record cuts it, and a text the chat's frame already cut keeps none of "
+            "what a stream redactor would hold back at the cut; the dashboard's own view is "
+            "unchanged"
         ),
         "apps/app_redaction.py": (
             "redacted_for_app: the output of a gh command the gateway ran for an app, the "
@@ -254,6 +278,24 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "stand down runs in full, since a trailing pass runs in its first caller's "
             "context and a teammate who joined it reads the same rows"
         ),
+        "decisions/gate.py": (
+            "scrub_reason: the refusal check every decision request takes before it is "
+            "sent, and that a watching loop runs on each evidence item: the decision model "
+            "is not the owner, and a chat turn's points run inside its seam"
+        ),
+        "decisions/points/compaction_keep.py": (
+            "redacted: a compaction's transcript, built inside its chat turn's seam, has "
+            "its credentials replaced before it goes to the decision model, which is not "
+            "the owner"
+        ),
+        "decisions/points/memory_recall.py": (
+            "scrubbed: a recalled memory's snippet has its credentials replaced before it "
+            "goes to the decision model, which is not the owner"
+        ),
+        "decisions/points/message_steer.py": (
+            "redacted: a running turn's request and lines have their credentials replaced "
+            "before they go to the decision model, which is not the owner"
+        ),
         "hook_runtime/hook_dispatch.py": (
             "hook_tool_input builds the PreToolUse payload's tool_input: a hook is a sink "
             "no seam lists"
@@ -285,6 +327,11 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
         ),
         "slack/code_channels/agent_picker.py": (
             "the SEL row of a refused agent switch: the security event log stays redacted"
+        ),
+        "slack/gateway_runtime/nudge_wiring.py": (
+            "_read_watched: a watching loop's read of a session it watches, made inside "
+            "the seam of the chat turn that armed its tick, has its credentials replaced "
+            "before the wake judge sends it to the decision model, which is not the owner"
         ),
         "slack/handler_runtime/turn.py": (
             "fire_stop_hooks builds the Slack turn's Stop hook payload: a hook is a sink no seam "

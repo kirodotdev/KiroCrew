@@ -3,9 +3,10 @@
 ``kirocrew.session.startup.duration`` has one point per entry of the provider start's
 phase map. ``AcpRuntime.create_session`` and ``load_session`` add their own steps to
 that map (``<parent>.compose``, ``.gate_wait`` on a new session, ``.rpc``, ``.mode``,
-``.mcp_ready``), and the provider adds the backoff between load attempts
-(``session_load.retry``). The runtime tests drive the real start over a fake
-transport; the provider tests drive the provider's real start over a runtime double.
+``.mcp_ready``, and ``<parent>.compose.<step>`` inside ``compose``), and the provider adds
+the backoff between load attempts (``session_load.retry``). The runtime tests drive the
+real start over a fake transport; the provider tests drive the provider's real start over
+a runtime double.
 """
 
 from __future__ import annotations
@@ -18,8 +19,10 @@ from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
 from acp_runtime_helpers import _make_runtime, _replying_send
 
+from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.runtime import AcpRuntimeError
 from kiro_crew.acp.types import (
+    ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
     METHOD_SESSION_LOAD,
     METHOD_SESSION_NEW,
@@ -58,18 +61,28 @@ def _rig(monkeypatch, *, refuse_mode: bool = False):
     return rt, phases, seen
 
 
-async def _start(rt, path: str, phases: dict[str, float]):
+async def _start(rt, path: str, phases: dict[str, float], **kwargs):
     if path == "create":
-        return await rt.create_session(cwd="/work", agent="kirocrew", phases=phases)
-    return await rt.load_session("/f.json", "sid-new", cwd="/work", agent="kirocrew", phases=phases)
+        return await rt.create_session(cwd="/work", agent="kirocrew", phases=phases, **kwargs)
+    return await rt.load_session(
+        "/f.json", "sid-new", cwd="/work", agent="kirocrew", phases=phases, **kwargs
+    )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "path, before_request",
     [
-        ("create", {"session_new.compose", "session_new.gate_wait"}),
-        ("load", {"session_load.compose"}),
+        (
+            "create",
+            {
+                "session_new.compose",
+                "session_new.compose.mcp",
+                "session_new.compose.agents",
+                "session_new.gate_wait",
+            },
+        ),
+        ("load", {"session_load.compose", "session_load.compose.mcp"}),
     ],
 )
 async def test_each_step_is_added_when_it_ends(monkeypatch, path, before_request):
@@ -82,6 +95,58 @@ async def test_each_step_is_added_when_it_ends(monkeypatch, path, before_request
     assert seen[METHOD_SET_MODE] == before_request | {f"{parent}.rpc"}
     assert set(phases) == before_request | {f"{parent}.{s}" for s in ("rpc", "mode", "mcp_ready")}
     assert min(phases.values()) >= 0.0
+    for name in before_request:
+        if name.startswith(f"{parent}.compose."):
+            assert phases[name] <= phases[f"{parent}.compose"]
+
+
+@pytest.mark.asyncio
+async def test_a_bots_new_session_times_its_steering_reads_inside_compose(monkeypatch):
+    rt, phases, _ = _rig(monkeypatch)
+
+    await _start(rt, "create", phases, member_context=True)
+
+    assert phases["session_new.compose.steering"] <= phases["session_new.compose"]
+
+
+@pytest.mark.asyncio
+async def test_a_kiro_agent_load_times_its_agent_payload_inside_compose(monkeypatch):
+    rt, phases, _ = _rig(monkeypatch)
+    rt._acp_backend = ACP_BACKEND_KAS
+    seen_by_payload: set[str] = set()
+
+    async def _agents(agent, **_kwargs):
+        seen_by_payload.update(phases)
+        return SessionExtras(custom_agents=[{"id": agent, "prompt": "p", "tools": []}])
+
+    monkeypatch.setattr(rt, "_kas_custom_agents", _agents)
+
+    await _start(rt, "load", phases)
+
+    assert seen_by_payload == set()
+    assert phases["session_load.compose.agents"] <= phases["session_load.compose"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["create", "load"])
+async def test_a_start_that_fails_inside_compose_records_none_of_its_steps(monkeypatch, path):
+    rt, phases, _ = _rig(monkeypatch)
+    # Every step of this path is timed (a Bot's steering, a Kiro Agent load's payload)
+    # before the budget read that ends compose raises.
+    if path == "load":
+        rt._acp_backend = ACP_BACKEND_KAS
+    parent = _PARENT[path]
+
+    async def _budget():
+        raise RuntimeError("start budget unreadable")
+
+    monkeypatch.setattr(rt, "_session_start_budget", _budget)
+
+    with pytest.raises(RuntimeError, match="start budget unreadable"):
+        await _start(rt, path, phases, **({"member_context": True} if path == "create" else {}))
+
+    assert f"{parent}.compose" not in phases
+    assert not [name for name in phases if name.startswith(f"{parent}.compose.")]
 
 
 @pytest.mark.asyncio

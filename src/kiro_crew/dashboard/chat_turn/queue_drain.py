@@ -50,6 +50,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
     TEXT_INJECTED_META_KEY,
+    WIRE_AUTOMATION_META_KEY,
     resource_inject_row,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
@@ -524,13 +525,12 @@ _RECOVERED_WAKE_KEY = "_recovered_wake"
 _RESTORED_RETRY_KEY = "_restored_retry"
 
 
-def stamp_reported_agent(slot: _ChatSlot, queue_id: str, agent: str) -> None:
-    """Mark the queued entry *queue_id* with the *agent* its sub-agent run recorded.
-
-    That is the agent the cron turn that spawned the run was judged as
-    (``SubagentInfo.parent_agent``), under :data:`REPORT_AGENT_KEY`.
+def stamp_reported_agent(slot: _ChatSlot, queue_id: str, agent: str | None) -> None:
+    """Mark the queued entry *queue_id* with the *agent* its turn reports as
+    (``cron_turn_agents.report_agent_of``), under :data:`REPORT_AGENT_KEY`; ``None`` for
+    one that is no report to a scheduled job.
     """
-    if not agent:
+    if agent is None:
         return
     for entry in slot._queue:
         if entry.get("id") == queue_id:
@@ -538,28 +538,29 @@ def stamp_reported_agent(slot: _ChatSlot, queue_id: str, agent: str) -> None:
             return
 
 
-def reported_agent(entries: "tuple[dict, ...]") -> str:
-    """The agent a turn drained from *entries* reports as, or ``""``.
+def reported_agent(entries: "tuple[dict, ...]") -> str | None:
+    """The agent a turn drained from *entries* reports to a scheduled job as, ``""`` for a
+    report of a job with no agent name, ``None`` for any other turn.
 
     Only a turn drained from one sub-agent delivery entry has one: a person's or an
     app's message never carries the key, an edit removes it, and a delivery never
     merges.
     """
     if len(entries) != 1 or entries[0].get("kind") not in SUBAGENT_DELIVERY_KINDS:
-        return ""
+        return None
     agent = entries[0].get(REPORT_AGENT_KEY)
-    return agent if isinstance(agent, str) else ""
+    return agent if isinstance(agent, str) else None
 
 
-def turn_reported_agent(turn: _ChatTurn) -> str:
-    """The agent *turn* reports as (:func:`reported_agent`), or ``""``.
+def turn_reported_agent(turn: _ChatTurn) -> str | None:
+    """The agent *turn* reports as (:func:`reported_agent`), or ``None``.
 
     None once another sender's words were put in front of its prompt or reached it
     while it ran (``_carries_others_words``). A cold start's history replay counts,
     as it can hold a stopped request; gateway notices do not.
     """
     if turn._carries_others_words:
-        return ""
+        return None
     return reported_agent(turn._queued_entries)
 
 
@@ -1196,7 +1197,11 @@ async def _start_next_queued_turn(
     )
     superseded_steer_row = (
         _requeued_steer_row(slot, consumed, next_msg, "nudge" if is_automation_steer else "user")
-        if _drains_as_user or is_automation_steer
+        # A cron's unread steer (requeued as a cron card) drains in place of its
+        # steer row; typed text that only opens with the cron prefix keeps its own.
+        if _drains_as_user
+        or is_automation_steer
+        or (is_cron and all(item.get("kind") == CRON_NOTIFICATION_KIND for item in consumed))
         else None
     )
     if _drains_as_user:
@@ -1391,6 +1396,8 @@ async def _start_next_queued_turn(
         item["id"]
         for item in consumed
         if item.get("kind") not in (CRON_NOTIFICATION_KIND, SUBAGENT_COMPLETION_KIND)
+        # A cron's requeued steer was re-validated too (`_drop_stale_admissions`).
+        or (item.get("meta") or {}).get(WIRE_AUTOMATION_META_KEY)
     ]
     if _revalidated_ids:
         audit_queued_allow(slot, _revalidated_ids)
@@ -1709,6 +1716,7 @@ async def _start_next_queued_turn(
     )
     _run_kwargs: dict[str, Any] = {
         "_current_message": current_row,
+        # Also what says whose words these are (``deny_override.opener_is_outside``).
         "_queued_entries": tuple(consumed),
         "_synthetic_payload": synthetic_payload,
         "_directive_user_origin": directive_user_origin,
@@ -1750,6 +1758,12 @@ async def _start_next_queued_turn(
 
     if any((item.get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True for item in consumed):
         _run_kwargs["_card_origin"] = True
+    # The person typed every consumed entry in the composer. A restore strips the
+    # mark and a recovery requeue never writes it, so neither entry counts.
+    if consumed and all(
+        (item.get("meta") or {}).get(COMPOSER_SEND_META) is True for item in consumed
+    ):
+        _run_kwargs["_from_composer"] = True
     # Provenance for the session's log, from the enqueue-time ``kind`` tag — the
     # same unforgeable source ``is_system_injection_item`` classifies on, and for
     # the same reason: the banner these injections wrap their text in is something

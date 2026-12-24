@@ -85,6 +85,17 @@ _excluded_tools_by_session: dict[str, set[str]] = {}
 _included_tools_by_session: dict[str, dict[str, frozenset[str]]] = {}
 
 
+# The result tool cached beside each session's exclusions, written and evicted with
+# them, and read only on a hit in ``_excluded_tools_by_session``. Only a session whose
+# turn asked for a ``json_schema`` result has an entry (``ToolPolicy.result_tool``).
+_result_tool_by_session: dict[str, Mapping[str, Any]] = {}
+
+
+# The sessions the gateway gives the desktop agent's session tools, cached and evicted
+# with the result tool. Only a desktop agent chat is one (``ToolPolicy.desktop_tools``).
+_desktop_tools_sessions: set[str] = set()
+
+
 # Two separate negative caches with different TTLs because the two conditions get
 # OPPOSITE answers at ``tools/call``: the long HTTP-error window refuses, the short
 # startup-race window stays permissive, so a brief race must never be answered out
@@ -220,6 +231,52 @@ class ToolPolicy(NamedTuple):
     unresolved: str
     detail: str = ""
     included: Mapping[str, frozenset[str]] = _NO_INCLUDE
+    #: The ``kirocrew-core`` tool descriptor this session alone lists, beside every
+    #: tool the rest of the policy leaves it: the ``submit_result`` tool of a turn
+    #: that asked for a ``json_schema`` result (``mcp_tools.catalog.result``).
+    #: ``None`` for every other session, and for a policy that was not read.
+    result_tool: Mapping[str, Any] | None = None
+    #: Whether the gateway gives this session the desktop agent's session tools beside
+    #: its agent's own (``mcp_tools.catalog.desktop_sessions``): a desktop agent chat
+    #: only, and only when the answer says exactly ``true``.
+    desktop_tools: bool = False
+
+    def gives_desktop_tool(self, server: str, tool: Any) -> bool:
+        """Whether *tool* on *server* is one of the desktop agent's session tools and this
+        session has them (``desktop_tools``): ``within_policy`` then lists it.
+
+        They read the owner's other sessions, so the agent's own spec narrows them as it
+        narrows any tool: an exclude withholds one, and an include list that does not name it.
+        """
+        if not self.desktop_tools:
+            return False
+        # Imported only for a session that has the tools, so no other session's policy
+        # read loads the module.
+        from kiro_crew.mcp_tools.catalog.desktop_sessions import TOOL_NAMES
+        from kiro_crew.session_directive import CORE_MCP_SERVER
+
+        if server != CORE_MCP_SERVER or tool not in TOOL_NAMES or self.excludes(server, tool):
+            return False
+        included = self.include_for(server)
+        return included is None or tool in included
+
+    def gives_result_tool(self, server: str, tool: Any) -> bool:
+        """Whether *tool* on *server* is the result tool the gateway gives this session.
+
+        The one rule for it: ``within_policy`` lists the tool and dispatch runs it
+        exactly when this is true. It is given past a non-empty include list, since
+        it reaches nothing but this session's own turn and the gateway checks what
+        it hands in. It is withheld when an explicit exclude matches it, and when
+        the include list is EMPTY: that is a spec that withholds ``kirocrew-core``
+        whole (``managedToolPolicy.excludeServers``).
+        """
+        from kiro_crew.session_directive import CORE_MCP_SERVER
+
+        if self.result_tool is None or server != CORE_MCP_SERVER:
+            return False
+        if tool != self.result_tool["name"]:
+            return False
+        return self.include_for(server) != frozenset() and not self.excludes(server, tool)
 
     def include_for(self, server: str) -> frozenset[str] | None:
         """The include list *server* applies, or ``None`` when it is not narrowed."""
@@ -565,11 +622,22 @@ def _resolve_tool_policy(
         if _cached is not None:
             _policy_last_used[session_key] = time.monotonic_ns()
             _cached_include = _included_tools_by_session.get(session_key)
+            _cached_result = _result_tool_by_session.get(session_key)
+            _cached_desktop = session_key in _desktop_tools_sessions
             if _cached_include:
                 return ToolPolicy(
-                    frozenset(_cached), "", included=types.MappingProxyType(_cached_include)
+                    frozenset(_cached),
+                    "",
+                    included=types.MappingProxyType(_cached_include),
+                    result_tool=_cached_result,
+                    desktop_tools=_cached_desktop,
                 )
-            return ToolPolicy(frozenset(_cached), "")
+            return ToolPolicy(
+                frozenset(_cached),
+                "",
+                result_tool=_cached_result,
+                desktop_tools=_cached_desktop,
+            )
 
     now = time.monotonic()
     _failure_cached = bool(_last_failure_time and (now - _last_failure_time) < _NEGATIVE_CACHE_TTL)
@@ -993,6 +1061,10 @@ def _resolve_tool_policy(
                 _excluded_tools_by_session.pop(_evicted),
                 _included_tools_by_session.pop(_evicted, {}),
             )
+            # Not retired with the rest: a session's tools are listed when it starts,
+            # long before a pooled backend could evict it.
+            _result_tool_by_session.pop(_evicted, None)
+            _desktop_tools_sessions.discard(_evicted)
             _policy_last_used.pop(_evicted, None)
         _excluded_tools_by_session[session_key] = resolved
         _retired_policy_by_session.pop(session_key, None)
@@ -1004,13 +1076,29 @@ def _resolve_tool_policy(
         # probe) gets through.
         _last_failure_time = 0.0
         _last_probe_time = 0.0
+        result_tool = parse_result_tool(policy.get("result_tool"))
+        if result_tool is None:
+            _result_tool_by_session.pop(session_key, None)
+        else:
+            _result_tool_by_session[session_key] = result_tool
+        desktop_tools = policy.get("desktop_tools") is True
+        if desktop_tools:
+            _desktop_tools_sessions.add(session_key)
+        else:
+            _desktop_tools_sessions.discard(session_key)
         if include:
             _included_tools_by_session[session_key] = include
             return ToolPolicy(
-                frozenset(resolved), "", included=types.MappingProxyType(dict(include))
+                frozenset(resolved),
+                "",
+                included=types.MappingProxyType(dict(include)),
+                result_tool=result_tool,
+                desktop_tools=desktop_tools,
             )
         _included_tools_by_session.pop(session_key, None)
-        return ToolPolicy(frozenset(resolved), "")
+        return ToolPolicy(
+            frozenset(resolved), "", result_tool=result_tool, desktop_tools=desktop_tools
+        )
     except Exception as exc:
         # PATH 3/3. The gateway did not give a usable answer: no answer at all
         # (network error, timeout, connection refused), or a 5xx saying it is
@@ -1084,6 +1172,30 @@ def _parse_policy_include(raw: Any) -> dict[str, frozenset[str]] | None:
             return None
         out[server] = frozenset(tools)
     return out
+
+
+def parse_result_tool(raw: Any) -> Mapping[str, Any] | None:
+    """The ``result_tool`` of a policy the gateway answered, or ``None``.
+
+    The ``kirocrew-core`` descriptor of the one result tool this session lists
+    (``mcp_tools.catalog.result``): its fixed name, a description and an object input
+    schema. Anything else, or no entry, lists no result tool. It is never a reason to
+    refuse a call: the tool only hands a result to the gateway, which checks it again.
+    """
+    if not isinstance(raw, dict):
+        return None
+    # Imported only once a policy carries a result tool, so a session whose policy
+    # has none (every session but a ``json_schema`` turn's) never loads the module.
+    from kiro_crew.mcp_tools.catalog.result import RESULT_TOOL
+
+    if raw.get("name") != RESULT_TOOL:
+        return None
+    description, schema = raw.get("description"), raw.get("inputSchema")
+    if not isinstance(description, str) or not isinstance(schema, dict):
+        return None
+    return types.MappingProxyType(
+        {"name": RESULT_TOOL, "description": description, "inputSchema": schema}
+    )
 
 
 def _failure_cause(exc: BaseException) -> str:

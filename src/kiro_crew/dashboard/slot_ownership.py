@@ -402,7 +402,12 @@ def own_session_key(slot: Any) -> str:
     """
     key = str(getattr(slot, "key", "") or "")
     linked = str(getattr(slot, "linked_session_key", "") or "")
-    token = key[len(TASK_REVIEW_SLOT_PREFIX) :] if key.startswith(TASK_REVIEW_SLOT_PREFIX) else ""
+    return task_review_own_key(key, linked) or _history_key_for(key)
+
+
+def task_review_own_key(name: str, linked: str) -> str:
+    """*linked* when it is the session minted for the result tab *name*, else ``""``."""
+    token = name[len(TASK_REVIEW_SLOT_PREFIX) :] if name.startswith(TASK_REVIEW_SLOT_PREFIX) else ""
     suffix = f":chat:{token}"
     if (
         token
@@ -411,7 +416,7 @@ def own_session_key(slot: Any) -> str:
         and len(linked) > len(_TASK_REVIEW_SESSION_PREFIX) + len(suffix)
     ):
         return linked
-    return _history_key_for(key)
+    return ""
 
 
 def _foreign_binding_reason(slot: Any) -> str:

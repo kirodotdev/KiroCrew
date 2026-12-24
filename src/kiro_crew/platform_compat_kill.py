@@ -21,13 +21,16 @@ import errno
 import logging
 import os
 import subprocess
+import threading
 import time
-from typing import Any, Coroutine
+import weakref
+from typing import Any, Coroutine, Sequence
 
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.platform_compat_descendants import pinned_descendants
 from kiro_crew.platform_compat_identity import (
     _windows_process_handle_identity,
+    get_ppid,
     get_process_start_id,
 )
 from kiro_crew.platform_compat_liveness import pgroup_of, pid_exists
@@ -46,11 +49,24 @@ from kiro_crew.platform_compat_native import (
 )
 from kiro_crew.platform_compat_proctable import darwin_pgroup_members
 from kiro_crew.platform_compat_trust import trusted_system_bin
-from kiro_crew.platform_compat_winproc import open_process_termination_handle
+from kiro_crew.platform_compat_winproc import (
+    _open_process_termination_handle,
+    close_process_handle,
+    open_process_termination_handle,
+    open_windows_tree_job,
+    resume_process_main_thread,
+)
 from kiro_crew.platform_compat_wintree import (
     _PENDING_WINDOWS_TREE_CLEANUPS,
     _PENDING_WINDOWS_TREE_CLEANUPS_LOCK,
+    _WINDOWS_TREE_REAP_POLL_SECS,
+    _WINDOWS_TREE_REAP_TIMEOUT_SECS,
+    WindowsTreeDrainPending,
     _advance_owned_windows_tree,
+    _drain_windows_process_tree,
+    _PendingWindowsTreeCleanup,
+    _terminate_windows_tree_job,
+    process_handle_active,
     release_windows_tree_reservation,
     reserve_windows_tree_cleanup,
 )
@@ -228,7 +244,19 @@ def kill_process_tree(pid: int, sig: int = SIGTERM, *, timeout: float = 5) -> bo
     uniformly and callers' fallback / escalation branches execute on a
     genuine Windows failure (protected descendant, transient
     access-denied) instead of the shim silently returning False.
-    Returns True on success on both platforms.
+    Returns True on success on both platforms. On Windows the root's handle is
+    opened and its identity read before taskkill; when both succeed, then after
+    taskkill (exit 0, and also no such process: a root that already exited) the
+    exact-handle drain ends the descendants taskkill's one snapshot missed, or
+    raises ``OSError`` saying what it could not confirm (a ``TimeoutError``
+    while the root itself still runs). An exited root opens
+    only while another handle still holds its process object. A process whose
+    parent below the root exited before the call names no member as its parent,
+    so only a tree Job reaches it: when *pid* is a child :func:`start_in_tree_job`
+    put in one, that Job is ended after taskkill and the drain, in a ``finally``
+    (whatever they answered or raised, a timeout included), but only while the
+    root's handle opened before taskkill holds the pid (it keeps the pid from
+    naming another process); a Job that cannot be ended is logged.
 
     POSIX broadcast guard: ``killpg(1, sig)`` is ``kill(-1, sig)`` in
     libc — a signal to EVERY process this uid owns (systemd --user
@@ -256,23 +284,102 @@ def kill_process_tree(pid: int, sig: int = SIGTERM, *, timeout: float = 5) -> bo
     taskkill_bin = trusted_system_bin("taskkill")
     if taskkill_bin is None:
         raise OSError("taskkill not found in the trusted system directories")
+    # Held across taskkill, so the pid names the same process for the walk after it.
+    root = _open_process_termination_handle(pid)
     try:
-        r = subprocess.run(
-            [taskkill_bin, "/T", "/F", "/PID", str(pid)],
-            check=False,
-            capture_output=True,
-            timeout=timeout,
-            creationflags=_SUBPROCESS_NO_WINDOW,
-        )
-    except subprocess.TimeoutExpired as exc:
-        # An OSError still, so every ``except OSError`` caller is unchanged; a
-        # caller that can say "still stopping" catches it first.
-        raise TimeoutError(f"taskkill /T did not finish within {timeout:g}s") from exc
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise OSError(f"taskkill /T invocation failed: {exc}") from exc
-    if r.returncode != 0:
-        _raise_taskkill_error(pid, r.returncode, r.stderr or r.stdout)
+        identity = None if root is None else _windows_process_handle_identity(root)
+        try:
+            r = subprocess.run(
+                [taskkill_bin, "/T", "/F", "/PID", str(pid)],
+                check=False,
+                capture_output=True,
+                timeout=timeout,
+                creationflags=_SUBPROCESS_NO_WINDOW,
+            )
+        except subprocess.TimeoutExpired as exc:
+            # An OSError still, so every ``except OSError`` caller is unchanged; a
+            # caller that can say "still stopping" catches it first.
+            raise TimeoutError(f"taskkill /T did not finish within {timeout:g}s") from exc
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise OSError(f"taskkill /T invocation failed: {exc}") from exc
+        if r.returncode != 0:
+            try:
+                _raise_taskkill_error(pid, r.returncode, r.stderr or r.stdout)
+            except ProcessLookupError:
+                # Also what a root that had already exited answers; its children may run.
+                _end_windows_tree_survivors(pid, root, identity)
+                raise
+        _end_windows_tree_survivors(pid, root, identity)
+    finally:
+        # Only with the root's handle: without it the pid may since name a newer
+        # child, and the Job kept under it would be that child's.
+        if root is not None:
+            # After the drain: a member the Job end killed first would drop out of
+            # the walk's snapshot, and with it a child of it that broke away from
+            # the Job. Before the close, so the root's handle still holds the pid.
+            _end_tree_job(pid)
+            close_process_handle(root)
     return True
+
+
+def _end_windows_tree_survivors(
+    pid: int, root: int | None, identity: tuple[int, int, int | None] | None
+) -> None:
+    """End what ``taskkill /T`` left of the tree whose root *root* holds open.
+
+    taskkill follows parent links in one snapshot, so a child the root starts
+    after it, and every child of a root that had already exited, outlive it. The
+    exact-handle drain walks again from each member it holds until every member
+    has exited, checking each edge against creation and exit times, so a reused
+    pid is never followed. *identity* is the root's, read before taskkill ended
+    it. Nothing is kept for a later sweep: a tree that does not drain within the
+    drain's bound raises ``OSError`` giving the count of members the drain had
+    not confirmed gone (with the error of the last walk that failed before it,
+    if one did) or the error of a walk that failed past the bound, then the
+    members still running; ``TimeoutError`` while the root itself still runs.
+    """
+    if root is None or identity is None or identity[0] != pid:
+        return
+    state = _PendingWindowsTreeCleanup(root, identity)
+    deadline = time.monotonic() + _WINDOWS_TREE_REAP_TIMEOUT_SECS
+    walk_error: OSError | ValueError | None = None
+    try:
+        while True:
+            try:
+                # Every attempt shares the one deadline, so retries do not extend it.
+                _drain_windows_process_tree(state, deadline=deadline)
+                return
+            except (OSError, ValueError) as exc:
+                # Members taskkill just ended are still leaving the process table,
+                # so a walk can fail on one; a later walk reads a settled table. The
+                # drain checks the deadline before it walks each member it has not
+                # confirmed, so a retry that starts past it walks none and ends at once.
+                if isinstance(exc, WindowsTreeDrainPending) or time.monotonic() >= deadline:
+                    running = sorted(
+                        member
+                        for member, handle in state.handles.items()
+                        if process_handle_active(handle)
+                    )
+                    if not isinstance(exc, WindowsTreeDrainPending):
+                        why = f"the walk failed: {exc}"
+                    elif walk_error is None:
+                        why = f"{exc.pending} not confirmed gone"
+                    else:
+                        # A walk that kept failing can reach the deadline on the retry
+                        # after its sleep, so its error is the reason to keep.
+                        why = f"{exc.pending} not confirmed gone after a walk failed: {walk_error}"
+                    detail = f"{why}; {len(running)} still running {running[:3]}"
+                    # A root still running is a stop still under way, not a refusal.
+                    error = TimeoutError if pid in running else OSError
+                    raise error(
+                        f"taskkill /T left the tree of pid {pid} unconfirmed: {detail}"
+                    ) from exc
+                walk_error = exc
+            time.sleep(_WINDOWS_TREE_REAP_POLL_SECS)
+    finally:
+        for member, handle in state.handles.items():
+            if member != pid:
+                close_process_handle(handle)
 
 
 def kill_process_tree_pinned(
@@ -285,7 +392,10 @@ def kill_process_tree_pinned(
     anchor surviving descendants; the exact-handle drain verifies their full
     lifetime chains and confirms exit, raising on unknown or incomplete cleanup.
     SIGTERM and SIGKILL both use Windows hard termination, as with taskkill /F.
-    POSIX continues to delegate to kill_process_tree unchanged.
+    The tree Job :func:`start_in_tree_job` put *pid* in, if it did, is ended after
+    the drain, whatever it answered or raised, and only when it is still the
+    registration read under the state's lock while the pin held; a retired state
+    ends none. POSIX continues to delegate to kill_process_tree unchanged.
     """
     if not IS_WINDOWS:
         return kill_process_tree(pid, sig)
@@ -298,7 +408,18 @@ def kill_process_tree_pinned(
         state.retire_app_tracking |= app_tracking
         with _PENDING_WINDOWS_TREE_CLEANUPS_LOCK:
             _PENDING_WINDOWS_TREE_CLEANUPS[state.key] = state
-    drained, _ = _advance_owned_windows_tree(state)
+        # Read while the pin holds the pid, so the entry is this root's.
+        with _TREE_JOBS_LOCK:
+            tree_job = _TREE_JOBS.get(pid)
+    try:
+        drained, _ = _advance_owned_windows_tree(state)
+    finally:
+        # After the drain: a member the Job end killed first would drop out of the
+        # walk's snapshot, and with it a child of it that broke away from the Job.
+        # The drain may retire the state and close its pin; the entry's own pin
+        # holds the pid for as long as the entry is the one read above.
+        if tree_job is not None:
+            _end_tree_job(pid, expected=tree_job)
     return drained
 
 
@@ -345,6 +466,84 @@ def _pin_windows_tree_root(pid: int, expected_start_time: str) -> Any:
     return state
 
 
+#: The tree Job of each child :func:`start_in_tree_job` put in one, by pid, with a
+#: query handle that keeps the pid from naming another process while the entry
+#: lives. The entry and both handles go when the child's ``Popen`` does. The lock
+#: is re-entrant because that finalizer can run inside a garbage collection that
+#: the lock's own holder set off.
+_TREE_JOBS: dict[int, tuple[int, int]] = {}  # process-cache-ok: each entry goes with its Popen
+_TREE_JOBS_LOCK = threading.RLock()
+
+
+def start_in_tree_job(proc: subprocess.Popen[Any]) -> None:
+    """Put *proc*, started with ``CREATE_SUSPENDED``, in a tree Job, then resume it.
+
+    ``taskkill /T`` and the drain after it follow parent links, so a process whose
+    own parent below the root exited first is out of their reach. A Job member's
+    descendants join its Job unless they ask to break away, and
+    :func:`kill_process_tree` on ``proc.pid`` ends that Job after taskkill and the
+    drain, while the root's handle opened before taskkill holds the pid
+    (:func:`kill_process_tree_pinned` after its drain, for the registration it read
+    while its pin held), which reaches it.
+    ``KILL_ON_JOB_CLOSE`` stays unset and the Job's handle is closed with *proc*,
+    so a tree nothing stops runs on as before. Without a Job the child is resumed
+    and runs as before. Nothing is suspended on POSIX, so there it does nothing,
+    and an object with no ``pid`` is left as is.
+
+    As in ``acp.client_spawn_env.finish_suspended_spawn``, the Job and the kill of
+    a child that cannot be resumed act only on a confirmed child of this process,
+    never on a pid that names another; the resume is not gated, since it does
+    nothing to a thread that is not suspended. A child that is not confirmed and
+    cannot be resumed stays suspended until its caller's timeout ends it.
+    """
+    pid = getattr(proc, "pid", None)
+    if not IS_WINDOWS or pid is None:
+        return
+    owned = get_ppid(pid) == os.getpid()
+    # The pin first: a Job that is opened is never left without a holder.
+    pin = _open_process_query_handle(pid) if owned else None
+    job = None if pin is None else open_windows_tree_job(pid)
+    if job is not None and pin is not None:
+        with _TREE_JOBS_LOCK:
+            _TREE_JOBS[pid] = (job, pin)
+        weakref.finalize(proc, _close_tree_job, pid)
+    elif owned:
+        if pin is not None:
+            close_process_handle(pin)
+        logger.warning(
+            "pid %d has no tree Job; a process whose parent exits first may outlive its stop",
+            pid,
+        )
+    if not resume_process_main_thread(pid) and owned:
+        logger.error("Could not resume suspended pid %d; killing it", pid)
+        with contextlib.suppress(OSError):
+            proc.kill()
+
+
+def _close_tree_job(pid: int) -> None:
+    """Forget *pid*'s tree Job and close its handles. Never raises."""
+    with _TREE_JOBS_LOCK:
+        held = _TREE_JOBS.pop(pid, None)
+    for handle in held or ():
+        close_process_handle(handle)
+
+
+def _end_tree_job(pid: int, *, expected: tuple[int, int] | None = None) -> None:
+    """End the tree Job :func:`start_in_tree_job` put *pid* in, if it did. Never raises.
+
+    With *expected*, only while *pid*'s entry is that same object: an entry and its
+    handles go together, and a later registration for a reused pid is a new one.
+    """
+    with _TREE_JOBS_LOCK:
+        held = _TREE_JOBS.get(pid)
+        if held is None or (expected is not None and held is not expected):
+            return
+        try:
+            _terminate_windows_tree_job(held[0])
+        except OSError as exc:
+            logger.warning("Could not end the tree Job of pid %d: %s", pid, exc)
+
+
 def kill_pid_pinned(pid: int, expected_start_time: str, sig: int = SIGTERM) -> bool:
     """Kill *pid* only while its verified identity is PINNED OPEN.
 
@@ -378,6 +577,51 @@ def kill_pid_pinned(pid: int, expected_start_time: str, sig: int = SIGTERM) -> b
         return kill_pid(pid, sig)
     finally:
         _close_process_handle(handle)
+
+
+def _pidfd_signal_pinned(pid: int, start_id: str, sig: int) -> bool | None:
+    """Send *sig* to *pid* through a pidfd held across the check that it is *start_id*.
+
+    True when *sig* was delivered, None when the target is gone, False when refused or
+    when the host has no pidfd (every host but Linux).
+    """
+    if not IS_LINUX:
+        return False
+    # Imported here: a module-level binding would become a name the facade serves.
+    from kiro_crew import _process_group_supervisor
+
+    try:
+        fd = _process_group_supervisor._pidfd_open(pid)
+    except ProcessLookupError:
+        return None
+    except OSError:
+        return False
+    try:
+        if get_process_start_id(pid) != start_id:
+            return None
+        try:
+            _process_group_supervisor._pidfd_send_signal(fd, sig)
+        except ProcessLookupError:
+            return None
+        except OSError:
+            return False
+        return True
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def signal_pid_pinned(pid: int, start_id: str, sig: int) -> bool | None:
+    """Send one *sig* to *pid* while a pidfd pins it as the process *start_id* names.
+
+    For a caller that owns its own wait between signals (a service stop that gives a
+    gateway its shutdown budget, then SIGKILL), which :func:`terminate_pids_pinned`
+    bundles. True when delivered, None when the target is gone or is another process
+    now, False when refused or when the host has no pidfd (every host but Linux).
+    """
+    if type(pid) is not int or pid <= 1 or pid == os.getpid() or not start_id:
+        return False
+    return _pidfd_signal_pinned(pid, start_id, sig)
 
 
 def terminate_pids_pinned(
@@ -421,35 +665,8 @@ def terminate_pids_pinned(
     term_sent: set[tuple[int, str]] = set()
     terminated: set[tuple[int, str]] = set()
 
-    def signal_matching(pid: int, start_id: str, sig: int) -> bool | None:
-        """True when *sig* was delivered, None when the target is gone, False when refused."""
-        if not IS_LINUX:
-            return False
-        # Imported here: a module-level binding would become a name the facade serves.
-        from kiro_crew import _process_group_supervisor
-
-        try:
-            fd = _process_group_supervisor._pidfd_open(pid)
-        except ProcessLookupError:
-            return None
-        except OSError:
-            return False
-        try:
-            if get_process_start_id(pid) != start_id:
-                return None
-            try:
-                _process_group_supervisor._pidfd_send_signal(fd, sig)
-            except ProcessLookupError:
-                return None
-            except OSError:
-                return False
-            return True
-        finally:
-            with contextlib.suppress(OSError):
-                os.close(fd)
-
     for pid, start_id in ordered:
-        if signal_matching(pid, start_id, SIGTERM) is True:
+        if _pidfd_signal_pinned(pid, start_id, SIGTERM) is True:
             term_sent.add((pid, start_id))
     if not term_sent:
         return 0
@@ -468,7 +685,7 @@ def terminate_pids_pinned(
             continue
         # An exited target its parent has not reaped yet still reads as alive
         # above; the SIGKILL then finds it gone, which counts as ended after a SIGTERM.
-        killed = signal_matching(pid, start_id, SIGKILL)
+        killed = _pidfd_signal_pinned(pid, start_id, SIGKILL)
         if killed or (killed is None and identity in term_sent):
             terminated.add(identity)
     return len(terminated)
@@ -750,6 +967,58 @@ def stdlib_run_killing_tree_on_timeout(
     return subprocess.CompletedProcess(proc.args, retcode, stdout, stderr)
 
 
+#: How often a wait given a ``stop`` event re-reads it.
+_STOP_POLL_SECS: float = 0.1
+
+
+def run_stopping_own_tree_on_timeout(
+    args: Any, *, stop: threading.Event | None = None, **kwargs: Any
+) -> subprocess.CompletedProcess[Any]:
+    """``subprocess.run`` for a child kept in the caller's process group; a timeout ends its tree.
+
+    :func:`run_killing_tree_on_timeout` ends a POSIX tree only for a child in a
+    session of its own, and that session cuts the child off from what reaches the
+    caller's group: a terminal's Ctrl-C and hang-up, and launchd ending the job's
+    group. Here the child stays in the caller's group, so those reach it as they
+    reach a ``subprocess.run`` child. On POSIX a timeout, or any other interruption
+    of the wait, stops the child and the descendants it has at that moment by pid
+    (:func:`terminate_popen_tree_pinned`), never a group, then re-raises; the
+    output of a timed-out child is not collected. A set *stop* ends the wait as a
+    timeout does, within :data:`_STOP_POLL_SECS`: a caller that gave up on the
+    thread running this sets it. ``capture_output`` is taken; ``input`` and
+    ``check`` are not. On Windows, and while ``subprocess.run`` is a stand-in, it
+    is :func:`run_killing_tree_on_timeout`, and *stop* is not read.
+    """
+    if not IS_POSIX or subprocess.run is not _STDLIB_RUN:
+        return run_killing_tree_on_timeout(args, **kwargs)
+    timeout = kwargs.pop("timeout", None)
+    if kwargs.pop("capture_output", False):
+        kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+    with subprocess.Popen(args, **kwargs) as proc:
+        try:
+            stdout, stderr = _communicate_until_stopped(proc, timeout, stop)
+        except BaseException:
+            terminate_popen_tree_pinned(proc)
+            raise
+    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+
+
+def _communicate_until_stopped(
+    proc: subprocess.Popen[Any], timeout: float | None, stop: threading.Event | None
+) -> tuple[Any, Any]:
+    """``proc.communicate(timeout=timeout)``, which a set *stop* ends as a timeout does."""
+    if stop is None:
+        return proc.communicate(timeout=timeout)
+    deadline = time.monotonic() + (float("inf") if timeout is None else timeout)
+    while True:
+        slice_secs = min(_STOP_POLL_SECS, max(0.0, deadline - time.monotonic()))
+        try:
+            return proc.communicate(timeout=slice_secs)
+        except subprocess.TimeoutExpired:
+            if stop.is_set() or time.monotonic() >= deadline:
+                raise
+
+
 async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | None = None) -> None:
     """Kill *proc* AND its descendants, then wait for it under a bound.
 
@@ -886,7 +1155,11 @@ async def _discard_output_until_exit(proc: asyncio.subprocess.Process) -> None:
 
 
 async def terminate_and_reap(
-    proc: asyncio.subprocess.Process, *, grace: float, reap_timeout: float | None = None
+    proc: asyncio.subprocess.Process,
+    *,
+    grace: float,
+    reap_timeout: float | None = None,
+    pinned: Sequence[tuple[int, str]] = (),
 ) -> None:
     """Stop *proc*'s process group gracefully: SIGTERM, up to *grace*, then SIGKILL.
 
@@ -896,16 +1169,23 @@ async def terminate_and_reap(
 
     POSIX, for a live child that leads its own group (see
     :func:`_isolated_group_of_live_child`): the group gets SIGTERM, its pipes
-    are drained (and discarded), and the GROUP is waited on until it empties or
+    are drained (and discarded) while the GROUP is waited on until it empties or
     *grace* runs out. Pipe EOF alone is not the end of the trap: a member that
     holds neither pipe (``cmd >log 2>&1``, ``cmd | tee``) can still be rolling
     back. Whatever is left then gets SIGKILL, addressed to the group id read
     at the start, which cannot name another group while any member of this
-    one is alive. The leader is then reaped without resolving anything from
-    its pid again, bounded by *reap_timeout* (default
-    :data:`REAP_TIMEOUT_SECS`). A descendant that ``setsid()``-ed into a session
-    of its own is outside the group and is not signalled; the trap of the
-    process that started it is what stops it.
+    one is alive; once the group has read empty it is never signalled again. The
+    leader is then reaped without resolving anything from its pid again, bounded
+    by *reap_timeout* (default :data:`REAP_TIMEOUT_SECS`). A descendant that
+    ``setsid()``-ed into a session of its own is outside the group and is
+    reached only as a pinned one, by SIGKILL.
+
+    *pinned* is the child's descendants, walked by the caller before the stop, as
+    leaf-first ``(pid, start id)`` pairs (:func:`pinned_descendants`): after the
+    group's SIGKILL each one still running gets SIGKILL by identity (through a held
+    pidfd on Linux where one opens), so one outside the group, or one that left it
+    during the grace, still ends; when the stop falls back to :func:`kill_and_reap`
+    (below) they get it first.
 
     Otherwise (Windows, a child already reaped, or one that does not lead its
     own group) this is :func:`kill_and_reap`. Shielded like it: a cancellation
@@ -913,24 +1193,49 @@ async def terminate_and_reap(
     """
     reap = REAP_TIMEOUT_SECS if reap_timeout is None else reap_timeout
 
+    def _signal_each(targets: list[tuple[int, str]], sig: int) -> None:
+        for pid, start_id in targets:
+            if _pidfd_signal_pinned(pid, start_id, sig) is False:
+                _signal_pinned_pid(pid, start_id, sig)
+
+    async def _sigkill_pinned() -> None:
+        # Each one reads the process table, so the batch runs off the loop.
+        if pinned:
+            with contextlib.suppress(Exception):
+                await asyncio.get_running_loop().run_in_executor(
+                    subprocess_executor(), _signal_each, list(pinned), SIGKILL
+                )
+
     async def _cleanup() -> None:
         pgid = _isolated_group_of_live_child(proc.pid, reaped=proc.returncode is not None)
         if pgid is None:
+            await _sigkill_pinned()
             await kill_and_reap(proc, timeout=reap)
             return
         loop = asyncio.get_running_loop()
         deadline = loop.time() + grace
         with contextlib.suppress(Exception):
             kill_process_group(pgid, SIGTERM)
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(_discard_output_until_exit(proc), timeout=grace)
-        while pgroup_exists(pgid) and loop.time() < deadline:
+        # False from the first read that finds the group empty: its number may name
+        # another group after that.
+        held = True
+        drain = asyncio.ensure_future(_discard_output_until_exit(proc))
+        while loop.time() < deadline:
+            held = held and pgroup_exists(pgid)
+            if drain.done() and not held:
+                break
             await asyncio.sleep(0.05)
-        if pgroup_exists(pgid):
+        if held and pgroup_exists(pgid):
             with contextlib.suppress(Exception):
                 kill_process_group(pgid, SIGKILL)
+        # By identity, so a descendant outside the group, or one that left it, still ends.
+        await _sigkill_pinned()
         with contextlib.suppress(Exception):
-            await asyncio.wait_for(_discard_output_until_exit(proc), timeout=reap)
+            async with asyncio.timeout(reap):
+                # The drain fails at once on a pipe another task is already reading.
+                with contextlib.suppress(Exception):
+                    await drain
+                await proc.wait()
 
     await _run_cleanup_shielded(_cleanup())
 

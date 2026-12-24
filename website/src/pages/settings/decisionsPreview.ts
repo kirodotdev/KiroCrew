@@ -92,6 +92,15 @@ export const DECISIONS_NUDGE_WAKE_POINT = 'nudge.wake'
 export const DECISIONS_BROWSER_STEP_POINT = 'browser.step'
 
 /**
+ * The point that tells whether an utterance the desktop agent's hands-free session
+ * heard was meant for it (`computer_use/desktop_agent/addressed.py`).
+ *
+ * Named here for the same cross-layer reason: the Decisions card lists it, so the
+ * person can see that what is said near the agent may reach the decision model.
+ */
+export const DECISIONS_VOICE_ADDRESSED_POINT = 'voice.addressed'
+
+/**
  * Config path of the sampling share. One of the six `decisions.*` values the config
  * PATCH accepts, beside the three `model_route` tiers and the two `nudge_wake` keys;
  * the address and the credential are deliberately not among them.
@@ -152,6 +161,36 @@ export const DECISIONS_NUDGE_WAKE_PROVIDERS = ['auto', 'jev', 'llm'] as const
  */
 export const DECISIONS_LANE_LLM = 'llm'
 
+/** Which note says what the small model judges and what is sent to it. */
+export type JudgeLaneNote = 'no_switch' | 'every_loop' | 'chosen_on' | 'automatic_on'
+
+/**
+ * The note for a row on which the small model judges, or `null` while the decision model
+ * does or nobody does: a row that is not active (a share of 0%, no model to call, a
+ * policy) has nobody answering, whichever lane it names.
+ *
+ * The row's `lane` is `gate.judge_lane`'s own answer. It names the small model for two
+ * reasons: the owner chose it, or the judge is on Automatic and the decision model is not
+ * armed. Either way a loop with conditions of its own is judged, and its text sent,
+ * whatever the switches read (`judge_tick._judge_tick_is_quiet`), so every note says so,
+ * `chosen_on` together with the block it brings into the switch's description.
+ * *switchDrawn* is whether this panel draws its switch, which the note then speaks of: not
+ * with Decisions off, after the address moved, or while the model is refused. Nor of one
+ * that reads on (*switchOn*) while the gate judges no loop without conditions
+ * (`everyLoop`): a local model that is still starting.
+ */
+export function judgeLaneNote(
+  row: Pick<DecisionPointRow, 'lane' | 'status' | 'everyLoop'>,
+  provider: string,
+  switchDrawn: boolean,
+  switchOn = false,
+): JudgeLaneNote | null {
+  if (row.lane !== DECISIONS_LANE_LLM || row.status !== POINT_ACTIVE) return null
+  if (!switchDrawn) return row.everyLoop ? 'every_loop' : 'no_switch'
+  if (switchOn && !row.everyLoop) return 'no_switch'
+  return provider === DECISIONS_LANE_LLM ? 'chosen_on' : 'automatic_on'
+}
+
 /**
  * The one vault entry the provider credential may come from. `provider.api_key`
  * honours exactly `secret://TYPESAFE_API_KEY` and nothing else, because
@@ -167,8 +206,12 @@ export const DECISIONS_API_KEY_SECRET = 'TYPESAFE_API_KEY'
 export const POINT_ACTIVE = 'active'
 /** Consent stands, but this point's own egress category was never granted. */
 export const POINT_NEEDS_SCOPE = 'needs_scope'
+/** Everything is granted, but the selected model answers slower than this point waits. */
+export const POINT_TOO_SLOW = 'too_slow'
 /** Nothing is sent: no consent, a moved endpoint, or a governance pin. */
 export const POINT_OFF = 'off'
+/** The administrator's policy refuses every request of this point, whatever is granted. */
+export const POINT_REFUSED = 'refused'
 
 /** One decision point, as the overview list and its detail panel read it. */
 export interface DecisionPointRow {
@@ -176,7 +219,7 @@ export interface DecisionPointRow {
   id: string
   /** The keystone scope this point needs beyond consent itself, or `null`. */
   needsScope: string | null
-  /** One of the three statuses above. An id this build does not know reads as `off`. */
+  /** One of the four statuses above. An id this build does not know reads as `off`. */
   status: string
   /**
    * Which lane would answer, on the one point that has two. `null` on every other
@@ -189,6 +232,13 @@ export interface DecisionPointRow {
    * sends to the small model.
    */
   lane: string | null
+  /**
+   * Whether the small model also judges loops that name no condition, on the same point.
+   * Read for the same reason: a build that locks the decision model off goes on under a
+   * yes that stands, a policy that refuses it does not, and nothing else here tells the two
+   * apart. Set only for an exact `true`.
+   */
+  everyLoop?: boolean
 }
 
 /**
@@ -219,6 +269,7 @@ export function readPoints(body: unknown): DecisionPointRow[] {
       needsScope: typeof row?.needs_scope === 'string' && row.needs_scope ? row.needs_scope : null,
       status: typeof row?.status === 'string' ? row.status : POINT_OFF,
       lane: typeof row?.lane === 'string' && row.lane ? row.lane : null,
+      everyLoop: row?.every_loop === true || undefined,
     })
   }
   return rows
@@ -242,6 +293,10 @@ export interface DecisionsView {
    * so the reader consents to an ADDRESS, not just to "sending".
    */
   configuredEndpoint: string
+  /** Whether that address is on this machine, from the same answer; `null` on an older gateway. */
+  loopback: boolean | null
+  /** The gate's own answer to whether that model can be asked now; `null` on an older gateway. */
+  serving: boolean | null
   /**
    * Consent was given, but for a different address than the config names now
    * (`provider.endpoint` was edited afterwards). Nothing is sent in this state;
@@ -267,7 +322,8 @@ export interface DecisionsView {
   bucket: number | null
   /**
    * Whether the owner consented to sending TOOL-CALL ARGUMENTS — the extra egress
-   * category `tool.risk` needs, and the only thing that lets it run.
+   * category a sub-agent start's `model.route` question carries, and the only
+   * thing that lets that question be asked.
    *
    * Read from the keystone's own answer rather than inferred from `enabled`: a
    * consent recorded before this scope existed reads `false` here, which is
@@ -302,6 +358,12 @@ export interface DecisionsView {
    */
   nudgeEvidence: boolean
   /**
+   * Whether the owner granted `voice.addressed` its scope: what is said near the
+   * desktop agent. An exact literal `true` again, so a keystone written before this
+   * scope existed reads false and the card draws the switch off.
+   */
+  desktopText: boolean
+  /**
    * The two `browser.step` scopes: the page OUTLINE of the agent's tab, and
    * SCREENSHOTS of it. Read as the server reports them: both are reported true when
    * the keystone does not mention them (on by default once consent stands), so the
@@ -309,6 +371,23 @@ export interface DecisionsView {
    */
   browser: boolean
   browserImages: boolean
+  /**
+   * The answer has no `browser_sends`, so it comes from an older gateway. The card then
+   * promises nothing this version's gateway does, such as key screening.
+   */
+  olderGateway: boolean
+  /**
+   * What the browser's steps send this address once consent stands for it. An older
+   * gateway's screenshot answer is about the address its consent stands for, so with none
+   * for this one screenshots count as sent; its no to outlines holds for every address.
+   * `null` for a gateway with no browser scopes. See `browserEgressLine`.
+   */
+  browserSends: { outlines: boolean; screenshots: boolean } | null
+  /**
+   * Scopes the owner turned on under an earlier description that named less, so the
+   * card can say why the switch reads off. Empty for an owner who never did.
+   */
+  lapsedScopes: readonly string[]
   /**
    * The prior-conversation CEILING the owner reviewed, in characters.
    *
@@ -334,6 +413,8 @@ const UNSUPPORTED: DecisionsView = {
   supported: false,
   enabled: false,
   configuredEndpoint: '',
+  loopback: null,
+  serving: null,
   endpointMoved: false,
   withdrawn: false,
   bucket: null,
@@ -341,8 +422,12 @@ const UNSUPPORTED: DecisionsView = {
   compaction: false,
   memoryText: false,
   nudgeEvidence: false,
+  desktopText: false,
   browser: false,
   browserImages: false,
+  olderGateway: false,
+  browserSends: null,
+  lapsedScopes: [],
   historyBudget: 0,
   points: [],
 }
@@ -390,14 +475,20 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
       supported: false,
       enabled: false,
       configuredEndpoint: '',
+      loopback: null,
+      serving: null,
       endpointMoved: false,
       withdrawn: false,
       toolArgs: false,
       compaction: false,
       memoryText: false,
       nudgeEvidence: false,
+      desktopText: false,
       browser: false,
       browserImages: false,
+      olderGateway: false,
+      browserSends: null,
+      lapsedScopes: [],
       historyBudget: 0,
     }
   }
@@ -424,9 +515,22 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
   // `compaction` on purpose: that yes covered the owner's OWN transcript at their own
   // agent's compaction, and this one covers rows from sessions the loop watches.
   const nudgeEvidence = root.nudge_evidence === true
+  // An exact `true` on the same terms: what is said near the desktop agent may be
+  // talk between people, which no other yes covers.
+  const desktopText = root.desktop_text === true
   // Exact `true`s as well; an older gateway omits both and they read as off.
   const browser = root.browser === true
   const browserImages = root.browser_images === true
+  const sends = asRecord(root.browser_sends)
+  const olderGateway = sends === null
+  const browserSends = sends
+    ? { outlines: sends.outlines === true, screenshots: sends.screenshots === true }
+    : typeof root.browser === 'boolean'
+      ? { outlines: browser, screenshots: browser && (browserImages || root.permits !== true) }
+      : null
+  const lapsedScopes = Array.isArray(root.lapsed_scopes)
+    ? root.lapsed_scopes.filter((s): s is string => typeof s === 'string')
+    : []
   // A whole non-negative number or nothing: an older gateway omits the field, and a
   // value nobody can read back as a budget is not one. 0 either way, which is the
   // shipped default and the least that can leave.
@@ -437,16 +541,66 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
     supported: true,
     enabled,
     configuredEndpoint,
+    loopback: typeof root.loopback === 'boolean' ? root.loopback : null,
+    serving: typeof root.serving === 'boolean' ? root.serving : null,
     endpointMoved,
     withdrawn,
     toolArgs,
     compaction,
     memoryText,
     nudgeEvidence,
+    desktopText,
     browser,
     browserImages,
+    olderGateway,
+    browserSends,
+    lapsedScopes,
     historyBudget,
   }
+}
+
+/** Which sentence about the browser's two switches stands beside the main switch. */
+export type BrowserEgressLine =
+  | 'start_both'
+  | 'start_outlines'
+  | 'start_none'
+  | 'agree_both'
+  | 'agree_outlines'
+  | 'agree_none'
+  | 'off'
+  | 'on_both'
+  | 'on_outlines'
+  | 'on_no_images'
+
+/**
+ * The line that says what the browser's switches do to the main one, from the answers
+ * the gateway holds. While consent stands it names what is on; until then it names what
+ * turning Decisions on also allows, because both switches are drawn only after that.
+ * It is what the owner agrees to, so it does not depend on the share of sessions: at 0%
+ * nothing goes yet, and raising the share asks nothing. `null` when the administrator
+ * refuses the model, since turning the switch on starts nothing, and for a gateway with
+ * no browser scopes. `decisionsGateTable.json` holds
+ * the gate's own answer for each state, and a test holds this line to it.
+ */
+export function browserEgressLine(
+  view: Pick<DecisionsView, 'enabled' | 'endpointMoved' | 'withdrawn' | 'browserImages' | 'browserSends'>,
+): BrowserEgressLine | null {
+  if (view.withdrawn) return null
+  const sends = view.browserSends
+  if (!sends) return null
+  if (view.endpointMoved) {
+    // The switch reads on, but for the address left behind: what starts something here is
+    // agreeing to the new one.
+    if (!sends.outlines) return 'agree_none'
+    return sends.screenshots ? 'agree_both' : 'agree_outlines'
+  }
+  if (!view.enabled) {
+    if (!sends.outlines) return 'start_none'
+    return sends.screenshots ? 'start_both' : 'start_outlines'
+  }
+  if (!sends.outlines) return 'off'
+  if (sends.screenshots) return 'on_both'
+  return view.browserImages ? 'on_no_images' : 'on_outlines'
 }
 
 /** Combine the two reads into the card's one view. */
@@ -475,6 +629,22 @@ export function readModelRoute(config: unknown): Record<string, string> {
     out[tier] = typeof raw === 'string' ? raw : ''
   }
   return out
+}
+
+/**
+ * Whether `decisions.model_route_derive` is on, out of a `GET /api/config/kirocrew`
+ * body. Config-only and off by default.
+ *
+ * It is what routes a sub-agent start at all (`routed_spawn_model` returns before
+ * asking anything while it is off), so the `tool_args` switch that consents to that
+ * request is drawn only while this reads `true`. Only a literal `true` counts,
+ * because `gate.model_route_derive` accepts nothing else: a hand-edited `"true"` or
+ * `1` leaves every start unrouted, and a switch drawn for it would gate nothing.
+ */
+export function readModelRouteDerive(config: unknown): boolean {
+  const root = asRecord(config)
+  const decisions = root ? asRecord(root.decisions) : null
+  return decisions?.model_route_derive === true
 }
 
 /**

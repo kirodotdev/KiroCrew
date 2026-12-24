@@ -6,8 +6,9 @@
 reads them and delivers one ``[Webhook wake]`` per coalescing window through
 :func:`kiro_crew.dashboard.session_deliver.deliver` with the ``resource`` origin.
 
-* **Coalescing.** One window per (session, server, URI), 60 s by default. Later
-  updates inside it fold into it. While a wake for that subscription is still
+* **Coalescing.** One window per (session, server, URI), 60 s by default. An
+  update with no wake for its key in the last window wakes at once and opens the
+  window; later updates inside it fold into one wake when it closes. While a wake for that subscription is still
   queued behind a turn, a new update folds into the queued entry and adds
   nothing. A full queue leaves the wake owed: it opens a fresh window on its own
   and is tried again when that closes.
@@ -64,6 +65,7 @@ from kiro_crew.mcp_gateway.resource_subscriptions import (
     _log_safe_exc_info,
     retire_session,
 )
+from kiro_crew.platform_compat import IS_WINDOWS
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -74,6 +76,8 @@ logger = logging.getLogger(__name__)
 COALESCE_WINDOW_SECS = 60.0
 #: §4.6: delivered wakes per subscription per UTC day.
 WAKES_PER_DAY = 48
+#: The longest one stretch of an owed wake's delay runs before the wall clock is read again.
+WALL_CHECK_SECS = 60.0
 #: The webhook RFC's excerpt bound (§5.5 shows a 280-character excerpt).
 EXCERPT_MAX_CHARS = 280
 
@@ -232,6 +236,9 @@ class ResourceWakeDispatcher:
         self._now = now
         self._pending: dict[Key, _Pending] = {}
         self._firing: set[Key] = set()
+        #: When each key's last wake began firing; a key absent here, or older
+        #: than one window, fires its next update at once.
+        self._last_fired: dict[Key, datetime] = {}
         #: Every window task remains tracked while it sleeps or fires, even
         #: after ``_fire`` removes its coalescing entry from ``_pending``.
         self._tasks: set["asyncio.Task[None]"] = set()
@@ -254,6 +261,7 @@ class ResourceWakeDispatcher:
         if event.kind == EVENT_REMOVED:
             self._drop(key)
             self._missed.discard(key)
+            self._last_fired.pop(key, None)
             return
         if event.kind == EVENT_PAUSED:
             self._drop(key)
@@ -270,7 +278,7 @@ class ResourceWakeDispatcher:
             pending = _Pending()
             self._pending[key] = pending
             if key not in self._firing:
-                self._arm(key, pending)
+                self._arm(key, pending, delay_secs=self._leading_delay(key))
         if event.kind == EVENT_MAY_HAVE_CHANGED:
             pending.may_have_changed = True
 
@@ -283,22 +291,71 @@ class ResourceWakeDispatcher:
         tasks = list(self._tasks)
         self._pending.clear()
         self._missed.clear()
+        self._last_fired.clear()
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
     # -- windows -------------------------------------------------------------
 
+    def _leading_delay(self, key: Key) -> float:
+        """Seconds before a new update for *key* may fire: 0 when no wake fired within a window.
+
+        Inside the window after a wake, the next one is due at that wake plus one
+        window, so the updates in between fold into it. A wall clock stepped back
+        waits one whole window, never longer.
+        """
+        last = self._last_fired.get(key)
+        if last is None:
+            return 0.0
+        elapsed = (self._now() - last).total_seconds()
+        if elapsed >= self._window:
+            del self._last_fired[key]
+            return 0.0
+        return self._window - max(0.0, elapsed)
+
     def _arm(self, key: Key, pending: _Pending, *, delay_secs: Optional[float] = None) -> None:
+        # The deadline is read here, when the delay was measured, not when the task
+        # first runs: a host suspended in between would otherwise push it past the
+        # resume by the whole delay.
+        due = None if delay_secs is None else self._now() + timedelta(seconds=delay_secs)
         task = asyncio.create_task(
-            self._window_then_fire(key, delay_secs=delay_secs), name="mcp-resource-wake"
+            self._window_then_fire(key, delay_secs=delay_secs, due=due), name="mcp-resource-wake"
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         pending.task = task
 
-    async def _window_then_fire(self, key: Key, *, delay_secs: Optional[float] = None) -> None:
-        await self._sleep(self._window if delay_secs is None else delay_secs)
+    async def _sleep_to_wall_clock(self, delay_secs: float, due: datetime) -> None:
+        """Sleep *delay_secs*, or until the wall clock reaches *due*, the time that delay ends.
+
+        The loop's sleep counts awake time only on Linux and macOS, so one long
+        sleep begun before a host suspend waits out its whole remainder after the
+        resume, and a wake owed until the next UTC day arrives hours into that day.
+        The delay is slept in stretches of at most ``WALL_CHECK_SECS``, each ending
+        on a look at the wall clock, so it outlives a resume by one stretch at most.
+        On a host that stays awake the stretches add up to *delay_secs*, and a wall
+        clock stepped back never lengthens the wait. Windows keeps the one sleep: on
+        its coarser loop clock each sleep can end a little early, which many
+        stretches would add up.
+        """
+        while True:
+            if delay_secs > 0 and self._now() >= due:
+                return
+            stretch = delay_secs if IS_WINDOWS else min(delay_secs, WALL_CHECK_SECS)
+            await self._sleep(stretch)
+            delay_secs -= stretch
+            if delay_secs <= 0:
+                return
+
+    async def _window_then_fire(
+        self, key: Key, *, delay_secs: Optional[float] = None, due: Optional[datetime] = None
+    ) -> None:
+        if delay_secs is None or due is None:
+            await self._sleep(self._window)
+        else:
+            await self._sleep_to_wall_clock(delay_secs, due)
+        self._last_fired[key] = self._now()
         self._firing.add(key)
         try:
             await self._fire(key)
@@ -316,7 +373,7 @@ class ResourceWakeDispatcher:
             self._firing.discard(key)
             pending = self._pending.get(key)
             if not self._closed and pending is not None and pending.task is None:
-                self._arm(key, pending)
+                self._arm(key, pending, delay_secs=self._leading_delay(key))
 
     def _drop(self, key: Key) -> None:
         pending = self._pending.pop(key, None)

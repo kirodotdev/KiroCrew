@@ -761,6 +761,10 @@ class TestThirdPartyCredentialsKeepTheirExistingTiering:
         pod_home = "/pods/x/os-home"
         monkeypatch.setenv("KIROCREW_POD", "1")
         monkeypatch.setenv("KIROCREW_OS_HOME", pod_home)
+        from kiro_crew.sandbox_moved_stores import _MOVED_STORE_VARS
+
+        for _rel, name, _leaf, _is_file in _MOVED_STORE_VARS:  # pin the tier list alone
+            monkeypatch.delenv(name, raising=False)
         profile = sandbox._build_seatbelt_profile(mode)
 
         prefix = '(deny file-write-unlink (subpath "'
@@ -1256,10 +1260,9 @@ _BACKENDS = (
 
 class TestAPodChildsRemappedHomeIsMasked:
     """``acp.client._apply_pod_home_remap`` gives a pod's
-    kiro-cli child a pod-owned ``HOME`` (``KIROCREW_OS_HOME``) and
-    ``pod.runtime._seed_pod_os_home`` stages the host's SSO tokens into it -- but
-    every entry in the tier lists is ``$HOME``-relative joined against the GATEWAY's
-    home, so none of them named the remapped tree.
+    kiro-cli child a pod-owned ``HOME`` (``KIROCREW_OS_HOME``), where its grants
+    land -- but every entry in the tier lists is ``$HOME``-relative joined against
+    the GATEWAY's home, so none of them named the remapped tree.
 
     Both ACP transports freeze their sandbox BEFORE applying the remap, so a mask
     computed against the original home alone leaves the child's own ``$HOME`` resolving
@@ -1333,12 +1336,10 @@ class TestAPodChildsRemappedHomeIsMasked:
     def test_the_seeded_sso_token_directory_stays_reachable_in_tiers_that_mask_aws(
         self,
     ) -> None:
-        """The concrete credential: `_seed_pod_os_home` writes
-        `<os-home>/.aws/sso/cache/kiro-auth-token*.json`, and the pod's kiro-cli
-        child WRITES its own MCP OAuth grants into that same directory.
+        """The pod's kiro-cli child WRITES its own MCP OAuth grants into
+        `<os-home>/.aws/sso/cache`; `_seed_pod_os_home` creates it empty.
 
-        Bind-masking `<os-home>/.aws` empty breaks both
-        directions -- the child cannot read the token it was seeded, and its grant
+        Bind-masking `<os-home>/.aws` empty breaks that: the child's grant
         writes land in the overlay rather than the pod tree, so `mcp_grant`'s stat
         answers "no grant" forever. On Linux `is_kiro_cli` does not skip Crew's
         launcher (`delegate_to_kiro` is darwin/win32 only), so this mask really

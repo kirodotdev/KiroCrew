@@ -263,9 +263,23 @@ def test_the_menu_is_capped_and_ordered_deterministically():
 
 
 def test_the_state_bounds_the_prose_it_sends():
-    state = sel.build_state("x" * 5000, [{"key": "build", "description": "d" * 500}])
+    rows = sel.screen_candidates([{"key": "build", "description": "d " * 250}])
+    state = sel.build_state("x " * 2500, rows)
     assert len(state["message"]) == sel.MAX_MESSAGE_CHARS
-    assert state["candidates"] == [{"key": "build", "description": "d" * sel.MAX_DESCRIPTION_CHARS}]
+    cut = ("d " * 250)[: sel.MAX_DESCRIPTION_CHARS - 1] + "\u2026"
+    assert state["candidates"] == [{"key": "build"}]
+    (question,) = sel.build_questions(rows)
+    assert question.criteria == {"build": cut, sel.NONE_OPTION: sel.NONE_CRITERION}
+
+
+def test_the_menu_hands_each_description_whole_to_the_screen_that_cuts_it():
+    """The screen cuts where no key is halved, so the key the cap would halve is not sent."""
+    description = "w " * 95 + "sk-" + "a" * 32
+    rows = sel.candidates_from_loader(
+        _loader(("k", {"triggers": "zebra", "description": description})), "zebra", None
+    )
+    assert rows == [{"key": "k", "description": description}]
+    assert sel.screen_candidates(rows) == [{"key": "k", "description": "w " * 95 + "\u2026"}]
 
 
 def test_the_menu_against_the_real_skills_loader(tmp_path):
@@ -366,7 +380,7 @@ def test_message_chars_counts_what_was_sent_and_not_what_was_typed(typed, expect
     value into the node id, and a multi-kB id is exported as an environment
     variable on Windows.
     """
-    text = "x" * typed
+    text = ("x " * typed)[:typed]
     assert sel.message_chars(text) == expected
     assert len(sel.message_excerpt(text)) == expected
 
@@ -383,7 +397,7 @@ def test_the_excerpt_the_request_carries_is_the_one_message_chars_measures():
     second cap written beside this one could drift, and the reader of the strip
     would be told more characters left than actually did.
     """
-    text = "y" * (sel.MAX_MESSAGE_CHARS + 500)
+    text = "y " * (sel.MAX_MESSAGE_CHARS // 2 + 250)
     state = sel.build_state_rows(text, [{"key": "k", "description": "d"}], [])
     assert len(state["message"]) == sel.message_chars(text) == sel.MAX_MESSAGE_CHARS
 
@@ -471,6 +485,26 @@ def test_a_pick_over_an_empty_baseline_needs_the_floor(bg_loop, enabled, monkeyp
         loader, "take over all three PRs", None, session_key="s", loop=bg_loop
     )
     assert picked == expected
+
+
+#: A description whose 200-character cut lands ten characters into a vendor key.
+_KEY_AT_THE_CUT = "w " * 95 + "sk-" + "a" * 32
+
+
+def test_a_baseline_skill_whose_description_the_cut_would_halve_stays_on_the_menu(
+    bg_loop, enabled, monkeypatch
+):
+    """The description is cut before the key, so the skill is offered and can be picked."""
+    spy = AsyncMock(return_value=_answers("review"))
+    monkeypatch.setattr(core, "decide", spy)
+    loader = _loader(
+        ("review", {"triggers": "code review", "description": _KEY_AT_THE_CUT}),
+        ("build", {"triggers": "compile", "description": "d"}),
+    )
+    picked = sel.selected_skills(loader, "review this code", None, session_key="s", loop=bg_loop)
+    assert picked == ["review"]
+    _point, state, questions = spy.await_args.args
+    assert "sk-" not in str(state) and questions[0].options[0] == "review"
 
 
 def test_a_low_pick_over_a_matched_baseline_is_still_used(bg_loop, enabled, monkeypatch):
@@ -747,13 +781,26 @@ def test_prior_turns_are_sent_newest_first():
 def test_the_budget_stops_the_walk_and_clips_the_last_turn_admitted():
     trace = {}
     rows = sel.build_history(
-        _turns(("user", "a" * 50), ("assistant", "b" * 50), ("user", "c" * 50)),
+        _turns(("user", "a " * 25), ("assistant", "b " * 25), ("user", "c " * 25)),
         "now",
         history_budget_chars=60,
         trace=trace,
     )
-    assert [row["text"] for row in rows] == ["c" * 50, "b" * 10]
+    assert [row["text"] for row in rows] == ["c " * 25, "b b b b b\u2026"]
     assert trace == {"history_chars": 60, "truncated": 1}, "one clip, and the budget spent exactly"
+
+
+def test_a_cut_that_ends_short_of_the_budget_still_stops_the_walk():
+    """The cut ends before a key, so budget is left, and no older turn is cut as well."""
+    trace = {}
+    rows = sel.build_history(
+        _turns(("user", "older " * 10), ("assistant", "b " * 5 + "x" * 80)),
+        "now",
+        history_budget_chars=60,
+        trace=trace,
+    )
+    assert [row["text"] for row in rows] == ["b " * 5 + "\u2026"]
+    assert trace == {"history_chars": 11, "truncated": 1}
 
 
 def test_an_install_with_no_consented_ceiling_sends_no_prior_turns(monkeypatch):
@@ -865,7 +912,7 @@ def test_the_history_reaches_the_state_the_oracle_is_sent():
     assert state == {
         "message": "now",
         "history": [{"role": "user", "text": "prior turn"}],
-        "candidates": [{"key": "review", "description": "d"}],
+        "candidates": [{"key": "review"}],
     }
 
 
@@ -1031,6 +1078,52 @@ async def test_an_endpoint_on_this_machine_is_offered_the_ten_best_skills(
     (question,) = spy.await_args.args[2]
     assert question.options == [f"s{index}" for index in range(offered)] + [sel.NONE_OPTION]
     assert spy.await_args.kwargs["extra"]["candidates"] == offered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint", "count"),
+    [
+        (local_models.endpoint_for(8102), 1),
+        (local_models.endpoint_for(8102), sel.LOCAL_MAX_CANDIDATES),
+        (DECISION_PROVIDER_ENDPOINT_DEFAULT, sel.MAX_CANDIDATES),
+    ],
+    ids=["one-skill-on-this-machine", "full-menu-on-this-machine", "hosted"],
+)
+async def test_each_description_is_its_options_rubric_and_the_state_names_keys_alone(
+    monkeypatch, endpoint, count
+):
+    from kiro_crew.decisions import gate
+    from kiro_crew.decisions.impl_systemone import _to_wire
+
+    spy = AsyncMock(return_value=_answers("s0"))
+    monkeypatch.setattr(core, "decide", spy)
+    monkeypatch.setattr(gate, "configured_endpoint", lambda config=None: endpoint)
+    menu = [{"key": f"s{index}", "description": f"skill {index} does"} for index in range(count)]
+    picked = await sel.select_skills("review this", menu, session_key="s", history_budget_chars=0)
+    assert picked == ["s0"]
+    _point, state, questions = spy.await_args.args
+    wire = _to_wire(state, "m", questions)
+    assert wire["state"]["candidates"] == [{"key": row["key"]} for row in menu]
+    assert "does" not in json.dumps(wire["state"])
+    assert wire["questions"]["pick"]["criteria"] == {
+        **{row["key"]: row["description"] for row in menu},
+        sel.NONE_OPTION: sel.NONE_CRITERION,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("description", ["", "   "], ids=["empty", "blank"])
+async def test_a_skill_with_no_description_is_sent_with_no_rubric(monkeypatch, description):
+    from kiro_crew.decisions.impl_systemone import _to_wire
+
+    spy = AsyncMock(return_value=_answers("bare"))
+    monkeypatch.setattr(core, "decide", spy)
+    menu = [{"key": "bare", "description": description}, {"key": "told", "description": "t"}]
+    assert await sel.select_skills("hi", menu, session_key="s") == ["bare"]
+    _point, state, questions = spy.await_args.args
+    criteria = _to_wire(state, "m", questions)["questions"]["pick"]["criteria"]
+    assert criteria == {"bare": None, "told": "t", sel.NONE_OPTION: sel.NONE_CRITERION}
 
 
 def test_the_menu_ceiling_is_a_bound_in_its_own_right():

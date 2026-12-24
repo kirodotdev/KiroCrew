@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import re
 from dataclasses import dataclass
@@ -39,10 +40,11 @@ from kiro_crew.dashboard.title_audit import (  # noqa: F401 - read by chat_title
     record_manual_rename,
     record_rename_route_access,
 )
+from kiro_crew.dashboard.title_paired_marks import keep_paired_marks
 from kiro_crew.execution_context import canonical_memory_mode, stricter_memory_mode
 from kiro_crew.history import HUMAN_TURN_META_KEY, is_incognito_transcript
 from kiro_crew.history_schema import is_retracted_steer_row
-from kiro_crew.imessage.plaintext import _grapheme_end
+from kiro_crew.imessage.plaintext import _grapheme_boundary, _grapheme_end
 from kiro_crew.label_guard import (
     TITLE_WRAP_CHARS,
     ends_like_sentence,
@@ -50,13 +52,14 @@ from kiro_crew.label_guard import (
     looks_like_prose,
     unspaced_script_chars,
 )
-from kiro_crew.llm_helpers import run_bg_oneliner
+from kiro_crew.llm_helpers import BackgroundAdmissionRefused, run_bg_oneliner
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.messaging.outbound_files import angle_destination_close
 from kiro_crew.messaging.split import FENCE_CLOSE, FENCE_OPEN, iter_fence_lines
 from kiro_crew.mrkdwn_title import is_slack_slot, is_slack_text_row, slack_title_text
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.transcript_witness import TranscriptWitness
 
 logger = logging.getLogger(__name__)
 
@@ -806,8 +809,13 @@ def _clean_title(s: str) -> str:
     model followed with an unasked-for explanation. Both strip leading
     whitespace BEFORE the split, so a reply opening with a blank line keeps its
     title rather than reducing to the blank line.
+
+    A CJK mark the trim took goes back when the mark it pairs with sits inside
+    the title (``title_paired_marks``): "《三体》读后感" keeps both marks, while
+    a pair wrapping the whole title is still trimmed.
     """
-    return s.strip().split("\n", 1)[0].strip().strip(TITLE_WRAP_CHARS).strip()
+    line = s.strip().split("\n", 1)[0].strip()
+    return keep_paired_marks(line, line.strip(TITLE_WRAP_CHARS).strip())
 
 
 def _title_reveal_prefixes(title: str) -> list[str]:
@@ -903,7 +911,9 @@ def _validate_title_reply(
         # title rather than persisting a sentence as the session name.
         logger.info("Title generation returned prose, discarding: %r", title[:120])
         return ""
-    return title[:TITLE_MAX_CHARS]
+    # A first cluster longer than the limit gives 0: no title, so the caller
+    # uses its fallback rather than a cut inside the cluster.
+    return title[: _grapheme_boundary(title, TITLE_MAX_CHARS)]
 
 
 async def _generate_title_via_kiro(
@@ -1006,6 +1016,8 @@ async def _persist_title(
     slot: _ChatSlot,
     *,
     still_current: Callable[[], bool] | None = None,
+    require_write: bool = False,
+    keeps: TranscriptWitness | None = None,
 ) -> bool:
     """Save the slot title (and its provenance) to the conversation history file.
 
@@ -1028,6 +1040,9 @@ async def _persist_title(
     caller's slot-identity predicate, checked inside the metadata write lock so
     a write for a slot that has left its key is refused; the app request and
     the auto-title and refresh tasks pass it, other callers leave it unset.
+    ``require_write`` answers ``False`` too for a legacy file that starts with a
+    message: it has no metadata line, so the write is skipped until a full save.
+    ``keeps`` refuses a write that would start the file, or land in another one.
 
     WRITE-ORDER GUARD: two concurrent persists (a background titler's and a
     manual rename's) race on worker threads, and flock acquisition order is
@@ -1113,19 +1128,24 @@ async def _persist_title(
             return True
 
         try:
+            write = state.conversation_log.update_metadata_if
+            if keeps is not None:
+                write = functools.partial(keeps.update_metadata_if, state.conversation_log)
             persisted = await asyncio.to_thread(
-                state.conversation_log.update_metadata_if,
+                write,
                 history_key,
                 fields,
                 _fold_memory_mode,
+                require_write=require_write,
                 after_commit_under_lock=lambda: _record_pending_memory_mode(
                     pending_mode_slot, fields.get("memory_mode", "persistent")
                 ),
             )
             if not persisted:
                 logger.debug("Failed to persist title for slot %s", slot.key)
-                # The title is live but not on disk: the next periodic flush owes it.
-                slot._dirty = True
+                if keeps is None or not keeps.gone:
+                    # The title is live but not on disk: the next periodic flush owes it.
+                    slot._dirty = True
                 await restore_replacement_if_handover_did_not_land(
                     state, slot.key, tightening, history_key
                 )
@@ -1456,6 +1476,10 @@ async def _maybe_auto_title(state: DashboardState, slot: _ChatSlot) -> None:
                 title = await _generate_title_via_kiro(
                     state, messages, session_key=effective_session_key(slot)
                 )
+        except BackgroundAdmissionRefused as exc:
+            # Planned, so no traceback; WARNING because gateway.log drops INFO by default.
+            logger.warning("Auto-title: postponed for slot %s: %s", slot.key, exc)
+            title, failed = "", True
         except Exception:
             logger.warning("Auto-title: generation failed for slot %s", slot.key, exc_info=True)
             title, failed = "", True
@@ -1761,6 +1785,8 @@ async def maybe_refresh_title(state: DashboardState, slot: _ChatSlot) -> None:
         state.push_slot_title(slot.key, slot.title)
     except asyncio.CancelledError:
         raise
+    except BackgroundAdmissionRefused as exc:
+        logger.warning("Title refresh: skipped for slot %s: %s", slot.key, exc)
     except Exception:
         logger.warning("Title refresh failed for slot %s", slot.key, exc_info=True)
     finally:
@@ -1891,6 +1917,8 @@ async def refresh_forked_title(state: DashboardState, slot: _ChatSlot) -> None:
             return
     except asyncio.CancelledError:
         raise
+    except BackgroundAdmissionRefused as exc:
+        logger.warning("Fork title: skipped for slot %s: %s", slot.key, exc)
     except Exception:
         logger.warning("Fork title refresh failed for slot %s", slot.key, exc_info=True)
     finally:

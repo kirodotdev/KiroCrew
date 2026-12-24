@@ -66,7 +66,7 @@ READONLY_REASONS: dict[str, str] = {
     # Off, a KAS web_fetch.blocked entry it cannot apply refuses no fetch
     # (acp/kas_unread_commands.py:237-249, acp/kas_permissions.py:1904-1905).
     "agent.kas_fail_closed_web_fetch_blocked": WHY_SAFETY,
-    # On, a codex command Codex counts as safe runs without reaching Crew's gate
+    # On, Codex builds no sandbox of its own around an approved command
     # (agent_sdk/backends_routing.permission_value_for).
     "agent.codex_external_sandbox": WHY_SAFETY,
     # The loader's _clamp_security_bounds raises a non-zero value below
@@ -99,6 +99,11 @@ READONLY_REASONS: dict[str, str] = {
     # On, chats use KIRO_API_KEY ahead of the stored Kiro sign-in; Settings ->
     # Kiro account's key form writes it (kas_api_key.py).
     "agent.kas_api_key_first": WHY_SIGN_IN,
+    # Whether new pods sign in with the saved pod key; POST /api/pods/sign-in
+    # writes it with its checks (a key must be saved first).
+    "pods.sign_in": WHY_SIGN_IN,
+    # The owner's consent to lend this computer's sign-in to pods; the same route.
+    "pods.host_login_allowed": WHY_SIGN_IN,
     "agent.kas_refuse_plain_http_mcp_headers": WHY_SIGN_IN,
     # Which credential Crew's engine runs on (machine mode reads a host token file).
     "agent.kas_auth": WHY_SIGN_IN,
@@ -680,11 +685,9 @@ def descriptor(entry: Any) -> dict[str, Any] | None:
 
 def _timezone_error(value: str) -> str | None:
     """Refuse a zone the cron scheduler cannot load; ``""`` clears it to the host's."""
-    from kiro_crew.cron_service.schedule import is_valid_timezone
+    from kiro_crew.cron_service.schedule import timezone_setting_error
 
-    if value == "" or is_valid_timezone(value):
-        return None
-    return "must be an IANA timezone name such as America/Los_Angeles, or local"
+    return timezone_setting_error(value)
 
 
 def _sso_start_url_error(value: str) -> str | None:

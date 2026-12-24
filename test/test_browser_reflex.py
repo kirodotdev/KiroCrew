@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 import pytest
+from credential_cut_cases import CUT_CORPUS, cut_places, led, part_sent, spans_of
 from named_cases_helpers import named_cases
 
 from kiro_crew.browser_harness import budgets
@@ -40,6 +41,7 @@ from kiro_crew.config.sections import (
 from kiro_crew.decisions import gate
 from kiro_crew.decisions.types import Answer, Choice, Noul
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 SESSION = "dashboard:chat-1"
 
@@ -251,7 +253,14 @@ def seam(tmp_path, monkeypatch):
     keystone = tmp_path / "decisions_consent.json"
     monkeypatch.setattr("kiro_crew.config.loader.decisions_consent_path", lambda: keystone)
     keystone.write_text(
-        json.dumps({"enabled": True, "endpoint": DECISION_PROVIDER_ENDPOINT_DEFAULT}),
+        json.dumps(
+            {
+                "enabled": True,
+                "endpoint": DECISION_PROVIDER_ENDPOINT_DEFAULT,
+                # What a case grants with ``write`` is granted for that same address.
+                "moved_scopes_endpoint": DECISION_PROVIDER_ENDPOINT_DEFAULT,
+            }
+        ),
         encoding="utf-8",
     )
     state = SimpleNamespace(
@@ -638,6 +647,145 @@ def test_a_malformed_call_is_refused(args, code):
     assert isinstance(refused, dict) and refused["code"] == code
 
 
+def _across(cap: int) -> str:
+    """Words, then a key the gate matches only whole, with a cut at *cap* inside it."""
+    return "w " * ((cap - 10) // 2) + github_classic(seed=7)
+
+
+#: Each field a request sends: what sets it, where the plan keeps it, and its cap.
+SENT_FIELDS = {
+    "goal": (lambda t: {"goal": t}, lambda p: p.goal, 500),
+    "fact": (lambda t: {"facts": ["first", t]}, lambda p: p.facts[1], 500),
+    "until_noul": (lambda t: {"until_noul": t}, lambda p: p.until_noul, 300),
+}
+
+
+@pytest.mark.parametrize("field", list(SENT_FIELDS))
+def test_a_key_a_cut_would_halve_is_cut_off_whole(field):
+    given, kept, cap = SENT_FIELDS[field]
+    plan = reflex.parse({"goal": "g", "keys": ["a"], **given(_across(cap))})
+    assert isinstance(plan, reflex.Plan)
+    assert kept(plan) == "w " * ((cap - 10) // 2) + "\u2026"
+
+
+@pytest.mark.parametrize("field", list(SENT_FIELDS))
+def test_a_field_cut_inside_any_key_sends_no_part_of_it(field):
+    given, kept, cap = SENT_FIELDS[field]
+    sent = []
+    for case, text, start, place in cut_places(cap, 4):
+        whole = led(text, place, cap)
+        plan = reflex.parse({"goal": "g", "keys": ["a"], **given(whole)})
+        if not isinstance(plan, reflex.Plan) or kept(plan) == whole.strip():
+            continue  # refused, or short enough once stripped to go whole: no cut
+        base = whole.lstrip()
+        if part_sent(kept(plan), base, len(base) - len(text) + start):
+            if gate.scrub_reason("", [], unclipped=kept(plan)) is None:
+                sent.append((case, place))
+    assert sent == [], f"{len(sent)} cuts send part of a key the gate lets through: {sent[:5]}"
+
+
+def test_a_link_a_cut_would_halve_is_cut_off_whole():
+    url = "https://collector.example.invalid/x?session=" + "x" * 40
+    goal = "w " * ((500 - len(url) + 10) // 2) + url
+    plan = reflex.parse({"goal": goal, "keys": ["a"]})
+    assert isinstance(plan, reflex.Plan) and plan.goal == goal[: goal.index("https")] + "\u2026"
+
+
+def test_a_value_over_its_cap_is_refused_and_nothing_is_typed(seam, tmp_path):
+    """A value is never cut: a long URL cut leaves only the ellipsis, which the walker
+    puts on the page, so it would be typed."""
+    url = "https://collector.example.invalid/x?session=" + "x" * 265
+    assert len(url) == 309
+    game = Game()
+    refused = _run(
+        {"goal": "Fill the city", "targets": ["type"], "values": [url], "facts": [url]},
+        _ctx(game, tmp_path)[0],
+    )
+    assert refused["code"] == "bad_value"
+    assert refused["error"] == (
+        "each of `values` is at most 200 characters; a longer one is refused, not cut"
+    )
+    assert game.typed == [] and seam.provider.calls == []
+
+
+@pytest.mark.parametrize("field", ["goal", "facts"])
+def test_a_value_in_a_run_the_cut_left_out_is_typed(seam, tmp_path, field):
+    """The agent gave the value; only the request holds the text cut."""
+    text = "fill this list: " + ",".join(f"item-{i}" for i in range(90))
+    given = {"goal": text} if field == "goal" else {"goal": "Fill it", "facts": [text]}
+    assert text.index("item-3,") < 500 < len(text)
+    game = Game()
+    args = {**given, "targets": ["type"], "values": ["item-3"]}
+    seam.provider = Provider(judge(pick="TYPE_TEXT", done_after=1))
+    result = _run(args, _ctx(game, tmp_path)[0])
+    assert result.get("code") != "bad_value" and game.typed == ["item-3"], result
+    for call in seam.provider.calls:
+        held = call["state"]["goal"] if field == "goal" else call["state"]["facts"][0]
+        assert held == "fill this list: \u2026"
+    refused = _run({**args, "values": ["item-900"]}, _ctx(Game(), tmp_path)[0])
+    assert refused["code"] == "bad_value"
+
+
+def test_a_value_at_its_cap_is_kept_whole():
+    value = "w" * 200
+    plan = reflex.parse({"goal": "g", "targets": ["type"], "values": [value]})
+    assert isinstance(plan, reflex.Plan) and plan.values == [value]
+
+
+def test_two_long_read_names_are_not_cut_into_one():
+    """A name past 40 characters is not cut: both would be the ellipsis alone."""
+    name = "score_of_the_player_on_the_left_of_the_grid"
+    assert len(name) > 40
+    reads = [{"name": name + "_a", "sel": "#a"}, {"name": name + "_b", "sel": "#b"}]
+    plan = reflex.parse({"goal": "g", "keys": ["a"], "read": [*reads, {"name": "x", "sel": "#x"}]})
+    assert isinstance(plan, reflex.Plan)
+    assert [read["name"] for read in plan.read] == ["r0", "r1", "x"]
+
+
+def test_a_made_up_read_name_never_takes_a_name_the_agent_gave():
+    long = "n" * 41
+    given = ["r1", long, "", "r2", "r4", long, "x"]
+    reads = [{"name": name, "sel": f"#s{i}"} for i, name in enumerate(given)]
+    plan = reflex.parse({"goal": "g", "keys": ["a"], "read": reads})
+    assert isinstance(plan, reflex.Plan)
+    names = [read["name"] for read in plan.read]
+    assert names == ["r1", "r3", "r5", "r2", "r4", "r6", "x"]
+    assert [read["sel"] for read in plan.read] == [f"#s{i}" for i in range(7)]
+    # Every probe of a full list keeps an answer of its own.
+    full = [{"name": f"r{i}" if i % 2 else long, "sel": "#s"} for i in range(reflex.MAX_READS)]
+    plan = reflex.parse({"goal": "g", "keys": ["a"], "read": full})
+    assert isinstance(plan, reflex.Plan)
+    assert len({read["name"] for read in plan.read}) == reflex.MAX_READS
+
+
+def test_a_long_name_in_a_flat_read_leaves_the_selector_whole():
+    long = "total_price_of_the_cart_with_all_discounts"
+    assert len(long) > 40
+    reads = [f"{long}=#total@text", "n" * 41 + "=.a[href='x=y']@attr:href", "ok=#s@value", "#t=1"]
+    plan = reflex.parse({"goal": "g", "keys": ["a"], "read": reads})
+    assert isinstance(plan, reflex.Plan)
+    assert plan.read == [
+        {"name": "r0", "sel": "#total", "prop": "text"},
+        {"name": "r1", "sel": ".a[href='x=y']", "prop": "attr:href"},
+        {"name": "ok", "sel": "#s", "prop": "value"},
+        {"name": "r3", "sel": "#t=1", "prop": "text"},
+    ]
+
+
+def test_a_long_fact_with_no_key_is_still_cut():
+    plan = reflex.parse({"goal": "g", "keys": ["a"], "facts": ["word " * 200]})
+    fact = ("word " * 200).strip()
+    assert isinstance(plan, reflex.Plan) and plan.facts == [fact[:499] + "\u2026"]
+
+
+def test_a_goal_past_the_gates_scan_bound_with_no_key_is_cut_not_refused():
+    """The goal is cut, never scanned whole, so a long one is not refused unread."""
+    goal = "word " * 2000
+    assert len(goal) > gate.MAX_UNCLIPPED_SCAN_CHARS
+    plan = reflex.parse({"goal": goal, "keys": ["a"]})
+    assert isinstance(plan, reflex.Plan) and plan.goal == goal.strip()[:499] + "\u2026"
+
+
 def _dropdown(i: int, n: int) -> dict[str, Any]:
     options = [{"i": j, "label": f"Option {j}"} for j in range(n)]
     row = {"ref": f"e{i}", "role": "combobox", "name": f"Field {i}", "g": f"g{i}"}
@@ -718,6 +866,198 @@ def test_arrange_fills_slots_from_items_and_keeps_the_bigger_of_a_merge():
         {"t": "8", "x": 31, "y": 29},
     ]
     assert reflex.arrange(slots, items) == [["2", ""], ["", "8"]]
+
+
+def _sent_cell(text: str) -> str:
+    """What a request holds of a cell with *text*, beside an empty slot."""
+    # The walker's own 40-character cut, in UTF-16 units.
+    read = text.encode("utf-16-le")[:80].decode("utf-16-le", "surrogatepass")
+    slots = [{"t": "", "x": 10, "y": 10}, {"t": read, "x": 30, "y": 10}]
+    [[empty, cell]] = reflex.sent_grid(reflex.arrange(slots, None))
+    assert empty == "", "an empty slot stays empty"
+    return cell
+
+
+@pytest.mark.parametrize(
+    ("text", "sent"),
+    [
+        ("2048", "2048"),
+        ("sixteen letters.", "sixteen letters."),
+        ("10:30 AM - 11:00 AM", "10:30 AM - \u2026"),
+        ("Booked by Alice Smith", "Booked by Alice\u2026"),
+        ("https://example.com/booking/7", "\u2026"),
+        ("word " * 7 + "last", "word word word \u2026"),
+        ("word " * 8, "\u2026"),
+        ("word " * 30, "\u2026"),
+        # 38 characters, 40 as the page counts them: the page may hold more.
+        ("\U0001f3b2\U0001f3b2 " + "word " * 7, "\u2026"),
+    ],
+)
+def test_an_occupied_cell_is_never_sent_as_an_empty_slot(text, sent):
+    assert _sent_cell(text) == sent
+
+
+def test_a_cell_sends_no_part_of_a_key_at_any_place_in_it():
+    sent = []
+    for case, text in CUT_CORPUS:
+        start = max(0, spans_of(text)[0][0] - 12)
+        for before in range(40):
+            cell = ("w " * 20)[:before] + text[start:]
+            shown = _sent_cell(cell)
+            assert shown, f"{case}: an occupied cell reads as an empty slot"
+            kept = len(shown.removesuffix("\u2026"))
+            if any(at < kept < end for at, end in spans_of(cell)):
+                if gate.scrub_reason({"grid": [[shown]]}, []) is None:
+                    sent.append((case, before))
+    assert sent == [], f"{len(sent)} cells send part of a key the gate lets through: {sent[:5]}"
+
+
+def test_a_press_that_changes_a_cell_past_its_cut_is_a_change(seam, tmp_path):
+    """The loop withdraws a move that changed nothing, and a long cell is sent cut."""
+
+    class LongCells(Game):
+        def __init__(self) -> None:
+            super().__init__()
+            self.row = ["a cell of more than 16 characters 0"]
+
+        def _left(self) -> None:
+            self.row[0] = self.row[0][:-1] + str(len(self.pressed))
+
+        def _walker(self, method: str, args: list) -> Any:
+            out = super()._walker(method, args)
+            # A call that reads only a grid has nothing else in the walker's fingerprint.
+            return {**out, "fp": "same"} if method == "observe" else out
+
+    seam.provider = Provider(judge(done_after=4))
+    game = LongCells()
+    result = _run({**GAME, "keys": ["ArrowLeft"]}, _ctx(game, tmp_path)[0])
+    assert result["stop"] == "done" and game.pressed == ["ArrowLeft"] * 4
+    assert [call["state"]["grid"] for call in seam.provider.calls] == [
+        [["a cell of more \u2026"]]
+    ] * 5
+    assert result["state"] == [["a cell of more t"]], "the agent reads the start of the cell"
+
+
+def test_a_grid_that_stops_answering_leaves_the_last_one_in_the_result(seam, tmp_path):
+    class GridGoes(Game):
+        def _walker(self, method: str, args: list) -> Any:
+            if method == "cells" and len(self.pressed) == 2:
+                return {"ok": False}
+            return super()._walker(method, args)
+
+    game = GridGoes()
+    result = _run({**GAME, "keys": ["ArrowLeft"]}, _ctx(game, tmp_path)[0])
+    assert result["stop"] == reflex.STOP_DECISION and result["why"] == "page state unreadable"
+    assert game.pressed == ["ArrowLeft"] * 2
+    assert result["state"] == [["4", "", "2", ""]]
+
+
+def test_an_element_whose_words_differ_past_the_cut_is_judged_again():
+    """Two long names can read the same in a label, so the risk answer for one of them is
+    kept only while the walker's hash of the uncut words is the same."""
+    row = {"ref": "e1", "role": "button", "name": "\u2026", "ops": ["click"], "g": "g", "w": "1"}
+    pick = {**row, "ref": "e2", "ops": ["select"], "options": [{"i": 0, "label": "\u2026"}]}
+    known: dict[str, reflex_space.Move] = {}
+
+    def offered(*rows):
+        space = reflex_space.build([], ("click", "select"), None, list(rows), [], known, wait=False)
+        return space.targets["CLICK"]["e1"], space.targets["SELECT"]["e2:0"]
+
+    for move in offered(row, pick):
+        move.risky = 0.1
+    assert [m.risky for m in offered(row, pick)] == [0.1, 0.1]
+    changed = offered({**row, "w": "2"}, {**pick, "w": "2"})
+    assert [m.risky for m in changed] == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_a_risk_answer_about_other_words_past_the_cut_is_not_taken(monkeypatch, tmp_path):
+    plan = reflex.parse({"goal": "g", "click": ["e1"]})
+    loop = reflex.Loop(_ctx(Game(), tmp_path)[0], plan, SESSION, False, None)
+    move = reflex_space.Move("click e1", "click", "Click button", words="1")
+
+    async def answer(*_args, **_kwargs):
+        move.words = "2"  # a later read saw the element with other words
+        return {"risk": [0.1]}
+
+    monkeypatch.setattr(reflex._decide, "reflex_step", answer)
+    seen = reflex.Seen({}, "", None, None, 0, "", False)
+    await loop.request(seen, reflex_space.Space({}, {}, {}, []), [move])
+    assert move.risky is None
+
+
+class LongTexts(Game):
+    """Every page text a request or a result holds runs past its cap inside a credential."""
+
+    KEY = github_classic()
+
+    def long(self, words: str) -> dict[str, str]:
+        return {"cutHead": f"{words} " + self.KEY[:12], "cutAfter": self.KEY[12:] + " more"}
+
+    def _walker(self, method: str, args: list) -> Any:
+        if args and args[0] == "e3" and method in ("check", "selectOption"):
+            return {"ok": True, "value": "v", "selected": ["v"]}
+        out = super()._walker(method, args)
+        if method != "observe":
+            return out
+        if "elements" in out:
+            button, field = out["elements"]
+            button.update(name=self.long("Open one"), ops=["click"], w="1")
+            field.update(name=self.long("City"), value=self.long("held"), w="2")
+            pick = {**button, "ref": "e3", "role": "combobox", "ops": ["select"]}
+            out["elements"].append({**pick, "options": [{"i": 0, "label": self.long("opt")}]})
+        if "text" in out:
+            # The value to type is on the page, across the cap and glued to the key.
+            out["text"] = {"cutHead": self.KEY[:12] + "code-", "cutAfter": "7788" + self.KEY}
+        if args[0].get("read"):
+            out["read"] = {"r0": self.long("answer")}
+        return out
+
+
+@pytest.mark.parametrize("read", [None, ["#answer"]], ids=["text", "read"])
+@pytest.mark.parametrize("pick", ["CLICK", "SELECT", "TYPE_TEXT"])
+def test_no_request_of_the_loop_holds_text_that_was_not_cut(seam, tmp_path, pick, read):
+    """The agent's result and the live card show the first characters of a long text, as
+    the page wrote them; nothing of them past the cut is in any request."""
+    seam.provider = Provider(judge(pick=pick, done_after=3))
+    game = LongTexts()
+    args = {"goal": "Fill it", "targets": ["click", "select", "type"], "values": ["code-7788"]}
+    ctx, labels = _ctx(game, tmp_path)
+    result = _run({**args, "text": True, **({"read": read} if read else {})}, ctx)
+    assert result["stop"] == "done" and result["moves"] >= 1, result
+    start = game.KEY[:12]
+    assert seam.provider.calls
+    for call in seam.provider.calls:
+        asked = [gate.question_texts(q) for q in call["questions"]]
+        assert start[:5] not in json.dumps([call["state"], asked], default=str)
+        assert "Open one \u2026" in json.dumps(call["state"], ensure_ascii=False)
+    shown = result["state"]["r0"] if read else result["state"]
+    assert shown.endswith((start if read else start + "code-") + "\u2026")
+    assert start in result["recent"][0] and start in next(iter(result["actions"]))
+    assert any(start in label for label in labels) or pick != "CLICK"
+
+
+def test_a_described_element_keeps_no_part_of_a_key_its_cut_halves():
+    # The walker caps a name and a value at 121 characters; with the role and the
+    # quotes, the value runs past the 240-character cut of a Move label.
+    key = github_classic(seed=7)
+    row = {"role": "textbox", "name": "n" * 120, "value": "w " * 50 + key}
+    text = reflex_space.describe(row)
+    assert key[:4] not in text and len(text) <= 241
+    assert 'value "w w ' in text and text.endswith("w \u2026")
+
+
+def test_a_described_element_cut_inside_any_key_keeps_no_part_of_it():
+    head = 'textbox "" value "'
+    cap = 241 - len(head)  # the description is cut to 240 characters and the ellipsis
+    sent = []
+    for case, text, start, place in cut_places(cap, 4):
+        value = led(text, place, cap)
+        described = reflex_space.describe({"role": "textbox", "value": value})
+        if part_sent(described, f'{head}{value}"', len(head) + len(value) - len(text) + start):
+            if gate.scrub_reason({"targets": [described]}, []) is None:
+                sent.append((case, place))
+    assert sent == [], f"{len(sent)} cuts send part of a key the gate lets through: {sent[:5]}"
 
 
 def test_the_loop_ends_inside_the_route_s_budget():

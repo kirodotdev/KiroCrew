@@ -25,6 +25,7 @@ from uuid import uuid4
 
 from kiro_crew import _sqlite_compat
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.knowledge.audience import normalize_audience
 
 if TYPE_CHECKING:
     from kiro_crew.knowledge.store import KnowledgeStore
@@ -500,7 +501,8 @@ def revise_source_properties(
     and mutates them in place; it returns the ``sync_status`` to stamp on
     the COLUMN, or None to leave the column alone. A ``'synced'`` is not
     stamped over a row that reads ``'paused'``: a finished read is not the
-    person's Resume.
+    person's Resume. An ``'error'`` is not stamped over a row that reads
+    ``'paused'`` or ``'pending_confirmation'``: a failed one is not either.
     *last_synced*, when given, lands in the same statement. Returns the
     properties as persisted, or None when the row is gone.
 
@@ -552,6 +554,13 @@ def revise_source_properties(
             # A read or sync that finishes is not the person's Resume: a pause
             # clicked while it ran keeps the row reading paused.
             sync_status = None
+        elif sync_status == "error" and row["sync_status"] in ("paused", "pending_confirmation"):
+            # Nor is one that fails: 'error' is a status the sweep reads, so
+            # stamping it would put a held source back in the sweep with
+            # nobody resuming or confirming it. The caller's own failure
+            # record (a failed ingestion job, the scheduler's failure count)
+            # is not touched, and the revised properties are still written.
+            sync_status = None
         text = _without_sync_status(json.dumps(props))
         sets = ["properties = ?", "updated_at = ?"]
         params: list = [text, datetime.now().isoformat()]
@@ -579,7 +588,7 @@ def add_source(self: KnowledgeStore, name, source_type, uri, **kwargs) -> str:
     stored = _without_sync_status(properties)
     self.db.execute(
         "INSERT INTO sources (id, name, source_type, uri, properties, sync_status, "
-        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "audience, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             sid,
             name,
@@ -587,6 +596,7 @@ def add_source(self: KnowledgeStore, name, source_type, uri, **kwargs) -> str:
             uri,
             json.dumps(stored),
             self._initial_sync_status(properties),
+            normalize_audience(kwargs.get("audience")),
             now,
             now,
         ),
