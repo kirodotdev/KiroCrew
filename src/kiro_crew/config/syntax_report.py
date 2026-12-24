@@ -19,6 +19,7 @@ recognises (unquoted, or half-quoted).
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -240,6 +241,84 @@ def syntax_error_in(path: Path, *, overlay: bool = False) -> ConfigSyntaxError |
         ),
         not_utf8=not_utf8,
     )
+
+
+def repeated_keys(text: str | bytes) -> tuple[str, ...]:
+    """The dotted names of the object members *text* gives more than once, in file order.
+
+    A JSON object that names a member twice still parses: ``json.loads`` keeps the
+    last copy and says nothing, so a section pasted twice into ``config.json`` loads
+    as its second copy alone. This names each such member (``hooks``,
+    ``agent.approval_mode``, ``agents.a.tags[0].id``) so the loader can say so. A
+    repeat inside a copy that itself lost to a later copy is not named: the member
+    that holds it is.
+
+    Reads *text* only and parses it a second time, so the document the loader
+    builds is never the one inspected here. A text that does not parse, or nests
+    too deep to walk, names nothing: that is the loader's own warning to give.
+    """
+    # Each object that repeats a name, kept alive so its ``id`` stays its own.
+    found: list[tuple[dict, list[str]]] = []
+
+    def _collect(pairs: list[tuple[str, object]]) -> dict:
+        members = dict(pairs)
+        if len(members) != len(pairs):
+            seen: set[str] = set()
+            names: list[str] = []
+            for name, _value in pairs:
+                if name in seen and name not in names:
+                    names.append(name)
+                seen.add(name)
+            found.append((members, names))
+        return members
+
+    try:
+        root = json.loads(text, object_pairs_hook=_collect)
+    except (ValueError, RecursionError):
+        return ()
+    if not found:
+        return ()
+    repeats = {id(members): names for members, names in found}
+    dotted: list[str] = []
+    # An explicit stack: a walk by recursion could fail on nesting the parser took.
+    stack: list[tuple[str, object]] = [("", root)]
+    while stack:
+        prefix, node = stack.pop()
+        if isinstance(node, dict):
+            dotted.extend(f"{prefix}{name}" for name in repeats.get(id(node), ()))
+            children = [(f"{prefix}{name}.", value) for name, value in node.items()]
+        elif isinstance(node, list):
+            children = [(f"{prefix[:-1]}[{i}].", value) for i, value in enumerate(node)]
+        else:
+            continue
+        stack.extend(reversed(children))
+    return tuple(dotted)
+
+
+#: How many repeated names one warning lists, and how much of each.
+_REPEATS_NAMED = 10
+_REPEAT_NAME_CHARS = 80
+
+
+def log_repeated_keys(log: logging.Logger, file_name: str, text: str | bytes) -> tuple[str, ...]:
+    """Warn once on *log* that *file_name* repeats the members :func:`repeated_keys` finds.
+
+    The names are logged as ``repr`` and cut short, so a name that holds a line
+    break cannot start a log line of its own. Returns the names; nothing is logged
+    for a text with none.
+    """
+    names = repeated_keys(text)
+    if names:
+        shown = ", ".join(repr(name[:_REPEAT_NAME_CHARS]) for name in names[:_REPEATS_NAMED])
+        more = len(names) - _REPEATS_NAMED
+        log.warning(
+            "Config: %s names these keys more than once: %s%s. The last copy of each is "
+            "in effect and the earlier copies are ignored. Remove the copies you do not want.",
+            file_name,
+            shown,
+            f" and {more} more" if more > 0 else "",
+        )
+    return names
 
 
 def config_unreadable_fields() -> dict[str, str | int]:

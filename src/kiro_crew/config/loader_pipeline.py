@@ -171,6 +171,7 @@ from kiro_crew.config.superseded_defaults import (
     adoption_held,
     auto_adoptable,
 )
+from kiro_crew.config.syntax_report import log_repeated_keys
 from kiro_crew.config.validation import _CONFIG_CACHE
 from kiro_crew.config.validation import validate_config_data as _validate_config_data
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, memory_store_name_defect
@@ -575,6 +576,7 @@ def read_config_document() -> ConfigDocument:
             if isinstance(raw, dict):
                 data = raw
                 loaded_base = True
+                log_repeated_keys(logger, "config.json", base_doc)
             else:
                 config_source_unreadable = True
                 base_unreadable = True
@@ -658,6 +660,7 @@ def read_config_document() -> ConfigDocument:
             raw_local = json.loads(local_doc)
             if isinstance(raw_local, dict):
                 local_data = raw_local
+                log_repeated_keys(logger, "config.local.json", local_doc)
             else:
                 config_source_unreadable = True
                 overlay_unreadable = True
