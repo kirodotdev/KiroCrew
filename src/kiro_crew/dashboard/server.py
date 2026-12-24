@@ -1563,7 +1563,7 @@ async def start_dashboard(
     # (no-new-work-on-gateway-boot-path).
     _kick_workflow_initialization(state)
     _kick_connections_warm_scavenge(state)
-    _kick_session_search_index(state)
+    _kick_session_search_index(state, after=state.startup_tabs_rebuilt)
     _kick_config_watch(app, state)
     _kick_local_decision_model(state)
     # Same shape for the knowledge store's writer-locked orphan sweep: it left
@@ -1571,8 +1571,9 @@ async def start_dashboard(
     # worker thread once requests are already being served.
     _kick_knowledge_orphan_reclaim(state)
     # And for the data home's owner-only mode repair, whose walk grows with the
-    # files the user has accumulated.
-    _kick_owner_only_sweep(state)
+    # files the user has accumulated. Both this and the search warm-up walk that
+    # history, so they start once the saved chats are back.
+    _kick_owner_only_sweep(state, after=state.startup_tabs_rebuilt)
     _kick_display_verdicts(state)
     _kick_kiro_cli_carry_over(state)
     # Bind the crew-log push to this loop and register it with the session emitter,

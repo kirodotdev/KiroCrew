@@ -128,7 +128,8 @@ own (`channel_host/slack_relay.py`; RFC
 - The gateway serves one door on `127.0.0.1` (`BotRelay`), and hands each entry its
   address and a random key of its own (`CHANNEL_SLACK_RELAY_URL`,
   `CHANNEL_SLACK_RELAY_KEY`). The server takes the door as its Web API base and the key as
-  its token, opens no Socket Mode, and offers no file tools.
+  its token, opens no Socket Mode, and offers no file tools. The door answers any other
+  key, one that is not valid UTF-8 included, 401 `invalid_auth`.
 - A channel is an entry's when one of its Bots lists it in `allow_conversations`; an empty
   list claims none, and a `D…` id is never claimed. An entry that claims no channel
   is not started; a warning names it and asks for a channel in its Bot's conversation list.
@@ -1109,7 +1110,11 @@ decision through, rather than on a second relay.
   model-tool calls until the host says that bot may post (`set_posting`, a
   `harness` tool the host calls with each bot's events key when the server starts
   and every 30 s, from the bot session's `capabilities.messaging` grant and its
-  `channels` member), and it passes every string argument through the same
+  `channels` member). The calls for one bot are sent one at a time, so a removed bot's
+  no is the last one sent: the removal waits for a yes in flight, at most `REVOKE_WAIT_SECS`
+  (90 s) with its own call, and past that the restart alone takes the keys away. A yes
+  the host gave up on may still land after the no; the same restart ends it. The
+  server also passes every string argument through the same
   `redact_exfiltration_urls_then_credentials` scrub. The Python Slack server imports
   that scrub from the package it ships in, the Rust build asks it of its posture
   gate process and refuses the call when that gate gives no answer, and a real

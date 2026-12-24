@@ -58,6 +58,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { isMain } from "../website/scripts/lib/isMain.mjs";
 
 const SCHEMA = 1;
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -169,7 +170,7 @@ function main(argv = process.argv.slice(2)) {
 
 // Only when run as a script: the shapers above are importable so a test can
 // assert the asset naming without writing a file.
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
+if (isMain(import.meta.url)) {
   main();
 }
 

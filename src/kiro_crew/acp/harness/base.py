@@ -130,6 +130,10 @@ class SpawnContext:
     """The ``agent.env`` snapshot the shared runtime launches with, or ``None`` when
     it reads ``agent.env`` at launch. Read for the same probe."""
 
+    codex_external_sandbox: bool | None = field(default=None, kw_only=True)
+    """``agent.codex_external_sandbox`` as a shared chat placement keyed on it, or
+    ``None`` when the launch reads the setting. Only the codex harness reads it."""
+
 
 @dataclass
 class HarnessReadBack:
@@ -518,6 +522,16 @@ class SessionExtras:
     when nothing was withheld. On KAS it also carries the line for a ``file://``
     prompt the session runs without (``kas_prompt.prompt_unread_notice``).
     """
+
+    shell_refused_notice: str = ""
+    """The part of that notice saying the agent's own file refuses every shell
+    command (``kas_shell_refused``), for a sub-agent run, which carries no other
+    part. ``""`` on every other host and when no such rule was found."""
+
+    notice_names_refusal: bool = False
+    """Whether a line of ``withheld_credentials_notice`` says a tool, or a setting a
+    tool server needs, was refused or withheld from the agent. The dashboard keeps
+    that row out of a turn's folded steps; a row that only informs folds."""
 
 
 # ── Seam 5: notification aliases ──

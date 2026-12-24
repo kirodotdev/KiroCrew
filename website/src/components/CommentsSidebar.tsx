@@ -128,6 +128,7 @@ export function ReplyBox({ onSubmit, onCancel }: { onSubmit: (text: string) => C
   return (
     <div className="mt-1.5 pl-5">
       <textarea
+        data-comment-box
         ref={ref}
         value={text}
         readOnly={pending}
@@ -732,6 +733,7 @@ export const CommentsSidebar = memo(function CommentsSidebar(props: CommentsSide
         {adding ? (
           <div>
             <textarea
+              data-comment-box
               ref={addRef}
               value={addText}
               readOnly={addPending}

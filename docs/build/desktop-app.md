@@ -856,9 +856,12 @@ waiting. An answer, plain or `commit`, idle or busy, that carries `held_off`
 (the gateway reports a worktree removal or a cutover's writes in progress)
 stops nothing: the shell sends `release` under the rule described below and
 keeps using the old gateway, after the warning above when it is one from this
-app's bundle, and the next launch decides again. The gateway's idle answer does not count a cron run that is claimed
+app's bundle, and the next launch decides again. An older gateway's idle answer does not count a cron run that is claimed
 (one waiting out its start jitter included) or a cron fire still under way, and
-a stop cuts such a run with nothing to rerun it. So a committed idle answer
+a stop cuts such a run with nothing to rerun it; a current gateway counts every
+claimed run as background work and answers busy. The fallback-page restart stops only on a commit answer whose
+`cron_claims` is 0: a count above 0, or none, withdraws its stop and releases
+the hold. So a committed idle answer
 must also prove that no cron run would be cut. A gateway that sends
 `cron_claims` on its `commit` answer proves it with 0: from before it counts,
 and for as long as the hold stands, it claims no new cron run (the timer claims
@@ -2005,7 +2008,14 @@ clear the quarantine flag.
 
 ### The nested Ask app (`Contents/Applications/`)
 
-The macOS app carries a second, small app, Ask Kiro Crew, at
+**No build ships it now.** The owner decided on 2026-12-22 that Kiro Crew must not install
+a second app that the person was not told about. `website/electron/package.json` has no
+`beforePack` hook and no `mac.extraFiles` entry for it, and
+`website/electron/test/ask-app-packaging.test.js` fails when either comes back. Both
+signing lanes accept an app without `Contents/Applications`. The rest of this section
+describes the build as it was, for the day the app is offered with the person's consent.
+
+The macOS app carried a second, small app, Ask Kiro Crew, at
 `Contents/Applications/Ask <display name>.app` (Ask Kiro Crew Nightly, Ask Kiro Crew
 LTS), which shows the desktop agent's panel
 ([computer-use → The Ask app](../system-specs/modules/computer-use.md#the-desktop-agent-macos)).

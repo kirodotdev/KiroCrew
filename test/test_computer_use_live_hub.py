@@ -30,6 +30,7 @@ from chat_regenerate_cov80_helpers import state_fixture  # noqa: F401
 
 from kiro_crew import live_frames
 from kiro_crew.browser_harness import screencast as browser_screencast
+from kiro_crew.computer_use import desktop_agent
 from kiro_crew.computer_use import live_source as ls
 from kiro_crew.computer_use.backend import ComputerUseBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
@@ -507,6 +508,126 @@ class TestTheFacts:
         assert hub.cached_facts() is None
         hub.current_facts()
         assert len(reads) == 2
+
+    @pytest.mark.parametrize("reason", ["disabled", "not_allowed"])
+    def test_a_tick_that_found_computer_use_off_is_newer_than_the_facts(
+        self, facts_on, audit, reason: str
+    ) -> None:
+        # A post after that tick is judged on what is true then, not on the cached "on".
+        service = Service()
+        hub, registry, _clock = _hub(service)
+        _drive(registry)
+        hub.source.set_visible("chat-1", True)
+        assert hub.run_step(threading.Event())
+        assert hub.cached_facts() is not None
+        service.live_frame = lambda *_a, **_k: ls.held(reason)  # type: ignore[method-assign]
+        _clock.now += 0.5
+        hub.source.ack("chat-1", "s1", 1)
+        assert hub.run_step(threading.Event())
+        assert hub.cached_facts() is None
+
+    def test_a_read_that_began_before_such_a_tick_is_read_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        hub, _registry, _clock = _hub(Service())
+        on = [True, False]
+
+        def enabled() -> bool:
+            now = on.pop(0)
+            if now:
+                hub._facts_are_older()  # the tick returns while this read is under way
+            return now
+
+        monkeypatch.setattr(hub_mod, "computer_use_on", enabled)
+        monkeypatch.setattr(
+            hub_mod, "live_setting", lambda: ComputerUseLiveConfig(enabled=True, max_fps=5)
+        )
+        assert hub.current_facts().computer_use_enabled is False
+        assert on == []
+
+    def test_two_reads_never_overlap(self, facts_on, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The later one waits and takes what the earlier one read.
+        hub, _registry, _clock = _hub(Service())
+        reads: list[bool] = []
+
+        def enabled() -> bool:
+            reads.append(hub._facts_reading.locked())
+            return True
+
+        monkeypatch.setattr(hub_mod, "computer_use_on", enabled)
+        hub._facts_reading.acquire()
+        reader = threading.Thread(target=hub.current_facts)
+        reader.start()
+        assert reads == []
+        hub._facts = hub_mod.LiveFacts(True, True, 5, True, True)
+        hub._facts_at = _clock()
+        hub._facts_reading.release()
+        reader.join(SIGNAL_TIMEOUT_S)
+        assert not reader.is_alive() and reads == []
+
+    def test_what_keeps_frames_back_is_asked_under_the_calls_own_key(self, facts_on) -> None:
+        service = Service()
+        asked: list[dict[str, Any]] = []
+
+        def live_block(**kw: Any) -> str:
+            asked.append({**kw, "attested": desktop_agent.call_attested(kw["session_key"])})
+            return ls.REASON_OBSERVATION_WITHHELD
+
+        service.live_block = live_block  # type: ignore[attr-defined]
+        hub, registry, _clock = _hub(service)
+        _drive(registry)
+        view = registry.view("chat-1")
+        assert view is not None
+        assert hub._blocked(view) == ls.REASON_OBSERVATION_WITHHELD
+        assert asked == [
+            {
+                "session_key": "dashboard:chat-1",
+                "agent": "agent-a",
+                "scope_app": "",
+                "attested": True,
+            }
+        ]
+        hub.source.set_visible("chat-1", True)
+        hub.run_step(threading.Event())
+        assert service.calls == []
+        # A call whose key no transport attested is judged as it was then.
+        registry.dispatch_started("dashboard:chat-1", attested=False)
+        view = registry.view("chat-1")
+        assert view is not None
+        hub._blocked(view)
+        assert asked[-1]["attested"] is False
+        assert desktop_agent.call_attested("dashboard:chat-1") is True
+        del service.live_block  # a service that cannot be asked says nothing
+        assert hub._blocked(view) == ""
+
+    @pytest.mark.parametrize("attested", [True, False])
+    def test_each_frame_is_judged_under_the_attestation_of_the_last_call(
+        self, facts_on, audit, attested: bool
+    ) -> None:
+        service = Service()
+        seen: list[bool] = []
+
+        def live_frame(*_a: Any, session_key: str, **_kw: Any) -> ls.LiveFrame:
+            seen.append(desktop_agent.call_attested(session_key))
+            return ls.held(ls.REASON_BLANK)
+
+        service.live_frame = live_frame  # type: ignore[method-assign]
+        hub, registry, _clock = _hub(service)
+        _drive(registry)
+        registry.dispatch_started("dashboard:chat-1", attested=attested)
+        registry.dispatch_ended("dashboard:chat-1")
+        hub.source.set_visible("chat-1", True)
+        assert hub.run_step(threading.Event())
+        assert seen == [attested]
+
+    @pytest.mark.parametrize("on", [True, False])
+    def test_the_policy_is_read_only_while_computer_use_is_off(
+        self, on: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(hub_mod, "computer_use_on", lambda: on)
+        monkeypatch.setattr("kiro_crew.computer_use.enable_state.locked_by_policy", lambda: True)
+        hub, _registry, _clock = _hub(Service())
+        assert hub.current_facts().computer_use_locked is (not on)
 
     def test_the_setting_comes_from_the_live_config_snapshot(
         self, monkeypatch: pytest.MonkeyPatch

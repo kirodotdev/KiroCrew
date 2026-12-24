@@ -30,6 +30,7 @@ from pathlib import Path
 from kiro_crew import __version__, beacon, platform_compat
 from kiro_crew.apps.manifest import KEBAB_RE
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.owner_only_files import publish_staged_once
 
 logger = logging.getLogger(__name__)
 
@@ -86,9 +87,8 @@ def receipt_secret(*, create: bool = True, config_dir: Path | None = None) -> st
             tmp_fd = -1
             with contextlib.suppress(OSError):
                 platform_compat.restrict_to_owner(tmp_path)
-            os.link(tmp_path, str(path))
-            return fresh
-        except FileExistsError:
+            if publish_staged_once(tmp_path, path):
+                return fresh
             # Lost the race — adopt the winner's secret.
             existing = beacon._read_state(path)
             return existing if _SECRET_RE.fullmatch(existing) else ""

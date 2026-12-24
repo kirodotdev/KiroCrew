@@ -172,6 +172,11 @@ def test_all_windows_consumers_keep_output_fallback_and_matrix_names(jobs, resol
         for name, job in jobs.items()
         if "outputs.windows_runner" in str(job.get("runs-on", ""))
     }
+    # new-test-stability asks the resolver only whether the fleet admitted the run:
+    # its size bound and its own fallback groups are held by
+    # test_ci_additional_fleet_routes.py.
+    assert "new-test-stability" in consumers
+    consumers.remove("new-test-stability")
     assert consumers == {
         "backend-test-windows",
         "backend-test-windows-fail-closed",

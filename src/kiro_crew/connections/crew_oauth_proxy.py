@@ -83,7 +83,8 @@ _approvals: list[_Approval] = []
 
 
 def _digest(value: str) -> bytes:
-    return hashlib.sha256(value.encode("utf-8")).digest()
+    # A header's raw byte arrives as a lone surrogate, which a strict encode raises on.
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).digest()
 
 
 def args_digest(args: Any) -> str | None:

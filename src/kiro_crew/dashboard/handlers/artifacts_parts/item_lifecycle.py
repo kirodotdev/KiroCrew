@@ -37,7 +37,7 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     logger,
 )
 from kiro_crew.publish_governance import bind_egress_session
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import as_written_refusal, is_sensitive_path
 
 
 async def api_artifact_settle_blank(request: web.Request) -> web.Response:
@@ -694,7 +694,11 @@ async def api_artifact_relocate(request: web.Request) -> web.Response:
             )
         # Sensitive-path denylist still applies inside the allowed roots (e.g.
         # ~/.aws, ~/.ssh, ~/.kirocrew keystone).
-        if is_sensitive_path(str(resolved_path)):
+        # The resolved path is what is stored, so also judge the pointer as given.
+        handed = os.path.abspath(os.path.expanduser(source_path))
+        if is_sensitive_path(str(resolved_path)) or as_written_refusal(
+            str(resolved_path), pre_resolved=True, handed=handed
+        ):
             _audit(
                 tool="artifact_relocate",
                 request=request,

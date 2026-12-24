@@ -3524,9 +3524,11 @@ calls -- the restore of a continuation's protected memory mode (`restore_memory_
 the inherited approval policy, the shared or dedicated session acquisition,
 the cleanup identity, the refusal of a run whose model pin the session withheld
 (`refuse_withheld_pin`), the child's memory and folder steering, the spawn records,
-the `AgentSpawn`/`UserPromptSubmit` hooks, and on a new claude session the line
-naming a named agent's `model` pin it does not apply, prepended to
-the prompt and logged as a warning (`spec_builtin_tools_notice`) -- are plain functions in `turn_session.py`,
+the `AgentSpawn`/`UserPromptSubmit` hooks, and on a new session the line
+naming a named agent's `model` pin a claude session does not apply, or the KAS start
+notice's line that the agent's own file refuses every shell command (also added to the
+run's `guard_note`, so its completion and `spawn_status` carry it), prepended to
+the prompt and logged as a warning (`session_start_notice`) -- are plain functions in `turn_session.py`,
 which read the names tests patch on `kiro_crew.subagent` through a call-time
 `sys.modules` lookup, and which is not an owner: every `run_*.py` sibling is one),
 `run_yields.py` (the
@@ -3953,8 +3955,16 @@ session that withholds its startup pin, and a warm-pool claim that cannot switch
 to it once a fresh model list also lacks it, stay on the model they have and record the id in `model_pin_refused`.
 Right after the session is acquired, the run reads that record
 (`_refused_spawn_pin`) and, for the spawn's own pin, fails with
-`model_unavailable` before its prompt is sent. A refused role pin or routed tier
-is not judged: that run keeps going on the session's model.
+`model_unavailable` before its prompt is sent. A spawn pin another harness's
+model list owns fails the same way: every start path scopes such a pin out and
+inherits the harness default without recording a refusal, so the run asks the same
+`model_scope.pin_applies` question of the session's backend and advertised list
+(`_spawn_pin_out_of_scope`). A harness that takes its model as a launch argument
+(Strands) advertises no model list, so its pin has no evidence against it and
+passes. The guard refuses a `model_pin_refused` record that names the spawn's own
+pin or a pin the run harness's model list scopes out. Passing the guard does not
+confirm which model answered. A refused role pin or routed tier is not judged: that
+run keeps going on the session's model.
 
 The resolved id rides the wire as a `model` field on the `subagent_spawn`,
 `subagent_done`, and reconnect `subagent_snapshot` payloads, and the requested pin

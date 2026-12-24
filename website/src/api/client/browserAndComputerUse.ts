@@ -142,6 +142,8 @@ export interface DesktopAgentState {
   reason: string
   screenshots: boolean
   speak_replies: boolean
+  /** The gateway's answer for the Ask Kiro Crew feature preview. */
+  preview: boolean
   /** The current desktop chat, empty when there is none yet. */
   slot: string
   session_key: string
