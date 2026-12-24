@@ -30,6 +30,7 @@ superseded-by: []
   | 2026-10-21 | With #21172's review fixes, § 3.2 adds that a wake proposes no new milestones while a milestones card waits on the user, checks a stopping gateway once (after its reads), and reads the monitor-loop skip from `ledger_wake.worker_looping`. Acceptance of this addition is not recorded yet. |
   | 2026-10-29 | The owner, Zezhen Xu (CrysisDeu), decided on [#25476](https://github.com/kirodotdev/KiroCrew/pull/25476#issuecomment-6485903226) that the Heartbeat is offered in plain words when a goal is saved, instead of after milestones are confirmed. § 3.6 and § 7 now say so; see [the decision entry](../decisions/2026-10-29-a-saved-goal-offers-the-heartbeat-in-plain-words.md). Implemented in #25476. |
   | 2026-10-31 | The owner (CrysisDeu) ruled in [#26398](https://github.com/kirodotdev/KiroCrew/issues/26398): "a mate's heartbeat must always wake the mate." § 3.2 and § 3.6 now say that a wake loads the crewmate's own DM thread when no slot holds it, including one closed with ✕ or by the idle sweep, and that every other thread still skips when closed. Implemented in [#26401](https://github.com/kirodotdev/KiroCrew/pull/26401). |
+  | 2026-12-24 | [#57987](https://github.com/kirodotdev/KiroCrew/issues/57987) asked for a 10-minute interval for a Bot that waits on hand-offs nothing else wakes it for. § 3.6 and § 7 now list 10 minutes as an opt-in floor (at most 144 wakes a day); the default stays 1 hour and 30 minutes stays on the list. Acceptance of this addition is not recorded yet. |
 - Author: buluoray
 - Related: [rfc-crewmate-goals.md](rfc-crewmate-goals.md) § 3.5 (check-ins, and
   which turns may raise a card), [rfc-crewmate-dynamic-dashboard.md](rfc-crewmate-dynamic-dashboard.md)
@@ -215,7 +216,8 @@ interval sets a ceiling on wakes a day, and the user picks the ceiling.
 
 | Interval | At most, per crewmate |
 |---|---|
-| 30 minutes (the floor) | 48 wakes a day |
+| 10 minutes (the floor, opt-in) | 144 wakes a day |
+| 30 minutes | 48 wakes a day |
 | 1 hour (the default) | 24 wakes a day |
 | 2 hours | 12 wakes a day |
 | 4 hours | 6 wakes a day |
@@ -314,8 +316,8 @@ before this change reads with `heartbeat` off and the default interval.
 
 | Fact | Where |
 |---|---|
-| The `heartbeat` cadence and its `interval`: 30, 60 (default), 120 or 240 minutes | `member_goals.CADENCES`, `HEARTBEAT_INTERVALS`, `DEFAULT_HEARTBEAT_INTERVAL` |
-| The job `goal-heartbeat:<slug>`, named `Heartbeat: <name>`, on `*/30 * * * *`, `0 * * * *`, `0 */2 * * *` or `0 */4 * * *` | `goal_reminder.cron_expr_for` |
+| The `heartbeat` cadence and its `interval`: 10, 30, 60 (default), 120 or 240 minutes | `member_goals.CADENCES`, `HEARTBEAT_INTERVALS`, `DEFAULT_HEARTBEAT_INTERVAL` |
+| The job `goal-heartbeat:<slug>`, named `Heartbeat: <name>`, on `*/10 * * * *`, `*/30 * * * *`, `0 * * * *`, `0 */2 * * *` or `0 */4 * * *` | `goal_reminder.cron_expr_for` |
 | The wake prompt, with the silent-end line under the goal block | `goal_reminder.heartbeat_prompt` |
 | No new milestones while a milestones card waits on the user | `goal_reminder.milestones_card_waiting` |
 | The stopping skip, once, after the wake's reads | `goal_reminder.gateway_stopping` |
