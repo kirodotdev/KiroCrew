@@ -508,6 +508,6 @@ describe('DefaultApprovalModeSetting', () => {
     await select()
     const mark = screen.getByRole('button', { name: /more info|info/i })
     act(() => { mark.focus() })
-    expect(await screen.findByRole('tooltip')).toHaveTextContent("New chats start on this mode. Apply to open chats changes all open chats, even ones you or other people set by hand. Bot, app, scheduled and Slack chats don't change. Chats that can't use Approve for me get Normal.")
+    expect(await screen.findByRole('tooltip')).toHaveTextContent("New chats start on this mode. Apply to open chats changes them all, even ones you or other people set by hand. Bots' own, app, scheduled and Slack chats don't change. Chats that can't use Approve for me get Normal.")
   })
 })

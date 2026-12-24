@@ -21866,7 +21866,7 @@
       },
       "defaultApprovalMode": {
         "label": "Standard-Genehmigungsmodus",
-        "description": "Neue Chats starten in diesem Modus. „Auf offene Chats anwenden“ ändert alle offenen Chats, auch die, die du oder andere Personen von Hand eingestellt haben. Bot-, App-, geplante und Slack-Chats ändern sich nicht. Chats, die „Für mich genehmigen“ nicht nutzen können, bekommen Normal.",
+        "description": "Neue Chats starten in diesem Modus. „Auf offene Chats anwenden“ ändert alle offenen Chats, auch die, die du oder andere Personen von Hand eingestellt haben. Die eigenen Chats von Bots sowie App-, geplante und Slack-Chats ändern sich nicht. Chats, die „Für mich genehmigen“ nicht nutzen können, bekommen Normal.",
         "apply_to_open_chats": "Auf offene Chats anwenden",
         "apply_failed": "Die offenen Chats konnten nicht geändert werden. Versuch es noch einmal.",
         "applied_not_saved_one": "Auf {{count}} offenen Chat angewendet, aber {{productName}} konnte die Voreinstellung nicht speichern.",

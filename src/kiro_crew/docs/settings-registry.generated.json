@@ -956,7 +956,7 @@
       "label": "Default Approval Mode",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
-      "hint": "New chats start on this mode. Apply to open chats changes all open chats, even ones you or other people set by hand. Bot, app, scheduled and Slack chats don't change. Chats that can't use Approve for me get Normal.",
+      "hint": "New chats start on this mode. Apply to open chats changes them all, even ones you or other people set by hand. Bots' own, app, scheduled and Slack chats don't change. Chats that can't use Approve for me get Normal.",
       "configKey": "dashboard.default_approval_mode",
       "guidable": false
     },

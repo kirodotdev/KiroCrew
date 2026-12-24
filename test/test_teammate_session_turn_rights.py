@@ -844,8 +844,9 @@ async def test_a_teammates_all_chats_press_reaches_exactly_the_owners_chats(
 ) -> None:
     """The maintainer's ruling: a teammate's press in a session changes exactly the
     chats the owner's press does. A Bot's own chat, a session a Bot opened (it follows
-    its creator), app, scheduled, channel and Slack chats stay out for both. A chat a Bot
-    runs with no inherited-mode mark, which no creation path makes, is reached by both."""
+    its creator), app, scheduled, channel and Slack chats stay out for both. A session a
+    Bot opened whose mode a person then picked by hand has lost the inherited-mode mark
+    (``child-1`` here) and is reached by both."""
     from types import SimpleNamespace as _NS
 
     from kiro_crew.dashboard.chat_utils_slots import slot_history_key
@@ -855,6 +856,7 @@ async def test_a_teammates_all_chats_press_reaches_exactly_the_owners_chats(
     state = _make_state(tmp_path)
     state.get_or_create_slot("s1")
     state.get_or_create_slot("owners-other")
+    # A Bot's worker whose mode the owner picked by hand: no inherited-mode mark.
     child = state.get_or_create_slot("child-1")
     child.agent = "kirocrew-worker"
     state.get_or_create_slot("bot-thread")._member_approval_seeded = True
