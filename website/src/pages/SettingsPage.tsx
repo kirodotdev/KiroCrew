@@ -3,7 +3,7 @@ import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { BarChart3, Bell, Brain, Code, Cpu, Fingerprint, Globe, Info, Keyboard, KeyRound, Link2, MessageSquare, Mic, Palette, Plug, Server, Settings2, ShieldCheck, Sparkles, SquareMousePointer, Users, Webhook } from 'lucide-react'
 import { KiroGhostMark } from '../components/KiroGhostMark'
 import { useAppSelector } from '../store'
-import SidePanelLayout from '../components/SidePanelLayout'
+import SidePanelLayout, { type SidePanelTab } from '../components/SidePanelLayout'
 import { SUBNAV_PARAM, SUBNAV_LEGACY_PARAMS, deleteSubSelection, toPathSegment, parsePathSegments } from '../components/subNavParams'
 import { useSettingHighlight } from '../hooks/useSettingHighlight'
 import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
@@ -108,7 +108,7 @@ import { USAGE_PAGE_DRILL_VIEW } from './overviewDrillViews'
  * The group headers double as the grouping KEY (SidePanelLayout starts a new
  * header whenever this string changes), so they are resolved here too.
  */
-function buildTabs() {
+function buildTabs(): SidePanelTab[] {
   const GROUP_PREFERENCES = i18nT('settings.groups.preferences')
   const GROUP_SYSTEM = i18nT('settings.groups.system')
   return [
@@ -118,39 +118,39 @@ function buildTabs() {
     // that run as this account (Team Crews and Shared Crews do too), so it is
     // reachable whichever harness is selected.
     // The account is a Kiro account, so its mark is the Kiro ghost on Kiro purple.
-    { key: 'kiro-account', tile: 'var(--tile-purple)', label: i18nT('settings.tabs.kiroAccount.label'), icon: <KiroGhostMark size={16} />, ownHeader: true },
-    { key: 'general', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.general.label'), icon: <Settings2 size={16} /> },
-    { key: 'usage', tile: 'var(--tile-green)', label: i18nT('settings.tabs.usage.label'), icon: <BarChart3 size={16} />, drillInParams: ['view'] },
+    { key: 'kiro-account', tile: 'purple', label: i18nT('settings.tabs.kiroAccount.label'), icon: <KiroGhostMark size={16} />, ownHeader: true },
+    { key: 'general', tile: 'gray', label: i18nT('settings.tabs.general.label'), icon: <Settings2 size={16} /> },
+    { key: 'usage', tile: 'green', label: i18nT('settings.tabs.usage.label'), icon: <BarChart3 size={16} />, drillInParams: ['view'] },
     // The coding-agent switch used to be a
     // Developer-page tab, which the sidebar only shows in Developer Mode. First-run
     // setup now lets a user pick Claude Code, Codex and the rest, so switching
     // agents is an ordinary preference and has to be reachable without that mode.
     // Old `/developer?tab=agent-backend` links are forwarded here by DeveloperPage.
-    { key: 'agent', tile: 'var(--tile-teal)', label: i18nT('settings.tabs.agent.label'), icon: <Cpu size={16} />, group: GROUP_PREFERENCES },
-    { key: 'chat', tile: 'var(--tile-green)', label: i18nT('settings.tabs.chat.label'), icon: <MessageSquare size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true },
-    { key: 'display', tile: 'var(--tile-indigo)', label: i18nT('settings.tabs.display.label'), icon: <Palette size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true },
-    { key: 'voice', tile: 'var(--tile-pink)', label: i18nT('settings.tabs.voice.label'), icon: <Mic size={16} />, group: GROUP_PREFERENCES },
-    { key: 'notifications', tile: 'var(--tile-red)', label: i18nT('settings.tabs.notifications.label'), icon: <Bell size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true },
-    { key: 'shortcuts', tile: 'var(--tile-purple)', label: i18nT('settings.tabs.shortcuts.label'), icon: <Keyboard size={16} />, group: GROUP_PREFERENCES },
-    { key: 'skills', tile: 'var(--tile-orange)', label: i18nT('settings.tabs.skills.label'), icon: <Sparkles size={16} />, group: GROUP_PREFERENCES },
-    { key: 'memory', tile: 'var(--tile-purple)', label: i18nT('settings.tabs.memory.label'), icon: <Brain size={16} />, group: GROUP_PREFERENCES, drillInParams: MEMORY_PARAMS },
-    { key: 'channels', tile: 'var(--tile-teal)', label: i18nT('settings.tabs.channels.label'), icon: <Link2 size={16} />, hostsSubNav: true },
-    { key: 'browser', tile: 'var(--tile-blue)', label: i18nT('settings.tabs.browser.label'), icon: <Globe size={16} />, group: GROUP_SYSTEM },
-    { key: 'computer-use', tile: 'var(--tile-indigo)', label: i18nT('settings.tabs.computerUse.label'), icon: <SquareMousePointer className="lucide-inline" />, group: GROUP_SYSTEM },
-    { key: 'webhooks', tile: 'var(--tile-orange)', label: i18nT('settings.tabs.webhooks.label'), icon: <Webhook size={16} />, group: GROUP_SYSTEM },
-    { key: 'instances', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.instances.label'), icon: <Server size={16} />, group: GROUP_SYSTEM },
-    { key: 'people', tile: 'var(--tile-teal)', label: i18nT('sharedCrew.settings_tab_label'), icon: <Users size={16} />, group: GROUP_SYSTEM },
-    { key: 'privacy', tile: 'var(--tile-blue)', label: i18nT('privacyDisclosure.settingsLabel'), icon: <Fingerprint className="lucide-inline" />, group: GROUP_SYSTEM },
-    { key: 'security', tile: 'var(--tile-red)', label: i18nT('settings.tabs.security.label'), icon: <ShieldCheck size={16} />, group: GROUP_SYSTEM, hostsSubNav: true },
-    { key: 'connections', tile: 'var(--tile-green)', label: i18nT('settings.tabs.connections.label'), icon: <Plug size={16} />, group: GROUP_SYSTEM },
-    { key: 'secrets', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.secrets.label'), icon: <KeyRound size={16} />, group: GROUP_SYSTEM, hostsSubNav: true },
-    { key: 'session-environments', tile: 'var(--tile-blue)', label: i18nT('sessionEnvironments.title'), icon: <Server size={16} />, group: GROUP_SYSTEM },
-    { key: 'developer', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.developer.label'), icon: <Code size={16} />, group: GROUP_SYSTEM, hostsSubNav: true },
+    { key: 'agent', tile: 'teal', label: i18nT('settings.tabs.agent.label'), icon: <Cpu size={16} />, group: GROUP_PREFERENCES },
+    { key: 'chat', tile: 'green', label: i18nT('settings.tabs.chat.label'), icon: <MessageSquare size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true },
+    { key: 'display', tile: 'indigo', label: i18nT('settings.tabs.display.label'), icon: <Palette size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true },
+    { key: 'voice', tile: 'pink', label: i18nT('settings.tabs.voice.label'), icon: <Mic size={16} />, group: GROUP_PREFERENCES },
+    { key: 'notifications', tile: 'red', label: i18nT('settings.tabs.notifications.label'), icon: <Bell size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true },
+    { key: 'shortcuts', tile: 'purple', label: i18nT('settings.tabs.shortcuts.label'), icon: <Keyboard size={16} />, group: GROUP_PREFERENCES },
+    { key: 'skills', tile: 'orange', label: i18nT('settings.tabs.skills.label'), icon: <Sparkles size={16} />, group: GROUP_PREFERENCES },
+    { key: 'memory', tile: 'purple', label: i18nT('settings.tabs.memory.label'), icon: <Brain size={16} />, group: GROUP_PREFERENCES, drillInParams: MEMORY_PARAMS },
+    { key: 'channels', tile: 'teal', label: i18nT('settings.tabs.channels.label'), icon: <Link2 size={16} />, hostsSubNav: true },
+    { key: 'browser', tile: 'blue', label: i18nT('settings.tabs.browser.label'), icon: <Globe size={16} />, group: GROUP_SYSTEM },
+    { key: 'computer-use', tile: 'indigo', label: i18nT('settings.tabs.computerUse.label'), icon: <SquareMousePointer className="lucide-inline" />, group: GROUP_SYSTEM },
+    { key: 'webhooks', tile: 'orange', label: i18nT('settings.tabs.webhooks.label'), icon: <Webhook size={16} />, group: GROUP_SYSTEM },
+    { key: 'instances', tile: 'gray', label: i18nT('settings.tabs.instances.label'), icon: <Server size={16} />, group: GROUP_SYSTEM },
+    { key: 'people', tile: 'teal', label: i18nT('sharedCrew.settings_tab_label'), icon: <Users size={16} />, group: GROUP_SYSTEM },
+    { key: 'privacy', tile: 'blue', label: i18nT('privacyDisclosure.settingsLabel'), icon: <Fingerprint className="lucide-inline" />, group: GROUP_SYSTEM },
+    { key: 'security', tile: 'red', label: i18nT('settings.tabs.security.label'), icon: <ShieldCheck size={16} />, group: GROUP_SYSTEM, hostsSubNav: true },
+    { key: 'connections', tile: 'green', label: i18nT('settings.tabs.connections.label'), icon: <Plug size={16} />, group: GROUP_SYSTEM },
+    { key: 'secrets', tile: 'gray', label: i18nT('settings.tabs.secrets.label'), icon: <KeyRound size={16} />, group: GROUP_SYSTEM, hostsSubNav: true },
+    { key: 'session-environments', tile: 'blue', label: i18nT('sessionEnvironments.title'), icon: <Server size={16} />, group: GROUP_SYSTEM },
+    { key: 'developer', tile: 'gray', label: i18nT('settings.tabs.developer.label'), icon: <Code size={16} />, group: GROUP_SYSTEM, hostsSubNav: true },
     // No 'advanced' tab: Settings -> Advanced (AdvancedPanel, the All settings list)
     // is not routed or searchable, and /settings/advanced opens the first tab.
     // The trailing divider fences off About, the one entry that is not a
     // setting at all. About stays last, where every platform puts it.
-    { key: 'about', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.about.label'), icon: <Info size={16} />, dividerBefore: true, drillInParams: [RELEASE_PARAM] },
+    { key: 'about', tile: 'gray', label: i18nT('settings.tabs.about.label'), icon: <Info size={16} />, dividerBefore: true, drillInParams: [RELEASE_PARAM] },
   ]
 }
 
