@@ -22,6 +22,7 @@ from kiro_crew import sdk_extras
 from kiro_crew.acp.harness import strands as strands_mod
 from kiro_crew.agent_sdk import strands_python_env as env_mod
 from kiro_crew.browser_harness import HARNESS_VERSION, build_deps, install
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: Only where the standard library's ``venv`` links ``lib64``.
@@ -66,7 +67,7 @@ def _run_venv_without_symlinks(argv: list[str]) -> subprocess.CompletedProcess[s
         [python, "-I", "-c", _REFUSE_IN_CHILD + program, *rest],
         cwd=os.path.dirname(rest[-1]),
         capture_output=True,
-        text=True,
+        **UTF8_TEXT,
         timeout=FALLBACK_TIMEOUT_SECS,
         check=False,
     )
@@ -80,7 +81,7 @@ def _starts(python: Path) -> bool:
     done = subprocess.run(
         [str(python), "-I", "-c", "import sys; print(sys.prefix != sys.base_prefix)"],
         capture_output=True,
-        text=True,
+        **UTF8_TEXT,
         timeout=FALLBACK_TIMEOUT_SECS,
         check=False,
     )
