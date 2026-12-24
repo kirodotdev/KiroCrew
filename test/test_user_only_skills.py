@@ -30,6 +30,7 @@ from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
 from kiro_crew.dashboard.handlers import prompts
 from kiro_crew.frontmatter import user_only
+from kiro_crew.skill_runtime import served
 from kiro_crew.skill_runtime.served import readable_user_only_files
 from kiro_crew.skills import SkillsLoader
 from kiro_crew.worker_trigger_skills import scope_keys
@@ -369,6 +370,13 @@ async def test_kas_keeps_one_crew_could_not_load_for_the_user(kas_skill_home):  
     assert {"held", "held-too"} <= {n.lower() for n in kas_offers(kas_skill_home, entry)}
 
 
+def test_the_order_of_the_mappings_does_not_matter(tmp_path):
+    _create_skill(tmp_path, ".local", HELD.format("held", FLAG))
+    globs = [str(tmp_path / "*" / "SKILL.md"), str(tmp_path / ".local" / "SKILL.md")]
+
+    assert user_only_names(globs, ALL_LOAD) == user_only_names(globs[::-1], ALL_LOAD) == {"held"}
+
+
 def test_the_scan_probes_only_what_the_windows_link_screen_admits(monkeypatch, tmp_path):
     for name in ("vetted", "share"):
         _create_skill(tmp_path, name, HELD.format(name, FLAG))
@@ -559,6 +567,28 @@ def test_a_file_removed_after_its_read_is_not_delivered(monkeypatch, tmp_path):
     files = readable_user_only_files(None, [str(tmp_path / "own" / "*" / "SKILL.md")])
 
     assert files == {os.path.realpath(tmp_path / "own" / "held" / "SKILL.md")}
+
+
+def test_a_full_key_is_not_answered_with_a_skill_that_only_ends_in_it(tmp_path):
+    _create_skill(tmp_path / "skills", "team/handoff", HELD.format("night-shift", FLAG))
+    _create_skill(tmp_path / "skills", "handoff", HELD.format("handoff", ""))
+    both = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
+
+    def found(query):
+        return [r["key"] for r in both.search_skills_report(query, limit=1).matches]
+
+    assert found("handoff") == ["handoff"]
+    assert found("team/handoff") == found("night-shift") == ["team/handoff"]
+
+
+@pytest.mark.parametrize(("over", "delivered"), [(0, True), (1, False)])
+def test_a_last_line_of_exactly_one_page_is_delivered(tmp_path, over, delivered):
+    page = skills_body_reads.kas_read_capacity("held", skills_body_reads.SKILL_READ_CAPACITY)
+    path = tmp_path / "SKILL.md"
+    body = "x\n" * 60_000 + "y" * (page + over)
+    path.write_text(body, encoding="utf-8")
+
+    assert served._fits_kas(body, SimpleNamespace(key="held", path=path)) is delivered
 
 
 def test_either_of_two_identical_copies_is_found_by_its_key(tmp_path):

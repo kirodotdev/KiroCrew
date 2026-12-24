@@ -156,13 +156,24 @@ def _body_matches(
     return hits, incomplete
 
 
-def _names_skill(query: str, row: dict) -> bool:
-    """Whether *query* is *row*'s name or key and nothing else (``$`` and the word "skill" aside)."""
+def _rows_a_search_may_return(query: str, rows: list[dict]) -> list[dict]:
+    """*rows* less each skill only the user may start that *query* does not name.
+
+    *query* names a skill when it is its name or key and nothing else (``$`` and the word
+    "skill" aside). A full key names that one skill, as in :func:`resolve_dollar_skills`.
+    """
     asked = [word.lstrip("$").casefold() for word in query.split()]
-    key = str(row["key"])
-    names = {str(row["name"]).casefold(), key.casefold(), key.rsplit("/", 1)[-1].casefold()}
-    # As typed first: a skill's own name may hold the word.
-    return " ".join(asked) in names or " ".join(w for w in asked if w != "skill") in names
+    # As typed too: a skill's own name may hold the word.
+    spelled = {" ".join(asked), " ".join(w for w in asked if w != "skill")}
+    by_key = any(str(row["key"]).casefold() in spelled for row in rows)
+
+    def named(row: dict) -> bool:
+        key = str(row["key"]).casefold()
+        if by_key:
+            return key in spelled
+        return not spelled.isdisjoint((str(row["name"]).casefold(), key.rsplit("/", 1)[-1]))
+
+    return [row for row in rows if not row.get("user_only") or named(row)]
 
 
 def _exact_read_while_building(
@@ -255,9 +266,7 @@ def search_skills_report(
     # A skill only the user may start answers a search that names it, and no other. It
     # then comes first, whatever its words score: a name can be one letter or a stop word.
     # Filtered before the copies collapse, so either copy's key finds it.
-    rows = _listing._dedupe_identical_skills(
-        [row for row in rows if not row.get("user_only") or _names_skill(query or "", row)]
-    )
+    rows = _listing._dedupe_identical_skills(_rows_a_search_may_return(query or "", rows))
     terms = sorted(sk.recall_terms((query or "").strip().lower()))
     if not terms:
         named = [row for row in rows if row.get("user_only")]

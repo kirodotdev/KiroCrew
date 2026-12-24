@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import math
 import os
 from typing import TYPE_CHECKING, Any
@@ -82,4 +83,5 @@ def _fits_kas(content: str, entry: _ScopedSkillEntry) -> bool:
         return False
     page = reads.kas_read_capacity(entry.key, reads.SKILL_READ_CAPACITY)
     # ``_page_skill_body`` ends a line only at a line feed, and refuses one over a page.
-    return all(len(line.encode("utf-8")) < page for line in content.split("\n"))
+    lines = io.StringIO(content, newline="\n")
+    return all(len(line.encode("utf-8")) <= page for line in lines)

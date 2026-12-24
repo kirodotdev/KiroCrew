@@ -49,9 +49,9 @@ class SkillReach:
     file's own name. Each folder is walked once, when it is first asked about. Blocking.
 
     *scope* is the session's mapped skills, ``None`` for the whole catalog, *project* the
-    folder Crew reads them in, and *agent*'s *spec* what the turn adds to them. *workspaces* are the folders whose
-    ``.kiro/skills`` KAS may have been matched in, and *resources*
-    the paths of the spec's ``skill://`` entries.
+    folder Crew reads them in, and *agent*'s *spec* what the turn adds to them.
+    *workspaces* are the folders whose ``.kiro/skills`` KAS may have been matched in, and
+    *resources* the paths of the spec's ``skill://`` entries.
     """
 
     def __init__(
@@ -137,14 +137,14 @@ def _matches_any(path: str, globs: Iterable[str]) -> bool:
     )
 
 
-def _with_hidden(globs: list[str]) -> Iterator[tuple[str, bool]]:
+def _with_hidden(globs: list[str]) -> Iterator[str]:
     """Each glob, and for one that ends in ``*/SKILL.md`` the same folder's dot-prefixed
-    children, marked ``True``: KAS loads those too, while ``*`` skips them."""
+    children: KAS loads those too, while ``*`` skips them."""
     for pattern in globs:
-        yield pattern, False
+        yield pattern
         path = Path(pattern)
         if path.parent.name == "*":
-            yield str(path.parent.parent / ".*" / path.name), True
+            yield str(path.parent.parent / ".*" / path.name)
 
 
 def user_only_names(globs: list[str], reach: SkillReach | None = None) -> set[str]:
@@ -152,8 +152,7 @@ def user_only_names(globs: list[str], reach: SkillReach | None = None) -> set[st
     instead (:meth:`SkillReach.crew_loads`). Blocking.
 
     A name that KAS also gives another matched skill, one it is to offer, is left out: a
-    rule names skills, not files, and would take that skill away too. One in a dot-prefixed
-    folder counts only as such another skill, as Crew's catalog has none. Every match is read:
+    rule names skills, not files, and would take that skill away too. Every match is read:
     a scan that stopped early would leave the rest offered with nothing to say so.
     """
     from kiro_crew.acp import kas_skill_scope as scope
@@ -164,7 +163,7 @@ def user_only_names(globs: list[str], reach: SkillReach | None = None) -> set[st
     held: set[str] = set()
     others: dict[str, list[str]] = {}
     seen: set[str] = set()
-    for pattern, hidden in _with_hidden(globs):
+    for pattern in _with_hidden(globs):
         # On Windows a link is vetted before anything is listed or stat-ed through it.
         if scope._SCREENS_WINDOWS_LINKS:
             matches = _screened(Path(pattern))
@@ -186,7 +185,7 @@ def user_only_names(globs: list[str], reach: SkillReach | None = None) -> set[st
                 user_only = is_user_only(raw.decode("utf-8", errors="replace"))
             if not name or not scope._literal(name):
                 continue
-            if user_only and not hidden and reach.crew_loads(match):
+            if user_only and reach.crew_loads(match):
                 held.add(name)
             else:
                 others.setdefault(name, []).append(match)
