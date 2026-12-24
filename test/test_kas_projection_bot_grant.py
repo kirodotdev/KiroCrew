@@ -45,10 +45,15 @@ def test_a_bot_chat_is_projected_with_its_granted_servers():
         for a in n.names
     ]
     calls = [
-        n.func.id
-        for stmt in branch.body
-        for n in ast.walk(stmt)
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        [
+            n.func.id
+            for stmt in body
+            for n in ast.walk(stmt)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        ]
+        for body in (branch.body, branch.orelse)
     ]
-    assert imports == [("kiro_crew.channel_host.bot_grant", "bot_chat_spec")]
-    assert calls == ["bot_chat_spec"]
+    home = "kiro_crew.channel_host.bot_grant"
+    assert sorted(imports) == [(home, "bot_chat_spec"), (home, "granted_chat_spec")]
+    # A Bot's chat on another agent still answers the channels given to it.
+    assert calls == [["bot_chat_spec"], ["granted_chat_spec"]]
