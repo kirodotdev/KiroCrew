@@ -73,6 +73,7 @@ if TYPE_CHECKING:
         _prompt_typed_in_dashboard,
         app_link_verdicts,
     )
+    from kiro_crew.dashboard.chat_turn.recovery import _replay_vetoed_at_consume
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
     from kiro_crew.dashboard.chat_turn.turn_context import _detach_appended_context
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
@@ -1022,6 +1023,20 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         )
         # This phase runs inside _run_chat's try: its finally's tail runs the newer message.
         return _Flow.END
+    if ReplayFamily.NO_REPLY in turn._replay:
+        # Its record is still armed (``consume_keeps_record``), so the same re-check covers
+        # the preparation. Accepted here, its prompt goes out and its budget is spent.
+        _no_reply = frozenset({ReplayFamily.NO_REPLY})
+        if await _replay_vetoed_at_consume(state, slot, _no_reply, "before_allowances"):
+            crew_log_emit.on_turn_refused(
+                _crew_log_sid,
+                _crew_log_turn_no,
+                "replay_superseded_before_dispatch",
+                turn._crew_log_actor,
+                depth=_prompt_depth,
+            )
+            return _Flow.END
+        replays_of(slot).disarm(ReplayFamily.NO_REPLY)
     if monitor_completion is not None:
         monitor_completion.mark_accepted()
     # Append-only the session's log (flag-gated, fail-soft). Emitted HERE, after

@@ -3408,7 +3408,10 @@ A request of a session is its grant's from its arrival until it is sent (`_Grant
 keyed by server, session and request id; a handshake names no session, and every server's
 is numbered 0 on the one grant, so none is held there): a cancel,
 or a session's hard stop, that comes while it waits for its session's rebuild or verdict
-withdraws it, so no stop reaches the server ahead of its call. A shared server's request
+withdraws it, so no stop reaches the server ahead of its call. A call its client left or
+cancelled may still be answered, so the next call under that id goes to the shared server
+under a name of its own (`http_front_events.CallNames`) and never gets the first one's
+answer. A shared server's request
 is handed to the client under an id of the session's own, which names that run of the
 server (`http_front_events.OpenAsks`): when the server is lost the client is told its
 questions are void, and a late answer to one never reaches the server that replaced it. A

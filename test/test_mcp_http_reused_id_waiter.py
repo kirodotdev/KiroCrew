@@ -96,3 +96,50 @@ async def test_a_same_id_call_in_the_answer_step_keeps_its_own_waiter():
     assert (await await_until(second, what="B's answer"))["result"] == {"tag": "B"}
     assert session.waiters == {} and session.events.empty()
     session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended", ["hung-up", "cancelled"])
+@pytest.mark.parametrize("late_first", [True, False])
+async def test_a_retry_under_the_same_id_never_gets_the_first_calls_answer(ended, late_first):
+    """The server still works on a call its client left; the retry goes under its own name."""
+    session, reader, written = _session()
+    first = asyncio.ensure_future(session.request(_call(7)))
+    await asyncio.sleep(0)
+    if ended == "hung-up":
+        first.cancel()
+        await asyncio.wait({first})
+    else:
+        cancel = {"jsonrpc": "2.0", "method": "notifications/cancelled"}
+        await session.send({**cancel, "params": {"requestId": 7}})
+    retry = asyncio.ensure_future(session.request(_call(7)))  # before the first one's cleanup
+    await asyncio.sleep(0)
+    name = written[-1]["id"]
+    assert name != 7
+    refused = await session.request(_call(7))
+    assert refused["error"]["code"] == -32600, "one call under an id at a time"
+    order = [(7, "first"), (name, "retry")]
+    for sent_id, tag in order if late_first else reversed(order):
+        _answer(reader, sent_id, tag)
+    answer = await await_until(retry, what="the retry's answer")
+    assert (answer["id"], answer["result"]) == (7, {"tag": "retry"})
+    if ended == "cancelled":
+        assert (await await_until(first, what="the cancelled call"))["error"]["message"]
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_of_the_retry_names_it_as_the_server_knows_it():
+    session, _reader, written = _session()
+    first = asyncio.ensure_future(session.request(_call(7)))
+    await asyncio.sleep(0)
+    first.cancel()
+    await asyncio.wait({first})
+    retry = asyncio.ensure_future(session.request(_call(7)))
+    await asyncio.sleep(0)
+    name = written[-1]["id"]
+    cancel = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7}}
+    await session.send(cancel)
+    assert written[-1]["params"]["requestId"] == name
+    assert (await await_until(retry, what="the retry's end"))["error"]["message"]
+    session.close()

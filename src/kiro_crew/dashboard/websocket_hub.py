@@ -1331,6 +1331,9 @@ class WebSocketHub:
             # for the rest of its life, which turns a missed baseline into a
             # permanently blank Members page.
             ws.pop("_members_baseline_pending", None)
+            # Frames held back during the failed read would otherwise be lost
+            # until their slug next changes; send each one's current value.
+            await self._replay_suppressed_projections(ws, pending)
             return
         try:
             msg = json.dumps({"type": "members_subscribed", "data": {"lastSeqs": last_seqs}})

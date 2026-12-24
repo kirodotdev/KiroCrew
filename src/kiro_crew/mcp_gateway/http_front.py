@@ -113,10 +113,14 @@ from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
 from kiro_crew.mcp_gateway.http_front_events import (
     CANCELLED,
     ID_IN_FLIGHT,
+    CallNames,
     EventQueue,
     OpenAsks,
     _not_delivered,
     _void,
+)
+from kiro_crew.mcp_gateway.http_front_events import id_key as _id_key
+from kiro_crew.mcp_gateway.http_front_events import (
     is_ask,
     sized,
 )
@@ -675,6 +679,7 @@ class _VirtualSession:
         #: per-chat copy keeps its own, ``http_per_chat.PerChatCopy._owner_of``).
         self.asked = OpenAsks()
         self.waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self.names = CallNames()
         self.writer: Optional[asyncio.StreamWriter] = None
         self.reader: Optional[asyncio.StreamReader] = None
         self.tasks: list[asyncio.Task[Any]] = []
@@ -801,7 +806,7 @@ class _VirtualSession:
                 if not isinstance(msg, dict) or not ("method" in msg or "id" in msg):
                     continue  # the daemon's own control frame (a keepalive), no MCP message
                 if "method" not in msg and "id" in msg:
-                    waiter = self.waiters.pop(_id_key(msg.get("id")), None)
+                    waiter = self.waiters.pop(self.names.came(msg), None)
                     if waiter is not None and not waiter.done():
                         waiter.set_result(msg)
                         lost = _server_lost(msg)
@@ -814,9 +819,8 @@ class _VirtualSession:
                         # A per-chat copy's relay reads it too, behind every frame
                         # the lost server sent first (``http_per_chat._answered``).
                     elif self.per_chat is None:
-                        # Late: its call was cancelled (:meth:`send`) or its caller
-                        # hung up, and a GET stream carries no response. A per-chat
-                        # copy's relay drops its own (``PerChatCopy._answered``).
+                        # Late: its call was cancelled (:meth:`send`) or its caller hung
+                        # up. A per-chat copy's relay drops its own (``_answered``).
                         logger.debug(
                             "http_front: %r answered %r, which no call awaits; dropped",
                             self.server,
@@ -886,23 +890,24 @@ class _VirtualSession:
 
     async def request(self, msg: dict[str, Any], asker: Optional[_Grant] = None) -> dict[str, Any]:
         key = _id_key(msg.get("id"))
-        if key in self.waiters:  # an id still in flight here: each call keeps its own answer
+        if self.names.busy(key, self.waiters):  # each call keeps its own answer
             return {"jsonrpc": "2.0", "id": msg.get("id"), "error": dict(ID_IN_FLIGHT)}
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
-        self.waiters[key] = future
+        sent, sent_key = self.names.sent(msg)
+        self.waiters[sent_key] = future
         try:
-            await self._write(msg, asker or (self.grant if self.per_chat is None else None))
-            # No time bound of its own, as on the stdio path: each tool bounds its own
-            # hold (a spawn_sub_agents wave waits up to two hours).
-            return await future
+            await self._write(sent, asker or (self.grant if self.per_chat is None else None))
+            # No time bound, as on the stdio path: each tool bounds its own hold.
+            return dict(await future, id=msg.get("id"))
         except http_rule.Withdrawn as why:
             error = {"code": -32603, "message": str(why)}
             return {"jsonrpc": "2.0", "id": msg.get("id"), "error": error}
         finally:
             if future.done() and not future.cancelled():
                 future.exception()
-            if self.waiters.get(key) is future:  # a same-id call after it keeps its own
-                del self.waiters[key]
+            if self.waiters.get(sent_key) is future:
+                del self.waiters[sent_key]
+            self.names.over(key, sent_key, None if self.per_chat is not None else future)
 
     async def send(self, msg: dict[str, Any]) -> None:
         if "method" not in msg and self.per_chat is None:
@@ -913,14 +918,13 @@ class _VirtualSession:
             await self._write(dict(msg, id=named[0]))
             self.asked.closed(msg.get("id"))
             return
-        await self._write(msg)
+        await self._write(msg := self.names.cancel(msg))
         params = msg.get("params")
         if msg.get("method") == "notifications/cancelled" and isinstance(params, dict):
             # The server answers no cancelled call (``mcp_shared_dispatch``): its POST ends now.
-            waiter = self.waiters.pop(_id_key(params.get("requestId")), None)
+            waiter = self.waiters.pop(self.names.owe(params.get("requestId")), None)
             if waiter is not None and not waiter.done():  # a close may have failed it
-                req_id = params.get("requestId")
-                waiter.set_result({"jsonrpc": "2.0", "id": req_id, "error": CANCELLED})
+                waiter.set_result({"jsonrpc": "2.0", "error": CANCELLED})
 
     def close(self) -> None:
         if self.closed:
@@ -1024,10 +1028,6 @@ def _per_chat_session(grant: _Grant, server: str, session_id: Optional[str] = No
 def _session_cap(grant: _Grant) -> int:
     """Open MCP sessions *grant* keeps: two per server it serves, at least the floor."""
     return max(_MAX_SESSIONS_PER_GRANT, 2 * len(grant.registers))
-
-
-def _id_key(value: Any) -> str:
-    return json.dumps(value, sort_keys=True)
 
 
 def _server_lost(reply: dict[str, Any]) -> bool:

@@ -103,7 +103,7 @@ async def wants_sign_in(server_name: str) -> bool:
 
     The MCP Servers page's tokenless probe of its row (``session_handle_mcp``'s own use of
     it), and no grant for its url in the vault every KAS engine reads. False for a local
-    server, a name with no row and a probe that failed.
+    server, a name with no row, a probe that failed and a grant the vault holds.
     """
     import asyncio
 
@@ -112,7 +112,7 @@ async def wants_sign_in(server_name: str) -> bool:
 
     rows = await asyncio.to_thread(list_servers)
     url = next((row.url for row in rows if row.name == server_name and row.is_remote), "")
-    return bool(url) and await _remote_wants_sign_in(server_name, url, passing=True)
+    return bool(url) and await _remote_wants_sign_in(server_name, url, passing=True) is True
 
 
 def new_chat_error() -> str:

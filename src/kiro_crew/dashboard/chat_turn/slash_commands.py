@@ -26,6 +26,7 @@ from kiro_crew.autonudge import FINISHED_LOOP_REASONS, reason_in
 from kiro_crew.autonudge_authz import normalize_banner
 from kiro_crew.dashboard.chat_utils import (
     _KIRO_ONLY_BLOCKED_SLASH_COMMANDS,
+    _SYNTHETIC_RECOVERY_MSGS,
     _append_compaction_notice,
     is_harness_slash_command,
     parse_workflow_command,
@@ -612,9 +613,13 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # continuation carries _synthetic_payload, but a user who types the marker
     # verbatim is ordinary speech and must not inflate the depth a gate hook
     # sees (would let a spoofed message drive the hook's self-limit).
+    # The runner's own continuation (no reply, a compaction, a leaked budget line)
+    # is the rest of the turn it continues, not a turn between two others: resetting
+    # either count below, it would let a hook or a refusing handle run past its cap.
+    _continues_a_turn = _synthetic_payload and message in _SYNTHETIC_RECOVERY_MSGS
     if _synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX):
         slot._hook_continuation_depth += 1
-    else:
+    elif not _continues_a_turn:
         slot._hook_continuation_depth = 0
     # The same run count for refusal recoveries, on the same provenance gate: it
     # bounds the recoveries owed for the transport's own refusals
@@ -627,7 +632,9 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # over the slot's whole life.
     if _synthetic_payload and message.startswith(REFUSAL_RECOVERY_PREFIX):
         slot._refusal_recovery_depth += 1
-    elif not (_synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)):
+    elif not _continues_a_turn and not (
+        _synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)
+    ):
         slot._refusal_recovery_depth = 0
     # Runner-authored continuations are orchestration, not user input, and the
     # post-fan-out synthesis prompt is one too: never mirror either to linked

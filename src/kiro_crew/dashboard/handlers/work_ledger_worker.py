@@ -646,6 +646,9 @@ STEER_NO_ITEM = "no_item"
 STEER_ITEM_TOO_LARGE = "work_item_too_large"
 #: The caller's ``only_while`` test answered False under the board lock.
 STEER_NOT_WAITING = "not_waiting"
+#: The board's crew-log units could not be listed, so no unit was chosen: a storage
+#: fault a retry can clear, never an answer about the item.
+STEER_STORE_UNREADABLE = "ledger_unreadable"
 
 
 def _steer_unit(state: Any, keys: tuple[str, ...], board_key: str) -> str:
@@ -657,19 +660,26 @@ def _steer_unit(state: Any, keys: tuple[str, ...], board_key: str) -> str:
     session (reset by the migration, reaped while idle, before its first turn after
     a restart) still holds its ledger, and the fold reads every unit recorded
     under the board, so the steer lands where the conductor will read it.
+
+    The recorded-unit fallback first takes a strict listing of the whole session
+    store, which raises when the store cannot be listed or a unit header it must read
+    cannot be. When that listing yields no unit for the board (an unreadable
+    work-order hint among the causes), a plain read places the listed units by
+    succession. ``""`` means neither read found a unit for the board.
     """
     from kiro_crew import session_ledger
     from kiro_crew.crew_log.resolve import UNKNOWN, unit_for_session_key
+    from kiro_crew.crew_log.store import held_listing
 
     sessions = getattr(state, "sessions", None)
     for key in (*keys, board_key):
         unit = unit_for_session_key(sessions, key)
         if unit and unit != UNKNOWN:
             return unit
-    try:
+    with held_listing():
         recorded = session_ledger.work_crew_log_units(board_key)
-    except Exception:
-        recorded = ()
+    if not recorded:
+        recorded = session_ledger.work_crew_log_units(board_key)
     return recorded[-1] if recorded else ""
 
 
@@ -706,7 +716,16 @@ async def record_person_steer_result(
     if not crew_log_emit.enabled():
         _audit(board_key, "crew_mode.steer", "denied", resources=item_id, error="crew_log_off")
         return "", STEER_CREW_LOG_OFF
-    unit = await asyncio.to_thread(_steer_unit, state, unit_keys, board_key)
+    try:
+        unit = await asyncio.to_thread(_steer_unit, state, unit_keys, board_key)
+    except Exception:  # noqa: BLE001 - any listing failure is a storage fault
+        logger.warning(
+            "crew steer: the crew-log units of %s could not be listed", board_key, exc_info=True
+        )
+        _audit(
+            board_key, "crew_mode.steer", "denied", resources=item_id, error=STEER_STORE_UNREADABLE
+        )
+        return "", STEER_STORE_UNREADABLE
     if not unit:
         _audit(board_key, "crew_mode.steer", "denied", resources=item_id, error=STEER_NO_UNIT)
         return "", STEER_NO_UNIT

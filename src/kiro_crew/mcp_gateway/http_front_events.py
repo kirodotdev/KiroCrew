@@ -22,7 +22,7 @@ import json
 import logging
 import secrets
 from collections import deque
-from typing import Any, Iterable, Optional
+from typing import Any, Container, Iterable, Optional
 
 logger = logging.getLogger("kiro_crew.mcp_gateway.http_front")
 
@@ -61,6 +61,74 @@ ID_IN_FLIGHT = {"code": -32600, "message": "this request id is still in flight h
 #: The front's own answer to a call its client cancelled, never a server's: a reader tells
 #: it from one by identity (``http_per_chat.PerChatCopy._forward``).
 CANCELLED = {"code": -32603, "message": "request cancelled"}
+
+
+def id_key(value: Any) -> str:
+    return json.dumps(value, sort_keys=True)
+
+
+#: Calls a session keeps on record as still owed an answer nobody waits for, oldest out first.
+_OWED_KEPT = 1024
+
+
+class CallNames:
+    """The id each of a session's calls goes to its shared server under.
+
+    A client that hung up or cancelled may use that id again while the server still works
+    on the first call, whose answer would then be taken for the second's. So while an
+    answer is owed under an id, the next call under it goes under a name of its own.
+    """
+
+    def __init__(self) -> None:
+        self._owed: dict[str, None] = {}
+        self._named: dict[str, str] = {}
+
+    def busy(self, key: str, waiting: Container[str]) -> bool:
+        """Whether a call under *key* is still in flight."""
+        return key in waiting or key in self._named
+
+    def sent(self, msg: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """*msg* as it goes to the server, and the key of its id there."""
+        key = id_key(msg.get("id"))
+        if key not in self._owed:
+            return msg, key
+        name = self._named[key] = f"kirocrew-again-{secrets.token_hex(8)}"
+        return dict(msg, id=name), id_key(name)
+
+    def cancel(self, msg: dict[str, Any]) -> dict[str, Any]:
+        """A client's cancel, naming its call as the server knows it."""
+        params = msg.get("params")
+        if msg.get("method") != "notifications/cancelled" or not isinstance(params, dict):
+            return msg
+        name = self._named.get(id_key(params.get("requestId")))
+        return msg if name is None else dict(msg, params=dict(params, requestId=name))
+
+    def over(self, key: str, sent_key: str, call: Optional[asyncio.Future[Any]]) -> None:
+        """The call under *key* ended here; its answer is still owed unless *call* holds it.
+
+        *call* is ``None`` for a per-chat copy, which names its own calls.
+        """
+        if id_key(self._named.get(key)) == sent_key:  # a call after it keeps its own name
+            del self._named[key]
+        if call is None or (call.done() and not call.cancelled() and call.exception()):
+            return  # not kept here, or its session is over
+        if not call.done() or call.cancelled() or call.result().get("error") is CANCELLED:
+            self._keep(sent_key)
+
+    def owe(self, sent_id: Any) -> str:
+        """A cancel ends the call sent under *sent_id*, which may be answered all the same."""
+        self._keep(key := id_key(sent_id))
+        return key
+
+    def _keep(self, sent_key: str) -> None:
+        self._owed[sent_key] = None
+        while len(self._owed) > _OWED_KEPT:
+            del self._owed[next(iter(self._owed))]
+
+    def came(self, answer: dict[str, Any]) -> str:
+        """The key of the id the server gave *answer* to, owed no longer."""
+        self._owed.pop(key := id_key(answer.get("id")), None)
+        return key
 
 
 class EventQueue(asyncio.Queue):  # type: ignore[type-arg]

@@ -239,7 +239,6 @@ def _matches(entry: DesktopEntry, wanted: str) -> bool:
     return wanted in (
         entry.name.casefold(),
         entry.desktop_id.casefold(),
-        os.path.basename(entry.argv[0]).casefold(),
     ) or entry.desktop_id.casefold().endswith("." + wanted)
 
 
@@ -257,6 +256,13 @@ def resolve_target(
     entries = installed_apps() if catalog is None else catalog
     wanted = query.strip().casefold()
     exact = [e for e in entries if _matches(e, wanted)]
+    if not exact:
+        # A program name is a key only when one entry runs it: many entries share
+        # a wrapper (env, flatpak, python3) or one suite program.
+        exact = [e for e in entries if os.path.basename(e.argv[0]).casefold() == wanted]
+        if len(exact) > 1:
+            names = ", ".join(sorted(e.name for e in exact)[:MAX_SUGGESTIONS])
+            raise AmbiguousLaunchTarget(names, len(exact))
     if not exact:
         prefixed = [e for e in entries if e.name.casefold().startswith(wanted)]
         if len(prefixed) > 1:

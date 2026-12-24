@@ -369,7 +369,7 @@ async def test_the_restarts_own_claim_refuses_during_a_removal_and_lets_go() -> 
 @pytest.fixture
 def slack_owner(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(events, "is_owner", lambda user: user == "U_OWNER")
-    monkeypatch.setenv("INVOCATION_ID", "unit-test")
+    monkeypatch.setenv("KIROCREW_SERVICE_MANAGED", "1")
 
 
 @pytest.mark.asyncio
