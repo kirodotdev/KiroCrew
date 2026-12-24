@@ -698,18 +698,20 @@ class ClaudeLaunch(ProcessAdapter):
 
 
 async def _resolve_claude_argv() -> list[str]:
-    """The claude-agent-acp entry argv, resolved once per resolution generation.
+    """The claude-agent-acp entry argv, resolved once per resolution generation, and
+    again when a cached file is gone (``acp.launch.resolution_gone``).
 
     Shared by both drivers' launches. Raises ``AcpError`` naming the install
     command when no adapter is found.
     """
     global _claude_acp_argv_cache  # noqa: PLW0603
     cached: tuple[list[str] | None, str] | object = _claude_acp_argv_cache
-    if cached is launch_mod._UNRESOLVED:
+    gone = await asyncio.to_thread(launch_mod.resolution_gone, cached)
+    if gone or cached is launch_mod._UNRESOLVED:
         # Fenced on the resolution generation -- see ``acp.launch._resolution_generation``.
         epoch = launch_mod._resolution_epoch(ACP_BACKEND_CLAUDE)
-        cached = await asyncio.to_thread(_resolve_claude_acp_bin)
-        if launch_mod._resolution_epoch(ACP_BACKEND_CLAUDE) == epoch:
+        cached = resolved = await asyncio.to_thread(_resolve_claude_acp_bin)
+        if launch_mod._resolution_epoch(ACP_BACKEND_CLAUDE) == epoch and (resolved[0] or not gone):
             _claude_acp_argv_cache = cached
     claude_argv, acp_search_path = cached if isinstance(cached, tuple) else (None, "")
     if not isinstance(claude_argv, list) or not claude_argv:

@@ -205,6 +205,12 @@ def _normalize_exe_casing(path: str | None) -> str | None:
         return path
 
 
+def _absolute_exe(path: str) -> str:
+    """*path* with its true casing, made absolute against the gateway's directory: a cached
+    relative name would name another file to a child started elsewhere."""
+    return str(Path(_normalize_exe_casing(path) or path).absolute())
+
+
 def _mise_node_installs_dir() -> Path:
     """Canonical path to mise's Node installs directory.
 
@@ -513,10 +519,10 @@ def _resolve_node_adapter_argv(
         # Casing-normalize (Windows): a `which`-resolved .EXE must reach a
         # launcher-style shim with its true on-disk name (see _normalize_exe_casing).
         if platform_compat.is_executable_file(script):
-            return [_normalize_exe_casing(script) or script], search_path
+            return [_absolute_exe(script)], search_path
         node_on_path = shutil.which("node", path=search_path)
         if node_on_path:
-            return [node_on_path, resolved], search_path
+            return [str(Path(node_on_path).absolute()), resolved], search_path
 
     return None, search_path
 
@@ -684,6 +690,19 @@ def bump_resolution_generation(backend: str) -> None:
     _resolution_generation[backend] = _resolution_generation.get(backend, 0) + 1
 
 
+def resolution_gone(cached: object) -> bool:
+    """Whether a cached ``(found, searched)`` names a file that does not exist.
+
+    *found* is a path or an argv. A harness moved while the gateway runs leaves its old
+    path cached, so a spawn asks this and resolves again. It keeps the old answer when
+    that finds nothing: a miss published over it would outlive a reinstall. A cached
+    miss is not "gone". Blocking (stats files).
+    """
+    found = cached[0] if isinstance(cached, tuple) and cached else None
+    paths = [found] if isinstance(found, str) else found if isinstance(found, list) else []
+    return any(not os.path.isfile(p) for p in paths)
+
+
 def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
     """Find *backend*'s own executable and the PATH searched for it.
 
@@ -727,7 +746,7 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
 
     override = os.environ.get(launch.bin_env_var)
     if override and platform_compat.is_executable_file(override):
-        return _normalize_exe_casing(override) or override, search_path
+        return _absolute_exe(override), search_path
 
     mise_resolved = _mise_which(launch.binary)
     if mise_resolved:
@@ -735,7 +754,7 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
 
     on_path = shutil.which(launch.binary, path=search_path)
     if on_path:
-        return _normalize_exe_casing(on_path) or on_path, search_path
+        return _absolute_exe(on_path), search_path
 
     return None, search_path
 
@@ -1120,17 +1139,18 @@ async def resolve_self_served_launch(backend: str) -> tuple[str, list[str], str,
     this.
 
     Off-loop, like the per-harness resolutions it replaces: the ladder reads the
-    environment and stats candidate paths. Cached per backend for the gateway's
-    life, which is the contract the install probe's ``restart_required`` answer
-    reports on.
+    environment and stats candidate paths. Cached per backend until the cached file
+    is gone (:func:`resolution_gone`). A cached miss stays for the gateway's life,
+    which is what the install probe's ``restart_required`` answer reports on.
 
     Kiro-cli does not reach here and neither do the three Node adapters, so this
     adds no step and no conditional to their construction paths (harness-parity
     H13).
     """
     launch = launch_for(backend)
-    if backend in _self_served_bin_caches:
-        binary, search_path = _self_served_bin_caches[backend]
+    cached = _self_served_bin_caches.get(backend)
+    if cached is not None and not await asyncio.to_thread(resolution_gone, cached):
+        binary, search_path = cached
     else:
         epoch = _resolution_epoch(backend)
         resolved = await asyncio.to_thread(_resolve_self_served_bin, backend)
@@ -1140,7 +1160,7 @@ async def resolve_self_served_launch(backend: str) -> tuple[str, list[str], str,
         # uses its own answer: it began before the install and that verdict is
         # honest for itself. Reading the local rather than re-subscripting keeps a
         # concurrent pop from raising ``KeyError`` here.
-        if _resolution_epoch(backend) == epoch:
+        if _resolution_epoch(backend) == epoch and (cached is None or resolved[0]):
             _self_served_bin_caches[backend] = resolved
         binary, search_path = resolved
     if not binary:
