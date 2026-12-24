@@ -3888,7 +3888,8 @@ spent allowance, such as Kiro's overage limit) or `throttle` (a rate limit),
 environment backoff (`_CONSOLIDATION_BACKOFF_BASE_SECS` doubling, capped at
 `_CONSOLIDATION_BACKOFF_MAX_SECS`, 24 h) and keeps its attempt count, so a quota
 outage of any length abandons nothing; the span is retried once the limit lifts.
-Every other billed failure still counts.
+Every other billed failure still counts, a reply cut at `max_tokens` or
+`max_turn_requests` included: it is a failed attempt, never a parsed answer.
 
 **An abandoned span is announced.** When a failed attempt reaches
 `_CONSOLIDATION_MAX_ATTEMPTS`, the abandon path logs a WARNING, marks the

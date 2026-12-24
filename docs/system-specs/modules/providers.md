@@ -2345,6 +2345,12 @@ owner of its responsibility:
 | `turn_stream` | `stream_and_collect` and `stream_and_collect_json` |
 | `background_turns` | `run_bg_oneliner` and `background_turn` |
 
+A turn that ends at `timeout` or `stale_recover` raises in both collectors. One cut at a
+limit (`max_tokens`, `max_turn_requests`) returns its text from `stream_and_collect` and
+`run_bg_oneliner`, and raises the same non-transient `AcpTimeoutError` from
+`stream_and_collect_json` and from `run_bg_oneliner(limits_fail=True)`: a record nested in
+a cut JSON object would otherwise parse as the answer.
+
 While the memory posture is critical, `background_turns` skips helper work:
 `run_bg_oneliner` at `BACKGROUND` start priority and every `background_turn` raise
 before acquiring a session, on the same `resource_status.admission_check` verdict that

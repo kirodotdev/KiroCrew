@@ -183,6 +183,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     """The send itself; :func:`api_chat` adds the Crew Mode worker steer record."""
     # Imported here: this module's bodies run in the chat_handlers namespace.
     from kiro_crew.dashboard import card_send, channel_prompt, draft_hold, redaction_audience
+    from kiro_crew.dashboard.crew_api_chat_send import named_chat_gone, sent_meta
 
     _timing_t0 = turn_timing.now()
     state: DashboardState = request.app["state"]
@@ -268,6 +269,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             for k, v in user_meta.items()
             if k not in RESERVED_ROW_META_KEYS and k != MESSAGE_AUTHOR_META_KEY
         }
+        user_meta = sent_meta(request, user_meta)
         # The whole-message quote is bounded HERE, once, for every path below:
         # the immediate row persists `user_meta` verbatim, so a bound applied
         # only where the queue paths read it would leave that row unbounded.
@@ -493,6 +495,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         )
         if denied is not None:
             return denied
+    # A Crew API send reaches the listed chat it named or none: the chat can close or be
+    # replaced during the awaits above. No await sits between this and the slot read below.
+    if named_chat_gone(request):
+        return slot_not_found()
     created_in_send = slot_name is None or _normalize_slot_key(slot_name) not in state._slots
     if created_in_send and slot_name and slot_name.reuse_only:  # its chat closed meanwhile
         return chat_names.refuse("chat_send", request_app)

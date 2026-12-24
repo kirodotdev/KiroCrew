@@ -335,13 +335,27 @@ function init({
     if (!bundlePath()) return false;
     session?.end("replaced");
     guideWindow.open(grant);
+    /** The guide's size at its fallback place while it is there. */
+    let fallback = null;
+    const fallBack = (area) => {
+      fallback = guideWindow.size();
+      guideWindow.place(fallbackBounds(area, fallback));
+    };
     const current = startGuideSession({
       grant,
-      readFrame: () => guideWindow.readFrame(),
+      readFrame: () => {
+        // Each look for a frame also follows the page's zoom, on the display the guide is on.
+        const at = fallback && guideWindow.bounds();
+        if (at && guideWindow.size().width !== fallback.width) fallBack(workAreaOf(at));
+        return guideWindow.readFrame();
+      },
       readState,
       onState: (state) => tell(asker, state),
-      onFrame: (frame) => guideWindow.place(guideBounds(frame, workAreaOf(frame), guideWindow.size())),
-      onFallback: () => guideWindow.place(fallbackBounds(workAreaUnderPointer(), guideWindow.size())),
+      onFrame: (frame) => {
+        fallback = null;
+        guideWindow.place(guideBounds(frame, workAreaOf(frame), guideWindow.size()));
+      },
+      onFallback: () => fallBack(workAreaUnderPointer()),
       onEnd: (reason) => {
         if (session === current) {
           session = null;

@@ -851,6 +851,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): RouteAccess(
         "crew_api.chats.stream.read", PREVIEW
     ),
+    # Sends a text message to one of those chats (crew_api_chat_send), through the
+    # dashboard's own send: the machine owner only, never an app credential.
+    # Contract test: test_crew_api_chat_send.py.
+    ("POST", crew_api_chat_names.MESSAGES_PATH): RouteAccess(
+        "crew_api.chats.messages.create", PREVIEW
+    ),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.

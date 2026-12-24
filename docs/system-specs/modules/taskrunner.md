@@ -1408,7 +1408,7 @@ Independent review using separate session (`taskrunner:{task_id}:review`):
 - Redacts the reviewer's `issue` (`platform.redact_via_context`, so a companion's credential policy applies) before it reaches `task.error`, the log or the run's blockers, because it can quote a secret from the diff
 - Separate session = no bias from having written the code
 - The generic review prompt is used only for a non-git run, or a git run whose commit failed
-- **Fails closed.** A review that raises, a verdict whose `ok` cannot be read, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
+- **Fails closed.** A review that raises (one whose turn was cut at `max_tokens` or `max_turn_requests` included; its usage row is still written), a verdict whose `ok` cannot be read, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
 - Only a rejection (`{"ok": false}`, or an `ok` read as one) → revert commit → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
 - A step whose declared status file fails it never reaches the review (see Declared step status)
 
@@ -1559,7 +1559,8 @@ reading, no clarifying questions — just a fast spec rewrite.
 only job is to produce a better-written spec from the user's input.
 
 **WS events**: `refine` type with `{status, text, error}` fields. A refine whose turn the
-backend never finished (stop reason `timeout` or `stale_recover`) ends with status `error`
+backend never finished (stop reason `timeout` or `stale_recover`) or cut at a limit
+(`max_tokens` or `max_turn_requests`) ends with status `error`
 and an error that names the stop reason, with the partial text still sent beside it, so it
 cannot pass for a finished spec. However the turn ends, the final `refine` event and the GET
 status carry the text without kiro-cli's complete `[STEERING steer-…]` acks
