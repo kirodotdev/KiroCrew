@@ -6997,14 +6997,18 @@ includes the first crewmate's boot-time file on a host whose user-level Kiro MCP
 config names servers the default agent keeps: the boot migration seeds it from the
 default agent, which carries those servers
 (`mate_config_migration._default_template_file`), so it is not minimal and a Replace
-onto such a newly booted install (it has a `config.json`, so the archive's `mate`
-lands as a Bot not here as the same Bot) reports the archive's `mate` held, while on a
-host with none the seeded file is minimal and `kept`. A Merge that keeps this
+with the settings picked onto such a newly booted install (it has a `config.json`, so
+the archive's `mate` lands as a Bot not here as the same Bot) reports the archive's
+`mate` held, while on a host with none the seeded file is minimal and `kept`. A Merge
+that keeps this
 install's `config.json` judges a Bot it would add by the same rule before it adds it
 (`crewmate_name_held`, where an owner record that cannot be read counts as
 `held_by_other_bot`) and does not add a Bot whose name is held; the scan runs for
-every archive name, but what it finds never stops the same Bot. A Replace
-installs the archive config as given and rewrites nothing in it, and a Merge into an
+every archive name, but what it finds never stops the same Bot. A Replace keeps a live
+`config.json` unless the settings are picked (`include_settings`). A Replace that
+keeps it decides the roster by the Merge's step, with the same scan. A Replace that
+installs the archive's `config.json` (the settings are picked, or this install has
+none) takes the archive config as given and rewrites nothing in it, and a Merge into an
 install with no `config.json` installs the archive's, with each Bot its
 `config.local.json` adds or re-identifies entered (`merge_roster_step` then imports
 its whole roster; when that install fails, no Bot is imported and each is
@@ -7013,12 +7017,13 @@ its whole roster; when that install fails, no Bot is imported and each is
 Bot not here as the same Bot lands in an install that has a `config.json` but not this
 Bot (another Bot of that name may be there); and a Bot new here lands in an install
 whose config lacks the name. Each cell is the `crewmate_file` status / reason
-of an archive Bot whose `kiro_agent` is its name; in the "Merge, Bot new here" column
-it follows the Merge's roster row, "added", or is that row, "skipped" with its
+of an archive Bot whose `kiro_agent` is its name; in the last column, for a Merge and
+for a Replace that keeps the settings,
+it follows the roster step's row, "added", or is that row, "skipped" with its
 reason. `test_portability_bots_crewmate_table.py` runs the import for every cell and
 checks that this table says the same:
 
-| At the Bot's name before the import | Fresh data home (Replace or Merge) | Same Bot here (Replace or Merge) | Replace, Bot not here as the same Bot | Merge, Bot new here |
+| At the Bot's name before the import | Fresh data home (Replace or Merge) | Same Bot here (Replace or Merge) | Replace with the settings, Bot not here as the same Bot | Merge, or Replace that keeps the settings, Bot new here |
 |---|---|---|---|---|
 | no file, owner record readable | `written` | `written` | `written` | added, `written` |
 | minimal file, no owner entry or one for this data home | `kept` | `kept` | `kept` | added, `kept` |
@@ -7036,12 +7041,16 @@ too: that Bot is not here after the import. The file at the Bot's name is left b
 for byte in every cell but `written`. Where the part is `not_written` for a reason other than
 `user_agent_named` and a crewmate file is at the name, the Bot is in the installed
 roster as its own agent and resolves to that file, so it runs with that file's grants.
-A Replace and a Merge into an install with no `config.json` keep an archive entry whose
+A Replace that keeps the settings also puts `bots` there when a Bot this install keeps
+lost its memory store to the replace ([config](config.md)).
+A Replace that installs the archive's `config.json` and a Merge into an install with no
+`config.json` keep an archive entry whose
 `kiro_agent` names another agent as given, so no cell applies to that Bot: its part is
 `not_needed`, whole, and it runs on whatever that agent name resolves to
-([security](security.md#bots-in-an-instance-export-and-import)). A Merge that keeps
+([security](security.md#bots-in-an-instance-export-and-import)). A Merge or a Replace
+that keeps
 this install's `config.json` adds such a Bot as its own agent (`merged_entry`), so it
-is a Bot whose `kiro_agent` is its name and the Merge column applies; a same Bot it
+is a Bot whose `kiro_agent` is its name and the last column applies; a same Bot it
 keeps stays on this install's entry.
 The owner record is read by `mate_config._read_owners` through
 `_read_owner_bytes` (a pinned parent, a no-follow open of a regular file only, without
@@ -7083,12 +7092,14 @@ agent as before. A Bot accepted only through `fresh_home` also gets the notice
 new Bot runs on the user-level agent of its name rather than on a file from the
 archive; the notice names no file, because the declaring spec may be `<name>.md` or a
 file of another stem. Any other Bot of that name is `not_written` with
-`user_agent_named`, and a Merge that keeps this install's `config.json` does not add
+`user_agent_named`, and a Merge or a Replace that keeps this install's `config.json`
+does not add
 such a Bot: one whose name is free here is skipped `user_agent_named`
 (`crewmate_name_held`) unless an earlier roster check finds another reason, and one
 whose name an entry here holds gets the taken name's reason (`name_taken`, unless its
 entry has no `member_id` or does not validate; [config](config.md) lists them, and the
-three cases that judge no Bot). A Replace keeps such a Bot in the roster and reports it
+three cases that judge no Bot). A Replace that installs the archive's `config.json`
+keeps such a Bot in the roster and reports it
 not whole, and nothing is renamed. The
 export lists the Bots whose crewmate file was not minimal
 (`crewmate_files_customised`), and the import's

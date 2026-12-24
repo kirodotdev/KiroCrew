@@ -1,8 +1,9 @@
 """The first crewmate (``mate``) through an instance export and import.
 
 The same two data homes as ``test_portability_bots_round_trip`` (its fixture and helpers
-are reused). The boot-time crewmate is a Bot of the export. A Replace onto a fresh
-install brings it whole, a Merge never takes the destination's own, an install's own
+are reused). The boot-time crewmate is a Bot of the export. A Replace with the settings
+picked brings it whole onto a fresh install, a Merge never takes the destination's own
+(nor does a Replace that keeps the settings), an install's own
 used crewmate is kept and reported, a self-restore brings back its lost DM chat, and
 its chat is listed and not installed onto another install's ``mate``. The tests of the
 thread-file helpers these cases use are here as well.
@@ -122,9 +123,12 @@ def _mate_here(mc: Path, mate: MadeBot) -> dict[str, Any]:
 async def test_a_replace_onto_a_fresh_install_brings_the_archives_first_crewmate_whole(
     homes, tmp_path
 ) -> None:
-    # A45: a Replace installs the archive config as given; the second install's own
-    # boot-time crewmate file adds nothing to the worker, so it serves the imported
-    # mate (kept), which arrives whole with its chat, dashboard, briefing and binding.
+    # A45: a Replace with the settings picked installs the archive config as given; the
+    # second install's own boot-time crewmate file adds nothing to the worker, so it
+    # serves the imported mate (kept), which arrives whole with its chat, dashboard,
+    # briefing and binding. The second install has a config.json of its own, so a
+    # Replace that keeps the settings judges the archive's mate as a Merge does
+    # (``test_portability_bots_replace_settings``).
     mate_a, board, archive = await _used_mate(homes, tmp_path)
     members = archive_members(archive)
     assert f"bot-members/{mate_a.slug}/dashboard/instance.json" in members
@@ -139,7 +143,7 @@ async def test_a_replace_onto_a_fresh_install_brings_the_archives_first_crewmate
     assert json.loads(boot_file) != mate_config.minimal_mate_spec("mate")
     assert is_minimal_crewmate_file(json.loads(boot_file), "mate")
 
-    summary = apply_import_zip(archive, mode="replace")
+    summary = apply_import_zip(archive, mode="replace", include_settings=True)
 
     row = _assert_whole_row(summary, "mate")
     assert row["roster"] == "imported", row
@@ -198,7 +202,8 @@ async def test_a_replace_onto_a_fresh_install_holds_a_boot_file_carrying_host_se
     assert not is_minimal_crewmate_file(boot, "mate")
     assert mate_config.crewmate_file_recorded_here("mate")
 
-    summary = apply_import_zip(archive, mode="replace")
+    # The settings are picked: the second install has a config.json of its own.
+    summary = apply_import_zip(archive, mode="replace", include_settings=True)
 
     row = _row(summary, "mate")
     assert row["crewmate_file"] == "not_written", row
@@ -269,7 +274,8 @@ async def test_an_installs_own_used_first_crewmate_is_kept_and_reported(
     }
     entry = _config(mc)["agents"]["mate"]
 
-    summary = apply_import_zip(archive, mode=mode)
+    # The Replace has the settings picked, so it installs the archive's config.
+    summary = apply_import_zip(archive, mode=mode, include_settings=mode == "replace")
 
     row = _row(summary, "mate")
     if mode == "merge":
@@ -305,8 +311,9 @@ async def test_the_first_crewmates_added_abilities_are_named_on_the_way_over(
 
     homes.use("b")
     boot_first_crewmate()
-    # A Replace: the boot-time file it keeps grants nothing, as the minimal file.
-    summary = apply_import_zip(archive, mode="replace")
+    # A Replace with the settings picked, so the archive's mate is imported here: the
+    # boot-time file it keeps grants nothing, as the minimal file.
+    summary = apply_import_zip(archive, mode="replace", include_settings=True)
 
     assert _row(summary, "mate")["crewmate_file"] == "kept"
     assert _row(summary, "mate")["notices"] == ["starting_abilities_only"]

@@ -1847,10 +1847,15 @@ answer differs, and the export's `_open_verified` still refuses every sensitive 
 The archive is untrusted input, so each Bot store is either carried through a narrow
 allowlist or regenerated on the destination from `config.json`, which is itself
 vetted on the way in. Below, "a Merge" is a Merge into an install that keeps its own
-`config.json`. A Merge into an install with none installs the archive's `config.json`
+`config.json`. A Replace keeps a live `config.json` unless the settings are picked
+(`include_settings`). A Replace that keeps it decides the roster by the Merge's step
+with the same checks (`portability_bots.replace_roster_step`), so what this section
+says of a Merge's roster holds for it too. A Merge into an install with none installs
+the archive's `config.json`
 (a Bot its `config.local.json` adds or re-identifies is entered unfiltered, as the
 whole document is here; the result is vetted again)
-and, when that write lands, imports every Bot of it as a Replace does, with none of the
+and, when that write lands, imports every Bot of it as a Replace that installs the
+archive's `config.json` does, with none of the
 roster checks below (`portability_bots.merge_roster_step`); when it does not land, no
 Bot is imported and each is `config_rejected`. What the code does
 ([config: Bots in a whole-install export and import](config.md#bots-in-a-whole-install-export-and-import)):
@@ -1971,7 +1976,8 @@ Bot is imported and each is `config_rejected`. What the code does
   such a fresh data home, a file with additions another Bot of this data home was
   given is never adopted, because it carries that Bot's grants.
 - **A Bot imported with the archive's roster runs on the file at its name.** A
-  Replace and a Merge into an install with no `config.json` put every Bot of the
+  Replace that installs the archive's `config.json` and a Merge into an install with
+  no `config.json` put every Bot of the
   archive's config in the roster with no crewmate scan, and a Merge's scan never stops
   its same Bot. When the crewmate file at its
   name is not its own, the file is left byte for byte and the part is `not_written`
@@ -1982,8 +1988,10 @@ Bot is imported and each is `config_rejected`. What the code does
   [crew-mode](crew-mode.md) has these cases in one table. All of this is for a Bot
   whose `kiro_agent` is its own name. A Bot whose installed `kiro_agent` names another
   agent gets no crewmate file and no check (`not_needed`, whole): it runs on whatever that
-  agent name resolves to here, with that file's grants. A Replace and a Merge into an
+  agent name resolves to here, with that file's grants. A Replace that installs the
+  archive's `config.json` and a Merge into an
   install with no `config.json` install such an entry as the archive gives it; a Merge
+  or a Replace
   that keeps this install's `config.json` adds a Bot only as its own agent
   (`merged_entry` forces `kiro_agent` to its name), and a same Bot it keeps stays on
   this install's entry.

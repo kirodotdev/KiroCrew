@@ -29,7 +29,9 @@ _HEADER = "| At the Bot's name before the import |"
 #: Where the archive Bot lands: the import mode and what the destination holds before it.
 #: ``fresh``: no ``config.json``; ``same``: this Bot, as the same Bot; ``new``: a
 #: ``config.json`` with another Bot and not this name; ``taken``: a ``config.json`` with
-#: another Bot of this name (not the same Bot).
+#: another Bot of this name (not the same Bot). A ``-replace`` landing has the settings
+#: picked, so it installs the archive's config over one the destination has. ``new-kept``
+#: is a Replace that keeps this install's settings.
 LANDINGS: dict[str, tuple[str, str]] = {
     "fresh-replace": ("replace", "fresh"),
     "fresh-merge": ("merge", "fresh"),
@@ -38,14 +40,15 @@ LANDINGS: dict[str, tuple[str, str]] = {
     "new-replace": ("replace", "new"),
     "taken-replace": ("replace", "taken"),
     "new-merge": ("merge", "new"),
+    "new-kept": ("replace", "new"),
 }
 
 #: The spec table's columns and the landings each one stands for.
 COLUMNS: dict[str, tuple[str, ...]] = {
     "Fresh data home (Replace or Merge)": ("fresh-replace", "fresh-merge"),
     "Same Bot here (Replace or Merge)": ("same-replace", "same-merge"),
-    "Replace, Bot not here as the same Bot": ("new-replace", "taken-replace"),
-    "Merge, Bot new here": ("new-merge",),
+    "Replace with the settings, Bot not here as the same Bot": ("new-replace", "taken-replace"),
+    "Merge, or Replace that keeps the settings, Bot new here": ("new-merge", "new-kept"),
 }
 
 #: The spec table's rows and the states each one stands for.
@@ -69,8 +72,8 @@ _FOREIGN = "`not_written` / `foreign_owner`"
 _FAILED = "`not_written` / `write_failed`"
 
 #: (row, column) -> the spec table's cell: the ``crewmate_file`` status / reason; in the
-#: "Merge, Bot new here" column it follows the Merge's roster row ("added, ...") or is
-#: that row ("skipped <reason>").
+#: last column ("... Bot new here") it follows the roster step's row ("added, ...") or
+#: is that row ("skipped <reason>").
 EXPECTED: dict[tuple[str, str], str] = {}
 for _row, _cells in {
     "no file, owner record readable": ("`written`", "`written`", "`written`", "added, `written`"),
@@ -210,14 +213,20 @@ def test_the_import_does_what_the_table_says(
     path = mate_config.mate_config_path("Ada")
     before = path.read_bytes() if path.is_file() else None
 
-    summary = apply_import_zip(archive, mode=mode)
+    summary = apply_import_zip(archive, mode=mode, include_settings=landing.endswith("-replace"))
 
     [bot] = [r for r in summary["bots"] if r["bot"] == "Ada"]
     assert _cell(bot) == EXPECTED[(row, column)]
     config = json.loads((home / "config.json").read_text(encoding="utf-8"))
     assert ("Ada" in config["agents"]) is (bot["roster"] != "skipped")
     refused = "bots" in (summary.get("refused_merges") or [])
-    assert refused is (bot["roster"] == "skipped" or bot["crewmate_file"] == "not_written")
+    not_whole = bot["roster"] == "skipped" or bot["crewmate_file"] == "not_written"
+    # A Replace that keeps the settings clears the named stores, Nova's with them, so
+    # that import is partial whatever became of Ada.
+    assert refused is (not_whole or landing == "new-kept")
+    # Ada's own line is there exactly when Ada is not whole.
+    own = [line for line in summary["items"] if line.startswith("bot Ada (not whole: ")]
+    assert bool(own) is not_whole, summary["items"]
     after = path.read_bytes() if path.is_file() else None
     if bot["crewmate_file"] == "written":
         assert before is None and json.loads(after) == mate_config.minimal_mate_spec("Ada")
@@ -255,7 +264,7 @@ def test_every_state_and_landing_is_in_the_table() -> None:
     landings = [land for group in COLUMNS.values() for land in group]
     assert len(states) == len(set(states)) == 14
     assert sorted(landings) == sorted(LANDINGS)
-    assert len(_CASES) == 98
+    assert len(_CASES) == 112
 
 
 @pytest.mark.parametrize(
@@ -265,6 +274,7 @@ def test_every_state_and_landing_is_in_the_table() -> None:
         ("fresh-merge", ("imported", "not_needed", "Ada")),
         ("new-replace", ("imported", "not_needed", "Ada")),
         ("new-merge", ("added", "written", "Eve")),
+        ("new-kept", ("added", "written", "Eve")),
     ],
 )
 def test_a_bot_on_another_agent_name_is_unchecked_unless_a_merge_adds_it(
@@ -285,12 +295,13 @@ def test_a_bot_on_another_agent_name_is_unchecked_unless_a_merge_adds_it(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(_GRANTS, encoding="utf-8")
 
-    summary = apply_import_zip(archive, mode=mode)
+    summary = apply_import_zip(archive, mode=mode, include_settings=landing.endswith("-replace"))
 
     [bot] = [r for r in summary["bots"] if r["bot"] == "Eve"]
     assert (bot["roster"], bot["crewmate_file"]) == expected[:2]
     assert bot["reasons"] == [] and bot["notices"] == []
-    assert "bots" not in (summary.get("refused_merges") or [])
+    # The Replace that keeps the settings is the one partial import: it cleared Nova's store.
+    assert ("bots" in (summary.get("refused_merges") or [])) is (landing == "new-kept")
     assert not [i for i in summary["items"] if i.startswith("bot Eve")]
     _invalidate_config_cache()
     eve = KiroCrewConfig.load().agents["Eve"]

@@ -1,7 +1,8 @@
 """The roster half of an instance import's per-Bot restore.
 
 Two steps. :func:`merge_roster` runs in a Merge into an install that already has a
-``config.json``, right after the named-store merge: it keeps each archive Bot that is
+``config.json``, right after the named-store merge, and in a Replace that kept that
+file, right after the replace: it keeps each archive Bot that is
 the same Bot as a destination entry (an install merging its own export), adds each
 archive Bot whose identity, private memory store and own workspace are all free here,
 and names every other one with the reason it was skipped (a write that judges no Bot
@@ -318,8 +319,9 @@ def merge_roster(
 
     *archive_config* is the archive's effective config
     (``portability_bots.archive_effective_config``); *mc* the data
-    home; *stores_added* the names of the stores THIS import's named-store merge
-    created under ``mc / memory_stores``. The reserved ``default`` agent is never a
+    home; *stores_added* the names of the stores THIS import put under
+    ``mc / memory_stores`` (a Merge's named-store merge created them, a Replace
+    installed them in place of this install's). The reserved ``default`` agent is never a
     Bot and is not considered. An archive Bot that is the same Bot as the destination
     entry of its name (:func:`same_bot`) is ``kept`` when the mutation judges it (see
     the last paragraph): nothing is written for it, and the import goes on as for a Bot
@@ -354,7 +356,9 @@ def merge_roster(
     path does, so the new Bot starts on no team; ``TeamsUnavailable`` withdraws the
     workspace entry and skips that Bot with ``write_failed``. With *teams_installed*
     (this import installed the archive's ``crew-teams`` document) that step is not
-    run: the memberships it lists are the imported Bots' own. The mutation then adds
+    run, and an added Bot is on each team that document lists its name on. That
+    document is another step's and lists names, so it can also name a Bot this
+    install keeps. For the Bot that passed, the mutation then adds
     its ``agents`` entry (cut back by :func:`merged_entry`) and its ``memory_stores``
     entry (owned by its ``member_id``, cut back by :func:`merged_store_entry`). Once
     the write is decided, :func:`_settle_added` removes again an empty workspace
@@ -369,8 +373,10 @@ def merge_roster(
     (``config_rejected``) or has no ``member_id`` (``no_member_id``, checked before its
     store, workspace and other fields). When the mutation judges no Bot (the last
     paragraph), it is skipped ``write_failed`` or ``config_rejected`` instead. In every
-    case nothing of the destination Bot changes (no entry, no store entry, no team
-    membership).
+    case this function writes nothing for the destination Bot (no entry, no store
+    entry, no team membership). An installed ``crew-teams`` document that lists the
+    destination Bot's name puts that Bot on the team, and that write is another
+    step's.
 
     Never raises: a refused write skips every Bot it would have added. Three cases
     judge no Bot. Then none is kept or added and every archive Bot is skipped (even one

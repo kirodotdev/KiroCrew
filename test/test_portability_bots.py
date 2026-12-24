@@ -260,12 +260,17 @@ def dest(tmp_path, monkeypatch) -> Path:
 
 @pytest.fixture
 def fake_replace(monkeypatch):
-    """Record `_do_replace`'s components and install the archive's config.json only."""
+    """Record `_do_replace`'s components and install the archive's config.json only.
+
+    As a Replace does, it keeps a live file unless the settings are picked, and fills
+    a missing one either way.
+    """
     seen: list[object] = []
 
-    def _do_replace(snap, mc, components, *, allow_unpinned=False):
+    def _do_replace(snap, mc, components, *, allow_unpinned=False, include_settings=False):
         seen.append(components)
-        (mc / "config.json").write_bytes((snap / "config.json").read_bytes())
+        if include_settings or not (mc / "config.json").exists():
+            (mc / "config.json").write_bytes((snap / "config.json").read_bytes())
 
     monkeypatch.setattr(portability, "_do_replace", _do_replace)
     return seen
@@ -275,8 +280,11 @@ def _config(*names: str) -> str:
     return json.dumps({"agents": {n: {"kiro_agent": n} for n in names}})
 
 
-def _replace(tmp_path, units_members: dict[str, bytes | str]) -> dict:
-    return portability.apply_import_zip(_archive(tmp_path, units_members), mode="replace")
+def _replace(
+    tmp_path, units_members: dict[str, bytes | str], *, include_settings: bool = False
+) -> dict:
+    archive = _archive(tmp_path, units_members)
+    return portability.apply_import_zip(archive, mode="replace", include_settings=include_settings)
 
 
 class TestOrder:

@@ -2249,6 +2249,36 @@ summary are byte-identical to one built without the Bot work.
   `recent_projects.json`) is left out: this install's tags, tag boards and recents stay as
   they are, and the import adds the archive's chat folders to `folders.json` itself,
   add-only (`import_folders`).
+- **Replace on an install that has `config.json`** keeps that file unless the settings
+  are picked (see above), so the replace does not declare the archive's Bots here. The
+  Merge's step of the next item then decides the roster. `replace_roster_step` runs
+  `merge_roster_step` right after `_do_replace`, and `stores_added` holds the archive's
+  named stores the replace installed. The step adds a free archive Bot, keeps the same
+  Bot and names every other one with its reason. The `items` line of a Bot the step
+  skipped adds that a Replace which also replaces the settings installs it. The line
+  leaves those words out for a Bot the step skipped with `config_rejected`, and for a
+  Bot whose archive entry names a memory store the replace did not install. A Replace
+  with the settings picked installs each archive entry as it stands, and it installs
+  no folder for a store the archive does not carry. When the
+  archive carries named stores, the replace clears `memory_stores/` and refills it from
+  the archive, so a Bot this install keeps loses a store the archive does not carry.
+  `before_import` records which stores of this install's Bots have a folder. A Bot
+  whose store had one and has none after the import gets the roster row `skipped` /
+  `store_not_carried` and an `items` line that names the place the replace kept the
+  folder at, `memory_stores/.member-backups/pre-restore-<time>/<store>`. That holds
+  for a version-1 Bot too. The import says nothing of a version-1 Bot whose store had
+  no folder before it. A version-2 Bot in that state fails the reader's check on disk
+  and gets the row `skipped` / `store_not_carried`, with no place named. When the step
+  also skipped an archive Bot under the name of a Bot whose store the replace moved,
+  the one row
+  carries both reasons. That is the first crewmate's case on an install whose gateway
+  has started. There `mate` is this install's own, so the step skips the archive's
+  `mate` with `name_taken`, as in a Merge, and a Replace with the settings picked is
+  the way to bring it. A Replace with the settings picked, and one on an install with
+  no `config.json`, installs the archive's config and imports every Bot of it. A
+  Replace whose archive holds no `config.json` once the vetting ran (the archive
+  carried none, or the vetting refused the file) keeps this install's file and runs no
+  roster step. It adds no archive Bot and imports every Bot of this install's config.
 - **Merge into an install that has `config.json`** keeps that config (see above), so
   the archive's Bots are added by `portability_bot_roster.merge_roster`, which runs
   AFTER the named-store merge and takes the set of stores that merge created here
@@ -2294,8 +2324,8 @@ summary are byte-identical to one built without the Bot work.
   with `_candidate_reason`'s first reason: `name_taken`, unless the archive entry does
   not validate (`config_rejected`) or has no `member_id` (`no_member_id`, checked before
   its store, workspace and other fields). When the locked write judges no Bot (three
-  cases, below), it is skipped `write_failed` or `config_rejected` instead. Nothing of
-  the destination changes (no entry replaced, no store entry
+  cases, below), it is skipped `write_failed` or `config_rejected` instead. The roster
+  merge changes nothing of the destination (no entry replaced, no store entry
   dropped, no workspace reused, no `release_for_create` for that name), and the
   archive Bot's member thread is withheld. It is listed in `bot_transcripts_orphaned`
   unless this install already holds a transcript under its stem, within the list's
@@ -2330,7 +2360,9 @@ summary are byte-identical to one built without the Bot work.
   entries are written. A `TeamsUnavailable` skips that Bot with `write_failed` and
   withdraws its workspace entry. `release_for_create` does not run when this import
   installed the archive's crew-teams `teams.json` (`teams_installed`, passed through
-  `merge_roster_step`), because those memberships are the imported Bots' own. An
+  `merge_roster_step`), so an added Bot is on each team that file lists its name on.
+  The file lists names and another step installs it, so a Bot this install keeps is
+  on a team that lists its name too. An
   empty workspace directory made for a Bot that did not end up added is removed
   after the mutation. When `update_config_locked` raises, `merge_roster` re-reads
   `config.json`, and Bots whose entries landed as written stay added (their
@@ -2369,10 +2401,12 @@ summary are byte-identical to one built without the Bot work.
   first crewmate's boot-time file is not
   minimal on a host whose user-level Kiro MCP config names servers the default agent
   keeps, so there the
-  archive's `mate` is held ([crew-mode](crew-mode.md)). A Replace installs the archive config as
+  archive's `mate` is held ([crew-mode](crew-mode.md)). A Replace that installs the
+  archive's `config.json` (the settings are picked, or this install has none) takes it as
   given and rewrites nothing in it; a Bot whose crewmate file is held by another Bot
   is reported `crewmate_file` `not_written` / `held_by_other_bot`, with one `items`
-  line saying so. When this import installed `config.json` (Replace, or a Merge into an
+  line saying so. When this import installed `config.json` (such a Replace, or a Merge
+  into an
   install with none), the imported Bots are every agent of that config;
   `portability_bots.merge_roster_step` takes `config_installed`, which `_merge_settings`
   reports only after the write landed, and a Merge that neither kept nor installed

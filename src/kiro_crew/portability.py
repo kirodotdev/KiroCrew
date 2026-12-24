@@ -1190,6 +1190,10 @@ def apply_import_zip(
             )
             if "ui-prefs.json" in vetted_settings:
                 summary["ui_prefs_restored"] = True
+            if "config.json" in kept_settings:
+                # This install's config.json stayed, so the archive's Bots are not
+                # declared here: the roster step adds the free ones, as in a Merge.
+                roster = portability_bots.replace_roster_step(snap, mc, vetted_settings, summary)
         else:
             if (snap / "memory.db").is_file():
                 if not (mc / "memory.db").is_file():

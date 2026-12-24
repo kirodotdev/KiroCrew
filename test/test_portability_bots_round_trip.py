@@ -605,7 +605,8 @@ async def test_no_missing_template_warning_for_a_bot_on_its_own_crewmate_file(
     cfg.agents["Hand"] = KiroCrewAgentConfig(kiro_agent="hand-made-template")
     cfg.save()
 
-    summary = apply_import_zip(archive, mode=mode)
+    # The Replace has the settings picked: it installs the archive's config over this one.
+    summary = apply_import_zip(archive, mode=mode, include_settings=mode == "replace")
 
     assert _row(summary, "Atlas")["crewmate_file"] == "written"
     named = [row["crew"] for row in summary.get("missing_agent_templates", [])]
@@ -870,7 +871,8 @@ async def test_a_replace_onto_another_bots_binding_withholds_the_thread(homes, t
     await chat_in_dm(twin, "the twin's own words")
     binding_before = dm_binding_path(twin.slug).read_bytes()
 
-    summary = apply_import_zip(archive, mode="replace")
+    # The settings are picked, so the archive's Atlas is imported onto the twin's slug.
+    summary = apply_import_zip(archive, mode="replace", include_settings=True)
 
     assert dm_binding_path(twin.slug).read_bytes() == binding_before
     assert not [
@@ -1007,8 +1009,9 @@ async def test_a_crewmate_file_another_bot_left_is_reported_and_the_config_insta
 @pytest.mark.asyncio
 async def test_s2c_replace_onto_a_home_with_another_bot_of_that_name(homes, tmp_path) -> None:
     # Both installs made their own "Atlas" (same name and slug, different store). The
-    # Replace installs the archive's Atlas, and every entry the other Atlas left at
-    # the shared paths is reported as held by that Bot, never adopted (A12).
+    # Replace, with the settings picked, installs the archive's Atlas, and every entry
+    # the other Atlas left at the shared paths is reported as held by that Bot, never
+    # adopted (A12).
     atlas_a, board_a, archive = await _source(homes, tmp_path)
     homes.use("b")
     atlas_b = create_bot("Atlas")
@@ -1017,7 +1020,7 @@ async def test_s2c_replace_onto_a_home_with_another_bot_of_that_name(homes, tmp_
     crewmate = mate_config.mate_config_path("Atlas")
     crewmate_before = crewmate.read_bytes()
 
-    summary = apply_import_zip(archive, mode="replace")
+    summary = apply_import_zip(archive, mode="replace", include_settings=True)
 
     row = _row(summary, "Atlas")
     assert row["dashboard"] == "not_restored", row
@@ -1062,7 +1065,8 @@ async def test_a_crewmate_file_another_data_home_owns_is_never_adopted(
 ) -> None:
     # A29: a second data home on the same machine (one shared Kiro home) imports the
     # first one's export. Atlas's minimal crewmate file is the first home's by the
-    # owner record, so a Merge never adds Atlas onto it, and a Replace reports it.
+    # owner record, so a Merge never adds Atlas onto it, and a Replace with the settings
+    # picked reports it.
     _atlas, _board, archive = await _source(homes, tmp_path)
     crewmate = mate_config.mate_config_path("Atlas")
     before = crewmate.read_bytes()
@@ -1072,7 +1076,7 @@ async def test_a_crewmate_file_another_data_home_owns_is_never_adopted(
     data_home().mkdir(parents=True, exist_ok=True)
     create_bot("Nova")
 
-    summary = apply_import_zip(archive, mode=mode)
+    summary = apply_import_zip(archive, mode=mode, include_settings=mode == "replace")
 
     row = _row(summary, "Atlas")
     assert "foreign_owner" in row["reasons"], row
