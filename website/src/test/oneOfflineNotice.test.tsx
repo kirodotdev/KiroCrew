@@ -75,6 +75,12 @@ function Actions() {
 function show(ui: ReactNode) {
   return render(<QueryClientProvider client={client}><ConnectionBanner covered={false} />{ui}</QueryClientProvider>)
 }
+/** An answer the test holds back until it opens the gate. */
+const gate = () => {
+  let open = () => {}
+  const opened = new Promise<void>(resolve => { open = resolve })
+  return { open, opened }
+}
 const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 const press = async (name: string) => {
   fireEvent.click(screen.getByRole('button', { name }))
@@ -138,10 +144,12 @@ describe('one notice while the gateway is away', () => {
     expect(banners()).toBe(1)
     expect(alerts()).toEqual(['Could not load /api/old'])
     // The answer takes a moment, so the card is gone while it is awaited.
-    vi.stubGlobal('fetch', vi.fn(async () => { await new Promise(resolve => { setTimeout(resolve, 200) }); return answer() }))
+    const slow = gate()
+    vi.stubGlobal('fetch', vi.fn(async () => { await slow.opened; return answer() }))
     fireEvent.click(screen.getByRole('button', { name: 'Again /api/old' }))
     await settle(100)
     expect(alerts()).toEqual([])
+    slow.open()
     await settle(1_500)
     expect(alerts()).toEqual(['Could not load /api/old'])
   })
@@ -211,7 +219,9 @@ describe('one notice while the gateway is away', () => {
   it.each(['no data', 'older data'])('with %s, a held read answered with the old refusal just after the return is read again, never shown', async (holds) => {
     if (holds === 'older data') client.setQueryData(['slow'], {}, { updatedAt: 1 })
     wire = 'tunnel'
-    let release: (() => void) | undefined
+    const first = gate()
+    const second = gate()
+    let reads = 0
     const drawn: string[] = []
     function Slow() {
       const q = useQuery({
@@ -220,8 +230,8 @@ describe('one notice while the gateway is away', () => {
         retry: false,
         queryFn: async () => {
           const r = await apiTransport.get('/api/slow')
-          if (!release) await new Promise<void>(resolve => { release = resolve })
-          else await new Promise(resolve => { setTimeout(resolve, 50) })
+          reads += 1
+          await (reads === 1 ? first : second).opened
           return apiTransport.j(r)
         },
       })
@@ -231,9 +241,11 @@ describe('one notice while the gateway is away', () => {
     show(<Slow />)
     await settle(1_500)
     await comeBack()
-    await act(async () => { release?.() })
+    await act(async () => { first.open() })
     // One render while the second read is out, one after it.
     await settle(10)
+    expect(reads).toBe(2)
+    second.open()
     await settle(100)
     expect(drawn.filter(Boolean)).toEqual([])
     expect(screen.getByText('slow loaded')).toBeInTheDocument()
