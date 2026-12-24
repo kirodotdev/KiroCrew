@@ -1063,6 +1063,48 @@ async def test_a_session_read_after_the_saves_rotation_returns_the_whole_chat(
         assert sorted(p.name for p in tmp_path.rglob("*")) == before
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during_the_read", [False, True])
+async def test_a_session_read_of_a_retired_transcript_serves_no_part_of_it(
+    tmp_path, monkeypatch, during_the_read
+):
+    """A merge retires a copy and keeps its archive: those rows alone are not the chat."""
+    from types import SimpleNamespace
+
+    from aiohttp import web
+
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.handlers import api_session_detail
+    from kiro_crew.history_archive_text import rotated_segment_paths
+
+    meta = {"created_at": "x", "memory_mode": "persistent", "last_consolidated": 500}
+    log, path = _transcript(tmp_path, meta, _rows(500))
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, "chat", drop_at_most=300) == 300
+
+    def retire():
+        assert log.delete_session("chat", keep_archive=True)
+
+    if during_the_read:
+        locked = log.locked_stems
+
+        def retired_first(stems):
+            monkeypatch.setattr(log, "locked_stems", locked)
+            retire()
+            return locked(stems)
+
+        monkeypatch.setattr(log, "locked_stems", retired_first)
+    else:
+        retire()
+    app = web.Application()
+    app["state"] = SimpleNamespace(conversation_log=log, _slots={})
+    app.router.add_get("/api/sessions/{key}", api_session_detail)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get("/api/sessions/chat")
+        assert (resp.status, await resp.json()) == (200, [])
+    assert not path.exists() and rotated_segment_paths(log._dir, path.stem)
+
+
 def test_the_artifacts_scan_lists_the_archive_once(tmp_path, monkeypatch):
     """Every session's archived file-change rows come from one listing of the archive."""
     import kiro_crew.history as history

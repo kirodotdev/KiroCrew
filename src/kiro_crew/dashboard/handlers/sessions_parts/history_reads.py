@@ -826,15 +826,15 @@ async def api_session_detail(request: web.Request) -> web.Response:
     # The whole conversation: size rotation's archived head, then the live rows,
     # under one lock hold. A lock timeout raises ``HistoryLockTimeout``, an archive
     # that cannot be listed ``OSError``.
-    from kiro_crew.history_archive_text import rotated_segment_paths
     from kiro_crew.history_files import transcript_lock_stems
 
     def _whole_transcript() -> list[dict]:
         # Unlocked first, so no lock sidecar is created for a session that is not there.
-        if not log.has_log(key) and not rotated_segment_paths(log._dir, log._path(key).stem):
+        if not log.has_log(key):
             return []
         with log.locked_stems(transcript_lock_stems(key)):
-            return log._read_messages_with_rotated_head(key)
+            # Again in the hold: a retired transcript leaves its archive, which alone is no chat.
+            return log._read_messages_with_rotated_head(key) if log.has_log(key) else []
 
     try:
         messages = await asyncio.to_thread(_whole_transcript)
