@@ -700,14 +700,14 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     # a retry would find the file intact and skip the turn-off.
     swapped = await asyncio.to_thread(_swapped_specs, slug, entries)
     gone: set[str] = set()
+    turned_off: set[str] = set()
     for job in jobs:
         # Any job on a file about to be written back, whatever its type: a page may
         # move a script to another type, and the old type's job runs the same file.
         if getattr(job, "script", "") in swapped:
             if getattr(job, "enabled", False):
                 if await crons.enable_job_async(job.id, False):
-                    # Said in the reply like a new script: it waits for the owner again.
-                    counts["turned_off"] = counts.get("turned_off", 0) + 1
+                    turned_off.add(job.id)
                 else:
                     gone.add(job.id)  # deleted meanwhile: added again below, off
     await asyncio.to_thread(_write_scripts, slug, entries, swapped)
@@ -731,6 +731,11 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
                         continue
                 kept.add(type_name)
                 counts["kept"] += 1
+                if job.id in turned_off:
+                    # Said in the reply like a new script: it waits for the owner
+                    # again. Counted only when it stays: a job removed below is
+                    # replaced by one the "added" count already says.
+                    counts["turned_off"] = counts.get("turned_off", 0) + 1
                 continue
             if await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE):
                 counts["removed"] += 1
