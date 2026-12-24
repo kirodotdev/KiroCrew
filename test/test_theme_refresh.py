@@ -826,9 +826,10 @@ class TestFailedSwapsDeepJsonAndRecordFiles:
     ) -> None:
         calls: list[dict[str, Any]] = []
 
-        def _atomic_write(path: Path, text: str, **kw: Any) -> None:
-            calls.append(kw)
-            Path(path).write_text(text, encoding="utf-8")
+        def _atomic_write(path: Path, content: str | bytes, **kw: Any) -> None:
+            calls.append({**kw, "bytes": isinstance(content, bytes)})
+            data = content if isinstance(content, bytes) else content.encode("utf-8")
+            Path(path).write_bytes(data)
 
         monkeypatch.setattr(theme_sources, "IS_POSIX", False)
         monkeypatch.setattr(theme_sources, "atomic_write", _atomic_write)
@@ -841,6 +842,39 @@ class TestFailedSwapsDeepJsonAndRecordFiles:
         assert saved is not None and saved.raw is not None
         assert theme_sources.restore_record(saved) is True
         assert len(calls) == 2 and calls[1].get("restrict_to_owner") is True
+        # Both writes hand over bytes, so no newline translation can apply.
+        assert [c["bytes"] for c in calls] == [True, True]
+
+    def test_a_restored_record_is_byte_identical_under_windows_text_newlines(
+        self, themes_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``atomic_write`` writes text with ``newline=None``, which on Windows turns
+        every ``\\n`` into ``\\r\\n``; bytes pass through. This replays that rule on
+        any platform: a record restored through text would come back ``\\r\\r\\n``."""
+
+        def _windows_atomic_write(path: Path, content: str | bytes, **kw: Any) -> None:
+            if isinstance(content, str):
+                content = content.replace("\n", "\r\n").encode("utf-8")
+            Path(path).write_bytes(content)
+
+        monkeypatch.setattr(theme_sources, "IS_POSIX", False)
+        monkeypatch.setattr(theme_sources, "atomic_write", _windows_atomic_write)
+        record = theme_sources.build_record(
+            "lcars", "local", path="/x", commit=None, content_sha256="0" * 64, installed_at="t"
+        )
+        assert theme_sources.write_record("lcars", record) is True
+        before = _record_file(themes_dir).read_bytes()
+        assert b"\r" not in before  # the same bytes on every platform
+        saved = theme_sources.take_record_before_swap("lcars")
+        assert saved is not None and not _record_file(themes_dir).exists()
+        assert theme_sources.restore_record(saved) is True
+        assert _record_file(themes_dir).read_bytes() == before
+        # A record an older build wrote with CRLF comes back exactly as it was too.
+        crlf = before.replace(b"\n", b"\r\n")
+        _record_file(themes_dir).write_bytes(crlf)
+        saved = theme_sources.take_record_before_swap("lcars")
+        assert saved is not None and theme_sources.restore_record(saved) is True
+        assert _record_file(themes_dir).read_bytes() == crlf
 
     @pytest.mark.asyncio
     async def test_a_record_nested_too_deep_reads_as_none_and_the_list_still_loads(

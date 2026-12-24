@@ -202,17 +202,22 @@ def _read_leaf(fd: int, safe: str) -> bytes | None:
         return None
 
 
-def _write_leaf(fd: int, safe: str, text: str) -> None:
+def _write_leaf(fd: int, safe: str, data: bytes) -> None:
     """Write ``<safe>.json`` under the pinned ``.sources/``, owner-only. Raises ``OSError``.
+
+    *data* is written byte for byte: bytes, never text, so no platform's newline
+    translation touches it. That keeps a record identical on every platform and
+    lets :func:`restore_record` put back exactly the bytes it took (text mode on
+    Windows turned each saved ``\\r\\n`` into ``\\r\\r\\n``).
 
     On POSIX the file is created ``0600`` relative to the descriptor. On Windows
     the staged file gets an owner-only DACL before any byte is written, so it does
     not inherit read access an existing ``.sources/`` grants someone else.
     """
     if IS_POSIX:
-        atomic_write_at(fd, f"{safe}.json", text, mode=0o600)
+        atomic_write_at(fd, f"{safe}.json", data, mode=0o600)
     else:
-        atomic_write(sources_dir() / f"{safe}.json", text, restrict_to_owner=True)
+        atomic_write(sources_dir() / f"{safe}.json", data, restrict_to_owner=True)
 
 
 class SavedRecord:
@@ -325,8 +330,8 @@ def restore_record(saved: SavedRecord) -> bool:
     try:
         if _read_leaf(fd, safe) is not None:
             return True
-        _write_leaf(fd, safe, saved.raw.decode("utf-8"))
-    except (OSError, UnicodeDecodeError) as exc:
+        _write_leaf(fd, safe, saved.raw)
+    except OSError as exc:
         logger.warning("could not restore the source record of theme %r: %s", saved.slug, exc)
         return False
     finally:
@@ -354,7 +359,7 @@ def write_record(slug: str, record: dict[str, Any]) -> bool:
         logger.warning("theme %r installed, but its source could not be recorded", slug)
         return False
     try:
-        _write_leaf(fd, safe, json.dumps(record, indent=2) + "\n")
+        _write_leaf(fd, safe, (json.dumps(record, indent=2) + "\n").encode("utf-8"))
     except OSError as exc:
         logger.warning("theme %r installed, but its source could not be recorded: %s", slug, exc)
         _remove_at(fd, safe)
