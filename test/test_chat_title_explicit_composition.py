@@ -53,7 +53,8 @@ _BASE_SURFACE: dict[str, tuple[bool, str]] = {
     "apply_manual_title": (
         True,
         "(state: 'DashboardState', slot: 'Any', title: 'str', *, route: 'str', "
-        "caller: 'str', source: 'str' = '', origin: 'str' = 'user') -> 'bool'",
+        "caller: 'str', source: 'str' = '', origin: 'str' = 'user', "
+        "keeps: 'TranscriptWitness | None' = None) -> 'bool'",
     ),
     "api_chat_slot_rename": (True, "(request: 'web.Request') -> 'web.Response'"),
 }

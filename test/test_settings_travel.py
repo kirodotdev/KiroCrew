@@ -867,7 +867,14 @@ class TestTheMcpServersStoreRidesInConfig:
         ret = self._restore(tarball, dst, monkeypatch, "merge")
 
         assert ret == 0
-        assert json.loads((dst / "mcp.json").read_text(encoding="utf-8")) == _MCP_STORE
+        # The bundle's servers come back switched off: starting one is the user's call.
+        restored = json.loads((dst / "mcp.json").read_text(encoding="utf-8"))
+        assert restored == {
+            "mcpServers": {
+                name: {**entry, "disabled": True}
+                for name, entry in _MCP_STORE["mcpServers"].items()
+            }
+        }
         assert "mcp.json: restored (was missing)" in capsys.readouterr().out
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits; Windows uses a DACL")
@@ -900,9 +907,9 @@ class TestTheMcpServersStoreRidesInConfig:
         assert "✅ config" not in out
 
     def test_a_store_with_comments_is_restored_as_written(self, tmp_path, monkeypatch):
-        """Its reader accepts comments, so a hand-commented store is a usable one and must
-        not stop the restore the way an unreadable config.json does."""
-        body = "// my servers\n" + json.dumps(_MCP_STORE)
+        """Its reader accepts comments, so a hand-commented store whose entries need no
+        switch-off is a usable one and comes back byte for byte."""
+        body = '// my servers\n{"mcpServers": {"echo": {"timeout": 30}}}'
         tarball = self._bundle(tmp_path, monkeypatch, body)
         dst = tmp_path / "dst"
         _setup_fake_kirocrew(dst)

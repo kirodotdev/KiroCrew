@@ -182,6 +182,24 @@ def _capacity_retry_owed(turn: _ChatTurn) -> bool:
     )
 
 
+def _step_limit_still_owed(turn: _ChatTurn) -> bool:
+    """Whether the step-limit note the arm set still rings now that the turn is over.
+
+    The note follows the card the arm posted: it rings unless the person took the
+    chat back after it. The arm runs before the Stop hook, so a Stop pressed during a
+    slow hook rings nothing, and neither does a chat a close removed from the
+    registry (a close takes the slot out before it cancels the turn): its note would
+    outlive the chat. Anything else that lands after the card leaves it standing,
+    and the note with it: the turn's ceiling, whose time-limit card rings nothing,
+    or any other cancel, and a ``nothing_to_do`` before the cap, whose error row the
+    dashboard already treats as a failure (the alert sound and the unread mark that
+    Do Not Disturb lets through). Whether a quiet end should get the card at all is
+    the card's question. Read in the ``finally`` at the ring, with no await in
+    between."""
+    slot = turn.slot
+    return not _stop_pressed(turn) and turn.state._slots.get(slot.key) is slot
+
+
 async def _turn_ending_chain(turn: _ChatTurn) -> None:
     """The chain deciding how the turn ends: leak notices, the L1 retry, promise-only and false-blocker recoveries."""
     from kiro_crew.dashboard import gateway_notice as gn
@@ -786,6 +804,12 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
             "msg msg-err",
             meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_TURN_STEP_LIMIT),
         )
+        # The card waits on the person's message, and a turn long enough to
+        # reach the cap has mostly run while nobody watched the chat, so the
+        # dead-turn bell says it stopped. A Stop hook's continuation queued later
+        # in this turn retracts it (_queue_recovery), and the finally rings it unless
+        # the person took the chat back after the card (_step_limit_still_owed).
+        turn.died_notice = "chat_stopped_step_limit"
     # Whether this turn lands. The consumption record in _turn_persist_and_settle
     # reads this, and the success record in _turn_context_usage counts the turn;
     # both read this one answer, so they cannot disagree.

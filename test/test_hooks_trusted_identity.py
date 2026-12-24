@@ -414,6 +414,8 @@ class TestReadsModeFirstPartyMcpProof:
                 (self.CORE, "get_chat_session"),
                 (self.CORE, "skill_search"),
                 (self.CORE, "local_knowledge_search"),
+                (self.CORE, "sessions_overview"),
+                (self.CORE, "sessions_find"),
             }
         )
         for server, tool in sorted(_FIRST_PARTY_READ_ONLY_MCP_TOOLS):
@@ -456,7 +458,16 @@ class TestReadsModeFirstPartyMcpProof:
         ), server
 
     @pytest.mark.parametrize(
-        "tool", ["learn_add", "spawn_run", "send_message", "list_sessions", "Memory_Recall", ""]
+        "tool",
+        [
+            "learn_add",
+            "spawn_run",
+            "send_message",
+            "list_sessions",
+            "open_in_app",
+            "Memory_Recall",
+            "",
+        ],
     )
     def test_another_core_tool_is_not_proven(self, tool):
         from kiro_crew.hooks import _is_first_party_read_only_mcp_tool
@@ -478,6 +489,24 @@ class TestReadsModeFirstPartyMcpProof:
         return (manager or manager_with_builtins_on()).on_tool_call(
             "Running: @kirocrew-core/memory_recall", **call
         )
+
+    @pytest.mark.parametrize(
+        "tool, trust_reads, approved",
+        [
+            ("sessions_overview", True, True),
+            ("sessions_find", True, True),
+            ("open_in_app", True, False),
+            ("sessions_overview", False, False),
+            ("sessions_find", False, False),
+            ("open_in_app", False, False),
+        ],
+    )
+    def test_the_desktop_agents_reads_pass_in_reads_mode_and_its_open_asks(
+        self, tool, trust_reads, approved
+    ):
+        """Normal asks for all three; Reads lets the two reads run and asks for the open."""
+        r = self._judge(mcp_tool_name=tool, trust_reads=trust_reads)
+        assert (r.action == TOOL_AUTO_APPROVE) is approved
 
     def test_under_reads_mode_an_allowlisted_call_auto_approves_as_read_only(self):
         r = self._judge()

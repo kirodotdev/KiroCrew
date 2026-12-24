@@ -2805,8 +2805,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.also-send-screenshots-of-the-agent-s-browser-tab",
     "label": "Also send screenshots of the agent's browser tab",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_browser_images",
-    "description": "Turn this off to keep screenshots on this machine.",
-    "hint": "On by default once a decision model is on; turn it off to keep screenshots on this machine. Sends a screenshot before and after a step to check it, and a screenshot to find a target drawn on a canvas, which the outline cannot see. No screenshot is taken while a password field is on the page or while you have taken over the browser. A System One endpoint, hosted or on your own SageMaker endpoint, accepts screenshots; a local model gets the outline only. On a SageMaker endpoint this starts off: turn it on yourself to send screenshots there.",
+    "description": "A screenshot shows whatever is on screen. Turn this off to keep screenshots on this machine.",
+    "hint": "Sends a screenshot before and after a step to check it, and one to find a target drawn on a canvas, which the outline cannot see. A Fast mode run the agent asks to see also sends one with each step, and one at its end if the browser's run check is on. A screenshot shows whatever is on screen. No screenshot is sent while a password field shows on the page or while you have taken over the browser. A System One endpoint accepts screenshots, whether it is hosted, on your own SageMaker endpoint or at an address you set; a local model that Kiro Crew runs for you gets none. On by default once a decision model is on, except on a SageMaker endpoint: turn it on yourself to send screenshots there.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2824,7 +2824,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "label": "Also send snippets of recalled memories so the decision model can drop the ones that do not help",
-    "description": "When the assistant asks its own memory a question, the entries closest in wording come back. This also sends each one's id and the first 200 characters of its text to the decision model, which then says which ones to keep. It can only remove them, never add one or reorder them, and if it is slow or unreachable they all come back as before. Passwords and keys are replaced before anything is sent. Off until you turn it on, even if the switch above is already on."
+    "description": "Sends the decision model the question the assistant asks its own memory, and the id and the first 200 characters of the text of each shortlisted entry. The decision model then says which ones to keep. It can only remove them, never add one or reorder them, and if it is slow or unreachable they all come back as before. If the browser's run check is on (off by default; see Browser steps), it also sends the short notes the browser kept about a site with the browser's later requests on that site. Off until you turn it on, even with Decisions on."
   },
   {
     "id": "developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls",
@@ -2836,7 +2836,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "label": "Also send sub-agent tasks so the decision model can pick their model",
-    "description": "A sub-agent started without a model has its task sent to the decision model, which picks one. A task that matches a known key or token pattern is not sent."
+    "description": "Lets the decision model read the task of a sub-agent started without a model, and pick a model for it. A task that matches a known key or token pattern is not sent."
   },
   {
     "id": "developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction",
@@ -2848,7 +2848,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "label": "Also send the conversation and tool-call inputs so the decision model can score compaction",
-    "description": "Every time context fills up and Kiro Crew compacts a session automatically, this sends that conversation and the inputs of the tool calls in it to the decision model, and asks which ones would have been worth keeping. Tool OUTPUT is never sent, only how many characters it was. Passwords and keys are replaced before anything is sent. It is a measurement: the compaction happens exactly as it does now whatever the decision model answers, and the answer appears as one line on the compaction notice. It is wider than sending one tool call's arguments (a whole session's conversation goes, not one call), so it is off until you turn it on, whatever else you have already agreed to."
+    "description": "Sends the decision model a session's conversation, and the titles and inputs of its tool calls, every time context fills up and Kiro Crew compacts the session automatically, and asks which calls would have been worth keeping. Tool OUTPUT is never sent, only how many characters it was. It is a measurement: the compaction happens exactly as it does now whatever the decision model answers, and the answer appears as one line on the compaction notice. A whole session's conversation goes, so it is off until you turn it on, whatever else you have already agreed to."
+  },
+  {
+    "id": "developer.also-send-what-a-watching-loop-has-found",
+    "labelKey": "pages.developer.featurePreviewsTab.decisions_nudge_evidence",
+    "tab": "developer",
+    "params": {
+      "sub": "feature-previews"
+    },
+    "type": "toggle",
+    "occurrence": 1,
+    "settingId": "developer.also-send-what-a-watching-loop-has-found",
+    "label": "Also send what a loop reads from the session or pull request it watches",
+    "description": "Lets what a watching loop reads go to the decision model, or to your model provider where that one decides. Your model provider can decide for a loop with its own wake or quiet conditions without this."
   },
   {
     "id": "developer.app-browser-access",
@@ -2990,7 +3003,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Earlier conversation one decision may carry, in characters",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_history_label",
     "description": "A larger number sends more of the conversation off this machine.",
-    "hint": "Earlier messages of yours and of the agent go with the question, newest first, up to this many characters. Tool output is never sent. Zero sends the message on its own, which is what the main decision model switch was agreed for, so a larger number sends more off the machine.",
+    "hint": "Earlier messages of yours and of the agent go with the question, newest first, up to this many characters. With a message you send into a running turn, that turn's lines as the chat shows them go too, its tool call titles included. Tool output is never sent. Zero sends the message on its own, which is what the main decision model switch was agreed for, so a larger number sends more off the machine.",
     "tab": "developer",
     "type": "input",
     "occurrence": 1,
@@ -3137,9 +3150,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
   },
   {
     "id": "developer.model-for-the-small-model-judge",
-    "label": "Model for the small-model judge",
+    "label": "Model at your model provider",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_judge_model",
-    "hint": "Only used when the judge above is the small model. Leave it on the judge agent's own model unless you want a cheaper one.",
+    "hint": "Only used when your model provider decides. Leave it on the default unless you want a cheaper one.",
     "tab": "developer",
     "type": "select",
     "occurrence": 1,
@@ -3274,7 +3287,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
   },
   {
     "id": "developer.which-judge-answers",
-    "label": "Which judge answers",
+    "label": "Who decides whether to wake",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_judge_provider",
     "tab": "developer",
     "type": "select",
@@ -3773,6 +3786,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "settingId": "display.show-tray-icon"
+  },
+  {
+    "id": "general.start-in-focus-mode",
+    "label": "Start in Focus Mode",
+    "labelKey": "pages.settings.displayPanel.focus_mode_default",
+    "hint": "Hides the top bar and nav rail until the pointer reaches the window edge. The top bar's Focus mode button brings them back until the next reload. Applies from the next load. Not on a phone or touch screen.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "dashboard.focus_mode_default"
   },
   {
     "id": "general.touch-screen-layout",

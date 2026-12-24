@@ -394,6 +394,56 @@ def test_a_launch_on_one_saved_profile_is_recognised(argv: list[str], expected: 
     assert tab_tenancy.saved_profile_launch(argv) is expected
 
 
+@pytest.mark.parametrize(
+    "launcher",
+    [
+        "chrome-devtools-mcp",
+        "npx -y -w web chrome-devtools-mcp@latest",
+        "npx -p chrome-devtools-mcp@latest -w web chrome-devtools-mcp",
+        "npm exec -w web -- chrome-devtools-mcp",
+        "npm exec chrome-devtools-mcp -w web --",
+        "pnpm -w dlx chrome-devtools-mcp",
+        "yarn dlx -p chrome-devtools-mcp chrome-devtools-mcp",
+        "bunx --isolated chrome-devtools-mcp",
+        "uvx some-proxy -u http://127.0.0.1:1 -- npx chrome-devtools-mcp",
+        "cmd /c npx -w web chrome-devtools-mcp",
+        "node --isolated C:\\x\\chrome-devtools-mcp\\bin\\chrome-devtools-mcp.js",
+    ],
+)
+@pytest.mark.parametrize("one_string", [False, True])
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ("", True),
+        ("--no-page-id-routing", True),
+        ("--userDataDir=/p", True),
+        ("--userDataDir /p", True),
+        ("--isolated=false", True),
+        ("--isolated false", True),
+        ("--isolated", False),
+        ("--isolated true", False),
+        ("--browserUrl=http://127.0.0.1:9222", False),
+        ("--browserUrl http://127.0.0.1:9222", False),
+        ("-w ws://127.0.0.1:9222/x", False),
+        ("--autoConnect", False),
+    ],
+)
+def test_only_the_browser_servers_own_options_are_read(
+    launcher: str, one_string: bool, options: str, expected: bool
+) -> None:
+    """A launcher's ``-w`` is a workspace, not a browser address."""
+    line = f"{launcher} {options}"
+    argv = ["sh", "-c", f"exec {line}"] if one_string else line.split()
+    assert tab_tenancy.saved_profile_launch(argv) is expected
+
+
+@pytest.mark.parametrize("npm", ["npm", "/usr/bin/npm", "C:\\nodejs\\npm.cmd"])
+@pytest.mark.parametrize("options", ["--isolated", "-w web", "--browserUrl=http://127.0.0.1:1"])
+def test_npm_keeps_every_option_when_no_double_dash_is_there(npm: str, options: str) -> None:
+    argv = [npm, "exec", "chrome-devtools-mcp", *options.split()]
+    assert tab_tenancy.saved_profile_launch(argv) is True
+
+
 @pytest.mark.asyncio
 async def test_a_browser_on_one_saved_profile_stays_shared(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

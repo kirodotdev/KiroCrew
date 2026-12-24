@@ -611,6 +611,19 @@ def _pidfd_signal_pinned(pid: int, start_id: str, sig: int) -> bool | None:
             os.close(fd)
 
 
+def signal_pid_pinned(pid: int, start_id: str, sig: int) -> bool | None:
+    """Send one *sig* to *pid* while a pidfd pins it as the process *start_id* names.
+
+    For a caller that owns its own wait between signals (a service stop that gives a
+    gateway its shutdown budget, then SIGKILL), which :func:`terminate_pids_pinned`
+    bundles. True when delivered, None when the target is gone or is another process
+    now, False when refused or when the host has no pidfd (every host but Linux).
+    """
+    if type(pid) is not int or pid <= 1 or pid == os.getpid() or not start_id:
+        return False
+    return _pidfd_signal_pinned(pid, start_id, sig)
+
+
 def terminate_pids_pinned(
     targets: list[tuple[int, str]],
     *,

@@ -1194,12 +1194,15 @@ async def test_a_late_popup_from_chat_as_click_is_never_claimed_by_chat_b(
 
 
 class _LongTitledPopupSupervisor(_PopupSupervisor):
-    """A popup whose page picked a URL and title far longer than any real one."""
+    """A popup whose page picked its URL and title, by default far longer than any real one."""
+
+    popup_url = "https://P1/" + "a" * 50_000
+    popup_title = "t" * 50_000
 
     async def call(self, helper: str, **kwargs: Any) -> Any:
         if helper == "current_tab" and self.current == "P1":
             self.calls.append((helper, kwargs))
-            return {"targetId": "P1", "url": "https://P1/" + "a" * 50_000, "title": "t" * 50_000}
+            return {"targetId": "P1", "url": self.popup_url, "title": self.popup_title}
         return await super().call(helper, **kwargs)
 
 
@@ -1216,6 +1219,71 @@ async def test_a_popups_url_and_title_are_capped_before_they_reach_the_answer(
     popup = (await _op("chat-a"))["result"]["popup"]
     assert popup["url"] == ("https://P1/" + "a" * 50_000)[: mod.POPUP_URL_CAP]
     assert popup["title"] == "t" * mod.POPUP_TITLE_CAP
+
+
+_CODED_URL = "https://h.example/cb;jsessionid=J/k%3Fcode%3D1?code=2#x"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("args", "url", "titled"),
+    [
+        ({"format": "html"}, "https://h.example/cb/k%3F", False),
+        ({"format": "html", "ref": "e1"}, "https://h.example/cb/k%3F", False),
+        ({}, _CODED_URL, True),
+    ],
+)
+async def test_a_popup_notice_on_an_html_read_has_a_cut_address_and_no_title(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Any], url: str, titled: bool
+) -> None:
+    """The title is page text and the address can carry a code; a text read keeps both."""
+    sup = _LongTitledPopupSupervisor()
+    sup.popup_url, sup.popup_title = _CODED_URL, "Code 123456"
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    await _op("chat-a")
+    sup.open_popup("P1", "T1")
+
+    async def _read(op: str, given: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        return {"ok": True, "content": ""}
+
+    monkeypatch.setattr(harness_ops, "run_op", _read)
+    answer = await _op("chat-a", "read", **args)
+    # A ref read while the move is unreported is refused; the notice rides on both.
+    if "ref" in args:
+        assert answer["ok"] is False and answer["code"] == "popup_opened"
+        popup = answer["popup"]
+    else:
+        popup = answer["result"]["popup"]
+    assert popup["target_id"] == "P1" and popup["url"] == url
+    assert popup.get("title") == ("Code 123456" if titled else None)
+
+
+_CUT_IN_USER = ("https://" + "s" * 3000 + "@h.example/cb")[: mod.POPUP_URL_CAP]
+
+
+@pytest.mark.parametrize("take", [True, False], ids=["bot", "app"])
+@pytest.mark.parametrize(
+    "answer", [{"ok": True}, harness_ops.refusal("popup_opened", "x")], ids=["ok", "refused"]
+)
+@pytest.mark.parametrize(
+    ("stored", "html", "shown"),
+    [
+        (_CUT_IN_USER, True, None),
+        (_CODED_URL, True, "https://h.example/cb/k%3F"),
+        (_CUT_IN_USER, False, _CUT_IN_USER),
+    ],
+    ids=["html-at-cap", "html-coded", "text-at-cap"],
+)
+def test_an_html_popup_notice_leaves_out_an_address_cut_at_the_cap(
+    take: bool, answer: dict[str, Any], stored: str, html: bool, shown: str | None
+) -> None:
+    """At the cap the cut may end in the user part, which would parse as the host."""
+    hub = hub_mod.get_live_hub()
+    hub.note_tab_moved("k", {"popup": {"target_id": "P1", "url": stored, "title": "T"}})
+    popup = mod._with_tab_move(hub, "k", answer, take=take, html=html)["popup"]
+    assert popup.get("url") == shown
+    assert popup.get("title") == (None if html else "T")
 
 
 @pytest.mark.asyncio

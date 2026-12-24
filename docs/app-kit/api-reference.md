@@ -3026,8 +3026,12 @@ app that runs pods for checkouts of its own, so your app never mints a pod crede
 itself.
 Declare [`permissions.pods`](manifest-reference.md) as `true`; the trust prompt and the
 CLI's install summary show it, an update that adds it waits for the owner's approval on
-your app's page, and `ctx.pods` is `None` without it. Every call checks the declaration,
-the owner's approval and the owner's enable again. It is the Gateway's only: your backend
+your app's page, and `ctx.pods` is `None` without it. On a Linux host without systemd the
+same permission also covers `ctx.pods.cli` (level 107): listing pods, reading any pod's
+status and logs, starting a pod for a checkout you name, and restarting and deleting a
+pod pinned to the checkout you name; an approval given before level 107 does not, so those calls refuse with
+`not_approved` until the owner approves it again on your app's page, while the reads go
+on. Every call checks the declaration, the owner's approval and the owner's enable again. It is the Gateway's only: your backend
 SDK has no pod name.
 
 ```python
@@ -3044,7 +3048,7 @@ async def pod_status(ctx, pod, checkout):
 
 | Method | Returns | Description |
 |---|---|---|
-| `await api(name, method, path, body=None, *, expected_checkout)` | `PodApiAnswer(status, body)` | Sends one read to pod *name*'s API and returns its HTTP status and body text, a non-2xx answer included. *method* is exactly `"GET"` or `"HEAD"`; both reach the pod as `GET`, and a `HEAD` answer has an empty body: a write would act as the pod's owner over the whole pod (its config, its files, the MCP servers and hooks it starts), so writes have no seam and no write switch, and the owner keeps `kirocrew pod api --allow-write`. Leave *body* `None`: a read with a body is refused. No header of yours is sent. *path* is rooted under `/api` as `kirocrew pod api` roots it, and a `token` query parameter is refused, as is a route that mints, returns or manages a credential (a sign-in link, an invite, a secret, a terminal, a cron job) and a read whose answer no redaction can bound (a file's content, a channel's stored credential, an MCP server's stored values, the config's env maps). The Gateway mints the pod's credential, spends it on this one request over the pod's private socket and drops it, and the answer never carries it. Like every text the Gateway hands your app, the answer passes its credential redaction first. The whole answer must arrive within 60 seconds, so a route that streams (`/api/stream`, an events or log stream) cannot be read here: it raises `ctx.pods.Failed` |
+| `await api(name, method, path, body=None, *, expected_checkout)` | `PodApiAnswer(status, body)` | Sends one request to pod *name*'s API and returns its HTTP status and body text, a non-2xx answer included. *method* is exactly one of `"GET"`, `"HEAD"`, `"POST"`, `"PUT"`, `"PATCH"` or `"DELETE"`. Both reads reach the pod as `GET`, a `HEAD` answer has an empty body, and a read with a *body* is refused. A write is sent as named, with *body* (JSON text, or `None`) as its JSON body, and acts as the pod's owner, only to drive the pod's chats: `POST /api/chat` (`message`, `slot`; sent with `ws=1`, `launch_origin: "software"`, `turn_origin: "agent"` and a fresh `meta.sendId`, so the answer is its receipt and the pod's open tabs show the message; a new `slot` key opens the chat), `PATCH /api/chat/slots/{slot}/title` (`title`) and `POST /api/chat/mode` (`mode`, required, one of `normal`, `trust_reads`, `trust` or `yolo`; `slot`) and `POST /api/chat/yolo-scope` (`scope`, only `gateway`: YOLO for the whole pod, which `/api/chat/mode` refuses with `yolo_off` while YOLO is off in the pod's Settings). The path must be exactly that (no query, no other spelling) and the body a JSON object of strings naming only those fields; any other write or field is refused as `"write_not_allowed"`: a pod runs with its owner's home. A message that opens with `/` (a slash command) or `@` (a saved prompt) is refused too, and so is a message to a pod whose gateway is older than 0.15.0 or does not say its version: such a pod would run it with a person's rights or read a picture it names. Writes need level 106: read `ctx.sdk_level` first, since an older host refuses every write as `"write_not_allowed"`; reads need level 79. Approving `permissions.pods` is the owner's one consent; no click per write follows. No header of yours is sent. *path* is rooted under `/api` as `kirocrew pod api` roots it, and a `token` query parameter is refused, as is a route that mints, returns or manages a credential (a sign-in link, an invite, a secret, a terminal, a cron job) and a read whose answer no redaction can bound (a file's content, a channel's stored credential, an MCP server's stored values, the config's env maps). The Gateway mints the pod's credential, spends it on this one request over the pod's private socket and drops it, and the answer never carries it. Like every text the Gateway hands your app, the answer passes its credential redaction first. The whole answer must arrive within 60 seconds, so a route that streams (`/api/stream`, an events or log stream) cannot be read here: it raises `ctx.pods.Failed` |
 | `await mint_token(name, *, expected_checkout, request)` | `PodSignIn(token, base_url)` | For the machine owner alone: a two-hour sign-in token for pod *name* and its URL, to hand back in the one response to *request*, the dashboard request your app's route is answering. The Gateway runs the owner gate on *request* itself; a request with an app's token, a Shared Crew teammate's and a missing one are refused. The pod must answer within 60 seconds, or the call raises `ctx.pods.Failed`. Never store or log the token |
 
 Both act only on a pod pinned to *expected_checkout*, the absolute real path of the
@@ -3060,8 +3064,9 @@ never a link to it.
 
 A refused call raises `ctx.pods.Refused` (a `PermissionError`) with nothing sent or
 minted, with `code` `"checkout_mismatch"` (the pod is pinned elsewhere, or its pin is
-absent or unreadable), `"invalid_argument"` (a read with a body among them),
-`"write_not_allowed"` (any method but exactly `"GET"` or `"HEAD"`: no case folding),
+absent or unreadable), `"invalid_argument"` (a read with a body, or a write body that
+is not text, among them), `"write_not_allowed"` (any method but exactly one of the six
+above, no case folding; or a write that does not only drive the pod's chats),
 `"credential_route"` (the route mints, returns or manages a credential, or reads a file,
 a stored credential or the config's env maps, which only the owner reaches, through
 `kirocrew pod api`), `"ownership_unproven"` (the Gateway could not prove which process holds the pod's port),

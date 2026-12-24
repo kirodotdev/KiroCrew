@@ -100,10 +100,12 @@ def _without_resaved_seed_asks(
     others = project_settings_hold(work_dir, local_is_crews=True, tiers_out=hold.tiers)
     kept = {rule for kind, rule in others.restrictions if kind == "ask"}
     try:
-        own = (
-            set(session._claude_credential_ask_rules()),
-            set(file_asks._claude_write_ask_rules()),
-        )
+        credential = set(session._claude_credential_ask_rules())
+        write = set(file_asks._claude_write_ask_rules())
+        # Only what *settings* carries: a rule whose pair is absent there repeats nothing.
+        asks = (settings.get("permissions") or {}).get("ask") or ()
+        carried = (credential | write).intersection(asks)
+        own = (credential, write, file_asks._respelled_home_asks(carried))
     except (OSError, RuntimeError, ValueError):
         return settings
     fitted = copy.deepcopy(settings)

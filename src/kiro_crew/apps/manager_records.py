@@ -1109,6 +1109,11 @@ def _import_app_tree_grants_locked() -> None:
         # the owner's (a built-in's start carries the stored one, ``builtin_approved_grants``).
         never_carried = (*_OWNER_APPROVED_FAMILIES, UNATTENDED)
         grants = {**grants, **{family: [] for family in never_carried}}
+        # Nor the pods lifecycle entry: no build wrote it to an app tree, and the
+        # owner approves it only where its trust card or the app's page named it.
+        from kiro_crew.apps.pods_grant import without_unshown_lifecycle  # noqa: PLC0415
+
+        grants = without_unshown_lifecycle(grants, None)
         protected_app_state.write_grants_text_locked(name, _approved_grants_text(grants))
     protected_app_state.mark_grants_imported()
 
@@ -1333,14 +1338,25 @@ def _card_approved_agent_tools(name: str, declared: Any, consent: Any) -> list[s
     ]
 
 
-def _consented_grant_entries(permissions: Any) -> dict[str, list[str]]:
+def _consented_grant_entries(permissions: Any, shown: Any = None) -> dict[str, list[str]]:
     """What an install or a first registration approves: the declared entries, less
-    every :data:`_OWNER_APPROVED_FAMILIES` family, which starts empty."""
+    every :data:`_OWNER_APPROVED_FAMILIES` family, which starts empty.
+
+    The ``pods`` lifecycle entry (``pods_grant.LIFECYCLE_ENTRY``) is approved only when
+    *shown*, the entries the owner's trust card listed and sent back, names it: a CLI
+    install, a registration and a card rendered by a dashboard from before the entry
+    show no text naming start, restart and delete, so it waits on the app's page.
+    """
+    from kiro_crew.apps.pods_grant import without_unshown_lifecycle  # noqa: PLC0415
+
     declared = _declared_grant_entries(permissions)
-    return {
-        family: [] if family in _OWNER_APPROVED_FAMILIES else entries
-        for family, entries in declared.items()
-    }
+    return without_unshown_lifecycle(
+        {
+            family: [] if family in _OWNER_APPROVED_FAMILIES else entries
+            for family, entries in declared.items()
+        },
+        shown,
+    )
 
 
 def _approved_grants_after_manifest_change(
@@ -1392,7 +1408,10 @@ def _held_back_entries(
         # One set per family: a link-preview provider may list any number of hosts.
         granted = set(approved[family]) if family in approved else None
         held[family] = [] if granted is None else [e for e in declared[family] if e not in granted]
-    return held
+    # The pods lifecycle entry waits only where ``ctx.pods.cli`` can run.
+    from kiro_crew.apps.pods_grant import without_unneeded_lifecycle  # noqa: PLC0415
+
+    return without_unneeded_lifecycle(held)
 
 
 def _widening_entries(
