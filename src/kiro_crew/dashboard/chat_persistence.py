@@ -58,6 +58,7 @@ from kiro_crew.chat_attachments import (  # noqa: F401
     persist_inline_images,
     same_text_modulo_images,
 )
+from kiro_crew.chat_names import ClearedName  # noqa: F401 -- read by slot_builders
 from kiro_crew.config.loader import (  # noqa: F401
     AUTOCOMPACT_PCT_MAX,
     AUTOCOMPACT_PCT_MIN,

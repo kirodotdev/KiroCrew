@@ -46,6 +46,7 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 
+from kiro_crew.chat_names import ClearedName
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.cron_service.model import CREW_API_TAG_PREFIX
 from kiro_crew.dashboard import local_authorization
@@ -474,10 +475,10 @@ async def _turn(
             raise Refusal(429, "concurrency_limit", "too many sessions are live")
         suffix = response_id.removeprefix("resp_")
         if grant is None:
-            slot = state.get_or_create_slot("resp-" + suffix)
+            slot = state.get_or_create_slot(ClearedName("resp-" + suffix))
         else:
             slot = state.get_or_create_slot(
-                GRANT_SLOT_PREFIX + suffix,
+                ClearedName(GRANT_SLOT_PREFIX + suffix),
                 app=grant.claim,
                 memory_mode=session_memory_mode(grant.memory),
             )

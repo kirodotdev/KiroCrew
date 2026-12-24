@@ -5,10 +5,12 @@ manual Update path handles widening in two ways of its own: added
 ``permissions.api`` / ``permissions.events`` entries are held back until the
 owner approves them, and an added ``permissions.sessionApproval`` turns the app
 off until it is re-enabled. Every other permission takes effect with the new
-manifest. An update nobody pressed has no consent moment at all, so the
-automatic path refuses any widening before files move and posts a note instead.
+manifest, and so does the manifest's ``desktop`` block (the windows and global
+shortcuts the desktop shell hosts). An update nobody pressed has no consent
+moment at all, so the automatic path refuses any widening before files move and
+posts a note instead.
 
-Pure functions over manifest permissions, so the refusal can be computed both
+Pure functions over manifest permissions and the ``desktop`` block, so the refusal can be computed both
 before a registry clone (from the prefetched manifest, to skip work that would
 be thrown away) and again inside ``update_app`` (from the copied manifest,
 which is the one that would actually run).
@@ -23,6 +25,14 @@ from typing import Any, Iterator
 from kiro_crew.apps.browser_recipes import GRANT_FAMILY as RECIPE_FAMILY
 from kiro_crew.apps.browser_recipes import browser_recipe_grant_entries
 from kiro_crew.apps.chat_launch import ChatLaunch, parse_chat_launch
+from kiro_crew.apps.desktop_manifest import (
+    _SAME_KEY,
+    SHORTCUT_PLATFORMS,
+    DesktopConfig,
+    DesktopShortcut,
+    DesktopWindow,
+    canonical_accelerator,
+)
 
 #: Error code an update refused for new consent answers with. The automatic
 #: updater keys its needs-consent note on it; the route returns it unchanged.
@@ -174,6 +184,57 @@ def widened_permissions(old: Any, new: Any) -> list[str]:
         if new_rank is None or old_rank is None or new_rank > old_rank:
             widened.append("memory")
     return widened
+
+
+def _chords(shortcut: DesktopShortcut) -> tuple[str, ...]:
+    """The keys *shortcut* defaults to on each platform, two spellings of one chord alike.
+
+    Spellings overlap per platform (on macOS ``CommandOrControl``, ``Command`` and
+    ``Super`` are all Cmd), so each default is reduced to the keys it presses there.
+    """
+    chords: list[str] = []
+    for platform in SHORTCUT_PLATFORMS:
+        chord = shortcut.default_for(platform)
+        canonical = canonical_accelerator(chord)[0]
+        if canonical:
+            *mods, key = canonical.split("+")
+            same = _SAME_KEY[0 if platform == "macos" else 1]
+            chord = "+".join([*sorted({same.get(m, m) for m in mods}), key])
+        chords.append(chord)
+    return tuple(chords)
+
+
+def widened_desktop(old: DesktopConfig | None, new: DesktopConfig) -> list[str]:
+    """``["desktop"]`` when *new* asks the desktop shell for more than *old* did, else ``[]``.
+
+    The manifest's ``desktop`` block sits beside ``permissions``, and the trust prompt
+    shows its windows with the grants: they run the app's own code on the desktop,
+    over every other program. So the block widens when a window is added, changes
+    ``kind``, turns ``openOnEnable`` on or starts to span every display, and when a
+    shortcut is added or the chord it defaults to changes on any platform (the shell
+    holds a chord away from every other program). A window's size, position and
+    other panel styling are not compared, so a restyled window still updates on its
+    own, and so does a block that only drops or narrows what it asked for. ``None``
+    for *old* means the installed manifest could not be read, so every window and
+    shortcut *new* declares counts as added.
+    """
+    old_windows = {} if old is None else {w.id: w for w in old.windows}
+    old_chords = {} if old is None else {s.id: _chords(s) for s in old.shortcuts}
+
+    def _asks_more(window: DesktopWindow) -> bool:
+        before = old_windows.get(window.id)
+        return (
+            before is None
+            or window.kind != before.kind
+            or (window.openOnEnable and not before.openOnEnable)
+            or (window.displays == "all" and before.displays != "all")
+        )
+
+    if any(_asks_more(w) for w in new.windows) or any(
+        old_chords.get(s.id) != _chords(s) for s in new.shortcuts
+    ):
+        return ["desktop"]
+    return []
 
 
 #: The refusal for an automatic update whose installed manifest cannot be read.

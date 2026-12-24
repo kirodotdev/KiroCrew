@@ -706,6 +706,27 @@ class TestServerAppliers:
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.command_bar_enabled"})))
         state.push_refresh.assert_called_once_with("config")
 
+    @pytest.mark.parametrize(
+        "key", ["decisions.bucket", "decisions.nudge_wake.provider", "decisions.provider.endpoint"]
+    )
+    def test_a_decisions_setting_change_tells_every_dashboard_to_refresh(self, key: str) -> None:
+        """A share, a judge or an address set outside the card reaches its lines.
+
+        They are written from reads that never go stale on their own. An unrelated write
+        pushes nothing.
+        """
+        state = SimpleNamespace(
+            workflow_service=None, channel_manager=None, push_refresh=MagicMock()
+        )
+        sub = self._register(state)["decisions.card"]
+        assert sub.prefixes == ("decisions",)
+        apply = sub.callback()
+        cfg = KiroCrewConfig()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"agent.model"})))
+        state.push_refresh.assert_not_called()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({key})))
+        state.push_refresh.assert_called_once_with("decisions")
+
     @pytest.mark.parametrize("key", ["agent.sandbox", "agent.sandbox_allow_unsandboxed_exec"])
     def test_a_sandbox_setting_change_tells_every_dashboard_to_refresh(self, key: str) -> None:
         """A saved sandbox setting reaches the Security page's Process Sandbox row.

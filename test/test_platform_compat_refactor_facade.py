@@ -99,6 +99,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         "flock_exclusive",
         "open_lock_file",
         "open_create_or_existing",
+        "open_past_sharing_hold",
         "acquire_lock",
         "release_lock",
         "try_acquire_lock",
@@ -349,7 +350,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         pgroup_exists _raise_taskkill_error kill_pid kill_process_group _killpg kill_process_tree
         kill_process_tree_pinned pin_windows_process_tree _pin_windows_tree_root kill_pid_pinned
         _pidfd_signal_pinned terminate_pids_pinned kill_pid_async
-        kill_process_tree_async _signal_pinned_pid terminate_popen_tree_pinned
+        kill_process_tree_async _signal_pinned_pid signal_pid_pinned terminate_popen_tree_pinned
         REAP_TIMEOUT_SECS _shares_own_process_group kill_popen_tree kill_and_reap
         _run_cleanup_shielded _isolated_group_of_live_child _discard_output_until_exit
         terminate_and_reap terminate_and_reap_sync _end_windows_tree_survivors
@@ -507,6 +508,7 @@ _SEAM_IMPORTS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     (_LOCK, "_win_acquire_blocking._try_once"): (_PC, ("msvcrt",)),
     (_LOCK, "acquire_lock"): (_PC, ("IS_POSIX", "fcntl", "time")),
     (_LOCK, "file_lock"): (_PC, ("IS_POSIX", "fcntl", "msvcrt", "time")),
+    (_LOCK, "open_past_sharing_hold"): (_PC, ("IS_WINDOWS",)),
     (_LOCK, "release_lock"): (_PC, ("IS_POSIX", "fcntl", "msvcrt")),
     (_LOCK, "try_acquire_lock_or_raise"): (_PC, ("IS_POSIX", "fcntl", "msvcrt")),
     (_OWNER, "_process_token_sid"): (_PC, ("IS_POSIX",)),

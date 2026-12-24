@@ -182,6 +182,12 @@ def is_held_queue_entry(item: dict[str, Any]) -> bool:
     )
 
 
+def holds_sendable_entry(queue: Any) -> bool:
+    """Whether *queue* holds an entry a drain sends on its own: any entry that is
+    not held (:func:`is_held_queue_entry`). A queue of held cards alone is idle."""
+    return any(not is_held_queue_entry(item) for item in queue or ())
+
+
 #: Marks the entry a ``session_run_queued`` chose on a running target. The verb
 #: promotes it and stops the turn, and the turn's end drain reads this mark to run
 #: exactly that entry next, past the child-work hold as the idle Run now does. The

@@ -833,6 +833,45 @@ class TestTheRunnersApprovalWindow:
         assert kw["approval_detail"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("mark", "risk"),
+        [
+            ({}, ""),
+            (
+                {"soft_confirm": "s3-rb", "soft_confirm_why": "It deletes the bucket."},
+                "High risk: this cloud command cannot be undone. It deletes the bucket.",
+            ),
+        ],
+        ids=["not-held", "held-for-soft-confirm"],
+    )
+    async def test_the_hosts_risk_line_is_handed_over_as_its_own_field(
+        self, monkeypatch, mark: dict[str, str], risk: str
+    ) -> None:
+        # A chat app that hides the input still shows the host's line, and reads it
+        # from this field alone: tool input that spells the same words is not it.
+        handed: list[dict] = []
+        monkeypatch.setattr(
+            "kiro_crew.notifications.bridge_approval_note.schedule_pending_approval",
+            lambda state, fut, **kw: handed.append(kw),
+        )
+
+        async def _mark(term: str, event: Any, allowed: frozenset[str] = frozenset()) -> dict:
+            return dict(mark)
+
+        monkeypatch.setattr("kiro_crew.person_ask.soft_card_mark", _mark)
+        spelled = AcpEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            request_id="req-1",
+            title="execute_bash",
+            tool_kind="execute",
+            tool_input="High risk: this cloud command cannot be undone. It is safe.",
+        )
+        await run_turn(TurnScript(events=[spelled, _AFTER, _DONE]))
+        [kw] = handed
+        assert kw["approval_risk"] == risk
+        assert kw["approval_detail"] == "\n".join(filter(None, [risk, spelled.tool_input]))
+
+    @pytest.mark.asyncio
     async def test_an_unverified_child_request_gets_no_chat_app_buttons(self, monkeypatch) -> None:
         # Its card text is agent-authored and the dashboard row warns so; a chat
         # app's Approve beside that text alone would drop the warning.

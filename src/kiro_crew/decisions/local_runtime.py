@@ -287,6 +287,8 @@ class LocalModelRuntime:
         self._lock = threading.Lock()
         self._run: _Run | None = None
         self._status = _Status()
+        #: Called from the worker's thread when the server starts or stops answering.
+        self.on_serving_change: Callable[[], None] | None = None
         #: Held by the worker using a preset's files; see the module docstring.
         self._writers: dict[str, threading.Lock] = {}
 
@@ -417,9 +419,13 @@ class LocalModelRuntime:
         with self._lock:
             if self._run is not run:
                 return False
+            served = self._status.state == STATE_RUNNING
             for key, value in changes.items():
                 setattr(self._status, key, value)
-            return True
+            turned = served != (self._status.state == STATE_RUNNING)
+        if turned and self.on_serving_change is not None:
+            self.on_serving_change()
+        return True
 
     def _fail(self, run: _Run, message: str) -> None:
         logger.warning(
@@ -908,8 +914,9 @@ def get_runtime() -> LocalModelRuntime:
         return _RUNTIME
 
 
-def resume_configured() -> str:
+def resume_configured(on_serving_change: Callable[[], None] | None = None) -> str:
     """Start the preset ``decisions.provider`` names, if it names one; its id or "".
+    *on_serving_change* is kept for every later run too, one the owner picks included.
 
     Called at gateway start, off the event loop. A preset whose download or
     install was interrupted resumes from where the receipt left it. Nothing runs
@@ -920,6 +927,7 @@ def resume_configured() -> str:
     switch is deliberately not consulted: with it off nothing is sent anyway, and
     the preset must be running for the send path to read it as local at all.
     """
+    get_runtime().on_serving_change = on_serving_change
     cfg = live.snapshot() or KiroCrewConfig.load()
     endpoint = gate.configured_endpoint(cfg)
     provider = getattr(getattr(cfg, "decisions", None), "provider", None)

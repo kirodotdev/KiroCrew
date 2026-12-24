@@ -85,6 +85,7 @@ Type: `pending`, `allowed`, `denied`, `expired`.
 | `tags` | array of string | no |  |
 | `version` | integer | yes |  |
 | `content` | string | no | Returned only when reading a single artifact. |
+| `content_token` | string | no | Names the current content. Returned with a read of the current content, a create and a change of content; never for an artifact linked to a file. Send it back as expected_token. |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 | `updated_at` | [Timestamp](schemas.md#timestamp) | no | Unix seconds. |
 
@@ -637,13 +638,33 @@ The filtered list, newest first by default. first_id and last_id name the first 
 | `has_more` | boolean | yes |  |
 | `instances` | array of [ChatInstance](schemas.md#chatinstance) | yes |  |
 
+## ChatMessage
+
+What became of a message sent to a chat. Amendment, 2026-12-23, proposed.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. |
+| `object` | `chat.message` | yes |  |
+| `chat` | string | yes | The chat the message was sent to. |
+| `status` | string | yes | An open set; a client reads a value it does not know as accepted. started: a turn opened for the message. steered: it joined the running turn; outside a Bot's own chat, an approval that turn was waiting on is declined. In a Bot's own chat that turn is stopped when its agent does not confirm the message within 3 seconds, and the next turn takes it. queued: it waits in the chat's queue for a later turn, whether or not a turn runs now. no_turn: it is settled and no turn will ever open for it, such as /clear answered by Kiro Crew itself, a turn that failed before it started, or a chat that refused to run it. Kiro Crew's own answer is in the chat's items; the error of the other two is only in the chat's own record in the dashboard. Do not send the message again for it. accepted: it was taken, and no turn is confirmed to have opened for it; one can still open. response_id is then null: wait on the chat's stream for the turn whose crew.message_ids hold id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. The status is what was true when the gateway looked at the chat, right after its last save of the message; the chat's stream and items tell what happens later. |
+| `response_id` | string or null | yes | The turn the message started or joined, the id in response.created of GET /v1/crew/chats/{chat_id}/stream; null when no turn is known. |
+
+## ChatMessageRequest
+
+The message to send. Amendment, 2026-12-23, proposed.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | string | yes | The message, as typed in the dashboard. Not only white space. |
+
 ## ChatSummary
 
 One of the user's chats, metadata only: never a message, a preview, an option, a tool's label or input, a path or a file (amendment, 2026-12-06, proposed).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it. |
+| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events and the machine owner's routes under /v1/crew/chats/{chat_id} accept it. |
 | `object` | `chat` | yes |  |
 | `instance` | string | yes | The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances. |
 | `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet. |
@@ -655,6 +676,16 @@ One of the user's chats, metadata only: never a message, a preview, an option, a
 | `last_activity_at` | [Timestamp](schemas.md#timestamp) or null | yes |  |
 | `status` | string | yes | An open set; a client reads a value it does not know as idle. needs_approval: a tool call waits for the user's answer. needs_input: the agent asked a question. needs_choice: the agent's reply ends with options. running: a turn runs. idle: none of these. When more than one holds, the first in this order. |
 | `last_speaker` | `user`, `agent`, `null` | yes | Who wrote the newest message of the chat's conversation; null before either did. |
+| `crew` | [ChatSummaryCrew](schemas.md#chatsummarycrew) | no |  |
+
+## ChatSummaryCrew
+
+Amendment, 2026-12-23, proposed: filled only for the machine owner in the answer of PATCH /v1/crew/chats/{chat_id}. No other route gives it, the chat list included.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `llm` | string | yes | The language model the chat is set to, as its agent engine names it; an empty string when the chat follows the default. |
+| `deferred` | boolean | yes | True while a running turn still uses the language model it started with; `llm` starts with the next turn. |
 
 ## Comment
 
@@ -840,7 +871,7 @@ Rule: support what can be done; refuse with 400 what would change what runs or w
 | `conversation` | string | no | Omit to create a new conversation. |
 | `previous_response_id` | string | no | Either this or conversation; if both are given they must point to the same conversation, else 400. |
 | `stream` | boolean (default `false`) | no |  |
-| `background` | boolean (default `false`) | no | Returns queued at once. A background run started by a delegated credential holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified. |
+| `background` | boolean (default `false`) | no | Returns queued at once. A run started by a delegated credential, background or not, holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified. |
 | `metadata` | [Metadata](schemas.md#metadata) | no | At most 16 pairs; keys up to 64 characters, values up to 512 (same as OpenAI). |
 | `tools` | array of [Tool](schemas.md#tool) | no | Without it, every tool in the consented manifest is used. `web_search`, `file_search`, `code_interpreter`, `computer_use` and `image_generation` get 400 `unsupported_tool_type`. |
 | `tool_choice` | `auto`, `none` | no |  |
@@ -1160,7 +1191,7 @@ Type: `active`, `throttled`, `paused`, `revoked`.
 
 ## IncompleteReason
 
-Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema.
+Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.
 
 Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`, `output_schema_mismatch`.
 
@@ -1786,7 +1817,7 @@ Type: `queued`, `in_progress`, `requires_action`, `completed`, `failed`, `cancel
 
 ## ResponseStreamEvent
 
-SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know. Amendment, 2026-12-18, proposed: each item of the turn's output has its own `output_index`, in turn order. A `message` item is `response.output_item.added`, its `response.content_part.added`, its deltas, then `response.output_text.done`, `response.content_part.done` and `response.output_item.done`; a tool call or an approval ends it first. An `mcp_call` item is `response.output_item.added` (`in_progress`) and `response.mcp_call.in_progress`, then, when its result came, `response.mcp_call.completed` and `response.output_item.done` (`completed`), or at the turn's end `response.output_item.done` alone (`incomplete`). An `mcp_approval_request` item is `response.output_item.added` and `response.output_item.done` at once. The text the `message` items carry is the turn's reply as earlier builds gave it. Not sent: `response.mcp_call.failed` and `response.mcp_call_arguments.*`. `sequence_number` increases but can jump: in the stream of `POST /v1/responses` it jumps to 2097152 at the first event that a stream of the reply alone does not send (a tool call or an approval); a turn with neither is numbered from 0 to its end, and all text with no tool item between it is one `message` item. A response keeps its reply alone, so `GET /v1/responses/{id}?stream=true` sends the reply's events, and a `starting_after` past its last event, as a cursor taken after that jump is, gets the whole reply stream again from `response.created`, ending with the terminal event: the client drops the text it gathered and rebuilds it.
+SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know. Amendment, 2026-12-18, proposed: each item of the turn's output has its own `output_index`, in turn order. A `message` item is `response.output_item.added`, its `response.content_part.added`, its deltas, then `response.output_text.done`, `response.content_part.done` and `response.output_item.done`; a tool call or an approval ends it first. An `mcp_call` item is `response.output_item.added` (`in_progress`) and `response.mcp_call.in_progress`, then, when its result came, `response.mcp_call.completed` and `response.output_item.done` (`completed`), or at the turn's end `response.output_item.done` alone (`incomplete`). An `mcp_approval_request` item is `response.output_item.added` and `response.output_item.done` at once. The text the `message` items carry is the turn's reply as earlier builds gave it. Not sent: `response.mcp_call.failed` and `response.mcp_call_arguments.*`. `sequence_number` increases but can jump: in the stream of `POST /v1/responses` it jumps to 2097152 at the first event that a stream of the reply alone does not send (a tool call or an approval); a turn with neither is numbered from 0 to its end, and all text with no tool item between it is one `message` item. A response keeps its reply alone, so `GET /v1/responses/{id}?stream=true` sends the reply's events, and a `starting_after` past its last event, as a cursor taken after that jump is, gets the whole reply stream again from `response.created`, ending with the terminal event: the client drops the text it gathered and rebuilds it. Amendment, 2026-12-23, proposed: an app's access is judged before each write of its live stream and of the stream `GET /v1/responses/{id}?stream=true` sends. One write holds the events that are ready, up to 64 KiB, or one larger event alone, and waits for no more. When the access was taken away the rest is not sent: one `error` event with the code and message of the app's next request ends the stream. Access taken away while a write is on its way lets at most that write out.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1898,6 +1929,7 @@ Changing content creates a new version.
 | `content` | string | no |  |
 | `description` | string | no |  |
 | `tags` | array of string | no |  |
+| `expected_token` | string | no | The content_token of the read this content was made from. When the content changed since, the answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the content is replaced whatever it is now. |
 
 ## UpdateBundleRequest
 
@@ -1906,6 +1938,15 @@ Changing content creates a new version.
 | `plan_approval` | boolean | no | Plan approval switch (on by default); when off, each write call asks separately. |
 | `confirm_write_never` | boolean | no | Must be true when any tool whose access is write is set to never. |
 | `tools` | object | no | Keyed by tool name. |
+
+## UpdateChatRequest
+
+Amendment, 2026-12-23, proposed: exactly one field, the one thing to change.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `title` | string | no | The chat's new name, 1 to 200 characters once the spaces around it are removed, with no control character. A longer one is refused, not cut. |
+| `llm` | string | no | The language model, an id the chat's agent engine knows. An empty string follows the default. |
 
 ## UpdateConversationRequest
 

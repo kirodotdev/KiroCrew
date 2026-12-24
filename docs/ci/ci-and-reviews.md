@@ -1396,7 +1396,7 @@ yet decided: install from a committed constraints file, or set
 | `backend-lint` | Needs no job: its runner and its scope are its own (see [Lint first](#lint-first)). `isort --check-only`, `flake8`, `mypy` on Python 3.12, plus `scripts/check_black_formatting.py` — black enforced on every file outside `.github/black-baseline.txt`, which can only shrink; on a PR it runs only on the changed `src/` and `test/` Python files (a baseline edit that only deletes entries adds those paths), and an edit to `pyproject.toml` or an added baseline entry forces the whole tree, as does `main-ratchet-audit.yml`. Black here and the four scope-resolving gates in `backend-ratchets` read their diff scope from the one shared resolver in `scripts/ratchet_scope.py`, so they cannot disagree about which lines a change added; the env-base gates (`check_brand_name.py`, `check_harness_parity.py`, `check_focus_cue.py`) share the same diff parsing through its explicit-base entry points while keeping their `*_BASE_REF` base semantics. `flake8` and `mypy` run side by side in one step, "Lint and type check (flake8 and mypy, side by side)", after the mypy cache restore: both are started together, each exit status is read from its own PID, and the step fails when either is non-zero, a tool killed by a signal included. Each tool writes to its own file under `$RUNNER_TEMP/backend-lint`, printed after both finish as a `flake8` log group then a `mypy` one, each titled with how many seconds into the step that tool finished (the step lasts only as long as the slower one), followed by an error line titled `Lint (flake8)` or `Type check (mypy)` for each tool that failed; a step interrupted by the job timeout or a cancellation prints what each had written so far. The main-only mypy cache save is the next step, so it runs only when both passed |
 | `backend-test` | 8 whole-file shards on Python 3.12, assigned before import, an explicit xdist worker count within each (`-n "$WORKERS"`: one per 2.5 GiB after 2 GiB for the host, capped at the core count, so 5 on the 15 GiB fleet runner (at 6 the heaviest shard peaked within 700 MiB of the host total and stalled); the memory budget behind `-n auto` reserves 5 GiB a worker for a full-suite collection (it granted a file shard 4 when it reserved 3); the job logs its peak memory); 65-minute job budget on CodeBuild (5 of them for shard 1's measure step, in the main-red skip bullet above), 70 off the fleet where the shards run four-wide, both including coverage upload, with the 120-second per-test timeout retained. The full-suite run passes `--cov-report=`, so a shard writes its coverage data file and prints no terminal coverage table (the table cost 227-326 s a shard after the last test); the report is `coverage-combine`'s. On a pull-request run the shard measures with coverage.py's `sysmon` core and records lines only (`scripts/ci/coverage_core.py` exports `COVERAGE_CORE=sysmon` and `KC_COV_BRANCH=false`, which `[coverage:run] branch` in `setup.cfg` reads); a merge-queue run and a push to `main` or a release branch keep the C tracer and branch arcs. The repository variable `CI_COVERAGE_SYSMON` set to `off` (Settings, Secrets and variables, Actions, Variables) turns the switch off without a pull request: every run then measures as a push does; unset, or any other value, leaves it on. The step fails when coverage.py reports `no-sysmon` (another core measured) or when the pytest log it checks is missing or empty. Under `sysmon` it deselects the `at_recursion_limit` marker: a test that fills the stack to the recursion limit leaves a `sys.monitoring` callback no frame to run in, and a `with` block can then end without its exit, so shard 1 runs exactly those tests in a second step on the C tracer and appends their data to its own; on the C tracer (a push, or the variable `off`) nothing is deselected and that step has no work (`test/test_at_recursion_limit_marker.py` fails on a test with that shape and no marker). A test still running 30 seconds past its own pytest-timeout has every thread's stack dumped to the log (`scripts/ci_faulthandler_budget.py`, `--faulthandler-grace=30`), so a hang that timeout's `SIGALRM` could not end names its frame. The dump never fires inside a test's budget: faulthandler walks threads without the GIL, and a walk of a thread still running Python can segfault the worker. Large CodeBuild compute with the non-root boundary for eligible actors; hosted fallback. Installs the `voice`, `desktop` and `otlp` extras, as `backend-test-windows` and `platform-tests.yml` do, so the `requires_otlp` wire tests run instead of skipping |
 | `backend-test-windows` | All 8 whole-file shards use large CodeBuild compute for eligible actors, windows-latest otherwise; an explicit xdist worker count within each (`-n "$WORKERS"`: one per 1.5 GiB after 2 GiB for the host, capped at the core count, so 8 on the 16 GiB fleet runner and 4 on a 4-core hosted runner; the shards are CPU-bound: on an 8 vCPU / 16 GiB host, shard 7 took a median 846 s at 8 workers against 921 s at 6, peaking at 12,109 MiB; the job logs its peak memory); `--no-cov`, 180s per-test timeout. On a fork pull request it runs only when the `changes` job finds a Windows path (including `.github/actions/setup-windows-tests/**`, `**/*.ps1`, `**/conftest.py` and the platform shims), an added or removed `*.py` line that branches on Windows, the `ci:windows` label or `ci-full-run` (the label takes effect on the next push); main's own CI always runs it. See the migration contract below |
-| `backend-test-ipv6` | Two native IPv6 cases on hosted Linux and Windows; fail-closed report check, Linux full-run coverage merged with the ordinary shards |
+| `backend-test-ipv6` | The native IPv6 cases on Linux, off the fleet; fail-closed report check, full-run coverage merged with the ordinary shards. On Windows the ordinary shards run these cases |
 | `backend-test-kernel-lock-owner` | Runs the two strict live-holder/orphan flock cases on an uncontainerized hosted VM (the `kirocrew-runners` group here, `ubuntu-latest` in a fork) with `KIROCREW_LOCK_OWNER_STRICT=1`; full-scope coverage is merged with the shard and IPv6 artifacts. **Skipped on a frontend-only diff** (`only_frontend`); Coverage Gate accepts `skipped` in that case |
 | `pod-boot-windows` | Boots a real worktree Pod under Windows Task Scheduler and pins three canary tests. A PR carrying `ci:pod-scenarios` before its next push also runs the 55-test Pod scenario suite against a built SPA |
 | `backend-test-windows-fail-closed` | Same actor-gated Windows routing, single `-n0` run of `test/test_windows_fail_closed_optin.py` BY NODE ID with the pass count grepped, so a silent skip cannot go green. It boots a real gateway and drives one ACP prompt turn on Windows against real filesystem state |
@@ -1545,7 +1545,7 @@ platform-specific conftest ignores, and creates its normal file collectors.
 The plugin returns an empty collection report for files owned by another shard,
 before their collector imports them. It does not rewrite discovery into explicit
 file arguments, which would bypass `collect_ignore`. Within its owner, the
-ordinary Linux shard excludes only `ipv6_required` and the dedicated hosted lane runs
+ordinary Linux shard excludes only `ipv6_required` and the dedicated IPv6 lane runs
 those items; the macOS command passes no marker filter at all. The reduced-scope
 list and the leaf-test corpus gates reach pytest as a file named by
 `--file-shard-targets=PATH`, never as arguments: discovery walks the configured
@@ -1611,7 +1611,7 @@ shard does not own `test_host_isolation_floor.py`. The process-wide telemetry-of
 pin, per-module emitter attribution and recorder reset remain in force; a test
 on one shard is not the enforcement point for other shards' collection state.
 
-The union of the ordinary shards and hosted IPv6 lane must equal the original
+The union of the ordinary shards, plus the IPv6 lane on Linux, must equal the original
 suite, with no duplicates within each OS. Invalid shard options fail as usage
 errors. A shard collecting no tests retains
 pytest's nonzero exit; it never falls back to the whole suite or reports success.
@@ -1634,7 +1634,7 @@ the shard count alongside queue, collection and execution timings.
 Use actual phase timing rather than buffered log timestamps to measure collection.
 Full-suite throughput and the five-minute goal require remote evidence, not an
 extrapolation from shard count. Full-run coverage combines ordinary shards with
-the required hosted IPv6 artifact.
+the required IPv6 artifact.
 
 The Linux coverage command retains the `kiro_crew` package-name boundary. It
 additionally selects only the AWS Control crew packaging directory: it contains
@@ -1662,24 +1662,34 @@ infrastructure, worker-count or privilege change is needed.
 ### Required native IPv6 tests
 
 `ipv6_required` marks only tests whose native loopback contract needs `::1`.
-The ordinary Linux and Windows shards exclude this marker in every invocation,
-including hosted fallback, frontend-only scope and leaf gates/repeats. The
-`backend-test-ipv6` matrix runs the marked population on hosted Linux and
-Windows. No fleet network or privilege setting changes. Local pytest
+The ordinary Linux shards exclude this marker in every invocation, including
+hosted fallback, frontend-only scope and leaf gates/repeats, and `backend-test-ipv6`
+runs the marked population on Linux instead: the fleet's Linux containers are not
+relied on for `::1`. The ordinary Windows shards run it themselves. Every Windows
+runner they can land on has `::1` with no network or privilege setting changed; on
+the fleet, both `platform_compat` cases passed three times in a row on 2026-12-24, on
+Windows Server 2022. A separate Windows job spent about two minutes on those two after
+a median wait of 68 minutes for a runner. A run with no Windows shard, or whose Windows
+scope leaves out their files (a frontend-only diff), does not run them on Windows. Local pytest
 has no default marker filter; macOS keeps its existing hosted selection.
 
-Two nodes are routed: only the IPv6 parameter of
-`test_native_tcp_peer_identifies_client_process_not_server`, and
-`TestFindListeningPidsErrors.test_windows_finds_real_ipv6_loopback_listener`.
-The IPv4 peer parameter and mocked IPv6 tests stay in the ordinary shards. The listener test keeps its Windows-only
-platform guard. Native bind failures remain hard failures, not capability skips.
+The Linux job names three files, and runs one node from each: the IPv6 parameter of
+`test_native_tcp_peer_identifies_client_process_not_server`,
+`TestFindListeningPidsErrors.test_windows_finds_real_ipv6_loopback_listener`, and
+`test_a_localhost_paste_reaches_a_listener_bound_to_ipv6_loopback_only`. That list is
+the job's own, not an inventory of the marker: the shards exclude every marked test, so
+a marked test in another file runs in no Linux job until its file is named there. The
+third node was missed that way from 2026-11-14 to 2026-12-24.
+The IPv4 peer parameter and mocked IPv6 tests stay in the ordinary Linux shards. The listener test keeps its Windows-only
+platform guard. A failed native bind fails the two `platform_compat` nodes. The relay
+node skips on it, which the Linux job's report check refuses.
 
-The hosted lane asserts exactly two reported cases, with only the Windows-only
-listener allowed to skip on Linux. It always runs this bounded population, even
+The Linux lane asserts exactly three reported cases, of which only the Windows-only
+listener skips. It always runs this bounded population, even
 on frontend-only diffs, and repeats it three times on leaf-test diffs. Ordinary
 leaf corpus gates still run once. The collection contract compares actual pytest
-nodes before routing with the disjoint ordinary-plus-hosted union and verifies
-the affected files' shard owners.
+nodes before routing with the disjoint ordinary-plus-IPv6 union on Linux and with
+the ordinary shards alone on Windows, and verifies the affected files' shard owners.
 
 Full-run Linux IPv6 coverage uses exactly the ordinary shards' two package names
 and two bounded directory selectors. Windows remains trace-free. Frontend-only
@@ -1693,7 +1703,7 @@ set in an `env:` block, where an expression can evaluate to an empty string that
 coverage.py refuses. Coverage Combine needs both test lanes and
 explicitly downloads `coverage-ipv6`, separate from `coverage-shard-*`; it refuses
 a missing `.coverage.ipv6` before combining. Coverage Gate always requires the
-IPv6 matrix to succeed, including reduced and leaf runs. Failed, skipped or
+IPv6 lane to succeed, including reduced and leaf runs. Failed, skipped or
 cancelled upstream jobs cannot silently satisfy the gate. Floors, baselines,
 omit rules and measured source boundaries stay unchanged. Local node and coverage
 union tests do not establish hosted OS execution or remote artifact delivery.
@@ -1741,7 +1751,7 @@ explicit clock without relaxing future-time or retention refusals. Device-name
 refusals check actual directory entries and write attempts, not `CON.exists()`.
 Cache tests control both directory and file mtimes and retain real mutation checks.
 These test preconditions do not promise production ordering under tied clocks.
-Test commands route only `ipv6_required` items to the hosted lane described above.
+The Linux test commands route only `ipv6_required` items to the IPv6 lane described above.
 This is one migration being validated, not eight already-proven shards
 or a rollout conditional on three green canaries.
 On CodeBuild the only remaining fan-out bound is the CodeBuild account concurrency, which is a per-compute-type quota rather than one account-wide number: each operating system and instance size (Linux or Windows, Medium or Large) has its own ceiling, so read the live quota in the fleet's account before reasoning against a number. Most routes draw on Linux/Medium; the routes that add `instance-size:large` (the `ci.yml` and `build.yml` resolvers, `codeql.yml`'s `analyze` and `python-next.yml`'s `tests`) draw on Linux/Large. Every Windows route draws on Windows/Large. `ci-runner-watchdog.yml` already treats saturating it as a known state.
@@ -2520,8 +2530,8 @@ fleet clause and replace only the tail.
 in `ci.yml` that were pinned to a default hosted runner now reach the
 group through its `kirocrew-linux-4-core` label instead of through group
 targeting: `backend-test-kernel-lock-owner`, `backend-test-sandbox`,
-`e2e-private-namespace`, and the Linux leg of each of the two matrix lanes
-`backend-test-ipv6` and `new-test-stability`. `new-test-stability` reads the
+`e2e-private-namespace`, `backend-test-ipv6`, and the Linux leg of the matrix lane
+`new-test-stability`. `new-test-stability` reads the
 `changes` resolver first and reaches the group only when the fleet does not take the
 run ([the smaller lanes on the fleet](#the-smaller-lanes-on-the-fleet)); the rest of
 this passage describes that second destination. `wheel-closure` and
@@ -2535,7 +2545,7 @@ one, not the whole-line replacement the lanes below take.
 
 What puts `ci.yml` in this group is that it also runs **in a contributor's own
 repository** -- a push to the fork's `main`, or a pull request opened inside the
-fork -- so the three single-OS lanes take the same expression as the four above:
+fork -- so the four single-OS lanes take the same expression as the four above:
 
 ```yaml
 runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
@@ -2551,11 +2561,12 @@ The rename exposure the group form avoids is real and accepted here: renaming
 the definition again breaks all five of these lines at once, where a group
 reference would have survived it.
 
-**The two matrix lanes keep their `name:` and their `os:` values unchanged**, so
-the rendered check names (`Backend Tests (IPv6, ubuntu-latest)` and
-`New-test stability (ubuntu-latest)`) are byte-identical and branch protection
-sees no new or missing context. The destination is resolved per leg in
-`runs-on`, the shape `e2e-boot-matrix` already uses:
+**The matrix lane keeps its `name:` and its `os:` values unchanged**, so
+the rendered check name (`New-test stability (ubuntu-latest)`) is byte-identical and
+branch protection sees no new or missing context. `backend-test-ipv6` was a matrix
+lane too, until its Windows leg moved into the ordinary shards; it spells out the
+name it had, `Backend Tests (IPv6, ubuntu-latest)`. The matrix lane's destination is
+resolved per leg in `runs-on`, the shape `e2e-boot-matrix` already uses:
 
 ```yaml
 runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest') || matrix.os == 'windows-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' || 'windows-latest') || matrix.os }}
@@ -2571,23 +2582,21 @@ one of them queued against the group's cap is merge latency. They are also
 new PR-time occupancy, which is what **Capacity** below says to measure before
 adding, so the rollback rule applies with full force: roll the affected line
 back at once rather than waiting for a queue to clear. **The two shapes roll
-back differently.** The three single-OS lanes return to
-`runs-on: ubuntu-latest`. The two matrix lanes return to
+back differently.** The four single-OS lanes return to
+`runs-on: ubuntu-latest`. `new-test-stability` returns to
 `runs-on: ${{ matrix.os }}`, the recipe `e2e-boot-matrix` and
-`denial-differential` already use above, and `new-test-stability` can instead drop
+`denial-differential` already use above, or drops
 its fleet clause alone. Writing `ubuntu-latest` on a matrix
 line instead drops the `|| matrix.os` fall-through and runs that lane's Windows
-leg on Linux. On either lane that reds
-`test_both_ci_label_matrix_lanes_route_each_leg_to_its_own_group` in
-`test_ci_fleet_routing_expression_parity.py`, which pins both lines, and on
-`backend-test-ipv6` it reds `test_ci_ipv6_routing.py` too.
+leg on Linux. That reds
+`test_new_test_stability_routes_each_leg_to_its_own_group` in
+`test_ci_fleet_routing_expression_parity.py`, which pins the line.
 
 **All five are pinned by a routing test.**
 `test_ci_kernel_owner_routing.py` and `test_ci_nonroot_boundary.py` assert the
 whole expression for `backend-test-kernel-lock-owner`, `backend-test-sandbox`
-and `e2e-private-namespace`, and the parity test named above asserts it for
-both matrix lanes (`test_ci_ipv6_routing.py` pins `backend-test-ipv6` as
-well), fork branch included. Dropping the `|| 'ubuntu-latest'` on one of those
+and `e2e-private-namespace`, `test_ci_ipv6_routing.py` for `backend-test-ipv6`,
+and the parity test named above for `new-test-stability`, fork branch included. Dropping the `|| 'ubuntu-latest'` on one of those
 five lines reds a test rather than stranding fork runs on a label no runner a
 fork can see carries. `wheel-closure` and `native-redaction-gate` left that set
 when they moved to the resolver: `test_ci_fleet_routing_expression_parity.py`'s
@@ -2757,10 +2766,10 @@ request takes it and so does every same-repo one opened from outside
 `CODEBUILD_ACTOR_IDS`. Pointing it at a capped, billed group would move the
 largest population of Windows runs there, and
 `test/test_ci_fleet_routing_expression_parity.py` pins the expression besides.
-The Windows legs of a mixed matrix (`backend-test-ipv6`, `new-test-stability`,
+The Windows legs of a mixed matrix (`new-test-stability`,
 `denial-differential`, `security-scope-review`, `fork-security-scope-review`)
 resolve `runs-on` per leg from `matrix.os`, so they need an expression of the
-`e2e-boot-matrix` shape rather than a group. All but `backend-test-ipv6` and the
+`e2e-boot-matrix` shape rather than a group. All but the
 fork lane put the fleet ahead of the Windows group there. `nightly.yml` and `release.yml`
 declare no Windows runner of their own: each calls `build-windows.yml` and takes
 whatever the callee resolves.

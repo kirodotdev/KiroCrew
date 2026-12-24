@@ -72,15 +72,39 @@ def _bounded_pattern_search(
     in-process thread cannot be stopped and would hold the GIL for the whole
     catastrophic match). Pattern checks happen at app-interaction rate, so
     the interpreter-startup cost is acceptable.
+
+    The child starts ``-I -S``: ``-I`` alone still imports ``site``, which runs
+    every ``.pth`` line and ``sitecustomize`` in site-packages, and the child
+    needs only ``json``, ``re`` and ``sys``. Of the gateway's environment it
+    keeps only what an interpreter may need to start and to read its input as
+    it does today: ``PATH`` and ``SYSTEMROOT`` (how Windows finds its
+    libraries), the loader paths a build with a shared libpython is found
+    through, and the locale names. A child that cannot start gives no verdict,
+    which a hook matcher reads as no match, so those stay.
+    ``dashboard.grep_lines`` keeps the same set.
     """
     if len(pattern) > _PATTERN_MAX_LEN or len(value) > max_value_len:
         return None
+    # Imported here: a module-level name in this file is one the facade must declare.
+    import os
+
+    kept = (
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "SYSTEMROOT",
+        "LD_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FALLBACK_LIBRARY_PATH",
+    )
     try:
         proc = subprocess.run(  # noqa: S603 — fixed argv, own interpreter
-            [sys.executable, "-I", "-c", _PATTERN_CHILD_SRC],
+            [sys.executable, "-I", "-S", "-c", _PATTERN_CHILD_SRC],
             input=json.dumps({"p": pattern, "v": value}).encode("utf-8"),
             capture_output=True,
             timeout=_PATTERN_TIMEOUT_SECS,
+            env={name: os.environ[name] for name in kept if name in os.environ},
         )
     except subprocess.TimeoutExpired:
         if on_timeout is not None:

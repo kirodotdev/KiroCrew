@@ -1423,7 +1423,15 @@ class PRWatcherRegistry:
             # reading stdout alone turned "cannot tell" into "no work" and deleted the clone
             # holding the only copy of the agent's commits. That is the data loss D-83 exists
             # to prevent, reintroduced by D-83's own guard.
-            proc = _git("-C", clone, "diff", f"{self._base_rev(st)}...HEAD", timeout=60)
+            proc = _git(
+                "-C",
+                clone,
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                f"{self._base_rev(st)}...HEAD",
+                timeout=60,
+            )
             if proc.returncode != 0:
                 self._log(
                     st,
@@ -1472,7 +1480,15 @@ class PRWatcherRegistry:
         if not clone:
             return
         try:
-            proc = _git("-C", clone, "diff", f"{self._base_rev(st)}...HEAD", timeout=60)
+            proc = _git(
+                "-C",
+                clone,
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                f"{self._base_rev(st)}...HEAD",
+                timeout=60,
+            )
             if proc.returncode != 0 or not (proc.stdout or "").strip():
                 return
             path = store.pr_queue_dir() / f"{st.fp}.nudge-{st.export_base + attempt}.diff"

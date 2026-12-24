@@ -86,6 +86,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         self._claude_credential_asks: tuple[str, ...] = ()
         # Write-protected ask rules (_prepare_claude_write_asks); empty if unbuilt.
         self._claude_write_asks: tuple[str, ...] = ()
+        # Those of either set that spell the home folder a second way (_respelled_home_asks).
+        self._claude_respelled_asks: frozenset[str] = frozenset()
         # A Bot worker session's held-limit asks, read off the loop before each
         # envelope (_prepare_claude_held_asks).
         self._claude_held_asks: tuple[str, ...] = ()
@@ -168,6 +170,11 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # The chat notice when the exclusion runs a requested ``auto`` in
         # ``default`` (_exclude_foreign_local_settings); "" otherwise.
         self.claude_mode_pinned_notice = ""
+        # The user's config directory the process reads, recorded by the launch; None
+        # until then, when the gateway's own is read.
+        self._claude_config_dir: Path | None = None
+        # Set at a start's first model refusal (_retry_after_model_substitution).
+        self._listed_models: _client_claude_session_reissue.ListedModels | None = None
         # Why this session's MCP array is withheld and what the person can do,
         # set where the seed declines (``settings_withheld_reason``); None otherwise.
         self._claude_tools_withheld_reason: tuple[str, str] | None = None
@@ -548,6 +555,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _harness_session_meta = _client_claude_session._harness_session_meta
     _retry_after_model_substitution = _client_claude_session_reissue._retry_after_model_substitution
     _reissue_naming_model = _client_claude_session_reissue._reissue_naming_model
+    _next_listed_model = _client_claude_session_reissue._next_listed_model
+    listed_model_notice = _client_claude_session_reissue.listed_model_notice
     _local_settings_exclusion = _client_claude_session._local_settings_exclusion
     _note_worker_builtin_tools = _client_claude_session._note_worker_builtin_tools
     _ensure_served_default = _client_claude_session_reissue._ensure_served_default

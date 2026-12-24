@@ -50,6 +50,9 @@ DELIVERED_STEERED = "steered"
 DELIVERED_REQUEUED = "requeued"
 NOT_DELIVERED = "unavailable"
 QUEUE_FULL = "queue_full"
+#: A cron steer the turn did not take, whose chat's audience changed while it was
+#: being sent: delivered nowhere, so the caller does not fall back either.
+DROPPED_AUDIENCE_CHANGED = "dropped_audience_changed"
 
 
 @dataclass(frozen=True)
@@ -109,8 +112,14 @@ class Origin:
     owner: bool = False
 
 
-def cron(label: str) -> Origin:
-    return Origin(ORIGIN_CRON, label=label)
+def cron(label: str, *, steer: bool = False) -> Origin:
+    """A cron job's notification.
+
+    *steer* asks a running turn to take the text now (``ctx.notify(steer=True)``);
+    a turn that cannot take it gets it queued as without it, and an idle slot is
+    unaffected.
+    """
+    return Origin(ORIGIN_CRON, label=label, steer=steer)
 
 
 def peer(
@@ -238,7 +247,8 @@ async def deliver(
     automation wake is steered into the turn (its row is the same nudge row,
     written by ``steer_into_running_turn``), and a cron, app or resource message is queued
     behind it with a ``queued`` card, so an injection never starts a second
-    turn.
+    turn. A cron message whose origin asks to steer is steered into the turn
+    instead, and queued as above when the turn cannot take it.
 
     An automation wake that brings *start_turn* starts its own turn: an idle slot
     returns ``await start_turn()`` as is (the starter's own answer, not a
@@ -359,6 +369,63 @@ async def _deliver_running(
         if outcome == STEER_REQUEUED:
             return DELIVERED_REQUEUED
         return NOT_DELIVERED
+    if origin.kind == ORIGIN_CRON and origin.steer:
+        from kiro_crew.dashboard import session_control as _sc
+        from kiro_crew.dashboard.chat_delivery import (
+            STEER_REQUEUED,
+            STEER_STEERED,
+            steer_into_running_turn,
+        )
+
+        # Not the person's text: no human stamp, no person sound, and injected
+        # text, so a turn it later runs as sends it as context. The containment
+        # is taken here, before the steer can suspend, so a requeue compares the
+        # audience at delivery with this one and not with none.
+        sent_under = admission if admission is not None else _sc.containment_meta(state, slot)
+        outcome = await steer_into_running_turn(
+            state,
+            slot,
+            text,
+            user_origin=False,
+            automation_origin=True,
+            admission=sent_under,
+            text_injected=True,
+            wire_automation=True,
+        )
+        if outcome == STEER_STEERED:
+            return DELIVERED_STEERED
+        if outcome == STEER_REQUEUED:
+            return DELIVERED_REQUEUED
+        # The steer's suspension may have outlived an audience change (a mirror
+        # linked meanwhile, which also drops a requeued copy): the text is not
+        # delivered anywhere, as the queue's admission sweep would decide.
+        now = _sc.containment_snapshot(state, slot, on_probe_failure=True)
+        changed = _sc.newly_held_constraints(now, sent_under)
+        if changed:
+            # Never silent, as the admission sweep's drop is not: a notice here, and
+            # the route answers the cron with a refusal and audits it.
+            from kiro_crew.dashboard import gateway_notice as gn
+
+            _change = _sc.describe_containment_change(
+                changed, mirror_unverified=bool(now.get("mirror_unverified"))
+            )
+            slot.append(
+                "notice",
+                # The admission sweep's own notice, so the transcript reads one way.
+                f"⚠ Queued message dropped: {_change} after it was queued, so the "
+                "authorization that admitted it no longer holds.",
+                "msg msg-info",
+                meta=gn.gateway_notice_meta(
+                    gn.GATEWAY_NOTICE_QUEUED_MESSAGE_DROPPED, change=_change, from_session=1
+                ),
+            )
+            logger.info("cron steer for slot %s dropped: newly held %s", slot.key, changed)
+            return DROPPED_AUDIENCE_CHANGED
+        # The turn could not take it, or ended meanwhile: deliver it as a plain
+        # notification, which picks idle or running again.
+        return await deliver(
+            state, slot, text, cron(origin.label), admission=admission, evict_oldest=evict_oldest
+        )
     return _queue_entry(state, slot, text, origin, admission, evict_oldest)
 
 

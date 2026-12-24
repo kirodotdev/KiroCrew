@@ -32,6 +32,8 @@ from kiro_crew.validation_parts.input_bounds import (
     MAX_BROADCAST_TARGETS,
     MAX_LONG_STRING,
     MAX_MEDIUM_STRING,
+    MAX_OPEN_IN_APP_TARGET,
+    MAX_SESSIONS_FIND_QUERY,
     MAX_TRIGGER_SKILL_KEY_LEN,
     MAX_TRIGGER_SKILLS,
     MODEL_NAME_HINT,
@@ -393,6 +395,19 @@ LIST_SESSIONS_SCHEMA = ToolSchema(
         FieldSpec("summarize", bool, required=False, default=False),
         FieldSpec("crew", str, required=False, max_len=MAX_SHORT_STRING, pattern=_CREW_RE),
     ],
+)
+
+# The desktop agent's session tools. Their routes check the caller and the values again.
+SESSIONS_OVERVIEW_SCHEMA = ToolSchema(tool_name="sessions_overview", fields=[])
+
+SESSIONS_FIND_SCHEMA = ToolSchema(
+    tool_name="sessions_find",
+    fields=[FieldSpec("query", str, required=True, max_len=MAX_SESSIONS_FIND_QUERY)],
+)
+
+OPEN_IN_APP_SCHEMA = ToolSchema(
+    tool_name="open_in_app",
+    fields=[FieldSpec("target", str, required=True, max_len=MAX_OPEN_IN_APP_TARGET)],
 )
 
 #: ``skills`` on ``session_create`` and ``work_dispatch``: a worker's trigger list.

@@ -160,7 +160,7 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
-    _close_agent_turn_stream,
+    _close_event_stream,
     _send_owed_agent_cancel,
     agent_origin_meta,
     is_agent_started_row,
@@ -231,8 +231,9 @@ from kiro_crew.dashboard.chat_turn.model_fallback import (  # noqa: F401
     _on_acp_model_access,
     _sync_served_model,
 )
-from kiro_crew.dashboard.chat_turn.native_cards import (
+from kiro_crew.dashboard.chat_turn.native_cards import (  # noqa: F401
     _expect_background_draw,
+    _native_card_feed,
     _on_subagent_activity,
     _on_subagent_list,
 )
@@ -375,7 +376,7 @@ from kiro_crew.dashboard.chat_turn.turn_dispatch_gates import (
     _turn_dispatch_gates,
     _turn_dispatch_prep,
 )
-from kiro_crew.dashboard.chat_turn.turn_ending import _turn_ending_chain
+from kiro_crew.dashboard.chat_turn.turn_ending import _step_limit_still_owed, _turn_ending_chain
 from kiro_crew.dashboard.chat_turn.turn_entry import (
     _stop_pressed,
     _turn_flush_file_changes,
@@ -897,6 +898,7 @@ def _hands_off_queue_on_exit(
         # agent-started turn is left out: its cycle already runs natively, and
         # only its own stream can cancel it.
         turn_exit.runner = asyncio.current_task()
+        turn_exit.live_turn = _track_live_turn(effective_session_key(slot))
         if kwargs.get("_agent_started") is not True:
             slot._preparing_turn = turn_exit
         try:
@@ -1381,7 +1383,7 @@ async def _run_chat(
         # re-apply build_message's provenance so only the user's text is upgraded.
         if _agent_started:
             _note_kas_wake(state, slot, turn, client)
-            event_stream = turn._agent_turn_stream = client.stream_unsolicited()
+            event_stream = client.stream_unsolicited()
         elif turn._kas_observe:
             # Reads the turn KAS started on this session itself; sends nothing.
             event_stream = client.stream_observe()
@@ -1414,6 +1416,7 @@ async def _run_chat(
             if not is_slash:
                 event_stream = _disarming_first_event_notice(turn, event_stream)
                 _arm_first_event_notice(turn)
+        turn._event_stream = event_stream
         # Admission, the session claim, the prompt build and every gate are
         # behind this turn, so the session's background helpers (title, tags)
         # cannot delay it from here on: this is the mark they wait for.
@@ -1709,7 +1712,7 @@ async def _run_chat(
                     # counter, so only this read sees it (see _on_process_died).
                     and not _stop_pressed(turn)
                     and not _has_user_queued_followup(slot)
-                    and not getattr(slot, "_pending_steers", None)
+                    and not _person_pending_steers(slot)
                 )
             )
         ):
@@ -1771,7 +1774,7 @@ async def _run_chat(
             turn_timing.emit("no_visible")
         else:
             turn_timing.resume(_timing_hidden)
-        await _close_agent_turn_stream(turn)
+        _held_close_cancel = await _close_event_stream(turn)
         clear_live_thinking(slot)
         # An interrupted or unexecuted proposal must not survive into a turn
         # whose backend may reuse its call id. Executed walker work is separate.
@@ -1796,8 +1799,11 @@ async def _run_chat(
         # than by remembering a scattered call. The producer is best-effort (it
         # swallows its own errors), and skips app-owned chats and muted
         # sessions; a retry arm leaves `died_notice` None, so an auto-recovering
-        # turn is silent.
-        if turn.died_notice:
+        # turn is silent. The step-limit arm runs before the Stop hook, so its note
+        # rings unless the person took the chat back after it (_step_limit_still_owed).
+        if turn.died_notice and (
+            turn.died_notice != "chat_stopped_step_limit" or _step_limit_still_owed(turn)
+        ):
             _notify_turn_died(turn, turn.died_notice)
         await _turn_release_handles(turn)
         _held_flush_cancel = await _turn_flush_file_changes(turn)
@@ -1822,17 +1828,29 @@ async def _run_chat(
         # completion: a cancel landing inside the tail (a turn deadline during
         # the deferred-reset consume) is deferred until the hand-off ran, then
         # re-raised, so the queue is never left behind a finished task. A cancel
-        # the file-change flush in _turn_flush_file_changes held resurfaces here,
-        # once the hand-off has run, for the same reason.
+        # the stream's close or the file-change flush held resurfaces here, once the
+        # hand-off has run, for the same reason.
         await run_to_completion(_end_turn_tail(state, slot, turn_exit))
-        if _held_flush_cancel is not None:
-            raise _held_flush_cancel
+        _held_cancel = _held_flush_cancel or _held_close_cancel
+        if _held_cancel is not None:
+            raise _held_cancel
 
 
 # Every function the owners define runs on this module's globals, so a patch of
 # ``kiro_crew.dashboard.chat_runner.<name>`` reaches it wherever it now lives; see
 # ``kiro_crew.dashboard.chat_turn``. Run once, after this body has bound every name.
 _chat_turn.compose(globals(), _chat_turn.owner_modules())
+
+
+def _track_live_turn(session_key: str) -> Any:
+    """The record that this runner's turns write their number to, for the live view."""
+    try:
+        from kiro_crew.computer_use.live_source import track_turn
+
+        return track_turn(session_key)
+    except Exception:  # noqa: BLE001 - the live view never fails a turn
+        logger.debug("computer use live turn is not tracked", exc_info=True)
+        return None
 
 
 def _wake_turn_ended(state: Any, slot_key: str) -> None:
@@ -1876,3 +1894,10 @@ def _note_kas_wake(state: Any, slot: Any, turn: Any, client: Any) -> None:
             _bg_dash.wake_turn_started(state, slot.key, session_id)
     except Exception:  # noqa: BLE001 -- the turn still reads as an agent-started one
         logger.debug("KAS wake turn not marked", exc_info=True)
+
+
+def _person_pending_steers(slot):
+    """``steer_wire_origin.person_pending_steers``, imported where it is read."""
+    from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+
+    return person_pending_steers(slot)

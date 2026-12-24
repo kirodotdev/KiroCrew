@@ -725,7 +725,9 @@ class DashboardConfig:
             "Seconds the gateway's event loop may go silent before it dumps all "
             "thread stacks and exits. Leave unset for the automatic default: "
             "25 seconds for desktop/foreground launches and 90 seconds for a "
-            "managed systemd/launchd service. An explicit value overrides both. "
+            "managed systemd/launchd service, a pod, or a gateway whose own "
+            "supervisor sets KIROCREW_SUPERVISED=1. An explicit value overrides the "
+            "automatic choice. "
             "Raise it on a host that does heavy subprocess work (long builds, "
             "test suites, many child reaps), which can wedge the loop briefly "
             "without being genuinely dead. Clamped to 10s..300s. The desktop app "
@@ -1388,6 +1390,19 @@ class DashboardConfig:
             "Open the Command Bar launcher on the quick-search shortcut (Cmd+K or "
             "Ctrl+K). Off opens the search palette instead, which also searches "
             "knowledge, skills and prompts.",
+        ),
+    )
+    # Off by default: focus mode starts off on every page load, as it always has.
+    # On, the dashboard opens in focus mode where focus mode is offered (a
+    # desktop-size window that is not a touch screen). Read once per page load.
+    focus_mode_default: bool = field(
+        default=False,
+        metadata=_meta(
+            "Start in focus mode",
+            "Open the dashboard in focus mode, with the top bar and nav rail "
+            "hidden until you move the pointer to the window edge. The shortcut "
+            "and the top bar button still turn it off until the next reload. "
+            "This setting does not apply on a phone or a touch screen.",
         ),
     )
     channels_enabled: bool = field(

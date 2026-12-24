@@ -97,6 +97,18 @@ _S_IFREG = 0o100000
 #: ``tempfile``'s name alphabet, so no stand-in's random suffix starts with this text.
 _STAGE_MARK = "stage-"
 
+
+class _SockFprog(ctypes.Structure):
+    """``struct sock_fprog { unsigned short len; struct sock_filter *filter; }``.
+
+    Defined here, not in :func:`install_seccomp`: from Python 3.14 the first ``Structure``
+    with ``_fields_`` imports ``ctypes._layout``, and like the imports above that has to
+    happen before the isolation.
+    """
+
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_char_p)]
+
+
 #: The environment name that carries the number of a descriptor the spawner reads: the
 #: child writes one byte to it when the launcher stops before the command runs.
 LAUNCH_REFUSED_FD_ENV = "KIROCREW_LAUNCH_REFUSED_FD"

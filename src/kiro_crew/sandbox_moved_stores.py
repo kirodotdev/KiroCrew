@@ -8,6 +8,7 @@ helper that only imports the sandbox never loads it.
 
 from __future__ import annotations
 
+import logging
 import os
 import stat
 from pathlib import Path, PurePosixPath
@@ -17,6 +18,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from kiro_crew import sandbox_plan
+
+logger = logging.getLogger("kiro_crew.sandbox")
 
 
 #: Where a tool's own environment variable moves a store that a tier entry hides at its
@@ -38,6 +41,32 @@ _MOVED_STORE_VARS: tuple[tuple[str, str, str, bool], ...] = (
 #: written once. That plan comes before any child it sandboxes ran, so for the gateway it
 #: is the way to the file it loaded at its start.
 _FIRST_REACHED: dict[str, tuple[str, ...] | None] = {}
+
+#: ``(message, setting, tier)`` of each line this process has logged (:func:`_note`).
+_NOTED: set[tuple[str, str, str]] = set()
+
+#: Where the owner finds why a tool looks signed out: the tool itself does not say.
+_STORE_HIDDEN = (
+    "At the %(tier)s sandbox level, commands cannot see a sign-in that %(setting)s moves. "
+    "If a tool looks signed out there, this is why. See agent.sandbox in the configuration "
+    "guide."
+)
+_PROJECT_HIDDEN = (
+    "A session's project folder lies inside a tool's sign-in folder that %(setting)s moves. "
+    "The %(tier)s sandbox level hides that folder, so the session cannot see its project. "
+    "Move the project, or change %(setting)s and restart Kiro Crew."
+)
+
+
+def _note(message: str, setting: str, tier: str) -> None:
+    """Log *message* once per process for *setting* at *tier*, never with a value or path.
+
+    One process plans at more than one tier, and a store hidden at one can be readable at
+    another.
+    """
+    if (message, setting, tier) not in _NOTED:
+        _NOTED.add((message, setting, tier))
+        logger.warning(message, {"setting": setting, "tier": tier})
 
 
 def _moved_store_targets(
@@ -296,6 +325,18 @@ def _moved_store_targets(
             named = (path,) if keep_missing and not named_in_default else ()
             spellings = [*named, real, *windowed]
             kept.update(dict.fromkeys(spellings))
+            # The plan masks no store that holds a folder the spawn is to see.
+            lifted = sandbox_plan.hidden_path_contains_visible_path(real, visible)
+            if mode is not None and not lifted:
+                _note(_STORE_HIDDEN, name, request.tier)
+                folder = request.project_folder
+                # Resolved, unlike the exemption above: nothing is lifted by this answer.
+                if (
+                    not is_file
+                    and os.path.isabs(folder)
+                    and _inside(os.path.realpath(folder), real)
+                ):
+                    _note(_PROJECT_HIDDEN, name, request.tier)
             if not is_file:
                 # A folder on the way is never carved: that would open its listing. Each
                 # hop is spelled under each spelling the store is masked at, by its folder:
@@ -308,7 +349,7 @@ def _moved_store_targets(
                     for spelling in spellings
                     if (held := _inside(os.path.dirname(p), spelling))
                 )
-            if keep_missing and not sandbox_plan.hidden_path_contains_visible_path(real, visible):
+            if keep_missing and not lifted:
                 walked.update((e, None) for e in way if not sandbox_plan.path_within(e, real))
     parents = tuple(
         entry

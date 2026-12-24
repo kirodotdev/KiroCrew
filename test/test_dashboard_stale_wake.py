@@ -221,6 +221,15 @@ def test_a_queued_thread_starts_no_turn_and_is_woken_once_its_queue_empties(
     assert world.records == [["headline"]]
 
 
+def test_a_held_restored_card_alone_does_not_hold_the_wake(world) -> None:
+    """A card restored after a restart that nobody chose never runs on its own."""
+    world.stale = [("headline", "2026-11-08T00:00:00+00:00")]
+    world.slot._queue = [{"id": "held", "content": "hello", "_restored_from_disk": True}]
+    _tick(world)
+    assert len(world.turns) == 1
+    assert world.records == [["headline"]]
+
+
 def test_in_an_lts_build_nothing_wakes_and_the_job_removes_itself(world, monkeypatch) -> None:
     monkeypatch.setattr(stale_wake, "enabled", lambda: False)
     world.stale = [("headline", "2026-11-08T00:00:00+00:00")]

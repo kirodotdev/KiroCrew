@@ -48,6 +48,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from typing import Callable, Iterator
 
 from kiro_crew import platform_compat
@@ -61,6 +62,7 @@ from kiro_crew.computer_use.backend import (
     get_shared_backend,
 )
 from kiro_crew.computer_use.point_click import PointHit
+from kiro_crew.computer_use.screencast import active_turn
 from kiro_crew.computer_use.types import (
     DEFAULT_ATTACH_SCREENSHOT,
     DEFAULT_MAX_TREE_DEPTH,
@@ -474,7 +476,13 @@ class ComputerUseService:
         # re-walk can reproduce the SAME tree rather than the config default. See
         # ``Snapshot.walk_budget`` and :meth:`verify_fingerprint`.
         snap = replace(snap, walk_budget=req)
-        self.index.put(snap, session_key=session_key)
+        turn = active_turn()
+        put = partial(self.index.put, snap, session_key=session_key, turn=turn)
+        if turn:
+            # The model never saw a walk its turn did not live to get: no later index names it.
+            live_source.driving().keep_in_turn(session_key, turn, put)
+        else:
+            put()
         return snap
 
     def cached(self, app: AppRef, *, session_key: str) -> Snapshot:
@@ -485,7 +493,10 @@ class ComputerUseService:
         element indices exist to make impossible.
         """
         return self.index.require(
-            app.window_key, app.bundle_id or app.name, session_key=session_key
+            app.window_key,
+            app.bundle_id or app.name,
+            session_key=session_key,
+            turn=active_turn(),
         )
 
     def element(self, snap: Snapshot, element_index: int) -> ElementRec:
@@ -580,8 +591,9 @@ class ComputerUseService:
         The refusal carries the dropped snapshot's walk budget, so the read of the
         window that follows it (``tools._refusal_with_state``) reproduces that walk.
         """
-        held = self.index.held(app.window_key, session_key=session_key)
-        self.index.invalidate(app.window_key, session_key=session_key)
+        turn = active_turn()
+        held = self.index.held(app.window_key, session_key=session_key, turn=turn)
+        self.index.invalidate(app.window_key, session_key=session_key, turn=turn)
         return snapshot_index.ReadAgain(
             snapshot_index.drift_message(
                 app.bundle_id or app.name,
@@ -742,9 +754,15 @@ class ComputerUseService:
         return self._act(self.backend.perform_action(app, rec, action, budget=budget))
 
     def end_turn(self, *, session_key: str) -> None:
-        """Drop THIS session's cached snapshots (the explicit early release)."""
-        self.index.end_turn(session_key=session_key)
-        live_source.driving().turn_ended(session_key)
+        """Drop THIS session's cached snapshots (the explicit early release).
+
+        Those of the calling turn: each owner compares its number under its own lock, so a
+        call that the next turn overtook takes nothing of that turn.
+        """
+        turn = active_turn()
+        # The turn first: a walk that is still running then stores nothing after the drop.
+        live_source.driving().turn_ended(session_key, turn=turn)
+        self.index.end_turn(session_key=session_key, turn=turn)
 
     # ── the owner's live stream ──
 

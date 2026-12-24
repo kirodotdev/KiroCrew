@@ -99,7 +99,9 @@ closed with ✕ or by the idle sweep, and then wakes the mate. Any other kind of
 thread keeps the close-stays-closed rule. A thread that cannot be built (no
 transcript, or a binding that resolves to no crewmate) is skipped. The wake also
 inherits the path's other skips, so a heartbeat does nothing that time when a
-turn is running or queued, the switch is off, or no goal is left. It adds two
+turn is running or queued, the switch is off, or no goal is left. A card restored
+after a restart that nobody chose waits for its person and is not a queued turn
+([#57986](https://github.com/kirodotdev/KiroCrew/issues/57986)). It adds two
 skips of its own. A wake that finds the
 gateway stopping after its own reads (`kiro_crew.shutdown_event` set) starts no
 turn, since the stop would cancel a turn that had already been paid for; the

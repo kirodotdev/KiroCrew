@@ -158,6 +158,7 @@ from kiro_crew.computer_use import (
 from kiro_crew.computer_use.backend import AlreadyRunning
 from kiro_crew.computer_use.dispatch_pool import run_dispatch
 from kiro_crew.computer_use.index import ReadAgain
+from kiro_crew.computer_use.screencast import active_turn
 from kiro_crew.computer_use.tools_args import (
     ARG_ACTION,
     ARG_APP,
@@ -739,12 +740,12 @@ def _run(
         # Scoped to the calling session: a model ending ITS turn must not drop
         # another surface's live element indices.
         svc.end_turn(session_key=session_key)
-        display_awake.get_shared().release(session_key)
+        display_awake.get_shared().release(session_key, turn=active_turn())
         return END_TURN_TEXT.format(tool=TOOL_GET_STATE)
 
     if keep_screen_awake:
         # The owner asked for the screen to stay on while the agent drives it.
-        display_awake.get_shared().hold(session_key)
+        display_awake.get_shared().hold(session_key, turn=active_turn())
 
     if tool_name == TOOL_LAUNCH_APP:
         # (5) THE FULL TARGET POLICY, before the process is created — ``policy.check_app``
@@ -977,7 +978,7 @@ def _run(
     change = window_change.compare(target, before, after)
     if change.closed:
         # Nothing to walk: the cached state of that window goes, as after a failed walk.
-        svc.index.invalidate(target.window_key, session_key=session_key)
+        svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
         closed = window_change.WINDOW_CLOSED
         return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(detail))}\n{closed}"
     detail = window_change.with_named(detail, change, svc, target, cfg, verify_anchor)
@@ -1053,7 +1054,7 @@ def _refreshed(
     else:
         full = _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
         return refresh_diff.refreshed(svc, snap, full, before, session_key=session_key)
-    svc.index.invalidate(target.window_key, session_key=session_key)
+    svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
     shaped = _shape_desktop_sentence(reason, session_key=session_key, agent=agent, app=app)
     return REFRESH_UNAVAILABLE.format(reason=shaped)
 
@@ -1336,7 +1337,7 @@ def _mutation_walk_budget(
     snapshot a backend built directly, or an action on an app with no cached state —
     which the freshness check refuses moments later anyway).
     """
-    cached = svc.index.get(target.window_key, session_key=session_key)
+    cached = svc.index.get(target.window_key, session_key=session_key, turn=active_turn())
     if cached is not None and cached.walk_budget is not None:
         return cached.walk_budget
     return service.snapshot_request()

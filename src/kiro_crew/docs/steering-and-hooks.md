@@ -807,7 +807,25 @@ writable). Every existing file in that folder becomes read-only in the sandbox, 
 file can be added to it, so link a folder that holds only hook scripts, not a whole
 repository or your project. A folder link to a folder that holds a hooks folder or Kiro
 Crew's data folder, such as your home, or to a shared folder such as `/tmp`, is logged
-and nothing in it is sealed. A hook file with a second hard link elsewhere stays writable through that other name,
+and nothing in it is sealed. A hook link that cannot load because a name on its way is
+not there (a deleted target, or a folder that no longer exists) is logged. On macOS
+the sandbox denies creating that name. On Linux the folder that would hold it becomes
+read-only in the sandbox until you fix or remove the link, so the name cannot be
+created there, unless that folder holds the hooks folder or Kiro Crew's data
+folder (such as your home), a folder the session works in (its project, starting folder,
+or a writable or visible folder it was given), a tool folder such as `~/.config`,
+`~/.cache`, `~/.local/share` or `~/.local/state`, or is a shared folder such as `/tmp`,
+or sits directly in a shared sticky folder that the caller owns neither. After the Linux
+sandbox builds its full mount plan, it also leaves the folder open when the sandbox or
+host has a mount at or below it, or when a writable sandbox mount sits above it. This
+includes private windows and accepted operator writable exceptions. If Kiro Crew cannot
+read the host mount table, it leaves every such
+folder open rather than risk stopping the sandbox from starting. Kiro Crew does not seal
+an open folder, so its own permissions and the other sandbox rules decide whether the name
+can be created. Kiro Crew only logs a warning naming the link, so fix or remove a broken
+hook link. A folder inside the project
+can still be sealed on Linux while a broken hook link points into it. A hook file with a
+second hard link elsewhere stays writable through that other name,
 and Kiro Crew logs a warning naming it; keep one name per hook file. The same holds
 for an agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents` that links to a file elsewhere.
 Agents still read the files. You edit them as before, outside a chat. A hook

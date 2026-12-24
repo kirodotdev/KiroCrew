@@ -124,6 +124,8 @@ class Proposer:
                 *_GIT_SAFE_CONFIG,
                 *hook_off_args(worktree),
                 "diff",
+                "--no-ext-diff",
+                "--no-textconv",
                 "--cached",
                 base_sha,
                 "--",
