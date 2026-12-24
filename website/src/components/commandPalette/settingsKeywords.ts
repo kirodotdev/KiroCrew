@@ -386,6 +386,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'general.touch-screen-layout': ['tablet layout', 'touch mode', 'ipad layout', 'bigger tap targets'],
   'display.translucent-panels': ['transparency', 'blur', 'see-through panels', 'frosted glass'],
   'general.use-command-bar': ['cmd k', 'ctrl k', 'command palette', 'quick open'],
+  'general.start-in-focus-mode': ['focus mode by default', 'open in focus mode', 'hide the top bar', 'hide the nav rail', 'distraction free', 'zen mode'],
   'display.zoom-level': ['magnification', 'scale', 'bigger', 'smaller', 'bigger text', 'smaller text', 'accessibility', 'zoom in', 'zoom out'],
 
   // Display: the Bot status mark on avatars.
