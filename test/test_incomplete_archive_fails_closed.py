@@ -528,6 +528,52 @@ def test_a_record_lock_that_cannot_be_had_stops_no_caller(tmp_path, monkeypatch,
         assert not segment.exists() and not record.exists()
 
 
+def _recorded_segments_due(base: Path) -> list[Path]:
+    """Three segments of one chat, past retention, their rows counted in its record."""
+    from kiro_crew.history_files import _archive_lines
+
+    log = history_mod.ConversationLog(base_dir=base)
+    log.append("chat-1", "user", "newer")
+    due = []
+    for n in range(3):
+        row = json.dumps({"role": "user", "content": f"old {n}"}) + "\n"
+        due.append(_archive_lines("chat-1", [row], "rotate", base))
+        os.utime(due[-1], (0, 0))
+    log.read_messages_chained_full("chat-1")
+    return due
+
+
+def test_a_sweep_reads_a_chats_record_once_for_all_its_segments(tmp_path, monkeypatch):
+    """Not once a segment, with a look at every recorded file, while the chat waits."""
+    from kiro_crew import history_archive_text as archive
+
+    due = _recorded_segments_due(tmp_path)
+    reads: list[str] = []
+    real = archive.recorded_rows
+    monkeypatch.setattr(archive, "recorded_rows", lambda *a: (reads.append(a[1]), real(*a))[1])
+    monkeypatch.setattr(archive, "_lost", lambda *_a: pytest.fail("looked at every segment"))
+    assert archive.remove_expired_segments(tmp_path, {"chat-1": due}, 1.0) == 3
+    assert len(reads) == 2  # before the first segment is judged, and before they go
+
+
+def test_a_segment_whose_recorded_rows_changed_under_the_sweep_stays(tmp_path, monkeypatch):
+    from kiro_crew import history_archive_text as archive
+
+    due = _recorded_segments_due(tmp_path)
+    real, judge = archive.recorded_rows, archive._judge_segment
+
+    def judged(path, recorded):
+        assert recorded == 1
+        if path == due[0]:
+            more = {path.name: recorded + 1}
+            monkeypatch.setattr(archive, "recorded_rows", lambda *a: {**real(*a), **more})
+        return judge(path, recorded)
+
+    monkeypatch.setattr(archive, "_judge_segment", judged)
+    assert archive.remove_expired_segments(tmp_path, {"chat-1": due}, 1.0) == 2
+    assert [p.exists() for p in due] == [True, False, False]
+
+
 def _chat_whose_sensitive_segment_expired(base: Path) -> history_mod.ConversationLog:
     from kiro_crew.history_archive_text import remove_expired_segments
     from kiro_crew.history_consolidation_skills import _SENSITIVE_TOOL_PATTERNS

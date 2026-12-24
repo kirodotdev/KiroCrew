@@ -486,6 +486,12 @@ def _holds_none(path: Path, entry: list[int]) -> bool:
     return not entry[2] if stamp == entry[:2] else _discarded_segment(path)
 
 
+def recorded_rows(base_dir: Path, stem: str) -> dict[str, int]:
+    """The most rows *stem*'s record knows of each segment. Looks at no segment."""
+    _head, known = _load_record(_record_file(base_dir, stem))
+    return {name: _most_rows(entry) for name, entry in known.items()}
+
+
 def recorded_segments(
     base_dir: Path, stem: str, *, unless_clear: bool = False
 ) -> tuple[dict[str, int], list[Path]]:
@@ -1116,7 +1122,7 @@ def remove_expired_segments(
     Before a segment goes, the chat's record notes whether it is clear
     (:func:`_note_verdicts`); one that could not be judged or noted stays for the next
     sweep. Each is judged in a hold of its own, since that reads it whole; one that
-    changed by the last hold stays too.
+    changed by the last hold stays too, and so does one whose recorded row count did.
 
     The caller must hold no transcript lock: this takes one per chat in turn,
     and a caller holding another could deadlock against a writer that takes
@@ -1139,14 +1145,17 @@ def remove_expired_segments(
                 continue
             try:
                 judged: dict[Path, tuple[list[int] | None, _Verdict]] = {}
+                recorded = recorded_rows(sessions_dir, stem)
                 for path in paths:
                     with log._locked(stem):
-                        rows = recorded_segments(sessions_dir, stem)[0].get(path.name, 0)
+                        rows = recorded.get(path.name, 0)
                         if _still_older([path], cutoff) and (verdict := _judge_segment(path, rows)):
                             judged[path] = _stamp(path), verdict
                 with log._locked(stem):
                     due = [p for p in _still_older(paths, cutoff) if p in judged]
                     due = [p for p in due if judged[p][0] == _stamp(p)]
+                    now = recorded_rows(sessions_dir, stem)
+                    due = [p for p in due if now.get(p.name, 0) == recorded.get(p.name, 0)]
                     if not due:
                         continue
                     kept = _search_rows_kept(log, stem, index, vectors)

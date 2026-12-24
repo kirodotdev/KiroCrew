@@ -31,6 +31,7 @@ from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.history_archive_text import (
     lost_segment_paths,
     oldest_first,
+    recorded_rows,
     recorded_segments,
     rotated_row_count,
     rotated_segment_paths,
@@ -349,7 +350,7 @@ def newest_first(
             if not log.has_log(member):
                 continue
             stem = log._path(member).stem
-            recorded = recorded_segments(log._dir, stem)[0] if all_recorded else {}
+            recorded = recorded_rows(log._dir, stem) if all_recorded else {}
             try:
                 archived = reads.read_rotated_messages(member)
                 if all_recorded:
