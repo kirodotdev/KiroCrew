@@ -739,12 +739,13 @@ async def link_slot_to_slack(
                 raise _anchor_link_error(exc) from None
 
         # A Crew Mode chat links only where it can still dispatch, refused here
-        # before any Slack write. An agent switch holds slot._lock from its
-        # provisional commit through any rollback: hold it across this check so
-        # the refusal cannot judge a selection the switch is about to undo. The
+        # before any Slack write. An agent switch holds slot._lock and the
+        # session switch lock from its provisional commit through any rollback;
+        # hold both so this check cannot judge a selection the switch is about
+        # to undo, including from an alias tab whose slot lock differs. The
         # store reads can wait on the session-map lock, so they run off the
         # gateway loop.
-        async with slot._lock:
+        async with slot._lock, slot_switch_session_lock(session_key):
             fresh_owner_dm_anchor = (not channel or channel == "dm") and not existing_thread
             refusal = await asyncio.to_thread(
                 _conductor_link_refusal, state, slot, fresh_owner_dm_anchor

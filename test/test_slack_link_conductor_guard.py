@@ -361,8 +361,7 @@ async def test_the_link_check_and_commit_are_serialized_with_an_alias_switch(tmp
 
     def checked_refusal(*args):
         calls["n"] += 1
-        if calls["n"] == 2:
-            assert switch_lock.locked(), "the final Conductor check ran outside the switch lock"
+        assert switch_lock.locked(), "a Conductor check ran outside the switch lock"
         return real_refusal(*args)
 
     real_link_slack = state.link_slack
