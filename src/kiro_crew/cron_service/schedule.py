@@ -20,9 +20,12 @@ import math
 import random
 import re
 import time
+import zoneinfo
 from collections.abc import Container, Iterable
 from datetime import datetime, timedelta, timezone, tzinfo
-from typing import TYPE_CHECKING
+from importlib import resources
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 try:
@@ -383,6 +386,76 @@ def is_valid_timezone(tz_name: str) -> bool:
     except Exception:
         return False
     return True
+
+
+def _zone_roots() -> list[Any]:
+    """The folders ``ZoneInfo`` reads zone files from, in its order: ``TZPATH``, then
+    the ``tzdata`` package when it is installed."""
+    roots: list[Any] = [Path(root) for root in zoneinfo.TZPATH]
+    try:
+        roots.append(resources.files("tzdata") / "zoneinfo")
+    except ModuleNotFoundError:
+        pass
+    return roots
+
+
+def _zone_file_name(root: Any, parts: list[str], *, exact: bool) -> str | None:
+    """The key of the zone file under *root* whose path matches *parts*, by exact names
+    or in any case. ``None`` when nothing matches or *root* cannot be listed."""
+    node = root
+    names: list[str] = []
+    try:
+        for part in parts:
+            entries = {e.name: e for e in node.iterdir()}
+            match = entries.get(part)
+            if match is None and not exact:
+                folded = part.casefold()
+                match = next((e for n, e in entries.items() if n.casefold() == folded), None)
+            if match is None:
+                return None
+            names.append(match.name)
+            node = match
+        return "/".join(names) if node.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+#: :func:`timezone_key` answers that named a zone file. A name that matched none is not
+#: kept: the folders may have failed to list for a moment. Emptied at
+#: :data:`_ZONE_KEYS_MAX`, since many spellings (``UTC.``, ``UTC..``) name one file.
+_ZONE_KEYS: dict[str, str] = {}
+_ZONE_KEYS_MAX = 256
+
+
+def timezone_key(tz_name: str) -> str:
+    """The IANA key a zone :func:`is_valid_timezone` takes is stored as.
+
+    Where file names match in any case (Windows, macOS) or ``\\`` separates folders
+    (Windows), ``ZoneInfo`` also opens ``America\\New_York``, ``utc`` or ``UTC.``
+    and keeps the typed spelling, which another host cannot load. This names the zone
+    file such a name opened, by its own name. A name no zone file matches part by part
+    is returned as given, so nothing that loads here is refused. Exact names are tried in
+    every folder first, in ``ZoneInfo``'s order, then any case. A match is kept, as
+    ``ZoneInfo`` keeps its own lookups, so a job write on the event loop lists the zone
+    folders once per name.
+    """
+    if not tz_name or is_local_timezone(tz_name):
+        return tz_name
+    # No key holds ":" (on Windows it names a stream) or a part ending in "." or " "
+    # (Windows drops those).
+    spelled = tz_name.split(":", 1)[0].replace("\\", "/")
+    parts = [part.rstrip(". ") for part in spelled.split("/")]
+    if (key := _ZONE_KEYS.get(tz_name)) is not None:
+        return key
+    roots = _zone_roots()
+    for exact in (True, False):
+        for root in roots:
+            if (key := _zone_file_name(root, parts, exact=exact)) is not None:
+                if len(_ZONE_KEYS) >= _ZONE_KEYS_MAX:
+                    _ZONE_KEYS.clear()
+                _ZONE_KEYS[tz_name] = key
+                return key
+    return tz_name
 
 
 def timezone_setting_error(value: str) -> str | None:
