@@ -229,8 +229,9 @@ async def retry_refused_model(
 
     The channels' counterpart of the dashboard's ``_on_acp_model_access``: the session
     moves to another model and *open_turn* runs again, once, and only before the turn
-    showed or did anything. Otherwise the refusal raises as before, also when the
-    replacement is refused too: the error names the model the person set.
+    showed or did anything. Otherwise the refusal raises as before. A replacement refused
+    too raises the first refusal, which names the model the person set; once it did
+    something, its own error stands.
 
     *notify* shows the swap right before the replacement's first answer text. The renderers
     count the notice as text, so said without an answer it would hide a second refusal's

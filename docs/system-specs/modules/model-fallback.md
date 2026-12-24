@@ -201,7 +201,8 @@ and each error surface must receive the same safe text.
   something, or a steer. The steer stamp is read before the switch and before the rewind; a
   message that was rewound is sent again unless the person pressed Stop or the caller's gate
   refuses (shutdown). A recorded message the backend did not remove is not sent again, and a
-  replacement refused as well is not retried: both raise the first error. The second prompt's
+  replacement refused as well is not retried: both raise the first error, except that a
+  replacement refused after it did something raises its own. The second prompt's
   `[ACTIVE MODEL]` line names the replacement. The notice goes out once, right before the first
   answer text; a replacement turn with no text shows the channel's own line for it, and the
   swap is in the log only. No
