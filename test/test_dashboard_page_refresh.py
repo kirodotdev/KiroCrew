@@ -722,6 +722,34 @@ def test_a_refresh_file_gone_after_its_check_is_refused_not_failed(monkeypatch, 
     assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
 
 
+def test_a_refresh_link_the_resolver_refuses_is_refused_not_failed(monkeypatch, tmp_path) -> None:
+    """Swapped for a link outside the roots after ``run_refusal`` read it: the resolver's
+    refusal is the changed-script refusal, never an error the job is counted for."""
+    from kiro_crew import mcp_cron_vet
+
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = True
+    job.command = ""
+    path = page_refresh._spec_file(job.script)
+    outside = tmp_path / "elsewhere.py"
+    outside.write_text(_SRC)
+    path.unlink()
+    path.symlink_to(outside)
+
+    def resolve(_spec: str, **_kw: Any) -> Any:
+        raise PermissionError("Script path blocked by security policy")
+
+    monkeypatch.setattr(page_refresh, "run_refusal", lambda _job: None)
+    monkeypatch.setattr(mcp_cron_vet, "_vet_app_owner_enabled", lambda _job: None)
+    monkeypatch.setattr(mcp_cron_vet, "_vet_cron_capability_governance", lambda **_kw: None)
+    monkeypatch.setattr(mcp_cron_vet, "_audit_fire_time_decision", lambda *_a: None)
+    monkeypatch.setattr(mcp_cron_vet, "resolve_script_path", resolve)
+    assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
+
+
 def test_an_apply_that_turns_a_swapped_job_off_says_it_waits(monkeypatch, tmp_path) -> None:
     from kiro_crew import mcp_panel
 

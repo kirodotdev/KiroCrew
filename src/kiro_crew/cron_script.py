@@ -227,11 +227,12 @@ def run_script_sandboxed(
     # points into its bundle, which no authoring path may name.
     try:
         file_path_str, func_name = resolve_script_path(script_path, allow_bundle_roots=True)
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
         if not expected_sha256:
             raise
-        # A digest-pinned script gone since its gates passed ran nothing: the same
-        # integrity refusal as a changed one, never a failure the job is counted for.
+        # A digest-pinned script gone since its gates passed, or swapped for a link the
+        # resolver refuses, ran nothing: the same integrity refusal as a changed one,
+        # never a failure the job is counted for.
         return {"status": "error", "error": CHANGED_ERROR, "integrity_refused": True}
 
     import_dir_str = os.path.dirname(file_path_str)
