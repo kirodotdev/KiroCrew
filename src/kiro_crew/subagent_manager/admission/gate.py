@@ -1870,6 +1870,7 @@ class _GateMixin(ManagerComponent):
 
         # The ladder (YOLO, the spawn's own ``approval_mode="auto"``, a trusted parent,
         # ``hooks.auto_approve_subagent_spawn``) is shared with a workflow the model starts.
+        from kiro_crew.dashboard.answering_mode import run_follows
         from kiro_crew.subagent_manager.admission.start_rungs import admitting_rung
         from kiro_crew.subagent_manager.turn_session import job_mode_starts
 
@@ -1883,7 +1884,7 @@ class _GateMixin(ManagerComponent):
                 approval_mode,
                 # Rungs 1, 3 and 4 are the owner's grants (``messaging.owner_grants``).
                 owner_grants=not _owner_grants_withheld,
-                follows=info._deny_follows_chat_mode is True,
+                follows=run_follows(info),
                 job_answers=lambda: job_mode_starts(self._manager, info),
             )
         )

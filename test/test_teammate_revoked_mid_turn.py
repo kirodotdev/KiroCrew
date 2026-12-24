@@ -444,3 +444,36 @@ async def test_a_retry_of_the_owners_turn_names_a_teammate_whose_words_it_ran(
     (entry,) = [e for e in slot._queue if e.get("kind") == SYNTHETIC_RECOVERY_KIND]
     assert entry.get("_directive_teammate_origin") == WHO
     assert entry.get("_directive_owner_origin") is True, "still the owner's retry"
+
+
+@pytest.mark.asyncio
+async def test_a_retry_of_a_teammates_turn_an_app_steered_names_no_sender(
+    tmp_path, monkeypatch
+) -> None:
+    """The app's steer took the turn's rights away; its retry does not get them back."""
+    from kiro_crew.acp.transport_errors import AcpProcessDied
+    from kiro_crew.dashboard.chat_utils_injected_rows import SYNTHETIC_RECOVERY_KIND
+
+    state, slot = _session(tmp_path)
+
+    async def _die(_msg):
+        # What an app's steer leaves (``chat_delivery.steer_into_running_turn``).
+        slot._turn_teammate_sent = False
+        slot._turn_teammate_who = ()
+        raise AcpProcessDied("kiro-cli exited")
+        yield  # pragma: no cover -- makes this an async generator
+
+    client = MagicMock()
+    client.stream = _die
+    client.stream_command = _die
+    client.context_usage_pct = MagicMock(return_value=1.0)
+    client.client = None
+    state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+    state.sessions.reset = AsyncMock()
+    monkeypatch.setattr(cr, "_start_next_queued_turn", AsyncMock(return_value=False))
+    with patch.object(cr, "_recovery_delay", new_callable=AsyncMock):
+        await cr._run_chat(
+            state, slot, "hello", _directive_user_origin=True, _directive_teammate_origin=WHO
+        )
+    (entry,) = [e for e in slot._queue if e.get("kind") == SYNTHETIC_RECOVERY_KIND]
+    assert not entry.get("_directive_teammate_origin")

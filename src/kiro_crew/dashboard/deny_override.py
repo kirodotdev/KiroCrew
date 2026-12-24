@@ -984,9 +984,7 @@ def spawned_child_follows_chat_mode(state: Any, parent_session_key: str) -> bool
     """
     if parent_session_key.startswith("subagent:"):
         newest = live_run_on(state, parent_session_key)
-        return getattr(
-            newest, "_deny_follows_chat_mode", False
-        ) is True and answering_mode.run_senders_admitted(newest)
+        return answering_mode.run_follows(newest)
     if parent_session_key.startswith("cron:"):
         from kiro_crew.cron_service import run_mode
 
@@ -997,7 +995,7 @@ def spawned_child_follows_chat_mode(state: Any, parent_session_key: str) -> bool
 
         # A workflow's step: as the step itself does.
         launch = step_launch(parent_session_key, state)
-        return launch is not None and launch.follows
+        return launch is not None and launch.follows_now
     from kiro_crew.dashboard import card_send
     from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
 
@@ -1024,7 +1022,10 @@ def spawned_child_senders(state: Any, parent_session_key: str) -> tuple[str, ...
     if parent_session_key.startswith("subagent:"):
         return merge(getattr(live_run_on(state, parent_session_key), "_spawn_senders", ()))
     if not parent_session_key.startswith("dashboard:"):
-        return ()
+        from kiro_crew.dashboard.workflow_step_mode import step_launch
+
+        # A workflow's step: the teammates its run's start named.
+        return merge(getattr(step_launch(parent_session_key, state), "senders", ()))
     from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
 
     get_slot = getattr(state, "get_slot", None)
@@ -1047,6 +1048,14 @@ def asking_turn_senders(request: Any, state: Any) -> tuple[str, ...]:
     if request.get("internal_auth") is not True:
         return ()
     return spawned_child_senders(state, request.headers.get("X-Session-Key", ""))
+
+
+def asking_senders(request: Any, state: Any) -> tuple[str, ...]:
+    """The teammates behind *request*: a Shared Crew teammate's own (``sender_of``), and
+    the turn an internal caller presents (:func:`asking_turn_senders`). Read on arrival."""
+    from kiro_crew.shared_crew.turn_sender import merge, sender_of
+
+    return merge(sender_of(request), asking_turn_senders(request, state))
 
 
 def stop_revoked_runs_following(state: Any) -> None:
@@ -1129,9 +1138,7 @@ async def spawned_child_deny_pass(
     if keys and commit is not None:
         # Another caller steered the run while the card showed (``api_spawn_steer``
         # ends its following): the allow grants nothing.
-        ask.deny_commit = lambda: (
-            getattr(info, "_deny_follows_chat_mode", False) is True and commit()
-        )
+        ask.deny_commit = lambda: (answering_mode.run_follows(info) and commit())
     return keys
 
 

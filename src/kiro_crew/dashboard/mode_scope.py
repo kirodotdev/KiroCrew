@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from aiohttp import web
 
 from kiro_crew.config.sections_dashboard import ALL_CHATS_OFF, all_chats_stored
-from kiro_crew.dashboard import chat_yolo
+from kiro_crew.dashboard import answering_mode, chat_yolo
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -1276,7 +1276,7 @@ def _runs_under_follow_chat_mode(state: Any, session: str) -> bool:
             seen.add(key)
             key = str(getattr(by_key[key], "parent_session_key", "") or "")
         if key.startswith("subagent:") or key == session:
-            if getattr(run, "_deny_follows_chat_mode", False) is not True:
+            if not answering_mode.run_follows(run):
                 return False
     return True
 

@@ -76,7 +76,9 @@ def report_agent_of(run: Any) -> str | None:
     one with no name, or ``None`` when no turn of a job's own started *run*."""
     agent = getattr(run, "parent_agent", "") or ""
     of_job = str(getattr(run, "parent_session_key", "") or "").startswith("cron:")
-    own = agent or (of_job and getattr(run, "_deny_follows_chat_mode", False) is True)
+    from kiro_crew.dashboard.answering_mode import run_follows
+
+    own = agent or (of_job and run_follows(run))
     return agent if own else None
 
 

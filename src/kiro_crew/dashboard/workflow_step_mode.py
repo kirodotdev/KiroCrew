@@ -57,6 +57,19 @@ class RunLaunch:
     follows: bool = False
     #: Whether a dashboard user who is not the machine's owner started the run.
     teammates: bool = False
+    #: The Shared Crew teammates whose words the starting turn ran
+    #: (``deny_override.spawned_child_senders``): the run follows only while they are
+    #: admitted (:attr:`follows_now`).
+    senders: tuple[str, ...] = ()
+
+    @property
+    def follows_now(self) -> bool:
+        """:attr:`follows`, while every teammate in :attr:`senders` is still admitted."""
+        if not self.follows or not self.senders:
+            return self.follows
+        from kiro_crew.shared_crew.turn_sender import still_admitted
+
+        return still_admitted(self.senders)
 
     @property
     def from_chat(self) -> bool:
@@ -75,7 +88,7 @@ class RunLaunch:
         if (
             self.teammates
             or is_channel_session_key(self.session_key)
-            or (self.from_chat and not self.follows)
+            or (self.from_chat and not self.follows_now)
         ):
             return None
         return self.session_key
@@ -86,7 +99,7 @@ class RunLaunch:
 
         if self.lender is None:
             return answering_mode.NOTHING
-        return answering_mode.of_session(self.state, self.lender, started=self.follows)
+        return answering_mode.of_session(self.state, self.lender, started=self.follows_now)
 
 
 #: The launch of the run whose step's turn is streaming in this context.
@@ -146,6 +159,7 @@ class RunLaunches:
         from kiro_crew.dashboard.deny_override import (
             live_run_on,
             spawned_child_follows_chat_mode,
+            spawned_child_senders,
         )
 
         if session_key == _DASHBOARD_PAGE_KEY:
@@ -164,9 +178,9 @@ class RunLaunches:
                 or getattr(run, "parent_session_key", "")
                 or session_key
             )
-        return RunLaunch(
-            self._state, root, spawned_child_follows_chat_mode(self._state, session_key)
-        )
+        follows = spawned_child_follows_chat_mode(self._state, session_key)
+        senders = spawned_child_senders(self._state, session_key) if follows else ()
+        return RunLaunch(self._state, root, follows, senders=senders)
 
     def of_run(self, run_id: str, session_key: str) -> RunLaunch:
         """Run *run_id*'s launch; for one this process did not start, one that follows

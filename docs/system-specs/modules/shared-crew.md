@@ -903,10 +903,30 @@ teammate's turn starts takes the chat's mode only while they are admitted
 turn that runs a teammate's words spawns names them (`SubagentInfo._spawn_senders`, from
 `deny_override.spawned_child_senders`, carried for a queued member, a follow-up and a
 retry): it follows the chat's mode, and keeps its inherited "auto", only while each is
-admitted (`answering_mode.run_senders_admitted`, asked at each request), and a revoke
-ends its flag and re-derives each session's stored approval policy
+admitted (`answering_mode.run_follows`, which every reader of the run's flag asks), and a
+revoke ends its flag and re-derives each session's stored approval policy
 (`routes_invites.drop_revoked_grants`). A retry of any turn names every teammate whose
-words it ran (`turn_ledgers`), the owner's turn included. `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
+words it ran (`turn_ledgers`), the owner's turn included, but a person-sent turn that
+lost the teammate mark retries with none.
+
+Where a teammate's rights are kept, and what ends them (an in-Crew revoke or an SSM
+removal ends each at its holder's next read; `test_teammate_rights_end_table` pins
+every row):
+
+| Kept in | Reader | Owner lowers the mode | Restart |
+|---|---|---|---|
+| turn, queue entry, retry | `turn_is_owners`, `turn_follows_chat_mode` | next call | queue read back takes no mode |
+| steer | `contributors_admitted` | next call | ends with the turn |
+| sub-agent, its follow-ups, steers, retries | `answering_mode.run_follows` | stored policy re-derived | flag not kept: no mode |
+| workflow run, channel run | `router_gate._run_origin` (`HeldOrigin`) | next step | no record: a channel's, as for every run |
+| dynamic workflow run | `RunLaunch.follows_now` | next call | follows nothing |
+| job wake | `wake_withholds_grants` | never had rights | never had rights |
+| saved default | `teammate_default_writer` | stays the owner's setting | stays |
+
+Each kind of work keeps its own Stop. A removal outside Crew is not in the table: nothing
+in memory sees it (#57644, below).
+
+`/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
 gate (`useCanSetApprovalModes`) to pass a teammate in a session: the chat menu offers
 them the chat's own YOLO row and the "Change default mode" link, which opens Settings'
 Default Approval Mode row with that session named (`?session=`). That row works as the

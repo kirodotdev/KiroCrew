@@ -399,7 +399,7 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             status=503,
         )
     agent_id = request.match_info["agent_id"]
-    from kiro_crew.dashboard import deny_override
+    from kiro_crew.dashboard import answering_mode, deny_override
     from kiro_crew.dashboard.handlers._shared import _run_of_key
     from kiro_crew.messaging import owner_grants
 
@@ -409,14 +409,13 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
     followup_follows = deny_override.asked_work_follows(
         request,
         state,
-        run_follows=getattr(steered, "_deny_follows_chat_mode", False) is True,
+        run_follows=answering_mode.run_follows(steered),
     )
     from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 
-    # The teammates the run already rests on, and those whose turn asks for this.
-    followup_senders = merge_senders(
-        getattr(steered, "_spawn_senders", ()), deny_override.asking_turn_senders(request, state)
-    )
+    # The teammates the run already rests on, and those who ask for this.
+    asking = deny_override.asking_senders(request, state)
+    followup_senders = merge_senders(getattr(steered, "_spawn_senders", ()), asking)
     withheld = owner_grants.dispatch_withheld(
         state, request.headers.get("X-Session-Key", ""), run_of_key=_run_of_key
     )
@@ -472,6 +471,10 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
     else:
         if not keeps_following:
             deny_override.stop_following_chat_mode(state, agent_id)
+        elif steered is not None and asking:
+            # A teammate directs the run from here on: it follows the chat's mode only
+            # while they are admitted too.
+            steered._spawn_senders = followup_senders
         ok, detail = await state.subagents.steer_run(agent_id, message)
     if not ok:
         if detail == "not_found":
@@ -842,11 +845,12 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
     completed) is never reopened. The replacement follows its chat's mode when the
     failed run did and the caller leaves it so (``deny_override.steer_keeps_following``).
     """
-    from kiro_crew.dashboard import deny_override
+    from kiro_crew.dashboard import answering_mode, deny_override
 
     state: DashboardState = request.app["state"]
     # Read before the handler awaits anything, as the spawn route reads it.
     keeps_following = deny_override.steer_keeps_following(request, state)
+    retry_asking = deny_override.asking_senders(request, state)
     if not state.subagents:
         return web.json_response({"error": "subagents not available"}, status=503)
     agent_id = request.match_info["agent_id"]
@@ -920,8 +924,11 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
         child_admission = await admit_subagent(request, state, old.parent_session_key or "")
         if child_admission.rejected:
             return child_admission.refusal_response()
-        follows = keeps_following and getattr(old, "_deny_follows_chat_mode", False) is True
-        with deny_override.spawn_mode(state, follows, getattr(old, "_spawn_senders", ())):
+        follows = keeps_following and answering_mode.run_follows(old)
+        from kiro_crew.shared_crew.turn_sender import merge as merge_senders
+
+        retry_senders = merge_senders(getattr(old, "_spawn_senders", ()), retry_asking)
+        with deny_override.spawn_mode(state, follows, retry_senders):
             return await _retry_failed_run(state, agent_id, old, admission=child_admission)
     finally:
         # Releases a claim still pending: every path that started nothing. A
