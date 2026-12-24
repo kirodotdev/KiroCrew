@@ -107,6 +107,19 @@ if TYPE_CHECKING:
     from kiro_crew.crew_log.store_segment_reads import ConsumedSpan
 
 
+def _check_gap(prev: Path, nxt: Path) -> None:
+    """Refuse a missing seq between two segments: *prev*'s last seq and *nxt*'s first."""
+    first = _segment_first_seq(nxt)
+    last = _scan_tail(prev).last_seq
+    if first is not None and last and last + 1 != first:
+        raise CrewLogError(
+            f"segment {nxt.name} starts at seq {first}, but the previous segment ended "
+            f"at {last}: the log is not contiguous across the boundary",
+            code=CODE_SEGMENT_GAP,
+            field="seq",
+        )
+
+
 def _readable_segments(kind: str, unit_id: str) -> list[Path]:
     """The unit's nonempty segments, minus a rolled one whose failed publish awaits removal."""
     return [p for p in segment_paths(kind, unit_id) if _has_content(p) and not _rollback_pending(p)]
@@ -1012,8 +1025,8 @@ class CrewLog:
         and so loses nothing (``b'"turn/started"'`` can be in no record of another type
         except as a data value, which the caller's own filter drops). Allowed only with
         ``strict_seq=False``, because the advancing-seq check reads every record it
-        walks, and a log with more than one segment ignores it so the boundary check
-        still sees each segment's last entry.
+        walks, and a log with more than one segment checks each boundary from the
+        segments' own seqs, which the prefilter would otherwise hide.
 
         *known* is the reader DECLARING the types it can interpret, and passing
         it is what turns this read into a reconstruction rather than a listing.
@@ -1307,11 +1320,9 @@ class CrewLog:
         held = _held_for(self._kind, self._id) is not None
         if held and not paths:
             raise _unread_listed(self._id, "segments")
-        if len(paths) > 1:
-            # The boundary check below compares each segment's first entry with the
-            # previous segment's LAST one, which a prefilter would skip.
-            contains = None
         from_index, from_offset = self._resume_at(paths, resume, newest_end, cuts)
+        # A resume point trades away the boundary into its segment; a seek owes it.
+        gap_from, seeked = from_index + 1, False
         if seek is not None and seek > 1 and paths and not from_offset:
             # Start at the last segment whose first seq is at or below *seek*: the
             # segments before it hold only seqs below it, so they are not opened.
@@ -1320,8 +1331,18 @@ class CrewLog:
             try:
                 stop = newest_end if at == len(paths) - 1 else paths[at].stat().st_size
                 from_index, from_offset = at, _offset_below(paths[at], seek, stop or 0)
+                gap_from, seeked = at, True
             except OSError:
                 pass  # a segment gone under the walk: read from the top
+        # The entry check below compares each segment's first entry with the previous
+        # segment's LAST one, which a prefilter skips; there the boundaries are checked
+        # from the files' own seqs instead.
+        if contains is not None:
+            owed = range(max(gap_from, 1), len(paths))
+        else:
+            owed = range(max(gap_from, 1), min(gap_from + 1, len(paths))) if seeked else range(0)
+        for i in owed:
+            _check_gap(paths[i - 1], paths[i])
         for index, path in enumerate(paths):
             if index < from_index:
                 continue
@@ -1331,7 +1352,7 @@ class CrewLog:
                 path, kind=self._kind, unit_id=self._id, version=self._header.version
             )
 
-            at_boundary = bool(index) and expected > 0
+            at_boundary = bool(index) and expected > 0 and contains is None
             end = newest_end if index == len(paths) - 1 else None
             begin = from_offset if index == from_index else 0
             located = _iter_entries_located(
@@ -1380,6 +1401,21 @@ class CrewLog:
                 break
         read_budget.count_read(self._id, "get", walked, 1 if found is not None else 0)
         return found
+
+    def check_tail_segment(self) -> None:
+        """Refuse a newest segment that is foreign or not contiguous with the ones before it.
+
+        For a caller that trusts the newest segment's last record without walking: its
+        header must be this unit's and no seq may be missing between segments.
+        """
+        paths, _end = self._durable_segments()
+        if not paths:
+            return
+        _check_segment_provenance(
+            paths[-1], kind=self._kind, unit_id=self._id, version=self._header.version
+        )
+        for prev, nxt in zip(paths, paths[1:]):
+            _check_gap(prev, nxt)
 
     def tail_records(self, count: int) -> "tuple[tuple[Entry, int], ...]":
         """Up to *count* newest entries of the newest segment, oldest first, each

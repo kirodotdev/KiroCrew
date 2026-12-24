@@ -179,11 +179,12 @@ def test_a_unit_of_two_segments_seeks_into_the_segment_that_holds_the_seq(decode
 
 
 def test_a_seeked_read_of_a_unit_removed_under_an_open_handle_answers_empty():
-    import shutil
-
     _unit(100)
     handle = CrewLog.open(lg.KIND_SESSION, UNIT)
-    shutil.rmtree(lg.crew_log_path(lg.KIND_SESSION, UNIT).parent)
+    directory = lg.crew_log_path(lg.KIND_SESSION, UNIT).parent
+    for child in directory.iterdir():
+        child.unlink()
+    directory.rmdir()
     try:
         assert handle.get(5) is None
         assert handle.page(None, 10).entries == ()

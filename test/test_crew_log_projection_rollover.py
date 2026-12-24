@@ -143,3 +143,43 @@ def test_paging_a_rolled_unit_end_to_end_returns_every_seq_once(monkeypatch):
             break
     assert seqs == list(range(handle.last_seq, 0, -1))
     assert all(handle.get(seq).seq == seq for seq in range(1, handle.last_seq + 1))
+
+
+def _rolled(monkeypatch, turns=24):
+    handle = _log("s-rolled")
+    _opened(handle)
+    monkeypatch.setattr(store, "SEGMENT_ROLL_BYTES", 1)
+    for turn in range(1, turns + 1):
+        _turn(handle, turn)
+    return handle
+
+
+def test_a_missing_middle_segment_is_refused_by_the_tail_and_seeked_reads(monkeypatch):
+    import pytest
+
+    from kiro_crew.crew_log.errors import CrewLogError
+
+    handle = _rolled(monkeypatch)
+    paths = lg.segment_paths(lg.KIND_SESSION, "s-rolled")
+    paths[len(paths) // 2].unlink()
+    with pytest.raises(CrewLogError, match="not contiguous"):
+        read.read_page("s-rolled", 1, 3)
+    with pytest.raises(CrewLogError, match="not contiguous"):
+        handle.get(int(paths[len(paths) // 2 + 1].name.split(".")[1]))
+
+
+def test_a_prefiltered_walk_of_a_rolled_unit_still_decodes_only_matches(monkeypatch):
+    from kiro_crew.crew_log import store_handle
+
+    handle = _rolled(monkeypatch)
+    decoded: list[str] = []
+    framer = store_handle._iter_entries_located
+
+    def spy(path, *args, **kwargs):
+        for item in framer(path, *args, **kwargs):
+            decoded.append(item[0].type)
+            yield item
+
+    monkeypatch.setattr(store_handle, "_iter_entries_located", spy)
+    found = list(handle.iter_from(1, strict_seq=False, contains=b'"turn/started"'))
+    assert found and set(decoded) == {"turn/started"} and len(decoded) < handle.last_seq

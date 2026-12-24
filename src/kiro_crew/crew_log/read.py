@@ -34,17 +34,9 @@ from kiro_crew.crew_log import session_tree
 from kiro_crew.crew_log.errors import CrewLogError
 from kiro_crew.crew_log.schema import KIND_SESSION
 from kiro_crew.crew_log.session_tree import TreeNode
-from kiro_crew.crew_log.store import (
-    LOG_FILE,
-    _check_segment_provenance,
-    crew_log_dir,
-    crew_log_root,
-    log_exception_text,
-)
+from kiro_crew.crew_log.store import LOG_FILE, crew_log_root, log_exception_text
 from kiro_crew.crew_log.store import now_ms as store_now_ms
-from kiro_crew.crew_log.store import (
-    segment_first_seqs,
-)
+from kiro_crew.crew_log.store import segment_first_seqs
 from kiro_crew.crew_log.store_paths import newest_segment
 
 logger = logging.getLogger(__name__)
@@ -607,16 +599,12 @@ def read_page(session_id: str, start: int, end: int) -> dict[str, Any]:
             continue
         # Past *end*: the rest of the walk only finds the newest seq, which the
         # newest segment's last record states in one bounded read. On a unit of more
-        # segments that file's header is checked first, so a foreign file's seq never
-        # counts, and the segments after the page are not walked. Walked on when the
-        # tail is not settled, as before.
+        # segments its header and the boundaries between segments are checked first, so
+        # a foreign or non-contiguous file's seq never counts, and the segments after
+        # the page are not walked. Walked on when the tail is not settled, as before.
         asked_tail = True
         if segment_first_seqs(KIND_SESSION, handle.id) != [1]:
-            newest = newest_segment(crew_log_dir(KIND_SESSION, handle.id), nonempty=True)
-            if newest is not None:
-                _check_segment_provenance(
-                    newest, kind=KIND_SESSION, unit_id=handle.id, version=handle.header.version
-                )
+            handle.check_tail_segment()
         tail = handle.tail_records(1)
         if tail:
             observed_last = max(observed_last, tail[-1][0].seq)
