@@ -2845,7 +2845,7 @@ out with it, so it never reads as an open thread of its own.
 
 `POST /api/artifacts/{slug}/comments` and its reply route store a comment an installed
 app's own app token sends the same way (`_comment_identity`): the fixed author `app`
-and the grant `app:<name>`, from the app claim token auth verified (`creating_app`).
+and the grant `app:<name>`, from the app claim token auth verified.
 It is stored `private` and `local_only` and never pushed to a provider, whatever
 scope the request names. The list rules and the comment cap above hold for it, and
 both routes answer 403 `comment_limit_reached`.

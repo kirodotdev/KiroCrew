@@ -40,7 +40,6 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _publish_governance_denied,
     _read_json_body,
     _run_off_loop,
-    creating_app,
     logger,
 )
 from kiro_crew.publish_provider import DEFAULT_PROVIDER, Capability, CommentAnchor, get_provider
@@ -74,7 +73,7 @@ def _comment_identity(
 
     ``_non_owner_refusal`` also admits an installed app's own app token. Its comment
     is the app's, not the person's: the fixed author ``app`` and the grant
-    ``app:<name>``, from the app claim token auth verified (``creating_app``), as the
+    ``app:<name>``, from the app claim token auth verified, as the
     Crew API's comment route stamps its caller's grant. A Crew API grant's id holds no
     ``:``, so the two never meet. A comment with a grant is left out of the default
     list, labelled as from an app in the full one, never sent to a chat as the person's
@@ -86,7 +85,10 @@ def _comment_identity(
     Older callers still send ``author`` / ``is_agent`` in the body; they are
     accepted and ignored, never refused.
     """
-    app = creating_app(request)
+    # Any app claim the gate admitted on, whatever name the app was installed under;
+    # the internal transport's derived claim is the agent's.
+    claim = request.get("app")
+    app = claim if isinstance(claim, str) and request.get("internal_auth") is not True else ""
     is_agent = not app and _is_agent_call(request)
     if app:
         # The Crew API comment route's ``APP_AUTHOR``.

@@ -844,21 +844,19 @@ class TestAppTokenCommentIsTheApps:
         assert resp.status == 201, _j(resp)
         assert _who(store) == [("app", False, "app:notes")]
 
-    # ── callers whose comments carry no grant ──
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "claim, marks, stored",
         [
-            # The loopback transport of an agent in an app's session: token auth derives
-            # the app claim, and ``creating_app`` reads that transport as no app's.
+            # An app installed under a name that new installs refuse.
+            ("library", {}, ("app", False, "app:library")),
+            # Any other non-empty claim the gate admits on is not the person's either.
+            ("local-grant:grt_x", {"auth_token": None}, ("app", False, "app:local-grant:grt_x")),
+            # The loopback transport of an agent in an app's session, with a derived claim.
             ("notes", {"internal_auth": True, "auth_token": None}, ("agent", True, "")),
-            # Claims that name no installed app.
-            ("local-app", {}, ("owner-login", False, "")),
-            ("local-grant:grt_x", {}, ("owner-login", False, "")),
         ],
     )
-    async def test_a_claim_that_is_no_app_token_carries_no_grant(self, store, claim, marks, stored):
+    async def test_every_admitted_app_claim_is_stamped(self, store, claim, marks, stored):
         resp = await h.api_artifact_post_comment(
             _app_req(claim, body={"text": "hi"}, match={"slug": "doc"}, extra_marks=marks)
         )
