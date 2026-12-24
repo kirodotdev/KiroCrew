@@ -470,6 +470,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.manager", "GatewayManager._request_stand_down"),
         ("kiro_crew.mcp_gateway.manager_http_regrant", "_replay_on"),
         ("kiro_crew.mcp_gateway.manager_http_regrant", "adopt_or_restart"),
+        ("kiro_crew.mcp_gateway.manager_http_regrant", "incumbent"),
         ("kiro_crew.mcp_gateway.manager_http_regrant", "launch"),
         ("kiro_crew.mcp_gateway.manager_http_regrant", "note_spawned"),
         ("kiro_crew.mcp_gateway.manager_http_regrant", "note_http_start"),

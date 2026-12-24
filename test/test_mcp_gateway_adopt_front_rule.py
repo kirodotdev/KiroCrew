@@ -6,11 +6,16 @@ is adopted only when its pong names the switch on and the HTTP front's organizat
 rule gate (``http_rule.FRONT_RULE_VERSION``); any other is stopped and replaced
 (``manager_http_regrant.adopt_or_restart``). One that cannot be stopped, and one another
 live gateway owns, are still adopted. The stop is a fake: no process is signalled.
+
+A restart in place keeps the gateway's pid and loses the listener its daemon serves, so on,
+a daemon it left behind is stopped before the election reads it
+(``manager_http_regrant.incumbent``).
 """
 
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -21,7 +26,7 @@ import pytest
 from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 from kiro_crew.mcp_gateway import daemon_control
 from kiro_crew.mcp_gateway import gatewayd as gw
-from kiro_crew.mcp_gateway import http_rule
+from kiro_crew.mcp_gateway import http_listener, http_rule
 from kiro_crew.mcp_gateway import manager as mgr
 
 
@@ -249,3 +254,109 @@ def test_a_daemon_that_outlives_its_stop_is_draining(tmp_path, monkeypatch, daem
     monkeypatch.setattr(daemon_control, "TOTAL_SHUTDOWN_BUDGET_SECS", 0.0)
     pong = _old_pong(start_time="t1")
     assert mgr._regrant._stop_checked(tmp_path / "gw.sock", pong) == "draining"
+
+
+def _left_behind(**extra: Any) -> dict[str, Any]:
+    """A healthy daemon this very pid started, as a restart in place finds it."""
+    gate = http_rule.FRONT_RULE_VERSION
+    named = {"owner_pid": os.getpid(), "runtime_fabric": True, "front_rule": gate}
+    return _old_pong(**{**named, **extra})
+
+
+@pytest.fixture
+def serving(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """The daemon pid this gateway handed its listener to; none after a restart in place."""
+    held = {"pid": 0}
+    monkeypatch.setattr(http_listener, "SUPPORTED", True)
+    monkeypatch.setattr(http_listener, "serving_daemon", lambda path: held["pid"])
+    return held
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on", "serving")
+@pytest.mark.parametrize("outcome", ["stopped", "absent"])
+async def test_on_a_daemon_from_before_a_restart_in_place_is_replaced_at_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    manager, stopped = _refusing(tmp_path, monkeypatch, _left_behind())
+    _stop_answers(monkeypatch, stopped, outcome)
+    monkeypatch.setattr(manager, "_adoption_drift", lambda pong: [])
+    monkeypatch.setattr(manager, "_code_drift", lambda pong: False)
+    spawn = AsyncMock(return_value=None)
+    monkeypatch.setattr(manager, "_spawn_and_confirm", spawn)
+
+    assert await manager.start() is False  # the stand-in spawn serves nothing
+
+    assert stopped == [str(tmp_path / "gw.sock")]
+    spawn.assert_awaited_once()
+    assert manager._adopted is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize(
+    "pong,serves",
+    [
+        (_left_behind(), 4242),
+        (_left_behind(owner_pid=0), 0),
+        (_left_behind(runtime_fabric=False), 0),
+    ],
+    ids=["serves-this-listener", "operator-run", "switch-off-daemon"],
+)
+async def test_on_any_other_incumbent_is_left_to_the_election(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    serving: dict[str, int],
+    pong: dict[str, Any],
+    serves: int,
+) -> None:
+    serving["pid"] = serves
+    manager, stopped = _refusing(tmp_path, monkeypatch, pong)
+    _stop_answers(monkeypatch, stopped, "stopped")
+
+    assert await mgr._regrant.incumbent(manager) is pong
+    assert stopped == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on", "serving")
+@pytest.mark.parametrize("gate", ["_owned_by_a_live_other", "_orphaned"])
+async def test_on_another_gateways_daemon_is_left_to_the_election(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gate: str
+) -> None:
+    pong = _left_behind()
+    manager, stopped = _refusing(tmp_path, monkeypatch, pong)
+    monkeypatch.setattr(manager, gate, lambda p: True)
+    _stop_answers(monkeypatch, stopped, "stopped")
+
+    assert await mgr._regrant.incumbent(manager) is pong
+    assert stopped == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on", "serving")
+async def test_on_a_left_daemon_that_cannot_be_stopped_is_kept_and_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    pong = _left_behind()
+    manager, stopped = _refusing(tmp_path, monkeypatch, pong)
+    _stop_answers(monkeypatch, stopped, "unverified")
+
+    with caplog.at_level(logging.WARNING, logger=mgr._regrant.logger.name):
+        assert await mgr._regrant.incumbent(manager) is pong
+
+    assert any("HTTP listener: unverified" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("serving")
+async def test_off_a_left_daemon_is_adopted_as_on_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(RUNTIME_FABRIC_ENV, raising=False)
+    pong = _left_behind()
+    manager, stopped = _refusing(tmp_path, monkeypatch, pong)
+    _stop_answers(monkeypatch, stopped, "stopped")
+
+    assert await mgr._regrant.incumbent(manager) is pong
+    assert stopped == []

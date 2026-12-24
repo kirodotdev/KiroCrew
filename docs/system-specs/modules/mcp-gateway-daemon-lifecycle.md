@@ -73,7 +73,16 @@ ends is neither adopted nor replaced (the start fails and is retried), and a dae
 took the socket after the check is not signalled. One that cannot be stopped, one that no
 longer answers and one another live gateway owns are adopted as on main, and an
 adopted daemon gets no grant (grants go only to the daemon this gateway spawned,
-`http_listener.serving_daemon`). Pinned by `test_mcp_gateway_adopt_front_rule.py`.
+`http_listener.serving_daemon`).
+
+An in-place restart keeps the gateway's pid and loses the listener it held, so a daemon that
+outlived it (one a server change was starting at that moment, which the stop before the exec
+missed) reads as this gateway's own, on the same code, with no front any chat could be
+granted. With the fabric on both elections read the socket through
+`manager_http_regrant.incumbent`: a daemon this gateway owns that does not serve the listener
+it holds is stopped the same way, a WARNING names it, and one of its own is spawned. An
+operator-run daemon (owner `0`), another live gateway's and one that cannot be stopped are
+left to the election. Pinned by `test_mcp_gateway_adopt_front_rule.py`.
 
 `KIROCREW_MCP_REGISTERED_PATH_DIRS` (`env.REGISTERED_PATH_DIRS_ENV`) carries the directories a build contributed with `env.register_mcp_path_dirs`, joined with `os.pathsep`. They live in the gateway process only, and gatewayd composes no platform, so without the handoff a backend whose spec declares its own `env.PATH` would resolve without them (`mcp_search_path`); `mcp.extra_path_dirs` needs none, since gatewayd loads the config itself. `_spawn_once` sets the key (`env.hand_registered_path_dirs`) only when the registry is non-empty, and `gatewayd.main` removes it from its environment and keeps the dirs (`env.adopt_registered_path_dirs`); `mcp_search_path` then appends each one the composed PATH lacks after every entry it composed, in both of its branches, so they reorder nothing and only supply names found nowhere else. Like the PATH part, it is fixed for the daemon's life: an adopted daemon keeps what it was handed.
 

@@ -7,7 +7,8 @@ main's body and nothing here loads an HTTP front module; on, the replay and the
 spawn carry the loopback front (``http_session``, ``http_listener``). The ACP
 session starts take :func:`revoked_on_failed_start` and :func:`note_http_start` from
 here, under the same switch, and ``GatewayManager._repair_or_adopt`` its last answer
-from :func:`adopt_or_restart`.
+from :func:`adopt_or_restart`. Both elections read who holds the socket from
+:func:`incumbent`.
 """
 
 from __future__ import annotations
@@ -244,6 +245,41 @@ def _stop_checked(path: Any, pong: dict[str, Any]) -> str:
         wait_secs=daemon_control.TOTAL_SHUTDOWN_BUDGET_SECS,
         expect=(pid if type(pid) is int else 0, start),
     )
+
+
+async def incumbent(self: GatewayManager) -> dict[str, Any] | None:
+    """The pong of the daemon on the socket, or ``None`` when a new one is to be spawned.
+
+    Off, main's ping. On, a daemon of this gateway's own that serves another listener than
+    the one held here is stopped first. A restart in place keeps the pid and loses the held
+    socket, so a daemon it left behind passes every check of an adoption, and no chat would
+    share a server over its front until it exits (``http_session`` grants only on a held
+    listener). One that cannot be stopped is adopted, as main does.
+    """
+    pong = await self._ping_payload()
+    if not runtime_fabric_on() or pong is None or pong.get("runtime_fabric") is not True:
+        return pong
+    from kiro_crew.mcp_gateway import http_listener  # noqa: PLC0415 -- on only
+
+    path, owner = self._spec.socket_path, pong.get("owner_pid")
+    if (
+        not http_listener.SUPPORTED
+        or type(owner) is not int
+        or owner <= 0
+        or self._owned_by_a_live_other(pong)
+        or self._orphaned(pong)
+        or http_listener.serving_daemon(str(path)) == pong.get("pid")
+    ):
+        return pong
+    outcome = await asyncio.to_thread(_stop_checked, path, pong)
+    logger.warning(
+        "mcp-gateway: the daemon on %s (pid %s) is left from before this gateway restarted "
+        "and serves none of its HTTP listener: %s",
+        path,
+        pong.get("pid"),
+        outcome,
+    )
+    return None if outcome in ("stopped", "absent") else pong
 
 
 async def adopt_or_restart(self: GatewayManager) -> str:

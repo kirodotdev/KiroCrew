@@ -488,7 +488,7 @@ class GatewayManager:
         # Off-loop once, before the first _code_drift reads it synchronously.
         await warm_code_fingerprint()
         for _attempt in range(_ELECTION_ROUNDS):
-            incumbent = await self._ping_payload()
+            incumbent = await _regrant.incumbent(self)
             if incumbent is not None:
                 if self._owned_by_a_live_other(incumbent):
                     # Another gateway process still owns this daemon. Two
@@ -1768,7 +1768,7 @@ class GatewayManager:
             # one backoff cycle rather than accepted permanently. _start_locked
             # needed its own check because it returns to the caller instead of
             # looping back to a gate.
-            incumbent = await self._ping_payload()
+            incumbent = await _regrant.incumbent(self)
             if incumbent is not None and self._owned_by_a_live_other(incumbent):
                 # Same rule as start: another live gateway's daemon is not ours
                 # to adopt or replace. Back off and look again; the owner's exit
