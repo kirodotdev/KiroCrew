@@ -30,6 +30,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     walk_outcome,
 )
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.llm_helpers_parts.backend_errors import (
     TRANSIENT_RETRIES,
     acp_error_is_capacity_or_throttle,
@@ -169,14 +170,14 @@ def append_fallback_story(text: str, exc: BaseException, *, budget: int | None =
         budget = 0
     story = fallback_story_of(exc)
     if not story:
-        return text if budget is None else text[:budget]
+        return text if budget is None else cut_head(text, budget)
     if budget is not None:
         # Reserve " [" + story + "]" out of the budget, but never trim the
         # error text below half the budget; the final cap then truncates the
         # story tail instead.
-        text = text[: max(budget // 2, budget - len(story) - 3)]
+        text = cut_head(text, max(budget // 2, budget - len(story) - 3))
     out = f"{text} [{story}]" if text else story
-    return out if budget is None else out[:budget]
+    return out if budget is None else cut_head(out, budget)
 
 
 def annotate_model_fallback(text: str, provider: Any, *, stop_reason: str | None = None) -> str:

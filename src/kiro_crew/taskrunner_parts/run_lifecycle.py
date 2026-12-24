@@ -160,6 +160,9 @@ async def run(
     _effective_ws = _override or self._workspace_dir
     task_dir = Path(_effective_ws) if _effective_ws else self._work_dir / spec_path.stem
     await asyncio.to_thread(task_dir.mkdir, parents=True, exist_ok=True)
+    # Named before `existing` is read, so naming adds no wait between that read and the
+    # write of the run below.
+    run_name = name or await asyncio.to_thread(auto_name, spec_content, str(spec_path))
     existing = self._runs.get(task_id)
     run = Project(
         spec_path=str(spec_path),
@@ -187,7 +190,7 @@ async def run(
     # both read this one age of it, so they cannot disagree after a step.
     _MonotonicAge.of_run_start(run, fresh=True)
     run.task_id = task_id
-    run.name = name or auto_name(spec_content, str(spec_path))
+    run.name = run_name
     run.work_dir = str(task_dir)
     await self._grant_run_trust(run, bool(auto_approve))
     self._runs[task_id] = run

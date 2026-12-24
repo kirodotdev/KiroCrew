@@ -312,6 +312,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         DENY_CAUSE_SURFACE_POLICY,
         DENY_CAUSE_UNREADABLE_IDENTITY,
     )
+    from kiro_crew.credential_cut import cut_head  # noqa: F401
     from kiro_crew.credential_errors import (  # noqa: F401
         is_credential_propagation_delay,
     )

@@ -576,7 +576,13 @@ class TestFallbackStorySafety:
     def test_budgeted_append_without_story_just_caps(self) -> None:
         from kiro_crew.llm_helpers import append_fallback_story
 
-        assert append_fallback_story("E" * 5000, AcpError("x"), budget=2000) == "E" * 2000
+        text = "word " * 1000
+        assert append_fallback_story(text, AcpError("x"), budget=2000) == text[:1999] + "\u2026"
+
+    def test_budgeted_append_of_one_run_with_no_space_keeps_only_the_mark(self) -> None:
+        from kiro_crew.llm_helpers import append_fallback_story
+
+        assert append_fallback_story("E" * 5000, AcpError("x"), budget=2000) == "\u2026"
 
     def test_negative_and_zero_budgets_mean_empty_not_unbounded(self) -> None:
         """A negative slice drops characters from the END — a negative budget
@@ -597,11 +603,12 @@ class TestFallbackStorySafety:
         from kiro_crew.llm_helpers import FALLBACK_STORY_ATTR, append_fallback_story
 
         exc = AcpError("boom")
-        setattr(exc, FALLBACK_STORY_ATTR, "s" * 500)
-        out = append_fallback_story("E" * 400, exc, budget=500)
+        setattr(exc, FALLBACK_STORY_ATTR, "s s " * 125)
+        error = "word " * 80
+        out = append_fallback_story(error, exc, budget=500)
         assert len(out) == 500
-        assert out.startswith("E" * 250)  # error floor = budget // 2
-        assert "sss" in out  # the story is still present, truncated
+        assert out.startswith(error[:249] + "\u2026")  # error floor = budget // 2
+        assert "s s" in out  # the story is still present, truncated
 
     @pytest.mark.asyncio
     async def test_probe_never_raises_on_hostile_marker_read(self) -> None:

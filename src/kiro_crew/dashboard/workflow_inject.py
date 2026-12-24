@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.chat_names import ClearedName
+from kiro_crew.credential_cut import MARK, cut_head
 from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
 from kiro_crew.dashboard.state import (
@@ -142,10 +143,12 @@ def _summarize(snapshot: dict) -> str:
             lines.append(f"\nResult:\n```{fence}\n{body}\n```")
         else:
             # A cut JSON document is not JSON, so the preview is never labelled json.
+            preview = cut_head(body, _MAX_RESULT_CHARS)
+            kept = len(preview.removesuffix(MARK))
             lines.append(
-                f"\nResult (truncated: first {_MAX_RESULT_CHARS} of {len(body)} characters;"
+                f"\nResult (truncated: first {kept} of {len(body)} characters;"
                 f" the complete value is the `result` field of workflow_result('{run_id}')):"
-                f"\n```text\n{body[:_MAX_RESULT_CHARS]}\n```"
+                f"\n```text\n{preview}\n```"
             )
         # Surface any artifact file paths the run produced, so the chat agent can
         # open/act on them directly instead of digging through the result blob.
