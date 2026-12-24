@@ -85,7 +85,7 @@ function usePanelInputMarks() {
  * The orb's ring, the slot beside it and the menu bar item's face read one
  * ruling (`orbRuling.ts`).
  */
-export default function DesktopAgentPage() {
+export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }: { onLive?: (live: boolean) => void; shown?: boolean }) {
   const panel = useDesktopAgentPanel()
   const still = useReducedMotion()
   const dispatch = useAppDispatch()
@@ -93,6 +93,8 @@ export default function DesktopAgentPage() {
   const bridge = desktopAgentBridge()
   usePanelInputMarks()
   useIslandDocument()
+  // After the panel's own effect, so the app has this state's report first.
+  useEffect(() => { onLive?.(live) }, [onLive, live])
 
   const report = useMemo(() => {
     const set = bridge?.setPanelSize
@@ -129,7 +131,7 @@ export default function DesktopAgentPage() {
   // ending stays unread. An app from before `onPanelShown` says only the way out
   // (a 0.17.0 preview that runs on as its gateway is updated): there the first
   // press or key is the way back, and what that input does is still unseen.
-  const [shows, setShows] = useState(true)
+  const [shows, setShows] = useState(shownAtFirst)
   useEffect(() => {
     let back: ReturnType<typeof setTimeout> | undefined
     // Told of a panel placed again on its display too, whose cards then read

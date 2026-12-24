@@ -161,6 +161,11 @@ class ScheduleRuns:
     #: same way writes no row once that claim's row is written, and no Response once one
     #: was kept. Memory only: after a restart the first refusal writes its row again.
     refused: dict[str, tuple[str, bool, Any, int | None]] = field(default_factory=dict)
+    #: The cron claim of the run that was to write the history row of each queued
+    #: one-shot's paused-grant wait, by cron job id, until the wait ends: a later skip
+    #: of the same wait writes no row once that claim's row is written. Memory only:
+    #: after a restart the wait stays quiet behind the row the last process wrote.
+    paused: dict[str, Any] = field(default_factory=dict)
     _tasks: set[asyncio.Task[Any]] = field(default_factory=set)
 
     def expect(self, job_id: str) -> str | None:
@@ -731,6 +736,16 @@ def _last_checks(
     return None
 
 
+def _drop_removed(state: Any, entries: dict[str, Any]) -> None:
+    """Drop the entries of *entries* whose cron job is gone, so a memory keyed by job id
+    is bounded by the live jobs: a schedule removed another way (the Schedule page, the
+    CLI, the removal after an ended grant) never fires again to clear its own."""
+    get_job = getattr(getattr(state, "crons", None), "get_job", None)
+    if callable(get_job):
+        for gone in [key for key in entries if get_job(key) is None]:
+            del entries[gone]
+
+
 def _summary(final: dict[str, Any]) -> str:
     """The run's line on the Schedule page: the reply, or why there is none."""
     if final["status"] == "completed":
@@ -802,6 +817,8 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
         sent = [text for _role, text in parsed.items]
         if request_bytes(sent, parsed.ignored) <= MAX_REQUEST_BYTES:
             items = await asyncio.to_thread(_input_items, parsed)
+        # Taken off now: any run but another skip of the wait ends the wait.
+        wait_row = runs.paused.pop(job.id, None)
 
         async def skipped(*, late: bool = False) -> str:
             # The grant is paused, at the judgement or (*late*) at a check after it.
@@ -809,13 +826,19 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             job.run_skipped = True
             # A one-shot stays queued and is retried on every timer pass while its
             # grant is paused, so only the pass that opened the wait writes a row to
-            # the history index every job shares (as the host sign-in wait does). A
-            # person's own Run keeps its row.
+            # the history index every job shares (as the host sign-in wait does), and
+            # a pass after one whose row was not written writes it instead. A person's
+            # own Run keeps its row, and a later pass stays quiet behind it.
+            one_shot = job.schedule.kind == "at"
             job.quiet_run = (
-                job.schedule.kind == "at"
-                and job.last_result == GRANT_PAUSED_SKIP
+                one_shot
                 and (claim is None or claim.trigger != "manual")
+                and job.last_result == GRANT_PAUSED_SKIP
+                and (wait_row is None or wait_row.history_written)
             )
+            if one_shot:
+                _drop_removed(state, runs.paused)
+                runs.paused[job.id] = wait_row if job.quiet_run else claim
             job.set_run_result(GRANT_PAUSED_SKIP)
             if promised is not None or late:
                 # The promised id, or the one a later check's run may have announced in
@@ -946,14 +969,7 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
                 job.run_never_started = True
                 job.quiet_run = quiet
                 if automatic_refusal:
-                    # Bounded by the live jobs: an entry whose schedule was removed
-                    # another way (the Schedule page, the CLI, the removal after an
-                    # ended grant) never fires again to clear its own.
-                    crons = getattr(state, "crons", None)
-                    get_job = getattr(crons, "get_job", None)
-                    if callable(get_job):
-                        for gone in [key for key in runs.refused if get_job(key) is None]:
-                            del runs.refused[gone]
+                    _drop_removed(state, runs.refused)
                     # A quiet repeat keeps the claim whose row the streak has; any
                     # other run's row is its own, which the cron service tries to
                     # write once this returns.

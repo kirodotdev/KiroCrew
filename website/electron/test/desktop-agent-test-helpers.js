@@ -196,9 +196,10 @@ function fakeGatewayFetch() {
   const unclaimed = [];
   const waiting = [];
   let held = false;
+  let read = "idle";
   const answer = (call) => (call.method === "POST"
     ? { body: { run: { state: "stopped", reason: "person", target_app: "" } } }
-    : { body: { run: { state: "idle", reason: "", target_app: "" } } });
+    : { body: { run: { state: read, reason: "", target_app: "" } } });
   function fetchFn(url, init = {}) {
     const call = { url: new URL(url), method: init.method || "GET", signal: init.signal };
     calls.push(call);
@@ -217,6 +218,8 @@ function fakeGatewayFetch() {
     fetchFn,
     calls,
     hold() { held = true; },
+    /** What a state read answers for the run from now on. */
+    reads(state) { read = state; },
     next: () => (unclaimed.length
       ? Promise.resolve(unclaimed.shift())
       : new Promise((resolve) => { waiting.push(resolve); })),
@@ -325,6 +328,9 @@ function harness({
   askAnswer = true,
   openAskApp,
   hasAskApp,
+  // Whether the gateway says the feature preview is on; null leaves the read
+  // to the owner's own request (run-stop.js).
+  preview = async () => true,
   frontApp = async () => FRONT_APP,
 } = {}) {
   const handlers = new Map();
@@ -345,7 +351,7 @@ function harness({
   let frontReads = 0;
   // `probe`, when set, stands in for the port probe the registrar's gate awaits
   // after its other checks: a test holds a call at the gate with it.
-  const state = { ownership, listener, micStatus, askAnswer, token: "minted-token", probe: null };
+  const state = { ownership, listener, micStatus, askAnswer, preview, token: "minted-token", probe: null };
   const gateway = fakeGatewayFetch();
   let mints = 0;
   const { FakeBrowserWindow, made } = fakeBrowserWindowClass();
@@ -409,6 +415,7 @@ function harness({
       return state.token;
     },
     fetchFn: gateway.fetchFn,
+    previewOn: preview ? () => state.preview() : undefined,
     assertLocalDashboard: async (event, channel) => {
       gated.push(channel);
       const sender = event && event.sender;
