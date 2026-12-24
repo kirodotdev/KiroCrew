@@ -133,7 +133,9 @@ async def test_a_stopped_daemon_is_killed_without_the_three_cycles_or_the_grace(
     monkeypatch.setattr(m, "_ping_payload", silent)
     await _stop(child)
     await finished(m._run_watchdog(), "the stopped daemon is replaced")
-    assert child.returncode == -signal.SIGKILL and len(reaped) == 1
+    # On macOS the SIGTERM sent first ends a stopped process; Linux holds it until SIGCONT.
+    ended = {-signal.SIGKILL, -signal.SIGTERM} if sys.platform == "darwin" else {-signal.SIGKILL}
+    assert child.returncode in ended and len(reaped) == 1
 
 
 @pytest.mark.asyncio
