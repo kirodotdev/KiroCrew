@@ -139,8 +139,13 @@ async def test_an_update_after_a_quiet_window_wakes_the_session_at_once_again(
 
 @pytest.mark.asyncio
 async def test_the_daily_budget_still_pauses_after_a_leading_wake(
-    tmp_path: Path, state: Any, turns: _Turns  # noqa: F811 -- the imported fixtures
+    tmp_path: Path,
+    state: Any,  # noqa: F811 -- the imported fixture
+    turns: _Turns,  # noqa: F811 -- the imported fixture
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The owed wait is cut into WALL_CHECK_SECS stretches off Windows only.
+    monkeypatch.setattr(rw, "IS_WINDOWS", False)
     service = await _service(tmp_path, _record(wakes=rw.WAKES_PER_DAY - 1, day=DAY))
     state.get_or_create_slot(SLOT)
     sleep = _ManualSleep()
