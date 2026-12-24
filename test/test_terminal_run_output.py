@@ -60,6 +60,7 @@ class _Sess:
         self.run_editor_reading = False
         self.run_editor_reading_at_next = False
         self.run_editor_reading_at_close = False
+        self.run_suspended = False
         self.run_output_typed_at = b""
         self.shell = "/bin/bash"
         self.run: Any = terminal_run_wake.Run(None, f"dashboard:{chat_slot}", int)
@@ -1065,6 +1066,57 @@ def test_output_of_a_run_whose_end_is_withheld_goes_with_the_next_message(
     # One entry, with the latest output, and no turn for it.
     assert woken == [] and len(slot.context) == 1
     assert "\nwait for it\n" in slot.context[0]["content"]
+
+
+@pytest.mark.parametrize("killed", [False, True], ids=["exit", "closed-tab"])
+@pytest.mark.parametrize("read", [False, True])
+def test_a_shell_that_ends_later_delivers_no_output_twice(
+    instant, monkeypatch, woken, notices, read, killed
+):
+    # The loop's end is not sure, so its output waits for the next message. The user
+    # then types `exit` at the prompt, or closes the tab: not the loop's end.
+    command = "for i in 1 2; do ls; done"
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, command.encode() + b"\r\nREADME.md\r\n" + PROMPT)
+    sess.run_output_accepted = sess.run_editor_reading = True
+    looks = []
+
+    def front(_sess):
+        looks.append(1)
+        if len(looks) == 3:
+            assert len(slot.context) == 1
+            if read:
+                slot.context.clear()
+            sess.type_key()
+            sess.run_editor_reading_at_next = True
+            sess.proc.returncode, sess.killed = (-1, True) if killed else (0, False)
+        return True
+
+    monkeypatch.setattr(tro, "_shell_in_front", front)
+    _run(state, CHAT, {"command": command, "outcome": "ran", "session_id": "t1"})
+    assert woken == [] and len(slot.context) == (0 if read else 1) and notices.rows == []
+
+
+@pytest.mark.parametrize("key, turns", [(b"\x1a", 0), (b"\x03", 1)], ids=["ctrl-z", "ctrl-c"])
+def test_a_suspended_command_starts_no_turn(instant, monkeypatch, woken, key, turns):
+    from kiro_crew.dashboard.handlers import terminal_transport as tt
+
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"make\r\ncc a.c\r\n")
+    sess.run_output_accepted = True
+    sess.write_lock, sess.ws = asyncio.Lock(), None
+    monkeypatch.setattr(tt, "_write_all", lambda fd, data: None)
+    monkeypatch.setattr(tt, "run_editor_open", lambda _sess: False)
+    asyncio.run(tt._write_terminal_input(sess, None, key))
+    out = b"^Z\r\n[1]+  Stopped   make\r\n" + PROMPT
+    sess.scrollback.extend(out)
+    sess.output_bytes += len(out)
+    sess.run_editor_reading = True
+    monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
+    _run(state, CHAT, {"command": "make", "outcome": "ran", "session_id": "t1"})
+    assert len(woken) == turns and len(slot.context) == 1
 
 
 def test_a_chat_opened_again_before_the_report_gets_nothing(instant, woken, notices):

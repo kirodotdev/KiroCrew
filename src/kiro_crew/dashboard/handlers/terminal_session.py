@@ -168,6 +168,8 @@ class _TerminalSession:
     run_editor_reading: bool = False
     #: Whether the shell read at its prompt when ``run_output_next`` was recorded.
     run_editor_reading_at_next: bool = False
+    #: Ctrl-Z was typed after the command: a prompt then may leave it suspended.
+    run_suspended: bool = False
     run_accept_probe: bytes = b""
     #: The gateway ended this shell (a closed tab, a sweep): it did not exit itself.
     killed: bool = False

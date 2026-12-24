@@ -6902,7 +6902,9 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   mark only at a line with the first or last sign of the prompt it was typed at (a Bot's own thread, which gets one
   line and no later one, takes any such line, and a child's return in an unmarked shell); what is queued for the next
   message is brought up to date each time the shell reads a line again, and when the
-  watch ends; a command that exits its shell has ended; after 120 s it is queued as still running, as
+  watch ends; a command that exits its shell has ended, unless the
+  shell read a line again before (an `exit` typed later is not the command's); after
+  Ctrl-Z a prompt ends nothing; after 120 s it is queued as still running, as
   pending context that starts no turn, and its end is watched for 24 hours more, then
   taking that note back if no turn read it (a Bot's own thread instead gets its one
   line then, or at the first key typed, and is watched no further); a tab closed

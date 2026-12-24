@@ -588,6 +588,8 @@ async def _write_terminal_input(
             printed = sess.output_bytes - sess.run_output_from
             sess.run_output_typed_at = bytes(sess.scrollback[-printed:]) if printed else b""
             sess.run_editor_reading_at_next = run_editor_open(sess)
+        if sess.run_output_next is not None and b"\x1a" in data:
+            sess.run_suspended = True
         if sess.winpty is not None:
             # ConPTY's write buffers the full payload and returns len(data)
             # unconditionally (see conpty.WindowsPty.write).

@@ -550,7 +550,7 @@ async def collect(
     accepted_at = None if marked else began
     seen_child = False
     last_bytes, last_change = sess.output_bytes, began
-    done = interrupted = closed = False
+    done = interrupted = closed = maybe_over = False
     status: int | None = None
     poll = _POLL_SECONDS
     to_end = still_running is not None
@@ -578,7 +578,8 @@ async def collect(
     def ended(reading: bool, raw: bytes, child: bool = False) -> bool:
         """Whether *raw* ends at the shell's prompt, given that its editor is *reading*."""
         if to_end:
-            return reading and _back_at_prompt(raw, prompt, command)
+            # After Ctrl-Z the prompt is back and the command is only suspended.
+            return reading and not sess.run_suspended and _back_at_prompt(raw, prompt, command)
         # A Bot's own thread gets one line and no later one, so an unsure end counts:
         # an unmarked shell's after a *child* gave the terminal back, too.
         if sess.run_output_accepted:
@@ -595,6 +596,7 @@ async def collect(
             # The editor's state when the key was typed, not the live one.
             done = ended(sess.run_editor_reading_at_next, sess.run_output_typed_at)
             interrupted = not done
+            maybe_over = maybe_over or sess.run_editor_reading_at_next
             if done or not to_end:
                 break
         if sess.output_bytes != last_bytes:
@@ -617,6 +619,12 @@ async def collect(
                 if now < last_look:  # a slow browser holds the reader up
                     await asyncio.sleep(poll)
                     continue
+            if to_end and maybe_over:
+                # The shell read a line again before this, so the end may be another
+                # command's (an `exit` typed later). What was printed goes with the
+                # user's next message, once.
+                tell()
+                break
             if not to_end:
                 done = False
             elif sess.killed:
@@ -641,12 +649,16 @@ async def collect(
                 # A shell with no line editor (`dash`) shows only its prompt again.
                 plain = to_end and not (bash or marked or sess.run_output_accepted)
                 if ended(reading, raw, seen_child) or (
-                    plain and _is_plain(command) and _prompt_again(raw, prompt)
+                    plain
+                    and not sess.run_suspended
+                    and _is_plain(command)
+                    and _prompt_again(raw, prompt)
                 ):
                     done = True
                     break
                 if reading:
                     # Perhaps the prompt after all: the user's next message has it all.
+                    maybe_over = True
                     tell()
         if now - began >= wait:
             tell()
