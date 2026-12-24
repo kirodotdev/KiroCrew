@@ -6,7 +6,7 @@ import { useMotionValue } from 'framer-motion'
 import { AlertTriangle } from 'lucide-react'
 import { useAppSelector, useAppDispatch } from '../../store'
 import { ackNotification } from '../../store/notificationsSlice'
-import { setActiveId } from '../../store/instancesSlice'
+import { localCovered, setActiveId } from '../../store/instancesSlice'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from '../../components/chat-input/escapeOwners'
@@ -35,6 +35,7 @@ import { useInboxLeaves } from '../../components/notifications/useInboxLeaves'
 import { useRepeatPressGuard } from '../../components/notifications/repeatPressGuard'
 import { smartNotificationOn } from '../../utils/smartNotification'
 import { useShownNotes } from '../../components/notifications/useShownNotes'
+import { inboxItemForNote, type InboxItem } from '../../components/notifications/notificationInboxModel'
 
 // The sheet's feed and detail card are not on the dashboard's first load:
 // they are warmed once the page is idle after boot (notificationSheetLoad.ts),
@@ -140,7 +141,7 @@ function isSheetBackgroundPress(target: Element, e: MouseEvent): boolean {
  * press, Escape, a route change) and the once-per-selection auto-ack. The bell
  * button itself, and the unread badge on it, stay with the bell in `topbar/shellHeader.tsx`.
  */
-export function useNotificationSheet(inboxMode = false) {
+export function useNotificationSheet(inboxMode = false, inboxItems: readonly InboxItem[] = []) {
   const location = useLocation()
   const dispatch = useAppDispatch()
   const items = useShownNotes()
@@ -283,16 +284,23 @@ export function useNotificationSheet(inboxMode = false) {
   // local one and hides with it, so a tap there brings the local Crew forward:
   // opening the sheet out of sight would retire the banner and ack the note.
   const crewHidden = useLocalCrewHidden()
+  const [failedOpen, setFailedOpen] = useState(false)
+  // A banner tap's inbox row whose card has not opened yet: it covers from the tap until the card opens.
+  const [pendingReveal, setPendingReveal] = useState<string | null>(null)
   // A relay tab covers <main> without hiding the local overlay root, so it is read on its own.
   const relayCovered = useAppSelector(s => s.instances?.relayActive != null)
+  // Only a remote Crew in front makes the tap an uncover the read waits on; the first-run sign-in hold hides the root too.
+  const remoteInFront = useAppSelector(s => localCovered(s))
   const openPanelOn = useCallback((ts: string) => {
-    // A detail card that opens over the transcript this uncovers says so before the read rule looks.
-    if (isMobile || (!inboxMode && items.some(n => n.ts === ts))) setSheetCoversTranscript(true)
+    // A detail card that opens over the transcript this uncovers says so before the read rule looks:
+    // in the inbox, the revealed row's card, which opens once the inbox has rendered.
+    const opensCard = inboxMode ? !!inboxItemForNote(inboxItems, ts) : items.some(n => n.ts === ts)
+    if (!failedOpen && (isMobile || opensCard)) setSheetCoversTranscript(true, remoteInFront)
     if (crewHidden || relayCovered) dispatch(setActiveId(null))
     openPanel()
-    if (inboxMode) setRevealTs(ts)
+    if (inboxMode) { setRevealTs(ts); setPendingReveal(opensCard ? ts : null) }
     else setSelectedTs(ts)
-  }, [openPanel, crewHidden, relayCovered, dispatch, inboxMode, isMobile, items])
+  }, [openPanel, crewHidden, relayCovered, remoteInFront, dispatch, inboxMode, inboxItems, isMobile, items, failedOpen])
   // Lives with the bell because it reads the bell's notes: a cron run's note is
   // read when the user opens its chat or it arrives while a pane shows that
   // chat (#23564), never behind a remote Crew, while a crew window covers the
@@ -307,7 +315,12 @@ export function useNotificationSheet(inboxMode = false) {
   const crewWindowOpen = useCrewWindow() !== null
   const sheetCovers = open && (selected !== null || inboxOpenId !== null || isMobile)
   useAckCronNotesInView({ hidden: crewHidden || crewWindowOpen || sheetCovers })
-  useEffect(() => { setSheetCoversTranscript(sheetCovers) }, [sheetCovers])
+  // For the read rule the phone sheet covers until its slide-out ends, and the error card that
+  // replaces the sheet when it fails covers no transcript.
+  useEffect(() => { if (inboxOpenId !== null || !open) setPendingReveal(null) }, [inboxOpenId, open, pendingReveal])
+  const revealPending = pendingReveal !== null && !!inboxItemForNote(inboxItems, pendingReveal)
+  const transcriptCovered = !failedOpen && ((open && (selected !== null || inboxOpenId !== null || revealPending)) || (isMobile && phase !== 'closed'))
+  useEffect(() => { setSheetCoversTranscript(transcriptCovered) }, [transcriptCovered])
   useEffect(() => () => setSheetCoversTranscript(false), [])
 
   // See NC_CLOSE_BACKSTOP_MS: `animateDrawer`'s arrival callback owns the
@@ -449,8 +462,14 @@ export function useNotificationSheet(inboxMode = false) {
   return {
     items, isMobile, phase, open, closing, selectedTs, setSelectedTs, selected, revealTs, inboxOpenId, setInboxOpenId,
     containerRef, popoverRef, bellRef, sheetRef, sheetX, leavingProps,
-    closePanel, openPanelOn, toggle,
+    closePanel, openPanelOn, toggle, setFailedOpen,
   }
+}
+
+/** Mounted with the sheet's error card, which covers no transcript: the read rule's cover drops while it shows. */
+function CoverRelease({ onFailed }: { onFailed: (failed: boolean) => void }) {
+  useEffect(() => { onFailed(true); return () => onFailed(false) }, [onFailed])
+  return null
 }
 
 /** The sheet, portalled into the owning pane's overlay root, and the
@@ -526,6 +545,7 @@ export function NotificationSheet({ sheet, inbox = null }: {
           fallback={error => (
             <div {...leavingProps} data-nc-material className={`absolute top-0 right-0 ${closing ? 'pointer-events-none' : 'pointer-events-auto'} ${isMobile ? 'w-full' : 'w-[400px]'} glass-surface glass-static rounded-xl shadow-xl flex flex-col items-center justify-center gap-2 p-6 text-center`} style={{ maxHeight: 240 }}>
               <AlertTriangle size={20} className="text-warn" />
+              <CoverRelease onFailed={sheet.setFailedOpen} />
               <div className="text-[13px] font-semibold text-text-strong">{i18nT('app.notifications_failed_to_load')}</div>
               {/* The same hand-off as the boundary's default card this panel
                   replaces. The crash's own message is what lets the button

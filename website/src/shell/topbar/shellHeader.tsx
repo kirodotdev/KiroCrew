@@ -175,7 +175,7 @@ function NotificationsBell({ hidden = false, dndBadge = true, inbox }: { hidden?
   // is the control Alt+N operates. Resolved through the same route-keyed helper
   // the rail uses, so the chord has exactly one derivation in the dashboard.
   const shortcut = useNavShortcutHint('/notifications')
-  const sheet = useNotificationSheet(!!inbox)
+  const sheet = useNotificationSheet(!!inbox, inbox?.items)
   const { items, open, containerRef, bellRef } = sheet
   // Badge counts attention-worthy rows only (RFC Phase 3): passive and
   // muted-channel (silenced) rows are excluded, mirroring the backend's
