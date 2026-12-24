@@ -17,7 +17,7 @@ def test_referenced_skill_names_reads_dollar_tokens(tmp_path, monkeypatch):
                 "version": 1,
                 "jobs": [
                     {"id": "1", "name": "j1", "message": "run $deploy-helper now"},
-                    {"id": "2", "name": "j2", "message": "no tokens here"},
+                    {"id": "2", "name": "j2", "message": "$plan\u0301 $planReview $plan\u00e9"},
                     {"id": "3", "name": "j3", "message": "use $auto/rotate-logs please"},
                 ],
             }
@@ -27,6 +27,7 @@ def test_referenced_skill_names_reads_dollar_tokens(tmp_path, monkeypatch):
     refs = cron_mod.referenced_skill_names()
     assert "deploy-helper" in refs
     assert "auto/rotate-logs" in refs and "rotate-logs" in refs
+    assert "plan" not in refs, "a longer word names no skill"
 
 
 def test_referenced_skill_names_missing_file_is_empty(tmp_path, monkeypatch):

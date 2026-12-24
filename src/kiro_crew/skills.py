@@ -57,7 +57,11 @@ from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig, config_dir  # noqa: F401
 from kiro_crew.cron import referenced_skill_names  # noqa: F401
 from kiro_crew.dep_sync import normalize as normalize_distribution_name  # noqa: F401
-from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+from kiro_crew.frontmatter import (  # noqa: F401
+    SKILL_LOADER,
+    invocation_disabled,
+    parse_frontmatter,
+)
 from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,
     safe_read_file,
@@ -1210,6 +1214,7 @@ class SkillsLoader:
         version: int,
         pinned: bool = False,
         pointer_only: bool = False,
+        user_only: bool = False,
     ) -> str:
         """Rebuild an update candidate's body as the new live SKILL.md."""
         return _versions._rewrite_update_frontmatter(
@@ -1219,6 +1224,7 @@ class SkillsLoader:
             version=version,
             pinned=pinned,
             pointer_only=pointer_only,
+            user_only=user_only,
         )
 
     def _versions_root(self, target_slug: str) -> Path:

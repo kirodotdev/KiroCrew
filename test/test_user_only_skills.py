@@ -31,7 +31,7 @@ from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
 from kiro_crew.dashboard.handlers import prompts
 from kiro_crew.frontmatter import user_only
 from kiro_crew.skill_runtime.served import readable_user_only_files
-from kiro_crew.skills import SkillsLoader
+from kiro_crew.skills import AutoSkillProvenance, SkillsLoader
 from kiro_crew.worker_trigger_skills import scope_keys
 
 HELD = "---\nname: {0}\ndescription: Sharpen a plan\ntriggers: sharpen plan\n{1}---\nBODY {0}\n"
@@ -203,9 +203,51 @@ def test_a_longer_word_does_not_start_the_skill_it_begins_with(tmp_path, key):
     _create_skill(tmp_path / "skills", key, HELD.format("plan", FLAG))
     installed = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
 
-    assert installed.resolve_dollar_skills("Explain $planReview and $plané") == []
+    longer = "Explain $planReview, $plan\u00e9 and $plane\u0301 or $plan\u0301"
+    assert installed.resolve_dollar_skills(longer) == []
+    assert not installed.has_dollar_candidate("$planReview $plan\u00e9 $plan\u0301")
     for typed in ("Run $plan, please", "$plan", "$plan做"):
         assert len(installed.resolve_dollar_skills(typed)) == 1
+
+
+def _auto_skill(tmp_path, extra):
+    root = tmp_path / "skills"
+    _create_skill(root, "auto/plan", HELD.format("auto/plan", extra))
+    cfg = KiroCrewConfig(skills=SkillsConfig(max_triggered=5))
+    return _settled(SkillsLoader(root, install_builtins=False, config=cfg))
+
+
+NEW = {"description": "Plan better", "triggers": "sharpen plan", "procedure_md": "NEW STEPS"}
+
+
+@pytest.mark.parametrize("extra", [FLAG, "disable-model-invocation: 'True' # mine\n", ""])
+@pytest.mark.parametrize("path", ["refine", "approve"])
+def test_a_rewrite_keeps_who_may_start_an_auto_skill(tmp_path, extra, path):
+    held = _auto_skill(tmp_path, extra)
+    made_by = AutoSkillProvenance(session_key="s", created_at="2026-01-01T00:00:00+00:00")
+
+    if path == "refine":
+        assert held.update_auto_skill("auto/plan", provenance=made_by, **NEW)
+    else:
+        staged = held.stage_skill_candidate(
+            "plan-next", provenance=made_by, kind="update", target="auto/plan", **NEW
+        )
+        shown = held.preview_pending_update("plan-next")["proposed_body"]
+        assert staged and (FLAG in shown) is bool(extra)
+        assert held.approve_pending_update_checked("plan-next") == "auto/plan"
+
+    [row] = held.scoped_skills()
+    assert row["user_only"] is bool(extra)
+    assert held.get_triggered_skills("sharpen plan") == ([] if extra else ["auto/plan"])
+    assert "NEW STEPS" in held.resolve_dollar_skills("$plan")[0][2]
+
+
+def test_an_update_cannot_make_a_skill_user_only_by_itself():
+    text = SkillsLoader._rewrite_update_frontmatter(
+        HELD.format("auto/next", FLAG), target_name="auto/plan", created_at="", version=2
+    )
+
+    assert "disable-model-invocation" not in text
 
 
 def test_a_name_two_installs_share_starts_neither(tmp_path):

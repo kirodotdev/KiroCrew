@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
+import unicodedata
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable, NamedTuple
+from typing import TYPE_CHECKING, Iterable, Iterator, NamedTuple
 
 from kiro_crew.skill_runtime import catalog as _catalog
 from kiro_crew.skill_runtime import listing as _listing
@@ -367,13 +369,8 @@ def resolve_dollar_skills(
 
     resolved: list[tuple[str, str, str]] = []
     seen_names: set[str] = set()
-    for match in sk._DOLLAR_SKILL_PATTERN.finditer(text):
+    for match in whole_tokens(sk._DOLLAR_SKILL_PATTERN, text):
         token = match.group(1)
-        # The pattern stops at a capital or an accent, so ``$planReview`` is not ``$plan``.
-        # A letter without case ends the token: Chinese puts no space after it.
-        after = text[match.end() : match.end() + 1]
-        if after.lower() != after.upper():
-            continue
         matched = exact.get(token)
         choices = leaves.get(token.casefold()) or titled.get(token.casefold(), [])
         if matched is None and "/" not in token:
@@ -397,6 +394,20 @@ def resolve_dollar_skills(
     return resolved
 
 
+def whole_tokens(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """The ``$skill`` tokens in *text* that are not just the start of a word.
+
+    The pattern stops at a capital or an accent, so ``$planReview`` is not ``$plan``.
+    An accent may be a mark of its own after a plain letter. A letter without case ends
+    the token: Chinese puts no space after it.
+    """
+
+    for match in pattern.finditer(text):
+        after = text[match.end() : match.end() + 1]
+        if after.lower() == after.upper() and unicodedata.category(after or " ")[0] != "M":
+            yield match
+
+
 def has_dollar_candidate(text: str) -> bool:
     """True if *text* contains at least one ``$skill``-shaped token.
 
@@ -416,5 +427,5 @@ def has_dollar_candidate(text: str) -> bool:
     if not text or "$" not in text:
         return False
     return any(
-        any(c.isalpha() for c in m.group(1)) for m in sk._DOLLAR_SKILL_PATTERN.finditer(text)
+        any(c.isalpha() for c in m.group(1)) for m in whole_tokens(sk._DOLLAR_SKILL_PATTERN, text)
     )

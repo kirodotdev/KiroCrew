@@ -909,7 +909,16 @@ def user_only(meta: Mapping[str, object]) -> bool:
     ``always: true`` is an explicit Kiro Crew request to load it every session, so it wins.
     """
 
+    always = str(meta.get("always", "")).strip().lower() == "true"
+    return invocation_disabled(meta) and not always
+
+
+def invocation_disabled(meta: Mapping[str, object]) -> bool:
+    """Whether ``disable-model-invocation`` is on, whatever else the skill sets.
+
+    A rewrite carries this one, so the setting outlives an ``always`` it drops.
+    """
+
     # The loader keeps a trailing YAML comment as part of the value.
     flag = re.split(r"\s#", str(meta.get("disable-model-invocation", "")), maxsplit=1)[0]
-    always = str(meta.get("always", "")).strip().lower() == "true"
-    return flag.strip().strip("'\"").lower() == "true" and not always
+    return flag.strip().strip("'\"").lower() == "true"

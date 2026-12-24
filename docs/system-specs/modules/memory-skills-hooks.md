@@ -9178,7 +9178,9 @@ names up to 20 of them in one sentence that says only the user starts them
 (`delivery._user_only_hint`): without the names the model loads a listed skill with a
 similar name in place of the one the user asked for. `skill_search`
 returns it only when the query is its name or key and nothing else, and `list` shows it
-with a note that it needs the user's request, never with a project skill's body. `$name` and an exact read load it. KAS does
+with a note that it needs the user's request, never with a project skill's body. `$name` and an exact read load it. A `$name` that a longer word goes on from
+(`$planReview`, an accented letter) names nothing (`search.whole_tokens`, shared with the
+cron reference reader). KAS does
 not read the field, so `kas_skill_scope.skill_scope_rules` denies each such skill by
 name (`kas_user_only_skills.user_only_names`) in every scope, except a name under
 which KAS also loads a skill the model may start (`SkillReach.kas_loads`). It denies one only
@@ -10780,10 +10782,12 @@ The auto-skill (`auto/*`) write paths rebuild frontmatter from the generator's
 template rather than editing it, so each lifecycle key they must not lose is
 carried forward explicitly from the LIVE skill: `version` (dropping it makes the
 next approval overwrite an existing `.versions/` snapshot), `pinned` (dropping it
-removes the archival exemption), and `inject_on_trigger` (dropping it restores
-full-body injection on a skill the user made pointer-only). This applies to both
+removes the archival exemption), `inject_on_trigger` (dropping it restores
+full-body injection on a skill the user made pointer-only), and
+`disable-model-invocation` (dropping it offers the model a skill only the user may
+start). This applies to both
 `update_auto_skill` (auto-refine) and `approve_pending_update_checked` — a candidate never
-declares any of the three, so live is authoritative. A new per-skill frontmatter
+declares any of the four, so live is authoritative. A new per-skill frontmatter
 setting that the runtime reads must be added to that carry list, or an unrelated
 approval will silently undo it.
 
