@@ -45,6 +45,7 @@ from kiro_crew.memory_history_stamps import is_history_day_header, is_history_st
 from kiro_crew.memory_recall import recall_spellings, recall_terms
 from kiro_crew.memory_startup import require_memory_ready
 from kiro_crew.memory_stores import named_store_operation
+from kiro_crew.messaging.split import cut_head_fence_safe
 from kiro_crew.metrics.db_metrics import timed, timed_query
 from kiro_crew.owner_only_files import prepare_owner_only_sqlite
 from kiro_crew.platform_compat import IS_POSIX, restrict_to_owner
@@ -227,9 +228,13 @@ def normalize_projects_document(content: str, *, today: str) -> str:
 
 
 def _cap_text(text: str, limit: int) -> str:
-    """*text* cut to *limit* chars with a marker naming how much was cut, or unchanged."""
+    """*text* cut to *limit* chars with a marker naming how much was cut, or unchanged.
+
+    A cut inside a code block closes that block, so the marker is not read as code.
+    """
     if len(text) > limit:
-        return text[:limit] + f"\n…[truncated] ({len(text) - limit} chars omitted)"
+        kept, carried = cut_head_fence_safe(text, limit)
+        return kept + f"\n…[truncated] ({len(text) - carried} chars omitted)"
     return text
 
 
