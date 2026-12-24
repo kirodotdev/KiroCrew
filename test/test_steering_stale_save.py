@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -82,10 +84,10 @@ async def test_a_change_made_after_the_read_is_kept(home, other):
 
 
 async def test_a_current_base_writes_under_the_lock_and_answers_the_next_base(home, monkeypatch):
-    path, held, real = _seed(home / _STEER, "style.md"), [], steering._base_matches
+    path, held, real = _seed(home / _STEER, "style.md"), [], steering._base_refusal
     lock = steering._STEERING_WRITE_LOCK
     monkeypatch.setattr(
-        steering, "_base_matches", lambda *a: held.append(lock.locked()) or real(*a)
+        steering, "_base_refusal", lambda *a: held.append(lock.locked()) or real(*a)
     )
     async with _client() as tab:
         base = await _base(tab, "user/style.md")
@@ -165,3 +167,102 @@ async def test_a_folder_swapped_in_after_the_pin_does_not_take_the_stale_save(ho
         monkeypatch.setattr(steering, "safe_read_file_bytes_nolink", swap_then_read)
         await _put(tab, "user/nested/style.md", "# Stale\n", base)
     assert (home / _STEER / "moved" / "style.md").read_bytes() == b"# Agent\n"
+
+
+async def test_a_save_reads_the_steering_roots_off_the_event_loop(home, monkeypatch):
+    _seed(home / _STEER, "style.md")
+    on_loop, real = [], steering.steering_roots
+
+    def roots(*a: Any) -> Any:
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return real(*a)
+
+    async with _client() as tab:
+        base = await _base(tab, "user/style.md")
+        monkeypatch.setattr(steering, "steering_roots", roots)
+        assert (await _put(tab, "user/style.md", "# New\n", base))[0] == 200
+        assert (await _put(tab, "user/style.md", "# No base\n", ...))[0] == 200
+    assert on_loop and not any(on_loop)
+
+
+async def test_an_edit_that_decodes_to_the_same_text_is_still_a_change(home):
+    # Windows-1252 bytes: an editor turns "café" into "cafè", and both decode to "caf\ufffd".
+    path = _seed(home / _STEER, "legacy.md", b"caf\xe9\n")
+    async with _client() as tab:
+        base = await _base(tab, "user/legacy.md")
+        path.write_bytes(b"caf\xe8\n")
+        assert await _base(tab, "user/legacy.md") != base
+        status, body = await _put(tab, "user/legacy.md", "# Mine\n", base)
+    assert (status, body["code"]) == (409, "content_conflict")
+    assert path.read_bytes() == b"caf\xe8\n"
+
+
+@pytest.mark.parametrize("stage", ["atomic_write", "_resolve_blocking"])
+async def test_stalled_saves_run_off_the_discovery_pool_and_hold_no_read(home, monkeypatch, stage):
+    _seed(home / _STEER, "style.md")
+    _seed(home / _STEER, "other.md")
+    loop = asyncio.get_running_loop()
+    entered: asyncio.Future[None] = loop.create_future()
+    release, ran_on, real = threading.Event(), [], getattr(steering, stage)
+
+    def stalled(*a: Any, **kw: Any) -> Any:  # a save on a mount that stopped answering
+        if not str(a[0]).endswith("style.md"):  # only this test's saves stall
+            return real(*a, **kw)
+        ran_on.append(threading.current_thread().name)
+        loop.call_soon_threadsafe(lambda: entered.done() or entered.set_result(None))
+        if not release.wait(30):
+            raise TimeoutError("the test never released the stalled save")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(steering, stage, stalled)
+    async with _client() as tab:
+        # More saves than the discovery pool has workers.
+        saves = [
+            asyncio.ensure_future(_put(tab, "user/style.md", f"# {n}\n", ...)) for n in range(5)
+        ]
+        try:
+            await asyncio.wait_for(entered, 30)
+            read = await asyncio.wait_for(tab.get("/api/steering/user/other.md"), 30)
+            assert read.status == 200
+        finally:
+            release.set()
+            await asyncio.wait_for(asyncio.gather(*saves), 30)
+    assert len(ran_on) == 5 and all(n.startswith("mc-steering-write") for n in ran_on)
+
+
+async def test_a_based_save_of_a_file_grown_past_the_cap_gets_the_reads_refusal(home):
+    path = _seed(home / _STEER, "style.md")
+    grown = b"- Rule.\n" * (steering.STEERING_FILE_MAX_BYTES // 8 + 1)
+    async with _client() as tab:
+        base = await _base(tab, "user/style.md")
+        path.write_bytes(grown)
+        read = await tab.get("/api/steering/user/style.md")
+        status, body = await _put(tab, "user/style.md", "# Mine\n", base)
+        refusal = await read.json()
+    assert (read.status, status) == (413, 413) and body == refusal
+    assert body["code"] == "file_too_large" and path.read_bytes() == grown
+
+
+async def test_two_first_saves_build_one_write_pool_off_the_event_loop(home, monkeypatch):
+    _seed(home / _STEER, "a.md")
+    _seed(home / _STEER, "b.md")
+    monkeypatch.setattr(steering, "_write_pool", None)
+    real, built_on = steering.EnqueueOnlyThreadPoolExecutor, []
+
+    def build(*a: Any, **kw: Any) -> Any:  # the constructor starts the pool's threads
+        built_on.append(threading.current_thread())
+        return real(*a, **kw)
+
+    monkeypatch.setattr(steering, "EnqueueOnlyThreadPoolExecutor", build)
+    try:
+        async with _client() as tab:
+            saves = [_put(tab, f"user/{n}.md", "# New\n", ...) for n in ("a", "b")]
+            assert [s for s, _ in await asyncio.wait_for(asyncio.gather(*saves), 30)] == [200, 200]
+    finally:
+        if steering._write_pool is not None:
+            steering._write_pool.shutdown(wait=False)
+    assert len(built_on) == 1 and built_on[0] is not threading.current_thread()

@@ -13,42 +13,13 @@
  * a hint line, because the two states look identical from this tab and only one
  * of them is fixed by picking a folder.
  */
+import { BASE, FILES, FakeApiError, mockApi, openCreateDialog, renderTab, seedSteeringMocks } from './steeringTabSetup'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { confirmAction } from './confirmAction'
 import { i18nT } from '../i18n/t'
 import { namedCeiling } from './namedCeiling'
-
-/** The edit base every mocked read hands out; a save sends it back. */
-const BASE = 'b'.repeat(64)
-
-const mockApi = vi.hoisted(() => ({
-  steeringFiles: vi.fn(),
-  steeringFile: vi.fn(),
-  createSteering: vi.fn(),
-  updateSteering: vi.fn(),
-  deleteSteering: vi.fn(),
-}))
-/** Stand-in for the real `ApiError`, hoisted because `vi.mock`'s factory is
- *  hoisted with it — a class declared at normal top level is still uninitialized
- *  when the factory runs. The component branches on `status` and reads the machine
- *  code out of `body`, so those two fields are what a fake has to carry. */
-const FakeApiError = vi.hoisted(() => class FakeApiError extends Error {
-  status: number
-  body: string
-  constructor(status: number, message: string, body = '') {
-    super(message)
-    this.name = 'ApiError'
-    this.status = status
-    this.body = body
-  }
-})
-vi.mock('../api/client', () => ({ api: mockApi, ApiError: FakeApiError }))
-vi.mock('../components/MarkdownRenderer', () => ({
-  default: ({ content }: { content: string }) => <div data-testid="md">{content}</div>,
-}))
-
 import SteeringTab, { steeringBody } from '../pages/overview/SteeringTab'
 import { store } from '../store'
 import { setActiveSlot } from '../store/chatSlice'
@@ -65,36 +36,6 @@ const SCOPE_HINT = {
   set: 'Writes to ~/proj/.kiro/steering.',
   none: 'Workspace scope needs a project. Open a chat, choose a folder with the project button beside the composer, then reopen this dialog.',
   ambiguous: 'Your open chats are on different projects, so no single project applies. Close or re-point one, then reopen this dialog.',
-}
-
-const FILES = {
-  files: [
-    { key: 'user/personal.md', name: 'personal.md', rel: 'personal.md', source: 'user', path: '~/.kiro/steering/personal.md', size: 12, description: 'Personal', inclusion: 'always', inclusion_declared: '', file_match_pattern: '', linked: false, editable: true, target: '' },
-    { key: 'workspace/api.md', name: 'api.md', rel: 'api.md', source: 'workspace', path: '~/proj/.kiro/steering/api.md', size: 20, description: 'API standards', inclusion: 'always', inclusion_declared: '', file_match_pattern: '', linked: false, editable: true, target: '' },
-  ],
-  roots: [
-    { source: 'user', path: '~/.kiro/steering', exists: true },
-    { source: 'workspace', path: '~/proj/.kiro/steering', exists: true },
-  ],
-  project: '~/proj',
-  project_key: 'pk-listed',
-  project_state: 'set' as const,
-}
-
-function renderTab() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
-  return render(<QueryClientProvider client={qc}><SteeringTab /></QueryClientProvider>)
-}
-
-/** Open the create dialog on a freshly-rendered tab.
- *
- *  The visible "New Steering File" button and the dialog's own "New steering
- *  file" title differ in case, so the button stays unambiguous once the dialog
- *  is up. */
-async function openCreateDialog() {
-  await waitFor(() => expect(screen.getByText('New Steering File')).toBeInTheDocument())
-  fireEvent.click(screen.getByText('New Steering File'))
-  return screen.getByRole('dialog')
 }
 
 /** Render with one project state, read the Scope row and the hint under it, then
@@ -118,15 +59,8 @@ async function scopeRowFor(list: object) {
 }
 
 beforeEach(() => {
-  // The tab reads `chat.activeSlot` off the real store at mount, so every test
-  // starts from "no chat open" and opts in explicitly.
-  store.dispatch(setActiveSlot(null))
-  Object.values(mockApi).forEach(m => m.mockReset())
-  mockApi.steeringFiles.mockResolvedValue(FILES)
-  mockApi.steeringFile.mockResolvedValue({ hash: BASE, key: 'user/personal.md', content: '# Personal\nbody', path: '~/.kiro/steering/personal.md', source: 'user' })
-  mockApi.createSteering.mockResolvedValue({ ok: true, key: 'workspace/new.md' })
-  mockApi.updateSteering.mockResolvedValue({ ok: true })
-  mockApi.deleteSteering.mockResolvedValue({ ok: true })
+  vi.resetAllMocks()
+  seedSteeringMocks()
 })
 
 describe('SteeringTab', () => {
@@ -884,7 +818,7 @@ describe('SteeringTab', () => {
     // Reopening and cancelling the create dialog resets the create; the old
     // save failure must not come back.
     fireEvent.click(screen.getByText('New Steering File'))
-    fireEvent.click(screen.getByText('Cancel'))
+    fireEvent.click(within(screen.getByRole('dialog')).getByText('Cancel'))
     expect(screen.queryByText(/zz-save-refused/)).toBeNull()
   })
 
@@ -1399,73 +1333,6 @@ describe('SteeringTab', () => {
     expect(alert).not.toHaveTextContent('The active project changed')
     // And no refetch: nothing said the listing was stale.
     expect(mockApi.steeringFiles.mock.calls.length).toBe(listCalls)
-  })
-})
-
-
-/** A save built on an older read is refused (409 `content_conflict`, nothing
- *  written): the draft stays beside the conflict copy, the read is refetched, and
- *  Edit pressed again seeds from the file as it is now and saves against that base. */
-describe('SteeringTab: a stale save', () => {
-  const NEW = 'c'.repeat(64)
-  const editor = () => screen.getByLabelText('Edit personal.md')
-  const conflictCopy = () => i18nT('pages.overview.steeringTab.content_conflict_hint')
-  const editAndSave = async (value: string) => {
-    fireEvent.click(screen.getByText('Edit'))
-    fireEvent.change(editor(), { target: { value } })
-    fireEvent.click(screen.getByText('Save'))
-  }
-  const savedWith = (content: string, base: string) => waitFor(() => expect(mockApi.updateSteering)
-    .toHaveBeenLastCalledWith('user/personal.md', content, undefined, 'pk-listed', undefined, base))
-  // Chain: list query -> auto-select effect -> detail query -> markdown.
-  const shown = async () => { renderTab(); await waitFor(() => expect(screen.getByTestId('md')).toBeInTheDocument(), namedCeiling('STEERING_DETAIL_READY', 5000)) }
-  const discard = () => { fireEvent.click(screen.getByText('Cancel')); return confirmAction('Discard') }
-
-  it('keeps the draft, refetches read and list row, and only then lets Edit save against the current file', async () => {
-    mockApi.updateSteering.mockRejectedValueOnce(new FakeApiError(409, 'changed', JSON.stringify({ code: 'content_conflict' })))
-    await shown()
-    let settle: (v: unknown) => void = () => {}
-    mockApi.steeringFile.mockImplementationOnce(() => new Promise(r => { settle = r }))
-    const listReads = mockApi.steeringFiles.mock.calls.length
-    await editAndSave('# Personal\nmine')
-    expect(await screen.findByText(conflictCopy())).toBeInTheDocument()
-    expect(editor()).toHaveValue('# Personal\nmine')
-    await waitFor(() => expect(mockApi.steeringFile).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(mockApi.steeringFiles.mock.calls.length).toBeGreaterThan(listReads))
-    await discard()
-    await waitFor(() => expect(screen.getByText('Edit').closest('button')).toBeDisabled())
-    settle({ hash: NEW, key: 'user/personal.md', content: '# Personal\nagent', path: '~/.kiro/steering/personal.md', source: 'user' })
-    await waitFor(() => expect(screen.getByTestId('md')).toHaveTextContent('agent'))
-    await waitFor(() => expect(screen.getByText('Edit').closest('button')).toBeEnabled())
-    fireEvent.click(screen.getByText('Edit'))
-    expect(editor()).toHaveValue('# Personal\nagent')
-    expect(screen.queryByText(conflictCopy())).toBeNull()
-    fireEvent.change(editor(), { target: { value: '# Personal\nagent\nmine' } })
-    fireEvent.click(screen.getByText('Save'))
-    await savedWith('# Personal\nagent\nmine', NEW)
-  })
-
-  it.each([['other files', FILES.files.filter(f => f.key !== 'user/personal.md')], ['nothing', []]])('keeps the draft on screen when the refetched list holds %s', async (_, rest) => {
-    mockApi.updateSteering.mockRejectedValueOnce(new FakeApiError(409, 'changed', JSON.stringify({ code: 'content_conflict' })))
-    await shown()
-    mockApi.steeringFiles.mockResolvedValue({ ...FILES, files: rest })
-    const listReads = mockApi.steeringFiles.mock.calls.length
-    await editAndSave('# Personal\nmine')
-    await waitFor(() => expect(mockApi.steeringFiles.mock.calls.length).toBeGreaterThan(listReads))
-    expect(await screen.findByText(conflictCopy())).toBeInTheDocument()
-    expect(editor()).toHaveValue('# Personal\nmine')
-  })
-
-  it('sends the read\'s hash as the edit base, then the base a successful save answered', async () => {
-    mockApi.updateSteering.mockResolvedValueOnce({ ok: true, content: '# Personal\nmine', hash: NEW })
-    await shown()
-    // The refetch after the save fails, so the next Edit seeds from the write's own answer.
-    mockApi.steeringFile.mockRejectedValue(new Error('offline'))
-    await editAndSave('# Personal\nmine')
-    await savedWith('# Personal\nmine', BASE)
-    await waitFor(() => expect(screen.queryByLabelText('Edit personal.md')).toBeNull())
-    await editAndSave('# Personal\nmine again')
-    await savedWith('# Personal\nmine again', NEW)
   })
 })
 

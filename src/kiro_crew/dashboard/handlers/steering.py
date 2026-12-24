@@ -40,6 +40,7 @@ import re
 import stat
 import string
 import threading
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -57,7 +58,8 @@ from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
 from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
 from kiro_crew.dashboard.handlers.prompts_reading import _code_parser
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.executors import discovery_executor
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+from kiro_crew.executors import discovery_executor, subprocess_executor
 from kiro_crew.frontmatter import STEERING_LOADER, set_frontmatter_fields, split_frontmatter
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.platform_compat_links import is_link_or_junction, strip_extended_length_prefix
@@ -128,11 +130,43 @@ STEERING_PROJECT_HEADER = "X-Steering-Project"
 #: Holds an update's ``base_hash`` compare and its write together: two dashboard saves cannot
 #: both pass one base. An outside writer takes no lock; its gap is between read and replace.
 _STEERING_WRITE_LOCK = threading.Lock()
+#: One worker runs every update, so saves waiting on the lock wait in its queue, not on
+#: discovery workers the steering reads and the other dashboard listings share.
+_write_pool: EnqueueOnlyThreadPoolExecutor | None = None  # process-cache-ok: one thread, no data
+_write_pool_lock = threading.Lock()
+#: The pool's one build in flight, shared by saves that arrive during it.
+_write_pool_build: Future[Any] | None = None  # process-cache-ok: a pool build, no per-test data
 
 
-def _content_hash(text: str) -> str:
-    """The edit base a GET hands out for *text* and a PUT presents as ``base_hash``."""
-    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+def _content_hash(data: bytes) -> str:
+    """The edit base for a file holding *data*: a GET hands it out, a PUT presents it."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def _write_executor() -> EnqueueOnlyThreadPoolExecutor:
+    """The single-worker pool steering updates run on, built on first use."""
+    global _write_pool
+    with _write_pool_lock:
+        if _write_pool is None:
+            _write_pool = EnqueueOnlyThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="mc-steering-write"
+            )
+        return _write_pool
+
+
+async def _write_pool_off_loop() -> EnqueueOnlyThreadPoolExecutor:
+    """The write pool, built on a :func:`subprocess_executor` worker when missing.
+
+    Its constructor starts threads, so the event loop never builds it. Saves that
+    arrive during a build share it, as :func:`channel_settings_pool_off_loop` does.
+    """
+    global _write_pool_build
+    while (pool := _write_pool) is None:
+        build = _write_pool_build
+        if build is None or build.done():
+            build = _write_pool_build = subprocess_executor().submit(_write_executor)
+        await asyncio.shield(asyncio.wrap_future(build))
+    return pool
 
 
 # ``O_NOFOLLOW`` does not exist on Windows — ``getattr`` keeps the flag optional
@@ -829,6 +863,18 @@ def _blocked(request: web.Request, operation: str) -> web.Response | None:
     return None
 
 
+def _too_large(err: str) -> web.Response:
+    """The 413 for a file past the cap, from a ``"toolarge:<size>"`` token: a read and a based save."""
+    size = err.split(":", 1)[1]
+    return web.json_response(
+        {
+            "error": f"file too large ({size} bytes; cap {STEERING_FILE_MAX_BYTES})",
+            "code": "file_too_large",
+        },
+        status=413,
+    )
+
+
 def _not_found() -> web.Response:
     """The one 404 every steering verb answers.
 
@@ -848,10 +894,12 @@ def _not_found() -> web.Response:
 # They return a short error token; the handlers map tokens to HTTP status.
 
 
-def _resolve_and_read_blocking(key: str, project_dir: Path | None) -> tuple[str, str, str | None]:
+def _resolve_and_read_blocking(
+    key: str, project_dir: Path | None
+) -> tuple[str, str, str | None, str]:
     """Resolve *key* and read it — one transaction, entirely off the event loop.
 
-    Returns ``(content, display_path, error token or None)``.
+    Returns ``(content, display_path, error token or None, hash of the bytes read)``.
 
     The read goes through ``hooks.safe_read_file_bytes_nolink()`` with
     ``within_root`` set to the steering root, which is what binds the bytes to
@@ -878,14 +926,14 @@ def _resolve_and_read_blocking(key: str, project_dir: Path | None) -> tuple[str,
     """
     target = resolve_steering_file(key, project_dir, follow_links=True)
     if target is None:
-        return "", "", "notfound"
+        return "", "", "notfound", ""
     display = _redact_meta(_display_path(target))
     parts = _split_key(key)
     root = (
         next((p for s, p in steering_roots(project_dir) if s == parts[0]), None) if parts else None
     )
     if root is None or parts is None:
-        return "", display, "notfound"
+        return "", display, "notfound", ""
     # The nominal path and the resolved one disagree exactly when the leaf is a
     # link — recheck the leaf itself rather than comparing paths, since an
     # ordinary file can also resolve elsewhere through allowed ancestor links.
@@ -895,16 +943,16 @@ def _resolve_and_read_blocking(key: str, project_dir: Path | None) -> tuple[str,
         linked = False
     base = _base_for(parts[0], project_dir)
     if base is None:
-        return "", display, "notfound"
+        return "", display, "notfound", ""
     within_root = _link_trust_base(parts[0], root, base) if linked else root
     try:
         pre = target.lstat()
     except OSError:
-        return "", display, "notfound"
+        return "", display, "notfound", ""
     if stat.S_ISLNK(pre.st_mode) or not stat.S_ISREG(pre.st_mode):
-        return "", display, "notfound"
+        return "", display, "notfound", ""
     if pre.st_size > STEERING_FILE_MAX_BYTES:
-        return "", display, f"toolarge:{pre.st_size}"
+        return "", display, f"toolarge:{pre.st_size}", ""
     try:
         data = safe_read_file_bytes_nolink(
             _share_as_drive(str(target)),
@@ -913,12 +961,12 @@ def _resolve_and_read_blocking(key: str, project_dir: Path | None) -> tuple[str,
         )
     except FileTooLargeError:
         # Grew past the cap between the lstat and the descriptor read.
-        return "", display, f"toolarge:>{STEERING_FILE_MAX_BYTES}"
+        return "", display, f"toolarge:>{STEERING_FILE_MAX_BYTES}", ""
     if data is None:
-        return "", display, "readfailed"
+        return "", display, "readfailed", ""
     # utf-8-sig: the editor gets the text without a leading byte-order mark, so a
     # mode edit finds the column-0 fence and a save writes the file without it.
-    return data.decode("utf-8-sig", errors="replace"), display, None
+    return data.decode("utf-8-sig", errors="replace"), display, None, _content_hash(data)
 
 
 def _create_path_too_long(exc: OSError) -> bool:
@@ -1021,23 +1069,24 @@ def _create_file_blocking(target: Path, content: str) -> tuple[str | None, str]:
     return None, display
 
 
-def _base_matches(target: Path, root: Path, base_hash: str, src_fd: int | None) -> bool | None:
-    """True when *target* still holds the editor's base; None when the GET would refuse it.
+def _base_refusal(target: Path, root: Path, base_hash: str, src_fd: int | None) -> str | None:
+    """None when *target* still holds the editor's base, else the refusal the save gets.
 
-    Read as the GET reads (in *root*), closed before the write (Windows); a name that does not
-    lead to *src_fd*, the inode the write replaces, is a change."""
+    Read as the GET reads (in *root*), closed before the write (Windows), and refused as the
+    GET refuses: ``"toolarge:<size>"`` past the cap, ``"notfound"`` for a read it withholds.
+    A name that does not lead to *src_fd*, the inode the write replaces, is a ``"conflict"``."""
     try:
         data = safe_read_file_bytes_nolink(
             _share_as_drive(str(target)), within_root=str(root), max_bytes=STEERING_FILE_MAX_BYTES
         )
         moved = src_fd is not None and not os.path.samestat(os.fstat(src_fd), target.lstat())
-    except FileTooLargeError:
-        return False
+    except FileTooLargeError as exc:
+        return f"toolarge:{exc.size if exc.size is not None else f'>{STEERING_FILE_MAX_BYTES}'}"
     except OSError:
-        return None
+        return "notfound"
     if data is None:
-        return None
-    return not moved and _content_hash(data.decode("utf-8-sig", errors="replace")) == base_hash
+        return "notfound"
+    return None if not moved and _content_hash(data) == base_hash else "conflict"
 
 
 def _update_file_blocking(
@@ -1056,7 +1105,8 @@ def _update_file_blocking(
     truncate happens at all, which is why this needs no descriptor-identity
     check of its own.
 
-    With *base* (root, ``base_hash``), a file changed since that read is kept (``"conflict"``).
+    With *base* (root, ``base_hash``), a file changed since that read is kept (``"conflict"``),
+    and one the read refuses gets its refusal.
     """
     with _STEERING_WRITE_LOCK:
         return _update_file_locked(target, content, base)
@@ -1129,8 +1179,8 @@ def _update_file_locked(target: Path, content: str, base: tuple[Path, str] | Non
         mode = stat.S_IMODE(os.fstat(src_fd).st_mode) if src_fd is not None else (
             stat.S_IMODE(pre.st_mode)
         )
-        if base is not None and (matched := _base_matches(target, *base, src_fd)) is not True:
-            return "notfound" if matched is None else "conflict"
+        if base is not None and (refusal := _base_refusal(target, *base, src_fd)) is not None:
+            return refusal
         atomic_write(
             target,
             content,
@@ -1279,6 +1329,24 @@ def _delete_file_blocking(target: Path) -> str | None:
     finally:
         os.close(dir_fd)
     return None
+
+
+def _save_blocking(
+    key: str, project_dir: Path | None, content: str, base_hash: str | None
+) -> str | None:
+    """One steering update, run whole on the write pool: resolve, find its root, write.
+
+    Every step stats paths that can wait on a slow mount, so none of them takes a
+    discovery worker a read needs.
+    """
+    target = _resolve_blocking(key, project_dir, False)
+    if target is None:
+        return "notfound"
+    root = next((p for s, p in steering_roots(project_dir) if s == key.split("/", 1)[0]), None)
+    if base_hash is not None and root is None:
+        return "notfound"
+    base = None if base_hash is None or root is None else (root, base_hash)
+    return _update_file_blocking(target, content, base)
 
 
 def _resolve_blocking(key: str, project_dir: Path | None, for_write: bool = False) -> Path | None:
@@ -1566,17 +1634,10 @@ async def api_steering_detail(request: web.Request) -> web.Response:
         # Resolve + read as ONE offloaded transaction: the read needs the
         # steering root to pass as ``within_root``, and splitting them would
         # widen the check-to-use window between resolution and open.
-        content, display, err = await _offload(_resolve_and_read_blocking, key, project_dir)
+        content, display, err, digest = await _offload(_resolve_and_read_blocking, key, project_dir)
         if err and err.startswith("toolarge:"):
             _audit("too_large")
-            size = err.split(":", 1)[1]
-            return web.json_response(
-                {
-                    "error": f"file too large ({size} bytes; cap {STEERING_FILE_MAX_BYTES})",
-                    "code": "file_too_large",
-                },
-                status=413,
-            )
+            return _too_large(err)
         if err is not None:
             if err == "readfailed":
                 # The descriptor gate refused the bytes (or the read failed)
@@ -1600,7 +1661,7 @@ async def api_steering_detail(request: web.Request) -> web.Response:
             {
                 "key": key,
                 "content": content,
-                "hash": _content_hash(content),
+                "hash": digest,
                 "path": display,
                 "source": key.split("/", 1)[0],
             }
@@ -1697,16 +1758,13 @@ async def api_steering_detail(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "malformed base_hash", "code": "base_hash_required"}, status=400
         )
-    target = await _offload(_resolve_blocking, key, project_dir, False)
-    if target is None:
-        return _not_found()
-    root = next((p for s, p in steering_roots(project_dir) if s == key.split("/", 1)[0]), None)
-    if base_hash is not None and root is None:
-        return _not_found()
-    base = None if base_hash is None or root is None else (root, base_hash)
-    err = await _offload(_update_file_blocking, target, content, base)
+    err = await asyncio.get_running_loop().run_in_executor(
+        await _write_pool_off_loop(), _save_blocking, key, project_dir, content, base_hash
+    )
     if err == "notfound":
         return _not_found()
+    if err and err.startswith("toolarge:"):
+        return _too_large(err)
     if err == "conflict":
         return web.json_response(
             {"error": "file changed since it was read", "code": "content_conflict"}, status=409
@@ -1730,8 +1788,8 @@ async def api_steering_detail(request: web.Request) -> web.Response:
         {
             "ok": True,
             "content": content,
-            # Of the text the next GET serves: its utf-8-sig decode drops one leading BOM.
-            "hash": _content_hash(content.removeprefix("\ufeff")),
+            # Of the bytes written: the update encodes UTF-8 with no newline translation.
+            "hash": _content_hash(content.encode("utf-8")),
             "inclusion": _INCLUSION_CANONICAL.get(declared.lower(), STEERING_INCLUSION_DEFAULT),
             "inclusion_declared": declared[:_STEERING_META_MAX_CHARS],
             "file_match_pattern": fields.get("fileMatchPattern", "").strip()[

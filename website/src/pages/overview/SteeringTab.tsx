@@ -234,6 +234,11 @@ const FIELD_SCOPED_ERROR_CODES = new Set([
   'steering_field_too_long',
 ])
 
+/** A user file is one file in every project; a workspace file is its own project's. */
+function sameFile(key: string, project: string | null | undefined, other: string | null | undefined): boolean {
+  return key.startsWith('user/') || (project ?? null) === (other ?? null)
+}
+
 /** Translated copy for a declaration refusal, or `null` to fall back.
  *
  *  The backend owns these strings and has no catalog path, so it answers with a
@@ -257,18 +262,22 @@ function declarationErrorText(code: string | undefined): string | null {
       return i18nT('pages.overview.steeringTab.inclusion_unknown_rejected')
     case 'content_conflict':
       return i18nT('pages.overview.steeringTab.content_conflict_hint')
+    case 'file_too_large':
+      return i18nT('pages.overview.steeringTab.file_too_large_hint')
     default:
       return null
   }
 }
 
 function DeclarationEditor({
-  mode, pattern, onMode, onPattern, fieldError,
+  mode, pattern, onMode, onPattern, readOnly, fieldError,
 }: {
   mode: string
   pattern: string
   onMode: (next: string) => void
   onPattern: (next: string) => void
+  /** Held while this draft's save is pending. */
+  readOnly?: boolean
   /** A refusal the SERVER raised about this field, shown where it was typed. */
   fieldError?: string | null
 }) {
@@ -285,8 +294,9 @@ function DeclarationEditor({
               type="button"
               role="radio"
               aria-checked={mode === option}
+              disabled={readOnly}
               onClick={() => onMode(option)}
-              className={`text-[12px] font-mono px-2 py-[3px] rounded-md border transition-colors focus-ring ${
+              className={`text-[12px] font-mono px-2 py-[3px] rounded-md border transition-colors focus-ring disabled:opacity-60 disabled:cursor-not-allowed ${
                 mode === option
                   ? 'bg-accent-subtle border-accent text-text-strong'
                   : 'bg-bg border-border text-muted hover:bg-bg-hover'
@@ -306,10 +316,11 @@ function DeclarationEditor({
             <input
               id="steering-file-pattern"
               value={pattern}
+              readOnly={readOnly}
               onChange={e => onPattern(e.target.value)}
               aria-label={i18nT('pages.overview.steeringTab.file_pattern')}
               aria-describedby={normalizePattern(pattern) ? undefined : 'steering-file-pattern-required'}
-              className="flex-1 min-w-[180px] bg-bg border border-border rounded-md px-2 py-1 text-[12px] font-mono text-text outline-hidden focus-ring"
+              className="flex-1 min-w-[180px] bg-bg border border-border rounded-md px-2 py-1 text-[12px] font-mono text-text outline-hidden focus-ring read-only:text-muted"
             />
           </label>
           {/* Stated where and when it applies. Save is disabled the moment
@@ -374,7 +385,7 @@ function isProjectConflict(err: unknown): boolean {
 
 /** Textarea styling matches SkillForm's raw-markdown editor. */
 const EDITOR_CLASS =
-  'w-full h-full min-h-[320px] bg-bg-elevated border border-border rounded-md p-3 text-text font-mono text-[13px] outline-hidden resize-none focus-ring'
+  'w-full h-full min-h-[320px] bg-bg-elevated border border-border rounded-md p-3 text-text font-mono text-[13px] outline-hidden resize-none focus-ring read-only:text-muted'
 
 /**
  * The list-detail shell's height.
@@ -398,7 +409,12 @@ export default function SteeringTab() {
   // by which point the user may have opened, or started editing, another file.
   const selectedKeyRef = useRef(selectedKey)
   useEffect(() => { selectedKeyRef.current = selectedKey }, [selectedKey])
+  // Which Edit the open draft came from: a save that lands later closes only its own.
+  const editSessionRef = useRef(0)
   const [editing, setEditing] = useState(false)
+  // Live, for a create that lands after its dialog was cancelled.
+  const editingRef = useRef(editing)
+  useEffect(() => { editingRef.current = editing }, [editing])
   const [draft, setDraft] = useState('')
   // The text Edit opened with, so an untouched editor closes without asking.
   const draftSeedRef = useRef('')
@@ -499,8 +515,11 @@ export default function SteeringTab() {
       setNewName('')
       setNewBody(newTemplate())
       if (res?.key) {
-        userPickedRef.current = true
-        setSelectedKey(res.key)
+        // An open draft keeps its own file: selecting the new one would aim its Save there.
+        if (!editingRef.current) {
+          userPickedRef.current = true
+          setSelectedKey(res.key)
+        }
         // Drop any cached detail for this key: a file deleted and recreated
         // under the same name would otherwise populate the editor from the
         // OLD file's retained cache entry (gcTime keeps it, and it is served
@@ -512,12 +531,18 @@ export default function SteeringTab() {
   })
 
   const updateFile = useMutation({
-    mutationFn: ({ key, content, declaration }: {
+    // The save carries its own slot, project and base: a save paused offline resumes
+    // with the draft it was sent from, and a refusal names the file that sent it.
+    mutationFn: ({ key, content, declaration, slot, project, base }: {
       key: string
       content: string
       declaration?: { inclusion?: string; file_match_pattern?: string }
+      slot?: string
+      project?: string
+      base?: string
+      session: number
     }) =>
-      api.updateSteering(key, content, slotKey, draftProjectKey ?? projectKey, declaration, draftBase),
+      api.updateSteering(key, content, slot, project, declaration, base),
     onSuccess: (
       res: {
         content?: string
@@ -528,14 +553,15 @@ export default function SteeringTab() {
       } | undefined,
       vars,
     ) => {
-      setEditing(false)
+      if (editSessionRef.current === vars.session) setEditing(false)
       // Seed the cache from the WRITE's own response before invalidating. A
       // refetch can fail or lag, and a second Edit would then re-seed from the
       // pre-save body and mode and write them back over what was just saved.
-      // The server echoes the stored text for exactly this.
+      // The server echoes the stored text for exactly this. Every cached read of
+      // the written file takes it: a user file is cached once per project.
       if (typeof res?.content === 'string') {
-        queryClient.setQueryData(
-          ['steering-file', vars.key, slotKey, draftProjectKey ?? projectKey],
+        queryClient.setQueriesData(
+          { queryKey: ['steering-file', vars.key], predicate: query => sameFile(vars.key, query.queryKey[3] as string | null, vars.project) },
           (old: unknown) => (old && typeof old === 'object'
             ? { ...old, content: res.content, ...(typeof res.hash === 'string' ? { hash: res.hash } : {}) }
             : old),
@@ -547,11 +573,13 @@ export default function SteeringTab() {
       // stale, so reopening Edit before it resolved showed the mode the user
       // just replaced — as if the save had not happened.
       if (res && (res.inclusion !== undefined || res.file_match_pattern !== undefined)) {
-        queryClient.setQueryData(['steering', slotKey ?? null], (old: unknown) => {
+        queryClient.setQueriesData({ queryKey: ['steering'] }, (old: unknown) => {
           if (!old || typeof old !== 'object' || !Array.isArray((old as SteeringList).files)) {
             return old
           }
           const list = old as SteeringList
+          // A listing of another project holds that project's file of the same name.
+          if (!sameFile(vars.key, list.project_key, vars.project)) return old
           return {
             ...list,
             files: list.files.map(f =>
@@ -572,10 +600,17 @@ export default function SteeringTab() {
     },
     // Refused, nothing written: the draft stays, and the read and list row are
     // refetched so Edit again seeds text, mode and base from the file as it is now.
-    onError: (e: unknown) => {
-      if (parseErrorCode((e as { body?: unknown } | null)?.body as string | undefined) === 'content_conflict') {
+    // A file grown past the cap: its older read is dropped, so Edit cannot reopen it.
+    onError: (e: unknown, { key, project }) => {
+      const code = parseErrorCode((e as { body?: unknown } | null)?.body as string | undefined)
+      if (code === 'content_conflict') {
         queryClient.invalidateQueries({ queryKey: ['steering'] })
         queryClient.invalidateQueries({ queryKey: ['steering-file'] })
+      } else if (code === 'file_too_large') {
+        queryClient.removeQueries({
+          queryKey: ['steering-file', key],
+          predicate: query => sameFile(key, query.queryKey[3] as string | null, project),
+        })
       }
     },
   })
@@ -592,7 +627,7 @@ export default function SteeringTab() {
       // not survive to seed a later file created under the same key.
       queryClient.removeQueries({
         queryKey: ['steering-file', key],
-        predicate: query => key.startsWith('user/') || query.queryKey[3] === (projectKey ?? null),
+        predicate: query => sameFile(key, query.queryKey[3] as string | null, projectKey),
       })
       queryClient.invalidateQueries({ queryKey: ['steering'] })
     },
@@ -606,12 +641,17 @@ export default function SteeringTab() {
   const fieldErrorText = mutErrorCode && FIELD_SCOPED_ERROR_CODES.has(mutErrorCode)
     ? declarationErrorText(mutErrorCode)
     : null
+  const sentSave = updateFile.variables
+  const saveFailed = mutError !== null && mutError === updateFile.error
+  // A failed save belongs to the draft that sent it: one landing over any other open draft is
+  // dropped, so it never tells the person to fix, copy or cancel a draft it is not about.
+  const otherDraft = saveFailed && editing && sentSave?.session !== editSessionRef.current
   // Suppress the banner only while that copy is actually ON SCREEN. The
   // pattern input renders solely while editing AND on `fileMatch`, so keying
   // the banner off the error CODE alone hid both of them the moment the user
   // switched mode or left the editor — the save stayed refused with nothing
   // on screen saying so.
-  const fieldErrorShown = Boolean(fieldErrorText) && editing && draftMode === 'fileMatch'
+  const fieldErrorShown = Boolean(fieldErrorText) && editing && !otherDraft && draftMode === 'fileMatch'
 
   // A 409 means the project moved under this listing, so the rows on screen are
   // the stale input that produced it — refetch instead of leaving the user to
@@ -622,12 +662,27 @@ export default function SteeringTab() {
   // attached to — hiding the draft the 409 exists to preserve. A conflict on a
   // create or a delete has no draft to lose, so those still refresh.
   const conflictError = isProjectConflict(mutError)
-  const savingConflict = conflictError && mutError === updateFile.error && editing
+  const savingConflict = conflictError && saveFailed && editing && !otherDraft
   useEffect(() => {
     if (!conflictError) return
     if (savingConflict) return
     queryClient.invalidateQueries({ queryKey: ['steering'] })
   }, [conflictError, savingConflict, queryClient])
+  // Once its draft closed, a refused save's notice belongs to its file.
+  const refusedSave = saveFailed && (mutErrorCode === 'content_conflict' || mutErrorCode === 'file_too_large')
+  const refusedElsewhere = otherDraft || (refusedSave && !editing
+    && (!sentSave || sentSave.key !== selectedKey || !sameFile(sentSave.key, sentSave.project, projectKey)))
+  // The open draft's own save is on its way: its success closes the editor, so the draft takes no
+  // typing until it lands. A draft opened after another's save was sent stays editable.
+  const savingDraft = editing && updateFile.isPending && sentSave?.session === editSessionRef.current
+  // A refused save's notice stays while its draft is open, then until the refetched read lands.
+  const staleSave = refusedSave && !refusedElsewhere && mutErrorCode === 'content_conflict'
+  const resetUpdate = updateFile.reset
+  // The too-large notice is about the open draft; the read's own refusal takes over once it closes.
+  const tooLargeSave = refusedSave && !refusedElsewhere && mutErrorCode === 'file_too_large'
+  useEffect(() => {
+    if (refusedElsewhere || (staleSave && !editing && !detailFetching && !isFetching) || (tooLargeSave && !editing)) resetUpdate()
+  }, [refusedElsewhere, staleSave, tooLargeSave, editing, detailFetching, isFetching, resetUpdate])
 
   const filtered = useMemo(() => {
     const q = filter.toLowerCase()
@@ -636,6 +691,8 @@ export default function SteeringTab() {
   }, [files, filter])
 
   const selected = useMemo(() => files.find(f => f.key === selectedKey) ?? (editing && editRow?.key === selectedKey ? editRow : null), [files, selectedKey, editing, editRow])
+  // An open draft keeps its row, even once its file leaves the list or the filter, so Back on a phone can return to it.
+  const listed = useMemo(() => (selected && editing && !filtered.includes(selected) ? [...filtered, selected] : filtered), [filtered, selected, editing])
 
   /** Linked entries are read-only: the backend never resolves their key for
    *  write, so offering Edit/Save or Delete would only manufacture a 404.
@@ -887,8 +944,13 @@ export default function SteeringTab() {
           {/* Inert while a refresh runs, so the name carries the reason: an inert
               "Refresh steering files" reads as unavailable, not busy. `aria-disabled`
               plus the guard, NOT `disabled`: `disabled` leaves the tab order and
-              drops a keyboard user's focus to the page for the whole refresh. */}
-          <Btn onClick={() => { if (!isFetching) void refetch() }} aria-disabled={isFetching || undefined} className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-label={isFetching ? i18nT('pages.overview.steeringTab.refreshing_steering_files') : i18nT('pages.overview.steeringTab.refresh_steering_files')}>
+              drops a keyboard user's focus to the page for the whole refresh.
+              A refused read of the open file is retried with the list. */}
+          <Btn onClick={() => {
+            if (isFetching) return
+            void refetch()
+            if (detailError && detail === undefined) void queryClient.invalidateQueries({ queryKey: ['steering-file', selectedKey] })
+          }} aria-disabled={isFetching || undefined} className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-label={isFetching ? i18nT('pages.overview.steeringTab.refreshing_steering_files') : i18nT('pages.overview.steeringTab.refresh_steering_files')}>
             <RefreshCw size={14} className={isFetching ? 'animate-spin' : ''} />
           </Btn>
         </div>
@@ -902,7 +964,7 @@ export default function SteeringTab() {
       )}
 
       {/* No hand-off: a failed save leaves the open file's unsaved edits in the editor. */}
-      {mutError && !fieldErrorShown && (
+      {mutError && !fieldErrorShown && !refusedElsewhere && (
         <ErrorNotice
           className="mb-3"
           message={conflictError
@@ -937,8 +999,8 @@ export default function SteeringTab() {
               the masked element, so on the pane it would also fade the border. */}
           {showList && <div className={`${isMobile ? 'w-full' : 'w-[240px]'} shrink-0 flex flex-col border border-border rounded-md`}>
             <div ref={attachList} className={`flex-1 min-h-0 overflow-y-auto p-2 ${listEdges.bottom ? MORE_BELOW_MASK : ''}`} role="group" aria-label={i18nT('pages.overview.steeringTab.steering_files')}>
-              {filtered.map(renderRow)}
-              {filtered.length === 0 && <div className="text-muted text-[12px] italic px-2 py-2">{i18nT('pages.overview.steeringTab.no_files_match_query', { query: filter })}</div>}
+              {listed.map(renderRow)}
+              {listed.length === 0 && <div className="text-muted text-[12px] italic px-2 py-2">{i18nT('pages.overview.steeringTab.no_files_match_query', { query: filter })}</div>}
             </div>
           </div>}
 
@@ -977,16 +1039,18 @@ export default function SteeringTab() {
                   <div className="flex gap-2 shrink-0">
                     {editing ? (<>
                       <Btn onClick={() => leaveEditor(() => setEditing(false))}>{i18nT('pages.overview.steeringTab.cancel')}</Btn>
-                      <Btn primary disabled={!draft.trim() || updateFile.isPending || (draftMode === 'fileMatch' && !normalizePattern(draftPattern))} onClick={() => updateFile.mutate({ key: selected.key, content: draft, declaration: changedDeclaration() })}>{i18nT('pages.overview.steeringTab.save')}</Btn>
+                      <Btn primary busy={savingDraft} disabled={!draft.trim() || (updateFile.isPending && !savingDraft) || (draftMode === 'fileMatch' && !normalizePattern(draftPattern))} onClick={() => updateFile.mutate({ key: selected.key, content: draft, declaration: changedDeclaration(), slot: slotKey, project: draftProjectKey ?? projectKey, base: draftBase, session: editSessionRef.current })}>{savingDraft ? i18nT('pages.overview.steeringTab.saving') : i18nT('pages.overview.steeringTab.save')}</Btn>
                     </>) : (<>
                       {/* Disabled rather than hidden for a linked entry, so the
                         * controls' absence does not read as a rendering bug; the
                         * title says why, naming the target file to edit instead. */}
                       <Btn
                         // After a refused save, Edit waits for both refetches so it never seeds the rejected read again.
-                        disabled={detail === undefined || selectedReadOnly || (mutErrorCode === 'content_conflict' && (detailFetching || isFetching))}
+                        // Busy, not disabled: it takes Cancel's place, so native disabled would drop the focus Cancel had.
+                        disabled={(detail === undefined && !staleSave) || selectedReadOnly}
+                        busy={staleSave}
                         title={selectedReadOnly ? readOnlyReason(selected) : undefined}
-                        onClick={() => { if (mutErrorCode === 'content_conflict' && mutError === updateFile.error) updateFile.reset(); draftSeedRef.current = detail?.content ?? ''; setDraft(detail?.content ?? ''); setDraftBase(detail?.hash); setEditRow(selected); setDraftProjectKey(projectKey); setDraftMode(unrecognizedMode(selected) ? '' : (selected.inclusion || 'always')); setDraftPattern(selected.file_match_pattern || ''); /* An unrecognised declaration resolves to `always`, so seeding either
+                        onClick={() => { draftSeedRef.current = detail?.content ?? ''; setDraft(detail?.content ?? ''); setDraftBase(detail?.hash); setEditRow(selected); setDraftProjectKey(projectKey); setDraftMode(unrecognizedMode(selected) ? '' : (selected.inclusion || 'always')); setDraftPattern(selected.file_match_pattern || ''); /* An unrecognised declaration resolves to `always`, so seeding either
    side from it is wrong, and the two failures are opposite. Seeding the
    BASE from it makes picking `always` a no-op, leaving the warning chip
    in place — a silent retry loop on the very failure this tab ends.
@@ -994,7 +1058,7 @@ export default function SteeringTab() {
    the user touches anything, so a body-only save silently REWRITES the
    author's declaration to `always`. Both start unset: nothing is sent
    until a mode is actually picked, and any pick is a real change. */
-                        setBaseMode(unrecognizedMode(selected) ? '' : (selected.inclusion || 'always')); setBasePattern(selected.file_match_pattern || ''); setEditing(true) }}>{i18nT('pages.overview.steeringTab.edit')}</Btn>
+                        setBaseMode(unrecognizedMode(selected) ? '' : (selected.inclusion || 'always')); setBasePattern(selected.file_match_pattern || ''); editSessionRef.current += 1; setEditing(true) }}>{staleSave ? i18nT('pages.overview.steeringTab.edit_loading') : i18nT('pages.overview.steeringTab.edit')}</Btn>
                       <Btn
                         danger
                         disabled={selectedReadOnly}
@@ -1056,12 +1120,13 @@ export default function SteeringTab() {
                       pattern={draftPattern}
                       onMode={setDraftMode}
                       onPattern={setDraftPattern}
+                      readOnly={savingDraft}
                       fieldError={fieldErrorShown ? fieldErrorText : null}
                     />
                   )}
                   <div className="flex-1 min-h-0">
                     {editing
-                      ? <textarea className={EDITOR_CLASS} aria-label={i18nT('pages.overview.steeringTab.edit_2', { path: selected.rel })} value={draft} onChange={e => setDraft(e.target.value)} />
+                      ? <textarea className={EDITOR_CLASS} aria-label={i18nT('pages.overview.steeringTab.edit_2', { path: selected.rel })} value={draft} readOnly={savingDraft} onChange={e => setDraft(e.target.value)} />
                       : noBody(selected)
                         ? null
                         // A refused read (413 too large, 404 gone) is said, not
