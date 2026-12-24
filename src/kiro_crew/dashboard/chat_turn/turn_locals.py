@@ -366,6 +366,8 @@ class _ChatTurn:
     _recovering_infra: "bool"
     _recovering_promise: "bool"
     _queued_own_recovery: "bool"
+    # The turn is a capped ``/v1/responses`` request's own (``turn_credit_cap.counts``).
+    _counts_to_cap: "bool"
     _recovering_provider_artifact: "bool"
     # Another sender's words were put in front of this turn's prompt (a history
     # replay, a stopped turn's request, an interrupted request, queued notes or merge

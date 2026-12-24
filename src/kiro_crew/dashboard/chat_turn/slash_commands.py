@@ -803,6 +803,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _current_message=turn._current_replay_message,
                     _message_is_typed=turn._message_is_typed,
                     _queued_entries=turn._queued_entries,
+                    _capped_request=getattr(turn, "_counts_to_cap", False),
                     # A package's prompt body is context; the words
                     # typed after the name stay the person's.
                     _typed_beside_mention=(

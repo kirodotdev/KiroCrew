@@ -3483,7 +3483,27 @@ impl<'de> ::serde::Deserialize<'de> for CreateNotificationRequestTitle {
             })
     }
 }
-#[doc = "Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed)."]
+#[doc = "Crew's own settings for this turn. Amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct CreateResponseCrew {
+    #[doc = "A soft cap on the credits this request's own turns are billed; omit for none. It is not a limit on what the request costs in total. It counts the first turn, each continuation of it, and a second json_schema attempt. With a cap, an error or a refusal is not retried automatically: the first failure ends the request as `failed`, with the error and what was billed, and the caller decides whether to send it again. A turn that ended normally with its work unfinished, such as an empty reply or a promise to act with no action, is no error: it is continued as without a cap, until the cap is spent. The engine reports credits when a prompt ends, so a running prompt is not cut and the request can pass the cap by any amount. Once its turns were billed the cap or more the request sends no further prompt, and one that still needed one is `incomplete` with reason `budget_exceeded`. The two are compared to nine decimal places. The cap stops nothing else: what a sub-agent spends, and a sub-agent's report, a workflow's result or a wake that comes later, is handled as without a cap, and whatever of it runs is billed and not counted. One exception: a message steered into a prompt the request is already running is part of that prompt, so what it costs counts. Helpers the engine runs inside that prompt and bills with it count toward the cap. (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541). A request whose answer was finished is `completed`, over the cap or not; `usage.credits` says what was billed up to the answer. A background turn the cap stopped ends with a response.incomplete event, which does not say why; read the turn for the reason. The cap holds for this request alone. On an agent whose engine does not report credits it is 422 capability_unavailable and nothing runs. When the engine is changed to such a one while the request waits, its next prompt is not sent and the response is `failed`; a json_schema result already handed in is given all the same, as `completed`."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub max_credits: ::std::option::Option<f64>,
+}
+#[doc = "Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. `crew` takes `max_credits` alone (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667). A null `crew` and any other field in it are 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CreateResponseRequest {
     #[doc = "Returns queued at once. A run started by a delegated credential, background or not, holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified."]
@@ -3500,6 +3520,12 @@ pub struct CreateResponseRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub conversation: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub crew: ::std::option::Option<CreateResponseCrew>,
     pub input: CreateResponseRequestInput,
     #[doc = "Appended after the agent's own prompt; cannot replace it."]
     #[serde(
@@ -6153,7 +6179,7 @@ pub struct InboundWebhookTarget {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
-#[doc = "Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch. Open set: a later server may send others."]
+#[doc = "Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch, budget_exceeded. Open set: a later server may send others."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,

@@ -325,7 +325,14 @@ paths:
         `completed`, without `crew.omitted_tool_items`. (4) In a turn whose `text.format` is `json_schema`,
         the `submit_result` call is the gateway''s own: it is no `mcp_call` or `mcp_approval_request` item,
         and no bound or `crew.omitted_tool_items` counts it. The output is the turn''s other tool items, then
-        its result as one `message` item once the turn completed with one; the reply''s own text is no item.'
+        its result as one `message` item once the turn completed with one; the reply''s own text is no item.
+        Amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667: `crew.max_credits` is a soft cap on the credits the request''s own
+        turns are billed, checked between its prompts, and no limit on its total cost (CreateResponseCrew):
+        a late sub-agent report, workflow result or wake is not stopped by it and not counted. A request with
+        a cap is not retried automatically after an error or a refusal; work a turn left unfinished is
+        continued until the cap is spent. A turn it stops is `incomplete`,
+        `incomplete_details.reason` `budget_exceeded`, and like every turn that did not complete it is not
+        given to a later turn of the conversation. A turn that was stopped by a person is `cancelled`.'
       requestBody:
         required: true
         content:

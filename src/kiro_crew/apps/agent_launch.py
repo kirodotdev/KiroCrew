@@ -689,6 +689,17 @@ def launch_provider_backend(provider: Any) -> str | None:
     return caps.backend
 
 
+def provider_bills_credits(provider: Any) -> bool:
+    """Whether the harness serving *provider* reports what a prompt cost in credits.
+
+    One that names no backend does not (:func:`launch_provider_backend`).
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_BILL_CREDITS
+
+    backend = launch_provider_backend(provider)
+    return backend is not None and backend in ACP_BACKENDS_BILL_CREDITS
+
+
 def app_agent_backend_allowed(backend: str | None) -> bool:
     """Whether an app's own agent may run on *backend*: it launches from the agent spec.
 

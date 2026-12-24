@@ -29,6 +29,7 @@ from kiro_crew import agent_sdk
 from kiro_crew.acp import types as acp_types
 from kiro_crew.acp.types import STOP_REASON_CANCELLED, STOP_REASON_END_TURN
 from kiro_crew.agent_sdk.drivers import acp_vocab
+from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard import crew_api_approvals
 from kiro_crew.dashboard import crew_api_conversations as conversations
 from kiro_crew.dashboard import crew_api_owner
@@ -339,6 +340,8 @@ async def client(tmp_path, monkeypatch):
     monkeypatch.setattr(responses, "sel", lambda: audit)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     state = _make_state(tmp_path)
+    # A capped turn reads its engine from these settings; a mock names no engine.
+    state.sessions._cfg = KiroCrewConfig()
     state.broadcast_ws = MagicMock()
     state.push_slots_update = MagicMock()
     state.owner_id = OWNER
@@ -425,6 +428,7 @@ async def test_the_turn_runs_as_the_owners_on_a_slot_the_approval_routes_can_see
         "_directive_user_origin": True,
         "_directive_owner_origin": True,
         "_message_is_typed": False,
+        "_capped_request": True,
     }
     assert entered["initiator"] == "p_owner_budget"
     assert entered["listed"] is True

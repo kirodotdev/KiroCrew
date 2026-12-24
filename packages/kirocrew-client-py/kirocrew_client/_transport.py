@@ -42,6 +42,18 @@ def _query_value(value: Any) -> Any:
     return value
 
 
+def _body(model: BaseModel) -> dict[str, Any]:
+    """*model* as the JSON it sends: the fields the caller set."""
+    payload = model.model_dump(mode="json", exclude_unset=True, by_alias=True)
+    # On a turn ``None`` means no cap, and the gateway refuses a null one. Elsewhere a
+    # null can ask for something, so it is sent.
+    if type(model).__name__ == "CreateResponseRequest" and "crew" in payload:
+        crew = payload["crew"]
+        if crew is None or ("max_credits" in crew and crew["max_credits"] is None):
+            del payload["crew"]
+    return payload
+
+
 class _SseReader:
     """Turns the lines of an event stream into ``(event, data, id)``."""
 
@@ -112,7 +124,7 @@ class _Base:
             sent[VERSION_HEADER] = self.api_version
         sent.update(self._auth_headers(auth, token))
         params = {k: _query_value(v) for k, v in query.items() if v is not None}
-        payload = body.model_dump(mode="json", exclude_unset=True, by_alias=True) if isinstance(body, BaseModel) else body
+        payload = _body(body) if isinstance(body, BaseModel) else body
         files = None
         if body_kind == "multipart":
             # A file part is bytes, a (filename, bytes[, type]) tuple or an open file;

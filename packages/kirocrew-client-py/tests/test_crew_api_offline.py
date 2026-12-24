@@ -915,3 +915,16 @@ def test_a_schedule_update_offers_only_what_the_gateway_takes() -> None:
     assert models.CreateScheduleRequest.model_validate(
         {"name": "n", "model": "m", "message": "x", "schedule": {"at": 1_900_000_000}}
     ).schedule
+
+
+@pytest.mark.parametrize("crew_field", [None, models.CreateResponseCrew(max_credits=None)])
+def test_a_turn_cap_of_none_is_not_sent(crew_field: models.CreateResponseCrew | None) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(401, json={})
+
+    with pytest.raises(CrewApiError):
+        api.create_response(_crew(handler), models.CreateResponseRequest(model="kiro", input="hi", crew=crew_field))
+    assert sent == [{"model": "kiro", "input": "hi"}]

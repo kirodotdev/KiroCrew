@@ -52,6 +52,7 @@ from typing import Any, Iterable, Mapping
 from kiro_crew import hooks as hooks_mod
 from kiro_crew.acp.types import MAX_TURN_REQUEST_IDS
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.credit_math import add_credits
 from kiro_crew.hooks import (
     HOOK_EVENT_AGENT_SPAWN,
     HOOK_EVENT_POST_TOOL_USE,
@@ -205,7 +206,7 @@ def turn_credits(kiro: dict) -> float | None:
             continue
         value = _token_count(entry.get(FIELD_USAGE))
         if value is not None:
-            total += float(value)
+            total = add_credits(total, float(value))
     return total
 
 
