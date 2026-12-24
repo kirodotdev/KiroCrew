@@ -5,7 +5,7 @@
  * held card (copying, the hold-to-talk switch back to typing) keep working.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { act, fireEvent, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import UserMessage from '../pages/chat/UserMessage'
 import ElicitationCard from '../pages/chat/ElicitationCard'
@@ -84,6 +84,11 @@ describe('surfaces open when the pane goes offline', () => {
     act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
     expect(screen.getByLabelText('Stop').hasAttribute('data-offline')).toBe(false)
     expect(screen.getByLabelText('Dictate').hasAttribute('data-offline')).toBe(true)
+  })
+
+  it('renders a held card with no dashboard store, as an App SDK embed does', () => {
+    render(<OfflineInert><p>Which order?</p></OfflineInert>)
+    expect(screen.getByText('Which order?')).toBeTruthy()
   })
 
   it('dims only the controls of a held card, so its text keeps full contrast', () => {

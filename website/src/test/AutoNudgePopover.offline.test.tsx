@@ -33,4 +33,16 @@ describe('AutoNudgePopover in an offline embedded pane', () => {
     await waitFor(() => expect(screen.getByText(/reconnect/i)).toBeTruthy())
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/api/autonudge') && !String(u).includes('/slot/'))).toBe(false)
   })
+
+  it('refuses at once, so the editor never turns busy on a press made offline', () => {
+    const { store } = renderWithProviders(
+      <AutoNudgePopover slotKey="chat-1-100" loop={null} open onOpenChange={() => {}} onChange={() => {}} onFired={() => {}} />,
+    )
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    fireEvent.change(screen.getByPlaceholderText(/Describe what you want the agent to accomplish/i), { target: { value: 'ship it' } })
+    const start = screen.getByRole('button', { name: /Start loop/i })
+    fireEvent.click(start)
+    expect(screen.getByText(/reconnect/i)).toBeTruthy()
+    expect((start as HTMLButtonElement).disabled).toBe(false)
+  })
 })

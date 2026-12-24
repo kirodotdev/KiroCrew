@@ -443,6 +443,9 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
   paneOnlineRef.current = paneOnline
   const offlineRefusal = () => new Error(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.set_goals') }))
   const loopWrite = useMutation({
+    // Run (and refuse) at once: the default 'online' mode holds a mutation while
+    // the browser is offline and runs it on reconnect, a write nobody pressed again.
+    networkMode: 'always',
     mutationFn: async ({ url, method, body }: { url: string, method: 'PATCH' | 'POST', body?: unknown }): Promise<AutoNudgeLoop> => {
       if (!paneOnlineRef.current) throw offlineRefusal()
       const resp = await apiTransport.request(url, body === undefined
@@ -495,6 +498,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
    *  every control whose outcome is visible in place. */
   async function pause() {
     if (!loop || writeDisabled) return
+    if (!paneOnlineRef.current) { setError(offlineRefusal().message); return }
     setSaving(true)
     setError('')
     try {
@@ -515,6 +519,9 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
    *  land. */
   async function runControl(sequence: () => Promise<void>) {
     if (writeDisabled) return
+    // Refused before the editor turns busy; the check in `mutationFn` still
+    // covers a drop between the legs of one press.
+    if (!paneOnlineRef.current) { setError(offlineRefusal().message); return }
     setSaving(true)
     setError('')
     try {

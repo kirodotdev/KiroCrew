@@ -12,8 +12,9 @@
  * top-level dashboard keeps its own offline cover: its gateway is the one on
  * this machine, and the cover names how to start it.
  */
-import { useEffect, useState, useSyncExternalStore } from 'react'
-import { useAppSelector } from '../store'
+import { useContext, useEffect, useState, useSyncExternalStore } from 'react'
+import { ReactReduxContext } from 'react-redux'
+import type { AppStore } from '../store'
 import { isEmbeddedPane } from './embedded'
 import { i18nT } from '../i18n/t'
 
@@ -30,8 +31,15 @@ export function readsOffline(): boolean {
 /** Offline means a socket that was up and dropped: the first connect still
  *  opening is not an outage. */
 export function useOfflineNow(): boolean {
-  return useAppSelector(s => !s.dashboard.connected && !s.dashboard.firstSocketPending)
+  // A framed card rendered with no dashboard store (an App SDK embed, a story)
+  // reads as online, so it renders instead of throwing.
+  const store = useContext(ReactReduxContext)?.store as AppStore | undefined
+  return useSyncExternalStore(store ? store.subscribe : noStore, () => {
+    const d = store?.getState().dashboard
+    return !!d && !d.connected && !d.firstSocketPending
+  })
 }
+const noStore = () => () => {}
 
 // When the socket came back from an outage. Module state, so every consumer
 // reads the same moment.
