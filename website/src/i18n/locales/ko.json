@@ -10237,6 +10237,8 @@
       "recoveryCard": {
         "action_not_taken": "작업이 실행되지 않음",
         "announced_no_action_continuing": "예고했지만 실행되지 않음 · 자동으로 후속 요청 전송됨",
+        "approval_answered_no": "거부됨",
+        "approval_answered_yes": "승인됨",
         "backend_error_continuing": "백엔드 오류 · 자동으로 후속 요청 전송됨",
         "cancelled_continuing": "중단된 도구 호출 취소됨 · 자동으로 후속 요청 전송됨",
         "command_finished": "명령 완료됨",
@@ -10556,6 +10558,7 @@
       },
       "toolCallLine": {
         "answers_load_failed": "답변을 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",
+        "did_not_run_waiting_for_approval": "실행되지 않음: 승인을 기다리는 중이었습니다",
         "diff_truncated": "diff가 잘렸습니다",
         "edit_count_other": "편집 {{count}}개",
         "edit_n_of_m": "편집 {{n}}/{{total}}",

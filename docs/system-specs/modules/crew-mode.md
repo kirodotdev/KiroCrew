@@ -7013,7 +7013,8 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   record: a turn that starts first (the user's message, a queued one) takes it, and
   then none starts, so an output never has two. It waits a second, so runs that end
   together share a turn, and until the chat is idle: no turn, queued message, open
-  approval or question, sub-agent holding messages, or Pause. A person's Stop holds
+  approval or question (a card its turn went on without is not one), sub-agent holding
+  messages, or Pause. A person's Stop holds
   the runs sent before it, in every tab of the session and with or without a turn
   running (`terminal_run_wake.hold`, a mark on the `Run` each terminal tab keeps from
   its opening); the person's next message in the dashboard

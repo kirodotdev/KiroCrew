@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { shallowEqual } from 'react-redux'
 import { useAppSelector, useAppDispatch, type RootState } from '../../store'
 import { clearFocusToolCallId, crewItemsRows, isRefusedQuietEnd, mcpAppKey } from '../../store/chatSlice'
@@ -16,6 +16,7 @@ import { lazyRetry } from '../../components/lazyRetry'
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import type { ChatMessage } from '../../types'
 import { ToolDetails } from './ToolDetails'
+import { ShellElapsedLabel, SLIDE_DURATION, SLIDE_EASE, StatusRow, WaitRemainingLabel } from './ToolStatusRow'
 import { QuietToolNotice, isSilentCall } from './QuietToolNotice'
 import { extractDenyDetail, extractDenyNotice } from '../../utils/denyReason'
 import { registerToolPill } from '../../store/toolPillRegistry'
@@ -36,7 +37,7 @@ import { FileDiff, CircleCheck } from 'lucide-react'
 import { ASK_QUESTION_SERVER, isAskQuestionToolName } from '../../utils/askQuestionTool'
 import { isAskAnsweredOutput } from '../../utils/askQuestionAnswers'
 import { i18nT } from '../../i18n/t'
-import { fmtDateFields, fmtDuration as fmtDurationParts, fmtUnit } from '../../i18n/format'
+import { fmtDateFields } from '../../i18n/format'
 import { api } from '../../api/client'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { isApprovedDecision, isRejectedDecision } from '../../utils/approvalDecision'
@@ -104,23 +105,6 @@ export function resetOpenedDiffCards(): void {
 }
 registerModuleStateReset(resetOpenedDiffCards)
 
-// ── Row slide (height easing) ──
-// The transcript is pinned to the bottom, and the virtualizer's pin is
-// deliberately INSTANT (a smooth pin chases the moving bottom while output
-// streams, so it never converges). Every height change therefore lands in a
-// single frame: a tool row mounting at its full height, or its status line
-// unmounting, teleports everything above it by that many pixels.
-//
-// Easing the ROW's height instead of the scroll leaves the pin instant and
-// spreads the same movement over ~13 frames, which reads as the content sliding.
-// It rides the path streaming growth already uses — the ResizeObserver reports
-// each frame's height and re-pins — so no new scroll machinery is involved.
-//
-// Kept short and cheap: this fires on every tool call, and each animated frame
-// costs one scrollTop write.
-const SLIDE_DURATION = 0.22
-const SLIDE_EASE = [0.4, 0, 0.2, 1] as const
-
 // ── Elapsed line threshold ──
 // The "Running · Ns" line under a tool pill exists so a reader can tell that a
 // LONG call is still going. Most tool calls (a grep, a git show) return well
@@ -154,68 +138,6 @@ const SHELL_ACTIVITY_MIN_SECS = 10
 // alignment the icon's centering depends on.
 const LABEL_COLLAPSED_CLASS = 'truncate'
 const LABEL_EXPANDED_CLASS = 'break-words'
-
-/**
- * A tool row's secondary status line (shell elapsed time, `wait` countdown).
- *
- * Appears and disappears by easing its own height rather than mounting at full
- * height, so the transcript above slides instead of stepping. The clip is only
- * needed while the height is mid-animation, but it is harmless at rest: the box
- * settles at its content height, so nothing is ever cut off.
- *
- * `children` are constructed by the caller even while hidden (ordinary JSX
- * evaluation) — they must therefore stay cheap and side-effect free, which the
- * two status lines are.
- *
- * `snap` disables the ease while the transcript is streaming at high
- * frequency (see the `transcriptHot` prop): each animated frame costs a
- * scrollTop re-pin, and during a hot stream those stack across rows. The ease
- * stays for quiet-transcript transitions.
- */
-function StatusRow({ show, snap = false, children }: { show: boolean; snap?: boolean; children: ReactNode }) {
-  const reduce = useReducedMotion()
-  return (
-    <AnimatePresence initial={false}>
-      {show && (
-        <motion.div
-          initial={{ height: 0, opacity: 0 }}
-          animate={{ height: 'auto', opacity: 1 }}
-          exit={{ height: 0, opacity: 0 }}
-          transition={reduce || snap
-            ? { duration: 0 }
-            : { height: { duration: SLIDE_DURATION, ease: SLIDE_EASE }, opacity: { duration: 0.15 } }}
-          style={{ overflow: 'hidden' }}
-        >
-          {children}
-        </motion.div>
-      )}
-    </AnimatePresence>
-  )
-}
-
-/** The live shell line's "Ns" figure. Its own component so the 1 Hz clock
- *  repaints this text, not the whole tool row. */
-function ShellElapsedLabel({ anchor }: { anchor: number }) {
-  const secs = useSecondClock(now => Math.max(0, Math.floor((now - anchor) / 1000)))
-  return <>{fmtDurationParts([[Math.floor(secs / 60), 'minute'], [secs % 60, 'second']], { dropZero: true })}</>
-}
-
-/** Remaining time on a sleeping `wait`, ticking in its own leaf.
- *
- *  Ceil so the label reads "1s" for the final fractional second instead of
- *  flashing "0s" while the tool is still asleep, and clamp at zero: the sleep
- *  can outlast its own deadline by up to one poll interval, and a negative
- *  countdown is worse than a parked "0s". Minutes are dropped below 60s but
- *  the seconds place is NEVER dropped above it, so the label steps 2m 1s →
- *  2m 0s → 59s instead of collapsing to a bare "2m" for one tick. Same
- *  reasoning as fmtTurnElapsed's "2m 0s" comment. */
-function WaitRemainingLabel({ deadlineTs }: { deadlineTs: number }) {
-  const secs = useSecondClock(now => Math.max(0, Math.ceil((deadlineTs * 1000 - now) / 1000)))
-  const label = secs < 60
-    ? fmtUnit(secs, 'second', { maximumFractionDigits: 0 })
-    : fmtDurationParts([[Math.floor(secs / 60), 'minute'], [secs % 60, 'second']])
-  return <>{i18nT('pages.chat.toolCallLine.wait_remaining', { time: label })}</>
-}
 
 type ToolCallLineProps = { message: ChatMessage; slot?: string; onFileOpen?: (path: string) => void; disclosure?: boolean; disclosureKey?: string; onDisclosureChange?: (key: string, expanded: boolean) => void; appInPanel?: boolean; onOpenApp?: (toolCallId: string) => void;
   /** The Crew API items overlay the host drew this row's transcript with, so the
@@ -300,6 +222,8 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
   // the fork it runs forks the active chat, not a split-view pane's. The paired
   // refusal belongs to this Tool: occurrence even when another call reuses its id.
   const cronForkOffer = !bg && refusedRow?.meta?.fork_offer === 'cron'
+  // Declined only because its approval card was still open: no rule refused it.
+  const waitedForApproval = refusedRow?.meta?.host_decline_cause === 'approval_deferred'
   const autoDenyReason = extractDenyDetail(denySibling)
   const autoDenyNotice = extractDenyNotice(denySibling)
 
@@ -319,6 +243,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
       isAutoDenied: !rejected && autoDenied,
       autoDenyReason,
       autoDenyNotice,
+      waitedForApproval,
       cronForkOffer,
       purpose: e.purpose || '',
       input: e.input || (typeof message.meta?.input === 'string' ? message.meta.input : ''),
@@ -372,6 +297,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
     isAutoDenied: !rejected && autoDenied,
     autoDenyReason,
     autoDenyNotice,
+    waitedForApproval,
     cronForkOffer,
     purpose: (message.meta?.purpose as string) || '',
     // Persisted meta is served whole by the server (_tool_meta caps at 1 MB,
@@ -485,7 +411,10 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   // Check if this specific tool has a pending (unresolved) permission matching its tool_call_id.
   // Only match when tool_call_id is present on both sides — prevents batched approvals from
   // incorrectly lighting up all pills as pending approval.
-  const hasPendingPerm = !isDone && !!toolCallId && index.pendingPermIds.has(toolCallId)
+  const hasOpenCard = !!toolCallId && index.pendingPermIds.has(toolCallId)
+  const hasPendingPerm = !isDone && hasOpenCard
+  // The turn went on without the answer, and the card can still be answered: not over yet.
+  const stillAwaitsApproval = entry.waitedForApproval && hasOpenCard
   const silent = isSilentCall(entry.toolName, entry.toolKind, entry.mcpServer, entry.trustedToolName)
   const waitState = readWaitState(s, slot, waitSlotKey, toolCallId, isWaitToolTitle(entry.toolName), hasPendingPerm, entry.fromLog, isDone, overlay)
   // External focus signal (e.g. ChatInput's "Jump to tool" link) aimed at this pill.
@@ -504,7 +433,7 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   // A waiting first-use AWS card: the row shows the card's text (the resolved
   // account and role), not the words the agent asked with.
   const input = hasPendingPerm && perm?.meta?.aws_first_use === '1' ? String(perm.meta.tool_input || '') : entry.input
-  return { ...entry, executionStartedAt, outputAt, untimedOutput, idReused, silent, input, isDone, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir }
+  return { ...entry, executionStartedAt, outputAt, untimedOutput, idReused, silent, input, isDone, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, stillAwaitsApproval, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir }
 }
 
 type ToolRowView = ReturnType<typeof selectToolRowView>
@@ -589,7 +518,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   const noticeServer = (message.meta?.mcp_server as string | undefined) || ''
 
   // Every store fact this row draws, in ONE subscription (selectToolRowView).
-  const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, cronForkOffer, purpose, input, output, inputCut, outputCut, auto, ts, startedAt, executionStartedAt, outputAt, untimedOutput, idReused, silent, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
+  const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, waitedForApproval, cronForkOffer, purpose, input, output, inputCut, outputCut, auto, ts, startedAt, executionStartedAt, outputAt, untimedOutput, idReused, silent, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, stillAwaitsApproval, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
     useAppSelector(s => selectToolRowView(s, slot, message, toolCallId, label, crewItemsOverlay), sameToolRowView)
 
   const isRun = runMembers.length > 1
@@ -946,7 +875,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   const { task: bgTask, list: bgList } = useBackgroundTaskForToolCall(waitSlotKey, effectiveId)
   const jobIcon = bgTask && !isRejected && !isAutoDenied ? taskPillIcon(bgTask) : null
   const Icon = jobIcon ? jobIcon.Icon : isDone
-    ? (isRejected ? CircleSlash : isAutoDenied || quietEndRefused ? CircleAlert : CircleDot)
+    ? (isRejected ? CircleSlash : stillAwaitsApproval ? Lock : isAutoDenied || quietEndRefused ? CircleAlert : CircleDot)
     : hasPendingPerm ? Lock
     : LoaderCircle
   const iconClass = jobIcon ? jobIcon.className : isDone
@@ -982,7 +911,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // renders through ErrorNotice below rather than as the details output.
   const denyOutput = autoDenyNotice
     ? ''
-    : [i18nT('pages.chat.toolCallLine.blocked_by_security_policy'), autoDenyReason]
+    : [i18nT(stillAwaitsApproval ? 'pages.chat.toolDetails.waiting_for_approval' : waitedForApproval ? 'pages.chat.toolCallLine.did_not_run_waiting_for_approval' : 'pages.chat.toolCallLine.blocked_by_security_policy'), autoDenyReason]
       .filter(Boolean)
       .join('\n')
 

@@ -10645,6 +10645,8 @@
       "recoveryCard": {
         "action_not_taken": "Action non effectuée",
         "announced_no_action_continuing": "annoncé mais non effectué · reprise envoyée automatiquement",
+        "approval_answered_no": "Refusé",
+        "approval_answered_yes": "Approuvé",
         "backend_error_continuing": "erreur de backend · reprise envoyée automatiquement",
         "cancelled_continuing": "appel d’outil bloqué annulé · reprise envoyée automatiquement",
         "command_finished": "Commande terminée",
@@ -11036,6 +11038,7 @@
       },
       "toolCallLine": {
         "answers_load_failed": "Impossible de charger les réponses. Vérifie la connexion à la passerelle, puis réessaie.",
+        "did_not_run_waiting_for_approval": "Non exécuté : en attente d’approbation",
         "diff_truncated": "diff tronqué",
         "edit_count_many": "{{count}} modifications",
         "edit_count_one": "{{count}} modification",

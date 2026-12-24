@@ -29,6 +29,7 @@ from kiro_crew.dashboard.chat_delivery import (
 from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
+from kiro_crew.dashboard.deferred_approvals import turn_waits_on_approval
 from kiro_crew.dashboard.handlers.source_providers import (
     is_host_owner_dashboard_request,
     is_owner_dashboard_request,
@@ -464,7 +465,7 @@ def eligible(request: web.Request, slot: Any, cfg: Any, binding: dict | None) ->
 
 def pending_interaction(slot: Any, *, idle: bool = False) -> bool:
     return bool(
-        any(not future.done() for future in slot._approval_futures.values())
+        turn_waits_on_approval(slot)
         or any(record.get("blocking") or not idle for record in slot._question_pending.values())
         or getattr(slot._acp_client, "awaiting_permission", False)
     )

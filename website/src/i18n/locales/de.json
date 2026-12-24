@@ -10441,6 +10441,8 @@
       "recoveryCard": {
         "action_not_taken": "Aktion nicht ausgeführt",
         "announced_no_action_continuing": "angekündigt, aber nicht ausgeführt · Fortsetzung automatisch gesendet",
+        "approval_answered_no": "Abgelehnt",
+        "approval_answered_yes": "Genehmigt",
         "backend_error_continuing": "Backend-Fehler · Fortsetzung automatisch gesendet",
         "cancelled_continuing": "Festgefahrener Tool-Aufruf abgebrochen · Fortsetzung automatisch gesendet",
         "command_finished": "Befehl beendet",
@@ -10796,6 +10798,7 @@
       },
       "toolCallLine": {
         "answers_load_failed": "Die Antworten konnten nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es erneut.",
+        "did_not_run_waiting_for_approval": "Nicht ausgeführt: Freigabe stand noch aus",
         "diff_truncated": "Diff gekürzt",
         "edit_count_one": "{{count}} Bearbeitung",
         "edit_count_other": "{{count}} Bearbeitungen",

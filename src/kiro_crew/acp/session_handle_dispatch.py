@@ -106,6 +106,7 @@ from kiro_crew.acp.types import (
     claude_steer_runs,
 )
 from kiro_crew.acp.types_stop import engine_stop_reason
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.computer_use.live_source import own_turn
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -164,6 +165,12 @@ async def _dispatch_events(
     # Observed-turn state. Unread on a prompted turn (observe_idle is None).
     _observe_t0 = last_data_ts
     _observe_started = False
+    # A backend that names no end for a turn it starts has it closed by a frame that
+    # follows. KAS closes a job's wake with a ``turn_end``: a stray response there (a steer's
+    # answer) or a usage_update says nothing about its end.
+    closes_by_frame = (
+        req_id == AGENT_STARTED_REQUEST_ID and not self._runtime.acp_backend == ACP_BACKEND_KAS
+    )
     # Cleared per turn: armed by the compaction branch below on a
     # `failed` status, then read by the post-failure budget check at the
     # loop top (mirrors AcpClient._prompt_loop).
@@ -982,7 +989,7 @@ async def _dispatch_events(
                 if msg.id in self._awaited_responses:
                     self._queue.put_nowait(msg)
                     await asyncio.sleep(0)
-                elif req_id == AGENT_STARTED_REQUEST_ID and _ends_agent_started_turn(msg):
+                elif closes_by_frame and _ends_agent_started_turn(msg):
                     # A turn the agent started reads no response of its own, so a
                     # response nobody waits on is a prompt's late answer: the
                     # backend finished, and that ends this turn as its own
@@ -1266,7 +1273,7 @@ async def _dispatch_events(
                             tool_interrupted=True,
                         )
                         return
-                if req_id == AGENT_STARTED_REQUEST_ID and _ends_agent_started_turn(msg):
+                if closes_by_frame and _ends_agent_started_turn(msg):
                     # The usage_update that closes a cycle Claude Code ran on its
                     # own: no response comes for a turn nobody prompted.
                     self._tool_dispatched = False

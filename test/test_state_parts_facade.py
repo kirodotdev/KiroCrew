@@ -658,6 +658,8 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_refusal_recovery_depth": ("value", "0"),
     "_regenerate_target": ("value", "None"),
     "_rejection_reasons": ("value", "{}"),
+    "_deferred_approvals": ("value", "{}"),
+    "_late_answers": ("value", "{}"),
     "_responsive": ("value", "None"),
     "_resumed_count": ("value", "0"),
     "_revived_by": ("value", "''"),

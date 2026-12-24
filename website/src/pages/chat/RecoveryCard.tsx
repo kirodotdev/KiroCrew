@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { Anchor, ChevronRight, Info, Layers, RotateCcw, TriangleAlert } from 'lucide-react'
+import { Anchor, ChevronRight, Info, Layers, MessageSquareReply, RotateCcw, TriangleAlert } from 'lucide-react'
 
 import { i18nT } from '../../i18n/t'
 import { DENY_REASON_MARKER } from '../../utils/denyReason'
@@ -15,7 +15,7 @@ import { TURN_OPENER_ROLES } from './groupDisplayItems'
  * STALE_RECOVERY_PREFIX, TOOL_STALL_RECOVERY_PREFIX, CONN_RECOVERY_PREFIX,
  * BUSY_RECOVERY_PREFIX, POSTTOKEN_RECOVERY_PREFIX,
  * EMPTY_RESPONSE_RECOVERY_PREFIX, COMPACTION_RECOVERY_PREFIX,
- * HOOK_CONTINUATION_RECOVERY_PREFIX, HOOK_HALTED_RECOVERY_PREFIX,
+ * HOOK_CONTINUATION_RECOVERY_PREFIX, HOOK_HALTED_RECOVERY_PREFIX, APPROVAL_ANSWERED_RECOVERY_PREFIX,
  * SUBAGENT_SYNTHESIS_PREFIX).
  *
  * Detection is by content prefix rather than a meta flag on purpose: the rows
@@ -33,6 +33,7 @@ export type RecoveryKind =
   | 'posttoken'
   | 'empty'
   | 'promise_only'
+  | 'approval_answered'
   | 'compaction'
   | 'manual'
   | 'refusal_fallback'
@@ -71,6 +72,9 @@ const PREFIXES: ReadonlyArray<[RecoveryKind, string]> = [
   ['posttoken', '[Interrupted turn — automatic recovery]'],
   ['empty', '[Empty response — automatic recovery]'],
   ['promise_only', '[Unfinished action — automatic recovery]'],
+  // Not a recovery: a person answered an approval card after its turn had gone on
+  // without the answer, and this prompt tells the agent.
+  ['approval_answered', '[Approval answered]'],
   // The context window filled mid-turn, the backend summarized, and the turn
   // then ended without finishing the request. Distinct from `posttoken`: nothing
   // errored and nothing was lost — the earlier messages were deliberately
@@ -146,6 +150,11 @@ export interface ParsedRecovery {
   body: string
 }
 
+/** Leads in the gateway's prompt about a late approval answer (`approval_defer.py`). */
+const FURTHER_QUESTION = 'It is a further question about this call: '
+const ANSWER_NOTE = '\nIt did not run.\nThey wrote: '
+const ANSWER_NOTE_END = '\nDo not make it again.'
+
 /**
  * Parse a recovery continuation into card fields, or null when `content` is not
  * one.
@@ -214,6 +223,23 @@ export function parseRecoveryMessage(content: string): ParsedRecovery | null {
     }
   }
 
+  if (kind === 'approval_answered') {
+    // The gateway's own wording: the answer on the first line, the call on the next. The
+    // rest is for the agent, so opened, the row shows the call and the person's own note.
+    const [answer = '', call = '', next = ''] = body.split('\n')
+    const about = next.startsWith(FURTHER_QUESTION) ? next.slice(FURTHER_QUESTION.length) : ''
+    const noteAt = body.lastIndexOf(ANSWER_NOTE)
+    const note = noteAt < 0 || !body.endsWith(ANSWER_NOTE_END) ? '' : body.slice(noteAt + ANSWER_NOTE.length, -ANSWER_NOTE_END.length)
+    return {
+      kind,
+      title: answer.startsWith('The person rejected')
+        ? i18nT('pages.chat.recoveryCard.approval_answered_no')
+        : i18nT('pages.chat.recoveryCard.approval_answered_yes'),
+      detail: '',
+      chip: call,
+      body: [call, about, note].filter(Boolean).join('\n'),
+    }
+  }
   if (kind === 'promise_only') {
     // The turn announced an immediate action ("I'll do that now") then yielded
     // without doing it. Title states the event; detail names the cause + the one
@@ -399,6 +425,7 @@ export type InjectKind =
   | 'heartbeat'
   | 'subagent_health'
   | 'terminal_run'
+  | 'approval_answered'
 
 /**
  * Whether each gateway-stamped inject kind OPENS a turn of its own, or
@@ -449,6 +476,9 @@ export const INJECT_KIND_OPENS_TURN: Readonly<Record<InjectKind, boolean>> = {
   subagent_health: true,
   // A command the user ran in the terminal ended: a dispatch of its own.
   terminal_run: true,
+  // A person answered an approval card after its turn went on: a dispatch of its own, and
+  // other requests can stand between it and the one that made the call.
+  approval_answered: true,
 }
 
 /**
@@ -531,7 +561,8 @@ export function resolveInjectCard(m: { content: string; meta?: Record<string, un
     kind !== 'heartbeat' &&
     kind !== 'resource' &&
     kind !== 'subagent_health' &&
-    kind !== 'terminal_run'
+    kind !== 'terminal_run' &&
+    kind !== 'approval_answered'
   ) {
     return null
   }
@@ -574,6 +605,7 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
     kind === 'posttoken' ||
     kind === 'empty' ||
     kind === 'promise_only' ||
+    kind === 'approval_answered' ||
     kind === 'compaction' ||
     kind === 'manual' ||
     kind === 'refusal_fallback' ||
@@ -592,9 +624,11 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
         ? Info
         : kind === 'hook'
           ? Anchor
-          : routine
-            ? RotateCcw
-            : TriangleAlert
+          : kind === 'approval_answered'
+            ? MessageSquareReply
+            : routine
+              ? RotateCcw
+              : TriangleAlert
 
   return (
     <div
