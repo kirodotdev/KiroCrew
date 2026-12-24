@@ -13,7 +13,8 @@ ends them. This module is the store both kinds share:
   one it answers ``"kept"`` and the owners restore what their records hold.
 * **The records.** One signed JSON file per kind (:data:`YOLO_RECORD`,
   :data:`CHATS_RECORD`), written by the owner that derives it from live state
-  (``kept_yolo``, ``dashboard.chat_trust_restart``).
+  (``kept_yolo``, ``dashboard.chat_trust_restart``). :data:`WAKE_MARKS_RECORD` grants
+  nothing: it says in which chats nobody else wrote.
 
 Everything lives in :data:`KEPT_GRANTS_LEAF` under the data home, a directory the
 agent sandbox masks in every mode (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and the
@@ -68,6 +69,8 @@ CHATS_RECORD = "chats.json"
 CHAT_YOLO_RECORD = "chat_yolo.json"
 #: An old YOLO's move to Trust on all chats (``dashboard.yolo_migration``).
 MIGRATION_RECORD = "yolo_migration.json"
+#: The chats nobody but their owner and creator wrote in (``dashboard.kept_wake_marks``).
+WAKE_MARKS_RECORD = "wake_marks.json"
 
 #: Boot verdicts.
 VERDICT_USER_STOP = "user_stop"
@@ -398,6 +401,33 @@ def remove_record(name: str, *, home: Path | None = None) -> bool:
         return False
 
 
+def void_record(name: str) -> bool:
+    """End record *name* for good: emptied where it lies and synced, then deleted.
+
+    Returns whether the delete is durable. One the disk refuses still leaves nothing a
+    later boot reads as kept, since an emptied file carries no signature. Blocks on the
+    disk: call it off the event loop's thread. A refusal is logged, never raised.
+    """
+    path = kept_dir() / name
+    flags = os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        if path.exists() and not path.is_symlink():
+            fd = os.open(path, flags)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    except OSError:
+        logger.warning("kept grants: could not empty %s", name, exc_info=True)
+    try:
+        path.unlink(missing_ok=True)
+        _sync_dir(path.parent, best_effort=False)
+        return True
+    except OSError:
+        logger.warning("kept grants: could not delete %s", name, exc_info=True)
+        return False
+
+
 def _reject(path: Path, name: str, reason: str) -> None:
     logger.warning("kept grants: discarding %s (%s)", name, reason)
     _audit("kept_grants:record_rejected", "denied", f"record:{name}, reason:{reason}")
@@ -556,6 +586,7 @@ def boot_verdict() -> str:
                     (CHATS_RECORD, "chats"),
                     (CHAT_YOLO_RECORD, "chat_yolo"),
                     (MIGRATION_RECORD, "yolo_migration"),
+                    (WAKE_MARKS_RECORD, "wake_marks"),
                 ):
                     _cleared[name] = read_record(name, kind)
                     if not remove_record(name):

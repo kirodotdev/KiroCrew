@@ -1025,6 +1025,29 @@ def _graceful_exit_seams(monkeypatch: pytest.MonkeyPatch) -> _NoExitOs:
 
 
 @pytest.mark.asyncio
+async def test_the_graceful_exit_saves_who_wrote_in_each_chat_with_nothing_after_it(
+    monkeypatch, seams
+) -> None:
+    """A turn that opened after the save would come back as if nobody had written it."""
+    from kiro_crew.dashboard import kept_wake_marks
+
+    order: list[str] = []
+    no_exit = _graceful_exit_seams(monkeypatch)
+    no_exit._exit.side_effect = lambda _code: order.append("exit")
+    orch = _bare_orchestrator()
+    orch.dashboard_state = SimpleNamespace(_bind_refused_stop=False)
+
+    async def _save(state: object) -> None:
+        assert state is orch.dashboard_state
+        order.append("marks saved")
+        asyncio.get_running_loop().call_soon(order.append, "the loop ran")
+
+    monkeypatch.setattr(kept_wake_marks, "save_at_exit", _save)
+    await orch._shutdown_and_exit()
+    assert order[:2] == ["marks saved", "exit"]
+
+
+@pytest.mark.asyncio
 async def test_a_claimed_force_exit_parks_the_graceful_exit_before_its_drains(
     monkeypatch, seams
 ) -> None:
@@ -1127,25 +1150,34 @@ async def test_the_exit_path_marks_the_clean_exit_last_before_its_hard_exit(
 
 
 @pytest.mark.asyncio
-async def test_a_force_exit_claimed_during_the_clean_exit_mark_still_owns_the_exit(
-    monkeypatch, seams
+@pytest.mark.parametrize("written", ["clean-exit-mark", "who-wrote-in-each-chat"])
+async def test_a_force_exit_claimed_during_a_last_write_still_owns_the_exit(
+    monkeypatch, seams, written
 ) -> None:
-    # The mark is awaited off the loop, so a second signal can land while it is
+    # Each is awaited off the loop, so a second signal can land while it is
     # written; the graceful exit must then park instead of exiting over the force
     # thread's drains.
-    from kiro_crew.dashboard import crash_dump_store
+    from kiro_crew.dashboard import crash_dump_store, kept_wake_marks
 
     no_exit = _graceful_exit_seams(monkeypatch)
     orch = _bare_orchestrator()
     orch._force_exit_claimed = threading.Event()
-    monkeypatch.setattr(
-        crash_dump_store, "record_clean_exit", lambda *_: orch._force_exit_claimed.set()
-    )
+
+    async def _save(_state) -> None:
+        orch._force_exit_claimed.set()
+
+    if written == "clean-exit-mark":
+        monkeypatch.setattr(
+            crash_dump_store, "record_clean_exit", lambda *_: orch._force_exit_claimed.set()
+        )
+    else:
+        orch.dashboard_state = SimpleNamespace(_bind_refused_stop=False)
+        monkeypatch.setattr(kept_wake_marks, "save_at_exit", _save)
     parked = asyncio.Event()
     real_park = orch._park_if_force_exit_claimed
 
     async def _park() -> None:
-        # The mark is the only thing that claims, so a claimed park comes after it.
+        # The write is the only thing that claims, so a claimed park comes after it.
         if orch._force_exit_claimed.is_set():
             parked.set()
         await real_park()
