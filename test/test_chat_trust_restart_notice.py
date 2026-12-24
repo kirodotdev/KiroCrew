@@ -939,6 +939,9 @@ class TestARemovalThatIsSlowOrFails:
             # The loop turns here while the removal waits.
             await async_wait_until(slow_removal.begun.is_set)
             assert slow_removal.thread is not threading.main_thread()
+            # The removal starts when the pick is noted, before the pick writes Normal:
+            # the write lands next, and the answer then waits on the removal.
+            await async_wait_until(lambda: state.get_slot(KEY)._trust is False)
             if restore_first:
                 await real(state, held)
                 assert state.get_slot(KEY)._trust is False
