@@ -873,7 +873,22 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   message from another workspace (or one the server proved none for), and every
   sender while the built-in Slack is not connected or is being validated again. So
   does a proven sender the record does not name, and one whose look-up fails. The
-  role is words for the model: it changes no grant, mark or approval. Then it calls `session_deliver.deliver` with the `peer` origin to start a new turn
+  role is words for the model: it changes no grant, mark or approval. A person's
+  own post the host proved (`proven_listed`, `sender_is_bot` `false`) on a Slack
+  entry, from anyone but the owner, also stamps its row (`deliver.sender_meta`,
+  through `deliver_to_session`'s `row_meta`, on the started row or the queue
+  entry): the sender line (`sender_label.SENDER_META_KEY`) and `slack_sender` with
+  the proven workspace and the entry's `owner_id` (`sender_label.channel_server_meta`).
+  The turn then carries the built-in Slack's `[CURRENT USER]` line, rule sentence
+  and `[SLACK SENDER]` block (`sender_label.turn_sender` with the row's
+  `channel_server_door`; see `slack-gateway.md`, "Sender role line"). It reads the
+  people record only when that workspace passes `sender_label.record_workspace`
+  at the turn, the same check `role_and_name` makes, so a retry or a queued row
+  read after the built-in Slack went away reads none. A guest's block lists the
+  lines the owner saved for them; a sender the record does not name is a guest
+  with no lines. Two queued posts whose stamps differ never share a turn. The
+  owner's post, a bot's or app's post, a reaction, a button press, an unproven
+  message and another chat app's entry are not stamped and read as before. Then it calls `session_deliver.deliver` with the `peer` origin to start a new turn
   when the session is idle, and saves the slot (`flush_slot_now`) before it
   reports the message taken. `flush_slot_now` returns True only when the window
   is on disk; a save that raised, was refused, or was put off (a guarded save in

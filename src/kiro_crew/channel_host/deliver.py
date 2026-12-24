@@ -237,6 +237,37 @@ def _json_framed(text: str) -> str:
     return "".join([*out, text[at:]])[:_TEXT_MAX]
 
 
+def sender_meta(
+    event: dict[str, Any], *, owner: bool, trusted: bool, member: str, entry_owner: str = ""
+) -> dict[str, Any] | None:
+    """The row meta that gives a Slack sender's turn its ``[SLACK SENDER]`` block, or None.
+
+    Only for a person's own post the host proved (*trusted*, the host's one answer)
+    on a Slack entry (*member*, the entry's ``channel_type``) that is not the
+    owner's (*owner*, which ``[role owner]`` already names): bots, apps' posts,
+    reactions, button presses and unproven messages get none, so their turn reads
+    as before. The stamp holds the proven workspace and *entry_owner*, so the turn
+    reads the people record only where :func:`_role_block` reads it
+    (``sender_label.record_workspace``).
+    """
+    d = event["data"]
+    user_id = d.get("user_id")
+    if member != "slack" or owner or not trusted or not person_message(event):
+        return None
+    from kiro_crew.config.sections_slack import is_slack_user_id
+    from kiro_crew.slack.sender_label import channel_server_meta
+
+    if not isinstance(user_id, str) or not is_slack_user_id(user_id):
+        return None
+    workspace = d.get("workspace")
+    return channel_server_meta(
+        user_id,
+        display_name(d.get("user_name")),
+        workspace=workspace if isinstance(workspace, str) else "",
+        entry_owner=entry_owner,
+    )
+
+
 def event_text(
     server: str,
     event: dict[str, Any],
@@ -394,6 +425,7 @@ async def deliver_to_session(
     initiator: str = "",
     verified: bool = False,
     owner: bool = False,
+    row_meta: dict[str, Any] | None = None,
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -425,6 +457,8 @@ async def deliver_to_session(
     or steers the running one, with the owner's provenance, as the owner's text
     typed into the chat does (``session_deliver.Origin.owner``); never under the
     launch flag, and never for anyone else's words.
+    *row_meta* (:func:`sender_meta`, never a steer) rides the message's user row or
+    its queue entry, so the turn names its Slack sender.
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -520,6 +554,7 @@ async def deliver_to_session(
                 owner=owner,
                 outside_text=not untrusted and not owner,
             ),
+            queue_meta=row_meta,
             author=author,
         )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):

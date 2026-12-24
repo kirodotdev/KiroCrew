@@ -245,6 +245,12 @@ def _queue_recovery(
         _replays_this_turn or content == (_current_replay_message or {}).get("content")
     ):
         _recovery_meta[SENDER_META_KEY] = _slack_sender
+        # A channel server's row keeps the host's decision with it
+        # (``sender_label.channel_server_door``), so the retry carries the same block.
+        from kiro_crew.slack.sender_label import channel_server_door
+
+        if channel_server_door(_current_replay_message) is not None:
+            _recovery_meta["slack_sender"] = _current_replay_message["meta"]["slack_sender"]
     if _commands_off:
         # A recovery is a second turn of the SAME message: a channel entry that
         # arrived as turn content stays turn content when its retry drains, or

@@ -914,7 +914,7 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
 
         # circular import: chat_delivery imports chat_utils, which loads this module.
         from kiro_crew.dashboard.chat_delivery import EXPANSIONS_OFF_META_KEY
-        from kiro_crew.slack.sender_label import label_of
+        from kiro_crew.slack.sender_label import channel_server_door, label_of
 
         to_merge: list[dict] = []
         for item in list(slot._queue):
@@ -953,6 +953,9 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
             # A turn tells the agent one Slack sender, so another person's words
             # start their own turn.
             if to_merge and label_of(item) != label_of(to_merge[0]):
+                break
+            # Nor do two whose channel host door differs: a merge would drop it.
+            if to_merge and channel_server_door(item) != channel_server_door(to_merge[0]):
                 break
             # Text the person did not type goes out as context; typed words keep
             # the pictures they name, so the two never share a turn.

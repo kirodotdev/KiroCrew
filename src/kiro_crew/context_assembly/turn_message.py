@@ -42,6 +42,7 @@ from kiro_crew.context_assembly import worker_mcp as _worker_mcp
 if TYPE_CHECKING:
     from kiro_crew.agent_sdk import ContextPromptProvider
     from kiro_crew.hooks import HookResult
+    from kiro_crew.slack.sender_label import ChannelServerDoor
 
 logger = logging.getLogger("kiro_crew.context")
 
@@ -129,6 +130,7 @@ def build_message(
     auto_approves: bool = False,
     auto_reply_language: str = "",
     slack_sender: str | None = None,
+    slack_door: "ChannelServerDoor | None" = None,
     from_trusted_bot: bool = False,
 ) -> tuple[str, HookResult]:
     """Build the full message with context and hook processing.
@@ -170,6 +172,9 @@ def build_message(
     ``None``, every other caller's value, adds none of these. A sender also marks
     the turn as one a person sent (see *directive_user_origin*), unless it is a
     trusted bot's post. Set *from_trusted_bot* on such a post; its sender label stays.
+    Pass *slack_door* with it for a channel server's row
+    (``sender_label.channel_server_door``): the line and block then follow the
+    host's own owner answer and the Bot's own sender list, not the built-in Slack's.
 
     Set *auto_approves* when the chat's own grant (YOLO or "Trust all tools")
     answers this turn's tool approvals, read from the helpers the tool gate
@@ -1330,7 +1335,7 @@ def build_message(
     if slack_sender:
         from kiro_crew.slack.sender_label import turn_sender
 
-        _slack = turn_sender(slack_sender, user_display_name)
+        _slack = turn_sender(slack_sender, user_display_name, door=slack_door)
     _guidance_precedes_request = bool(parts) or _has_native_history or _slack is not None
     # The marked rules block as this message carries it, "" when it carries none.
     _rules_block = ""

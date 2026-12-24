@@ -904,9 +904,10 @@ def enqueue_or_run_prompt(
     stamps the sending session there (``send_origin_meta``) so a drop can be
     reported back to it. Ignored on the run arm: a prompt that starts its turn
     immediately has no queue entry and no later drain to tell anything to. The one
-    exception is the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
+    exceptions are the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
     user row carries it on either arm, so a regenerate or continue of that row stays
-    an untrusted turn. The
+    an untrusted turn; and a channel server's Slack sender (``slack_sender`` and
+    ``sender_label.SENDER_META_KEY``), which the turn reads off its row. The
     containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
 
@@ -1013,6 +1014,13 @@ def enqueue_or_run_prompt(
 
         if (extra_meta or {}).get(CARD_ORIGIN_META_KEY) is True:
             row_meta[CARD_ORIGIN_META_KEY] = True
+        # So does a channel server's Slack sender (``channel_host.deliver.sender_meta``):
+        # the turn reads it off the row, as a queued entry's drain puts it there.
+        from kiro_crew.slack.sender_label import SENDER_META_KEY
+
+        for _sender_key in (SENDER_META_KEY, "slack_sender"):
+            if _sender_key in (extra_meta or {}):
+                row_meta[_sender_key] = (extra_meta or {})[_sender_key]
         if relay_meta:
             row_meta["relay"] = dict(relay_meta)
         if author:
