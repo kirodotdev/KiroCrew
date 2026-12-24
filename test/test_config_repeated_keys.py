@@ -110,11 +110,6 @@ def _settled(*members: str) -> Path:
         pytest.param('{"a": 1, "a": 2,}', (), id="does-not-parse"),
         pytest.param("", (), id="empty"),
         pytest.param("[" * 200_000, (), id="too-deep-to-parse"),
-        pytest.param(
-            '{"a": 1, "a": 2, "pad": "%s"}' % ("x" * user_json.REPEAT_SCAN_MAX),
-            (),
-            id="over-the-size-cap",
-        ),
     ],
 )
 def test_repeated_keys_names_each_repeated_member(text: str, named: tuple[str, ...]) -> None:
@@ -291,6 +286,8 @@ def test_a_file_over_the_scan_cap_loads_as_before_and_is_not_scanned(
     assert loaded == expected
     assert loaded[0]["hooks"] == {"confirm_tools": ["x"]}
     assert _repeat_warnings(caplog) == []
+    assert user_json.repeated_keys(_object(DENY, CONFIRM, padding)) == ()
+    assert user_json.repeated_keys(_object(DENY, CONFIRM)) == ("hooks",)
 
 
 def test_the_warning_cuts_names_short_and_lists_at_most_ten(
