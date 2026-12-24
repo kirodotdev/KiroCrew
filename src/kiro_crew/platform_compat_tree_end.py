@@ -94,8 +94,11 @@ def _signal(pid: int, start: str, name: str) -> bool:
     """Whether *pid* took the signal as the process *start* names."""
     sig = getattr(signal, name)
     if platform_compat.IS_LINUX:
-        return _pidfd_signal_pinned(pid, start, sig) is True
-    # No handle to a process here: its frozen parent keeps the pid from being used again.
+        pinned = _pidfd_signal_pinned(pid, start, sig)
+        if pinned is not False:
+            return pinned is True
+    # No handle to a process here (not Linux, or a kernel or container without pidfd): its
+    # frozen parent keeps the pid from being used again.
     if platform_compat.get_process_start_id(pid) != start:
         return False
     try:

@@ -201,9 +201,11 @@ once (`PROBE_METHOD`), and has two verdicts:
   goes out from the inside out, all in one step of the loop, before any chat hears of the
   death. A stopped shell cannot act on its child's end. One group SIGKILL each would not do:
   a command may hold groups of its own, and an engine that ends first makes the kernel
-  continue the stopped groups it orphans. Each signal is bound to a pid and its start id. On
-  Windows the tree is suspended and the runtime's own drain ends it. An ordinary shutdown
-  keeps its grace and its order.
+  continue the stopped groups it orphans. Each signal is bound to a pid and its start id,
+  through a pidfd where the host has one; without it (Linux before 5.3, macOS) the id is
+  read again right before the signal, and the frozen parent keeps the pid from being used
+  again. On Windows the tree is suspended and the runtime's own drain ends it. An ordinary
+  shutdown keeps its grace and its order.
 - **The retried turn is told.** Its prompt adds that a command without a result was stopped
   partway (`runtime_recovery_fabric.recovery_text`), to check which steps took effect before a rerun,
   and to ask first where the person wanted one run or a second could do harm.

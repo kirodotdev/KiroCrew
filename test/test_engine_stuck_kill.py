@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import os
 import shutil
 import signal
@@ -33,7 +34,12 @@ from test_engine_stuck_fabric import (  # noqa: F401  (fixtures)
     quick,
 )
 
-from kiro_crew import platform_compat, platform_compat_tree_end, runtime_death
+from kiro_crew import (
+    _process_group_supervisor,
+    platform_compat,
+    platform_compat_tree_end,
+    runtime_death,
+)
 from kiro_crew import runtime_recovery_fabric as recovery
 from kiro_crew.acp.client import _capture_child_records, _get_child_pids, _kill_escaped_children
 from kiro_crew.dashboard import chat_utils
@@ -100,6 +106,25 @@ def _sleeping(root: int) -> int:
 async def test_no_shell_runs_its_next_step(
     engine, lease_table, tmp_path, where, steps  # noqa: F811
 ):
+    await _end_a_stuck_engine(engine, lease_table, tmp_path, where, steps)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="every other host has no pidfd at all")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", list(_WHERE))
+async def test_a_kernel_with_no_pidfd_ends_it_the_same_way(
+    engine, lease_table, tmp_path, monkeypatch, where  # noqa: F811
+):
+    """Linux before 5.3, and a container whose seccomp profile refuses the call."""
+
+    def refused(_pid: int) -> int:
+        raise OSError(errno.ENOSYS, "Function not implemented")
+
+    monkeypatch.setattr(_process_group_supervisor, "_pidfd_open", refused)
+    await _end_a_stuck_engine(engine, lease_table, tmp_path, where, ";")
+
+
+async def _end_a_stuck_engine(engine, lease_table, tmp_path, where, steps):  # noqa: F811
     log, shells = tmp_path / "log", 3
     script = f"echo begin >> {log}; " + _STEPS[steps].replace("F", str(log))
     if where == "same group":
