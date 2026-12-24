@@ -1092,9 +1092,11 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             # Already so: nothing changes, so a running turn is no reason to refuse.
             # A pick of it is still this chat's own (All chats then leaves it alone).
             if enabled:
-                await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
+                saved = await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
                 state.push_slots_update()
-            elif not await mode_scope.record_or_notify(state):
+            else:
+                saved = await mode_scope.record_or_notify(state)
+            if not saved:
                 return mode_scope.kept_record_response()
             return web.json_response({"ok": True, "approve_for_me": enabled})
         if _switch_target_busy(state, slot, session_key, provider):
@@ -1166,7 +1168,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
     saved = await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
     state.push_slots_update()
     logger.info("Slot %s approve_for_me switched to %s", name, enabled)
-    if not (saved or enabled):
+    if not saved:
         return mode_scope.kept_record_response()
     return web.json_response({"ok": True, "approve_for_me": enabled})
 

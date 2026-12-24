@@ -102,6 +102,9 @@ class _Store:
         self.trust_of: Callable[[str], bool] | None = None
         #: Whether the last record write kept what memory holds.
         self.saved = True
+        #: A failed end could neither rewrite nor remove the record: it may still
+        #: hold a grant the end revoked (:func:`revoked_record_left`).
+        self.left = False
         #: :attr:`gen` as the last write that kept memory read it: a change since
         #: (:attr:`gen` moved on) is not on disk yet. -1 until the first such write
         #: after the boot armed the store, so no generation reads as saved before it.
@@ -725,6 +728,7 @@ def _drop_unread_record(*, reason: str = "", session: str = "") -> bool:
                 removed, saved = rows, _remove_record_durably()
             with _store.lock:
                 _store.saved = saved
+                _store.left = not saved
             if not saved:
                 removed = []  # not cleared on disk: the not-saved notice says so, not an audit
     if armed:
@@ -847,6 +851,7 @@ def _commit_once(
         with _store.lock:
             if outcome is True:
                 _store.saved = True
+                _store.left = False
                 _store.saved_gen = gen + 1  # the one change *publish* made
                 return True
             refused = outcome is not kept_grants.STALE or not still()
@@ -889,10 +894,13 @@ def _flush() -> bool:
             )
             if outcome is not kept_grants.STALE:
                 break
+        # Not published and not removed (every try STALE too): the old record stays.
+        left = outcome is not True
         if outcome is False:
             logger.warning("Could not record per-chat YOLO; dropping the kept record")
-            kept_grants.remove_record(kept_grants.CHAT_YOLO_RECORD)
+            left = not kept_grants.remove_record(kept_grants.CHAT_YOLO_RECORD)
         with _store.lock:
+            _store.left = left
             _store.saved = outcome is True
             if outcome is True:
                 _store.saved_gen = gen
@@ -972,6 +980,12 @@ def mark_synced(sessions: set[str]) -> None:
     """*sessions*' stored policies were re-derived after their grant ended."""
     with _store.lock:
         _store.unsynced -= sessions
+
+
+def revoked_record_left() -> bool:
+    """Whether a restart may still bring back a grant an end revoked."""
+    with _store.lock:
+        return _store.left
 
 
 def last_write_saved() -> bool:

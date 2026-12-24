@@ -388,6 +388,10 @@ def _launch_prompt_write(target: _PromptTarget) -> None:
 
 def wider_record_left(state: Any) -> bool:
     """Whether the record on disk can still bring back a mode no chat holds now."""
+    from kiro_crew.dashboard import chat_yolo
+
+    if chat_yolo.revoked_record_left():
+        return True
     writer = getattr(state, _WRITER_ATTR, None)
     if not isinstance(writer, _Writer):
         # No record was read, so only the removal a pick started can speak for it.

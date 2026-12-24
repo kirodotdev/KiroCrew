@@ -862,6 +862,7 @@ async def _press_off(
     """The lit pill pressed again: All chats off; new chats open on Normal, no chat changes."""
     from kiro_crew import kept_grants
     from kiro_crew.dashboard import yolo_migration
+    from kiro_crew.dashboard.chat_trust_restart import wider_record_left
     from kiro_crew.sel import sel
 
     # Newer than an old-YOLO move still waiting for the chats: it never runs. A drop
@@ -879,7 +880,8 @@ async def _press_off(
         )
         if wrote is None and expected is not None:
             return await _changed_response()
-        saved = bool(wrote)
+        # A YOLO record an earlier end could not remove still comes back at a restart.
+        saved = bool(wrote) and not wider_record_left(state)
         if not saved:
             state.notify(
                 "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED

@@ -645,3 +645,84 @@ async def test_a_crash_after_a_press_brings_no_old_mode_back(boot, press, tmp_pa
         await press(run.state, "normal")
         body = kept_grants.read_record(kept_grants.CHATS_RECORD, "chats") or {"chats": []}
         assert "trust" not in [chat["mode"] for chat in body["chats"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("left", [True, False])
+@pytest.mark.parametrize("pick", ["mode_route", "approve_for_me_on", "all_chats", "all_chats_off"])
+async def test_a_yolo_end_the_disk_refuses_is_answered_by_what_is_left(
+    tmp_path, monkeypatch, pick, left
+) -> None:
+    """Not saved only while the old YOLO record is still on disk to bring a grant back."""
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard import chat_handlers
+    from kiro_crew.dashboard.chat_api import slot_approval, slot_effort
+
+    real = kept_grants.commit_then_publish
+
+    def _refuse_yolo(name, *args, **kwargs):
+        return False if name == kept_grants.CHAT_YOLO_RECORD else real(name, *args, **kwargs)
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setattr(token_secret, "_SECRET", None)
+    monkeypatch.setattr(token_secret, "_EPHEMERAL_SECRET", None)
+    monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
+    monkeypatch.setattr(kept_grants, "commit_then_publish", _refuse_yolo)
+    monkeypatch.setattr(chat_yolo, "_remove_record_durably", lambda: not left)
+    state = _make_state(tmp_path / "sessions")
+    state.sessions.get_provider = MagicMock(return_value=None)
+    state.get_or_create_slot(EARLY)
+    try:
+        if pick == "all_chats":
+            monkeypatch.setattr(mode_scope, "_write_default", AsyncMock(return_value=True))
+            monkeypatch.setattr("kiro_crew.dashboard.yolo_migration.cancel", lambda: True)
+            pressed = await mode_scope._press_all_chats(state, "normal", None, None)
+            assert json.loads(pressed.text)["saved"] is not left
+            return
+        if pick == "all_chats_off":
+            monkeypatch.setattr(mode_scope, "_write_default", AsyncMock(return_value=True))
+            monkeypatch.setattr("kiro_crew.dashboard.yolo_migration.cancel", lambda: True)
+            # An earlier end left the record behind.
+            monkeypatch.setattr(chat_yolo, "revoked_record_left", lambda: left)
+            off = await mode_scope._press_off(state, None)
+            assert json.loads(off.text)["saved"] is not left
+            return
+        app = web.Application()
+        app["state"] = state
+        app.router.add_post("/api/chat/mode", slot_approval.api_chat_mode)
+        app.router.add_post(
+            "/api/chat/slots/{slot}/approve-for-me", slot_effort.api_chat_slot_approve_for_me
+        )
+        url, body = "/api/chat/mode", {"mode": "normal", "slot": EARLY}
+        if pick == "approve_for_me_on":
+            url, body = f"/api/chat/slots/{EARLY}/approve-for-me", {"enabled": True}
+            monkeypatch.setattr(
+                slot_effort, "_restart_for_approve_for_me", AsyncMock(return_value=True)
+            )
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post(url, json=body)
+            answer = await resp.json()
+            expected = (503, "mode_change_not_saved") if left else (200, None)
+            assert (resp.status, answer.get("code")) == expected, answer
+    finally:
+        kept_grants._reset_for_tests()
+        chat_yolo._reset_for_tests()
+        chat_trust_restart._reset_for_tests()
+
+
+@pytest.mark.parametrize("outcome", ["stale", "refused_kept", "refused_removed"])
+def test_a_yolo_flush_after_boot_says_whether_the_old_record_stays(monkeypatch, outcome):
+    result = kept_grants.STALE if outcome == "stale" else False
+    monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *a, **k: result)
+    monkeypatch.setattr(kept_grants, "remove_record", lambda name: outcome == "refused_removed")
+    try:
+        chat_yolo._store.armed = True
+        assert chat_yolo._flush() is False
+        assert chat_yolo.revoked_record_left() is (outcome != "refused_removed")
+        monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *a, **k: True)
+        assert chat_yolo._flush() is True
+        assert not chat_yolo.revoked_record_left()
+    finally:
+        chat_yolo._reset_for_tests()
