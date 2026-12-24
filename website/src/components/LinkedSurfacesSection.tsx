@@ -444,10 +444,15 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       const occupied = e instanceof ApiError
         && e.status === 409
         && parseErrorCode(e.body) === 'conversation_occupied'
+      const conductorMirrored = e instanceof ApiError
+        && parseErrorCode(e.body) === 'conductor_already_mirrored'
       failRow(offerKey(target), occupied
         ? i18nT('components.linkedSurfacesSection.held_elsewhere', { label: target.label })
         : i18nT('components.linkedSurfacesSection.connect_failed', {
-          label: target.label, reason: failure(e),
+          label: target.label,
+          reason: conductorMirrored
+            ? i18nT('components.linkedSurfacesSection.conductor_already_mirrored', { label: target.label })
+            : failure(e),
         }))
     },
   })

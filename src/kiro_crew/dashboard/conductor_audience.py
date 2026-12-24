@@ -258,8 +258,8 @@ def _conductor_link_error(code: str = "conductor_needs_owner_dm") -> SlackLinkEr
 
     if code == "conductor_unattended":
         # A distinct wire code: the caller must not be told that the tab lives
-        # on another surface. The Connect row renders this server reason; the
-        # signed-link path holds the prompt and shows the same explanation.
+        # on another surface. The dashboard maps this code to its own localized
+        # text; the message here is for API callers.
         return SlackLinkError(
             409,
             "conductor_unattended",

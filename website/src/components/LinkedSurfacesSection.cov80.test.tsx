@@ -687,6 +687,26 @@ describe('LinkedSurfacesSection', () => {
       ]))
     })
 
+    it('a Conductor already on Slack refused a mirror connect reads in the active locale', async () => {
+      await act(async () => { await i18next.changeLanguage('de') })
+      linkMirror.mockRejectedValue(
+        new ApiError(409, 'conflict', JSON.stringify({
+          code: 'conductor_already_mirrored',
+          error: 'This Conductor chat already lives on another surface.',
+        })),
+      )
+      channelTargets.mockResolvedValue([target()] as never)
+      const { store } = mount()
+      fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-target-label' })))
+      await waitFor(() => expect(notifications(store)).toEqual([
+        `error:${L('connect_failed', {
+          label: 'zzq-target-label',
+          reason: L('conductor_already_mirrored', { label: 'zzq-target-label' }),
+        })}`,
+      ]))
+      expect(notifications(store)[0]).not.toContain('already lives on another surface')
+    })
+
     it('a 409 with a different code stays an ordinary connect failure', async () => {
       linkMirror.mockRejectedValue(
         new ApiError(409, 'zzq-target-down', JSON.stringify({ code: 'configured_target_unavailable' })),
