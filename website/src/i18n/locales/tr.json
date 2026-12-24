@@ -16293,7 +16293,7 @@
         "off_teammate_updated": "{{source}} yenilemesi kapalı · {{ago}} güncellendi · Crew sahibi açar",
         "changed": "Betik dosyası, sayfa uygulandıktan sonra diskte değiştirildi.",
         "ask_restore": "{{source}} için Pano yenileme betiğim diskte değiştirildi, bu yüzden çalışmayacak. Geri getirmek için sayfayı yeniden uygula.",
-        "all_off": "Bunu kullanmak için Zamanlama'da bir yenilemeyi aç",
+        "all_off": "Bunu kullanmak için Zamanlama'da bir yenilemeyi açın",
         "script_failed_title": "{{source}} yenilemesi başarısız oldu. Betiği düzeltmesini aracıdan iste.",
         "changed_title": "{{source}} yenilemesi durdu. Sayfayı yeniden uygulamasını aracıdan iste.",
         "off_failed": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı",

@@ -22034,10 +22034,10 @@
         "all_off": "Attiva un aggiornamento in Pianificazione per usare questo",
         "script_failed_title": "Aggiornamento di {{source}} non riuscito. Chiedi all'agente di correggere lo script.",
         "changed_title": "L'aggiornamento di {{source}} è fermo. Chiedi all'agente di applicare di nuovo la pagina.",
-        "off_failed": "L'aggiornamento di {{source}} è stato disattivato dopo un errore",
-        "off_failed_teammate": "L'aggiornamento di {{source}} è stato disattivato dopo un errore · lo attiva il proprietario della Crew",
-        "off_failed_updated": "L'aggiornamento di {{source}} è stato disattivato dopo un errore · aggiornato {{ago}}",
-        "off_failed_teammate_updated": "L'aggiornamento di {{source}} è stato disattivato dopo un errore · aggiornato {{ago}} · lo attiva il proprietario della Crew"
+        "off_failed": "L’aggiornamento di {{source}} è stato disattivato dopo un errore",
+        "off_failed_teammate": "L’aggiornamento di {{source}} è stato disattivato dopo un errore · lo attiva il proprietario della Crew",
+        "off_failed_updated": "L’aggiornamento di {{source}} è stato disattivato dopo un errore · aggiornato {{ago}}",
+        "off_failed_teammate_updated": "L’aggiornamento di {{source}} è stato disattivato dopo un errore · aggiornato {{ago}} · lo attiva il proprietario della Crew"
       }
     },
     "tasksCapacityCard": {
