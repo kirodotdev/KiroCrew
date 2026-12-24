@@ -19,16 +19,24 @@ so a damaged record can only fail OPEN to the shipped default, never block
 startup) and written atomically. A person may re-save it from an editor that
 leaves a UTF-8 byte-order mark, so one leading mark is dropped on read
 (``user_json``); the writer emits plain JSON.
+
+A delete rebuilds the record from that read, so a record that reads as empty
+because it could not be parsed would be replaced by the one name just deleted.
+Before that write the unreadable file is renamed to
+``.uninstalled-builtins.json.corrupt-<utc>`` beside it, so the names it held can
+still be recovered by hand. The skills it named are reinstalled by the next
+start either way.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import stat
 import threading
 from pathlib import Path
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, replace_with_retry
 from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
@@ -60,25 +68,56 @@ def _record_path(skills_dir: Path) -> Path:
     return skills_dir / UNINSTALLED_RECORD
 
 
-def read_uninstalled(skills_dir: Path) -> frozenset[str]:
-    """Keys of shipped skills the user uninstalled, or empty on any failure."""
-    path = _record_path(skills_dir)
+def _read(path: Path) -> frozenset[str] | None:
+    """The recorded keys, or ``None`` when a record is there and is not a readable list."""
     try:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return frozenset()
     except (OSError, UnicodeDecodeError):
         logger.warning("Could not read %s; treating no shipped skill as uninstalled", path)
-        return frozenset()
+        return None
     try:
         data = loads_user_json(raw)
     except ValueError:
         logger.warning("Malformed %s; treating no shipped skill as uninstalled", path)
-        return frozenset()
+        return None
     if not isinstance(data, list):
         logger.warning("Unexpected shape in %s; treating no shipped skill as uninstalled", path)
-        return frozenset()
+        return None
     return frozenset(item for item in data if isinstance(item, str) and item)
+
+
+def read_uninstalled(skills_dir: Path) -> frozenset[str]:
+    """Keys of shipped skills the user uninstalled, or empty on any failure."""
+    return _read(_record_path(skills_dir)) or frozenset()
+
+
+def _set_aside_unreadable(path: Path) -> None:
+    """Rename an unreadable record to a new ``.corrupt-<utc>`` name beside it.
+
+    A rename, not a copy: the bytes are never read, no link is followed, and the
+    file keeps its mode. The name is reserved first, so nothing already in the
+    folder is replaced. Only a regular file that holds bytes is moved; a link, a
+    directory or an empty file at the record's name is left for the write, as
+    before. An ``OSError`` reaches the caller: the record is then not rewritten.
+    """
+    # Imported here: only this rare path needs it, and the module loads at start.
+    from kiro_crew.sqlite_quarantine import reserve_quarantine_name
+
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode) or not info.st_size:
+        return
+    target = reserve_quarantine_name(path)
+    try:
+        replace_with_retry(path, target)
+    except OSError:
+        target.unlink(missing_ok=True)
+        raise
+    logger.warning("Kept the unreadable %s as %s before writing a new record", path, target)
 
 
 def _write(skills_dir: Path, names: frozenset[str]) -> None:
@@ -89,7 +128,11 @@ def _write(skills_dir: Path, names: frozenset[str]) -> None:
 def mark_uninstalled(skills_dir: Path, name: str) -> None:
     """Record *name* so builtin sync stops reinstalling it."""
     with _lock:
-        current = read_uninstalled(skills_dir)
+        path = _record_path(skills_dir)
+        current = _read(path)
+        if current is None:
+            _set_aside_unreadable(path)
+            current = frozenset()
         if name in current:
             return
         _write(skills_dir, current | {name})
