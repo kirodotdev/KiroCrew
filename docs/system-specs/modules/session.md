@@ -872,8 +872,9 @@ A chat the folder and pin restore left out because its transcript could not be r
 is kept as a Normal the owner picked (a chat the last record held always, 256 others a start,
 and only while the record stays under the size a start reads; one warning counts the rest), so it
 comes back with no mode from this record and no All chats move a start makes without a press
-reaches it. That entry is written and synced before the restore counts as finished; a write
-that fails removes the record, so a crash gives no chat a mode back from the old one.
+reaches it. That entry is written and synced before the start goes on to its next step (a
+one-time All chats move among them); a write the disk refuses removes the record and is
+logged with the chats, and each then comes back as a chat with no entry.
 A chat's own YOLO is kept apart (`chat_yolo`) and still applies until it ends.
 Every other recorded chat that came back without its mode gets one system row saying
 it was turned off, and the bell gets one `agent` note per mode for all of them

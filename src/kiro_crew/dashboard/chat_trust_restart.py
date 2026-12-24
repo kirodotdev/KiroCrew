@@ -173,6 +173,8 @@ class _Writer:
     # What the restore asked to keep for the chats it skipped, in the order they are
     # written (:func:`_skipped_entries`); each stays unresolved until a pick clears it.
     skipped: tuple[HeldMode, ...] = ()
+    # The keys of the record this boot took. Never changed: a pick empties ``pending``.
+    armed: frozenset[str] = frozenset()
 
 
 def _held_mode(slot: Any) -> str:
@@ -737,7 +739,9 @@ def arm(state: Any) -> tuple[HeldMode, ...]:
                 _audit("mode_change:normal", "disabled", f"{entry.key}, cleared_by_user_stop")
     except Exception:
         logger.debug("Could not take the previous chat approval-mode record", exc_info=True)
-    setattr(state, _WRITER_ATTR, _Writer(written=frozenset(signed), pending=frozenset(signed)))
+    armed = frozenset(entry.key for entry in signed)
+    writer = _Writer(written=frozenset(signed), pending=frozenset(signed), armed=armed)
+    setattr(state, _WRITER_ATTR, writer)
     return held
 
 
@@ -752,7 +756,7 @@ def note_restore_skipped(state: Any, key: str) -> None:
         skipped = set()
         setattr(state, _SKIPPED_ATTR, skipped)
     writer = getattr(state, _WRITER_ATTR, None)
-    had = {entry.key for entry in writer.pending} if isinstance(writer, _Writer) else set()
+    had = writer.armed if isinstance(writer, _Writer) else frozenset()
     if key in had or key in skipped or len(skipped - had) < _SKIPPED_CAP:
         skipped.add(key)
     else:
@@ -1123,9 +1127,11 @@ async def restore_or_report(state: Any, held: tuple[HeldMode, ...]) -> None:
         asked = _skipped_entries(state, held)
         _set_pending(state, frozenset(replace(e, keep=False) for e, _ in lost), skipped=asked)
         _warn_left_out(state, asked)
-        if asked:
-            await asyncio.to_thread(_save_skipped, state)
+        # Set with no await after ``_set_pending``, as it always was: while it is unset
+        # a pick on any chat empties the entries that call has just made unresolved.
         setattr(state, _RESTORED_ATTR, True)
+        if asked:
+            await asyncio.to_thread(_save_skipped, state, asked)
     if not lost:
         return
     try:
@@ -1142,13 +1148,18 @@ async def restore_or_report(state: Any, held: tuple[HeldMode, ...]) -> None:
         logger.warning("Could not start the restart-ended approval mode report", exc_info=True)
 
 
-def _save_skipped(state: Any) -> None:
-    """Put the skipped chats' Normal entries on disk before the restore counts as done:
-    until then a boot reads the last record, which may hold a skipped chat's old mode.
-    A write that fails removes that record (fewer modes back, never more). Never raises."""
+def _save_skipped(state: Any, asked: tuple[HeldMode, ...]) -> None:
+    """Put the skipped chats' Normal entries on disk before the restore returns: until
+    then a boot reads the last record, which may hold a skipped chat's old mode. A write
+    that fails removes that record (fewer modes back, never more) and names the chats:
+    each then comes back as a chat with no entry. Never raises."""
     try:
         writer = getattr(state, _WRITER_ATTR, None)
         if isinstance(writer, _Writer) and not record_acknowledged(state):
+            names = ", ".join(entry.key for entry in asked[:20])
+            logger.warning(
+                "Could not save the Normal entry of %d skipped chat(s): %s", len(asked), names
+            )
             with writer.commit:
                 if kept_grants.remove_record(kept_grants.CHATS_RECORD):
                     writer.written = frozenset()

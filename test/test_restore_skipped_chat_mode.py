@@ -340,6 +340,77 @@ async def test_a_crash_at_any_point_never_gives_a_skipped_chat_its_trust_back(
     assert (slot._trust, slot._trust_reads, slot._mode_own_pick) == (False, False, marked)
 
 
+async def _skipped_then_died_before_the_move(data_home: Path, monkeypatch, damage: str, during):
+    """Blind check 3's steps: a Trust chat is skipped at a start that owes a one-time move to
+    Trust on all chats and dies before it, with *during* landing while the chat's entry is
+    saved. The file is then repaired. Returns the chat after the next start."""
+    path = await _started_holding(data_home, "trust")
+    good = path.read_bytes()
+    path.write_bytes(good.replace(*DAMAGE[damage], 1))
+    assert yolo_migration.mark("test")
+    with monkeypatch.context() as patch:
+        during(patch)
+        patch.setattr(yolo_migration, "apply_pending", MagicMock(side_effect=_Died))
+        with pytest.raises(_Died):
+            await _start(data_home)
+    path.write_bytes(good)
+    return (await _start(data_home)).get_slot(KEY)
+
+
+@pytest.mark.parametrize("damage", list(DAMAGE))
+async def test_pick_on_other_chat_during_save_then_crash_then_move(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    save = chat_trust_restart._save_skipped
+
+    def pick_lands_first(state, *rest) -> None:
+        # As an owner pick on ANOTHER chat that lands while the restore awaits this hop.
+        chat_trust_restart.note_mode_pick(state, SimpleNamespace(key="chat-2-other"))
+        save(state, *rest)
+
+    def during(patch: pytest.MonkeyPatch) -> None:
+        patch.setattr(chat_trust_restart, "_save_skipped", pick_lands_first)
+
+    slot = await _skipped_then_died_before_the_move(data_home, monkeypatch, damage, during)
+
+    assert (slot._trust, slot._trust_reads, slot._mode_own_pick) == (False, False, True)
+
+
+@pytest.mark.parametrize("damage", list(DAMAGE))
+async def test_disk_refuses_then_crash_before_move_then_move(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, damage: str
+) -> None:
+    """A stated limit, pinned on purpose: no code can keep a mark the disk refuses. The
+    refusal names the chat, which comes back as a chat with no entry: the move reaches it."""
+
+    def during(patch: pytest.MonkeyPatch) -> None:
+        patch.setattr(kept_grants, "commit_then_publish", lambda *a, **k: False)
+
+    with caplog.at_level(logging.WARNING, logger=chat_trust_restart.logger.name):
+        slot = await _skipped_then_died_before_the_move(data_home, monkeypatch, damage, during)
+
+    named = [r.args for r in caplog.records if "Could not save the Normal entry" in r.getMessage()]
+    assert named == [(1, KEY)] and (slot._trust, slot._mode_own_pick) == (True, False)
+
+
+async def test_a_pick_during_the_restore_keeps_a_place_for_a_chat_the_last_record_held(
+    data_home: Path,
+) -> None:
+    await _started_holding(data_home, "trust")
+    _new_process()
+    state = _make_state(data_home / "sessions")
+    assert [entry.key for entry in await asyncio.to_thread(chat_trust_restart.arm, state)] == [KEY]
+    # Before the restore ends, a pick on any chat empties the record's unresolved entries.
+    chat_trust_restart.note_mode_pick(state, SimpleNamespace(key="chat-2-other"))
+
+    for n in range(chat_trust_restart._SKIPPED_CAP):
+        chat_trust_restart.note_restore_skipped(state, f"chat-3-{n}")
+    chat_trust_restart.note_restore_skipped(state, KEY)
+
+    assert KEY in getattr(state, chat_trust_restart._SKIPPED_ATTR)
+    assert getattr(state, chat_trust_restart._SKIPPED_LEFT_ATTR, 0) == 0
+
+
 async def test_an_entry_that_does_not_fit_takes_no_room_from_a_later_one(data_home: Path) -> None:
     state = await _start(data_home)
     state.get_slot(KEY)._trust = True
