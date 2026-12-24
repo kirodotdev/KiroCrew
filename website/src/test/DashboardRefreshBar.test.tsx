@@ -209,7 +209,10 @@ describe('DashboardRefreshBar', () => {
   })
 
   it('a press whose scripts started but whose state read failed holds the button and reads again', async () => {
-    const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0 })
+    // The read again after the press answers the gateway's own hold.
+    const read = vi.spyOn(api, 'memberDashboardRefreshState')
+      .mockResolvedValueOnce({ sources: [source('ci')], wait_s: 0 })
+      .mockResolvedValue({ sources: [source('ci')], wait_s: 28 })
     vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(
       new ApiError(503, 'refresh_state_unreadable', JSON.stringify({ error: 'x', code: 'refresh_state_unreadable', started: 1 })),
     )
@@ -217,8 +220,8 @@ describe('DashboardRefreshBar', () => {
     fireEvent.click(await screen.findByTestId('dashboard-refresh-button'))
     // The scripts ran: no "couldn't run" notice, the button waits out the gateway's
     // hold, and the ages are read again.
-    await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled())
     await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(1))
+    await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled())
     expect(screen.queryByTestId('dashboard-refresh-press-failed')).toBeNull()
   })
 
