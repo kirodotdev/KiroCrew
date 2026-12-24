@@ -737,12 +737,7 @@ async def create_session(
 
     kas_memory_mode = kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
     # KAS's own workflow surface, for a dashboard chat the operator opted in
-    # (kiro_crew.kas_workflows.chat). Only a runtime whose workflow sink routes
-    # runs can route the ones it would start (``workflow_sink.routes_runs``, which
-    # builds the router for a runtime that has none yet, so it is asked only for
-    # such a chat and a router that fails to build leaves the setting off).
-    # The agent's allowlist filters KAS's native tools too, so the wire copy
-    # of the active agent names the workflow tools the setting turns on.
+    # (``kas_workflows.chat.start_setting``).
     # Asked only on a harness that brings the engine (Kiro Agent): every other
     # harness's start is the one it was without workflows (harness-parity H13).
     wire_agents = kas_agents
@@ -752,15 +747,9 @@ async def create_session(
         # Imported only here, so a runtime on another harness loads no workflow module.
         from kiro_crew.kas_workflows import chat as kas_chat
 
-        kas_wants = await kas_chat.wants_workflows(session_key)
-        kas_workflows_on = kas_wants and routes_runs(self._workflow_sink)
-        kas_chat.record_session_workflows(session_key, kas_workflows_on)
-        if kas_workflows_on:
-            wire_agents = kas_chat.with_workflow_tools(kas_agents, active_agent)
-        if kas_chat.is_chat_session_key(session_key):
-            # A chat's start states the setting, on or off: KAS saves it on the
-            # session record and keeps it on any later load that states none.
-            workflow_setting = kas_chat.workflow_settings(kas_workflows_on)
+        kas_workflows_on, wire_agents, workflow_setting = await kas_chat.start_setting(
+            session_key, kas_agents, active_agent, lambda: routes_runs(self._workflow_sink)
+        )
     params = build_session_new_params(
         session_work_dir,
         mcp_servers=wire_servers,
@@ -1023,6 +1012,7 @@ async def create_session(
             launch_snapshots=launch_snapshots,
             withheld_notice=withheld_notice,
             shell_refused_notice=kas_extras.shell_refused_notice,
+            notice_names_refusal=kas_extras.notice_names_refusal,
             prereg_clients=getattr(kas_extras, "mcp_prereg_clients", None),
         )
         if collector is None:
@@ -1099,6 +1089,7 @@ async def create_session(
             launch_snapshots=launch_snapshots,
             withheld_notice=withheld_notice,
             shell_refused_notice=kas_extras.shell_refused_notice,
+            notice_names_refusal=kas_extras.notice_names_refusal,
             start_priority=start_priority,
             prereg_clients=getattr(kas_extras, "mcp_prereg_clients", None),
             on_mode_set=on_mode_set,
@@ -1211,6 +1202,7 @@ def _collect_late_start(
     launch_snapshots: list[str] | None = None,
     withheld_notice: str = "",
     shell_refused_notice: str = "",
+    notice_names_refusal: bool = False,
     prereg_clients: Mapping[str, Any] | None = None,
 ) -> StartCollector | None:
     """Hand a timed-out ``session/new`` to a :class:`StartCollector`.
@@ -1314,6 +1306,7 @@ def _collect_late_start(
                 launch_snapshots=launch_snapshots,
                 withheld_notice=withheld_notice,
                 shell_refused_notice=shell_refused_notice,
+                notice_names_refusal=notice_names_refusal,
                 prereg_clients=prereg_clients,
             )
             _log_mcp_settle_times(self, session_id, start_t0)  # as a direct start does
@@ -1396,6 +1389,7 @@ async def _finish_create_session(
     launch_snapshots: list[str] | None = None,
     withheld_notice: str = "",
     shell_refused_notice: str = "",
+    notice_names_refusal: bool = False,
     start_priority: StartPriority = StartPriority.BACKGROUND,
     prereg_clients: Mapping[str, Any] | None = None,
     on_mode_set: Callable[[AcpSessionHandle], None] | None = None,
@@ -1500,6 +1494,7 @@ async def _finish_create_session(
     # session-start notice, and its shell line alone; "" on a host that sends no payload.
     handle.kas_withheld_credentials_notice = withheld_notice
     handle.shell_refused_notice = shell_refused_notice
+    handle.kas_notice_names_refusal = notice_names_refusal
     if self._kas_telemetry_sent is not None:
         handle.kas_telemetry_notice = await asyncio.to_thread(
             kas_cli_settings.session_telemetry_notice, self._kas_telemetry_sent, session_work_dir

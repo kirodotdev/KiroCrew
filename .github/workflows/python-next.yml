@@ -167,15 +167,22 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         # Same selection and worker sizing as ci.yml's Backend Tests, without
-        # coverage: one worker per 2 GiB after 2 GiB for the host, capped at the
-        # core count.
+        # coverage: one worker per 2.5 GiB after 2 GiB for the host, capped at
+        # the core count.
+        #
+        # The ignored warning is the one pytest-asyncio 0.21.2 itself raises
+        # while it collects; the same warning from any other module stays
+        # visible. pytest keeps every copy, about a million in each worker:
+        # 2.3 GiB after collection against 0.9 GiB without them, and workers
+        # died part-way through every shard.
         run: |
           mem_mib=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
-          by_mem=$(( (mem_mib - 2048) / 2048 ))
+          by_mem=$(( (mem_mib - 2048) / 2560 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
           echo "::remove-matcher owner=python::"
           python -m pytest -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 --no-cov \
             -m "not ipv6_required and not real_venv" \
+            -W "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:pytest_asyncio.plugin" \
             --file-shards 8 --file-shard ${{ matrix.group }}

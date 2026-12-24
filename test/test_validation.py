@@ -1045,10 +1045,9 @@ class TestValidateMcpToolArguments:
 
     def test_unsupported_validation_keywords_reject_fail_closed(self):
         """A constraint the subset can't enforce must never be silently
-        dropped — oneOf/$ref/multipleOf/patternProperties reject outright."""
+        dropped — not/multipleOf/patternProperties reject outright."""
         for kw, val in [
-            ("oneOf", [{"type": "string"}]),
-            ("$ref", "#/defs/x"),
+            ("not", {"type": "string"}),
             ("multipleOf", 2),
             ("patternProperties", {"^x": {}}),
             ("if", {"type": "string"}),

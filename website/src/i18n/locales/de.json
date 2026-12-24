@@ -13528,7 +13528,11 @@
         "bot_messaging": "Bot-Nachrichten",
         "bot_messaging_desc": "Kanäle und Direktnachrichten, in denen deine Bots und Menschen sprechen. Starte {{productName}} nach dem Ein- oder Ausschalten neu.",
         "automations": "Tab Automatisierungen",
-        "automations_desc": "Fügt unter Anpassen einen Tab Automatisierungen hinzu: alles, was von selbst Arbeit startet, schreibgeschützt, jeweils mit einem Link dorthin, wo es gesteuert wird."
+        "automations_desc": "Fügt unter Anpassen einen Tab Automatisierungen hinzu: alles, was von selbst Arbeit startet, schreibgeschützt, jeweils mit einem Link dorthin, wo es gesteuert wird.",
+        "ask_kiro_crew_desc": "Öffnet ein kleines Panel über der App, die du gerade nutzt. Dort sagst du {{productName}}, was es darin tun soll.",
+        "ask_kiro_crew_mac_app": "Nur in der Mac-Desktop-App",
+        "ask_kiro_crew_mac_app_on": "In der Mac-Desktop-App aktiviert",
+        "ask_kiro_crew_setup": "Computer Use öffnen"
       },
       "kasBundleCard": {
         "installed": "Integrierte Engine {{version}}",

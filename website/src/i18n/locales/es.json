@@ -13870,7 +13870,11 @@
         "bot_messaging": "Mensajería Bot",
         "bot_messaging_desc": "Canales y mensajes directos donde hablan tus Bots y las personas. Reinicia {{productName}} después de activarlo o desactivarlo.",
         "automations": "Pestaña Automatizaciones",
-        "automations_desc": "Añade una pestaña Automatizaciones a Personalizar: todo lo que empieza a trabajar por sí solo, solo lectura, cada uno con un enlace a donde se controla."
+        "automations_desc": "Añade una pestaña Automatizaciones a Personalizar: todo lo que empieza a trabajar por sí solo, solo lectura, cada uno con un enlace a donde se controla.",
+        "ask_kiro_crew_desc": "Abre un pequeño panel sobre la app que estás usando, donde le dices a {{productName}} qué hacer en ella.",
+        "ask_kiro_crew_mac_app": "Solo en la app de escritorio para Mac",
+        "ask_kiro_crew_mac_app_on": "Activado en la app de escritorio para Mac",
+        "ask_kiro_crew_setup": "Abrir Computer Use"
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",

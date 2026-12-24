@@ -14334,7 +14334,11 @@
         "bot_messaging": "Bot mesajlaşma",
         "bot_messaging_desc": "Bot'larının ve insanların konuştuğu kanallar ve doğrudan mesajlar. Açıp kapattıktan sonra {{productName}}'u yeniden başlat.",
         "automations": "Otomasyonlar sekmesi",
-        "automations_desc": "Özelleştir'e bir Otomasyonlar sekmesi ekler: kendi kendine iş başlatan her şey, salt okunur, her biri kontrol edildiği yere bağlantıyla."
+        "automations_desc": "Özelleştir'e bir Otomasyonlar sekmesi ekler: kendi kendine iş başlatan her şey, salt okunur, her biri kontrol edildiği yere bağlantıyla.",
+        "ask_kiro_crew_desc": "Kullandığınız uygulamanın üzerinde küçük bir panel açar; o uygulamada ne yapılacağını {{productName}} uygulamasına buradan söylersiniz.",
+        "ask_kiro_crew_mac_app": "Yalnızca Mac masaüstü uygulaması",
+        "ask_kiro_crew_mac_app_on": "Mac masaüstü uygulamasında açık",
+        "ask_kiro_crew_setup": "Bilgisayar Kullanımı'nı aç"
       },
       "kasBundleCard": {
         "engine_builtin": "Yerleşik altyapı",
