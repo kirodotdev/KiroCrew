@@ -785,6 +785,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.handlers.crew_log", "CrewLogPublisher.bind"),
         ("kiro_crew.dashboard.handlers.crew_log", "CrewLogPublisher.on_crew_work"),
         ("kiro_crew.dashboard.handlers.session_control", "_create"),
+        ("kiro_crew.dashboard.handlers.session_control", "_send"),
         ("kiro_crew.dashboard.ready_worker", "take"),
         ("kiro_crew.dashboard.session_control_parts.session_create", "create_session"),
         ("kiro_crew.dashboard.session_control_parts.session_handoff", "_move_tree_edge"),

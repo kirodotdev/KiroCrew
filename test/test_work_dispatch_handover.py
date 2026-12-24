@@ -9,9 +9,13 @@ into the worker's chat, which would start a model turn, is recorded instead.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 from chat_test_helpers import _make_state
 from session_control_helpers import (  # noqa: F401 -- the autouse fixtures register by import
     _agent_resolves,
@@ -36,6 +40,7 @@ from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import session_deliver
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
+from kiro_crew.dashboard.handlers import session_control as session_control_route
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.history_files import _sessions_dir
 
@@ -201,6 +206,67 @@ async def test_only_a_create_that_carries_an_item_and_its_seed_is_looked_after(
         await handover.watch(object(), "chat-lead", body, result, fence=None, attested="")
     await asyncio.gather(*list(batch._TASKS))
     assert looked == [("it_1", "chat-1", SEED)]
+
+
+async def _own_seed(cut: _Cut, item_id: str, worker: str) -> dict[str, Any]:
+    """The dispatch's own last step, as its tool posts it."""
+    app = web.Application()
+    app["state"] = cut.state
+    request = make_mocked_request(
+        "POST", "/api/session-control/send", app=app, headers={"X-Session-Key": cut.key}
+    )
+    request["internal_auth"] = True
+    body = {"target": worker, "message": SEED, "steer": False, "ledger_item_id": item_id}
+    request.json = AsyncMock(return_value=body)  # type: ignore[method-assign]
+    response = await session_control_route._send(request)
+    return json.loads(response.text or "")
+
+
+@pytest.mark.asyncio
+async def test_a_dispatch_that_was_only_late_sends_its_task_no_second_time(cut: _Cut) -> None:
+    item_id, worker = await cut.open()
+    assert await cut.finish(item_id, worker) is True
+    # Its bind comes late too: refused under a code its tool goes on from.
+    status, late = await fabric._batch_record(
+        cut.state,
+        CONDUCTOR,
+        {"action": "bind", "item_id": item_id, "worker_session_key": worker},
+    )
+    assert (status, late["code"]) == (409, "worker_already_dispatched")
+    told = await _own_seed(cut, item_id, worker)
+    assert cut.delivered == [(worker, SEED)]
+    assert told["ok"] is True and told["target"] == worker and told["already_sent"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["hand-over", "dispatch"])
+async def test_a_dispatch_and_its_hand_over_at_once_send_the_task_once(
+    cut: _Cut, first: str
+) -> None:
+    item_id, worker = await cut.open()
+    await cut.record("bind", item_id=item_id, worker_session_key=worker)
+    both = [cut.finish(item_id, worker), _own_seed(cut, item_id, worker)]
+    await asyncio.gather(*(both if first == "hand-over" else reversed(both)))
+    assert cut.delivered == [(worker, SEED)]
+
+
+@pytest.mark.asyncio
+async def test_the_same_words_for_another_item_are_another_task(cut: _Cut) -> None:
+    item_id, worker = await cut.open()
+    assert await cut.finish(item_id, worker) is True
+    await cut.record("close", item_id=item_id, state="abandoned", decision="again")
+    again = await cut.record("create", title="w", acceptance={"kind": "human_approval"})
+    second = again["item"]["item_id"]
+    await cut.record("bind", item_id=second, worker_session_key=worker)
+    told = await _own_seed(cut, second, worker)
+    assert told["ok"] is True and "already_sent" not in told
+    assert cut.delivered == [(worker, SEED)] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_late_seed_for_a_chat_that_is_gone_is_refused(cut: _Cut) -> None:
+    told = await _own_seed(cut, "it_00000000", "chat-99-1")
+    assert told["code"] == "target_not_found" and cut.delivered == []
 
 
 def _body(item_id: str, **picks: Any) -> dict[str, Any]:
