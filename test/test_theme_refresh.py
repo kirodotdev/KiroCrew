@@ -666,6 +666,65 @@ class TestRefreshHidesTheSourceFromWhomTheListHidesIt:
         assert body["error"] == th._THEME_REFRESH_SLUG_CHANGED
 
 
+class TestOfficialPacks:
+    """Packs that ship with Kiro Crew (``theme_validate._OFFICIAL_THEME_SLUGS``) have no
+    record: they list as not refreshable, and refresh never reaches into the shipped
+    directory. A pack the person installs under an official slug is theirs, and it
+    records and refreshes like any other."""
+
+    @pytest.mark.asyncio
+    async def test_an_official_row_carries_the_same_fields_and_is_not_refreshable(
+        self, themes_dir: Path
+    ) -> None:
+        from kiro_crew.dashboard import theme_validate as tv
+
+        assert tv._OFFICIAL_THEME_SLUGS, "no official pack ships; this test has nothing to list"
+        status, body = await _call("GET", "/api/themes", user=_OWNER)
+        assert status == 200
+        rows = [r for r in body["themes"] if r.get("official")]
+        assert [r["slug"] for r in rows] == list(tv._OFFICIAL_THEME_SLUGS)
+        for row in rows:
+            assert row["source"] == "installed"
+            assert row["refreshable"] is False and row["install_source"] is None
+
+    @pytest.mark.asyncio
+    async def test_refreshing_an_official_pack_is_404_and_writes_nothing(
+        self, themes_dir: Path, allow_install: None
+    ) -> None:
+        from kiro_crew.dashboard import theme_validate as tv
+
+        slug = tv._OFFICIAL_THEME_SLUGS[0]
+        shipped = tv._OFFICIAL_THEMES_DIR / slug
+        before = sorted(
+            (p.relative_to(shipped).as_posix(), p.stat().st_mtime_ns) for p in shipped.rglob("*")
+        )
+        status, body = await _refresh(slug)
+        assert (status, body["code"]) == (404, "theme_not_found")
+        assert not (themes_dir / ".sources").exists() and not (themes_dir / slug).exists()
+        after = sorted(
+            (p.relative_to(shipped).as_posix(), p.stat().st_mtime_ns) for p in shipped.rglob("*")
+        )
+        assert after == before
+
+    @pytest.mark.asyncio
+    async def test_the_persons_own_pack_under_an_official_slug_records_and_refreshes(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path
+    ) -> None:
+        from kiro_crew.dashboard import theme_validate as tv
+
+        slug = tv._OFFICIAL_THEME_SLUGS[0]
+        src = _pack(tmp_path / "mine", slug=slug, name="Mine", accent="#123456")
+        body = await _install({"type": "local", "path": str(src)})
+        assert body["slug"] == slug and _record(themes_dir, slug)["type"] == "local"
+        status, listing = await _call("GET", "/api/themes", user=_OWNER)
+        (row,) = [r for r in listing["themes"] if r["slug"] == slug]
+        assert row.get("official") is None and row["refreshable"] is True
+        _pack(src, slug=slug, name="Mine", accent="#654321")
+        status, out = await _refresh(slug)
+        assert status == 200 and out["refresh"]["changed"] is True
+        assert _accent(themes_dir, slug) == "#654321"
+
+
 # ── Refresh: happy paths ───────────────────────────────────────────────────
 
 

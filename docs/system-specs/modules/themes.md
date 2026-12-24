@@ -784,6 +784,10 @@ there. They use the same read routes, checks and CSP as an installed pack.
   and the list with **Edit** and **Delete** leaves them out.
 - They are read-only: `DELETE` answers `400` `theme_official_read_only`, and the
   editor cannot create a theme under their slug (`409`).
+- They have no source record: their rows carry `refreshable: false` and
+  `install_source: null`, and `POST /api/themes/{slug}/refresh` answers `404`
+  `theme_not_found`, since refresh acts only on `themes/<slug>/`. A pack the person
+  installs under an official slug is theirs: it records its source and refreshes.
 - A pack or theme the person already has under the same slug wins, and the official
   one is not listed. Deleting theirs brings the official one back.
 - Their files may be hard links, because an installer such as uv makes them. The

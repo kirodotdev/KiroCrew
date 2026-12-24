@@ -231,6 +231,10 @@ def _list_themes_sync(show_locator: bool = False) -> list[dict[str, Any]]:
                 "source": "installed",
                 "level": m.get("level", 0),
                 "official": True,
+                # Shipped with Kiro Crew, so nothing recorded where it came from:
+                # the same two fields every other installed row carries.
+                "refreshable": False,
+                "install_source": None,
             }
         )
     return official + result
