@@ -688,8 +688,10 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
     || (configuredBackend === ACP_BACKEND_KIRO && harnessProbe?.kiro_selection_runs_on_kas === true)
   // The one test for a row's `N tools` button and the open list it controls, so the
   // list only ever hangs under that button; the Always allow list under the table
-  // reads it too. The Tools cell's later branches all need an empty tool list.
-  const listsTools = (s: McpServer) => !(s.status === 'error' && s.error) && mcpAuthState(s) !== 'sign_in_required'
+  // reads it too. The Tools cell's later branches all need an empty tool list. A
+  // failed probe keeps the last tool list it saw, and its row shows it under the
+  // error text, so the row says both why it failed and what it offered.
+  const listsTools = (s: McpServer) => mcpAuthState(s) !== 'sign_in_required'
     && !(mcpAuthState(s) === 'signed_in' && kasCannotSignIn(s, connectionProviderForServer(s), onKas, s.clientId ? undefined : vendorPendingProviderForServer(s)?.name))
     && !!s.tools?.length
 
@@ -1533,9 +1535,12 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
                     <span className="text-muted text-[12px] break-words" data-testid="mcp-signed-in-no-row-sign-in">
                       {i18nT('pages.overview.mcpTab.signed_in_no_row_sign_in', { name: s.name })}
                     </span>
-                  ) : toolsListed && s.tools ? (<div>
+                  ) : toolsListed || disabledInConfig || notProbedReason ? null : '—'}
+                  {/* One place for every status, under the error text on a failed row: a
+                      probe that changes the status keeps this button and its focus. */}
+                  {toolsListed && s.tools && (<div className={s.status === 'error' && s.error ? 'mt-1' : undefined}>
                     <button type="button" id={`${toolsPanelId}-toggle`} aria-expanded={expandedTools.has(s.name)} aria-controls={expandedTools.has(s.name) ? toolsPanelId : undefined} className="flex items-center gap-1 text-[12px] text-accent hover:text-accent-hover cursor-pointer transition-colors mb-1" onClick={() => setExpandedTools(prev => { const next = new Set(prev); if (next.has(s.name)) next.delete(s.name); else next.add(s.name); return next })}>{i18nT('pages.overview.mcpTab.tools_count', { count: s.tools.length, n: fmtNumber(s.tools.length) })}{!expandedTools.has(s.name) && <McpToolsOffCount tools={s.tools} disabledTools={s.disabledTools} />}<ChevronRight size={14} className={`transition-transform duration-200 ${expandedTools.has(s.name) ? 'rotate-90' : ''}`} /></button>
-                  </div>) : disabledInConfig || notProbedReason ? null : '—'}
+                  </div>)}
                 </td>
                 {/* Pinned like the header cell, on an OPAQUE `bg-card`. The row
                     states live on the <tr>, which the opaque base would hide, so
