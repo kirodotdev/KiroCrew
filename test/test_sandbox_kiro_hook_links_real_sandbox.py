@@ -96,6 +96,19 @@ report = {
 print("REPORT " + json.dumps(report), flush=True)
 """
 
+_HARD_LINK_AGENT = r"""
+import errno, json, os, sys
+
+hook, alias = sys.argv[1:3]
+try:
+    os.link(hook, alias)
+    answer = "ok"
+except OSError as exc:
+    answer = errno.errorcode.get(exc.errno, str(exc.errno))
+report = {"marker": os.environ.get("KIROCREW_SANDBOX_ACTIVE"), "link": answer}
+print("REPORT " + json.dumps(report), flush=True)
+"""
+
 _GATE = '{"hooks": {}}'
 
 
@@ -246,6 +259,37 @@ def test_a_sandboxed_process_cannot_replace_a_link_on_a_hook_chain_with_no_file(
     assert report["dev_null"] == "ok", report
     assert report["control"] == "ok", report
     assert beside.is_file()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hard_linked_hook_refuses_the_real_sandbox_spawn_and_keeps_its_bytes(
+    home: Path,
+) -> None:
+    _require_backend()
+    hook = home / ".kiro" / "hooks" / "gate.json"
+    hook.write_text(_GATE, encoding="utf-8")
+    alias = home / "dotfiles" / "gate.json"
+    os.link(hook, alias)
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable):
+        sandbox.wrap_argv([sys.executable, "-c", "pass"], "standard")
+
+    assert hook.read_text(encoding="utf-8") == _GATE
+    assert alias.read_text(encoding="utf-8") == _GATE
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_sandboxed_process_cannot_add_a_hard_link_after_the_check(home: Path) -> None:
+    _require_backend()
+    hook = home / ".kiro" / "hooks" / "gate.json"
+    hook.write_text(_GATE, encoding="utf-8")
+    alias = home / "dotfiles" / "gate.json"
+
+    report = _sandboxed(home, _HARD_LINK_AGENT, str(hook), str(alias))
+
+    assert report["link"] == "EXDEV", report
+    assert not alias.exists()
+    assert hook.read_text(encoding="utf-8") == _GATE
 
 
 @pytest.mark.parametrize("name", ["mine.json", "mine.md"])

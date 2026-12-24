@@ -138,14 +138,14 @@ def _hook_path(inherited: str) -> str:
     gateway has a PATH: an unset one stays unset, as on main, so the shell uses
     its own default. A set but empty PATH is kept: the shell reads it as the cwd.
     """
-    from kiro_crew.env import augmented_path, dedup_path
+    from kiro_crew.env import augmented_path, dedup_path, fit_child_path
 
     # The inherited value is kept verbatim (an empty entry still means the cwd);
     # only the appended dirs are deduplicated against it.
     added = dedup_path(inherited + os.pathsep + augmented_path(""))
     seen = set(dedup_path(inherited).split(os.pathsep))
     extra = [d for d in added.split(os.pathsep) if d and d not in seen]
-    return os.pathsep.join([inherited, *extra])
+    return fit_child_path(os.pathsep.join([inherited, *extra]), inherited)
 
 
 def _hook_subprocess_env(

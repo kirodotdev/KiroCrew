@@ -73,7 +73,9 @@ export interface SourceSpend {
   files_skipped: number
   files_pending: number
   chunks_embedded: number
-  estimated_llm_calls_remaining: number
+  /** `null` when the size stats could not run: the source's folder sits on a
+   * mount whose probes are stuck, so the list answers without an estimate. */
+  estimated_llm_calls_remaining: number | null
 }
 
 export interface Source {
