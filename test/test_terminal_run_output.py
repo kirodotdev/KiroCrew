@@ -138,7 +138,7 @@ def instant(monkeypatch):
     monkeypatch.setattr(tro, "_SLOW_POLL_SECONDS", 0)
     monkeypatch.setattr(tro, "WATCH_SECONDS", 0)
     # The fake PTY stands for a POSIX tab on every host, Windows included.
-    monkeypatch.setattr(tro.platform_compat, "IS_POSIX", True)
+    monkeypatch.setattr(tro, "platform_compat", SimpleNamespace(IS_POSIX=True))
     script: list[bool] = []
 
     def front(sess):

@@ -121,7 +121,7 @@ async def test_reset_terminal_output(monkeypatch, replay, performed):
     state.get_slot.return_value = slot
     state.sessions.discard_conversation.return_value = performed
     state.sessions.stop_generation.return_value = 0
-    monkeypatch.setattr(output.platform_compat, "IS_POSIX", True)
+    monkeypatch.setattr(output, "platform_compat", SimpleNamespace(IS_POSIX=True))
     release = asyncio.Event()
 
     async def collect(_sess, *, command, **_kwargs):
