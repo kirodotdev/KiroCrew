@@ -14870,6 +14870,8 @@
         "import_apps_unlisted": "아카이브 목록에 없어서 여기서 확인하지 않은 다른 머신의 앱: {{number}}개.",
         "import_items_refused": "일부 항목을 가져오지 못해 변경되지 않았습니다: {{names}}.",
         "import_crons_not_imported": "가져오지 못한 cron 작업: {{names}}.",
+        "import_mcp_servers_off": "꺼 둔 MCP 서버: {{names}}. 하나씩 확인한 다음 MCP 서버에서 켜세요. Kiro Crew 자체 도구에는 영향이 없습니다.",
+        "import_mcp_servers_unreadable": "아카이브의 MCP 서버를 읽을 수 없어 가져오지 않았습니다.",
         "import_settings_kept": "이 설치는 자체 {{files}}을(를) 유지했습니다. 대신 아카이브의 것을 사용하려면 모드를 덮어쓰기로 바꾸고 “내 설정과 hooks도 아카이브의 것으로 바꾸기” 확인란을 선택한 뒤 다시 가져오세요. 덮어쓰기는 먼저 이 설치를 백업합니다.",
         "import_settings_kept_in_replace": "이 설치는 자체 {{files}}을(를) 유지했습니다. 대신 아카이브의 것을 사용하려면 “내 설정과 hooks도 아카이브의 것으로 바꾸기” 확인란을 선택하고 다시 가져오세요.",
         "import_settings_kept_replace": "이 설치는 자체 {{files}}을(를) 유지했습니다. 대신 아카이브의 것을 사용하려면 파일 선택 옆의 병합을 덮어쓰기로 바꾼 뒤 다시 가져오세요. 덮어쓰기는 먼저 이 설치를 백업한 뒤 설정을 아카이브의 설정으로 덮어씁니다.",

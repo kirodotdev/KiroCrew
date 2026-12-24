@@ -729,9 +729,18 @@ restore as the app's own. The fields that name where a job runs and posts are ke
 written: `session_key`, `member_id`, `memory_store` and `execution_context` name this
 install's own sessions, Bots and memory stores, and `channel` and `thread_ts` name a Slack
 channel, where the bot posts only if it is already a member.
-`mcp.json`, the MCP Servers page's store in the `config` component,
-is restored as it is, like the other settings documents: its servers start
-with the next agent session, as they did on the machine that made the bundle. The
+`mcp.json`, the MCP Servers page's store in the `config` component, is judged in the same
+staging step (`restored_mcp_servers.hold_back_mcp_servers`), before a Replace or a merge into
+a home with none installs it. A server this install does not have, or has with any other
+setting, is restored with `disabled` true, as one added on the page is; the restore prints
+its name, the dashboard import lists it in `switched_off_mcp_servers`, and a CLI restore's
+audit record names it. A server with the same settings keeps this install's own state, and
+an entry with no settings, or equal to one this build's edition ships under its name, stays
+as it is. Kiro Crew's own servers are not started from this file, so an entry under one of
+their names changes nothing for them. The archive's `x-kirocrew-switched-off` record is
+replaced with this install's. A file its readers cannot parse is not installed and is
+reported (`unreadable_mcp_servers`); one that needs a change is written as plain JSON, so
+its comments stay in the archive only. The
 launch approvals that let a stubbed server run outside the session sandbox
 (`mcp-launch-approvals/`) ride in no component, so such a server runs inside the
 sandbox until it is approved again in MCP Servers.

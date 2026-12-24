@@ -537,6 +537,21 @@ describe('PortabilityTab restoring browser settings', () => {
     const text = (await screen.findByTestId('portability-import-refused')).textContent
     expect(text).toContain('Cron jobs not imported: nightly, <unnamed>, and 1 more.')
   })
+
+  it('names every MCP server the import switched off, and where to turn it on', async () => {
+    const names = ['github', 'files', 'notes', 'search', 'maps', 'mail', 'tasks', 'wiki']
+    await importWith({ items: ['full replace'], switched_off_mcp_servers: names })
+    expect(await screen.findByText(
+      'MCP servers switched off: github, files, notes, search, maps, mail, tasks, and wiki. '
+      + "Check each one, then turn it on under MCP Servers. Kiro Crew's own tools are not affected.",
+    )).toBeTruthy()
+  })
+
+  it('says that no MCP server was imported when the archive\'s list could not be read', async () => {
+    await importWith({ items: ['full replace'], unreadable_mcp_servers: true })
+    const text = (await screen.findByTestId('portability-import-refused')).textContent
+    expect(text).toContain("The archive's MCP servers could not be read, so none were imported.")
+  })
 })
 
 describe('chatImportLines', () => {

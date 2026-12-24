@@ -563,6 +563,14 @@ export default function PortabilityTab() {
         if (droppedJobs.length) {
           errors.push(i18nT('pages.overview.portabilityTab.import_crons_not_imported', { names: joinWithMore(droppedJobs, summary.rejected_crons.length - droppedJobs.length) }))
         }
+        if (summary.unreadable_mcp_servers === true) {
+          errors.push(i18nT('pages.overview.portabilityTab.import_mcp_servers_unreadable'))
+        }
+        // Every name, uncapped: each server waits for the reader to turn it on.
+        const mcpServersOff = distinctNames(summary.switched_off_mcp_servers)
+        if (mcpServersOff.length) {
+          warnings.push(i18nT('pages.overview.portabilityTab.import_mcp_servers_off', { names: fmtList(mcpServersOff) }))
+        }
         if (failedTemplates.length) {
           errors.push(i18nT('pages.overview.portabilityTab.import_agent_templates_skipped', { names: describeSkipped(failedTemplates) }))
         }

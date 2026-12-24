@@ -61,6 +61,11 @@ from kiro_crew.memory_stores import (  # noqa: F401 - facade re-exports
     memory_store_namespace_lock,
     named_store_product_file,
 )
+from kiro_crew.restored_mcp_servers import (
+    MCP_SERVERS_FILE,
+    hold_back_mcp_servers,
+    report_lines,
+)
 from kiro_crew.snapshot_agent_config import (  # noqa: F401 - facade re-exports
     _AGENT_CONFIG_NAMES,
     _NOTE_NAMES,
@@ -1133,15 +1138,17 @@ def _hold_back_executables(
     mode: str,
     include_config: bool = False,
 ) -> dict[str, list[str]]:
-    """Switch off, in the staged bundle, every cron and hook that would run a command.
+    """Switch off, in the staged bundle, what would run a command: crons, hooks, MCP servers.
 
     Uses the dashboard import's own helpers, so both ways in apply one rule: a
     command or script cron is restored paused (a command failing the ``cron_add``
     vet is dropped), and a script hook is restored disabled. Message-only crons and
-    skill-only hooks run nothing and stay on. Returns the names, for
-    :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``unrunnable`` /
-    ``hooks``, plus ``kept_crons``: the names a merge's destination already has, and
-    ``unloadable``: a line for each job taken out because the scheduler cannot load it.
+    skill-only hooks run nothing and stay on. An MCP server this install does not have is
+    restored switched off (:func:`restored_mcp_servers.hold_back_mcp_servers`). Returns the
+    names, for :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``unrunnable`` /
+    ``hooks`` / ``mcp_servers``, plus ``kept_crons``: the names a merge's destination already
+    has, ``unloadable``: a line for each job taken out because the scheduler cannot load it,
+    and ``mcp_unreadable``: the MCP server file, when it was taken out for being unreadable.
     """
     # Imported here: the portability family imports this module at load time.
     from kiro_crew import portability
@@ -1154,6 +1161,8 @@ def _hold_back_executables(
         "paused": [],
         "unrunnable": [],
         "hooks": [],
+        "mcp_servers": [],
+        "mcp_unreadable": [],
         "kept_crons": [],
         "unloadable": [],
     }
@@ -1182,6 +1191,11 @@ def _hold_back_executables(
         hooks = _disable_imported_script_hooks(snap / "hooks.json")
         if installs_hooks:
             held["hooks"] = hooks
+        # A merge installs mcp.json only where there is none; then every server is new.
+        if mode == "replace" or not os.path.lexists(mc / MCP_SERVERS_FILE):
+            held["mcp_servers"], unreadable = hold_back_mcp_servers(snap, mc)
+            if unreadable:
+                held["mcp_unreadable"] = [MCP_SERVERS_FILE]
     return held
 
 
@@ -1237,6 +1251,13 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
         for name in held["hooks"]:
             print(f"     {_safe_name(_terminal_safe(name))}")
         print("   Check each one, then enable it on the dashboard's Hooks page.")
+    for line in report_lines(
+        held.get("mcp_servers", []),
+        bool(held.get("mcp_unreadable")),
+        mc,
+        lambda name: _safe_name(_terminal_safe(name)),
+    ):
+        print(line)
     if held.get("agent_config"):
         # The held list names what the ARCHIVE carried; a current copy exists only where
         # the live tree has one, so the two cases are not worded alike.
@@ -1771,7 +1792,9 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         except (OSError, pinned_fs.PinnedPathRefusal) as exc:
             # Only the staged copy was touched: live state is as it was.
             _audit("state_restore_rejected", f"reason=staging_rewrite_failed detail={exc}")
-            print(f"❌ Could not prepare the bundle's crons, hooks and agent config: {exc}")
+            print(
+                f"❌ Could not prepare the bundle's crons, hooks, MCP servers and agent config: {exc}"
+            )
             print("   Nothing was restored; your current state is unchanged.")
             return 1
         # The first project-MCP scan treats every folder in the recent list as approved,
@@ -1939,7 +1962,12 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             )
 
     comp_str = ",".join(components) if components else "all"
-    _audit("state_restored", f"mode={mode} components={comp_str} from={snap_path.name}")
+    off = ",".join(_safe_name(name) for name in held_back["mcp_servers"])
+    _audit(
+        "state_restored",
+        f"mode={mode} components={comp_str} from={snap_path.name}"
+        + (f" mcp_servers_switched_off={off}" if off else ""),
+    )
 
     _report_held_back(held_back, mc)
     print("\n⚠️  Restart kirocrew gateway to pick up changes: kirocrew restart")

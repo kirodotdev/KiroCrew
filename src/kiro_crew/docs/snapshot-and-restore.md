@@ -145,6 +145,10 @@ A memory-only export carries none and names none.
 The servers you add on the MCP Servers page are kept in `mcp.json` in the data
 home, which rides in `config`. The dashboard export does not carry that file, and
 neither tool carries `~/.kiro/settings/mcp.json`, the MCP list Kiro CLI also reads.
+On restore, a server you do not have yet, or have with other settings, comes back
+switched off, as one you add on the page does, and the result names it: check it, then
+turn it on under MCP Servers. One you already have with the same settings stays on or off
+as it is. On a new computer every server comes back switched off.
 
 `memory` is self-contained: it names the markdown half of memory (preferences,
 projects, history) and the knowledge base explicitly, so `--components memory`

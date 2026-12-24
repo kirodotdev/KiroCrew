@@ -15644,6 +15644,8 @@
         "import_apps_unlisted": "Apps da outra máquina que o arquivo não lista, por isso não foram verificados aqui: {{number}}.",
         "import_items_refused": "Alguns itens não puderam ser importados e ficaram inalterados: {{names}}.",
         "import_crons_not_imported": "Tarefas cron não importadas: {{names}}.",
+        "import_mcp_servers_off": "Servidores MCP desativados: {{names}}. Confira cada um e depois ative-o em Servidores MCP. As ferramentas do próprio Kiro Crew não são afetadas.",
+        "import_mcp_servers_unreadable": "Não foi possível ler os servidores MCP do arquivo, então nenhum foi importado.",
         "import_settings_kept": "Esta instalação manteve as próprias configurações: {{files}}. Para usar as do arquivo, mude o modo para Substituir, marque “Substituir também minhas configurações e hooks pelos do arquivo” e importe de novo. Substituir faz antes um backup desta instalação.",
         "import_settings_kept_in_replace": "Esta instalação manteve as próprias configurações: {{files}}. Para usar as do arquivo, marque “Substituir também minhas configurações e hooks pelos do arquivo” e importe de novo.",
         "import_settings_kept_replace": "Esta instalação manteve as próprias configurações: {{files}}. Para usar as do arquivo, mude Mesclar para Substituir ao lado de Escolher arquivo e importe novamente. Substituir primeiro faz um backup desta instalação e depois sobrescreve as configurações dela com as do arquivo.",

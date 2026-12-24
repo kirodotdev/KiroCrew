@@ -15257,6 +15257,8 @@
         "import_apps_unlisted": "Apps vom anderen Rechner, die das Archiv nicht auflistet und die deshalb hier nicht geprüft wurden: {{number}}.",
         "import_items_refused": "Einige Elemente konnten nicht importiert werden und blieben unverändert: {{names}}.",
         "import_crons_not_imported": "Nicht importierte Cron-Jobs: {{names}}.",
+        "import_mcp_servers_off": "Ausgeschaltete MCP-Server: {{names}}. Prüfe jeden und schalte ihn dann unter MCP-Server ein. Die eigenen Tools von Kiro Crew sind nicht betroffen.",
+        "import_mcp_servers_unreadable": "Die MCP-Server im Archiv konnten nicht gelesen werden, daher wurde keiner importiert.",
         "import_settings_kept": "Diese Installation hat ihre eigenen {{files}} behalten. Um stattdessen die aus dem Archiv zu verwenden, stelle den Modus auf „Ersetzen“, setze das Häkchen bei „Auch meine Einstellungen und Hooks durch die aus dem Archiv ersetzen“ und importiere erneut. „Ersetzen“ sichert zuerst diese Installation.",
         "import_settings_kept_in_replace": "Diese Installation hat ihre eigenen {{files}} behalten. Um stattdessen die aus dem Archiv zu verwenden, setze das Häkchen bei „Auch meine Einstellungen und Hooks durch die aus dem Archiv ersetzen“ und importiere erneut.",
         "import_settings_kept_replace": "Diese Installation hat ihre eigenen {{files}} behalten. Um stattdessen die aus dem Archiv zu verwenden, stelle neben „Datei auswählen“ „Zusammenführen“ auf „Ersetzen“ um und importiere erneut. „Ersetzen“ sichert diese Installation zuerst und überschreibt dann ihre Einstellungen mit denen aus dem Archiv.",

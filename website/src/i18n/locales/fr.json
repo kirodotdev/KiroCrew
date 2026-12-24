@@ -15644,6 +15644,8 @@
         "import_apps_unlisted": "Applications de l'autre machine que l'archive ne liste pas, donc non vérifiées ici : {{number}}.",
         "import_items_refused": "Certains éléments n'ont pas pu être importés et sont restés inchangés : {{names}}.",
         "import_crons_not_imported": "Tâches cron non importées\u202f: {{names}}.",
+        "import_mcp_servers_off": "Serveurs MCP désactivés\u202f: {{names}}. Vérifie chacun d’eux, puis active-le dans Serveurs MCP. Les outils propres à Kiro Crew ne sont pas concernés.",
+        "import_mcp_servers_unreadable": "Les serveurs MCP de l’archive n’ont pas pu être lus, donc aucun n’a été importé.",
         "import_settings_kept": "Cette installation a conservé ses propres réglages : {{files}}. Pour utiliser ceux de l'archive, passe Fusionner à Remplacer, coche « Remplacer aussi mes réglages et mes hooks par ceux de l'archive » puis importe à nouveau. Remplacer sauvegarde d'abord cette installation.",
         "import_settings_kept_in_replace": "Cette installation a conservé ses propres réglages : {{files}}. Pour utiliser ceux de l'archive, coche « Remplacer aussi mes réglages et mes hooks par ceux de l'archive » puis importe à nouveau.",
         "import_settings_kept_replace": "Cette installation a conservé ses propres réglages : {{files}}. Pour utiliser ceux de l'archive, passe Fusionner à Remplacer à côté de Choisir un fichier, puis importe à nouveau. Remplacer sauvegarde d'abord cette installation, puis écrase ses réglages avec ceux de l'archive.",

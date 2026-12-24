@@ -1034,6 +1034,17 @@ def apply_import_zip(
         disabled_hooks = _disable_imported_script_hooks(snap / "hooks.json")
         # Published below, once a branch has said whether this import installed the file.
         hooks_installed = False
+        # Only a Replace installs `mcp.json`. A server this install does not have arrives
+        # switched off, as in a CLI restore.
+        if mode == "replace" and not memory_only:
+            # Imported here: the facade binds only the names `test_portability_facade` lists.
+            from kiro_crew.restored_mcp_servers import hold_back_mcp_servers
+
+            switched_off, mcp_unreadable = hold_back_mcp_servers(snap, mc)
+            if switched_off:
+                summary["switched_off_mcp_servers"] = switched_off
+            if mcp_unreadable:
+                summary["unreadable_mcp_servers"] = True
 
         # Before EITHER branch, for the same reason the cron re-vet is: both branches copy
         # the tree below. No export writes these entries, so an archive carrying one was

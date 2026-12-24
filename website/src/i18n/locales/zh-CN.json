@@ -14870,6 +14870,8 @@
         "import_apps_unlisted": "归档没有列出、因此这里没有检查的另一台机器上的应用：{{number}} 个。",
         "import_items_refused": "部分项目无法导入，已保持不变：{{names}}。",
         "import_crons_not_imported": "未导入的定时任务：{{names}}。",
+        "import_mcp_servers_off": "已关闭的 MCP 服务器：{{names}}。请逐个检查，再到“MCP 服务器”中打开。Kiro Crew 自带的工具不受影响。",
+        "import_mcp_servers_unreadable": "无法读取归档中的 MCP 服务器，因此没有导入任何服务器。",
         "import_settings_kept": "此安装保留了{{files}}。如需改用归档版本，请把模式改为“替换”，勾选“同时用归档中的设置和 hooks 替换我的设置和 hooks”后重新导入。“替换”会先备份此安装。",
         "import_settings_kept_in_replace": "此安装保留了{{files}}。如需改用归档版本，请勾选“同时用归档中的设置和 hooks 替换我的设置和 hooks”后重新导入。",
         "import_settings_kept_replace": "此安装保留了自己的{{files}}。如需改用归档中的，请把“选择文件”旁的“合并”改为“替换”，然后重新导入。“替换”会先备份此安装，再用归档中的设置覆盖它的设置。",
