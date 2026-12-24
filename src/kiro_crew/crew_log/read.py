@@ -37,6 +37,7 @@ from kiro_crew.crew_log.session_tree import TreeNode
 from kiro_crew.crew_log.store import LOG_FILE, crew_log_root, log_exception_text
 from kiro_crew.crew_log.store import now_ms as store_now_ms
 from kiro_crew.crew_log.store import segment_first_seqs
+from kiro_crew.crew_log.store_paths import newest_segment
 
 logger = logging.getLogger(__name__)
 
@@ -678,8 +679,8 @@ def _unit_id_in(directory: Path) -> str:
 def _written_at(directory: Path | str) -> float:
     """When *directory*'s log was last APPENDED to, as an mtime.
 
-    The log file, never the directory. A write to ``log.jsonl`` does not move the
-    mtime of the directory holding it -- a directory's mtime moves when its entry
+    The newest nonempty segment file, never the directory. A write to a segment does not move
+    the mtime of the directory holding it -- a directory's mtime moves when its entry
     SET changes, so for a unit created once and appended to forever it stays the
     creation time. Reading the directory instead would silently turn "newest
     first" into "most recently created first" and drop a long-lived active session
@@ -690,9 +691,20 @@ def _written_at(directory: Path | str) -> float:
     root must not be able to fail the whole listing.
     """
     try:
-        return os.stat(os.path.join(str(directory), LOG_FILE)).st_mtime
+        head = os.stat(os.path.join(str(directory), LOG_FILE)).st_mtime
     except OSError:
         return 0.0
+    try:
+        # A rolled unit's later segments are written after ``log.jsonl`` stopped moving,
+        # and starting one is what moves the directory. So the listing is paid only for
+        # a directory touched since the head was, not for every unit of a large root.
+        if os.stat(directory).st_mtime >= head:
+            newest = newest_segment(Path(directory), nonempty=True)
+            if newest is not None:
+                return os.stat(newest).st_mtime
+    except OSError:
+        pass
+    return head
 
 
 def _candidate_dirs(kind: str, *, written_after_ms: int = 0) -> tuple[list[Path], bool]:

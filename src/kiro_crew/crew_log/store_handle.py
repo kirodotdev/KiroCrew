@@ -35,6 +35,7 @@ from kiro_crew.crew_log.lease import LEASE_FILE
 from kiro_crew.crew_log.lease import acquire as acquire_lease
 from kiro_crew.crew_log.lease import release as release_lease
 from kiro_crew.crew_log.schema import (
+    KIND_SESSION,
     MAX_ENTRY_BYTES,
     Entry,
     Header,
@@ -49,6 +50,7 @@ from kiro_crew.crew_log.schema import (
 )
 from kiro_crew.crew_log.store_cuts import _adopt_cuts, _seed_cuts, read_cuts
 from kiro_crew.crew_log.store_paths import (
+    SEGMENT_ROLL_BYTES,
     _lock_path,
     _mkdir_private,
     _open_lock,
@@ -56,8 +58,10 @@ from kiro_crew.crew_log.store_paths import (
     crew_log_path,
     log_exception_text,
     logger,
+    newest_segment,
     now_ms,
     segment_first_seqs,
+    segment_path_for,
     segment_paths,
 )
 from kiro_crew.crew_log.store_results import (
@@ -76,11 +80,11 @@ from kiro_crew.crew_log.store_results import (
 )
 from kiro_crew.crew_log.store_segment_reads import (
     _anchor_exists,
+    _check_segment_provenance,
     _has_content,
     _iter_entries_located,
     _offset_below,
     _parses_to_object,
-    _read_first_entry_seq,
     _read_header_line,
     _scan_tail,
     _Tail,
@@ -88,6 +92,8 @@ from kiro_crew.crew_log.store_segment_reads import (
 from kiro_crew.crew_log.store_segment_writes import (
     _append_line,
     _append_lines,
+    _publish_segment,
+    _rollback_pending,
     _settle_residue,
     _truncate,
 )
@@ -98,6 +104,11 @@ from kiro_crew.jsonl_util import bounded_raw_records
 if TYPE_CHECKING:
     from kiro_crew.crew_log.read_budget import Tally
     from kiro_crew.crew_log.store_segment_reads import ConsumedSpan
+
+
+def _readable_segments(kind: str, unit_id: str) -> list[Path]:
+    """The unit's nonempty segments, minus a rolled one whose failed publish awaits removal."""
+    return [p for p in segment_paths(kind, unit_id) if _has_content(p) and not _rollback_pending(p)]
 
 
 class CrewLog:
@@ -126,6 +137,8 @@ class CrewLog:
         # Whether this handle already gave a unit with no cut counter one. See
         # :meth:`_adopt_cuts_once`.
         "_cuts_adopted",
+        # (segment, bytes scanned, outstanding child ids) from the last roll attempt.
+        "_roll_scan",
         # Weak-referenceable so this handle being dropped is what releases its
         # write ownership. See :meth:`_claim`.
         "__weakref__",
@@ -151,6 +164,7 @@ class CrewLog:
         self._lease_key: str | None = None
         self._lease_finalizer: "weakref.finalize | None" = None
         self._cuts_adopted = False
+        self._roll_scan: "tuple[Path, int, frozenset[str]] | None" = None
         if lease_key is not None:
             # A reference already taken on this handle's behalf -- the repair an
             # ``open`` ran before the instance existed. Adopting it here is what
@@ -293,27 +307,14 @@ class CrewLog:
         complete line are not a record, so nothing can be reading them.
         """
         kind = require_kind(kind)
-        # The NEWEST segment is the one a writer appends to, and with nothing
-        # rotating yet that is ``log.jsonl`` in every crew log that exists. Taking
-        # it from the segment list rather than the fixed name is what lets a log
-        # whose oldest segment was pruned still open: retention removes files off
-        # the front, and the header travels on each segment so the survivor carries
-        # it.
-        segments = [
-            candidate for candidate in segment_paths(kind, unit_id) if _has_content(candidate)
-        ]
-        if not segments:
-            raise CrewLogError(
-                f"no {kind} crew log for {unit_id!r}", code=CODE_NO_LEDGER, field="id"
-            )
+        # The NEWEST segment is the one a writer appends to: ``log.jsonl`` until a
+        # session unit rolls (:meth:`_roll`), a later segment after. Taking it from
+        # the segment list rather than the fixed name is what lets a log whose oldest
+        # segment was pruned still open: retention removes files off the front, and
+        # the header travels on each segment so the survivor carries it.
+        segments, tail = cls._settle_tail(kind, unit_id)
         path = segments[-1]
         header_path = segments[0]
-        # Under the lock, always: an append holds it from its write through its fsync
-        # and any rollback, so a tail read under it sees only lines the writer has made
-        # durable or has already taken back. A read without it can land between the
-        # flush and a failed fsync and hand a fold a line that is truncated a moment
-        # later. The same pass drops a torn tail.
-        tail = cls._settle_tail(kind, unit_id, path)
         raw = _read_header_line(header_path)
         parsed = None if not raw else _parses_to_object(raw)
         if parsed is None:
@@ -334,10 +335,10 @@ class CrewLog:
             _mkdir_private(path.parent)
             lease_key = acquire_lease(path.parent / LEASE_FILE, kind=kind, unit_id=unit_id)
             try:
-                if _close_interrupted_tail(kind, unit_id, path, child_gone=child_gone):
-                    # The closers moved the tail, so this object's cached seq has to
-                    # be re-read or its first append would collide with them.
-                    tail = _scan_tail(path)
+                _close_interrupted_tail(kind, unit_id, path, child_gone=child_gone)
+                # The repair or a concurrent writer may have advanced the tail.
+                segments, tail = cls._settle_tail(kind, unit_id)
+                path = segments[-1]
             except BaseException:
                 release_lease(lease_key)
                 raise
@@ -351,21 +352,28 @@ class CrewLog:
             lease_key=lease_key,
         )
 
-    @staticmethod
-    def _settle_tail(kind: str, unit_id: str, path: Path) -> _Tail:
-        """Re-read *path*'s tail under the lock, dropping torn trailing bytes."""
-        with _open_lock(_lock_path(kind, unit_id)):
-            tail = _scan_tail(path)
-            if tail.torn_offset is not None:
-                dropped = path.stat().st_size - tail.torn_offset
-                _truncate(path, tail.torn_offset)
-                logger.warning(
-                    "dropped %d torn trailing byte(s) from %s crew log %r",
-                    dropped,
-                    kind,
-                    unit_id,
-                )
-        return tail
+    @classmethod
+    def _settle_tail(cls, kind: str, unit_id: str) -> tuple[list[Path], _Tail]:
+        """Choose the newest nonempty segment and settle its tail under the append lock."""
+        lock = _lock_path(kind, unit_id)
+        # Opening a missing unit must not create its directory or lock file.
+        if lock.parent.is_dir():
+            with _open_lock(lock):
+                segments = _readable_segments(kind, unit_id)
+                if segments:
+                    path = segments[-1]
+                    tail = _scan_tail(path)
+                    if tail.torn_offset is not None:
+                        dropped = path.stat().st_size - tail.torn_offset
+                        _truncate(path, tail.torn_offset)
+                        logger.warning(
+                            "dropped %d torn trailing byte(s) from %s crew log %r",
+                            dropped,
+                            kind,
+                            unit_id,
+                        )
+                    return segments, tail
+        raise CrewLogError(f"no {kind} crew log for {unit_id!r}", code=CODE_NO_LEDGER, field="id")
 
     def repair_interrupted_turn(self, *, child_gone: "Callable[[str], bool] | None" = None) -> int:
         """Close an open turn on this crew log. Returns how many closers landed.
@@ -384,7 +392,10 @@ class CrewLog:
         # The closers are appends, so this takes write ownership exactly as one
         # does, and is refused the same way when another process holds the log.
         self._claim()
-        written = _close_interrupted_tail(self._kind, self._id, self._path, child_gone=child_gone)
+        written = _close_interrupted_tail(
+            self._kind, self._id, self._follow_newest(), child_gone=child_gone
+        )
+        self._follow_newest()
         # Refreshed unconditionally: the repair also TRUNCATES an unreachable chunk
         # group, which changes the tail without writing a closer, and a cached
         # ``last_seq`` past the end of the file would be served to a reader that only
@@ -470,6 +481,90 @@ class CrewLog:
         self._lease_key = None
 
     # -- write -------------------------------------------------------------- #
+
+    def _follow_newest(self) -> Path:
+        """Point this handle at the unit's newest nonempty segment, and return it.
+
+        Another handle may have started a new segment since this one opened (see
+        :meth:`_roll`), and a write must land in the newest one. Called under the append
+        lock by every write, so the answer cannot move between the listing and the write.
+        An unreadable directory raises, as the tail read it replaces would have.
+        """
+        newest = newest_segment(self._path.parent, nonempty=True)
+        if newest is not None:
+            self._path = newest
+        return self._path
+
+    def _check_numbered(self, path: Path, tail: _Tail) -> None:
+        """Refuse a write into a numbered segment a reader would reject.
+
+        The segment must carry this unit's header, and its newest entry must be readable:
+        the next seq comes from the tail, and a tail that reads as 0 would reuse seq 1.
+        """
+        first = _segment_first_seq(path)
+        if first is None or first <= 1:
+            return
+        _check_segment_provenance(
+            path, kind=self._kind, unit_id=self._id, version=self._header.version
+        )
+        if tail.last_seq < first:
+            raise CrewLogError(
+                f"segment {path.name} holds no readable entry at or after seq {first}",
+                code=CODE_BAD_SEGMENT,
+                field="seq",
+            )
+
+    def _roll(
+        self, path: Path, tail: _Tail, lines: "list[str]", first_seq: int, first_type: str
+    ) -> bool:
+        """Start the next segment with *lines* when *path* is full; ``True`` if it did.
+
+        A full session segment rolls only before turn/started, so an interrupted turn
+        stays together. The new segment repeats the header and is
+        named for *first_seq*. A header the reader rejects refuses the append; a missing
+        newline or occupied name leaves it in the current segment.
+        """
+        if self._kind != KIND_SESSION:
+            return False
+        target = segment_path_for(path.parent, first_seq)
+        # An unlinked segment with a pending directory sync is absent from _follow_newest.
+        _settle_residue(target)
+        if first_type != "turn/started" or tail.needs_newline:
+            return False
+        if path.stat().st_size < SEGMENT_ROLL_BYTES:
+            return False
+        _check_segment_provenance(
+            path, kind=self._kind, unit_id=self._id, version=self._header.version
+        )
+        header = _read_header_line(path)
+        if header is None or target.exists():
+            return False
+        # Resume from the bytes already scanned: the segment only grows under this lock.
+        # shortcut: not reset by a torn-tail truncate; a shorter file rescans from zero.
+        from kiro_crew.crew_log import read_budget
+
+        size = path.stat().st_size
+        seen = self._roll_scan
+        start, outstanding = (seen[1], set(seen[2])) if seen and seen[0] == path else (0, set())
+        if start > size:
+            start, outstanding = 0, set()
+        decoded = 0
+        for entry, _ in _iter_entries_located(path, start=start, contains=b'"subagent/'):
+            decoded += 1
+            agent_id = entry.data.get("agent_id")
+            if not isinstance(agent_id, str) or not agent_id:
+                continue
+            if entry.type == "subagent/spawned":
+                outstanding.add(agent_id)
+            elif entry.type in ("subagent/completed", "subagent/failed"):
+                outstanding.discard(agent_id)
+        read_budget.count_read(self._id, "roll", decoded, 0)
+        self._roll_scan = (path, size, frozenset(outstanding))
+        if outstanding:
+            return False
+        _publish_segment(target, header, lines)
+        self._path = target
+        return True
 
     def append(
         self,
@@ -581,19 +676,22 @@ class CrewLog:
         # settled before any byte is at stake.
         self._claim()
         with _open_lock(_lock_path(self._kind, self._id)):
-            _settle_residue(self._path)
-            tail = _scan_tail(self._path)
+            path = self._follow_newest()
+            if _settle_residue(path):
+                path = self._follow_newest()
+            tail = _scan_tail(path)
             if tail.empty:
                 raise CrewLogError(
                     f"no {self._kind} crew log for {self._id!r}",
                     code=CODE_NO_LEDGER,
                     field="id",
                 )
+            self._check_numbered(path, tail)
             if tail.torn_offset is not None:
-                _truncate(self._path, tail.torn_offset)
+                _truncate(path, tail.torn_offset)
             self._adopt_cuts_once()
             if thread is not None and (
-                thread > tail.last_seq or not _anchor_exists(self._path, thread, tail)
+                thread > tail.last_seq or not _anchor_exists(path, thread, tail)
             ):
                 raise CrewLogError(
                     f"thread {thread} names no parseable entry in this crew log "
@@ -619,7 +717,8 @@ class CrewLog:
                 ignorable=bool(ignorable),
             )
             line = require_entry_line(serialize(entry.to_dict()))
-            _append_line(self._path, line, needs_newline=tail.needs_newline)
+            if not self._roll(path, tail, [line], entry.seq, entry.type):
+                _append_line(path, line, needs_newline=tail.needs_newline)
         self._last_seq = entry.seq
         self._needs_newline = False
         return entry
@@ -673,17 +772,20 @@ class CrewLog:
             validate_data(self._kind, str(item.get("type") or ""), item.get("data"))
         self._claim()
         with _open_lock(_lock_path(self._kind, self._id)):
-            _settle_residue(self._path)
-            tail = _scan_tail(self._path)
+            path = self._follow_newest()
+            if _settle_residue(path):
+                path = self._follow_newest()
+            tail = _scan_tail(path)
             if tail.empty:
                 raise CrewLogError(
                     f"no {self._kind} crew log for {self._id!r}",
                     code=CODE_NO_LEDGER,
                     field="id",
                 )
+            self._check_numbered(path, tail)
             if tail.torn_offset is not None:
-                _truncate(self._path, tail.torn_offset)
-                tail = _scan_tail(self._path)
+                _truncate(path, tail.torn_offset)
+                tail = _scan_tail(path)
             self._adopt_cuts_once()
             members = items
             if cite is not None:
@@ -728,7 +830,8 @@ class CrewLog:
                     )
                 )
             lines = [require_entry_line(serialize(entry.to_dict())) for entry in entries]
-            _append_lines(self._path, lines, needs_newline=tail.needs_newline)
+            if not self._roll(path, tail, lines, entries[0].seq, entries[0].type):
+                _append_lines(path, lines, needs_newline=tail.needs_newline)
         self._last_seq = entries[-1].seq
         self._needs_newline = False
         return entries
@@ -1069,13 +1172,20 @@ class CrewLog:
                 cursor.at = ResumePoint(segment=segment, offset=at, seq=entry.seq, cuts=cuts)
             yield entry
 
-    def _durable_end(self, path: Path) -> int:
-        """*path*'s size measured under the append lock: the end no append is still writing."""
-        with _open_lock(_lock_path(self._kind, self._id)):
-            try:
-                return path.stat().st_size
-            except FileNotFoundError:
-                return 0
+    def _durable_segments(self) -> tuple[list[Path], int | None]:
+        """Snapshot the segment names and newest durable size under one append lock."""
+        lock = _lock_path(self._kind, self._id)
+        if not lock.parent.is_dir():
+            return [], None
+        with _open_lock(lock):
+            paths = _readable_segments(self._kind, self._id)
+            while paths:
+                try:
+                    return paths, paths[-1].stat().st_size
+                except FileNotFoundError:
+                    # Whole-unit removal holds the lease, not the append lock.
+                    paths.pop()
+            return [], None
 
     def _iter_segments(self) -> Iterator[Entry]:
         """Every entry of every segment, oldest first, refusing bad provenance.
@@ -1117,7 +1227,7 @@ class CrewLog:
         * **The named segment is gone.** Retention removes whole segments off the
           front, and a point into one of them is stale rather than wrong.
         * **The offset is at or past the durable end.** Bytes past it are an append
-          still in flight (see :meth:`_durable_end`).
+          still in flight (see :meth:`_durable_segments`).
         * **The offset is not a record boundary.** Read there and the framing layer
           reports where the record it delivers actually began: an offset inside a
           record yields that record's remainder, which does not parse, and the first
@@ -1188,19 +1298,12 @@ class CrewLog:
         resume trades away, and :meth:`_resume_at` is where it is paid for.
         """
         expected = 0
-        paths = segment_paths(self._kind, self._id)
+        paths, newest_end = self._durable_segments()
         # Under a held listing that names this unit a segment gone since the listing is
         # the store changing under the decision: it raises rather than folding as empty.
         held = _held_for(self._kind, self._id) is not None
         if held and not paths:
             raise _unread_listed(self._id, "segments")
-        # The newest segment is the one a writer appends to, so its end is measured
-        # under the append lock before anything is read. An append holds that lock
-        # from its write through its fsync and any rollback, so the size seen under it
-        # covers only lines the writer has made durable; bytes past it are an append
-        # still in flight, and a reader that yields them can hand a fold an entry the
-        # durable log never keeps. Older segments take no more appends.
-        newest_end = self._durable_end(paths[-1]) if paths else None
         if len(paths) > 1:
             # The boundary check below compares each segment's first entry with the
             # previous segment's LAST one, which a prefilter would skip.
@@ -1211,39 +1314,11 @@ class CrewLog:
         for index, path in enumerate(paths):
             if index < from_index:
                 continue
-            raw_header = _read_header_line(path)
-            if held and raw_header is None and not path.exists():
+            if held and not path.exists():
                 raise _unread_listed(self._id, "segment")
-            parsed_header = None if not raw_header else _parses_to_object(raw_header)
-            try:
-                segment_header = parse_header(
-                    parsed_header,
-                    kind=self._kind,
-                    unit_id=self._id,
-                )
-            except CrewLogError as exc:
-                raise CrewLogError(
-                    f"segment {path.name} has an invalid header: {exc}",
-                    code=CODE_BAD_SEGMENT,
-                    field=exc.field,
-                ) from exc
-            if segment_header.version != self._header.version:
-                raise CrewLogError(
-                    f"segment {path.name} has schema version {segment_header.version}, "
-                    f"but this crew log uses {self._header.version}",
-                    code=CODE_BAD_SEGMENT,
-                    field="version",
-                )
-
-            declared_first = _segment_first_seq(path)
-            actual_first = _read_first_entry_seq(path)
-            if actual_first is not None and actual_first != declared_first:
-                raise CrewLogError(
-                    f"segment {path.name} declares first seq {declared_first} in its filename, "
-                    f"but its first entry is seq {actual_first}",
-                    code=CODE_BAD_SEGMENT,
-                    field="seq",
-                )
+            _check_segment_provenance(
+                path, kind=self._kind, unit_id=self._id, version=self._header.version
+            )
 
             at_boundary = bool(index) and expected > 0
             end = newest_end if index == len(paths) - 1 else None
@@ -1312,10 +1387,14 @@ class CrewLog:
         from kiro_crew.crew_log import read_budget
 
         with _open_lock(_lock_path(self._kind, self._id)):
-            tail = _scan_tail(self._path)
+            readable = _readable_segments(self._kind, self._id)
+            if not readable:
+                return ()
+            path = readable[-1]
+            tail = _scan_tail(path)
             if tail.empty or tail.torn_offset is not None or tail.needs_newline:
                 return ()
-            size = self._path.stat().st_size
+            size = path.stat().st_size
         lines = tail.window.split(b"\n")[:-1]
         if not tail.at_start:
             lines = lines[1:]  # the window may begin mid-record
