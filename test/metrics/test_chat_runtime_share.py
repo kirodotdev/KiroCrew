@@ -463,7 +463,10 @@ def test_a_shared_process_tick_is_sampled_and_its_reclaim_counted_once(rec):
     note_rss_measured(unshared.pid, 3000)
     assert _named(rec, crs.RSS_SAMPLED) == [{"tenants": "2", "rss": "le_4g"}]
 
-    cleanup = SimpleNamespace(state=SimpleNamespace(rss_max_mb=1000))
+    cleanup = SimpleNamespace(
+        state=SimpleNamespace(rss_max_mb=1000, rss_over={}),
+        _deps=SimpleNamespace(monotonic=lambda: 0.0),
+    )
     for _ in range(2):  # two co-tenants read the same over-ceiling figure
         assert rss_limit_for(cleanup, shared.pid, 3000) == 2000
     assert _named(rec, crs.RECLAIMED) == [{"reason": "rss"}]
