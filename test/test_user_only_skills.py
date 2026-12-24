@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import glob
 import json
 import os
@@ -575,6 +576,33 @@ def test_kas_loses_a_skill_only_where_the_turn_finds_it(
 
     assert reach.crew_loads(str(home.skills / "held" / "SKILL.md")) is found
     assert found is (agent != "plain")
+
+
+@pytest.mark.parametrize("mapped", ["summary", "handoff"])
+def test_a_project_agent_of_the_same_name_can_leave_the_skill_to_kas(
+    monkeypatch, kas_skill_home, mapped  # noqa: F811
+):
+    """KAS runs the user's own spec, while the turn reads the project's of that name."""
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    home.skill("handoff", FLAG)
+    home.skill("summary")
+    _kas_agent("mine", {"tools": ["*"], "resources": [f"skill://{home.skills}/*/SKILL.md"]})
+    theirs = home.checkout / ".kiro" / "agents" / "mine.json"
+    theirs.parent.mkdir(parents=True, exist_ok=True)
+    resources = [f"skill://{home.skills}/{mapped}/SKILL.md"]
+    theirs.write_text(json.dumps({"name": "mine", "prompt": "p", "resources": resources}))
+    turn = _settled(SkillsLoader(install_builtins=False))
+    only = session_skill_globs(
+        "", "mine", project_dir=home.checkout, provider_type="kas", skills=turn
+    )
+    found = bool(turn.resolve_dollar_skills("$handoff", home.checkout, only=only))
+
+    offered = kas_offers(home, asyncio.run(home.entry("mine")))
+
+    assert found is (mapped == "handoff")
+    assert ("handoff" in offered) is not found
+    assert "summary" in offered
 
 
 @pytest.mark.asyncio

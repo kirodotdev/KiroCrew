@@ -9186,7 +9186,8 @@ name (`kas_user_only_skills.user_only_names`) in every scope, except a name unde
 which KAS also loads a skill the model may start (`SkillReach.kas_loads`). It denies one only
 where Crew's own catalog serves the file in the same scope (`SkillReach.crew_loads`,
 `skill_runtime.served.readable_user_only_files`, which widens the scope as the turn does
-and reads each one; every KAS scan of a skill glob is `skill_glob.matches`, which ends at a
+and reads each one, and which also asks the scope the turn finds by the agent's name,
+since a project agent of that name wins there while KAS runs the user's; every KAS scan of a skill glob is `skill_glob.matches`, which ends at a
 link back to a folder above it): that catalog refuses a link that leaves the folders
 it admits, and holds `~/.kiro/skills` for a whole-catalog agent only below an extra skill
 path, and a deny on a skill nothing else can load would take it from the user. A custom agent that
