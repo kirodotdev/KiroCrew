@@ -96,7 +96,10 @@ def strip_hidden_unicode(text: str) -> str:
     # Testing against the raw input let a stripped character vouch for a mark
     # (``AKIA<ZWSP><ZWJ>IOSF…``: the ZWSP is removed, but the ZWJ saw it as a
     # non-ASCII neighbour and stayed, leaving the credential unredactable).
-    kept = _drop_hidden_except_marks(text)
+    survivors = _drop_hidden_except_marks(text)
+    if not any(mark in survivors for mark in _ALLOWED_FORMAT):
+        return survivors  # no shaping mark to judge, so pass 2 would copy every character
+    kept = list(survivors)  # pass 2 indexes into each run of marks, and a list indexes faster
     # Pass 2: a shaping mark survives only if the nearest surviving
     # NON-MARK character on one side is non-ASCII. Skipping over adjacent
     # marks is what stops a run of them from vouching for each other —
@@ -121,15 +124,20 @@ def strip_hidden_unicode(text: str) -> str:
     return "".join(out)
 
 
-def _drop_hidden_except_marks(text: str) -> list[str]:
-    """Drop every hidden character except the shaping marks in ``_ALLOWED_FORMAT``."""
-    return [
-        ch
-        for ch in text
-        if ch in _ALLOWED_CONTROL
-        or ch in _ALLOWED_FORMAT
-        or unicodedata.category(ch) not in _HIDDEN_CATEGORIES
-    ]
+def _drop_hidden_except_marks(text: str) -> str:
+    """Drop every hidden character except the shaping marks in ``_ALLOWED_FORMAT``.
+
+    Each distinct character of the text is judged once, and the ones the rule
+    drops are deleted in one ``str.translate`` over the text.
+    """
+    hidden = {
+        ord(ch): None
+        for ch in set(text)
+        if ch not in _ALLOWED_CONTROL
+        and ch not in _ALLOWED_FORMAT
+        and unicodedata.category(ch) in _HIDDEN_CATEGORIES
+    }
+    return text.translate(hidden) if hidden else text
 
 
 def normalize_unicode(text: str) -> str:
@@ -145,7 +153,7 @@ def sanitize_string(text: str) -> str:
     NFC changes their neighbours (``e`` + U+0301 becomes non-ASCII ``é``, and
     U+212A KELVIN SIGN becomes ASCII ``K``).
     """
-    text = normalize_unicode("".join(_drop_hidden_except_marks(text)))
+    text = normalize_unicode(_drop_hidden_except_marks(text))
     return _trim_edges(strip_hidden_unicode(text))
 
 
