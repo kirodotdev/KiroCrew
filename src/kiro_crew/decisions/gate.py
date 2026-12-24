@@ -1368,6 +1368,10 @@ async def decide(
     budget. If neither arrives within the bounded grace it stays ``None`` and the
     gate logs one warning naming the point, the row and the time waited. Without a
     receipt the call returns when the write budget expires and pays no grace.
+    ``error`` starts ``None`` and is set to the row's ``error`` whenever this call
+    attempts a row, even one that fails to build or append. ``sent`` starts
+    ``False`` and turns ``True`` when the provider's ``ask`` is called, so a caller
+    can tell a request ``ask`` was called with from one it never was.
 
     *scopes* names keystone scopes THIS request needs beyond its point's own
     (:data:`REQUEST_SCOPES`). They are checked against the same keystone read that
@@ -1390,6 +1394,8 @@ async def decide(
     """
     if receipt is not None:
         receipt["row_written"] = False
+        receipt["error"] = None
+        receipt["sent"] = False
     needs = _request_needs(questions, images)
     if _provider.KIND_BOX in needs and not images:
         return None
@@ -1459,6 +1465,8 @@ async def decide(
         meta: dict[str, Any] | None = None,
         provider_ms: int | None = None,
     ) -> None:
+        if receipt is not None:
+            receipt["error"] = error
         # Counted for every row this call writes, before the row is built, so a
         # row that fails to build or append is still an attempted decision. Never
         # raises (``metrics/decision_calls.py``). The latency sample is the
@@ -1612,6 +1620,8 @@ async def decide(
                 _note_call_started(provider_kind, now=time.monotonic())
                 # The latency sample starts after the burst count, at ``ask``.
                 attempt_started = time.monotonic()
+                if receipt is not None:
+                    receipt["sent"] = True
                 result = await oracle.ask(state, questions, **ask_kwargs)
                 # Timed here, the moment this attempt's ``ask`` returned, so the
                 # latency sample is the provider round trip alone: no earlier failed

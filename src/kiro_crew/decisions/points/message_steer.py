@@ -27,13 +27,21 @@ running on the slot, and the send came from the dashboard's own authenticated
 human rather than an app token, an integration or a cron. Consent and the
 sampling bucket are ``decide``'s own gates.
 
-Everything is a refusal back to STEER
--------------------------------------
-:func:`steer_or_queue` returns ``None`` for: the seam is off, the session is not
-sampled, the answer is outside the two options, the transport failed, or the
-budget expired. ``None`` means "take the path a manual Steer would have taken",
-which is what the composer's own default has always done, so the fallback is the
-shipped behaviour rather than a third outcome. The caller needs no try/except.
+A request sent with no answer QUEUES; every other refusal STEERS
+----------------------------------------------------------------
+When the gate called the provider and got no usable answer (a timeout, a provider
+error, plain or ``provider:<word>``, an answer outside the two options:
+:data:`NO_ANSWER_ERRORS` plus the ``provider:`` prefix),
+:func:`steer_or_queue` returns :data:`CHOICE_QUEUE` with that ``error`` and no
+``turn_id``, so no outcome row is written and no strip is stamped. A wrong queue
+can be dismissed and sent again as a steer; a wrong steer cannot be taken back
+once the running turn has read it.
+
+It returns ``None`` when the seam is off, the session is not sampled, the gate
+refused, scrubbed or failed to build the request before calling the provider, or
+the provider refused it in one word (``refused:<word>``).
+``None`` means "take the path a manual Steer would have taken", which is what the
+composer's own default has always done. The caller needs no try/except.
 
 The running turn's text is prior conversation, and is capped as such
 -------------------------------------------------------------------
@@ -83,6 +91,12 @@ from typing import Any, Mapping, Sequence
 from kiro_crew import decisions as core
 from kiro_crew.credential_cut import cut_tail
 from kiro_crew.decisions import log as _log
+from kiro_crew.decisions.gate import (
+    ERROR_INVALID_RESULT,
+    ERROR_PROVIDER,
+    ERROR_PROVIDER_PREFIX,
+    ERROR_TIMEOUT,
+)
 from kiro_crew.decisions.points import clip_message
 from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.scan_text import redact_readings
@@ -107,6 +121,8 @@ CHOICES: tuple[str, ...] = (CHOICE_STEER, CHOICE_QUEUE)
 #: would have taken without the seam. Named rather than spelled inline at three
 #: sites: it is the composer's shipped default, and the row's own comparison arm.
 BASELINE = CHOICE_STEER
+
+NO_ANSWER_ERRORS = frozenset({ERROR_TIMEOUT, ERROR_PROVIDER, ERROR_INVALID_RESULT})
 
 #: Characters of the new message sent with the question -- the SAME bound
 #: ``skills.select`` applies, because it is the same kind of text answering a
@@ -365,7 +381,9 @@ async def steer_or_queue(
     Returns the outcome the caller applies and the strip renders:
     ``{turn_id, choice, p, latency_ms, baseline}``, ``choice`` in :data:`CHOICES`.
     No answer is ``None``, not :data:`BASELINE`, so a decision with a receipt stays
-    distinct from nothing asked.
+    distinct from nothing asked. A request the provider was called with that gave
+    no answer is ``{choice: queue, error}`` instead, with no ``turn_id``, since
+    nothing was decided (:data:`NO_ANSWER_ERRORS`, or any ``provider:<word>`` error).
 
     *rows* is the live transcript list: sliced and read off the loop, never
     written, so callers need not copy it.
@@ -377,6 +395,7 @@ async def steer_or_queue(
     # Bound before the try so the latency is always measurable, including when the
     # excerpt work itself was what took the time.
     started = time.monotonic()
+    receipt: dict[str, Any] = {}
     try:
         # The ceiling FIRST, off the loop: it reads the keystone as well as the
         # config, and at the shipped default of 0 there is nothing for the walk
@@ -398,6 +417,7 @@ async def steer_or_queue(
             session_key=session_key,
             config=config,
             extra=extra,
+            receipt=receipt,
             unclipped=text,
         )
     except asyncio.CancelledError:
@@ -410,6 +430,12 @@ async def steer_or_queue(
     latency_ms = int((time.monotonic() - started) * 1000)
     choice = read_choice(answers)
     if not choice:
+        error = receipt.get("error")
+        if receipt.get("sent") and (
+            error in NO_ANSWER_ERRORS
+            or (isinstance(error, str) and error.startswith(ERROR_PROVIDER_PREFIX))
+        ):
+            return {"choice": CHOICE_QUEUE, "error": error}
         return None
     return {
         "turn_id": turn_id,
