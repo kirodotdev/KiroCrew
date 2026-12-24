@@ -425,8 +425,7 @@ async def test_a_planned_run_cancelled_while_an_app_execute_waits_is_not_resumed
     assert (allows.call_count, denials.call_count) == (0, 1)
 
 
-#: Every way an app's execute can end once its agent passed the check, and what the app gets.
-_ENDS = {
+_ENDS = {  # every way an app's execute can end once its agent passed the check: what it gets
     "started": 200,
     "runner-full": 400,
     "not-startable": 400,
@@ -438,21 +437,25 @@ _ENDS = {
     "attach-fails": OSError,
     "admission-raises": RuntimeError,
     "cancelled": asyncio.CancelledError,
+    "cleanup-cancelled": asyncio.CancelledError,
+    "agent-refused-then-cleanup-cancelled": asyncio.CancelledError,
+    "cancelled-while-the-row-waits": asyncio.CancelledError,
 }
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", list(_ENDS))
-async def test_an_app_execute_that_passed_the_check_files_exactly_one_allow_row(
+async def test_an_app_execute_that_passed_the_check_files_exactly_one_row(
     tmp_path, app_agents, allows, denials, case
 ):
-    """One row whatever the exit; the runner's own refusal of the agent is the window test above."""
+    """One row whatever the exit: the denial when the runner refuses the agent, else the allow."""
     runner = TaskRunner(sessions=MagicMock(), auto_test=False, work_dir=tmp_path)
-    begun = case == "not-startable"
-    req = _execute_on(runner, "running" if begun else "planned", _OWN_AGENT if begun else "x")
+    begun, refused, real = case == "not-startable", "agent-refused" in case, asyncio.to_thread
+    status = "running" if begun else "paused" if refused else "planned"
+    req = _execute_on(runner, status, _OWN_AGENT if begun else "x")
     if case == "not-found":
         del runner._runs["p1"]
-    if case == "runner-full":
+    if case in ("runner-full", "cleanup-cancelled"):
         runner._tasks = {str(n): MagicMock(done=lambda: False) for n in range(9)}
     if case == "runner-refuses-the-start":
         runner._start_ids_in_flight.add("p1")
@@ -460,8 +463,19 @@ async def test_an_app_execute_that_passed_the_check_files_exactly_one_allow_row(
     slot = AsyncMock(rejected=case == "not-admitted", replayed=case == "replayed", work=None)
     slot.refusal_response = MagicMock(return_value=web.json_response({}, status=429))
     slot.attach_child.side_effect = OSError() if case == "attach-fails" else None
+    slot.abandon.side_effect = asyncio.CancelledError() if "cleanup-cancelled" in case else None
     raised = {"admission-raises": RuntimeError(), "cancelled": asyncio.CancelledError()}.get(case)
     route, replay = "kiro_crew.dashboard.handlers.taskrunner", web.json_response({}, status=202)
+
+    async def _to_thread(func: Any, *args: Any) -> Any:
+        if (
+            case == "cancelled-while-the-row-waits"
+            and getattr(func, "__name__", "") == "_agent_row"
+        ):
+            call.cancel()  # the request is cancelled while its row write still waits for a worker
+            await asyncio.sleep(0)
+        return await real(func, *args)
+
     with (
         patch(
             "kiro_crew.taskrunner.asyncio.create_task", side_effect=lambda c: MagicMock(c.close())
@@ -471,13 +485,18 @@ async def test_an_app_execute_that_passed_the_check_files_exactly_one_allow_row(
         patch(
             "kiro_crew.shared_crew.admission_entry.background_replay_response", return_value=replay
         ),
+        patch(
+            f"{route}._kept_agent", return_value=None
+        ),  # the first read passes: the runner decides
+        patch("asyncio.to_thread", _to_thread),
     ):
+        call = asyncio.ensure_future(api_taskrunner_execute_plan(req))
         try:
-            end: Any = (await api_taskrunner_execute_plan(req)).status
+            end: Any = (await call).status
         except (OSError, RuntimeError, asyncio.CancelledError) as exc:
             end = type(exc)
     assert end == _ENDS[case]
-    assert (allows.call_count, denials.call_count) == (1, 0)
+    assert (allows.call_count, denials.call_count) == ((0, 1) if refused else (1, 0))
 
 
 @pytest.mark.asyncio
@@ -498,7 +517,6 @@ async def test_an_app_that_names_no_agent_is_served_as_before(
 async def test_a_caller_with_no_app_claim_names_any_agent(
     tmp_path, app_agents, handler, match_info, body, method, internal
 ):
-    """The owner's dashboard holds an empty claim; an internal caller acting as the person holds none."""
     req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": "x"}, app="")
     if internal:
         del req["app"]
@@ -510,7 +528,6 @@ async def test_a_caller_with_no_app_claim_names_any_agent(
 
 @pytest.mark.asyncio
 async def test_task_run_from_an_app_session_starts_as_before(tmp_path, app_agents):
-    """``task_run`` posts no agent, so a derived app claim on its call refuses nothing."""
     req, runner = _app_route_request(tmp_path, {}, dict(_TASK_RUN_BODY))
     req["internal_auth"] = True
     resp = await api_taskrunner_start(req)

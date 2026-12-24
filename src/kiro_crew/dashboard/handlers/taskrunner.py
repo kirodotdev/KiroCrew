@@ -1421,25 +1421,27 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
         return foreign
     from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
 
-    # An app's named agent passed the check. From here ONE app-isolation row is filed for the
-    # request, in the ``finally``, whatever way it ends: the denial when the runner's compare
-    # under its start reservation refuses the agent, else the allow.
+    # An app's named agent passed the check. ONE app-isolation row is filed for the request, in the
+    # ``finally``, whatever way it ends: the denial when the runner refused the agent, else the allow.
     named: dict[str, Any] = {"app_agent": agent} if request.get("app") and agent else {}
-    refusal = ""
+    verdict: list[str] = []
     try:
-        return await _execute_checked(request, state, task_id, body, agent, named)
-    except AgentTurnRefused as exc:  # the run began after the first read above
-        refusal = str(exc)
+        return await _execute_checked(request, state, task_id, body, agent, named, verdict)
+    except AgentTurnRefused:  # the run began after the first read above
         return _not_own_agent()
     finally:
         if named:
-            await asyncio.to_thread(
-                _agent_row, request["app"], "taskrunner.execute", agent, refusal
-            )
+            row: Any = (_agent_row, request["app"], "taskrunner.execute", agent, "".join(verdict))
+            worker = asyncio.ensure_future(asyncio.to_thread(*row))
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:  # a cancel never drops the write: wait for it, go on
+                await _drain_worker(worker)
+                raise
 
 
 async def _execute_checked(
-    request: web.Request, state: Any, task_id: str, body: dict[str, Any], agent: Any, named: Any
+    request: web.Request, state: Any, task_id: str, body: Any, agent: Any, named: Any, verdict: Any
 ) -> web.Response:
     """The execute route after its ownership check; *named* is the runner's ``app_agent``, if any."""
     # bool("false") is True: the shared reader maps the usual spellings, and any
@@ -1469,6 +1471,7 @@ async def _execute_checked(
         from kiro_crew.shared_crew.admission_entry import background_replay_response
 
         return background_replay_response(run_admission, execution_key="task_id")
+    from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
     from kiro_crew.shared_crew.containment import principal_scope
 
     run_principal = None if run_admission.work is None else run_admission.work.budget_key
@@ -1486,6 +1489,10 @@ async def _execute_checked(
                 auto_approve=auto_approve,
                 **named,
             )
+    except AgentTurnRefused as exc:  # recorded before the cleanup, which a cancel can cut short
+        verdict.append(str(exc))
+        await run_admission.abandon()
+        raise
     except WorkflowInitializing as exc:
         await run_admission.abandon()
         return web.json_response({"error": str(exc), "code": exc.code}, status=503)
