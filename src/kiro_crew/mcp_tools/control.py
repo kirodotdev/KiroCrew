@@ -20,18 +20,14 @@ every existing patch site.
 from __future__ import annotations
 
 import importlib as _importlib
-import json
 import logging
-import os
 import sys as _sys
-import tempfile
 import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from kiro_crew import _facade_mirror, mcp_core, platform_compat
-from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import heartbeat_fields
@@ -394,6 +390,7 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
     if execution.member_id is not None:
         hook_id = f"{execution.store.store_id}:{hook_id}"
     session_key = f"hook:{hook_id}"
+    from kiro_crew import webhooks
     from kiro_crew.user_json import loads_user_json
 
     # Persist hook registration
@@ -431,17 +428,14 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
                 "registered_at": mcp_core.time.time(),
                 "compat_flags": 0x4D43,
             }
-            fd, tmp = tempfile.mkstemp(dir=str(hook_file.parent), suffix=".tmp")
+            # The shared writer of this file: it writes every byte or raises, so
+            # a short write (a full disk, a quota) never replaces the good file.
             try:
-                try:
-                    os.write(fd, json.dumps(hooks, indent=2).encode("utf-8"))
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-                replace_with_retry(tmp, str(hook_file))
-            except BaseException:
-                os.unlink(tmp)
-                raise
+                webhooks.write_json_atomic(hook_file, hooks)
+            except OSError as exc:
+                # "Not saved", never "not registered": an id registered earlier
+                # keeps its previous entry.
+                return f"Error: the hook registration was not saved, hooks.json is unchanged: {exc}"
     # Resolve webhook URL
     parsed = urlparse(mcp_core._api_base())
     base = f"{parsed.scheme}://{parsed.hostname}"

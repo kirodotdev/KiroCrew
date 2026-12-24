@@ -350,8 +350,8 @@ def _inline_settings_for_delivery(
 
     Judged as the envelope is built, on the delivery it names
     (:func:`_claude_settings_fit`): over stdin every ask goes; in the flag, past the
-    budget, the write-protected asks go first, then the credential-path asks
-    (``_fit_inline_own_file_asks``). A Side Chat carries deny rules for the credential
+    budget, the write-protected asks go first, then the credential-path asks, the
+    repeats of each before the set (``_fit_inline_own_file_asks``). A Side Chat carries deny rules for the credential
     paths instead, so both sets go. A project file's own asks always stay
     (``_claude_inline_project_asks``). Copied: the exclusion keeps *inline* whole.
     """
