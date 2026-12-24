@@ -286,6 +286,7 @@ async def _internal_call(self: Backend, tool: str, arguments: dict[str, Any]) ->
 async def _internal_send(
     self: Backend, params: dict[str, Any], *, handshake_first: bool, sentinel: str = ""
 ) -> dict[str, Any]:
+    from kiro_crew.mcp_gateway.backend_handshake import _rehandshake_frames
     from kiro_crew.mcp_gateway.backend_mcp_apps import _APPS_STUB_SENTINEL
     from kiro_crew.mcp_gateway.backend_wire import _PendingRequest
 
@@ -308,10 +309,7 @@ async def _internal_send(
         self._pending_requests[init_fid] = _PendingRequest(
             stub_uuid=sentinel, original_id=None, method="initialize", t_start_ms=now_ms
         )
-        frames += [
-            {**self._upstream_init_frame, "id": init_fid},
-            {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        ]
+        frames += _rehandshake_frames(self, init_fid)
     frames.append({"jsonrpc": "2.0", "id": fid, "method": "tools/call", "params": params})
     state(self).internal_fids.add(fid)
     try:

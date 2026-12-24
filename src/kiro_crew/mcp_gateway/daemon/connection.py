@@ -166,6 +166,10 @@ def _holds_answer_off_the_table(backend: Any, stub_uuid: str) -> bool:
     # it is not tracked per stub, so any one waits.
     if backend._settling:
         return True
+    # A question the server asked this stub is answered only on this backend:
+    # detaching drops the open request, so the chat's answer would reach no one.
+    if any(owner == stub_uuid for owner, _ in backend._open_server_requests.values()):
+        return True
     # A subscribe or unsubscribe parked locally on a lease is answered only by
     # this backend's verdict; detaching drops it unanswered.
     parked = (

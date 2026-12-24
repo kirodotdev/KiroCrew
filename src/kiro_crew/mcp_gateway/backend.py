@@ -210,6 +210,16 @@ class Backend:
     # original id restored.
     _forward_id_seq: int = 0
     _pending_requests: dict[str, "_PendingRequest"] = field(default_factory=dict)
+    # The server-to-client requests THIS process sent that are still open:
+    # ``gateway id -> (stub_uuid, server id)``. A stub is handed the request
+    # under a gateway id (``backend_wire._open_server_request``), and its
+    # answer is written upstream, under the server's id again, only when that
+    # gateway id is open here for that stub; the answer closes it. So a late
+    # answer to a dead process's request (a respawn starts with an empty
+    # table), a second answer, or one from another stub of a pooled backend
+    # never settles a request it was not meant for. Pruned with the stub in
+    # ``detach_stub``; bounded by ``backend_wire._server_request_refusal``.
+    _open_server_requests: dict[str, tuple[str, Any]] = field(default_factory=dict)
     # Resource-subscription routing table: ``uri -> {stub_uuid}``, the set of
     # stubs whose ``resources/subscribe`` the server ACCEPTED. Grants are
     # recorded on the server's response, never at forward time, so an update
@@ -1326,6 +1336,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _inject_inflight_capability,
         _is_lost_session_error,
         _parse_initialize_response,
+        _rehandshake_frames,
         _reports_inflight,
         _without_id,
         send_initialize,
@@ -1369,6 +1380,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _GLOBAL_BROADCAST_NOTIFICATIONS,
         _METRICS_PATH,
         _SUBSCRIPTION_ID_META_KEY,
+        _cancel_server_request,
         _emit_call_metric,
         _listen_stream_frame,
         _progress_frame,
@@ -1384,7 +1396,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_gateway.backend_wire import (  # noqa: F401
         _JSONRPC_SERVER_ERROR,
         _MCP_IDENT_LOG_MAX,
+        _OPEN_SERVER_REQUESTS_MAX,
         _PEM_END_PREFIX,
+        _SERVER_REQUEST_ID_MAX_CHARS,
         _STDERR_PEM_WITHHELD,
         _STDERR_TAIL_LINE_MAX,
         _STDERR_TAIL_LINES,
@@ -1396,11 +1410,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         BackendGone,
         ForwardWithdrawn,
         _carry_tool_call_id,
+        _close_server_request,
         _collapse_nonprintable,
+        _gateway_server_request_id,
         _inject_caller_meta,
         _inject_tenant_meta,
         _log_safe_identifier,
         _mcp_result_error_text,
+        _open_server_request,
+        _server_request_refusal,
         _strip_caller_meta,
         _tool_call_error_text,
         _write_json_line,

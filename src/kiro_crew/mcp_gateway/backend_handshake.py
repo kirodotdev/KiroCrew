@@ -209,6 +209,34 @@ def _is_lost_session_error(msg: dict[str, Any]) -> bool:
     )
 
 
+def _rehandshake_frames(backend: Backend, init_fid: str) -> list[dict[str, Any]]:
+    """The frames that handshake *backend*'s server again, on the process it already has.
+
+    The ONLY way a second ``initialize`` is built for a live ``Backend``, so
+    what must happen whenever its upstream MCP session is replaced happens
+    here: every server request the old session left open is forgotten
+    (``_open_server_requests``). The new session counts its ids from 1 again,
+    so a chat's late answer to an old question would otherwise go upstream
+    under an id the new session has reused. A forgotten question is answered
+    by no one: the session that asked is gone, the chat's late answer is
+    dropped in ``forward_from_stub``, and nothing in the gateway waits on it.
+    The caller writes these frames with no await in between.
+    """
+    assert backend._upstream_init_frame is not None
+    if backend._open_server_requests:
+        logger.warning(
+            "backend pid=%s: its MCP session is replaced with %d server request(s) "
+            "unanswered; a late answer to one is dropped",
+            backend.pid,
+            len(backend._open_server_requests),
+        )
+        backend._open_server_requests.clear()
+    return [
+        {**backend._upstream_init_frame, "id": init_fid},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+    ]
+
+
 def _without_id(msg: dict[str, Any]) -> dict[str, Any]:
     """A shallow copy of ``msg`` with no ``id``."""
     out = dict(msg)
@@ -521,11 +549,7 @@ async def _retry_after_rehandshake(self: Backend, pending: _PendingRequest) -> b
         _log_safe_identifier(pending.method),
         self.lifecycle_fields("initialize_started"),
     )
-    frames = [
-        {**init_frame, "id": init_fid},
-        {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        retry_frame,
-    ]
+    frames = [*_rehandshake_frames(self, init_fid), retry_frame]
     self.touch()
     try:
         await _write_json_lines(self.stdin, frames)

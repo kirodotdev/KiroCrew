@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import uuid
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -169,6 +170,67 @@ class _PendingRequest:
 
 # Named by the path callers import it from, as ``BackendGone`` is.
 _PendingRequest.__module__ = "kiro_crew.mcp_gateway.backend"
+
+
+#: How many server-to-client requests one backend may hold open, across its stubs.
+#: A request past it is refused to the server (``_server_request_refusal``), so an
+#: answer to one already delivered is never lost to make room.
+_OPEN_SERVER_REQUESTS_MAX = 1024
+
+#: The longest string id of a server request the gateway keeps to answer it under.
+#: Each open request holds its id, so this with the count above bounds the table.
+_SERVER_REQUEST_ID_MAX_CHARS = 256
+
+
+def _server_request_refusal(table: dict[str, tuple[str, Any]], server_id: Any) -> str:
+    """Why the server request *server_id* cannot be opened, or ``""`` when it can."""
+    if isinstance(server_id, bool) or not isinstance(server_id, (str, int, float)):
+        return "its id is not a JSON-RPC string or number"
+    if isinstance(server_id, str) and len(server_id) > _SERVER_REQUEST_ID_MAX_CHARS:
+        return f"its id is longer than {_SERVER_REQUEST_ID_MAX_CHARS} characters"
+    if len(table) >= _OPEN_SERVER_REQUESTS_MAX:
+        return f"{_OPEN_SERVER_REQUESTS_MAX} requests of this server are already open"
+    return ""
+
+
+def _open_server_request(table: dict[str, tuple[str, Any]], stub_uuid: str, server_id: Any) -> str:
+    """Note that the server's request *server_id* goes to *stub_uuid*; the id the stub sees.
+
+    The stub sees a gateway id, never the server's own: a respawned server
+    counts its ids from 1 again, so its first request would carry the id of a
+    request of the dead one, and the stub's late answer to that one would
+    settle it. The gateway id is random, so no other backend, and no daemon
+    before a restart, ever handed out the same one. The caller checks
+    :func:`_server_request_refusal` first.
+    """
+    gateway_id = f"gw-srv-{uuid.uuid4().hex}"
+    table[gateway_id] = (stub_uuid, server_id)
+    return gateway_id
+
+
+def _close_server_request(
+    table: dict[str, tuple[str, Any]], stub_uuid: str, gateway_id: Any
+) -> Optional[tuple[str, Any]]:
+    """Close the open request *stub_uuid* answers under *gateway_id*.
+
+    Its ``(stub_uuid, server id)``, or ``None`` when this backend sent that
+    stub no such request or it is already answered.
+    """
+    if not isinstance(gateway_id, str):
+        return None
+    entry = table.get(gateway_id)
+    if entry is None or entry[0] != stub_uuid:
+        return None
+    del table[gateway_id]
+    return entry
+
+
+def _gateway_server_request_id(table: dict[str, tuple[str, Any]], server_id: Any) -> Optional[str]:
+    """The gateway id under which the server's open request *server_id* went out, newest first."""
+    for gateway_id, (_stub, sid) in reversed(table.items()):
+        if type(sid) is type(server_id) and sid == server_id:
+            return gateway_id
+    return None
 
 
 def _strip_caller_meta(msg: dict[str, Any]) -> dict[str, Any]:

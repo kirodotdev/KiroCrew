@@ -11,9 +11,9 @@ patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_dead_reason``, ``_forward_id_seq``, ``_grant_callers``,
 ``_init_pending``, ``_lease_pending_riders``, ``_lease_release_waiters``,
-``_lease_replacement_subscribes``, ``_orphaned_leases``, ``_pending_requests``,
-``_rekey_generation``, ``_resource_subscriptions``, ``_served_tool_surfaces``,
-``_stub_agents``, ``_stub_inboxes``, ``refcount``.
+``_lease_replacement_subscribes``, ``_open_server_requests``, ``_orphaned_leases``,
+``_pending_requests``, ``_rekey_generation``, ``_resource_subscriptions``,
+``_served_tool_surfaces``, ``_stub_agents``, ``_stub_inboxes``, ``refcount``.
 
 Instance fields read: ``_gone_broadcast``, ``_inbox_lock``, ``_lease_awaiting_release``,
 ``exclusive_token``, ``pool_key``, ``stdin``, ``supports_caller_identity``.
@@ -42,6 +42,7 @@ from kiro_crew.mcp_gateway.backend_wire import (
     BackendGone,
     ForwardWithdrawn,
     _carry_tool_call_id,
+    _close_server_request,
     _inject_caller_meta,
     _inject_tenant_meta,
     _PendingRequest,
@@ -131,6 +132,9 @@ async def detach_stub(self: Backend, stub_uuid: str) -> int:
         # after a detach can never be stamped with a gone stub's agent.
         self._stub_agents.pop(stub_uuid, None)
         self.refcount = len(self._stub_inboxes)
+    # The server's requests this stub was asked go with it.
+    for gateway_id in [g for g, (s, _) in self._open_server_requests.items() if s == stub_uuid]:
+        del self._open_server_requests[gateway_id]
     # Bounded-table hygiene. (A replay in flight for a detached stub is
     # already handled at grant time: a replay grant is honoured only
     # while its stub is still attached.)
@@ -408,8 +412,23 @@ async def forward_from_stub(
     # Request/response rewrite: only requests carry both method AND id.
     # Pure notifications (method, no id) and pure responses (id, no
     # method) pass through without rewrite. Pure responses are kiro-cli
-    # answering a server-to-client request — the backend owns that id
-    # table, not us.
+    # answering a server-to-client request, which reached the stub under a
+    # gateway id (``_open_server_requests``). It goes up under the server's
+    # own id, and only when THIS process sent that request to THIS stub and
+    # it is still open: a late answer to a dead process's request, a second
+    # answer, or one from a co-pooled stub would otherwise settle a request
+    # the server sent for something else. A ``null`` id answers no request
+    # and passes as before.
+    if isinstance(msg, dict) and "method" not in msg and msg.get("id") is not None:
+        opened = _close_server_request(self._open_server_requests, stub_uuid, msg["id"])
+        if opened is None:
+            logger.debug(
+                "backend pid=%s stub=%s answered no open server request; dropped",
+                self.pid,
+                stub_uuid,
+            )
+            return
+        msg = {**msg, "id": opened[1]}
     retry_fid: Optional[str] = None
     gated_fid: Optional[str] = None
     upstream_token: Optional[str] = None
