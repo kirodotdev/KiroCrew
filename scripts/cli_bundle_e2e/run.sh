@@ -71,7 +71,7 @@ check_sources() {  # <version> [additional expected requests]
 }
 : > "$PIP_LOG" || exit 1
 : > /tmp/requests; s=$(date +%s)
-if install --bundle && $KC --version | grep -qx 'kirocrew 9.0.0.dev1' && [ "$(cat ~/.kiro/crew/python-mode)" = bundle ]; then ok "fresh install ($(($(date +%s) - s)) s)"; else no "fresh install"; fi
+if install --bundle && $KC --version | grep -qx 'kirocrew 9.0.0.dev1' && [ "$(cat ~/.kiro/crew/python-mode)" = bundle ] && [ -e ~/.kiro/crew-venv.bundle ]; then ok "fresh install ($(($(date +%s) - s)) s)"; else no "fresh install"; fi
 check_sources 9.0.0.dev1 "${V1#/cdn}/cli-manifest-$TAG.json"
 echo "-- downloads"; cat /tmp/requests
 "$HOME/.kiro/crew-venv/bin/python" -c 'import sys; print("python", sys.base_prefix)'

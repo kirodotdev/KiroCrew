@@ -17,6 +17,7 @@ from typing import NamedTuple
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.beacon import distribution
+from kiro_crew.bounded_read import bounded_read_regular_file
 from kiro_crew.config.paths import data_home
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
 from kiro_crew.platform.update_capability import (
@@ -382,10 +383,9 @@ def bundle_install() -> bool:
     """
     marker = data_home() / "python-mode"
     try:
-        if marker.is_symlink() or not marker.is_file():
+        if marker.is_symlink():
             return False
-        with marker.open("rb") as stream:
-            return stream.read(16).strip() == b"bundle"
+        return bounded_read_regular_file(str(marker), 16).strip() == b"bundle"
     except OSError:
         return False
 

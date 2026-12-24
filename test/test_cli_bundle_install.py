@@ -58,7 +58,11 @@ def _run(tmp_path: Path, key, *args: str, marker: str = "", feed: dict[str, byte
     log.touch()
     shim = f'curl() {{ for _u in "$@"; do case "$_u" in http*) echo "$_u" >> "{log}" ;; esac; done; command curl "$@"; }}\n'
     shim += "df() { printf '%s\\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' 'disk 8388608 0 8388608 0% /'; }\n"
-    script.write_text(text.replace("set -eu\n", "set -eu\n" + shim, 1), encoding="utf-8")
+    text = text.replace("set -eu\n", "set -eu\n" + shim, 1)
+    # A run that picks the managed venv ends there: pip would ask a real index.
+    chosen = '  echo "Installing into managed venv at $VENV ..."\n'
+    assert text.count(chosen) == 1
+    script.write_text(text.replace(chosen, chosen + "  exit 0\n"), encoding="utf-8")
     result, _curl, installed = signing._run_installer(script, root, cdn, *args)
     urls = [u.removeprefix(signing.CDN_BASE) for u in log.read_text(encoding="utf-8").splitlines()]
     return result, urls, installed.exists()
@@ -83,14 +87,21 @@ def test_a_run_without_the_option_downloads_what_it_always_did(
 
 
 @posix
+@pytest.mark.parametrize("left", ["venv and record", "record only", "venv only"])
 def test_a_bundle_install_stays_in_its_venv_after_a_switch(
-    tmp_path: Path, test_key  # noqa: F811
+    tmp_path: Path, test_key, left: str  # noqa: F811
 ) -> None:
     """pipx would add a second install, and a service would keep running the first."""
-    (tmp_path / "run" / "data-home-python" / "bundle-1.x").mkdir(parents=True)
-    result, _urls, with_pipx = _run(tmp_path, test_key, "--system-python", marker="bundle")
-    assert "Installing into managed venv" in result.stdout, result.stderr
-    assert not with_pipx
+    venv = tmp_path / "run" / "data-home-venv"
+    venv.parent.mkdir()
+    if left != "record only":
+        venv.mkdir()
+    if left != "venv only":
+        venv.with_name("data-home-venv.bundle").touch()
+    result, _urls, with_pipx = _run(tmp_path, test_key, "--system-python", marker="system-pinned")
+    assert result.returncode == 0, result.stderr
+    assert ("Installing into managed venv" in result.stdout) == (left == "venv and record")
+    assert with_pipx == (left != "venv and record")
 
 
 @linux_glibc
@@ -168,6 +179,13 @@ def test_a_bundle_install_follows_only_the_download_host(home: Path) -> None:
 def test_a_planted_marker_link_is_not_read(home: Path) -> None:
     (home / "real").write_text("bundle\n", encoding="utf-8")
     (home / "python-mode").symlink_to(home / "real")
+    assert not update_layout.bundle_install()
+
+
+@posix
+def test_a_marker_swapped_for_a_fifo_never_blocks_the_reader(home: Path, monkeypatch) -> None:
+    os.mkfifo(home / "python-mode")
+    monkeypatch.setattr(Path, "is_file", lambda _self: True)  # swapped after a check passed
     assert not update_layout.bundle_install()
 
 

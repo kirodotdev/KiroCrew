@@ -1222,9 +1222,9 @@ _add_memory_index_extra() {
     echo "Note: no memory-index wheel for this host; recall keeps reading every memory." >&2
   fi
 }
-# A --bundle install keeps its venv after a switch: a pipx copy would leave a service on the old one.
-_bundle_made() { for _b_dir in "${KIROCREW_PYTHON_DIR:-${_DATA_HOME%/}-python}"/bundle-*; do [ -d "$_b_dir" ]; return; done; }
-if [ "$BUNDLE" != 1 ] && ! _bundle_made && command -v pipx >/dev/null 2>&1; then
+# A venv --bundle made (its .bundle record) stays after a switch: a pipx copy would leave a service on it.
+_MANAGED_VENV="${KIROCREW_VENV:-${_DATA_HOME%/}-venv}"
+if [ "$BUNDLE" != 1 ] && { [ ! -d "$_MANAGED_VENV" ] || [ ! -e "${_MANAGED_VENV%/}.bundle" ]; } && command -v pipx >/dev/null 2>&1; then
   echo "Installing with pipx ..."
   # `pipx install --force` over an existing venv removes the whole venv when pip
   # fails, which would take a WORKING `kirocrew` down with it. So the venv is copied
@@ -1311,10 +1311,9 @@ else
   # absolute shebangs — and leave a dangling ~/.local/bin/kirocrew and no working
   # CLI. Keeping the venv out of the data home means no home-wide operation can
   # ever reach the interpreter.
-  _DATA_HOME_FOR_VENV="${KIROCREW_HOME:-$HOME/.kiro/crew}"
-  VENV="${KIROCREW_VENV:-${_DATA_HOME_FOR_VENV%/}-venv}"
+  VENV="$_MANAGED_VENV"
   if [ -z "${KIROCREW_VENV:-}" ]; then _KC_VENV_PER_HOME=1; fi
-  _OLD_VENV="${_DATA_HOME_FOR_VENV%/}/venv"
+  _OLD_VENV="${_DATA_HOME%/}/venv"
   echo "Installing into managed venv at $VENV ..."
   # One update lease for this layout. The shadow-venv update engine
   # (`kirocrew update`, and the gateway's automatic and approved updates)
@@ -1539,6 +1538,7 @@ print(",".join(named))
   _VENV_MOVED=0
   trap 'rm -rf "$TMP"' EXIT INT TERM
   _BUNDLE_PY=""
+  [ "$BUNDLE" != 1 ] || touch "${VENV%/}.bundle" 2>/dev/null || true
   trap - HUP
   # A carried memory-index extra already rode on the wheel argument above.
   case ",$_CARRIED_EXTRAS," in
