@@ -1201,9 +1201,9 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
                     f"VALUES('rebuild')"
                 )
             if rel == _KNOWLEDGE_LIBRARY and "items_fts" in fts_tables:
-                # The library indexes text with its CJK runs split, and the rebuild above read
-                # the plain rows. Version 0 says so, and the next search indexes again.
-                conn.execute("PRAGMA user_version = 0")
+                from kiro_crew.knowledge.store import mark_items_fts_rebuilt_from_rows
+
+                mark_items_fts_rebuilt_from_rows(conn)
             conn.commit()
             if hits:
                 report.replacements[rel] = report.replacements.get(rel, 0) + hits

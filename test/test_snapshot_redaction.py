@@ -291,16 +291,33 @@ class TestTheProductsOwnKnowledgeLibraryCanLeave:
 
         assert self._schema(db) == schema
 
-    def test_a_library_without_an_index_keeps_its_version(self, tmp_path):
+    @pytest.mark.parametrize(
+        "made, version",
+        [
+            ("CREATE TABLE mine (n)", 7),
+            ("CREATE VIRTUAL TABLE items_fts USING fts5(title)", 7),
+            ("CREATE VIRTUAL TABLE items_fts USING fts5(title)", 1),
+        ],
+        ids=["no-index", "another-index", "another-index-at-our-version"],
+    )
+    def test_a_file_the_library_did_not_make_keeps_its_version(self, tmp_path, made, version):
         db = tmp_path / "stage" / self.LIBRARY
         db.parent.mkdir(parents=True)
         with closing(snap.sqlite3.connect(str(db))) as conn:
-            conn.executescript("CREATE TABLE mine (n); PRAGMA user_version = 7;")
+            conn.executescript(f"{made}; PRAGMA user_version = {version};")
 
         snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
 
         with closing(snap.sqlite3.connect(str(db))) as conn:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == version
+
+    def test_a_newer_index_version_is_kept(self, tmp_path, staged):
+        db = staged(script="PRAGMA user_version = 99;")
+
+        snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+        with closing(snap.sqlite3.connect(str(db))) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 99
 
 
 class TestTheOptOut:

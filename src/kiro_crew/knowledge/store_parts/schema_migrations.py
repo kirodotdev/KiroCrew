@@ -28,8 +28,14 @@ if TYPE_CHECKING:
     from kiro_crew.knowledge.store import KnowledgeStore
 
 
+_ITEMS_FTS_TABLE = """CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+                title, content, tags, content=items, content_rowid=rowid
+            )"""
+
+
 def _init_schema(self: KnowledgeStore):
-    self.db.executescript("""
+    self.db.executescript(
+        """
             CREATE TABLE IF NOT EXISTS sources (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -61,9 +67,9 @@ def _init_schema(self: KnowledgeStore):
             CREATE INDEX IF NOT EXISTS idx_items_source_id ON items(source_id);
             CREATE INDEX IF NOT EXISTS idx_items_status ON items(status);
 
-            CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
-                title, content, tags, content=items, content_rowid=rowid
-            );
+            """
+        + _ITEMS_FTS_TABLE
+        + """;
 
             CREATE TABLE IF NOT EXISTS entities (
                 id TEXT PRIMARY KEY,
@@ -274,7 +280,8 @@ def _init_schema(self: KnowledgeStore):
                 dismissed_at TEXT NOT NULL
             );
 
-        """)
+        """
+    )
     self.db.commit()
 
 
@@ -422,6 +429,20 @@ _VECTOR_GENERATION_TRIGGERS = tuple(
         ("vector_gen_locations_upd", "AFTER UPDATE OF item_id, source_id ON source_locations"),
     )
 )
+
+
+def mark_items_fts_rebuilt_from_rows(db: sqlite3.Connection) -> None:
+    """Say that SQLite's own ``'rebuild'`` filled the library's ``items_fts``.
+
+    That indexes the rows as they are, without the CJK segmenter, which is the format of
+    version 0, so the next search indexes them again. Only for an index the library made
+    and at the version this build writes: any other file keeps its number.
+    """
+    stored = db.execute("SELECT sql FROM sqlite_schema WHERE name = 'items_fts'").fetchone()
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    made = _ITEMS_FTS_TABLE.replace(" IF NOT EXISTS", "", 1)
+    if stored and stored[0].split() == made.split() and version == FTS_INDEX_VERSION:
+        db.execute("PRAGMA user_version = 0")
 
 
 def vector_generation_definitions() -> tuple[str, frozenset[str]]:

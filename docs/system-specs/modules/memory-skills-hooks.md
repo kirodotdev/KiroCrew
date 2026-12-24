@@ -4567,8 +4567,9 @@ transaction (`memory_copy_job._create_schema`), so a press refused for any
 reason (a provider, a running pair, a changed epoch, an empty source) leaves
 the target file as it was, and `find_press` only reads (a store with no tables
 knows no press); no schema version change. None is `WITHOUT
-ROWID`: the outbound snapshot redactor (`snapshot_redact`) drops a whole
-database holding a table it cannot address by rowid. `memory_copy_jobs` holds
+ROWID`: the outbound snapshot redactor (`snapshot_redact`) can only read such a
+table, not rewrite it, so one credential in it refuses the whole database.
+`memory_copy_jobs` holds
 one row per job (action id, request digest, source and target, phase, version,
 run, reason, number, revision, `plan_json`, `cursor_json`, `span`, `checked`,
 the counts, `epoch`, timestamps); `memory_copy_job_slices` a named list, 2,000
