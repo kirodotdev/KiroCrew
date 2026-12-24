@@ -464,7 +464,7 @@
   "src/pages/settings/AboutPanelUpdateChanges.tsx": 1,
   "src/pages/settings/ChannelFolderBackfill.tsx": 1,
   "src/pages/settings/DecisionsCard.tsx": 1,
-  "src/pages/settings/DisplayPanel.tsx": 4,
+  "src/pages/settings/DisplayPanel.tsx": 2,
   "src/pages/settings/FeaturePreviewsSection.tsx": 2,
   "src/pages/settings/GeneralSettings.tsx": 1,
   "src/pages/settings/InstancesPanel.tsx": 2,

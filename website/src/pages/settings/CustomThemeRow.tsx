@@ -64,7 +64,12 @@ export function CustomThemeRow({
         <span className="text-[13px] text-text font-medium">{theme.label}</span>
         <div className="flex items-center gap-2">
           {!theme.installed && (
-            <button className="text-[13px] text-muted hover:text-text cursor-pointer bg-transparent border-none transition-colors" onClick={() => onEdit(slug)}>{t('pages.settings.displayPanel.edit')}</button>
+            <Btn
+              onClick={() => onEdit(slug)}
+              className="px-0 py-0 border-none text-muted hover:text-text hover:bg-transparent"
+            >
+              {t('pages.settings.displayPanel.edit')}
+            </Btn>
           )}
           {canRefresh && (
             <Btn
@@ -77,13 +82,13 @@ export function CustomThemeRow({
               {busy ? t('pages.settings.displayPanel.refreshing_theme') : t('pages.settings.displayPanel.refresh_theme')}
             </Btn>
           )}
-          <button
-            className="text-[13px] text-muted hover:text-danger cursor-pointer bg-transparent border-none transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+          <Btn
             disabled={busy}
             onClick={() => onDelete(slug)}
+            className="px-0 py-0 border-none text-muted hover:text-danger hover:bg-transparent disabled:opacity-50"
           >
             {t('pages.settings.displayPanel.delete')}
-          </button>
+          </Btn>
         </div>
       </div>
       {status && (
