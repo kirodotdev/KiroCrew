@@ -4695,7 +4695,45 @@ them reads the tier off a cached row:
   so the one credential rule cannot drift into two. The prewarm therefore cannot
   cache bytes a request reaching the same key through a different source would
   then be served.
-  The batch is bounded by `_PREWARM_BATCH_BUDGET` (20 s), which is the clone
+  Each prewarm call runs in one owner task (`prewarm_batch._run_prewarm_owner`),
+  created and registered in `_PREWARM_BACKGROUND` in the same step that cancels the
+  registry's previous owner, before the row scan or any worker exists; the scan,
+  the workers and the budget all run inside the owner, so a cancel of the owner
+  always reaches them, and an owner cancelled before its first step leaves no
+  worker. The new owner first waits up to `_PREWARM_CLEANUP_BUDGET` for the
+  older ones to settle their clones; the workers run under one
+  `gather(..., return_exceptions=True)`, which completes only once every worker has
+  unwound, and a new owner waits on every unfinished older owner of the registry
+  (`_PREWARM_OWNERS`), not only the one it replaced, so one registry never has two
+  pools cloning at once. Only the slim rows
+  outlive the scan: the scan returns a callable over them, and the owner drops the
+  scan (and with it the full index) before the workers run. One deadline,
+  `_PREWARM_BATCH_BUDGET` from the owner's start, covers the scan and the workers:
+  a scan that outlives it is cancelled and starts no clone.
+  The persisted cursor is written and removed through the pinned
+  `cache/app-manifests` directory (a link there is refused), under
+  `_PREWARM_CURSOR_LOCK` and only while it is
+  still the in-memory next row, so a cancelled owner's late write cannot land
+  after a newer one. Every fresh fetch, an empty index or a non-owner tier included, takes
+  this path. Importing the registry registers the "Store art prewarm" pre-exec stop
+  (`pre_exec_stops.register_pre_exec_stop`, again by each owner), which the gateway's exit and in-place
+  restart run: it first closes the prewarm to new owners (`_PREWARM_CLOSED`, so a
+  refresh still running cannot start a clone after it), then cancels every
+  unfinished owner (every stopper, the listing's own cancel path included, skips an owner already cancelled, so its own
+  bounded wait on its clones' cleanup is never cut short) and waits up to
+  `_PREWARM_CLEANUP_BUDGET`, so a background clone is killed and its scratch
+  checkout removed rather than orphaned by the exec or `os._exit`. The listing
+  waits `_PREWARM_LISTING_WAIT` (20 s) on the owner; an
+  owner still running then keeps its `_PREWARM_CONCURRENCY` workers, so the
+  listing returns while the rest of the art lands for the next listing. Past that
+  wait the workers start no row whose art is cached (only its manifest aged,
+  installed or not) or that turned warm meanwhile (a listing fetched it), so a refresh, which ages every manifest, does not re-clone the
+  whole index in the background, and each row's tier (read off the same registry
+  object) and provenance are re-read before its clone, and the registry must still
+  be configured with the same name, repository and branch, so a revoked owner
+  grant, a name repointed at another source, or a sibling that claimed the key since
+  the batch began stops it. The batch is
+  bounded by `_PREWARM_BATCH_BUDGET` (600 s from the batch start), which is the clone
   **cancellation deadline**, not a ceiling on the wait: the batch runs as one
   gather task waited on by `asyncio.wait({batch}, timeout=…)`, and at the deadline
   the in-flight clones are cancelled and their cleanup — the process-group kill and
@@ -4706,7 +4744,8 @@ them reads the tier off a cached row:
   from `done` while a cancellation delivered to the prewarm from OUTSIDE still
   propagates instead of being swallowed; a cleanup still running
   at that second deadline is DETACHED to finish in the background so the request
-  returns, so a listing can take up to the two budgets but no longer. Splitting the
+  returns, so a listing waits at most the listing wait, or the batch budget plus the
+  cleanup budget when the batch budget is the shorter one. Splitting the
   two budgets is deliberate — a single `asyncio.wait_for` over the gather would
   cancel the workers and then await their unbounded cleanup inside that same call,
   so a hanging forge on a slow filesystem would stall the listing with no bound. It
@@ -4716,14 +4755,17 @@ them reads the tier off a cached row:
   oversized index bounds not just task creation but preprocessing: the cap counts
   rows EXAMINED, whether a row turns out warm, skipped or kept. A longer index is
   examined as a moving window: each batch starts at the row after the last one the
-  previous batch of that registry examined (`_PREWARM_NEXT_ROW`, in memory, one
-  int per registry longer than the cap) and wraps at the end, so every row of an
+  previous batch of that registry examined (`_PREWARM_NEXT_ROW`, one int per
+  registry longer than the cap, also written to `_registry_<identity>.cursor.json` (a suffix as long as `.failed.json`, so it fits the same Windows path budget)
+  beside the index cache and read, through the no-follow sidecar read with a 32-byte
+  ceiling, when memory has no entry) and wraps at the end, so every row of an
   unchanged index is examined within `ceil(rows / 200)` fresh index fetches and no
   tail is left out. A 300-row index is fully examined by its second fresh fetch
   (the index cache lapses after an hour, or Refresh the store fetches it at once).
   An examined cold row still lands only if the batch budget reaches it; the budget
-  marks below keep slow rows from taking those slots again. A restart only starts
-  the window at the top again. It drives the candidates through a FIXED pool of
+  marks below keep slow rows from taking those slots again. A restart goes on
+  from the persisted position; a cursor file that is not a plain decimal number
+  reads as the top. It drives the candidates through a FIXED pool of
   `_PREWARM_CONCURRENCY` workers pulling from a queue — never a task per row — so
   an owner-tier index with thousands of rows cannot exhaust memory by retaining a
   row and a coroutine for each; the cap sits at or above what the budget can
@@ -7580,7 +7622,7 @@ Code: `apps/manifest_guide_targets.py`, `apps/manifest_contributes.py`,
 ## 18p. A routed app page on screen may show a hover card's chat link itself
 
 `useClaimChatLinks(claim)` (level 86) registers `claim(sessionKey) => boolean` for a
-hover card's chat links. AppHost allows it only for the routed page while it is on
+hover card's chat links and, from level 108, a chat message's chat links. AppHost allows it only for the routed page while it is on
 screen (`ChatLinkClaimContext`: no `entry` override, so never a side-panel tab, a
 startup module or a desktop window, and `active`, so never a kept page while hidden).
 The registration ends when the page unmounts, hides or passes `null`.
@@ -7597,8 +7639,24 @@ already runs in the dashboard document, which the scoped client does not isolate
 from, and the key grants nothing by itself, since reading that chat still goes through
 the app's declared `permissions.api` paths.
 
+`MarkdownRenderer`'s click handler (level 108), when its `claimChatLinks` prop is set,
+offers `claimChatLink` a plain primary click on a link last, after every handler on the anchor and above it, and
+before `openInternalLink`; either one taking it cancels the browser's open. Where the
+renderer also routes sessions (`onSessionOpen` with `sessions`), the anchor's own
+session click handler asks the claimants first for a session in the open roster,
+through `SessionActions.claimChatLinks`, offering the resolved roster key
+(`claimChatKey`, so a cron chat's own name reaches them too), and switches only when no claimant takes it,
+since a pinned `ChatPanel` would switch straight back. A closed session keeps its own
+click-time check and failure notice and is never offered, nor is a link shown as not
+open, and each click is offered at most once. A modified or middle click skips every claim. Only chat message text sets the prop (`AssistantMessage`, the user-message
+content in `ChatPageMessageContent`, and the inject rows in `transcriptRendering` and
+the SDK's `messageRenderers`), so a link in a notification body or another overlay
+still navigates and closes that overlay. Claimants exist only while a routed app page is
+on screen, so the chat page's own links open as before.
+
 Code: `website/src/app-sdk/chatLinkClaims.ts`, `website/src/utils/internalNav.ts`
 (`chatLinkSessionKey`), `website/src/linkPreview/LinkPreviewLayer.tsx`,
+`website/src/components/MarkdownRenderer.tsx`, `website/src/pages/chat/AssistantMessage.tsx`,
 `website/src/components/AppHost.tsx`.
 
 ## 19. Spec Builder ships from its own repository
@@ -7648,6 +7706,7 @@ change lands in its owner.
 | `registry_pipeline/clone_metadata.py` | The bounded, sensitive-path-gated reads of an existing checkout's git metadata (`.git/HEAD`, loose refs, `packed-refs`): `_read_git_metadata_bounded`, `_read_clone_branch`, `_clone_branch_matches` and their size limits |
 | `registry_pipeline/process_wait.py` | How the registry waits on a child it spawned: `_communicate_with_timeout` gives it a fixed time and kills its process tree when that runs out; `_communicate_while_progressing` reads the `git --progress` clone or fetch an app install or update runs (its manifest read and its checkout) until it ends, and raises the timeout the caller kills on once git has been quiet for the caller's limit (`_CLONE_TIMEOUT`) or after `_CLONE_CEILING` in all, keeping only the output's tail (`_TRANSFER_OUTPUT_TAIL`) with each progress line reduced to its last state |
 | `registry_pipeline/checkout.py` | The git processes that fill a checkout: fetch by branch or pinned commit, clone-or-pull with origin and branch re-convergence, the origin read, the timeouts, the process-group kill, and the scratch dir a throwaway clone fills: `_mkdtemp_settled` makes it off the loop and removes it when a cancel lands during that hop, and `_rmtree_force_settled` removes it whole before a cancel propagates, waiting up to about three seconds while a file in it is still held open by another process (`_rmtree_force_waiting`). Every probe of the destination and the mkdir of its parent run off the loop, no probe runs between a move-aside and the `try` whose `finally` restores it, and a cancel landing on that `finally`'s probe (`_probe_settled`) is held until the restore has run |
+| `registry_pipeline/prewarm_batch.py` | How the store-art prewarm waits on its batch: the listing wait, the batch budget and its bounded cleanup, and the one background batch per registry (`_PREWARM_BACKGROUND`) |
 | `registry_pipeline/store_art.py` | Store art for a not-installed app: the manifest paths that name it, and the owner-tier prewarm that writes its manifest and image bytes into the caches the blob proxy serves from, right after a fresh index fetch |
 | `registry_pipeline/indexes.py` | External index fetch, the configured-branch rule, fetch-then-swap caching, load with stale fallback, and the install-time owner-tier confirmation (`_owner_tier_confirmed`). A failed index clone that carries no URL or proxy credential logs git's exit code beside its redacted stderr tail, since the tail of a silent ssh failure is only git's generic `fatal` line |
 | `registry_pipeline/manifests.py` | An app's `app.json` for the store: subdirectory containment, fetch from the verified checkout or a throwaway clone, resolution through the cache, and the merge with its blob-proxy asset paths |
@@ -7659,7 +7718,7 @@ change lands in its owner.
 | `registry_git_preflight.py` | Outside the pipeline order, importing nothing from it: whether `git` resolves on the `PATH` every registry git spawn inherits (`git_unavailable_refusal`, code `git_unavailable`). `install.py` asks it once the row's clone URL is known, before the trust gate, and the registry branch of the update route asks it before it stops the backend |
 
 Imports only point down this order: `subprocess_env`, `git_targets`, `gh_credential`, `caches`,
-`sources`, `recovery`, `clone_metadata`, `process_wait`, `checkout`, `store_art`, `indexes`, `manifests`, `catalog`,
+`sources`, `recovery`, `clone_metadata`, `process_wait`, `checkout`, `prewarm_batch`, `store_art`, `indexes`, `manifests`, `catalog`,
 `install_desktop_gate`, `install_rollback`, `install_clone`, `install`, then
 `registry.py`. There is no cycle, and no owner imports the facade. The facade imports
 every owner at its own import, so an owner's `from ... import` bindings are taken
@@ -15522,7 +15581,7 @@ back puts it back (`chat_api/slot_model.py`), the runtime's respelling of a pin 
 and the gateway's own model write stamps `_model_runtime_pick_gen` with the generation it
 produced. A writer added later keeps that rule;
 `test/test_app_chat_slot_status_model_pick.py` pins the status's reading of it.
-Level 108 lets an app set a chat's sandbox floor **once, at creation**, before
+Level 109 lets an app set a chat's sandbox floor **once, at creation**, before
 publishing its slot (`chat_sandbox_floor`). `open(sandbox=...)` accepts `auto`,
 `standard`, `cc`, `strict` or `off`, ordered by governance's sandbox scale
 (`off < standard < cc < strict`, `auto` read as `standard`). Unknown requests raise
@@ -15552,7 +15611,7 @@ record or a transcript is there: only "not found" means no, and any other error 
 may not be searched, a file or a dangling link in the folder's place) keeps the chat closed or
 the record kept. Transcript edits,
 compaction and vouch withdrawal leave floors intact. An open that asks for no
-floor on a live slot reads no record and takes no lock: it answers as before level 108.
+floor on a live slot reads no record and takes no lock: it answers as before level 109.
 
 SDK opens of one chat serialize disk judgment and slot publication (`open_lock`),
 and a start reads the chat's floor, and a delete retires it, under the same lock,

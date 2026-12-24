@@ -1,2 +1,2 @@
-#55519
-The chat slots' open takes sandbox, a creation-time immutable floor at least as strict as the gateway; an existing chat only accepts a request covered by its saved floor. Status reports sandbox_level, the live process's recorded tier (empty before launch, after exit or when unknown).
+#58673
+`useClaimChatLinks` also gets a plain click on a chat link in a chat message's text, such as a reply in the page's `ChatPanel`, before the dashboard opens it.

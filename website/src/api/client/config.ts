@@ -127,6 +127,12 @@ export interface AcpBackendProbe {
   missing_components: string[]
   install_command: string
   /**
+   * Set only on a `'missing'` row whose `install_command` needs a tool the gateway
+   * host lacks (goose's needs `bzip2`): the card names it first. OPTIONAL: a
+   * gateway that predates it sends none.
+   */
+  install_tool_missing?: string
+  /**
    * Install steps as text, set only on a `'missing'` row that no one command
    * installs (Google Antigravity's archive download). Shown as text, never in the
    * copy block. OPTIONAL: a gateway that predates it sends none.

@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -186,6 +188,10 @@ class BackendInstallState:
     adapter is the absent component: it names the harness's own CLI, which DOES
     resolve, so the card asks for the adapter rather than for the harness. Names
     only, never a path, and nothing about which binary a session runs.
+
+    ``install_tool_missing`` is non-empty only on a ``MISSING`` verdict whose
+    ``install_command`` needs a tool this host lacks (goose's needs ``bzip2``): the
+    card says to install that tool first.
     """
 
     backend: str
@@ -197,6 +203,7 @@ class BackendInstallState:
     found_version: str = ""
     install_instructions: str = ""
     present_components: Tuple[str, ...] = ()
+    install_tool_missing: str = ""
 
 
 def _probe_kiro() -> BackendInstallState:
@@ -324,6 +331,16 @@ def _probe_claude() -> BackendInstallState:
     )
 
 
+def _install_tool_missing(tool: str) -> str:
+    """*tool* when this host lacks it, else ``""``. *tool* is ``""`` for no such need."""
+    if not tool:
+        return ""
+    # Lazy: the readiness facade loads its whole family, which only this probe needs.
+    from kiro_crew.kiro_prerequisite import installer_lacks_tool
+
+    return tool if installer_lacks_tool(tool, sys.platform, os.environ) else ""
+
+
 #: Backend id → its probe. A registry rather than an ``if`` chain so an id with
 #: no probe is a lookup miss that degrades to ``UNKNOWN``, instead of falling
 #: through to whichever branch happened to be last.
@@ -361,6 +378,7 @@ def _probe_self_served(backend: str) -> BackendInstallState:
                 (f"{launch.binary} {acp_driver.self_served_verified_release(backend)}",),
                 acp_driver.self_served_install_command(backend),
                 found_version=found,
+                install_tool_missing=_install_tool_missing(launch.linux_install_tool),
             )
         return BackendInstallState(
             backend,
@@ -374,6 +392,7 @@ def _probe_self_served(backend: str) -> BackendInstallState:
         MISSING,
         (launch.binary,),
         acp_driver.self_served_install_command(backend),
+        install_tool_missing=_install_tool_missing(launch.linux_install_tool),
     )
 
 
