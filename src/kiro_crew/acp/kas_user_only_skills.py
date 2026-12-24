@@ -117,12 +117,23 @@ class SkillReach:
         return facts.loads_resource
 
 
+def _with_hidden(globs: list[str]) -> Iterator[tuple[str, bool]]:
+    """Each glob, and for one that ends in ``*/SKILL.md`` the same folder's dot-prefixed
+    children, marked ``True``: KAS loads those too, while ``*`` skips them."""
+    for pattern in globs:
+        yield pattern, False
+        path = Path(pattern)
+        if path.parent.name == "*":
+            yield str(path.parent.parent / ".*" / path.name), True
+
+
 def user_only_names(globs: list[str], reach: SkillReach | None = None) -> set[str]:
     """The names KAS gives the user-only skills *globs* match, where Crew loads the skill
     instead (:meth:`SkillReach.crew_loads`). Blocking.
 
     A name that KAS also gives another matched skill, one it is to offer, is left out: a
-    rule names skills, not files, and would take that skill away too. Every match is read:
+    rule names skills, not files, and would take that skill away too. One in a dot-prefixed
+    folder counts only as such another skill, as Crew's catalog has none. Every match is read:
     a scan that stopped early would leave the rest offered with nothing to say so.
     """
     from kiro_crew.acp import kas_skill_scope as scope
@@ -133,7 +144,7 @@ def user_only_names(globs: list[str], reach: SkillReach | None = None) -> set[st
     held: set[str] = set()
     others: dict[str, list[str]] = {}
     seen: set[str] = set()
-    for pattern in globs:
+    for pattern, hidden in _with_hidden(globs):
         # On Windows a link is vetted before anything is listed or stat-ed through it.
         if scope._SCREENS_WINDOWS_LINKS:
             matches = _screened(Path(pattern))
@@ -155,7 +166,7 @@ def user_only_names(globs: list[str], reach: SkillReach | None = None) -> set[st
                 user_only = is_user_only(raw.decode("utf-8", errors="replace"))
             if not name or not scope._literal(name):
                 continue
-            if user_only and reach.crew_loads(match):
+            if user_only and not hidden and reach.crew_loads(match):
                 held.add(name)
             else:
                 others.setdefault(name, []).append(match)

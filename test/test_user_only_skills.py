@@ -319,6 +319,30 @@ async def test_kas_is_told_when_the_agent_maps_the_very_trees_it_would_inherit(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["home", "workspace"])
+async def test_an_open_skill_in_a_hidden_folder_keeps_the_name_it_shares(
+    monkeypatch, kas_skill_home, where  # noqa: F811
+):
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    home.skill("held", FLAG)
+    home.skill("shared", FLAG)
+    if where == "home":
+        home.skill(".local", name="shared")
+    else:
+        monkeypatch.setattr("kiro_crew.skills.project_skill_tree_present", lambda _dir: True)
+        monkeypatch.setattr(kas_skill_scope, "_unadmitted_workspace_skills", lambda *_a: False)
+        path = home.checkout / ".kiro" / "skills" / ".local" / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("---\nname: shared\ndescription: d\n---\nbody\n", encoding="utf-8")
+    _kas_agent("kirocrew-worker", {"tools": ["*"]})
+
+    [rule] = skill_rules(await home.entry("kirocrew-worker"))
+
+    assert rule["match"] == ["held"]
+
+
+@pytest.mark.asyncio
 async def test_no_skill_past_a_file_bound_stays_offered(monkeypatch, kas_skill_home):  # noqa: F811
     home = kas_skill_home
     _in_catalog(monkeypatch, home)
