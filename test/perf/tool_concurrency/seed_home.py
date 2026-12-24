@@ -21,6 +21,12 @@ from kiro_crew.history import ConversationLog
 
 
 def main() -> None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # test/, for a bare child
+    from real_data_home import refuse_real_home
+
+    refuse_real_home()
+    transcripts = Path(config_dir()) / "sessions"  # where ConversationLog writes
+    refuse_real_home(transcripts, *transcripts.rglob("*"))
     member, store, index_mode = sys.argv[1:4]
     sessions, messages = int(sys.argv[4]), int(sys.argv[5])
     cfg = KiroCrewConfig.load()
