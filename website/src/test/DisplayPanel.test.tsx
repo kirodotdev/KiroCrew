@@ -891,8 +891,11 @@ describe('DisplayPanel – dropped overrides notice', () => {
 })
 
 describe('DisplayPanel – themes that ship with Kiro Crew', () => {
-  it('leaves them out of the list with Edit and Delete', () => {
+  beforeEach(() => {
     displaySub = 'theme'
+  })
+
+  it('leaves them out of the list with Edit and Delete', () => {
     const official = { value: 'custom-kiro-christmas', label: '🎄 Kiro Christmas', custom: true, installed: true, official: true }
     const own = { value: 'custom-manrope', label: 'Manrope', custom: true, installed: true }
     mockUseTheme.mockImplementation(() => ({ ...DEFAULT_THEME, allThemes: [...DEFAULT_THEME.allThemes, official, own] }))
