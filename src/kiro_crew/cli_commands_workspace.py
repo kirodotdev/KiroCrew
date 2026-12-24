@@ -436,9 +436,8 @@ def _handle_workspace(args: argparse.Namespace) -> None:
                 ws_dir, operation="workspace.create", name=args.name
             )
             # Resolved once: the checks below and the copy all use this one path.
-            src_real = src_path.resolve() if src_path is not None else None
-            if src_real is None or not platform_compat.strip_extended_length_prefix(
-                src_real
+            if src_path is None or not platform_compat.strip_extended_length_prefix(
+                src_real := src_path.resolve()
             ).is_relative_to(platform_compat.strip_extended_length_prefix(config_dir().resolve())):
                 sel().log_api_access(
                     caller="cli",
