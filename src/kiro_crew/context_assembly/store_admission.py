@@ -943,12 +943,19 @@ def _fit_preferences(memory_ctx: str, memory: MemoryStore, room: int) -> str:
     """
     if len(memory_ctx) <= room:
         return memory_ctx
-    omitted_chars = len(memory_ctx) - max(0, room)
-    notice = (
-        f"\n[Context budget: omitted {omitted_chars} chars of "
-        "preferences above the model-safe protected-content ceiling; "
-        f"read {memory._preferences_file} for the complete file.]\n"
-    )
+
+    def _notice(omitted: int) -> str:
+        return (
+            f"\n[Context budget: omitted {omitted} chars of "
+            "preferences above the model-safe protected-content ceiling; "
+            f"read {memory._preferences_file} for the complete file.]\n"
+        )
+
+    # The head makes room for the longest notice (every char omitted), so the real
+    # notice, whose count has no more digits, still fits and counts what it cut.
+    head = memory_ctx[: max(0, room - len(_notice(len(memory_ctx))))]
+    omitted_chars = len(memory_ctx) - len(head)
+    notice = _notice(omitted_chars)
     logger.warning(
         "Preferences exceed model-safe ceiling: chars=%d room=%d; keeping the head",
         len(memory_ctx),
@@ -963,7 +970,7 @@ def _fit_preferences(memory_ctx: str, memory: MemoryStore, room: int) -> str:
         omitted_chars=omitted_chars,
         budget_chars=max(0, room),
     )
-    return memory_ctx[: max(0, room - len(notice))] + notice
+    return head + notice
 
 
 def compaction_preferences_block(

@@ -996,3 +996,18 @@ def test_member_lessons_renderer_ranks_against_the_request(tmp_path, monkeypatch
         tier.close()
         if skills is not None:
             skills.close()
+
+
+@pytest.mark.parametrize("room", [1_000, 50, -5])
+def test_the_preferences_notice_counts_every_char_it_left_out(room):
+    from types import SimpleNamespace
+
+    from kiro_crew.context_assembly.store_admission import _fit_preferences
+
+    text = "preference line\n" * 233
+    memory = SimpleNamespace(_preferences_file=Path("P.md"))
+    out = _fit_preferences(text, memory, room)  # type: ignore[arg-type]
+    head, _, notice = out.partition("\n[Context budget: omitted ")
+    assert int(notice.split(" ", 1)[0]) == len(text) - len(head)
+    if room >= len(out) - len(head):
+        assert len(out) <= room
