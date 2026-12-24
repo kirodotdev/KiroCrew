@@ -204,8 +204,9 @@ _RESERVED_NOTE_KEYS = frozenset(
         "acked",
         "quiet",
         "replaced",
-        # Set by the delivery sink on a note from or about an Incognito or
-        # Temporary chat, so an export can leave it out; meta must not forge it.
+        # Set by the delivery sink, or by a gateway producer through the payload
+        # field, on a note from or about an Incognito or Temporary chat, so an
+        # export can leave it out; meta must not forge it.
         "restricted",
     }
 )
@@ -305,6 +306,12 @@ class NotificationPayload:
     # dropped by the delivery sink; never caller-supplied. A session mute still
     # applies to it.
     dnd_exempt: bool = False
+    # True for a note about an Incognito or Temporary chat that its producer judged
+    # from the tab it holds: by delivery that tab can be gone from the registry, so
+    # the sink could not judge it. Written as the note's ``restricted`` mark, which
+    # an export or a snapshot leaves out; the sink adds the mark for the chats it
+    # can judge itself and never clears it. Set only by gateway producers.
+    restricted: bool = False
 
     def validate(self) -> None:
         """Raise :class:`NotificationValidationError` on any schema violation."""
@@ -328,6 +335,8 @@ class NotificationPayload:
             raise NotificationValidationError("no_sound must be a boolean")
         if not isinstance(self.dnd_exempt, bool):
             raise NotificationValidationError("dnd_exempt must be a boolean")
+        if not isinstance(self.restricted, bool):
+            raise NotificationValidationError("restricted must be a boolean")
         if self.ttl is not None and (
             not isinstance(self.ttl, int)
             # bool is an int subclass: the sweeper deliberately excludes it,
@@ -693,6 +702,8 @@ class NotificationBus:
             note["no_sound"] = True
         if payload.dnd_exempt:
             note["dnd_exempt"] = True
+        if payload.restricted:
+            note["restricted"] = True
         if payload.meta:
             # Meta keys merge flat into the note (legacy behavior — the
             # frontend reads note.job_id / note.slot / note.session_key

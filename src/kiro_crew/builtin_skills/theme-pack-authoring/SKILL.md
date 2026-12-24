@@ -66,6 +66,11 @@ dashboard bundles (Shiki's bundled schemes such as `one-dark-pro`, `dracula`,
 `github-light`), since a pack cannot ship a scheme file. A mode left out, or a
 name it does not bundle, keeps the stock `pierre-dark` / `pierre-light` scheme.
 
+`settingsTiles` is optional, at any level. Set `"settingsTiles": "palette"` to
+make the Settings section icon tiles use your palette roles (variables, below).
+Leave it out, or set `"fixed"`, to keep the fixed system hues every theme uses.
+Install refuses any other value.
+
 ## Fonts — the role system (the ONLY supported route)
 
 - Each face carries `role: "sans"` or `"mono"`. Absent role = `sans`.
@@ -122,6 +127,12 @@ REJECTED (install fails), so do not invent variables; the allowlist is
   bar capsules) when Translucent panels is on. Omit it to keep the white (light)
   / smoked (dark) band; set a value lighter than the pane, because one darker
   than the pane turns the light into a shadow.
+- The Settings section icon tiles keep their fixed system hues unless your
+  `theme.json` sets `"settingsTiles": "palette"` (see above). With it, each tile
+  fills with `--muted`, `--info`, `--ok`, `--accent`, `--warn`, `--aim` or
+  `--danger`, and its glyph uses the matching `-fg` ink. There is no tile
+  variable to set. A `-fg` you omit is derived to read on its fill (below); one
+  you declare is used as written, so check it against that fill.
 
 ### Omitted tokens are derived from your palette
 

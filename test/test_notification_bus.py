@@ -475,12 +475,37 @@ class TestNoteShape:
                 source="system", channel="system.cron", title="t", body="b", no_sound="yes"  # type: ignore[arg-type]
             ).validate()
 
+    def test_a_producer_marks_a_note_restricted_and_meta_cannot(self):
+        bus, _ = _make_bus()
+        marked = bus.push(
+            NotificationPayload(
+                source="system", channel="system.cron", title="t", body="b", restricted=True
+            )
+        )
+        assert marked["restricted"] is True
+        plain = bus.push(
+            NotificationPayload(
+                source="system",
+                channel="system.cron",
+                title="t",
+                body="b",
+                meta={"restricted": True},
+            )
+        )
+        assert "restricted" not in plain
+
+    def test_non_boolean_restricted_rejected(self):
+        with pytest.raises(NotificationValidationError):
+            NotificationPayload(
+                source="system", channel="system.cron", title="t", body="b", restricted="yes"  # type: ignore[arg-type]
+            ).validate()
+
     def test_optional_fields_omitted_when_unset(self):
         bus, _ = _make_bus()
         note = bus.push(
             NotificationPayload(source="system", channel="system.cron", title="t", body="b")
         )
-        for key in ("group_key", "actions", "url", "icon", "ttl", "no_sound"):
+        for key in ("group_key", "actions", "url", "icon", "ttl", "no_sound", "restricted"):
             assert key not in note
 
     def test_optional_fields_present_when_set(self):

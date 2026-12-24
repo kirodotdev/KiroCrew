@@ -620,6 +620,20 @@ class AcpProvider(LLMProvider):
         return notice if isinstance(notice, str) else ""
 
     @property
+    def listed_model_notice(self) -> str:
+        """The notice naming the model this claude session took from the user's enforced
+        list because Claude refused the chat's own, else ``""``, as when a pin applied
+        after the start moved the session off it. Kept on the per-chat client, or on the
+        session's harness state on the shared runtime."""
+        shared = getattr(self._client, "_harness_state_text", None)
+        own = getattr(self._client, "listed_model_notice", None)
+        served = self.served_model
+        if callable(shared):
+            return shared("listed_model_notice", served=served)
+        notice = own(served) if callable(own) else ""
+        return notice if isinstance(notice, str) else ""
+
+    @property
     def kiro_cli_model_notice(self) -> str:
         """The notice naming kiro-cli's ``chat.defaultModel`` when this KAS session did
         not start on it, else ``""``. Recorded at the cold start."""
