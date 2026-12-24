@@ -9,8 +9,11 @@ states, never against a server's name.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import random
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
@@ -20,13 +23,18 @@ from chat_runtime_sharing_helpers import _PlacementProvider
 from test_chat_runtime_sharing import spawner
 from test_chat_runtime_sharing_cleanup import fresh_table_fixture  # noqa: F401
 from test_kas_deferral_share import _CHAT, _ON, _Admitted, _Specs
+from test_kas_engine_loader import _Gate
 
 from kiro_crew import fabric_session_verdict, runtime_ownership
+from kiro_crew.acp import chat_runtime_sharing_fabric
 from kiro_crew.acp import kas_deferral_share_fabric as share
-from kiro_crew.acp import kas_secret_storage, runtime_spawn_launch
+from kiro_crew.acp import kas_engine_loader, kas_secret_storage, runtime_spawn_launch
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
+from kiro_crew.agent_discovery_parts import spec_reads
+from kiro_crew.agent_sdk.kas_engine_native import warm_tool_lists
+from kiro_crew.config import paths as paths_mod
 from kiro_crew.fabric_session_verdict import SessionFacts, Tri
 from kiro_crew.providers import chat_share_fabric
 
@@ -411,3 +419,118 @@ class TestAChildOnItsChatsEngine(_Specs):
 
 def test_no_engine_no_live_list(runtime_fabric_on, fresh_table):
     assert runtime_ownership.table().live_keys() == [] == list(chat_share_fabric._live_surfaces())
+
+
+class TestThePassOverTheInstalledAgents(_Gate):
+    """Real agent files. Counted, never timed: at a gateway's start each repeated read is
+    paid while the first chats wait."""
+
+    @pytest.fixture(autouse=True)
+    def _files(self, _clear, _floor_monkeypatch, runtime_fabric_on, tmp_path):
+        self.folder = tmp_path / "agents"
+        self.folder.mkdir()
+        mp = _floor_monkeypatch
+        mp.setattr(paths_mod, "kiro_agents_dir", lambda: self.folder)
+        mp.setattr(chat_runtime_sharing_fabric, "_bundle_engine_version", lambda: "0.66.179")
+        for n in range(12):
+            self.write(f"agent-{n}", tools=["read", f"@srv/t{n}"])
+        self.write("lead", tools=["subagent", "@srv/lead"], **_agents("agent-1", "agent-2"))
+
+    def write(self, name: str, **fields: Any) -> None:
+        spec = {"name": name, "description": name, "prompt": "p", "includeMcpJson": False}
+        spec |= {"mcpServers": {"srv": {"command": "x"}}, **fields}
+        # Named apart from what it declares, so only a scan of the folder finds it.
+        path = self.folder / f"pkg-{name}.json"
+        path.write_text(json.dumps(spec), encoding="utf-8")
+        old = time.time() - 60
+        os.utime(path, (old, old))
+
+    def counted(self, monkeypatch, owner: Any, name: str) -> list[Any]:
+        calls, real = [], getattr(owner, name)
+
+        def count(*args: Any, **kwargs: Any) -> Any:
+            calls.append(args)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, count)
+        return calls
+
+    def test_it_reads_each_file_and_each_shared_answer_once(self, monkeypatch):
+        files = self.counted(monkeypatch, spec_reads, "_read_agent_spec")
+        settings = self.counted(monkeypatch, kas_engine_loader, "_server_named_as_a_loader_tag")
+        dashboard = self.counted(monkeypatch, kas_engine_loader, "_is_dashboard_chat")
+        engine = self.counted(monkeypatch, chat_runtime_sharing_fabric, "_bundle_engine_version")
+        found = share._installed(_ON, _CHAT.format(1))
+        assert len(found) == 13
+        assert len(files) == len(list(self.folder.iterdir()))
+        assert len(settings) == len(engine) == 1
+        assert len(dashboard) == 2  # the kind of chat, then the gate's own row
+
+    def test_its_answers_are_the_ones_each_chat_gets_for_itself(self, monkeypatch):
+        """The pass asks the gate row by row; a chat asks the gate."""
+        self.write("tag", mcpServers={"mcp-disclosure": {"command": "x"}}, tools=["@srv"])
+        self.write("whole", tools=["read", "@srv"])
+        self.write("shut", tools=["read", "@srv/a"], excludedTools=["tool_load"])
+        self.write("loader", tools=["tool_search", "@srv"])
+        self.write("none", tools=[])
+        monkeypatch.setattr(
+            runtime_spawn_launch, "_known_server_tool_names", {"srv": ["a", "b"]}.get
+        )
+        for chat in (_CHAT.format(1), "cron:job"):
+            found = share._installed(_ON, chat)
+            names = [p.stem.removeprefix("pkg-") for p in self.folder.iterdir()]
+            alone = {name: share._surface(_ON, name, None, chat) for name in names}
+            assert found == {name: s for name, s in alone.items() if s is not None}
+            assert {"tag", "whole", "shut", "lead"} <= found.keys() and "loader" not in found
+        kinds = {found_kind.kind for found_kind in found.values()}
+        assert kinds == {share.DIRECT}
+
+    def test_an_edit_makes_only_that_agents_answer_again(self, monkeypatch):
+        share._installed(_ON, _CHAT.format(1))
+        made = self.counted(monkeypatch, share, "_made")
+        assert len(share._installed(_ON, _CHAT.format(2))) == 13 and made == []
+        self.write("agent-3", tools=["read", "@srv/edited"])
+        found = share._installed(_ON, _CHAT.format(3))
+        assert [call[0] for call in made] == ["agent-3"]
+        assert "srv::edited" in found["agent-3"].own
+        # What an agent's sub-agent reaches is among what its answer was made from.
+        self.write("agent-1", tools=["read", "@srv"])
+        found = share._installed(_ON, _CHAT.format(4))
+        assert sorted(call[0] for call in made[1:]) == ["agent-1", "lead"]
+        assert "@srv" in found["lead"].reach
+        (self.folder / "pkg-agent-5.json").unlink()
+        assert "agent-5" not in share._installed(_ON, _CHAT.format(5))
+        assert (True, "agent-5") not in share._LAST
+
+    def test_a_chat_after_the_gateways_start_reads_no_other_agent(self, monkeypatch):
+        cfg = SimpleNamespace(
+            tool_search=True,
+            tool_search_min_pct=5,
+            tool_search_min_tokens=50_000,
+            acp_backend=ACP_BACKEND_KAS,
+        )
+        asyncio.run(warm_tool_lists(cfg))
+        passes = self.counted(monkeypatch, share, "_installed")
+        text = share.deferral_surface(_ON, "agent-4", "/work", _CHAT.format(1))
+        assert {f"srv::t{n}" for n in range(12)} <= share._listed(text) and passes == []
+
+    @pytest.mark.parametrize("change", [{"acp_backend": "claude"}, {"tool_search": False}])
+    def test_a_gateway_with_no_use_for_them_reads_nothing(self, monkeypatch, change):
+        passes = self.counted(monkeypatch, share, "_installed")
+        cfg = {"tool_search": True, "tool_search_min_pct": 5, "tool_search_min_tokens": 1}
+        cfg |= {"acp_backend": ACP_BACKEND_KAS, **change}
+        asyncio.run(warm_tool_lists(SimpleNamespace(**cfg)))
+        assert passes == [] and share._GROUPS == {}
+
+    def test_a_failure_at_the_start_leaves_it_to_the_first_chat(self, monkeypatch):
+        with monkeypatch.context() as broken:
+            broken.setattr(share, "_installed", lambda *a: 1 / 0)
+            cfg = SimpleNamespace(tool_search=True, tool_search_min_pct=5)
+            cfg.tool_search_min_tokens, cfg.acp_backend = 50_000, ACP_BACKEND_KAS
+            asyncio.run(warm_tool_lists(cfg))
+        assert share._GROUPS == {}
+        assert share._listed(share.deferral_surface(_ON, "agent-4", "/work", _CHAT.format(1)))
+
+
+def _agents(*names: str) -> dict[str, Any]:
+    return {"toolsSettings": {"subagent": {"availableAgents": list(names)}}}

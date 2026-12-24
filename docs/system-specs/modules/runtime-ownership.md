@@ -479,7 +479,12 @@ agent file that cannot be read, or a `*`, reaches everything, so only its own li
   fits nobody keeps its own list. Agents that defer behind the engine's loader
   (`acp/kas_engine_loader.py`) and agents whose tools are all up front are never in one
   group: an engine that defers hosts no sub-agent. The groups are made again when a
-  starting agent's own list or reach is not the one they were made from.
+  starting agent's own list or reach is not the one they were made from. That pass
+  reads each agent file once and asks what every agent shares (the gate's host rows, the
+  settings files, the sub-agent preview) once, and an agent whose inputs did not change
+  keeps its last answer. The gateway makes them for dashboard chats in the background once
+  it has started (`kas_engine_native.warm_tool_lists`), so the first chat finds them; a
+  failure there leaves the pass to that chat.
 - **The key.** Its agent field is empty and its spec field holds the settings the engine is
   sent. A start takes its group's list when an engine with room has it, then the list of
   another running engine with room that fits, then its group's list again, under which the

@@ -1816,6 +1816,11 @@ async def start_dashboard(
         _recover_task = asyncio.create_task(resume_after_start(state))
         state._background_tasks.add(_recover_task)
         _recover_task.add_done_callback(state._background_tasks.discard)
+        from kiro_crew.agent_sdk.kas_engine_native import warm_tool_lists  # noqa: PLC0415
+
+        _lists_task = asyncio.create_task(warm_tool_lists(cfg.agent))
+        state._background_tasks.add(_lists_task)
+        _lists_task.add_done_callback(state._background_tasks.discard)
 
     # A crewmate the migration above moved tells its user once, in its own
     # thread; a thread not open yet is offered it at its next turn end.

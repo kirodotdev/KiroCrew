@@ -26,12 +26,13 @@ import contextlib
 import json
 import logging
 import threading
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import lru_cache, partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
 
 from kiro_crew.acp import chat_runtime_sharing_fabric, kas_engine_loader
 from kiro_crew.acp.types import ACP_BACKEND_KAS
@@ -40,6 +41,7 @@ from kiro_crew.agent_sdk.tool_search import (
     custom_agent_never_defer_ids,
     job_tool_ids,
     kas_client_meta_settings,
+    kas_engine_loader_survives,
     loaderless_never_defer_ids,
     spec_grants_tool_search,
 )
@@ -48,6 +50,8 @@ if TYPE_CHECKING:
     from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 SURFACE_PREFIX: Final = "tool-search:"
 #: The two answers a spec that names no loader gets (``acp.kas_engine_loader``): its MCP
@@ -87,8 +91,7 @@ def reached(patterns: Iterable[str], tool_ids: Iterable[str]) -> list[str]:
 
 
 def _reached(names: set[str], loose: list[str], tool_id: str) -> bool:
-    server, _, tool = tool_id.partition("::")
-    tags = ("@mcp", f"@{server}", f"@{server}/{tool}")
+    tool, tags = _tags(tool_id)
     return not names.isdisjoint(tags) or any(
         (
             _kas_pattern_matches(p, "", tags)
@@ -97,6 +100,12 @@ def _reached(names: set[str], loose: list[str], tool_id: str) -> bool:
         )
         for p in loose
     )
+
+
+@lru_cache(maxsize=4096)
+def _tags(tool_id: str) -> tuple[str, tuple[str, ...]]:
+    server, _, tool = tool_id.partition("::")
+    return tool, ("@mcp", f"@{server}", f"@{server}/{tool}")
 
 
 def deferral_surface(
@@ -153,7 +162,8 @@ def list_to_send(runtime: Any, spec: dict[str, Any] | None, own: list[str]) -> l
     kind = DEFERS if runtime.defers_mcp_tools else DIRECT
     if not spec or not keyed.startswith(f"{SURFACE_PREFIX}{kind}:"):
         return own
-    reach = _reach(runtime._agent, spec, runtime._work_dir)
+    reads = _Reads(runtime._work_dir, runtime._founder_session_key or "")
+    reach = (*_patterns(spec), *_targets(runtime._agent, spec, reads))
     return sorted(listed) if Surface(kind, frozenset(own), reach).fits(listed) else own
 
 
@@ -183,7 +193,7 @@ def child_outgrows(
         own = (
             job_tool_ids(agent, spec, custom=bool(added))
             if spec_grants_tool_search(spec)
-            else _own_list(agent, spec, added, defers=False)
+            else _own_list(agent, spec, added, _Reads(work_dir, session_key).tools, defers=False)
         )
         grown = Surface(DIRECT, frozenset(own), _patterns(spec)).grows_by(listed)
         if not grown:
@@ -193,6 +203,11 @@ def child_outgrows(
     except Exception:  # noqa: BLE001 - unreadable: an engine of its own
         logger.debug("what %s would see up front is unreadable", child[0], exc_info=True)
         return True
+
+
+def warm(tool_search: "ToolSearchSettings") -> None:
+    """Make the groups of dashboard chats before the first one starts. Blocking."""
+    _groups(tool_search, "dashboard:chat-0-1000000000", lambda held: False)
 
 
 def groups(surfaces: dict[str, Surface]) -> dict[str, frozenset[str]]:
@@ -206,13 +221,16 @@ def groups(surfaces: dict[str, Surface]) -> dict[str, frozenset[str]]:
         kind: sorted({i for s in surfaces.values() if s.kind == kind for i in s.own})
         for kind in (DEFERS, DIRECT)
     }
-    refuses = {name: set(s.grows_by(universe[s.kind])) for name, s in surfaces.items()}
+    # Each agent's list, and what it would see too much, as bits: every pair is asked.
+    bit = {kind: {i: 1 << n for n, i in enumerate(ids)} for kind, ids in universe.items()}
+    owns = {a: sum(bit[s.kind][i] for i in s.own) for a, s in surfaces.items()}
+    refuses = {
+        a: sum(bit[s.kind][i] for i in s.grows_by(universe[s.kind])) for a, s in surfaces.items()
+    }
 
     def apart(a: str, b: str) -> bool:
-        return (
-            surfaces[a].kind != surfaces[b].kind
-            or not refuses[a].isdisjoint(surfaces[b].own)
-            or not refuses[b].isdisjoint(surfaces[a].own)
+        return surfaces[a].kind != surfaces[b].kind or bool(
+            refuses[a] & owns[b] or refuses[b] & owns[a]
         )
 
     degree = {a: sum(apart(a, b) for b in surfaces) for a in surfaces}
@@ -245,18 +263,33 @@ _GROUPS_LOCK = threading.Lock()
 _MAX_OTHERS: Final = 256
 
 
-def _group_list(
-    tool_search: "ToolSearchSettings", agent: str, mine: Surface, session_key: str
-) -> frozenset[str]:
+def _groups(
+    tool_search: "ToolSearchSettings",
+    session_key: str,
+    outdated: Callable[[_Groups], bool],
+    asks: tuple[str, Surface] | None = None,
+) -> _Groups:
+    """The groups held for this kind of chat, made again when *outdated* says so. *asks* is
+    the agent a start runs, noted among the others when the read does not hold it."""
     key = (tool_search, kas_engine_loader._is_dashboard_chat(session_key))
     with _GROUPS_LOCK:
         held = _GROUPS.get(key)
-        if held is None or (held.surfaces.get(agent) != mine and (agent, mine) not in held.others):
+        if held is None or outdated(held):
             surfaces = _installed(tool_search, session_key)
             others = held.others if held and len(held.others) < _MAX_OTHERS else frozenset()
-            if surfaces.get(agent) != mine:
-                others |= {(agent, mine)}
+            if asks is not None and surfaces.get(asks[0]) != asks[1]:
+                others |= {asks}
             held = _GROUPS[key] = _Groups(surfaces, groups(surfaces), others)
+        return held
+
+
+def _group_list(
+    tool_search: "ToolSearchSettings", agent: str, mine: Surface, session_key: str
+) -> frozenset[str]:
+    def outdated(held: _Groups) -> bool:
+        return held.surfaces.get(agent) != mine and (agent, mine) not in held.others
+
+    held = _groups(tool_search, session_key, outdated, (agent, mine))
     if held.surfaces.get(agent) == mine:
         return held.lists[agent]
     # Its folder's own file, not an installed one: any group whose list fits, else alone.
@@ -265,23 +298,149 @@ def _group_list(
 
 
 def _installed(tool_search: "ToolSearchSettings", session_key: str) -> dict[str, Surface]:
-    """The surface of every agent of the user's own folder that has one."""
+    """The surface of every agent of the user's own folder that has one. What every agent
+    asks alike is read once, and an agent nothing changed for keeps its last answer."""
+    from kiro_crew.acp.default_crew_servers import one_pass
     from kiro_crew.agent_discovery import list_agents
-    from kiro_crew.build_reuse import in_one_build
+    from kiro_crew.agent_discovery_parts.dir_revision import agents_dir_revision_scope
     from kiro_crew.config.paths import kiro_agents_dir
 
-    def read() -> dict[str, Surface]:
-        found: dict[str, Surface] = {}
-        for agent in list_agents(kiro_agents_dir()):
+    found: dict[str, Surface] = {}
+    with one_pass(), agents_dir_revision_scope():
+        reads = _Reads(None, session_key)
+        names = [agent.name for agent in list_agents(kiro_agents_dir())]
+        _scan_once(kiro_agents_dir(), names)
+        for name in names:
             try:
-                surface = _surface(tool_search, agent.name, None, session_key)
+                surface = _surface(tool_search, name, None, session_key, reads)
             except Exception:  # noqa: BLE001 - one unreadable file keeps its own engine
                 continue
             if surface is not None:
-                found[agent.name] = surface
+                found[name] = surface
+    for gone in [k for k in _LAST if k[0] == reads.kind and k[1] not in names]:
+        del _LAST[gone]
+    return found
+
+
+def _scan_once(agents_dir: Path, names: list[str]) -> None:
+    """Answer the KAS projection's look-up of every one of *names* from one read of the
+    folder. Its memo (``kas_agents._SPEC_SCAN_MEMO``) otherwise reads every file again for
+    each name it has not seen: for 87 agents, 7,569 reads."""
+    from kiro_crew import agent_spec_pins
+    from kiro_crew.acp import kas_agents
+    from kiro_crew.agent_discovery_parts import spec_reads
+
+    if not names:
+        return
+    pins = agent_spec_pins.spec_pins()
+    label = {"operation": "kas_agent_projection", "source": "unknown"}
+
+    def one(name: str, rows: Any = None) -> tuple[Path, dict[str, Any]] | None:
+        claim = spec_reads.declared_spec_claim(
+            agents_dir, name, **label, pins=pins, parsed_rows=rows
+        )
+        return None if claim is None else (claim.path, claim.spec)
+
+    def every() -> dict[str, tuple[Path, dict[str, Any]] | None]:
+        rows = [
+            (spec_reads._read_agent_spec(path, **label), path)
+            for path in spec_reads.iter_agent_spec_files(agents_dir)
+        ]
+        found = {}
+        for name in names:
+            # A name two files contest is left to its own look-up, which refuses it.
+            with contextlib.suppress(spec_reads.AmbiguousAgentSpecError):
+                found[agent_spec_pins.pinned_memo_key(name, pins)] = one(name, rows)
         return found
 
-    return in_one_build(read)
+    first = names[0]
+    with contextlib.suppress(OSError, spec_reads.AmbiguousAgentSpecError):
+        kas_agents._SPEC_SCAN_MEMO.get(
+            agents_dir,
+            agent_spec_pins.pinned_memo_key(first, pins),
+            lambda: one(first),
+            prefill=every,
+        )
+
+
+#: The last answer per kind of chat and installed agent, with all it was made from. Written
+#: and read under :data:`_GROUPS_LOCK`.
+_LAST: dict[tuple[bool, str], tuple[Any, Surface]] = {}
+
+
+class _Reads:
+    """What the agents of one pass ask alike, read once: the host's answers to the gate, the
+    settings files' server names, the sub-agent preview, each spec."""
+
+    #: The gate's rows (``kas_engine_loader.GATE_ROWS``) no spec decides.
+    _HOST_ROWS = frozenset(
+        {"founder_is_dashboard_chat", "no_operator_mandatory_mcps", "engine_gives_loader"}
+    )
+
+    def __init__(self, work_dir: str | Path | None, session_key: str) -> None:
+        self.work_dir = work_dir
+        self.session_key = session_key
+        self.kind = kas_engine_loader._is_dashboard_chat(session_key)
+        self._once: dict[Any, Any] = {}
+
+    def once(self, key: Any, read: Callable[[], _T]) -> _T:
+        if key not in self._once:
+            self._once[key] = read()
+        return cast("_T", self._once[key])
+
+    def spec(self, agent: str) -> tuple[dict[str, Any], tuple[str, ...]]:
+        """*agent*'s spec and the servers Kiro Crew added to it."""
+        return self.once(("spec", agent), lambda: _spec(agent, self.work_dir))
+
+    def engine_version(self) -> str:
+        return self.once(
+            "version", lambda: chat_runtime_sharing_fabric._bundle_engine_version() or ""
+        )
+
+    def subagents_preview(self) -> bool:
+        from kiro_crew.acp.kas_engine_subagents import kas_subagents_preview_on
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        return self.once("preview", lambda: kas_subagents_preview_on(KiroCrewConfig.load()))
+
+    def tools(self, server: str) -> tuple[str, ...] | None:
+        from kiro_crew.acp.runtime_spawn_launch import _known_server_tool_names
+
+        def read() -> tuple[str, ...] | None:
+            names = _known_server_tool_names(server)
+            return None if names is None else tuple(names)
+
+        return self.once(("tools", server), read)
+
+    def defers(self, agent: str, spec: dict[str, Any]) -> bool:
+        """``kas_engine_loader.defers_behind_engine_loader`` for *agent*: its own rows, the
+        ones that read only the host asked once. A chat's own start asks it for itself."""
+        where = str(self.work_dir) if self.work_dir else None
+        engine = SimpleNamespace(bundle_engine_version=self.engine_version())
+        rows = kas_engine_loader._gate_rows(
+            engine, agent, spec, self.session_key, ACP_BACKEND_KAS, where
+        )
+        if tuple(name for name, _ in rows) != kas_engine_loader.GATE_ROWS:
+            return False
+        try:
+            for name, clear in rows:
+                if name in self._HOST_ROWS:
+                    clear = partial(self.once, name, clear)
+                elif name == "no_server_named_as_a_loader_tag":
+                    clear = partial(self._names_no_loader_tag, spec, where)
+                if clear() is not True:
+                    return False
+        except Exception:  # noqa: BLE001 - any doubt keeps every tool loaded, as the gate says
+            return False
+        return True
+
+    def _names_no_loader_tag(self, spec: dict[str, Any], where: str | None) -> bool:
+        named = kas_engine_loader._server_named_as_a_loader_tag
+        servers = spec.get("mcpServers")
+        return not self.once("files", lambda: named({}, where)) and all(
+            kas_engine_loader_survives([f"@{name}"])
+            for name in (servers if isinstance(servers, dict) else ())
+        )
 
 
 def _surface(
@@ -289,31 +448,67 @@ def _surface(
     agent: str,
     work_dir: str | Path | None,
     session_key: str,
+    reads: _Reads | None = None,
 ) -> Surface | None:
     """*agent*'s own surface, or ``None`` when its spec does not decide one: it names the
-    loader, mounts no tool, or is not the file a session of it runs."""
+    loader, mounts no tool, or is not the file a session of it runs. *reads* is a pass over
+    the installed agents; without one the gate is the handshake's own
+    (``runtime_spawn_launch._handshake_client_capabilities``), asked for this chat, so a
+    chat that joins passed every row its founder passed."""
     from kiro_crew.agent_discovery import spec_is_toolless
     from kiro_crew.mate_worker import MATE_WORKER_AGENT
 
     if tool_search is None or not tool_search.enabled or agent == MATE_WORKER_AGENT:
         return None
-    spec, added = _spec(agent, work_dir)
+    asked = reads or _Reads(work_dir, session_key)
+    spec, added = asked.spec(agent)
     if (
         spec_grants_tool_search(spec)
         or spec_is_toolless(spec)
         or kas_engine_loader._has_app(session_key, agent)
     ):
         return None
-    engine = SimpleNamespace(
-        bundle_engine_version=chat_runtime_sharing_fabric._bundle_engine_version() or ""
+    if reads is None:
+        engine = SimpleNamespace(bundle_engine_version=asked.engine_version())
+        defers = kas_engine_loader.defers_behind_engine_loader(
+            engine, agent, spec, session_key, ACP_BACKEND_KAS, str(work_dir) if work_dir else None
+        )
+    else:
+        defers = asked.defers(agent, spec)
+    targets = _targets(agent, spec, asked)
+    if reads is None:
+        return _made(agent, spec, added, defers, targets, asked)
+    declared = spec.get("mcpServers")
+    servers = sorted(declared) if isinstance(declared, dict) else []
+    made_from = (
+        json.dumps(spec, sort_keys=True, default=str),
+        added,
+        defers,
+        targets,
+        () if defers else tuple((name, asked.tools(name)) for name in servers),
     )
-    # The gate is the handshake's (``runtime_spawn_launch._handshake_client_capabilities``),
-    # asked for this chat, so a chat that joins passed every row its founder passed.
-    defers = kas_engine_loader.defers_behind_engine_loader(
-        engine, agent, spec, session_key, ACP_BACKEND_KAS, str(work_dir) if work_dir else None
+    last = _LAST.get((asked.kind, agent))
+    if last is None or last[0] != made_from:
+        last = made_from, _made(agent, spec, added, defers, targets, asked)
+        _LAST[asked.kind, agent] = last
+    return last[1]
+
+
+def _made(
+    agent: str,
+    spec: dict[str, Any],
+    added: tuple[str, ...],
+    defers: bool,
+    targets: tuple[str, ...],
+    reads: _Reads,
+) -> Surface:
+    own = _own_list(agent, spec, added, reads.tools, defers=defers)
+    reach = (*_patterns(spec), *targets)
+    return Surface(
+        DEFERS if defers else DIRECT,
+        frozenset(own),
+        _EVERYTHING if "*" in reach else tuple(sorted(set(reach))),
     )
-    own = _own_list(agent, spec, added, defers=defers)
-    return Surface(DEFERS if defers else DIRECT, frozenset(own), _reach(agent, spec, work_dir))
 
 
 def _spec(agent: str, work_dir: str | Path | None) -> tuple[dict[str, Any], tuple[str, ...]]:
@@ -326,16 +521,19 @@ def _spec(agent: str, work_dir: str | Path | None) -> tuple[dict[str, Any], tupl
 
 
 def _own_list(
-    agent: str, spec: dict[str, Any], added: tuple[str, ...], *, defers: bool
+    agent: str,
+    spec: dict[str, Any],
+    added: tuple[str, ...],
+    tools: Callable[[str], Iterable[str] | None],
+    *,
+    defers: bool,
 ) -> list[str]:
-    """What the handshake would send for *spec* alone."""
-    from kiro_crew.acp.runtime_spawn_launch import _known_server_tool_names
-
+    """What the handshake would send for *spec* alone. *tools*: the names Crew holds of a server."""
     if defers:
         return kas_engine_loader.never_defer_ids(agent, spec, added)
     if added:
-        return custom_agent_never_defer_ids(spec, _known_server_tool_names, added)
-    return loaderless_never_defer_ids(spec, _known_server_tool_names)
+        return custom_agent_never_defer_ids(spec, tools, added)
+    return loaderless_never_defer_ids(spec, tools)
 
 
 def _patterns(spec: dict[str, Any]) -> tuple[str, ...]:
@@ -348,31 +546,26 @@ def _patterns(spec: dict[str, Any]) -> tuple[str, ...]:
     return tuple(expand_kiro_cli_tool_names([t for t in tools if isinstance(t, str) and t]))
 
 
-def _reach(agent: str, spec: dict[str, Any], work_dir: str | Path | None) -> tuple[str, ...]:
-    """What *agent* reaches, and what each agent its sub-agent tool may start here does: a
-    native sub-agent runs on this engine, under this list. One whose file is not known may
-    reach everything."""
-    from kiro_crew.acp.harness.kas import resolve_projected_spec
+def _targets(agent: str, spec: dict[str, Any], reads: _Reads) -> tuple[str, ...]:
+    """What the agents *agent*'s sub-agent tool may start here reach: a native sub-agent runs
+    on this engine, under this list. One whose file is not known may reach everything."""
     from kiro_crew.acp.kas_engine_native import _mounts_a_subagent_tool, _registered
-    from kiro_crew.acp.kas_engine_subagents import kas_subagents_preview_on
-    from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.config.paths import kiro_agents_dir
     from kiro_crew.subagent import spawn_allowlist
 
-    reach = _patterns(spec)
-    if kas_subagents_preview_on(KiroCrewConfig.load()):
+    if reads.subagents_preview():
         return _EVERYTHING
     if not _mounts_a_subagent_tool(spec):
-        return tuple(sorted(set(reach)))
+        return ()
     globs = spawn_allowlist(spec)
     if globs is None:
         return _EVERYTHING
-    for name in _registered(agent, globs, work_dir):
+    reach: set[str] = set()
+    for name in _registered(agent, globs, reads.work_dir):
         try:
-            reach += _patterns(resolve_projected_spec(kiro_agents_dir(), name, work_dir)[0])
+            reach.update(_patterns(reads.spec(name)[0]))
         except Exception:  # noqa: BLE001 - an agent of the engine's own, or unreadable
             return _EVERYTHING
-    return _EVERYTHING if "*" in reach else tuple(sorted(set(reach)))
+    return _EVERYTHING if "*" in reach else tuple(sorted(reach))
 
 
 def _text(tool_search: "ToolSearchSettings", kind: str, listed: Collection[str]) -> str:

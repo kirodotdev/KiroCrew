@@ -7,11 +7,16 @@ parent's engine. The ACP owner is looked up when called, so a patch on it is rea
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.fabric_session_verdict import Tri
+
+
+logger = logging.getLogger(__name__)
 
 
 def engine_native(backend: str, agent: str, work_dir: str | Path | None, session_key: str) -> Tri:
@@ -32,4 +37,26 @@ def child_outgrows(
     return kas_deferral_share_fabric.child_outgrows(runtime, parent, child)
 
 
-__all__ = ["child_outgrows", "engine_native"]
+async def warm_tool_lists(agent_cfg: Any) -> None:
+    """At gateway start: read the installed agents and make the tool lists their chats share
+    an engine by (:func:`kiro_crew.acp.kas_deferral_share_fabric.warm`), so the first chat
+    does not wait for it. On the background pool; a failure leaves it to that chat."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, resolve_selected_backend
+    from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
+    from kiro_crew.executors import maintenance_executor
+
+    try:
+        settings = ToolSearchSettings.from_config(
+            agent_cfg.tool_search, agent_cfg.tool_search_min_pct, agent_cfg.tool_search_min_tokens
+        )
+        if settings.enabled and resolve_selected_backend(agent_cfg.acp_backend) == ACP_BACKEND_KAS:
+            from kiro_crew.acp import kas_deferral_share_fabric
+
+            await asyncio.get_running_loop().run_in_executor(
+                maintenance_executor(), kas_deferral_share_fabric.warm, settings
+            )
+    except Exception:  # noqa: BLE001 - the first chat reads them itself
+        logger.debug("the agents' tool lists were not made ahead", exc_info=True)
+
+
+__all__ = ["child_outgrows", "engine_native", "warm_tool_lists"]
