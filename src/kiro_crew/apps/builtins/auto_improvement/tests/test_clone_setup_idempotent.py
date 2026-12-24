@@ -59,16 +59,22 @@ def _build_seeded_bare(tmp_path: Path) -> Path:
 
 
 @pytest.fixture(scope="module", autouse=True)
-def _seeded_template(tmp_path_factory: pytest.TempPathFactory):
+def _seeded_template(tmp_path_factory: pytest.TempPathFactory, _git_global_config: Path):
     """Build the seeded bare remote once per module and worker.
 
     Seeding takes six git commands, and the clone and push each start more git processes
-    under them. With that per test, this file ran a few hundred git processes, and on a
-    Windows shard near its memory ceiling one of them would fail to start (0xC0000142,
-    0xC000012D) or hang (#58312). A file copy needs no new process.
+    under them. Run per test, that is a few hundred git processes for this file, and on a
+    Windows shard near its memory ceiling one of them fails to start (0xC0000142,
+    0xC000012D) or hangs. A file copy starts no process.
+
+    The function-scoped ``_hermetic_git_config`` is not live yet at module scope, so the
+    build sets the same hermetic ``GIT_CONFIG_GLOBAL`` itself: a host hook that refuses a
+    commit on ``main`` must not reach the seed commit.
     """
     global _SEEDED_TEMPLATE
-    _SEEDED_TEMPLATE = _build_seeded_bare(tmp_path_factory.mktemp("seeded-template"))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("GIT_CONFIG_GLOBAL", str(_git_global_config))
+        _SEEDED_TEMPLATE = _build_seeded_bare(tmp_path_factory.mktemp("seeded-template"))
     yield
     _SEEDED_TEMPLATE = None
 
@@ -633,7 +639,7 @@ def test_a_local_branch_named_origin_main_does_not_rename_the_offered_branches(
 
 
 def test_seeding_a_remote_starts_no_git_process(tmp_path: Path) -> None:
-    """Each test copies the module's template; it does not rebuild it with git (#58312)."""
+    """Each test copies the module's template; it does not rebuild it with git."""
     with (
         mock.patch.object(subprocess, "run", side_effect=AssertionError("git run")),
         mock.patch.object(subprocess, "Popen", side_effect=AssertionError("git started")),
