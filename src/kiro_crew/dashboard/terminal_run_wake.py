@@ -54,7 +54,7 @@ def _owed(state: Any) -> dict[int, tuple[list[dict[str, Any]], asyncio.Task[None
 def schedule(state: Any, slot: Any, entry: dict[str, Any], *, stop_generation: int) -> None:
     """Start a turn in *slot* for the queued *entry* once the chat is idle.
 
-    *stop_generation* is the slot's stop count when the run began.
+    *stop_generation* is the session's :func:`stop_count` when the run began.
     """
     owed = _owed(state)
     key = id(slot)
@@ -65,6 +65,14 @@ def schedule(state: Any, slot: Any, entry: dict[str, Any], *, stop_generation: i
     task = asyncio.get_running_loop().create_task(_wake(state, slot, entries, stop_generation))
     # The task holds the slot, so its id is not reused while the key is here.
     owed[key] = (entries, task)
+
+
+def stop_count(state: Any, slot: Any) -> int:
+    """How many Stops *slot*'s session has taken, from the dashboard or its channel."""
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    count: int = state.sessions.stop_generation(effective_session_key(slot))
+    return count
 
 
 def _still_queued(slot: Any, entries: list[dict[str, Any]]) -> bool:
@@ -78,7 +86,7 @@ def _still_queued(slot: Any, entries: list[dict[str, Any]]) -> bool:
     )
 
 
-def _held(slot: Any, stop_generation: int) -> bool:
+def _held(state: Any, slot: Any, stop_generation: int) -> bool:
     """A person's Stop, or a spent usage limit, keeps the output for the next message."""
     from kiro_crew import usage_limit_pause
     from kiro_crew.dashboard import stop_report_hold
@@ -86,8 +94,8 @@ def _held(slot: Any, stop_generation: int) -> bool:
 
     if stop_report_hold.holds(slot):
         return True
-    # A tab bound to another session gets no stop hold, so its stop count is read.
-    if slot.linked_session_key and slot._stop_generation != stop_generation:
+    # A tab bound to another session gets no stop hold, so its session's count is read.
+    if slot.linked_session_key and stop_count(state, slot) != stop_generation:
         return True
     if usage_limit_pause.hold_in_force():
         return True
@@ -140,7 +148,7 @@ async def _wake(state: Any, slot: Any, entries: list[dict[str, Any]], stop_gener
                     or not _still_queued(slot, entries)
                 ):
                     return
-                if _free(slot) and _held(slot, stop_generation):
+                if _free(slot) and _held(state, slot, stop_generation):
                     say(state, slot, gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_WAITING)
                     return
                 if _idle(state, slot):

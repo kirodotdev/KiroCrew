@@ -13,7 +13,17 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from chat_runner_coverage_helpers import _runner_state
+from chat_runner_coverage_helpers import (
+    _coding_tool_call,
+    _coding_tool_result,
+    _complete,
+    _drive,
+    _quiet_sel,
+    _runner_state,
+    _set_stream,
+    _slot,
+)
+from dashboard_approval_helpers import _context_builder
 
 from kiro_crew import usage_limit_pause
 from kiro_crew.dashboard import mate_welcome, stop_report_hold
@@ -21,6 +31,7 @@ from kiro_crew.dashboard import terminal_run_output as tro
 from kiro_crew.dashboard import terminal_run_wake as wake
 from kiro_crew.dashboard.chat_turn.turn_context import drain_pending_context
 from kiro_crew.dashboard.chat_utils_injected_rows import USAGE_LIMIT_KIND
+from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.testing.wait import async_wait_until
 
 KEY = "chat-1"
@@ -34,6 +45,8 @@ class _Chat:
         self.slot = state.get_or_create_slot(name=KEY)
         #: ``(prompt, context, arguments)`` of each turn the wake started.
         self.turns: list[tuple[str, str, dict[str, Any]]] = []
+        #: The session key of each Stop the session manager recorded.
+        self.stops: list[str] = []
 
     async def run_chat(self, _state: Any, slot: Any, prompt: str, **kwargs: Any) -> None:
         self.turns.append((prompt, drain_pending_context(slot), kwargs))
@@ -42,7 +55,8 @@ class _Chat:
         """A run ended: its output is queued and its turn is owed."""
         entry, refused = tro._queue_context(self.slot, text)
         assert entry is not None and refused == ""
-        wake.schedule(self.state, self.slot, entry, stop_generation=self.slot._stop_generation)
+        stops = wake.stop_count(self.state, self.slot)
+        wake.schedule(self.state, self.slot, entry, stop_generation=stops)
 
     async def settle(self) -> None:
         await async_wait_until(
@@ -62,9 +76,9 @@ def _run(tmp_path: Any, monkeypatch: Any, scenario: Callable[[_Chat], Awaitable[
 
     async def go() -> _Chat:
         state, _client = _runner_state(tmp_path)
-        state.sessions.process_shutdown_requested = lambda: False
         state.subagents = None
         chat = _Chat(state)
+        state.sessions.stop_generation = chat.stops.count
         monkeypatch.setattr("kiro_crew.dashboard.chat._run_chat", chat.run_chat)
         monkeypatch.setattr(mate_welcome, "app_is_stopping", lambda _state: False)
         await scenario(chat)
@@ -206,8 +220,8 @@ def _stopped(chat, _monkeypatch):
 
 
 def _stopped_in_a_bound_tab(chat, _monkeypatch):
-    chat.slot.linked_session_key = "slack:C1:1.2"
-    chat.slot._stop_generation += 1
+    # Stop on the turn its channel runs: the session records it, the slot does not.
+    chat.stops.append(chat.slot.linked_session_key)
 
 
 def _account_limit(_chat, monkeypatch):
@@ -223,6 +237,8 @@ def _ended_on_a_limit(chat, _monkeypatch):
 )
 def test_a_stop_or_a_spent_limit_keeps_the_output_for_the_next_message(tmp_path, monkeypatch, hold):
     async def scenario(chat):
+        if hold is _stopped_in_a_bound_tab:
+            chat.slot.linked_session_key = "slack:C1:1.2"
         release = _busy(chat)
         chat.ended("built")
         hold(chat, monkeypatch)
@@ -284,3 +300,56 @@ def test_a_restart_starts_nothing(tmp_path, monkeypatch):
     [slot] = restored
     assert [m["content"] for m in slot.messages] == ["run it"]
     assert slot._pending_context == [] and slot.task is None and chat.turns == []
+
+
+# ── Only a command a person ran starts a turn: these run the real turn runner ──
+
+
+@pytest.mark.parametrize("actor", ["", "autonudge", "cron", "gateway"])
+def test_the_agents_own_command_and_a_nudge_turn_schedule_nothing(tmp_path, actor):
+    async def go():
+        state, client = _runner_state(tmp_path)
+        slot = _slot(KEY)
+        state._slots[KEY] = slot
+        shell = _coding_tool_call(tool_kind="execute", tool_name="shell")
+        said = LLMEvent(kind=EVENT_TEXT_CHUNK, text="Built it.")
+        _set_stream(client, [shell, _coding_tool_result(), said, _complete()])
+        await _drive(state, slot, "build it", _turn_actor=actor)
+        assert client.stream.call_count == 1
+        assert not getattr(state, "_terminal_run_output_tasks", None)
+        assert not getattr(state, "_terminal_run_wakes", None)
+        assert slot._pending_context == []
+
+    asyncio.run(go())
+
+
+def test_a_started_turn_that_offers_a_new_command_starts_no_further_turn(tmp_path, monkeypatch):
+    monkeypatch.setattr(wake, "_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(wake, "_POLL_SECONDS", 0)
+    monkeypatch.setattr(mate_welcome, "app_is_stopping", lambda _state: False)
+
+    async def go():
+        builder = _context_builder()
+        state, client = _runner_state(tmp_path, context_builder=builder)
+        state.sessions.stop_generation = lambda key: 0
+        state.subagents = None
+        slot = _slot(KEY)
+        slot._empty_response_retries = 2
+        state._slots[KEY] = slot
+        card = "Now run this one:\n\n```run-yourself\nmake deploy\n```\n"
+        _set_stream(client, [LLMEvent(kind=EVENT_TEXT_CHUNK, text=card), _complete()])
+        entry, _refused = tro._queue_context(slot, "built in 3s")
+        with _quiet_sel():
+            wake.schedule(state, slot, entry, stop_generation=0)
+            await async_wait_until(lambda: not state._terminal_run_wakes)
+            await asyncio.wait({slot.task})
+        for _ in range(20):
+            await asyncio.sleep(0)
+        # One turn: it read the output and ended on a card that waits for a click.
+        assert client.stream.call_count == 1
+        assert "built in 3s" in str(builder.build_message.call_args)
+        assert any("```run-yourself" in m["content"] for m in slot.messages)
+        assert not state._terminal_run_wakes and slot._pending_context == []
+        assert not slot.running and slot._queue == []
+
+    asyncio.run(go())

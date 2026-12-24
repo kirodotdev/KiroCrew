@@ -11,7 +11,10 @@ app tokens refused.
 
 from __future__ import annotations
 
+import ast
 import asyncio
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -105,6 +108,7 @@ class _Slot:
 
 class _State:
     owner_id = ""
+    sessions = SimpleNamespace(stop_generation=lambda key: 0, final_drain_started=False)
 
     def __init__(self, *slots: _Slot):
         self._slots = {s.key: s for s in slots}
@@ -133,14 +137,14 @@ def instant(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def woken(monkeypatch):
+def woken(_floor_monkeypatch):
     """The entries a turn was scheduled for (``test_terminal_run_wake`` runs it)."""
     entries: list[dict[str, Any]] = []
 
     def schedule(state, slot, entry, *, stop_generation):
         entries.append(entry)
 
-    monkeypatch.setattr(terminal_run_wake, "schedule", schedule)
+    _floor_monkeypatch.setattr(terminal_run_wake, "schedule", schedule)
     return entries
 
 
@@ -535,12 +539,43 @@ def test_a_typed_command_with_no_tab_tells_nobody(queued):
     ("headers", "status"),
     [({"X-Test-User": "teammate"}, 403), ({"X-Test-App": "some-app"}, 404)],
 )
-def test_a_teammate_and_an_app_are_refused(instant, queued, headers, status):
-    state = _State(_Slot(MATE, mate=True))
-    sess = _watched(state, MATE, b"ls\r\nx\r\n")
-    got, _ = _run(state, MATE, {"command": "ls", "outcome": "ran", "session_id": "t1"}, headers)
+@pytest.mark.parametrize("key", [MATE, CHAT])
+def test_a_teammate_and_an_app_are_refused(instant, queued, woken, notices, key, headers, status):
+    slot = _Slot(key, mate=key == MATE)
+    state = _State(slot)
+    sess = _watched(state, key, b"ls\r\nx\r\n" + PROMPT)
+    got, _ = _run(state, key, {"command": "ls", "outcome": "ran", "session_id": "t1"}, headers)
     assert got == status
     assert queued == [] and sess.run_output_claimed is False
+    assert woken == [] and slot.context == [] and notices.rows == []
+
+
+def test_only_the_run_route_starts_a_watch_and_only_a_watch_schedules_a_turn():
+    # The route answers the owner's dashboard click alone, so a tool call, a nudge or
+    # a cron turn has no way in. A new caller here needs a person behind it.
+    import kiro_crew
+
+    root = Path(kiro_crew.__file__).parent
+    callers: dict[str, set[str]] = {
+        "terminal_run_output.start": set(),
+        "terminal_run_wake.schedule": set(),
+    }
+    for path in root.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "terminal_run_output" not in text and "terminal_run_wake" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                name = f"{node.value.id}.{node.attr}"
+                if name in callers:
+                    callers[name].add(path.name)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                if node.module.rpartition(".")[2] in ("terminal_run_output", "terminal_run_wake"):
+                    assert not {a.name for a in node.names} & {"start", "schedule"}, path
+    assert callers == {
+        "terminal_run_output.start": {"mate_terminal_run.py"},
+        "terminal_run_wake.schedule": {"terminal_run_output.py"},
+    }
 
 
 def test_output_shaped_like_one_prompt_line_is_kept():

@@ -21,6 +21,7 @@ What the yes covers, in the question's terms:
 
 How it reads where the question is silent; this part describes the pull request that adds this entry and is not the maintainer's ruling:
 
+- Only a command a person runs (a click on the card or code block, or `!`) starts the turn; the agent's own shell commands, nudges and scheduled turns never do.
 - The turn carries output, so a command whose output does not reach the chat starts none: one that was copied or did not run, one in a tab the gateway cannot read, and output held back because it looks like a credential.
 - "Without asking" is within the table of `2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md`: what that entry still asks for under Trust or YOLO is asked for in this turn too.
 

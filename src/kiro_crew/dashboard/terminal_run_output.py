@@ -419,6 +419,10 @@ async def collect(
     command (an answer it asked for, or another command), which ends the read. With
     *still_running* the run's end is waited for all the same, and a run that
     outlasts *wait* is handed to it and watched for :data:`WATCH_SECONDS` more.
+
+    shortcut: a command typed ahead that starts within one poll of the run's end hides
+    that end, so the run is delivered when that command ends; latch the shell's return
+    to its prompt in the transport if such a delay is ever reported.
     """
     wait = WAIT_SECONDS if wait is None else wait
     loop = asyncio.get_running_loop()
@@ -728,6 +732,8 @@ def start(state: Any, slot_key: str, session_id: str, *, command: str, source: s
     False when the tab cannot be watched (see the module docstring); the caller
     then sends the plain note.
     """
+    from kiro_crew.dashboard import terminal_run_wake
+
     try:
         registry = getattr(state, "_terminal_sessions", None) or {}
         sess = registry.get(session_id) if isinstance(session_id, str) else None
@@ -736,9 +742,10 @@ def start(state: Any, slot_key: str, session_id: str, *, command: str, source: s
         origin = state.get_slot(slot_key)
         if origin is None:
             return False
+        stops = terminal_run_wake.stop_count(state, origin)
         sess.run_output_claimed = True
         task = asyncio.get_running_loop().create_task(
-            _watch(state, origin, sess, command, source, getattr(origin, "_stop_generation", 0))
+            _watch(state, origin, sess, command, source, stops)
         )
         tasks = _tasks(state)
         tasks.add(task)
