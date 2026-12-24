@@ -528,10 +528,20 @@ def _real_kiro_settings() -> tuple[str, ...]:
 
 
 _REAL_KIRO_SETTINGS = _real_kiro_settings()
+#: ``sandbox_precreate``'s, spelled here: the floor imports no product module at start.
+_CEILING_TEMP_PREFIX = ".kirocrew-ceiling-"
 
 
 class RealKiroSettingsWrite(AssertionError):
     """A test was about to write the operator's own ``~/.kiro/settings``."""
+
+
+def _seals_an_absent_file(args: tuple) -> bool:
+    """Whether this is a sandbox launch's own placeholder: before a launch the product puts
+    an empty document at each sealed name of the folder that is absent, staged as a temp of
+    its own and linked in, which never replaces a file (``sandbox_seals``)."""
+    names = (os.path.basename(os.fsdecode(p)) for p in args[:2] if isinstance(p, (str, bytes)))
+    return any(name.startswith(_CEILING_TEMP_PREFIX) for name in names)
 
 
 def _refuse_real_settings_write(event: str, args: tuple, state: _AuditState) -> None:
@@ -554,8 +564,8 @@ def _refuse_real_settings_write(event: str, args: tuple, state: _AuditState) -> 
         if "settings" not in name:
             continue
         full = os.path.abspath(name)
-        if event == "os.mkdir" and full in _REAL_KIRO_SETTINGS:
-            continue  # an empty folder: the sandbox makes the ones it mounts over
+        if event == "os.mkdir" and full in _REAL_KIRO_SETTINGS or _seals_an_absent_file(args):
+            continue
         if any(full == root or full.startswith(root + os.sep) for root in _REAL_KIRO_SETTINGS):
             if os.getpid() != state.pid:
                 return

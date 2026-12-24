@@ -75,3 +75,20 @@ def test_a_swallowed_refusal_fails_the_test_at_its_end():
     error = verdict({("home", "open /x/.kiro/settings/a"): 1}, "t.py::t")
     assert isinstance(error, AssertionError) and "t.py::t" in str(error)
     assert verdict({("network", "connect 1.2.3.4:80"): 1}, "t.py::t") is None
+
+
+def test_a_sandbox_launchs_placeholder_for_an_absent_file_is_left_alone():
+    """A test that builds a launch on a host with no such file would else fail there only."""
+    from kiro_crew import sandbox_precreate
+
+    prefix = conftest_floor_determinism._CEILING_TEMP_PREFIX
+    assert prefix == sandbox_precreate._CEILING_TEMP_PREFIX
+    folder = Path.home() / ".kiro" / "settings" / _GONE
+    temp = folder / f"{prefix}x.tmp"
+    for write in (
+        lambda: open(temp, "w"),
+        lambda: os.link(temp, folder / "cli.json"),
+        lambda: os.unlink(temp),
+    ):
+        with pytest.raises(FileNotFoundError):
+            write()
