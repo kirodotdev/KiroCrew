@@ -4929,6 +4929,10 @@ path that can arm it — and every path that HONOURS an existing grant — refus
   points that honour a LIVE grant. Gating only at arming left an already-armed grant
   running to its own TTL, so an admin who denied `yolo` mid-session kept
   auto-approving every tool for up to 24h.
+- `safety_override.renew` — the one path that can arm a grant that already LAPSED.
+  A deny does not revoke a lapsed grant (there is none to revoke), so its 5-minute
+  renew grace window outlives the install. `renew` refuses under a deny, at entry and
+  again under the lock before it commits, and answers `reason: not_active`.
 
 **A denial REVOKES the grant; it does not merely mask it.** This matters because the
 same predicate answers two different questions. `is_active` is both "may this tool

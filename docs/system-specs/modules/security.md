@@ -9120,7 +9120,10 @@ audit window is not resurrected, a fresh activation that landed in that
 window keeps its own deadline instead of being overwritten by the stale
 renewal, and a renewal that began on a live grant refuses to commit through
 the grace window (so a grant that lapsed or was switched off mid-audit stays
-off).
+off). `renew` also refuses while an `approval_modes` policy denies `yolo`, at
+entry and again under that lock: it returns `reason: not_active`, arms nothing
+and moves no deadline, so a grant that lapsed before the deny is not live when
+a later ceiling permits `yolo` again.
 
 Fleet governance endpoints:
 - `/api/status` now reports `yolo_active` (bool) and `yolo_expires_at` (ISO 8601) fields; the

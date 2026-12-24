@@ -2464,7 +2464,9 @@ Two rules keep the two halves paired:
   a cron script from a previous install) know only that path.
   The order and the error handling are both load-bearing. `_write_secret_file`
   raises `OSError` on any failure -- a Windows DACL apply that cannot resolve the
-  invoking SID is one -- and `start_dashboard` answers an `OSError` from
+  invoking SID is one, a Windows program that keeps the file open without write
+  sharing past the bounded retry (`atomic_write.retry_read_sharing_window`, about
+  half a second) is another -- and `start_dashboard` answers an `OSError` from
   publication by tearing the runner down, so the port-keyed credential a booting
   pod waits on is written before anything that could abort. The address-keyed
   write is therefore CONTAINED: it logs the file NAME and continues, because its
