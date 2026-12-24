@@ -114,14 +114,17 @@ defaults to 4.
 **Jev decision models.** The local runtime builds each preset's environment from
 `TORCH_CPU_INDEX` (`decisions/local_runtime.py`), and every launcher in
 `decisions/local_servers/` (`plumb_cpu.py`, `laya_cpu.py`,
-`strands_decider_cpu.py`) pins `device="cpu"`. Only the Strands launcher bounds
-its torch threads, to half the usable CPUs and at most 16, and admits one
-inference at a time
-([#17618](https://github.com/kirodotdev/KiroCrew/pull/17618)). The Plumb and Laya
-launchers still let torch take every core. The `tool.risk` point consults the
-model on every tool call. On the reference machine, one working day logged 197
-decisions (169 `tool.risk`, 28 `model.route`) at about 1 s median each, with
-Plumb-4B resident at 8.1 GB RSS.
+`strands_decider_cpu.py`) tries the Apple Silicon GPU (`mps`) first when its
+macOS torch reports it, and loads on the CPU when torch does not report it or
+the GPU load fails. The stock macOS wheel already includes MPS, so no separate
+build is needed. The Strands, Plumb and Laya launchers each bound
+their torch threads, to half the usable CPUs and at most 16, and admit one
+inference at a time (Strands since
+[#17618](https://github.com/kirodotdev/KiroCrew/pull/17618), Plumb and Laya
+since [#24679](https://github.com/kirodotdev/KiroCrew/pull/24679)). The
+`tool.risk` point consults the model on every tool call. On the reference
+machine, one working day logged 197 decisions (169 `tool.risk`, 28
+`model.route`) at about 1 s median each, with Plumb-4B resident at 8.1 GB RSS.
 
 **Power awareness.** None. `power.py` holds `SleepInhibitor`, which keeps the
 host *awake* during a task. Nothing under `src/` reads whether the host is on
@@ -330,9 +333,11 @@ Caveats, which Phase 0 (§5) turns into tested numbers:
 
 - Cloud or remote model providers, and the agent model (#1693).
 - Bundling NPU SDKs (Ryzen AI / Vitis AI, OpenVINO, QNN, CoreML conversion).
-- Moving Jev to a GPU. Its runtime is a PyTorch CPU environment by design (the
-  `local_runtime.py` module docstring). This RFC only bounds its threads and
-  residency.
+- Moving Jev to a GPU backend other than MPS. On macOS its launchers try MPS
+  first when torch reports it (Plumb-4B since
+  [#31216](https://github.com/kirodotdev/KiroCrew/pull/31216), Strands Decider
+  and Laya since [#57298](https://github.com/kirodotdev/KiroCrew/pull/57298)).
+  For Jev, this RFC adds no CUDA build and only bounds threads and residency.
 - Changing default models or model downloads.
 - A backend-selection config key without a loader that acts on it (the reason
   stt-streaming gives for having no `stt.local_backend`).

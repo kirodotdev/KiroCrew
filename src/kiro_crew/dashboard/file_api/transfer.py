@@ -799,7 +799,10 @@ async def api_file_stream(request: web.Request) -> web.StreamResponse:
                 return resp
             read_in_flight[0] = False
             if not chunk:
-                break  # file truncated under us; the announced length just ends short
+                # Truncated under us: the body is shorter than the announced
+                # length, so this connection cannot carry another response.
+                resp.force_close()
+                break
             offset += len(chunk)
             remaining -= len(chunk)
             try:

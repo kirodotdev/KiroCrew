@@ -218,6 +218,9 @@ class SubagentManager:
         self._on_spawn_approval = on_spawn_approval
         self._is_yolo = is_yolo
         self._on_event = on_event
+        #: ``(parent, root) -> [mid, ts, top]``: the chat's row a spawn accepted now comes from
+        #: (``computer_use_live_runs.spawn_place``). Gateway-wired; None places no card.
+        self.spawn_place: Callable[[str, str], list[str]] | None = None
         # Orphan-notification delivery (gateway-wired). ``on_orphan_notify``
         # injects a message into the parent dashboard slot (returns True on
         # success); ``on_orphan_dm`` is the owner-DM / notification fallback.

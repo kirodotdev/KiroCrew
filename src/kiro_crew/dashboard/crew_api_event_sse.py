@@ -26,9 +26,9 @@ when the gateway stops (``EventLog.close``), when its conversation is deleted, w
 an event cannot be written as a frame or the stream cannot be read (both logged, no
 frame sent), and when the credential it was opened with fails its check. The
 credential is checked again at each keepalive, before each batch of events, and
-before each event once :data:`HEARTBEAT_SECS` have passed since the last check, so a
-write a slow reader holds up delays the check only until that write ends; a
-stream whose credential
+before each write: a batch leaves in writes of at most
+``crew_api_response_stream.WRITE_BYTES``, or one event, so a credential that failed is
+sent at most the write under way. A stream whose credential
 failed closes with no frame, and the reconnect is answered 401 by token auth, or
 ``403 grant_paused`` for an app credential whose grant the owner paused. The check
 includes the scopes that chose the stream's events, so a conversation or instance stream whose
@@ -61,12 +61,13 @@ from kiro_crew.dashboard.crew_api_errors import (
     request_id_for,
 )
 from kiro_crew.dashboard.crew_api_event_records import EventLog, Resync
+from kiro_crew.dashboard.crew_api_response_stream import writes
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 
 logger = logging.getLogger(__name__)
 
 #: The RFC's keepalive interval for an idle stream (rfc-crew-api.md, section 5, SSE),
-#: and the longest the stream sends events without checking its credential again.
+#: and the longest a check of the stream's credential serves the write after it.
 HEARTBEAT_SECS: Final = 15.0
 #: The clock that times those checks. Tests replace it.
 clock: Callable[[], float] = time.monotonic
@@ -217,21 +218,21 @@ async def serve(
                     logger.warning("Crew API event was not sent: %s", exc)
                     break
                 revoked = False
-                for frame in frames:
-                    # A write a slow reader holds up stops no check: once a keepalive
-                    # interval has passed since the last one, check again first.
-                    if clock() - checked_at >= HEARTBEAT_SECS and not await still_valid():
+                for first, _end, data in writes(frames):
+                    # The first write has the check above, unless a keepalive interval has
+                    # passed since; each later one is checked again.
+                    due = first > 0 or clock() - checked_at >= HEARTBEAT_SECS
+                    if due and not await still_valid():
                         revoked = True
                         break
-                    await write(frame)
+                    await write(data)
                 if revoked:
                     break
                 cursor = page["events"][-1]["seq"]
             scanned = page.get(SCANNED)
             if scanned is not None and scanned > cursor:
-                # Like every frame after the start, only on a credential that still
-                # holds; checked above when the page held events.
-                if not page["events"] and not await still_valid():
+                # Like every frame after the start, only on a credential that still holds.
+                if not await still_valid():
                     break
                 await write(start_frame(scanned))
                 cursor = scanned

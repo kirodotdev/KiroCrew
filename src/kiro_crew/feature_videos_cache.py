@@ -967,8 +967,10 @@ async def api_feature_video_file(request: web.Request) -> web.StreamResponse:
                 _read_at, fd, offset, min(_SERVE_CHUNK_BYTES, remaining)
             )
             if not chunk:
-                # The file shrank under us. End the body short rather than spin;
-                # the declared length tells the client the response is incomplete.
+                # The file shrank under us. End the body short rather than spin,
+                # and close: the body is shorter than the declared length, so
+                # this connection cannot carry another response.
+                resp.force_close()
                 break
             await resp.write(chunk)
             offset += len(chunk)

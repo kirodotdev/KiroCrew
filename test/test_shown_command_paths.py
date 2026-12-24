@@ -71,7 +71,7 @@ def test_a_quoted_path_takes_windows_quoting_on_windows(monkeypatch) -> None:
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
     assert _shell_quoted("C:\\Program Files\\kiro-cli.exe") == '"C:\\Program Files\\kiro-cli.exe"'
     assert _shell_quoted("C:\\tools\\kiro-cli.exe") == "C:\\tools\\kiro-cli.exe"
-    assert _shell_quoted("C:\\a(1)\\repo") == "C:\\a(1)\\repo"
+    assert _shell_quoted("C:\\a(1)\\repo") == '"C:\\a(1)\\repo"'
 
 
 @pytest.mark.parametrize(
@@ -116,6 +116,65 @@ def test_a_windows_path_holding_a_shell_operator_is_quoted_too(
     """cmd or PowerShell reads a bare ``&``, ``;`` or ``'`` (or a typographic ``'``) as syntax."""
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
     assert _shell_quoted(path) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("C:\\proj(1)\\app", '"C:\\proj(1)\\app"'),
+        ("C:\\a,b\\app", '"C:\\a,b\\app"'),
+        ("C:\\a{b}\\app", '"C:\\a{b}\\app"'),
+        ("C:\\a{}\\app", '"C:\\a{}\\app"'),
+        ("C:\\a(1)\\", '"C:\\a(1)\\\\"'),
+        ("C:\\my dir(1)\\app", '"C:\\my dir(1)\\app"'),
+        ("C:\\O'Brien(1)\\app", '"C:\\O\'Brien(1)\\app"'),
+        # A Windows name cannot hold ``"``, so no caller passes one. Such text stays one
+        # argument that holds the quotes, as it does with ``&`` in it.
+        ('"C:\\a(1)\\repo"', '"\\"C:\\a(1)\\repo\\""'),
+    ],
+    ids=[
+        "parentheses",
+        "comma",
+        "braces",
+        "empty-braces",
+        "closing-backslash",
+        "space-and-parenthesis",
+        "apostrophe-and-parenthesis",
+        "already-quoted",
+    ],
+)
+def test_a_windows_path_holding_a_parenthesis_comma_or_brace_is_quoted_too(
+    monkeypatch, path: str, expected: str
+) -> None:
+    """PowerShell reads a bare ``(``, ``)``, ``,``, ``{`` or ``}`` as syntax inside a word."""
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert _shell_quoted(path) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("C:\\plain\\app", "C:\\plain\\app"),
+        ("C:\\R&D\\repo", '"C:\\R&D\\repo"'),
+        ("", '""'),
+        ('"C:\\plain\\app"', '\\"C:\\plain\\app\\"'),
+        ('"C:\\R&D\\repo"', '"\\"C:\\R&D\\repo\\""'),
+    ],
+    ids=["plain", "ampersand", "empty", "already-quoted-plain", "already-quoted-ampersand"],
+)
+def test_a_windows_path_with_none_of_them_keeps_its_form(
+    monkeypatch, path: str, expected: str
+) -> None:
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert _shell_quoted(path) == expected
+
+
+@pytest.mark.parametrize(
+    "path", ["C:\\proj(1)\\app", "C:\\a,b\\app", "C:\\a{b}\\app", "/w/a(1),{b}/repo", ""]
+)
+def test_posix_quoting_is_shlex_quote_for_the_same_paths(monkeypatch, path: str) -> None:
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    assert _shell_quoted(path) == shlex.quote(path)
 
 
 @posix_shell

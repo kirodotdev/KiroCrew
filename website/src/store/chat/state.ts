@@ -14,6 +14,10 @@ import type { HistoryDeleteRefusal } from '../../utils/historyDeleteRefusal'
 import type { ParkedThinking } from './thinking'
 import type { PasteBlock } from '../../utils/pasteTokens'
 
+/** What the transcript's card of a run that drove a window needs once the run has left the
+ *  sub-agents list (`drivenRuns`). */
+type DrivenRun = Pick<SubagentActivity, 'id' | 'label' | 'task' | 'agent' | 'childSession'> & Required<Pick<SubagentActivity, 'computerUse'>>
+
 /** Per-slot activity-panel open/closed state, persisted to localStorage so the
  *  panel's open/closed choice survives a full page reload — keeping it
  *  consistent with the tab strip, which already persists per-slot
@@ -536,6 +540,10 @@ export interface ChatState {
    *  the log's own retain limit makes `n` a floor. Absent when nothing was cut.
    *  Cleared on a new subscription and by "Dismiss done". */
   subagentReplayCut?: Record<string, { n: number; atLeast: boolean }>
+  /** Per slot, the runs that drove a window and have left `subagents` ("Dismiss done",
+   *  or a replay that no longer names them): what the transcript's ended card of each
+   *  still says. No list of sub-agents reads it. Absent until the first one. */
+  drivenRuns?: Record<string, Record<string, DrivenRun>>
   /** Ids of the cards held when a subagent replay began that the replay has
    *  not named yet. `subagentReplayDone` drops what is left. Null outside a
    *  replay. No surface reads it. */

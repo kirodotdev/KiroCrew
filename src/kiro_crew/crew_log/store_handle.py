@@ -92,6 +92,7 @@ from kiro_crew.crew_log.store_segment_writes import (
     _truncate,
 )
 from kiro_crew.crew_log.store_tail_repair import _close_interrupted_tail
+from kiro_crew.crew_log.store_units import _held_for, _note_local_unit_change, _unread_listed
 from kiro_crew.jsonl_util import bounded_raw_records
 
 if TYPE_CHECKING:
@@ -232,8 +233,11 @@ class CrewLog:
                     field="id",
                 )
             _mkdir_private(path.parent)
-            atomic_write(path, f"{line}\n", fsync=True, newline="\n")
-            _seed_cuts(path.parent)
+            try:
+                atomic_write(path, f"{line}\n", fsync=True, newline="\n")
+                _seed_cuts(path.parent)
+            finally:
+                _note_local_unit_change()
         return cls(
             kind=kind,
             unit_id=unit_id,
@@ -1185,6 +1189,11 @@ class CrewLog:
         """
         expected = 0
         paths = segment_paths(self._kind, self._id)
+        # Under a held listing that names this unit a segment gone since the listing is
+        # the store changing under the decision: it raises rather than folding as empty.
+        held = _held_for(self._kind, self._id) is not None
+        if held and not paths:
+            raise _unread_listed(self._id, "segments")
         # The newest segment is the one a writer appends to, so its end is measured
         # under the append lock before anything is read. An append holds that lock
         # from its write through its fsync and any rollback, so the size seen under it
@@ -1203,6 +1212,8 @@ class CrewLog:
             if index < from_index:
                 continue
             raw_header = _read_header_line(path)
+            if held and raw_header is None and not path.exists():
+                raise _unread_listed(self._id, "segment")
             parsed_header = None if not raw_header else _parses_to_object(raw_header)
             try:
                 segment_header = parse_header(
@@ -1237,9 +1248,14 @@ class CrewLog:
             at_boundary = bool(index) and expected > 0
             end = newest_end if index == len(paths) - 1 else None
             begin = from_offset if index == from_index else 0
-            for entry, at in _iter_entries_located(
-                path, end, start=begin, contains=contains, span=span
-            ):
+            located = _iter_entries_located(
+                path, end, start=begin, contains=contains, span=span, missing_ok=not held
+            )
+            try:
+                first = next(located, None)
+            except FileNotFoundError as exc:
+                raise _unread_listed(self._id, "segment", exc) from None
+            for entry, at in () if first is None else itertools.chain((first,), located):
                 if at_boundary and entry.seq != expected:
                     raise CrewLogError(
                         f"segment {path.name} starts at seq {entry.seq}, but the "

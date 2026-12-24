@@ -12,7 +12,7 @@ an allowed feature-branch push (``_emit_push_allow_event``, offloaded by
 ``_schedule_push_allow_audit``) and dropped prompt-injection content
 (:func:`audit_injection_dropped`).
 
-The emitters live beside the gate because tests patch ``SecurityEventLog``,
+The emitters live beside the gate because tests patch ``sel`` (this module's own binding),
 ``maintenance_executor``, ``_emit_deny_event``, ``_emit_deny_exception_event`` and
 ``_deny_segment_views`` on ``kiro_crew.security``: the package's ``_EXPORTS`` table
 sends each of those writes here, and every reader of those names resolves them
@@ -35,7 +35,14 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.executors import maintenance_executor
 from kiro_crew.security import _submodule, logger
-from kiro_crew.sel import SecurityEvent, SecurityEventLog
+
+# Events go through ``sel()``; ``SecurityEventLog`` stays bound because the facade serves it.
+from kiro_crew.sel import (  # noqa: F401
+    SecurityEvent,
+    SecurityEventLog,
+    _UnavailableSecurityEventLog,
+    sel,
+)
 
 from .call_views import _SUBSTITUTION_NOTE, _SUBSTITUTION_REFUSAL, substitution_budget_spent
 from .deny_gate_narrowing import (
@@ -102,8 +109,7 @@ def _emit_push_allow_event(command: str) -> None:
     allow decision (the push already passed the protected-branch gate).
     """
     try:
-        sel = SecurityEventLog()
-        sel.log(
+        sel().log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
                 timestamp=datetime.now(tz=timezone.utc).isoformat(),
@@ -1703,7 +1709,6 @@ def _emit_deny_event(
     if _AUDIT_MUTED.get():
         return
     try:
-        sel = SecurityEventLog()
         # ``redact_and_truncate``, never a bare slice: it redacts over the FULL text
         # BEFORE cutting, which is the rule that function exists to enforce -- a
         # credential straddling the 200-char boundary would otherwise be cut in half,
@@ -1721,7 +1726,7 @@ def _emit_deny_event(
         if rule and component:
             metadata["rule"] = rule
             metadata["component"] = component
-        sel.log(
+        sel().log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
                 timestamp=datetime.now(tz=timezone.utc).isoformat(),
@@ -1774,10 +1779,15 @@ def _emit_deny_exception_event(
     if extra and "port" in extra:
         resources += f" port={extra['port']}"
     try:
-        sel = SecurityEventLog()
+        # Built before the mute check: an exception is granted only if the log can be built.
+        log = sel()
         if _AUDIT_MUTED.get():
+            if isinstance(log, _UnavailableSecurityEventLog):
+                log._raise()  # a writer known not to work refuses, though nothing is written
+            if getattr(log, "_no_write", False):  # a process that may not sign: same refusal
+                raise OSError("no SEL signing key in this process; the exception is refused")
             return True
-        sel.log(
+        log.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
                 timestamp=datetime.now(tz=timezone.utc).isoformat(),
@@ -1825,7 +1835,7 @@ def audit_injection_dropped(
     cannot break prompt building.
     """
     try:
-        SecurityEventLog().log(
+        sel().log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
                 timestamp=datetime.now(tz=timezone.utc).isoformat(),
