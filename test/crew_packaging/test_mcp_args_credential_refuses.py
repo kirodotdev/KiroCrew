@@ -38,11 +38,28 @@ _SPACED = "ab 12cd34ef56"
 # A value with no credential shape of its own. Only its label marks it, and the detector
 # for these labels wants ``=`` or ``:`` after the label, never a space.
 _UUID = "3f2b8c1e-9a4d-4e7b-8c21-5d6f7a8b9c0d"
+# The example secret from AWS's own documentation, so nothing here is a real credential.
+_DOC_SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 
 
 def _clean(args: object) -> dict:
     mod = load_build()
     return mod._clean_mcp_server("gh", {"command": "npx", "args": args}, [])
+
+
+def _refused(args: list) -> bool:
+    """Whether the build refuses a server with these ``args``."""
+    mod = load_build()
+    try:
+        mod._clean_mcp_server("gh", {"command": "npx", "args": args}, [])
+    except mod.ExportRefused:
+        return True
+    return False
+
+
+def _blocked(args: list) -> bool:
+    """Whether the plan marks a server with these ``args`` blocked."""
+    return bool(_plan_entry(args).blocked)
 
 
 @pytest.mark.parametrize(
@@ -97,23 +114,69 @@ def test_the_two_element_form_is_caught_wherever_the_one_element_form_is(
     the detectors make of a value is theirs to decide. Each value here is one the
     one-element form refuses, which the first assertion checks so no row passes idly.
     """
-    mod = load_build()
-
-    def refused(args: list) -> bool:
-        try:
-            mod._clean_mcp_server("gh", {"command": "npx", "args": args}, [])
-        except mod.ExportRefused:
-            return True
-        return False
-
-    def blocked(args: list) -> bool:
-        (candidate,) = mod.mcp_candidates({"mcpServers": {"gh": {"command": "npx", "args": args}}})
-        return bool(candidate.blocked)
-
     one, two = [f"{flag}={value}"], [flag, value]
-    assert refused(one) and blocked(one), "the control: the one-element form is caught"
-    assert refused(two), "the build must refuse the two-element form too"
-    assert blocked(two), "the plan must block the two-element form too"
+    assert _refused(one) and _blocked(one), "the control: the one-element form is caught"
+    assert _refused(two), "the build must refuse the two-element form too"
+    assert _blocked(two), "the plan must block the two-element form too"
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "caught"),
+    [
+        ("--SessionToken", _UUID, True),
+        ("--SecretAccessKey", "abc123", True),
+        ("--aws_secret_access_key", _DOC_SECRET, True),
+        ("--token", _DUMMY, True),
+        ("--token", _UUID, True),
+        ("--api-key", _UUID, True),
+        ("--password", "--verbose", True),
+        ("--aws-session-token", _UUID, False),
+        ("--token", "${GITHUB_TOKEN}", False),
+        ("--token-file", "/run/secrets/token", False),
+        ("--token-env", "GITHUB_TOKEN", False),
+        ("--secret-name", "prod/db", False),
+        ("--key", "/etc/ssl/private/server.key", False),
+        ("--auth", "none", False),
+        ("--port", "8080", False),
+        ("--title", "My Dog Project", False),
+        ("--db-path", "/var/lib/x/y.db", False),
+        ("--url", "https://api.example.com/v1", False),
+    ],
+)
+def test_an_option_and_its_value_answer_as_their_one_element_form(
+    flag: str, value: str, caught: bool
+) -> None:
+    """Both directions, pair by pair: split in two, a pair answers as ``--flag=value`` does.
+
+    ``caught`` is the answer the one-element form gets, which this change does not touch;
+    it is asserted so a row cannot agree with itself by being wrong twice. A pair that form
+    lets through must stay includable in two elements, and one it refuses must not.
+    """
+    one, two = [f"{flag}={value}"], [flag, value]
+    assert (_refused(one), _blocked(one)) == (caught, caught), "the one-element control"
+    assert _refused(two) is caught
+    assert _blocked(two) is caught
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["login", _DUMMY],
+        ["token", _DUMMY],
+        ["--token=", _DUMMY],
+        ["-H", "Authorization", f"Bearer {_DUMMY}"],
+    ],
+    ids=[
+        "first-word-not-an-option",
+        "bare-label",
+        "flag-ending-in-equals",
+        "header-name-split-from-its-value",
+    ],
+)
+def test_only_an_option_is_read_with_the_word_after_it(args: list) -> None:
+    """What is not joined: these read as they did, at the plan and at the build."""
+    assert _clean(args) == {"command": "npx", "args": args}
+    assert _plan_entry(args).blocked == ""
 
 
 def test_the_one_element_form_still_refuses() -> None:
