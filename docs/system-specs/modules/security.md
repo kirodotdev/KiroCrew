@@ -7682,7 +7682,11 @@ reconcile. The orphaned-line discard runs in each reader rather than in the byte
 helper they share, each for its own reason: the agent-facing reader drops a cut window's
 leading lines because they may be another session's frame, and the bundle drops them because
 a cut can take a credential's name and leave its value, which no name rule then finds. The
-bundle starts a cut member at the first line its name rules treat as a record start
+bundle also reads 1 MiB more than it keeps, scrubs it all, and only then leaves out the lines of
+that lead-in (`diagnostics._scrub_member`), so a value or a private key that begins before the
+kept text is found by the rule that knows it. Not covered: what is left of one that goes on for
+more than the lead-in. After that, the bundle starts a cut member at the first line its name
+rules treat as a record start
 (`diagnostics_bundle_names.starts_record`), so the window starts only where a value read
 from its name would have ended; a cut member none of whose lines starts a record keeps only
 the cut notice. The line the cut fell in is read too, then dropped: when it, or the last
