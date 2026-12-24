@@ -332,8 +332,9 @@ unchanged. The option is set at construction and a theme change only swaps
    (the update path); a `409` is returned only when a slug collides with an
    editor-created custom record.
 5. **Record** — under the same per-slug lock, right before the swap, the install
-   removes the slug's older record (it names the previous source); if it cannot
-   be removed, or a real `.sources/` will not open (for example under
+   sets the slug's older record aside (it names the previous source) by renaming
+   it to `.sources/<slug>.json.prior`, which is never read as a record or
+   served; if it cannot be set aside, or a real `.sources/` will not open (for example under
    `EMFILE`), the install is refused with `503 theme_source_record_stuck` and
    the old pack and record are left as they were. The message says the theme
    records directory is the cause; the gateway log names the directory, its
@@ -361,14 +362,31 @@ unchanged. The option is set at construction and a theme change only swaps
    followed; the leaf is reached relative to it on POSIX), so a link or file in
    its place means "no record" and nothing is written or removed through it. A
    record that cannot be written leaves the install in place with no record
-   for the slug (the older one was removed before the swap), and adds
+   for the slug (the older one was set aside before the swap and is removed), and adds
    `"source_recorded": false` to the response; the pack then reads as not
-   recorded until it is installed again. The removal keeps the old record's
-   bytes: a swap that fails and leaves the old pack in place (a refused swap,
-   or an `OSError` such as a Windows sharing violation on the rename) puts the
+   recorded until it is installed again. A swap that fails and leaves the old
+   pack in place (a refused swap, or an exception before the new pack lands,
+   such as a Windows sharing violation on the rename) renames the set-aside
    record back under the same lock, so a failed install leaves the old pack
-   with its record. A record whose fields have the wrong JSON type (a list as
-   `type`, `true` as `schema`), or JSON nested past the decoder's limit, reads
+   with its record, byte for byte. Once the new pack has landed the set-aside
+   record is removed, after the new record is written or when a later step
+   fails. Because it is a file and not held in memory, a process that stops
+   mid-promotion leaves it on disk: the next list, refresh or install of the
+   slug renames it back only when it is well formed and its `content_sha256`
+   equals the SHA-256 of the pack now at the slug (the crash came before the
+   swap), and removes it otherwise (a new pack landed, the pack is gone or was
+   edited, or it holds a link). A live record always wins over a set-aside one.
+   That digest is taken only when a set-aside file exists and no record reads,
+   never on an ordinary list. The list and refresh read without the per-slug
+   lock; they take it for recovery without waiting, and when a promotion holds
+   it they read "not recorded" and leave its file alone. There is at most one
+   set-aside file per slug (a slug has no `.`), and `DELETE` removes it with the
+   record. A record whose fields have the wrong JSON type (a list as
+   `type`, `true` as `schema`), a `content_sha256` that is not 64 lower-case hex
+   digits (every install writes one; refresh compares it when no commit is
+   recorded), a `commit` other than `null` or a full lower-case SHA-1 or
+   SHA-256 object name (what the installer records; refresh compares two of
+   them), or JSON nested past the decoder's limit, reads
    as no record. **Who sees the recorded source.** The recorded `url` or `path`
    reaches a caller only when it is the owner or a teammate
    (`is_owner_dashboard_request`, the predicate the theme write gate asks) and

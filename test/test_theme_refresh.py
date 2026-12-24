@@ -39,14 +39,42 @@ _SHA_B = "b" * 40
 
 # Records whose fields hold the wrong JSON type. An unhashable ``type`` raised a
 # TypeError on set membership; a boolean or float ``schema`` compared equal to 1.
+_DIGEST = "0" * 64
+
+
+def _rec(**fields: Any) -> str:
+    """A record's JSON: *fields*, plus a well-formed ``content_sha256`` unless given, so
+    each malformed case below fails on the one field it names and nothing else."""
+    return json.dumps({"content_sha256": _DIGEST, **fields})
+
+
 _WRONGLY_TYPED_RECORDS = [
-    json.dumps({"schema": 1, "slug": "lcars", "type": [], "path": "/x"}),
-    json.dumps({"schema": 1, "slug": "lcars", "type": {}, "path": "/x"}),
-    json.dumps({"schema": True, "slug": "lcars", "type": "local", "path": "/x"}),
-    json.dumps({"schema": 1.0, "slug": "lcars", "type": "local", "path": "/x"}),
-    json.dumps({"schema": 1, "slug": ["lcars"], "type": "local", "path": "/x"}),
-    json.dumps({"schema": 1, "slug": "lcars", "type": "local", "path": ["/x"]}),
-    json.dumps({"schema": 1, "slug": "lcars", "type": "github", "url": {"u": 1}}),
+    _rec(schema=1, slug="lcars", type=[], path="/x"),
+    _rec(schema=1, slug="lcars", type={}, path="/x"),
+    _rec(schema=True, slug="lcars", type="local", path="/x"),
+    _rec(schema=1.0, slug="lcars", type="local", path="/x"),
+    _rec(schema=1, slug=["lcars"], type="local", path="/x"),
+    _rec(schema=1, slug="lcars", type="local", path=["/x"]),
+    _rec(schema=1, slug="lcars", type="github", url={"u": 1}),
+]
+# Records whose digest is missing or not what snapshot_digest writes (64 lower-case
+# hex digits). Refresh compares the digest when a commit is missing, so one of these
+# would make an unchanged folder read as "Updated".
+_BAD_DIGEST_RECORDS = [
+    _rec(schema=1, slug="lcars", type="local", path="/x", content_sha256=None),
+    _rec(schema=1, slug="lcars", type="local", path="/x", content_sha256=""),
+    _rec(schema=1, slug="lcars", type="local", path="/x", content_sha256="abc"),
+    _rec(schema=1, slug="lcars", type="local", path="/x", content_sha256="A" * 64),
+    _rec(schema=1, slug="lcars", type="local", path="/x", content_sha256=7),
+    json.dumps({"schema": 1, "slug": "lcars", "type": "local", "path": "/x"}),
+]
+# The same for ``commit``: refresh compares two commits when both are present, so a
+# commit ``git rev-parse HEAD`` could not have printed must not read either.
+_BAD_COMMIT_RECORDS = [
+    _rec(schema=1, slug="lcars", type="local", path="/x", commit=""),
+    _rec(schema=1, slug="lcars", type="local", path="/x", commit="main"),
+    _rec(schema=1, slug="lcars", type="local", path="/x", commit="A" * 40),
+    _rec(schema=1, slug="lcars", type="local", path="/x", commit="a" * 39),
 ]
 
 
@@ -70,6 +98,11 @@ def _accent(themes_dir: Path, slug: str = "lcars") -> str:
 
 def _record_file(themes_dir: Path, slug: str = "lcars") -> Path:
     return themes_dir / ".sources" / f"{slug}.json"
+
+
+def _prior_file(themes_dir: Path, slug: str = "lcars") -> Path:
+    """Where a promotion sets the old record aside (and a crash can leave it)."""
+    return themes_dir / ".sources" / f"{slug}.json.prior"
 
 
 def _record(themes_dir: Path, slug: str = "lcars") -> dict[str, Any]:
@@ -299,6 +332,7 @@ class TestSourceRecord:
         assert body["source_recorded"] is False
         assert _accent(themes_dir) == "#bbbbbb"
         assert not _record_file(themes_dir).exists()
+        assert not _prior_file(themes_dir).exists()  # A's set-aside record went too
 
         status, listing = await _call("GET", "/api/themes")
         assert status == 200
@@ -364,14 +398,25 @@ class TestSourceRecord:
         if failure == "no-descriptor":
             monkeypatch.setattr(theme_sources, "_pin_sources_dir", lambda *, create: None)
         else:
-            real_unlink = os.unlink
+            # Setting the record aside is a rename (os.replace on POSIX, the retry
+            # helper by path on Windows); refuse whichever moves lcars.json.
+            real_replace = os.replace
+            real_retry = theme_sources.replace_with_retry
 
-            def _unlink(path: Any, *a: Any, **k: Any) -> None:
-                if os.fspath(path).endswith("lcars.json"):
+            def _refuse(src: Any) -> None:
+                if os.fspath(src).endswith("lcars.json"):
                     raise PermissionError(13, "Permission denied")
-                real_unlink(path, *a, **k)
 
-            monkeypatch.setattr(os, "unlink", _unlink)
+            def _replace(src: Any, dst: Any, *a: Any, **k: Any) -> None:
+                _refuse(src)
+                real_replace(src, dst, *a, **k)
+
+            def _retry(src: Any, dst: Any, *a: Any, **k: Any) -> Any:
+                _refuse(src)
+                return real_retry(src, dst, *a, **k)
+
+            monkeypatch.setattr(os, "replace", _replace)
+            monkeypatch.setattr(theme_sources, "replace_with_retry", _retry)
         if route == "install":
             target = _pack(tmp_path / "b", accent="#bbbbbb")
             status, out = await _call(
@@ -389,15 +434,16 @@ class TestSourceRecord:
         assert any(str(themes_dir / ".sources") in m for m in logged), logged
         assert _accent(themes_dir) == "#aaaaaa"
         assert _record_file(themes_dir).read_bytes() == before
+        assert not _prior_file(themes_dir).exists()
         assert not [p for p in themes_dir.iterdir() if p.name not in {"lcars", ".sources"}]
 
     def test_clearing_reads_a_missing_linked_or_replaced_records_dir_as_cleared(
         self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         d = themes_dir / ".sources"
-        assert theme_sources.take_record_before_swap("lcars") is not None  # no .sources/
+        assert theme_sources.stash_record_before_swap("lcars") is True  # no .sources/
         d.write_text("not a directory", encoding="utf-8")
-        assert theme_sources.take_record_before_swap("lcars") is not None  # a file
+        assert theme_sources.stash_record_before_swap("lcars") is True  # a file
         d.unlink()
         d.mkdir()
         (d / "lcars.json").write_text("{}", encoding="utf-8")
@@ -405,27 +451,29 @@ class TestSourceRecord:
             m.setattr(theme_sources, "_pin_sources_dir", lambda *, create: None)
             # A real directory that would not open may open later with the record
             # still in it, and nothing inside it is probed except through the pin.
-            assert theme_sources.take_record_before_swap("lcars") is None
-        assert (d / "lcars.json").is_file()
-        assert theme_sources.take_record_before_swap("lcars") is not None
+            assert theme_sources.stash_record_before_swap("lcars") is False
+        assert (d / "lcars.json").is_file() and not (d / "lcars.json.prior").exists()
+        assert theme_sources.stash_record_before_swap("lcars") is True
         assert not (d / "lcars.json").exists()
+        assert (d / "lcars.json.prior").read_text("utf-8") == "{}"  # set aside, not lost
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
         (elsewhere / "lcars.json").write_text("{}", encoding="utf-8")
-        d.rmdir()
+        shutil.rmtree(d)
         try:
             os.symlink(elsewhere, d, target_is_directory=True)
         except (OSError, NotImplementedError):
             return  # the link case needs symlinks; the rest ran
-        assert theme_sources.take_record_before_swap("lcars") is not None
-        assert (elsewhere / "lcars.json").is_file()  # nothing removed through the link
+        assert theme_sources.stash_record_before_swap("lcars") is True
+        # Nothing renamed or removed through the link.
+        assert sorted(p.name for p in elsewhere.iterdir()) == ["lcars.json"]
 
     def test_a_link_in_place_of_the_records_directory_is_never_followed(
         self, themes_dir: Path, tmp_path: Path
     ) -> None:
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
-        planted = {"schema": 1, "slug": "lcars", "type": "local", "path": str(tmp_path)}
+        planted = json.loads(_rec(schema=1, slug="lcars", type="local", path=str(tmp_path)))
         (elsewhere / "lcars.json").write_text(json.dumps(planted), encoding="utf-8")
         try:
             os.symlink(elsewhere, themes_dir / ".sources", target_is_directory=True)
@@ -459,13 +507,15 @@ class TestSourceRecord:
         "content",
         [
             "not json",
-            json.dumps({"schema": 2, "slug": "lcars", "type": "local", "path": "/x"}),
-            json.dumps({"schema": 1, "slug": "other", "type": "local", "path": "/x"}),
-            json.dumps({"schema": 1, "slug": "lcars", "type": "ftp"}),
-            json.dumps({"schema": 1, "slug": "lcars", "type": "github"}),
-            json.dumps({"schema": 1, "slug": "lcars", "type": "local", "path": ""}),
-            json.dumps({"schema": 1, "slug": "lcars", "type": "zip", "commit": 7}),
+            _rec(schema=2, slug="lcars", type="local", path="/x"),
+            _rec(schema=1, slug="other", type="local", path="/x"),
+            _rec(schema=1, slug="lcars", type="ftp"),
+            _rec(schema=1, slug="lcars", type="github"),
+            _rec(schema=1, slug="lcars", type="local", path=""),
+            _rec(schema=1, slug="lcars", type="zip", commit=7),
             *_WRONGLY_TYPED_RECORDS,
+            *_BAD_DIGEST_RECORDS,
+            *_BAD_COMMIT_RECORDS,
         ],
     )
     def test_malformed_record_reads_as_none(self, themes_dir: Path, content: str) -> None:
@@ -473,8 +523,23 @@ class TestSourceRecord:
         _record_file(themes_dir).write_text(content, encoding="utf-8")
         assert theme_sources.read_record("lcars") is None
 
+    @pytest.mark.parametrize("commit", ["absent", None, _SHA_A, "c" * 64])
+    def test_the_base_of_the_malformed_cases_is_itself_a_valid_record(
+        self, themes_dir: Path, commit: str | None
+    ) -> None:
+        """Each malformed case changes one field of this record; it must read, or the
+        cases above would pass for the wrong reason. A SHA-1 or SHA-256 commit reads."""
+        fields: dict[str, Any] = {} if commit == "absent" else {"commit": commit}
+        _record_file(themes_dir).parent.mkdir()
+        _record_file(themes_dir).write_text(
+            _rec(schema=1, slug="lcars", type="local", path="/x", **fields), encoding="utf-8"
+        )
+        assert theme_sources.read_record("lcars") is not None
+
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("content", _WRONGLY_TYPED_RECORDS)
+    @pytest.mark.parametrize(
+        "content", [*_WRONGLY_TYPED_RECORDS, *_BAD_DIGEST_RECORDS, *_BAD_COMMIT_RECORDS]
+    )
     async def test_a_wrongly_typed_record_lists_and_refuses_like_no_record(
         self, themes_dir: Path, allow_install: None, tmp_path: Path, content: str
     ) -> None:
@@ -762,6 +827,7 @@ class TestFailedSwapsDeepJsonAndRecordFiles:
             assert status == 400 and "moved into the install destination" in (err or "")
         assert _accent(themes_dir) == "#aaaaaa"
         assert _record_file(themes_dir).read_bytes() == before
+        assert not _prior_file(themes_dir).exists()
 
     def test_a_failure_after_the_new_pack_landed_leaves_it_unrecorded(
         self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -788,7 +854,7 @@ class TestFailedSwapsDeepJsonAndRecordFiles:
             m.setattr(shutil, "rmtree", _rmtree)
             th._do_install("local", {"path": str(b)})
         assert _accent(themes_dir) == "#bbbbbb"
-        assert not _record_file(themes_dir).exists()
+        assert not _record_file(themes_dir).exists() and not _prior_file(themes_dir).exists()
         assert theme_sources.read_record("lcars") is None
 
     @pytest.mark.asyncio
@@ -838,12 +904,27 @@ class TestFailedSwapsDeepJsonAndRecordFiles:
         )
         assert theme_sources.write_record("lcars", record) is True
         assert calls and all(kw.get("restrict_to_owner") is True for kw in calls), calls
-        saved = theme_sources.take_record_before_swap("lcars")
-        assert saved is not None and saved.raw is not None
-        assert theme_sources.restore_record(saved) is True
-        assert len(calls) == 2 and calls[1].get("restrict_to_owner") is True
-        # Both writes hand over bytes, so no newline translation can apply.
-        assert [c["bytes"] for c in calls] == [True, True]
+        # The write hands over bytes, so no newline translation can apply.
+        assert [c["bytes"] for c in calls] == [True]
+        before = _record_file(themes_dir).read_bytes()
+        # Setting the record aside and putting it back are renames by path through
+        # the sharing-violation retry: the very file, with its owner-only DACL, and
+        # never a second write.
+        renames: list[tuple[str, str]] = []
+        real_retry = theme_sources.replace_with_retry
+
+        def _retry(src: Any, dst: Any, *a: Any, **k: Any) -> Any:
+            renames.append((Path(src).name, Path(dst).name))
+            return real_retry(src, dst, *a, **k)
+
+        monkeypatch.setattr(theme_sources, "replace_with_retry", _retry)
+        assert theme_sources.stash_record_before_swap("lcars") is True
+        assert not _record_file(themes_dir).exists() and _prior_file(themes_dir).is_file()
+        assert theme_sources.restore_stashed_record("lcars") is True
+        assert renames == [("lcars.json", "lcars.json.prior"), ("lcars.json.prior", "lcars.json")]
+        assert len(calls) == 1
+        assert _record_file(themes_dir).read_bytes() == before
+        assert not _prior_file(themes_dir).exists()
 
     def test_a_restored_record_is_byte_identical_under_windows_text_newlines(
         self, themes_dir: Path, monkeypatch: pytest.MonkeyPatch
@@ -865,15 +946,15 @@ class TestFailedSwapsDeepJsonAndRecordFiles:
         assert theme_sources.write_record("lcars", record) is True
         before = _record_file(themes_dir).read_bytes()
         assert b"\r" not in before  # the same bytes on every platform
-        saved = theme_sources.take_record_before_swap("lcars")
-        assert saved is not None and not _record_file(themes_dir).exists()
-        assert theme_sources.restore_record(saved) is True
+        assert theme_sources.stash_record_before_swap("lcars") is True
+        assert not _record_file(themes_dir).exists()
+        assert theme_sources.restore_stashed_record("lcars") is True
         assert _record_file(themes_dir).read_bytes() == before
         # A record an older build wrote with CRLF comes back exactly as it was too.
         crlf = before.replace(b"\n", b"\r\n")
         _record_file(themes_dir).write_bytes(crlf)
-        saved = theme_sources.take_record_before_swap("lcars")
-        assert saved is not None and theme_sources.restore_record(saved) is True
+        assert theme_sources.stash_record_before_swap("lcars") is True
+        assert theme_sources.restore_stashed_record("lcars") is True
         assert _record_file(themes_dir).read_bytes() == crlf
 
     @pytest.mark.asyncio
@@ -933,6 +1014,277 @@ class TestFailedSwapsDeepJsonAndRecordFiles:
         assert (err, status) == (th._THEME_REFRESH_CONFLICT, 409)
 
 
+# ── A crash while the old record is set aside ──────────────────────────────
+
+
+class _Crash(BaseException):
+    """The process stops here: nothing after it runs, no ``except`` or ``finally``
+    of the product's own does its clean-up (both helpers are stubbed out too)."""
+
+
+def _crash_mid_promotion(
+    themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> bytes:
+    """Install A (recorded), then die part-way through installing B. Returns A's record.
+
+    ``before-landing``: right after A's record is set aside, at the first rename of
+    the swap, so pack A is intact at the slug with its record only in the
+    set-aside file. ``after-landing``: B is at the slug and only the clean-up of
+    the displaced A dies, before B's record is written. ``after-record``: B and its
+    record are written and the process dies before the set-aside file is removed.
+    """
+    a = _pack(tmp_path / "a", accent="#aaaaaa")
+    assert th._do_install("local", {"path": str(a)})[2] == 200
+    before = _record_file(themes_dir).read_bytes()
+    b = _pack(tmp_path / "b", accent="#bbbbbb")
+    dest = themes_dir / "lcars"
+    real_replace, real_rmtree = Path.replace, shutil.rmtree
+
+    def _replace(self: Path, target: Any) -> Path:
+        if when == "before-landing" and self == dest:
+            raise _Crash
+        return real_replace(self, target)
+
+    def _rmtree(path: Any, *args: Any, **kw: Any) -> None:
+        if when == "after-landing" and Path(path).name.startswith(".lcars.old-"):
+            raise _Crash
+        real_rmtree(path, *args, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(theme_sources, "restore_stashed_record", lambda slug: True)
+        m.setattr(theme_sources, "discard_stashed_record", lambda slug: None)
+        m.setattr(Path, "replace", _replace)
+        m.setattr(shutil, "rmtree", _rmtree)
+        if when == "after-record":
+            assert th._do_install("local", {"path": str(b)})[2] == 200
+        else:
+            with pytest.raises(_Crash):
+                th._do_install("local", {"path": str(b)})
+    assert _prior_file(themes_dir).read_bytes() == before
+    if when == "after-record":
+        assert _record(themes_dir)["path"] == str(b.resolve())
+    else:
+        assert not _record_file(themes_dir).exists()
+    assert _accent(themes_dir) == ("#aaaaaa" if when == "before-landing" else "#bbbbbb")
+    return before
+
+
+class TestCrashWhileTheRecordIsSetAside:
+    """A promotion sets the old record aside as ``.sources/<slug>.json.prior`` instead
+    of holding it in memory, so a process that dies mid-promotion leaves it on disk.
+    The next read, list, refresh or install of that slug puts it back when the pack
+    at the slug is the one it describes (same snapshot digest), and removes it
+    otherwise. It is never put back onto a pack it does not describe, and at most
+    one exists per slug."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("entry", ["list", "refresh", "read", "refused-install"])
+    async def test_a_crash_before_the_swap_keeps_the_old_pack_refreshable(
+        self,
+        themes_dir: Path,
+        allow_install: None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        entry: str,
+    ) -> None:
+        before = _crash_mid_promotion(themes_dir, tmp_path, monkeypatch, "before-landing")
+        if entry == "list":
+            status, body = await _call("GET", "/api/themes", user=_OWNER)
+            assert status == 200 and _installed_row(body["themes"])["refreshable"] is True
+        elif entry == "refresh":
+            _pack(tmp_path / "a", accent="#cccccc")
+            status, out = await _refresh()
+            assert status == 200 and out["refresh"]["changed"] is True, out
+            assert _accent(themes_dir) == "#cccccc"
+        elif entry == "read":
+            assert th._read_record_recovering("lcars") is not None
+        else:
+            # An install whose own swap is refused resolves the leftover first, so
+            # the old pack keeps a record through both the crash and the refusal.
+            with monkeypatch.context() as m:
+                m.setattr(th, "_tree_contains_directory", lambda root, st: True)
+                _, err, status = th._do_install(
+                    "local", {"path": str(_pack(tmp_path / "c", accent="#dddddd"))}
+                )
+            assert status == 400 and "moved into the install destination" in (err or "")
+            assert _accent(themes_dir) == "#aaaaaa"
+        if entry != "refresh":
+            assert _record_file(themes_dir).read_bytes() == before
+        assert not _prior_file(themes_dir).exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("entry", ["list", "refresh", "read", "install"])
+    async def test_a_crash_after_the_new_pack_landed_never_restores_the_old_record(
+        self,
+        themes_dir: Path,
+        allow_install: None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        entry: str,
+    ) -> None:
+        _crash_mid_promotion(themes_dir, tmp_path, monkeypatch, "after-landing")
+        if entry == "list":
+            status, body = await _call("GET", "/api/themes", user=_OWNER)
+            row = _installed_row(body["themes"])
+            assert status == 200 and row["refreshable"] is False
+            assert not _record_file(themes_dir).exists()
+        elif entry == "refresh":
+            status, out = await _refresh()
+            assert status == 409 and out["code"] == "theme_source_not_recorded"
+            assert _accent(themes_dir) == "#bbbbbb" and not _record_file(themes_dir).exists()
+        elif entry == "read":
+            assert th._read_record_recovering("lcars") is None
+            assert not _record_file(themes_dir).exists()
+        else:
+            # The next install resolves the leftover against B (no match) and then
+            # records its own source; A's record is gone, not set aside again.
+            c = _pack(tmp_path / "c", accent="#dddddd")
+            assert th._do_install("local", {"path": str(c)})[2] == 200
+            assert _record(themes_dir)["path"] == str(c.resolve())
+        assert not _prior_file(themes_dir).exists()
+
+    @pytest.mark.asyncio
+    async def test_a_crash_after_the_new_record_keeps_it_and_the_leftover_goes(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _crash_mid_promotion(themes_dir, tmp_path, monkeypatch, "after-record")
+        new = _record_file(themes_dir).read_bytes()
+        status, body = await _call("GET", "/api/themes", user=_OWNER)
+        assert status == 200 and _installed_row(body["themes"])["refreshable"] is True
+        assert _record_file(themes_dir).read_bytes() == new  # the live record wins
+        # A live record that no longer reads well still wins over the leftover.
+        _record_file(themes_dir).write_text("not json", encoding="utf-8")
+        assert th._read_record_recovering("lcars") is None
+        assert not _prior_file(themes_dir).exists()
+        assert _record_file(themes_dir).read_text("utf-8") == "not json"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tamper", ["pack-edited", "pack-gone", "link-in-pack", "bad-digest"])
+    async def test_a_leftover_that_does_not_match_the_pack_is_discarded(
+        self,
+        themes_dir: Path,
+        allow_install: None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        tamper: str,
+    ) -> None:
+        _crash_mid_promotion(themes_dir, tmp_path, monkeypatch, "before-landing")
+        pack = themes_dir / "lcars"
+        if tamper == "pack-edited":
+            _pack(pack, accent="#eeeeee")
+        elif tamper == "pack-gone":
+            shutil.rmtree(pack)
+        elif tamper == "link-in-pack":
+            # The same bytes behind a link: the digest alone would match, so only
+            # the no-link rule keeps the record from being read through it.
+            outside = tmp_path / "outside-variables.json"
+            shutil.copyfile(pack / "variables.json", outside)
+            (pack / "variables.json").unlink()
+            try:
+                os.symlink(outside, pack / "variables.json")
+            except (OSError, NotImplementedError):
+                pytest.skip("symlinks are not available here")
+            assert (
+                theme_sources.snapshot_digest(pack)
+                == json.loads(_prior_file(themes_dir).read_text("utf-8"))["content_sha256"]
+            )
+        else:
+            prior = json.loads(_prior_file(themes_dir).read_text("utf-8"))
+            prior["content_sha256"] = None
+            _prior_file(themes_dir).write_text(json.dumps(prior), encoding="utf-8")
+        if tamper == "pack-gone":
+            # No pack lists or refreshes; the next install of the slug resolves it.
+            c = _pack(tmp_path / "c", accent="#dddddd")
+            assert th._do_install("local", {"path": str(c)})[2] == 200
+            assert _record(themes_dir)["path"] == str(c.resolve())
+        else:
+            status, body = await _call("GET", "/api/themes", user=_OWNER)
+            assert status == 200 and _installed_row(body["themes"])["refreshable"] is False
+            assert not _record_file(themes_dir).exists()
+        assert not _prior_file(themes_dir).exists()
+
+    def test_a_read_while_a_promotion_holds_the_lock_leaves_the_file_to_it(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The list and refresh read without the per-slug lock. A set-aside file seen
+        while a promotion holds the lock is that promotion's own, so the read answers
+        "not recorded" without waiting and without touching it."""
+        before = _crash_mid_promotion(themes_dir, tmp_path, monkeypatch, "before-landing")
+        lock = th._theme_install_lock("lcars")
+        with lock:
+            assert th._read_record_recovering("lcars") is None
+            assert _prior_file(themes_dir).read_bytes() == before
+            assert not _record_file(themes_dir).exists()
+        assert th._read_record_recovering("lcars") is not None
+        assert _record_file(themes_dir).read_bytes() == before
+
+    @pytest.mark.asyncio
+    async def test_the_list_hashes_no_pack_when_nothing_is_set_aside(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await _install({"type": "local", "path": str(_pack(tmp_path / "a"))})
+        shutil.copytree(_pack(tmp_path / "b", slug="other"), themes_dir / "other")  # unrecorded
+
+        def _no_digest(root: Path) -> str | None:
+            raise AssertionError(f"the list hashed {root}")
+
+        monkeypatch.setattr(th, "_pack_digest_for_recovery", _no_digest)
+        status, body = await _call("GET", "/api/themes", user=_OWNER)
+        assert status == 200
+        assert _installed_row(body["themes"])["refreshable"] is True
+        assert _installed_row(body["themes"], "other")["refreshable"] is False
+
+    @pytest.mark.asyncio
+    async def test_delete_removes_a_set_aside_record_too(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _crash_mid_promotion(themes_dir, tmp_path, monkeypatch, "after-record")
+        status, _ = await _call("DELETE", "/api/themes/lcars")
+        assert status == 200 and not (themes_dir / "lcars").exists()
+        assert not _record_file(themes_dir).exists() and not _prior_file(themes_dir).exists()
+
+    def test_a_stale_leftover_is_replaced_not_kept_beside_the_new_one(
+        self, themes_dir: Path
+    ) -> None:
+        """Called directly (the install resolves leftovers first), setting a record
+        aside over an older set-aside file replaces it: one per slug, never two."""
+        d = themes_dir / ".sources"
+        d.mkdir()
+        (d / "lcars.json.prior").write_text("stale", encoding="utf-8")
+        (d / "lcars.json").write_text("live", encoding="utf-8")
+        assert theme_sources.stash_record_before_swap("lcars") is True
+        assert sorted(p.name for p in d.iterdir()) == ["lcars.json.prior"]
+        assert (d / "lcars.json.prior").read_text("utf-8") == "live"
+
+
+class TestUnchangedRefreshWithoutAWellFormedDigest:
+    """Refresh compares ``content_sha256`` when a commit is missing (always, for a
+    local folder). A record without a well-formed digest reads as not recorded, so
+    an unchanged folder is never reported as updated."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("digest", [None, "", "A" * 64])
+    async def test_an_unchanged_local_refresh_with_a_bad_digest_is_not_recorded(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path, digest: Any
+    ) -> None:
+        await _install({"type": "local", "path": str(_pack(tmp_path / "a"))})
+        record = _record(themes_dir)
+        assert record["commit"] is None
+        _record_file(themes_dir).write_text(
+            json.dumps({**record, "content_sha256": digest}), encoding="utf-8"
+        )
+        status, out = await _refresh()
+        assert status == 409 and out["code"] == "theme_source_not_recorded", out
+
+    @pytest.mark.asyncio
+    async def test_an_unchanged_local_refresh_with_its_own_digest_is_unchanged(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path
+    ) -> None:
+        await _install({"type": "local", "path": str(_pack(tmp_path / "a"))})
+        status, out = await _refresh()
+        assert status == 200 and out["refresh"]["changed"] is False, out
+
+
 # ── Refresh: happy paths ───────────────────────────────────────────────────
 
 
@@ -985,6 +1337,26 @@ class TestRefresh:
         await _install({"type": "github", "url": "https://github.com/o/r"})
         status, body = await _refresh()
         assert status == 200 and body["refresh"]["changed"] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("commit", ["main", "A" * 40])
+    async def test_an_unchanged_github_refresh_with_a_bad_commit_is_not_recorded(
+        self,
+        themes_dir: Path,
+        allow_install: None,
+        github_stub: dict[str, Any],
+        commit: str,
+    ) -> None:
+        """A commit no install could have written would make an unchanged repo read
+        as "Updated" (two different commit strings); it reads as not recorded."""
+        _pack(github_stub["repo"])
+        await _install({"type": "github", "url": "https://github.com/o/r"})
+        record = _record(themes_dir)
+        _record_file(themes_dir).write_text(
+            json.dumps({**record, "commit": commit}), encoding="utf-8"
+        )
+        status, body = await _refresh()
+        assert status == 409 and body["code"] == "theme_source_not_recorded", body
 
     @pytest.mark.asyncio
     async def test_empty_object_body_is_accepted(

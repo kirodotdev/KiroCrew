@@ -114,7 +114,7 @@ _THEME_REFRESH_SOURCE_REFUSED = (
 )
 _THEME_SOURCE_RECORD_STUCK = (
     "the theme records directory (themes/.sources) could not be opened, or the "
-    "theme's old record in it removed; nothing was changed. Try again; if it keeps "
+    "theme's old record in it moved aside; nothing was changed. Try again; if it keeps "
     "failing, the gateway log names the directory and the cause"
 )
 # An install/refresh error message -> its machine-readable code.
@@ -124,8 +124,9 @@ _THEME_INSTALL_ERROR_CODES = {
     _THEME_REFRESH_CONFLICT: "theme_refresh_conflict",
     _THEME_SOURCE_RECORD_STUCK: "theme_source_record_stuck",
 }
-# Full SHA-1 or SHA-256 object name, lower-case hex, as `git rev-parse` prints it.
-_GIT_OBJECT_NAME_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+# Full SHA-1 or SHA-256 object name, lower-case hex, as `git rev-parse` prints it;
+# the same shape a source record's `commit` must have to read.
+_GIT_OBJECT_NAME_RE = theme_sources.GIT_COMMIT_RE
 
 
 def _read_listed_theme(path: Path, slug: str) -> Any:
@@ -203,7 +204,7 @@ def _list_themes_sync(show_locator: bool = False) -> list[dict[str, Any]]:
                 continue
             # Where it was installed from (None for a pack installed before
             # sources were recorded): drives the Refresh button.
-            record = theme_sources.read_record(d.name)
+            record = _read_record_recovering(d.name)
             result.append(
                 {
                     "slug": d.name,
@@ -585,6 +586,66 @@ def _theme_install_lock(slug: str) -> threading.Lock:
         return _THEME_INSTALL_LOCKS.setdefault(slug, threading.Lock())
 
 
+def _pack_digest_for_recovery(root: Path) -> str | None:
+    """:func:`theme_sources.snapshot_digest` of an installed pack, or ``None``.
+
+    Only for crash recovery of a set-aside source record. ``None`` when there is
+    no real directory, or any entry in it is a link, a junction or not a regular
+    file: an install never promotes one, so such a pack is not the one a record
+    describes, and nothing is read through a link.
+    """
+    try:
+        if is_link_or_junction(root) or not root.is_dir():
+            return None
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            for name in (*dirnames, *filenames):
+                entry = Path(dirpath) / name
+                st = entry.lstat()
+                if is_link_or_junction(entry) or not (
+                    stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)
+                ):
+                    return None
+        return theme_sources.snapshot_digest(root)
+    except OSError:
+        return None
+
+
+def _recover_stashed_record_locked(slug: str) -> str:
+    """Resolve a set-aside source record a crash left for *slug* (lock held).
+
+    Renamed back only when the pack at the slug is the one it describes (same
+    snapshot digest), so a crash before the swap keeps Refresh; one left after the
+    new pack landed is removed. The digest runs only when such a file exists.
+    """
+    return theme_sources.recover_stashed_record(
+        slug, lambda: _pack_digest_for_recovery(_installed_theme_dir(slug))
+    )
+
+
+def _read_record_recovering(slug: str) -> dict[str, Any] | None:
+    """:func:`theme_sources.read_record`, first resolving a crash's set-aside record.
+
+    For the list and refresh, which do not hold the per-slug lock. Recovery takes
+    that lock without waiting: if a promotion holds it, its set-aside record is
+    its own (not a crash's), so this reads "not recorded" and leaves the file to
+    that promotion. Recovery is attempted only when no live record reads and a
+    set-aside one exists, so an ordinary list pays one extra stat per unrecorded
+    pack and nothing per recorded one.
+    """
+    record = theme_sources.read_record(slug)
+    if record is not None or not theme_sources.has_stashed_record(slug):
+        return record
+    lock = _theme_install_lock(slug)
+    if not lock.acquire(blocking=False):
+        return None
+    try:
+        if _recover_stashed_record_locked(slug) != "restored":
+            return None
+    finally:
+        lock.release()
+    return theme_sources.read_record(slug)
+
+
 def _atomic_write_theme_json(target: Path, text: str) -> None:
     """Write a theme JSON file atomically (temp file in the same dir + os.replace).
 
@@ -884,19 +945,25 @@ def _do_install(
             """Swap the stage onto *target_slug*, keeping the record true to the pack.
 
             The caller MUST hold ``_theme_install_lock(target_slug)``. The old
-            record names the old source, so it is taken away before the swap (or
-            the install is refused, 503): a record write that fails after the swap
-            then leaves no record rather than one naming a source this pack did not
-            come from. When the swap fails and the old pack stays (a refused swap,
-            or an exception before the new pack lands, such as a Windows sharing
-            violation on the rename, which is re-raised), the record is put back,
-            so a failed install leaves the old pack with its record. Once the new
-            pack has landed the old record is never put back: an exception from
-            the clean-up after it leaves the new pack unrecorded, never recorded
-            with the source it replaced. ``(None, 200)`` once swapped.
+            record names the old source, so it is set aside on disk before the
+            swap (``<slug>.json.prior``; or the install is refused, 503): a record
+            write that fails after the swap then leaves no live record rather than
+            one naming a source this pack did not come from, and a crash in between
+            leaves the set-aside file for :func:`_recover_stashed_record_locked`.
+            When the swap fails and the old pack stays (a refused swap, or an
+            exception before the new pack lands, such as a Windows sharing
+            violation on the rename, which is re-raised), the record is renamed
+            back, so a failed install leaves the old pack with its record. Once the
+            new pack has landed the old record is never put back: it is removed
+            after the new record is written (``_record_source``), and an exception
+            from the clean-up after landing removes it too, leaving the new pack
+            unrecorded, never recorded with the source it replaced.
+            ``(None, 200)`` once swapped.
             """
-            saved = theme_sources.take_record_before_swap(target_slug)
-            if saved is None:
+            # A set-aside record an earlier crash left: resolve it against the pack
+            # that is at the slug now, before this promotion sets its own aside.
+            _recover_stashed_record_locked(target_slug)
+            if not theme_sources.stash_record_before_swap(target_slug):
                 shutil.rmtree(stage, ignore_errors=True)
                 return _THEME_SOURCE_RECORD_STUCK, 503
             landed = [False]
@@ -904,7 +971,9 @@ def _do_install(
             def _put_back() -> None:
                 # The pack at the slug must be the OLD one for its record to be true.
                 if not landed[0] and _installed_theme_dir(target_slug).is_dir():
-                    theme_sources.restore_record(saved)
+                    theme_sources.restore_stashed_record(target_slug)
+                else:
+                    theme_sources.discard_stashed_record(target_slug)
 
             try:
                 swapped = _swap_onto(target_slug, landed)
@@ -948,7 +1017,11 @@ def _do_install(
                     installed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 )
             )
-            return theme_sources.write_record(target_slug, source_record)
+            recorded = theme_sources.write_record(target_slug, source_record)
+            # The promotion has committed: the set-aside old record names the source
+            # this pack replaced, whether or not the new record could be written.
+            theme_sources.discard_stashed_record(target_slug)
+            return recorded
 
         # ── Legacy-pack continuity ──
         # An installed pack whose name filters to nothing sits at the CONSTANT
@@ -1277,7 +1350,7 @@ def _do_refresh(
     """
     if not _installed_theme_dir(slug).is_dir():
         return None, "no installed theme has this name", 404, "theme_not_found"
-    previous = theme_sources.read_record(slug)
+    previous = _read_record_recovering(slug)
     if previous is None:
         return (
             None,

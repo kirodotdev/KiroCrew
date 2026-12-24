@@ -30,6 +30,10 @@ The record is only ever READ back as input to the ordinary install, which
 re-applies every source check (https + github.com only, sensitive-path refusal,
 symlink refusal), so a record edited by hand cannot reach a source an install
 request could not.
+
+While a promotion swaps a new pack in, the old record sits aside as
+``<slug>.json.prior`` (:func:`stash_record_before_swap`), so a crash part-way
+leaves it on disk for :func:`recover_stashed_record` rather than losing it.
 """
 
 from __future__ import annotations
@@ -38,12 +42,14 @@ import hashlib
 import json
 import logging
 import os
+import re
 import stat
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.atomic_write import atomic_write, atomic_write_at
+from kiro_crew.atomic_write import atomic_write, atomic_write_at, replace_with_retry
 from kiro_crew.bounded_read import bounded_read_fd
 from kiro_crew.dashboard.theme_validate import _safe_theme_slug, _themes_dir
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
@@ -59,6 +65,11 @@ _RECORD_MAX_BYTES = 16 * 1024
 # Source types whose record names something an install can fetch again.
 REFRESHABLE_TYPES = frozenset({"github", "local"})
 _KNOWN_TYPES = REFRESHABLE_TYPES | {"zip"}
+# What :func:`snapshot_digest` returns: 64 lower-case hex digits.
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+# What an install records as ``commit``: a full SHA-1 or SHA-256 object name in
+# lower-case hex, as ``git rev-parse HEAD`` prints it (the installer checks it).
+GIT_COMMIT_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
 def sources_dir() -> Path:
@@ -188,13 +199,13 @@ def _remove_at(dir_fd: int, slug: str) -> None:
         logger.warning("could not remove the source record of theme %r: %s", slug, exc)
 
 
-def _read_leaf(fd: int, safe: str) -> bytes | None:
-    """The bytes of ``<safe>.json`` under the pinned ``.sources/``, or ``None``."""
+def _read_leaf(fd: int, name: str) -> bytes | None:
+    """The bytes of leaf *name* under the pinned ``.sources/``, or ``None``."""
     if IS_POSIX:
-        return _read_leaf_at(fd, f"{safe}.json")
+        return _read_leaf_at(fd, name)
     try:
         return safe_read_file_bytes_nolink(
-            str(sources_dir() / f"{safe}.json"),
+            str(sources_dir() / name),
             within_root=str(sources_dir()),
             max_bytes=_RECORD_MAX_BYTES,
         )
@@ -206,9 +217,9 @@ def _write_leaf(fd: int, safe: str, data: bytes) -> None:
     """Write ``<safe>.json`` under the pinned ``.sources/``, owner-only. Raises ``OSError``.
 
     *data* is written byte for byte: bytes, never text, so no platform's newline
-    translation touches it. That keeps a record identical on every platform and
-    lets :func:`restore_record` put back exactly the bytes it took (text mode on
-    Windows turned each saved ``\\r\\n`` into ``\\r\\r\\n``).
+    translation touches it. That keeps a record identical on every platform (text
+    mode on Windows turned each ``\\n`` into ``\\r\\n``, and a record rewritten
+    that way gained a ``\\r`` per line each time).
 
     On POSIX the file is created ``0600`` relative to the descriptor. On Windows
     the staged file gets an owner-only DACL before any byte is written, so it does
@@ -220,133 +231,249 @@ def _write_leaf(fd: int, safe: str, data: bytes) -> None:
         atomic_write(sources_dir() / f"{safe}.json", data, restrict_to_owner=True)
 
 
-class SavedRecord:
-    """The bytes of a record :func:`take_record_before_swap` removed, to put back."""
-
-    __slots__ = ("slug", "raw")
-
-    def __init__(self, slug: str, raw: bytes | None) -> None:
-        self.slug = slug
-        self.raw = raw
+#: A record set aside while a promotion is in progress: ``<slug>.json.prior`` beside
+#: the live ``<slug>.json`` in ``.sources/``. It is never read as a record
+#: (``read_record`` opens only ``<slug>.json``) and never listed or served, and a
+#: slug has no ``.``, so there is at most one per slug and no name can collide.
+_PRIOR_SUFFIX = ".json.prior"
 
 
-def take_record_before_swap(slug: str) -> SavedRecord | None:
-    """Remove *slug*'s record before a new pack is swapped in, keeping its bytes.
+def _replace_at(fd: int, src: str, dst: str) -> None:
+    """Rename *src* to *dst* inside the pinned ``.sources/``. Raises ``OSError``.
 
-    The caller holds the per-slug install lock and calls this right before the
-    swap. An older record names the PREVIOUS source; if it outlived the swap and
-    the new record then failed to write, Refresh would fetch that source over
-    the new pack. Removing it while the old pack is still in place, and refusing
-    the install when that cannot be done, means no record ever names a source
-    other than the installed pack's. If the swap then fails and the old pack
-    stays, :func:`restore_record` puts these bytes back, so a failed install
-    costs the old pack neither its files nor its record.
-
-    Returns the saved record (its ``raw`` is ``None`` when there was none to
-    keep) once no record can be read: it was removed, there was none, there is no
-    ``.sources/``, or a link or file stands in its place (which ``read_record``
-    never follows). Returns ``None`` when the record could not be removed, or
-    when a real ``.sources/`` would not open: that can be a transient failure
-    (``EMFILE``), after which an old record in it reads again.
+    POSIX renames relative to the descriptor; Windows renames by path with the
+    sharing-violation retry, while the pinned handle stops ``.sources/`` itself
+    from being swapped. A rename keeps the file's bytes, mode and DACL exactly.
     """
-    safe = _safe_theme_slug(slug)
-    if safe is None:
-        return SavedRecord(slug, None)  # read_record answers None for it
-    name = f"{safe}.json"
-    fd = _pin_sources_dir(create=False)
-    if fd is None:
-        d = sources_dir()
-        try:
-            st = os.lstat(d)
-        except FileNotFoundError:
-            return SavedRecord(slug, None)
-        except OSError as exc:
-            logger.warning(
-                "theme %r not installed: the theme records directory %s could not be read: %s",
-                slug,
-                d,
-                exc,
-            )
-            return None
-        # A link or a file reads as "no record" for as long as it stands there.
-        # A real directory that did not open may open next time, with the old
-        # record still in it; nothing in it is probed by name, since only the
-        # pinned descriptor may reach inside `.sources/`.
-        if is_link_or_junction(d) or not stat.S_ISDIR(st.st_mode):
-            return SavedRecord(slug, None)
-        # Fail closed, but say where to look: the mode and whether this account
-        # owns it are the usual causes when it keeps failing (EMFILE is transient).
-        getuid = getattr(os, "getuid", None)
-        owner = (
-            "another account" if getuid is not None and st.st_uid != getuid() else "this account"
-        )
-        logger.warning(
-            "theme %r not installed: the theme records directory %s could not be opened "
-            "(mode %o, owned by %s); it must be a directory this account owns and can open",
-            slug,
-            d,
-            stat.S_IMODE(st.st_mode),
-            owner,
-        )
-        return None
+    if IS_POSIX:
+        os.replace(src, dst, src_dir_fd=fd, dst_dir_fd=fd)
+    else:
+        replace_with_retry(sources_dir() / src, sources_dir() / dst)
+
+
+def _unlink_at(fd: int, name: str) -> None:
+    """Unlink *name* inside the pinned ``.sources/``; a missing file is fine."""
     try:
-        raw = _read_leaf(fd, safe)
         if IS_POSIX:
             os.unlink(name, dir_fd=fd)
         else:
             (sources_dir() / name).unlink()
     except FileNotFoundError:
-        return SavedRecord(slug, None)
+        pass
+
+
+def _exists_at(fd: int, name: str) -> bool:
+    """Whether *name* is an entry of the pinned ``.sources/`` (no link followed)."""
+    try:
+        if IS_POSIX:
+            os.stat(name, dir_fd=fd, follow_symlinks=False)
+        else:
+            os.lstat(sources_dir() / name)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _pin_for_promotion(slug: str) -> tuple[int | None, bool]:
+    """Pin ``.sources/`` for a promotion: ``(fd, True)``, ``(None, True)``, or ``(None, False)``.
+
+    ``(None, True)``: no record can be read for any slug (there is no
+    ``.sources/``, or a link or file stands in its place, which ``read_record``
+    never follows). ``(None, False)``: a real ``.sources/`` would not open, which
+    can be transient (``EMFILE``), after which a record in it reads again; the
+    caller fails closed. The log names the directory, so an owner whose
+    directory keeps failing can find it.
+    """
+    fd = _pin_sources_dir(create=False)
+    if fd is not None:
+        return fd, True
+    d = sources_dir()
+    try:
+        st = os.lstat(d)
+    except FileNotFoundError:
+        return None, True
+    except OSError as exc:
+        logger.warning(
+            "theme %r not installed: the theme records directory %s could not be read: %s",
+            slug,
+            d,
+            exc,
+        )
+        return None, False
+    # A link or a file reads as "no record" for as long as it stands there.
+    # A real directory that did not open may open next time, with the old
+    # record still in it; nothing in it is probed by name, since only the
+    # pinned descriptor may reach inside `.sources/`.
+    if is_link_or_junction(d) or not stat.S_ISDIR(st.st_mode):
+        return None, True
+    # Fail closed, but say where to look: the mode and whether this account
+    # owns it are the usual causes when it keeps failing (EMFILE is transient).
+    getuid = getattr(os, "getuid", None)
+    owner = "another account" if getuid is not None and st.st_uid != getuid() else "this account"
+    logger.warning(
+        "theme %r not installed: the theme records directory %s could not be opened "
+        "(mode %o, owned by %s); it must be a directory this account owns and can open",
+        slug,
+        d,
+        stat.S_IMODE(st.st_mode),
+        owner,
+    )
+    return None, False
+
+
+def stash_record_before_swap(slug: str) -> bool:
+    """Set *slug*'s record aside on disk before a new pack is swapped in.
+
+    The caller holds the per-slug install lock and calls this right before the
+    swap. An older record names the PREVIOUS source; if it were still the live
+    record after the swap and the new record then failed to write, Refresh would
+    fetch that source over the new pack. So the live record is renamed to
+    ``<slug>.json.prior`` while the old pack is still in place: nothing reads it
+    as a record any more, yet it survives a crash. :func:`restore_stashed_record`
+    renames it back if the swap fails before the new pack lands,
+    :func:`discard_stashed_record` removes it once the new record is written,
+    and :func:`recover_stashed_record` resolves one a crash left behind.
+
+    ``True`` once no live record can be read for *slug*. ``False`` when the record
+    could not be set aside, or a real ``.sources/`` would not open; the caller
+    refuses the install and nothing has changed.
+    """
+    safe = _safe_theme_slug(slug)
+    if safe is None:
+        return True  # read_record answers None for it
+    fd, clear = _pin_for_promotion(slug)
+    if fd is None:
+        return clear
+    live, prior = f"{safe}.json", safe + _PRIOR_SUFFIX
+    try:
+        # The caller resolved any earlier leftover; one still here is stale.
+        _unlink_at(fd, prior)
+        _replace_at(fd, live, prior)
+    except FileNotFoundError:
+        return True  # there was no record
     except OSError as exc:
         logger.warning(
             "theme %r not installed: its old source record in the theme records directory %s "
-            "could not be removed: %s",
+            "could not be set aside: %s",
             slug,
             sources_dir(),
             exc,
         )
-        return None
-    finally:
-        os.close(fd)
-    return SavedRecord(slug, raw)
-
-
-def restore_record(saved: SavedRecord) -> bool:
-    """Put back a record :func:`take_record_before_swap` removed; best effort.
-
-    The caller holds the same per-slug install lock and calls this only when the
-    swap left the old pack in place, so the bytes describe the pack on disk again.
-    Nothing is written when there was no record, or when one has appeared since
-    (nothing else writes under the lock, so that would be a fresh record). A
-    failure is logged and leaves the pack unrecorded, never mis-recorded.
-    """
-    if saved.raw is None:
-        return True
-    safe = _safe_theme_slug(saved.slug)
-    fd = None if safe is None else _pin_sources_dir(create=True)
-    if safe is None or fd is None:
-        logger.warning("could not restore the source record of theme %r", saved.slug)
-        return False
-    try:
-        if _read_leaf(fd, safe) is not None:
-            return True
-        _write_leaf(fd, safe, saved.raw)
-    except OSError as exc:
-        logger.warning("could not restore the source record of theme %r: %s", saved.slug, exc)
         return False
     finally:
         os.close(fd)
     return True
 
 
+def restore_stashed_record(slug: str) -> bool:
+    """Rename a record :func:`stash_record_before_swap` set aside back into place.
+
+    The caller holds the same per-slug install lock and calls this only when the
+    swap failed before the new pack landed, so the old pack, which the record
+    describes, is still at the slug. A rename puts back the very file, byte for
+    byte. A live record that has appeared since wins and the set-aside one is
+    removed. A failure is logged; the set-aside record stays on disk for
+    :func:`recover_stashed_record`, so the pack is unrecorded, never mis-recorded.
+    """
+    safe = _safe_theme_slug(slug)
+    fd = None if safe is None else _pin_sources_dir(create=False)
+    if safe is None or fd is None:
+        logger.warning("could not restore the source record of theme %r", slug)
+        return False
+    live, prior = f"{safe}.json", safe + _PRIOR_SUFFIX
+    try:
+        if not _exists_at(fd, prior):
+            return True
+        if _exists_at(fd, live):
+            _unlink_at(fd, prior)
+            return True
+        _replace_at(fd, prior, live)
+    except OSError as exc:
+        logger.warning("could not restore the source record of theme %r: %s", slug, exc)
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def discard_stashed_record(slug: str) -> None:
+    """Remove *slug*'s set-aside record once the promotion has committed; best effort.
+
+    A leftover is harmless: it is never read as a record, and
+    :func:`recover_stashed_record` restores it only onto the very pack it
+    describes, so one left after the new pack landed is discarded there.
+    """
+    safe = _safe_theme_slug(slug)
+    fd = None if safe is None else _pin_sources_dir(create=False)
+    if safe is None or fd is None:
+        return
+    try:
+        _unlink_at(fd, safe + _PRIOR_SUFFIX)
+    except OSError as exc:
+        logger.warning("could not remove the set-aside source record of theme %r: %s", slug, exc)
+    finally:
+        os.close(fd)
+
+
+def has_stashed_record(slug: str) -> bool:
+    """Whether *slug* has a set-aside record (a promotion in progress, or a crash)."""
+    safe = _safe_theme_slug(slug)
+    fd = None if safe is None else _pin_sources_dir(create=False)
+    if safe is None or fd is None:
+        return False
+    try:
+        return _exists_at(fd, safe + _PRIOR_SUFFIX)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def recover_stashed_record(slug: str, pack_digest: Callable[[], str | None]) -> str:
+    """Resolve a set-aside record a crash left behind: ``"restored"``, ``"discarded"`` or ``"none"``.
+
+    The caller MUST hold ``_theme_install_lock(slug)``, so no promotion is in
+    progress. A set-aside record with no live one means the process stopped
+    mid-promotion. It is renamed back only when it is well formed and its
+    ``content_sha256`` equals *pack_digest()*, the digest of the pack at the slug
+    now: then that pack is the one it describes (the crash came before the new
+    pack landed). Otherwise, a new pack landed, or the pack is gone, and it is
+    removed. With a live record present, the live record wins and the set-aside
+    one is removed. *pack_digest* runs only on that rare path, never on a list.
+    """
+    safe = _safe_theme_slug(slug)
+    fd = None if safe is None else _pin_sources_dir(create=False)
+    if safe is None or fd is None:
+        return "none"
+    live, prior = f"{safe}.json", safe + _PRIOR_SUFFIX
+    try:
+        if not _exists_at(fd, prior):
+            return "none"
+        if _exists_at(fd, live):
+            _unlink_at(fd, prior)
+            return "discarded"
+        data = _decode_record(_read_leaf(fd, prior))
+        digest = data.get("content_sha256") if _well_formed(data, slug) else None
+        if digest is not None and pack_digest() == digest:
+            _replace_at(fd, prior, live)
+            return "restored"
+        _unlink_at(fd, prior)
+        return "discarded"
+    except OSError as exc:
+        logger.warning("could not resolve the set-aside source record of theme %r: %s", slug, exc)
+        return "none"
+    finally:
+        os.close(fd)
+
+
 def write_record(slug: str, record: dict[str, Any]) -> bool:
     """Write *slug*'s record, owner-only. ``False`` (and a warning) on failure.
 
     The caller holds the per-slug install lock, so the record and the pack it
-    describes change in one critical section. The install already removed any
-    older record before its swap (:func:`take_record_before_swap`), so a failed
-    write leaves no record and the pack reads as "not recorded" until its next
-    install. The failure path still removes the leaf (best effort), in case the
+    describes change in one critical section. The install already set any older
+    record aside before its swap (:func:`stash_record_before_swap`) and removes it
+    after this call, so a failed write leaves no record and the pack reads as
+    "not recorded" until its next install. The failure path still removes the leaf (best effort), in case the
     write failed after its rename put the file in place.
     """
     safe = _safe_theme_slug(slug)
@@ -388,8 +515,18 @@ def _well_formed(data: object, slug: str) -> bool:
         return False
     if stype == "local" and not (isinstance(data.get("path"), str) and data["path"]):
         return False
+    # Refresh compares the digest when a commit is missing, and recovery compares
+    # it with the installed pack: every install writes one, so a record without a
+    # well-formed one was not written here and reads as "not recorded".
+    digest = data.get("content_sha256")
+    if not (isinstance(digest, str) and _SHA256_HEX.fullmatch(digest)):
+        return False
+    # Refresh reports "changed" from the two commits when both are present, so a
+    # commit an install could not have written must not read either.
     commit = data.get("commit")
-    return commit is None or isinstance(commit, str)
+    if commit is None:
+        return True
+    return isinstance(commit, str) and GIT_COMMIT_RE.fullmatch(commit) is not None
 
 
 def read_record(slug: str) -> dict[str, Any] | None:
@@ -404,18 +541,23 @@ def read_record(slug: str) -> dict[str, Any] | None:
     if safe is None or fd is None:
         return None
     try:
-        raw = _read_leaf(fd, safe)
+        raw = _read_leaf(fd, f"{safe}.json")
     finally:
         os.close(fd)
+    data = _decode_record(raw)
+    return data if _well_formed(data, slug) else None
+
+
+def _decode_record(raw: bytes | None) -> Any:
+    """Parse a record file's bytes, or ``None`` when they are not JSON."""
     if raw is None:
         return None
     try:
-        data = loads_user_json(raw.decode("utf-8"))
+        return loads_user_json(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         # RecursionError: nesting deep enough for the decoder's limit fits in the
         # byte cap (16 KiB of `[` does), and must read as malformed, not as a 500.
         return None
-    return data if _well_formed(data, slug) else None
 
 
 def remove_record(slug: str) -> None:
@@ -429,6 +571,12 @@ def remove_record(slug: str) -> None:
         return
     try:
         _remove_at(fd, safe)
+        try:
+            _unlink_at(fd, safe + _PRIOR_SUFFIX)
+        except OSError as exc:
+            logger.warning(
+                "could not remove the set-aside source record of theme %r: %s", slug, exc
+            )
     finally:
         os.close(fd)
 
