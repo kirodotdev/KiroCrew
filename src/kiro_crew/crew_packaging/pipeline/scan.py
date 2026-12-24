@@ -280,11 +280,23 @@ def scan_text(text: str, origin: str) -> list[Leak]:
             # the repo's own and is imported here, where the redactor is known to import.
             from kiro_crew.security.redaction import _wrapped_b64_runs
 
-            for run in _wrapped_b64_runs(text):
-                # Two words a line break apart are a run too. One under this module's own
-                # floor for a base64 run is too short to hide a credential, and is skipped.
-                if _B64_RUN_RE.fullmatch(run):
-                    warnings = warnings + _CANONICAL_REDACTOR(run)[1]
+            # The redactor decodes both base64 alphabets, so a block is read in each.
+            seen: set[str] = set()
+            literal = ("Redacted credential pattern (", "Redacted token parameter value (")
+            for urlsafe in (False, True):
+                for run in _wrapped_b64_runs(text, urlsafe=urlsafe):
+                    # Two words a line break apart are a run too. One under this module's
+                    # own floor for a base64 run is too short to hide a credential.
+                    standard = run.replace("-", "+").replace("_", "/")
+                    if run not in seen and _B64_RUN_RE.fullmatch(standard):
+                        seen.add(run)
+                        # Lines that wrap no encoding join into words, so a literal
+                        # match on the join is no finding (`pypi-package` over
+                        # `metadata-configuration`). An exempt-list, not a keep-list: a
+                        # warning this scan does not know, the redactor's "unavailable"
+                        # among them, still refuses, so a renamed text refuses more.
+                        found = _CANONICAL_REDACTOR(run)[1]
+                        warnings.extend(w for w in found if not w.startswith(literal))
         except Exception:  # a detector fault must not become a silent pass
             warnings = ["credential redactor raised; treating the content as unscannable"]
         for warning in warnings:

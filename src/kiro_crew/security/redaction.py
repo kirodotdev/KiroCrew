@@ -989,6 +989,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.security.redaction_entropy import (  # noqa: F401
         _B64_CHUNK_RE,
         _B64_WRAP_LINE_RE,
+        _B64URL_WRAP_LINE_RE,
         _BARE_SECRET_RUN_RE,
         _ENTROPY_TERMS_KEY_LEN,
         _EXCHANGE_GUID_DASHES,

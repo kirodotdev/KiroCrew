@@ -600,9 +600,13 @@ def _decode_b64_safe(text: str) -> str:
 # not `={0,2}`: CodeQL reads a counted repeat after `+` as required and reports the
 # pattern as polynomial. Nothing after the run can fail, so the scan is linear.
 _B64_WRAP_LINE_RE = re.compile(r"[A-Za-z0-9+/]+=?=?|==?")
+# The same line in the URL-safe alphabet, for a caller whose decoder reads that one too.
+_B64URL_WRAP_LINE_RE = re.compile(r"[A-Za-z0-9_-]+=?=?|==?")
 
 
-def _wrapped_b64_blocks(text: str) -> Iterator[list[str]]:
+def _wrapped_b64_blocks(
+    text: str, line_re: re.Pattern[str] = _B64_WRAP_LINE_RE
+) -> Iterator[list[str]]:
     """Yield the lines of each line-wrapped base64 block in *text*.
 
     A block is what `base64`, `openssl base64`, MIME and PEM write: lines one LF
@@ -614,7 +618,7 @@ def _wrapped_b64_blocks(text: str) -> Iterator[list[str]]:
     """
     block: list[str] = []
     end = 0
-    for match in _B64_WRAP_LINE_RE.finditer(text):
+    for match in line_re.finditer(text):
         line = match.group()
         adjacent = (
             bool(block)
@@ -647,13 +651,13 @@ def _wrapped_b64_blocks(text: str) -> Iterator[list[str]]:
         yield block
 
 
-def _wrapped_b64_runs(text: str) -> Iterator[str]:
+def _wrapped_b64_runs(text: str, *, urlsafe: bool = False) -> Iterator[str]:
     """Yield each line-wrapped base64 block of *text* as the run it wraps.
 
     A run is a block with its line breaks removed, so a caller reads it as it
     reads a single run and applies its own floor: a run can be shorter than a
     `_B64_CHUNK_RE` match. A text with no line break holds no block and yields
-    nothing.
+    nothing. With *urlsafe* the lines are read in the URL-safe alphabet instead.
 
     A line next to a block looks like part of it: a wider line above it (or text
     glued in front of its first line), and under a block that needs no padding a
@@ -665,7 +669,8 @@ def _wrapped_b64_runs(text: str) -> Iterator[str]:
     """
     if "\n" not in text:
         return
-    for block in _wrapped_b64_blocks(text):
+    line_re = _B64URL_WRAP_LINE_RE if urlsafe else _B64_WRAP_LINE_RE
+    for block in _wrapped_b64_blocks(text, line_re):
         width = len(block[1]) if len(block) > 2 else 0
         starts = (0, 1) if width and len(block[0]) > width else (0,)
         stops = (None, -1) if width and len(block[-1]) != width else (None,)
