@@ -19,6 +19,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import web
 from handlers_taskrunner_coverage_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _body,
     _chat_state,
@@ -301,24 +302,12 @@ def app_agents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denials) -> Path
     return agents
 
 
-def _recorder(tmp_path: Path) -> Any:
-    """A recording runner whose ``execute_plan`` passes the agent compare, as a real one would."""
-
-    async def _execute(*_args: Any, agent_checked: Any = None, **_kwargs: Any) -> None:
-        if agent_checked is not None:
-            await agent_checked()
-
-    runner = _runner(tmp_path)
-    runner.execute_plan.side_effect = _execute
-    runner.plan.return_value = TaskRun("", "", task_id="new-plan")
-    return runner
-
-
 def _app_route_request(
     tmp_path: Path, match_info: dict[str, str], body: dict[str, Any], app: str = "exampleapp"
 ) -> tuple[Any, Any]:
     """A request from *app* carrying *body*, and the runner its handler would reach."""
-    runner = _recorder(tmp_path)
+    runner = _runner(tmp_path)
+    runner.plan.return_value = TaskRun("", "", task_id="new-plan")
     return _request(_state(runner), match_info=match_info, json_body=body, request_app=app), runner
 
 
@@ -403,7 +392,7 @@ def _execute_on(runner: Any, status: str, saved: str, app: str = "exampleapp") -
 async def test_an_app_resumes_a_begun_run_only_on_the_agent_it_keeps(
     tmp_path, app_agents, allows, denials, status, saved, app
 ):
-    runner = _recorder(tmp_path)
+    runner = _runner(tmp_path)
     resp = await api_taskrunner_execute_plan(_execute_on(runner, status, saved, app))
     served = not app or status == "planned" or saved == _OWN_AGENT
     assert resp.status == (200 if served else 403)
@@ -436,32 +425,58 @@ async def test_a_planned_run_cancelled_while_an_app_execute_waits_is_not_resumed
     assert (allows.call_count, denials.call_count) == (0, 1)
 
 
+#: Every way an app's execute can end once its agent passed the check, and what the app gets.
+_ENDS = {
+    "started": 200,
+    "runner-full": 400,
+    "not-startable": 400,
+    "not-found": 400,
+    "runner-refuses-the-start": 400,
+    "not-admitted": 429,
+    "replayed": 202,
+    "sink-down": 200,
+    "attach-fails": OSError,
+    "admission-raises": RuntimeError,
+    "cancelled": asyncio.CancelledError,
+}
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["started", "runner-full", "sink-down", "attach-fails"])
-async def test_an_execute_the_real_runner_passed_files_one_allow_row(
+@pytest.mark.parametrize("case", list(_ENDS))
+async def test_an_app_execute_that_passed_the_check_files_exactly_one_allow_row(
     tmp_path, app_agents, allows, denials, case
 ):
-    """The row is filed at the runner's compare: before its capacity check and the admission attach."""
+    """One row whatever the exit; the runner's own refusal of the agent is the window test above."""
     runner = TaskRunner(sessions=MagicMock(), auto_test=False, work_dir=tmp_path)
-    req = _execute_on(runner, "planned", "x")
+    begun = case == "not-startable"
+    req = _execute_on(runner, "running" if begun else "planned", _OWN_AGENT if begun else "x")
+    if case == "not-found":
+        del runner._runs["p1"]
     if case == "runner-full":
         runner._tasks = {str(n): MagicMock(done=lambda: False) for n in range(9)}
+    if case == "runner-refuses-the-start":
+        runner._start_ids_in_flight.add("p1")
     allows.side_effect = RuntimeError("sink down") if case == "sink-down" else None
-    slot = AsyncMock(rejected=False, replayed=False, work=None)
+    slot = AsyncMock(rejected=case == "not-admitted", replayed=case == "replayed", work=None)
+    slot.refusal_response = MagicMock(return_value=web.json_response({}, status=429))
     slot.attach_child.side_effect = OSError() if case == "attach-fails" else None
-    route = "kiro_crew.dashboard.handlers.taskrunner"
+    raised = {"admission-raises": RuntimeError(), "cancelled": asyncio.CancelledError()}.get(case)
+    route, replay = "kiro_crew.dashboard.handlers.taskrunner", web.json_response({}, status=202)
     with (
         patch(
             "kiro_crew.taskrunner.asyncio.create_task", side_effect=lambda c: MagicMock(c.close())
         ),
-        patch(f"{route}._admit_existing_run", AsyncMock(return_value=slot)),
+        patch(f"{route}._admit_existing_run", AsyncMock(return_value=slot, side_effect=raised)),
         patch(f"{route}._link_existing_run", AsyncMock(return_value=None)),
+        patch(
+            "kiro_crew.shared_crew.admission_entry.background_replay_response", return_value=replay
+        ),
     ):
         try:
-            status = (await api_taskrunner_execute_plan(req)).status
-        except OSError:
-            status = 500
-    assert status == {"runner-full": 400, "attach-fails": 500}.get(case, 200)
+            end: Any = (await api_taskrunner_execute_plan(req)).status
+        except (OSError, RuntimeError, asyncio.CancelledError) as exc:
+            end = type(exc)
+    assert end == _ENDS[case]
     assert (allows.call_count, denials.call_count) == (1, 0)
 
 

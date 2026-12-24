@@ -936,10 +936,11 @@ name, a name pinned to another file, a name two specs declare with no pin, a non
 that cannot run answers `403 not_own_agent` before fair admission, the inline spec write and the
 runner. On execute, a run that has begun keeps its agent, so the name must also be the one the run
 keeps: the route refuses a mismatch early (`_kept_agent`), and `execute_plan(app_agent=)` compares
-again under its start reservation: a mismatch raises `AgentTurnRefused`, answered the same way, and
-a match awaits `agent_checked`, the route's allow row. Either answer files one `app_isolation` SEL
-row (`taskrunner.start`, `.plan`, `.execute`): `denied` as a refused spawn's is, `allowed` with the
-agent named. A request that names no agent and a caller with no app claim are not judged there.
+again under its start reservation and raises `AgentTurnRefused` on a mismatch, answered the same
+way. Each such request files one `app_isolation` SEL row (`taskrunner.start`, `.plan`, `.execute`):
+`denied` as a refused spawn's is, `allowed` with the agent named (on execute in one `finally`,
+whatever way the request ends). A request that names no agent and a caller with no app claim are not
+judged there.
 
 Task Runner is off by default (`taskrunner.enabled` defaults to `false`, and only a
 literal `true` turns it on), so a new install shows no Task Runner. An upgraded

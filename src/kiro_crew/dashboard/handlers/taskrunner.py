@@ -325,7 +325,7 @@ async def _foreign_agent_refusal(
     if not app or agent is None or agent == "":
         return None
     operation = f"taskrunner.{endpoint}"
-    # Execute's allow row is the runner's to file, once its own compare passed (``agent_checked``).
+    # Execute files its one row itself, when the request ends (``api_taskrunner_execute_plan``).
     defer = endpoint == "execute"
     if not await asyncio.to_thread(_foreign_agent_reason, agent, app, operation, kept, defer):
         return None
@@ -1419,6 +1419,29 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
     kept = _kept_agent(state.task_runner, task_id)
     if (foreign := await _foreign_agent_refusal(request, agent, "execute", kept)) is not None:
         return foreign
+    from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
+
+    # An app's named agent passed the check. From here ONE app-isolation row is filed for the
+    # request, in the ``finally``, whatever way it ends: the denial when the runner's compare
+    # under its start reservation refuses the agent, else the allow.
+    named: dict[str, Any] = {"app_agent": agent} if request.get("app") and agent else {}
+    refusal = ""
+    try:
+        return await _execute_checked(request, state, task_id, body, agent, named)
+    except AgentTurnRefused as exc:  # the run began after the first read above
+        refusal = str(exc)
+        return _not_own_agent()
+    finally:
+        if named:
+            await asyncio.to_thread(
+                _agent_row, request["app"], "taskrunner.execute", agent, refusal
+            )
+
+
+async def _execute_checked(
+    request: web.Request, state: Any, task_id: str, body: dict[str, Any], agent: Any, named: Any
+) -> web.Response:
+    """The execute route after its ownership check; *named* is the runner's ``app_agent``, if any."""
     # bool("false") is True: the shared reader maps the usual spellings, and any
     # other value keeps the plain ``bool()`` truth test.
     fresh = body.get("fresh", False)
@@ -1446,7 +1469,6 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
         from kiro_crew.shared_crew.admission_entry import background_replay_response
 
         return background_replay_response(run_admission, execution_key="task_id")
-    from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
     from kiro_crew.shared_crew.containment import principal_scope
 
     run_principal = None if run_admission.work is None else run_admission.work.budget_key
@@ -1454,11 +1476,6 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
     run_id = _canonical_task_reference(state.task_runner, task_id)
     if (refused := await _link_existing_run(run_admission, run_id)) is not None:
         return refused
-    # An app's named agent: the runner compares it under its reservation, then awaits the row.
-    named: dict[str, Any] = {}
-    if request.get("app") and agent:
-        row = (request["app"], "taskrunner.execute", agent)
-        named = {"app_agent": agent, "agent_checked": lambda: asyncio.to_thread(_agent_row, *row)}
     try:
         with principal_scope(run_principal):
             await state.task_runner.execute_plan(
@@ -1469,10 +1486,6 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
                 auto_approve=auto_approve,
                 **named,
             )
-    except AgentTurnRefused as exc:  # the run began after the first read above
-        await run_admission.abandon()
-        await asyncio.to_thread(_agent_row, request["app"], "taskrunner.execute", agent, str(exc))
-        return _not_own_agent()
     except WorkflowInitializing as exc:
         await run_admission.abandon()
         return web.json_response({"error": str(exc), "code": exc.code}, status=503)
