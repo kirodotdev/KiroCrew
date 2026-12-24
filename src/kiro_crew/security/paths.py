@@ -623,7 +623,7 @@ def as_written_refusal(
     matched lexically, its anchors resolved as :func:`canonical_path_refusal` resolves them)
     or marked it (:func:`caller_canonicalised`: matched lexically). *handed* is the absolute
     spelling a reader was given before it resolved *path_str* itself: while a profile-folder
-    root is held in its written spelling alone (:func:`profile_folder_held_as_written`) it is
+    root is held in its written spelling alone (:func:`_held_roots`) it is
     matched as written against those rows, since where such a root resolves is never looked
     up and so no realpath names it. *contains* also refuses a directory that holds such a
     target (:func:`path_contains_sensitive`). For *handed* only a store under a held root
@@ -653,18 +653,13 @@ def as_written_refusal(
     )
 
 
-def profile_folder_held_as_written() -> bool:
-    """Whether a root only profile-folder rows name is off the logical home's drive.
+def _held_roots() -> tuple[str, ...]:
+    """The roots only profile-folder rows name that are off the logical home's drive.
 
     :func:`paths_targets._resolve_root_anchors` never resolves such a root, so its rows are held
     in their written spelling alone, fully qualified (``paths_resolver._qualified_env_root``).
     Lexical: it reads the environment and asks no volume anything.
     """
-    return bool(_held_roots())
-
-
-def _held_roots() -> tuple[str, ...]:
-    """The qualified roots :func:`profile_folder_held_as_written` holds (lexical)."""
     home = str(Path.home())
     roots = (_qualified_env_root(e) for e in _PROFILE_FOLDER_ONLY_ENVS)
     return tuple(r for r in roots if r is not None and _held_off_drive(r, home))

@@ -459,7 +459,8 @@ choice blob makes the usage line unreadable.
 | `kirocrew snapshot --purpose backup\|share` | `backup` (the default) keeps credential-bearing components for a host you control; `share` carries only components certified free of credential material, and since none is certified it refuses rather than writing a bundle |
 | `kirocrew snapshot --list` | List existing snapshots, newest first by the same order as `--keep` |
 | `kirocrew restore <file>` | Restore from a snapshot; with no `--mode` it asks on a terminal and refuses off one, and never defaults to replace |
-| `kirocrew restore <file> --mode replace\|merge` | Force restore mode; merge skips malformed incoming or local cron JSON with a file-specific warning, and never overwrites a `config` file the destination already has -- it names each settings file it kept (`↩️ <file>: kept the existing file ...`, pointing at `--mode replace --components config`) instead of printing `✅ config`, while host state keeps this machine's copy silently; neither mode installs `session_map.json`, `workspace_dir` or the archive's `project_dir`, even where the destination has none, and a replace says so (`↩ <file>: not restored ...`; a restore on the same machine does not bring back the bundle's session resume bindings); a bundle `ui-prefs.json` / `notification_settings.json` its own reader would refuse stops a replace before anything is installed, and stops a merge only where the destination has no such file (otherwise the destination's file is kept); a bundle's `config.local.json` is never installed even where the destination has none (`↩️ config.local.json: not applied ...`), since that overlay outranks `config.json` |
+| `kirocrew restore <file> --mode replace\|merge` | Force restore mode; merge skips malformed incoming or local cron JSON with a file-specific warning, and never overwrites a `config` file the destination already has -- it names each settings file it kept (`↩️ <file>: kept the existing file ...`, pointing at `--mode replace --components config --include-config`) instead of printing `✅ config`, while host state keeps this machine's copy silently; neither mode installs `session_map.json`, `workspace_dir` or the archive's `project_dir`, even where the destination has none, and a replace says so (`↩ <file>: not restored ...`; a restore on the same machine does not bring back the bundle's session resume bindings); a bundle `ui-prefs.json` / `notification_settings.json` its own reader would refuse stops a replace before anything is installed, and stops a merge only where the destination has no such file (otherwise the destination's file is kept); a bundle's `config.local.json` is never installed even where the destination has none (`↩️ config.local.json: not applied ...`), since that overlay outranks `config.json` |
+| `kirocrew restore <file> --mode replace --include-config` | Also overwrite this install's `config.json`, `config.local.json` and `hooks.json` with the bundle's (a Replace keeps them otherwise; a file that does not exist yet is still installed, except `config.local.json` while `config.json` is kept). The pick prints a second line that the bundle may not come from this install |
 | `kirocrew restore <file> --components X,Y` | Selective component restore |
 | `kirocrew restore <file> --dry-run` | Preview restore without writing |
 | `kirocrew restore --list-components` | Show available component names |
@@ -695,6 +696,8 @@ paused (`user_paused`, `enabled` false) and a `command` failing `_vet_shell_comm
 dropped, through `_sanitize_imported_crons(..., drop_malformed=False)` — the restore
 keeps its own shape handling (merge skips an unusable store, replace validates it), so
 only the per-job rules apply: the vet, the pause, and the grant and creator rules below.
+When the bundle's store is installed whole (replace, or a merge into a home with none), a
+job the scheduler cannot load is also taken out and named (`unloadable`).
 A hook in the staged `hooks.json` that has a `command` is restored with `enabled` false by
 `portability_vetting._disable_imported_script_hooks`, which parses the file's bytes the
 way the hook store does, keeps every other top-level key (webhook resume contexts) and
@@ -705,7 +708,8 @@ disabled and dropped names, and where to switch each back on (Schedules, Hooks).
 `mcp_cron_vet._command_cron_platform_refusal`) is kept and paused the same way, but the
 sanitizer returns it in a third list, `unrunnable`, audited with that refusal: the restore
 prints it in its own group with the advice to recreate it as a script or message cron, and
-the dashboard import lists it in `unrunnable_crons` instead of `paused_crons`. A merge
+the dashboard import lists it in `unrunnable_crons` instead of `paused_crons`. The jobs the
+dashboard import drops are in `rejected_crons`, which the import card names as an error. A merge
 into a home that already has a `hooks.json` keeps that file, so no bundle hook is named.
 Message-only crons are restored enabled, but never with a carried approval: the import drops
 each job's `owner_approval_mode`, `person_owner_key` and `approval_mode`, and keeps
@@ -752,8 +756,15 @@ The dashboard import's Merge follows the same never-overwrite rule as
 `config.local.json`, `ui-prefs.json`, `notification_settings.json`): it installs one
 only where the destination has none, never installs the `config.local.json` overlay,
 and names each document it kept in the summary (`settings_kept`). Its Replace restores
-all four, backing up the replaced documents into `pre-restore-<ts>/` first. The rule
-and its writers are in [config](config.md#settings-import-dashboard-merge). A
+`ui-prefs.json` and `notification_settings.json`, and replaces an existing `config.json`,
+`config.local.json` or `hooks.json` only when the request carries `include_settings=1`
+(the dialog's checkbox, off by default; `SETTINGS_PICK_FILES`), backing up the replaced
+documents into `pre-restore-<ts>/` first. A missing live file is installed either way,
+except `config.local.json` while `config.json` is kept (named in `settings_not_installed`),
+and the files kept are named in `settings_kept`. `kirocrew restore --mode replace` follows the
+same rule with `--include-config`, prints one notice naming the three files (also under
+`--dry-run`) and, when picked, a second line that the archive may not come from this install.
+The rule and its writers are in [config](config.md#settings-import-dashboard-merge). A
 `config.json` or `config.local.json` either tool installs keeps the archive's approval,
 hook and sandbox settings, so restore only a bundle you made; that section also says
 when a Merge installs `config.json`.
@@ -3222,7 +3233,13 @@ Without `--when-idle`, `restart` behaves as below.
    — `sudo systemctl` for the system unit, `systemctl --user` (never sudo) for
    the per-user one (single
    atomic operation, smaller down-window than stop+start, and the
-   supervisor stays in charge of the lifecycle the whole time). The exit
+   supervisor stays in charge of the lifecycle the whole time). Each scope
+   first runs `systemctl reset-failed kirocrew.service` (best-effort: a failure
+   does not stop the restart, and the system scope uses `sudo -n`, so this step
+   never asks for a password), because the unit's
+   `StartLimitBurst` counts operator-requested starts too, so a few planned
+   restarts in a row would otherwise leave it stopped with `start-limit-hit`.
+   A crash loop after the restart is still capped. The exit
    code of `systemctl restart` is not the verdict: the unit is `Type=simple`,
    whose start job completes the moment the process is forked, so a gateway
    that exits on start still gets exit 0. `service.linux.restart()` therefore

@@ -2702,8 +2702,16 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
   frees nothing. The pool can therefore hold more entries than `max_backends`
   while older builds still serve open chats; `HostBudget` still charges every
   spawn. An older build is reclaimed only as any idle backend is (the idle sweep,
-  or the credential drain), so a kept-alive server keeps its idle older build
-  until gatewayd restarts.
+  or the credential drain). For a kept-alive server, `evict_idle` exempts only
+  the entry a stub attached to most recently (`Backend.last_attached_at`, 0
+  until a stub attaches, so a prewarmed entry never outranks one a chat
+  reached) among the entries sharing its build-free key, so after an upgrade
+  the older build idles out and frees its `HostBudget` charge once it is
+  reaped. A pinned (prewarmed) older build is still skipped until the prewarm
+  pass drops its key from the hot set. The pool keeps no record of which build is current:
+  when a stub attaches to an older build while the newer one has none (a
+  transparent respawn, a resource holder's replayed Register, an app callback),
+  the newer idle build is the one that idles out, and the next chat cold-starts it.
 
 Acquisition order inside `_acquire_backend`'s spawn closure -- after the per-key
 `_spawn_locks` dedup and after `CircuitBreaker.allow`, so a permit is never held
@@ -7007,7 +7015,9 @@ in-flight calls on every internal route at once.
 vocabulary (`GET /api/chat/tags`), `chat_tag_create` adds to it
 (`POST /api/chat/tags`, which dedups on the lowered name so a repeat call is a
 no-op), `chat_tag_update` renames, recolors or flips the status flag of one
-(`PATCH /api/chat/tags/<id>`, metadata only — every session keeps the tag), and
+(`PATCH /api/chat/tags/<id>`, metadata only — every session keeps the tag; a
+rename onto another tag's name, compared lowered as create does, is refused
+`409 name_taken`), and
 `chat_tag_assign` labels a live session (`PUT /api/chat/slots/<slot>/tags`). No
 delete: removing a tag from the vocabulary strips it from every session and
 column at once, which is the one operation in the set with real blast radius.
@@ -8440,6 +8450,10 @@ with its size and read in whole-line pages through the same `offset`/`limit`
 parameters, each page stateless and sized by the gateway to the capacity the
 tool derives from its own response framing, and a refused read names which of
 three reasons stopped it (outside the scope, unreadable, over the capacity).
+In a goal conductor's chat, or a Bot's own chat that holds session control, whose
+worker loads a different set, a search with no match, a read outside the scope and
+the end of a list also say so and name `worker_capabilities` (the route's `worker_scope`,
+`worker_capabilities.loads_through_a_worker`; `test/test_skill_search_worker_scope.py`).
 See [memory, skills and hooks](../system-specs/modules/memory-skills-hooks.md).
 
 ### Codex session-control delivery
