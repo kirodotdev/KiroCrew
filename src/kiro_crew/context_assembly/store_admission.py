@@ -944,18 +944,28 @@ def _fit_preferences(memory_ctx: str, memory: MemoryStore, room: int) -> str:
     if len(memory_ctx) <= room:
         return memory_ctx
 
-    def _notice(omitted: int) -> str:
+    def _notice(omitted: int | None) -> str:
+        what = "the preferences" if omitted is None else f"{omitted} chars of preferences"
         return (
-            f"\n[Context budget: omitted {omitted} chars of "
-            "preferences above the model-safe protected-content ceiling; "
+            f"\n[Context budget: omitted {what} "
+            "above the model-safe protected-content ceiling; "
             f"read {memory._preferences_file} for the complete file.]\n"
         )
 
-    # The head makes room for the longest notice (every char omitted), so the real
-    # notice, whose count has no more digits, still fits and counts what it cut.
-    head = memory_ctx[: max(0, room - len(_notice(len(memory_ctx))))]
-    omitted_chars = len(memory_ctx) - len(head)
+    total = len(memory_ctx)
+    # Reserve the longest numbered notice (every char omitted), then take back the
+    # chars a count with fewer digits frees, so the head is as long as still fits.
+    keep = max(0, room - len(_notice(total)))
+    while keep < total and keep + 1 + len(_notice(total - keep - 1)) <= room:
+        keep += 1
+    head = memory_ctx[:keep]
+    omitted_chars = total - keep
     notice = _notice(omitted_chars)
+    if not head and len(notice) > max(room, len(_notice(total - max(0, room)))):
+        # Nothing fits, and the true notice is longer than both the room and a notice
+        # that counts only the chars past room: the bare notice drops its count, so it
+        # stays true and fits wherever that one does.
+        notice = _notice(None)
     logger.warning(
         "Preferences exceed model-safe ceiling: chars=%d room=%d; keeping the head",
         len(memory_ctx),
