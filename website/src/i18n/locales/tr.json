@@ -12,6 +12,7 @@
       "file_pending_review": "Bu ayar dosyası {{productName}} dışında değiştirildiği için kayıt yapılmadı. Önce değişikliği Ayarlar → Güvenlik bölümünde inceleyin (Uygula veya Düzenlemeyi at), ardından yeniden deneyin.",
       "file_pending_review_outside_app": "Kaydedilemedi. Bu ayar dosyası {{productName}} dışında değiştirildi.",
       "file_pending_review_outside_app_exit": "Kaydedilemedi. Bu ayar dosyası {{productName}} dışında değiştirildi. {{control}} düğmesine basın, değişikliği Ayarlar → Güvenlik bölümünde inceleyin ve yeniden deneyin.",
+      "gateway_took_too_long_http_status": "Ağ geçidinin yanıt vermesi çok uzun sürdü (HTTP {{status}})",
       "paste_token_url_or_raw_token": "Oturum açma URL'sini yapıştırın…",
       "proxy_challenge_framed": "{{origin}} adresini yeni bir sekmede açın — bir oturum açma sayfası görünürse erişim proxy'nizin oturumu sona ermiştir. Bu panelin içinde oturum açmak işe yaramaz. Orada oturum açın, ardından bu sayfayı yeniden yükleyin.",
       "proxy_challenge_reload": "Bu tarayıcı sekmesini yeniden yükleyin — bir oturum açma sayfası görünürse erişim proxy'nizin oturumu sona ermiştir. Görünmezse bu panonun önündeki bir proxy veya güvenlik duvarı isteği reddetmiştir; proxy günlüklerini denetleyin veya daha sonra yeniden deneyin.",
