@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import kas_mcp_lazy
+from kiro_crew import kas_mcp_lazy, kas_mcp_lazy_records
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout
 
 _POSIX_ONLY = pytest.mark.skipif(
@@ -68,7 +68,7 @@ def test_a_cache_write_waits_for_a_reader_of_the_file(tmp_path: Path, monkeypatc
     with path.open(encoding="utf-8") as reader:
         # The reader is done during the first wait. POSIX replaces an open file and waits for none.
         clock = SimpleNamespace(sleep=lambda _secs: reader.close())
-        monkeypatch.setattr(kas_mcp_lazy, "time", clock)
+        monkeypatch.setattr(kas_mcp_lazy_records, "time", clock)
         cache.save({"lists": {"l": 2}})
     assert json.loads(path.read_text(encoding="utf-8")) == {"lists": {"l": 2}}
     assert [p.name for p in tmp_path.iterdir()] == ["key1.json"]
