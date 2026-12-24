@@ -441,6 +441,25 @@ def test_google_setup_script_covers_every_google_card(script):
             assert scope in text, (script, provider["slug"], scope)
 
 
+def test_google_setup_ps1_stops_when_a_project_read_fails():
+    text = (REPO_ROOT / "scripts" / "google-oauth-setup.ps1").read_text(encoding="utf-8")
+    assert "(& gcloud projects" not in text
+    assert "(Invoke-Gcloud projects list " in text
+    assert text.count("(Invoke-Gcloud projects describe $project ") == 2
+
+
+def test_google_setup_ps1_stops_when_the_account_read_after_login_fails():
+    text = (REPO_ROOT / "scripts" / "google-oauth-setup.ps1").read_text(encoding="utf-8")
+    login = text.split("Invoke-Gcloud auth login", 1)[1].split("\n}", 1)[0]
+    assert "if ($LASTEXITCODE -ne 0) { throw" in login
+
+
+def test_google_setup_ps1_single_quotes_its_project_filter():
+    text = (REPO_ROOT / "scripts" / "google-oauth-setup.ps1").read_text(encoding="utf-8")
+    assert "'--filter=name=''Kiro Crew'''" in text
+    assert '--filter=name="Kiro Crew"' not in text
+
+
 @pytest.mark.parametrize("script", ["google-oauth-setup.sh", "google-oauth-setup.ps1"])
 def test_google_setup_script_names_where_to_paste_the_client(script):
     """Its last step names the one Google entry on Settings → Connections, not the old tab."""
