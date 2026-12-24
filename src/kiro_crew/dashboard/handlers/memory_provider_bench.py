@@ -340,13 +340,14 @@ async def api_bench_run(request: web.Request) -> web.Response:
     """GET (status) / DELETE (cancel and clean up) /api/memory/provider/bench/runs/{id}."""
     from kiro_crew.eval.bench import provider_run
 
-    caller = await base._caller(
-        request, "bench.runs.get" if request.method == "GET" else "bench.runs.cancel"
-    )
+    # Only a DELETE cancels. The GET route also answers HEAD, which the CSRF check
+    # treats as a read, so every other method must stay on the read branch.
+    cancel = request.method == "DELETE"
+    caller = await base._caller(request, "bench.runs.cancel" if cancel else "bench.runs.get")
     found = await asyncio.to_thread(_run_or_404, request.match_info["id"], caller)
     if isinstance(found, web.Response):
         return found
-    if request.method == "GET":
+    if not cancel:
         ledger = await asyncio.to_thread(provider_run.read_ledger, found.id)
         return base._respond({**found.to_record(), "scratch_stores": ledger})
     found.cancelled = True

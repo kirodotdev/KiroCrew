@@ -245,6 +245,13 @@ def record_id_for(kind: str, record_id: str) -> str:
     return record_id if kind == "episode" or record_id.startswith("key:") else f"key:{record_id}"
 
 
+def kinds_in_record_id_space(kind: str) -> tuple[str, ...]:
+    """Metadata kinds whose record ids share *kind*'s identity space."""
+    if kind not in _KINDS:
+        raise ValueError("Memory record kind is required")
+    return ("episode",) if kind == "episode" else ("fact", "directive")
+
+
 def record_identity_or_none(kind: str, record_id: Any) -> str | None:
     """The record id for a row, or ``None`` when its identity is NULL or empty.
 

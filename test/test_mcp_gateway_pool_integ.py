@@ -93,9 +93,12 @@ async def _spawn_stub(
     poolable: bool = True,
     session_key: str = "",
     env_json: str = "",
+    target: Path = _FAKE_SERVER,
 ) -> asyncio.subprocess.Process:
     """Launch a REAL stub process, exactly as the rewriter's overlay would.
 
+    ``target``: the server script the stub names; its bytes are the key's
+    ``binary_version``, so editing a copy of the fake re-keys it as an upgrade does.
     ``poolable``: the backend may be shared by connections with the same PoolKey.
     ``session_key``: the session this stub serves, named the way the gateway names
     it: a session token in the stub's env and a ``claim`` binding that token to
@@ -123,7 +126,7 @@ async def _spawn_stub(
         "--target-command",
         sys.executable,
         "--target-args",
-        str(_FAKE_SERVER),
+        str(target),
         "--work-dir",
         str(work_dir),
         "--socket",
