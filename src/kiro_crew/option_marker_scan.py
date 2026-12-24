@@ -348,6 +348,33 @@ def unfenced(
             yield match
 
 
+def opens_quote_or_item(line: str) -> bool:
+    """Whether *line* opens a block quote (``>``) or a list item (``-``, ``*``, ``+``,
+    ``1.`` or ``1)`` then a space or tab), after at most three spaces."""
+    body = line.lstrip(" ")
+    if len(line) - len(body) > 3:
+        return False
+    if body.startswith(">"):
+        return True
+    digits = len(body) - len(body.lstrip("0123456789"))
+    mark = 1 if digits == 0 and body[:1] in ("-", "*", "+") else 0
+    if 0 < digits < 10 and body[digits : digits + 1] in (".", ")"):
+        mark = digits + 1
+    return mark > 0 and body[mark : mark + 1] in (" ", "\t")
+
+
+def unquoted_or_last(candidates: Iterable[re.Match[str]], text: str) -> Iterator[re.Match[str]]:
+    """*candidates*, in order, less each one on a block quote or list item line that more
+    reply text follows: a quote of a marker, not the reply's footer. *text* has every
+    line break written as ``\\n`` (:func:`as_newlines`)."""
+    for match in candidates:
+        end = text.find("\n", match.end())
+        line = text[line_start(text, match.start()) : len(text) if end == -1 else end]
+        if end != -1 and text[end:].strip(" \t\n") and opens_quote_or_item(line):
+            continue
+        yield match
+
+
 class MarkerRun:
     """One line's run of markers, read as a single match.
 

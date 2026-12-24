@@ -1891,6 +1891,8 @@ a frontend consumer to extract:
 A marker line inside a closed code fence is a sample shown as code: `parseOptions` leaves it in
 `text` and offers no choices from it, as the gateway reads a finished reply. One in an unclosed
 fence, or after a line that leaves the pairing in doubt (such as a fence on a list line), counts.
+A marker line that opens a block quote (`>`) or a list item (`-`, `*`, `+`, `1.`, `1)`) is a quote
+when more reply text follows it, so it offers no choices either; as the last line it counts.
 
 Two failure modes matter, and both are the consumer's responsibility. Render the text unparsed and
 the user reads machine syntax. Strip the marker without offering the choices and the user's options

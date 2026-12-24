@@ -1,0 +1,21 @@
+{
+  "_comment": "An [OPTIONS:] line that opens a block quote or a list item, with more reply text after it, is a quote and offers no choices. Asserted by test/test_options_marker_quoted_line.py and website/src/test/optionMarkerQuotedLine.test.ts, so the two parsers read every case alike.",
+  "cases": [
+    {"name": "blockquote, text after", "reply": "> page says:\n> [OPTIONS: Delete all | Keep]\nsummary", "options": [], "kept": "> [OPTIONS: Delete all | Keep]"},
+    {"name": "list item, text after", "reply": "- [OPTIONS: Delete all | Keep]\nmore text", "options": [], "kept": "- [OPTIONS: Delete all | Keep]"},
+    {"name": "star list item, text after", "reply": "* [OPTIONS: Delete all | Keep]\nmore text", "options": [], "kept": "* [OPTIONS: Delete all | Keep]"},
+    {"name": "ordered item, text after", "reply": "1. [OPTIONS: Delete all | Keep]\n2. more", "options": [], "kept": "1. [OPTIONS: Delete all | Keep]"},
+    {"name": "ordered item with a paren, text after", "reply": "3) [OPTIONS: Delete all | Keep]\nmore", "options": [], "kept": "3) [OPTIONS: Delete all | Keep]"},
+    {"name": "nested blockquote, text after", "reply": "> > [OPTIONS: Delete all | Keep]\n\nmore", "options": [], "kept": "> > [OPTIONS: Delete all | Keep]"},
+    {"name": "wrapped marker in a blockquote, text after", "reply": "> **[OPTIONS: Delete all | Keep]**\nmore", "options": [], "kept": "> **[OPTIONS: Delete all | Keep]**"},
+    {"name": "blockquote indented three spaces, text after", "reply": "   > [OPTIONS: Delete all | Keep]\nmore", "options": [], "kept": "   > [OPTIONS: Delete all | Keep]"},
+    {"name": "CRLF blockquote, text after", "reply": "> [OPTIONS: Delete all | Keep]\r\nsummary", "options": [], "kept": "> [OPTIONS: Delete all | Keep]"},
+    {"name": "blockquote, last line", "reply": "> page says:\n> [OPTIONS: Delete all | Keep]", "options": ["Delete all", "Keep"], "kept": null},
+    {"name": "list item, only blank lines after", "reply": "- [OPTIONS: Delete all | Keep]\n\n  \n", "options": ["Delete all", "Keep"], "kept": null},
+    {"name": "plain line, text after", "reply": "[OPTIONS: Delete all | Keep]\nmore text", "options": ["Delete all", "Keep"], "kept": null},
+    {"name": "wrapped marker line, text after", "reply": "**[OPTIONS: Delete all | Keep]**\nmore text", "options": ["Delete all", "Keep"], "kept": null},
+    {"name": "a dash with no space is not a list item", "reply": "-[OPTIONS: Delete all | Keep]\nmore text", "options": ["Delete all", "Keep"], "kept": null},
+    {"name": "indented four spaces is not a quote", "reply": "    > [OPTIONS: Delete all | Keep]\nmore text", "options": ["Delete all", "Keep"], "kept": null},
+    {"name": "ten digits is not a list item", "reply": "1234567890. [OPTIONS: Delete all | Keep]\nmore text", "options": ["Delete all", "Keep"], "kept": null}
+  ]
+}

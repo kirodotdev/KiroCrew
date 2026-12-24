@@ -405,6 +405,34 @@ function markersBefore(text: string, last: RegExpMatchArray): RegExpMatchArray[]
   return runEnd === end ? run : []
 }
 
+/** Whether `line` opens a block quote (`>`) or a list item (`-`, `*`, `+`, `1.` or `1)` then a
+ * space or tab), after at most three spaces. Mirrors the backend's `opens_quote_or_item`. */
+function opensQuoteOrItem(line: string): boolean {
+  let i = 0
+  while (line[i] === ' ') i++
+  if (i > 3) return false
+  if (line[i] === '>') return true
+  let j = i
+  while (j < line.length && line[j] >= '0' && line[j] <= '9') j++
+  let mark = -1
+  if (j === i && (line[i] === '-' || line[i] === '*' || line[i] === '+')) mark = i + 1
+  if (j > i && j - i < 10 && (line[j] === '.' || line[j] === ')')) mark = j + 1
+  return mark > 0 && (line[mark] === ' ' || line[mark] === '\t')
+}
+
+/** Whether the marker at `start`..`end` sits on a block quote or list item line that more
+ * reply text follows: a quote of a marker, not the reply's footer. */
+function quotedWithTextAfter(text: string, start: number, end: number): boolean {
+  let lineStart = start
+  while (lineStart > 0 && !isLineBreak(text[lineStart - 1])) lineStart--
+  let lineEnd = end
+  while (lineEnd < text.length && !isLineBreak(text[lineEnd])) lineEnd++
+  if (lineEnd === text.length) return false
+  let k = lineEnd
+  while (k < text.length && (text[k] === ' ' || text[k] === '\t' || isLineBreak(text[k]))) k++
+  return k < text.length && opensQuoteOrItem(text.slice(lineStart, lineEnd))
+}
+
 /** Marker heads one message may carry before EVERY marker in it is refused, which bounds
  *  the per-message work. */
 const HEAD_CAP = 256
@@ -416,7 +444,8 @@ const HEAD_CAP = 256
  * it is a marker, so `[OPTIONS: A] [OPTIONS: B then arr[0]` keeps both as written.
  * Siblings join only when the final marker offers a label, as on every channel. Labels that
  * cross a line break are refused too, since the pattern's body stops only at `\n`. A line
- * inside a closed code fence is code, so nothing on it is a marker (`closedFenceSpans`). */
+ * inside a closed code fence is code, so nothing on it is a marker (`closedFenceSpans`), and
+ * so is a block quote or list item line that more reply text follows (`quotedWithTextAfter`). */
 export function findOptionMarkers(content: string): RegExpMatchArray[] {
   if ([...content.matchAll(new RegExp(HEAD_RE))].length > HEAD_CAP) return []
   const out: RegExpMatchArray[] = []
@@ -427,6 +456,7 @@ export function findOptionMarkers(content: string): RegExpMatchArray[] {
     const start = m.index ?? 0
     while (at < fenced.length && fenced[at][1] <= start) at++
     if (at < fenced.length && fenced[at][0] <= start) continue
+    if (quotedWithTextAfter(content, start, start + m[0].length)) continue
     const labels = labelsOf(m)
     if (labelsHaveUnmatchedOpener(labels) || [...labels].some(isLineBreak)) continue
     const before = markersBefore(content, m)
