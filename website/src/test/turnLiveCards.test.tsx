@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, renderHook, screen, within } from '@testing-library/react'
 import '../i18n/all'
 
@@ -460,6 +460,21 @@ describe('the store', () => {
     expect(store.getState().chat.drivenRuns).toEqual({})
   })
 
+  it('keeps it for a chat named like an Object method, and lets it go with that chat', () => {
+    const store = createTestStore()
+    store.dispatch(setActiveSlot('toString'))
+    store.dispatch(sseSubagentComputerUse({ ...frame, slot: 'toString' }))
+    store.dispatch(sseSubagentDone({ slot: 'toString', id: 'aa11', elapsed: 9, outcome: 'completed' }))
+    store.dispatch(clearTerminalSubagents({ slot: 'toString' }))
+    expect(Object.keys(Object.prototype.toString)).toEqual([])
+    expect(renderHookWithProviders(() => useDrivingRuns('toString'), { store }).result.current.map(r => r.id)).toEqual(['aa11'])
+    // The chat switch writes other records of the same name onto the method.
+    onTestFinished(() => { for (const key of Object.keys(Object.prototype.toString)) Reflect.deleteProperty(Object.prototype.toString, key) })
+    act(() => { store.dispatch(setActiveSlot(CHAT)); store.dispatch(sseSlotPatch({ slots: [], removed: ['toString'] })) })
+    expect(store.getState().chat.drivenRuns).toEqual({})
+    expect(renderHookWithProviders(() => useDrivingRuns('toString'), { store }).result.current).toEqual([])
+  })
+
   it('reads the chat on screen from its own map', () => {
     const store = createTestStore()
     store.dispatch(setActiveSlot(CHAT))
@@ -576,6 +591,23 @@ describe('in a chat', () => {
     expect(cards()[0].dataset.state).toBe('ended')
     expect(cards()[0]).toHaveTextContent('Sub-agent: Agent aa11')
     expect(posts.at(-1)).toEqual([CHAT, false, 'aa11'])
+  })
+
+  it('a run that took its picture and ended while its chat was off screen has its ended card there', async () => {
+    const shot = (data: string, id: string) => window.dispatchEvent(new CustomEvent('kirocrew-computer-use-frame', { detail: { data, format: 'jpeg', session_key: 'subagent:aa11', run: id, app: 'Sheet', ts: T0 + 2 } }))
+    act(() => { shot('Rk9STUVS', 'aa11'); shot('TkVYVA==', 'bb22') })
+    const ended = { running: false, session: 'subagent:aa11' }
+    const messages = [user(0), launch(1, 'aa11', 'bb22', 'cc33'), reply(3, true)]
+    const runs = ['aa11', 'bb22', 'cc33'].map(id => run(id, 1, ended))
+    renderWithProviders(list(messages, runs, false))
+    await settle()
+    // Each has its own picture; the third one took none, so it has no card.
+    expect(cards().map(c => [c.getAttribute('aria-label'), c.dataset.state, c.querySelector('img')?.getAttribute('src')])).toEqual([
+      ['Sub-agent: Agent aa11', 'ended', 'data:image/jpeg;base64,Rk9STUVS'],
+      ['Sub-agent: Agent bb22', 'ended', 'data:image/jpeg;base64,TkVYVA=='],
+    ])
+    expect(withAgentCardRows(messages, runs)).toHaveLength(messages.length + 2)
+    expect(posts).toEqual([])
   })
 
   it('shows a sub-agent\'s own relayed screenshots, and never the chat\'s', async () => {
