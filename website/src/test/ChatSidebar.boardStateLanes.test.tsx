@@ -325,6 +325,20 @@ describe('board state lanes: queued children', () => {
     expect(slotKeysIn(container, 'lane-idle')).toEqual(['chat-queued'])
   })
 
+  it('reads a per-lane share hold as Others go first, never free RAM', async () => {
+    const { container } = await renderSidebar([queuedOnly], store => {
+      store.dispatch(sseSubagentQueued({ slot: 'chat-queued', queued: 2, reason: 'low_memory', cause: 'lane_share', max_wait_secs: 1800 }))
+    })
+    const badge = container.querySelector('[data-testid="session-subagents-waiting"]') as HTMLElement
+    // Not "Waiting for ...": a narrow sidebar cuts the label after a few
+    // letters, so its first word tells it from the floor row's.
+    expect(badge.textContent).toContain('Others go first')
+    expect(badge.textContent).not.toContain('RAM')
+    expect(badge.getAttribute('title')).toContain('waiting for their turn')
+    expect(badge.getAttribute('title')).not.toContain('memory')
+    expect(badge.querySelector('.animate-pulse, .animate-spin')).toBeNull()
+  })
+
   it('keeps a cap wait counted, still without the running pulse', async () => {
     const { container } = await renderSidebar([queuedOnly], store => {
       store.dispatch(sseSubagentQueued({ slot: 'chat-queued', queued: 3 }))
