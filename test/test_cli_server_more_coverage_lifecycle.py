@@ -1272,7 +1272,9 @@ class TestGateway:
         monkeypatch.setattr(svc_macos, "adopt_app_launch", boom)
         with caplog.at_level("WARNING", logger="kiro_crew.cli_server"):
             asyncio.run(cli_server._gateway(no_dashboard=True))
-        assert any("onto the app" in r.getMessage() for r in caplog.records)
+        assert any(
+            "rewrite the launchd live-gateway launcher" in r.getMessage() for r in caplog.records
+        )
         assert "kw" in captured
 
 

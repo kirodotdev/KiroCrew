@@ -4398,9 +4398,14 @@ launcher and a target outside a version folder are left alone. This repoint runs
 the desktop bundle's interpreter too, which is what a Toolbox install on macOS
 runs, so opening the app or starting a gateway by hand after an update heals the
 service. Adding the app hop to an existing launcher (`macos.adopt_app_launch`)
-also runs on that interpreter, but only in a gateway the launchd job started;
-the bundle never restores a missing launcher, since that launcher would
-name the bundled executable (`cli_server._launchd_launcher_restore_allowed`).
+also runs on that interpreter, but only in a gateway the launchd job started.
+The same step switches a hop to the install's own family app, and drops a hop
+that points outside that family when the family has no usable app. A restored
+missing launcher has no hop, since the restore runs on the event loop and does
+not look for the app; a later launchd start adds it when the family has a
+usable app. The bundle never restores a
+missing launcher, since that launcher would name the bundled executable
+(`cli_server._launchd_launcher_restore_allowed`).
 Once the version folder is gone launchd never starts such a gateway, so
 `kirocrew restart` on the default data home runs the same repoint before its
 kickstart (`service.macos.repair_dead_launcher`, from

@@ -366,7 +366,12 @@ def adopt_app_launch() -> bool:
         return False
     target = parsed.target_bin
     app = service_app_executable()
-    if app is None or app == parsed.app_executable:
+    if app == parsed.app_executable:
+        return False
+    current = parsed.app_executable
+    if app is None and current is not None and any(
+        Path(current).is_relative_to(bundle) for bundle in APP_BUNDLES
+    ):
         return False
     write_live_program(
         render_live_program(
@@ -376,6 +381,14 @@ def adopt_app_launch() -> bool:
             app_executable=app,
         )
     )
+    if app is None:
+        log.warning(
+            "Pointed the launchd launcher at %s directly instead of through %s, which "
+            "is outside this install's release family: no usable app of this "
+            "install's family was found. Applies from the next start of %s.",
+            target, parsed.app_executable, LAUNCHD_LABEL,
+        )
+        return True
     log.warning(
         "Pointed the launchd launcher at %s through %s, so macOS folder access "
         "granted to the app covers the gateway from the next start of %s.",
@@ -530,9 +543,7 @@ def ensure_live_program(*, restore_missing: bool = True) -> bool:
     if not isinstance(argv, list) or not argv or str(argv[0]) != str(LIVE_PROGRAM):
         # No agent, or one that execs something else — not a launcher of ours.
         return False
-    write_live_program(
-        render_live_program(_repairer_bin(), app_executable=service_app_executable())
-    )
+    write_live_program(render_live_program(_repairer_bin()))
     log.warning(
         "Restored the missing launchd launcher at %s -- the agent %s was loaded "
         "with nothing to execute. It now targets this install; use Dev Fleet's "

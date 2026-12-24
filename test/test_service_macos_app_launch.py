@@ -299,6 +299,34 @@ class TestAdoptAppLaunch:
         assert svc.adopt_app_launch() is True
         assert launcher.read_text() == svc.render_live_program("/opt/kirocrew", app_executable=app)
 
+    def test_drops_another_familys_hop_when_its_own_app_is_missing(self, monkeypatch, tmp_path):
+        from kiro_crew.service import gateway_identity
+
+        monkeypatch.setattr(svc, "APP_BUNDLES", (tmp_path / "Applications" / "KiroCrew.app",))
+        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [os.getppid()])
+        other = "/Applications/KiroCrew Nightly.app/Contents/MacOS/KiroCrew Nightly"
+        cutover = {"working_dir": "/w", "path_prefix": ["/w/.venv/bin", "/usr/bin"]}
+        launcher = self._launcher(
+            monkeypatch,
+            tmp_path,
+            svc.render_live_program("/w/.venv/bin/kirocrew", app_executable=other, **cutover),
+        )
+
+        assert svc.adopt_app_launch() is True
+        assert launcher.read_text() == svc.render_live_program("/w/.venv/bin/kirocrew", **cutover)
+
+    def test_keeps_its_own_familys_hop_when_the_app_cannot_be_read(self, monkeypatch, tmp_path):
+        from kiro_crew.service import gateway_identity
+
+        app = _with_app(monkeypatch, tmp_path)
+        (Path(app).parents[1] / "Info.plist").write_bytes(b"not a plist")
+        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [os.getppid()])
+        contents = svc.render_live_program("/opt/kirocrew", app_executable=app)
+        launcher = self._launcher(monkeypatch, tmp_path, contents)
+
+        assert svc.adopt_app_launch() is False
+        assert launcher.read_text() == contents
+
     def test_is_a_noop_without_a_launcher(self, monkeypatch, tmp_path):
         _with_app(monkeypatch, tmp_path)
         monkeypatch.setattr(svc, "LIVE_PROGRAM", tmp_path / "absent")
@@ -347,8 +375,11 @@ class TestInstall:
 
 
 class TestRestoreMissingLauncher:
-    def test_restoring_a_missing_launcher_uses_the_app(self, monkeypatch, tmp_path):
-        app = _with_app(monkeypatch, tmp_path)
+    def test_restoring_a_missing_launcher_does_not_look_for_the_app(self, monkeypatch, tmp_path):
+        def _no_probe():
+            raise AssertionError("the restore probed app bundles")
+
+        monkeypatch.setattr(svc, "service_app_executable", _no_probe)
         launcher = tmp_path / "live-gateway"
         plist = tmp_path / "LaunchAgents" / "dev.kirocrew.gateway.plist"
         plist.parent.mkdir(parents=True)
@@ -359,9 +390,7 @@ class TestRestoreMissingLauncher:
         monkeypatch.setenv("KIROCREW_SERVICE_BIN", str(target))
 
         assert svc.ensure_live_program() is True
-        assert launcher.read_text() == svc.render_live_program(
-            svc._repairer_bin(), app_executable=app
-        )
+        assert launcher.read_text() == svc.render_live_program(svc._repairer_bin())
         assert os.access(launcher, os.X_OK)
 
 

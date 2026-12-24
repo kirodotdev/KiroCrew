@@ -163,10 +163,10 @@ def _launchd_launcher_restore_allowed() -> bool:
     reading of the packaging layout.
 
     The bundle may still move a launcher off a Toolbox version folder onto the
-    Toolbox launcher, or add the app step to an existing launcher: neither
-    names the bundled Python interpreter, and a Toolbox install on macOS runs
-    this bundle, so it is the only gateway that can heal its own service after
-    an update removed the folder.
+    Toolbox launcher, or add, switch or drop the app step of an existing
+    launcher: none of these names the bundled Python interpreter, and a Toolbox
+    install on macOS runs this bundle, so it is the only gateway that can heal
+    its own service after an update removed the folder.
     """
     return not platform_compat.is_bundled_interpreter()
 
@@ -179,7 +179,7 @@ def _adopt_app_launch() -> None:
         svc_macos.adopt_app_launch()
     except OSError as exc:
         logging.getLogger(__name__).warning(
-            "Could not move the launchd live-gateway launcher onto the app: %s", exc
+            "Could not rewrite the launchd live-gateway launcher for the app: %s", exc
         )
 
 
