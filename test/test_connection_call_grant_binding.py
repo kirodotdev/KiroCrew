@@ -62,6 +62,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return value
 
     monkeypatch.setattr(grants, "held_grant_id", held_grant_id)
+    monkeypatch.setattr(grants, "_crew_sign_in_on", lambda: True)
     return ids
 
 
@@ -130,6 +131,28 @@ def test_a_refused_approval_stores_nothing(
     result = _approve(entries, shown)
     assert not result.ok and result.error_code == code
     assert _stored() == (frozenset(), {})
+
+
+@pytest.mark.usefixtures("home")
+def test_with_crew_sign_in_off_the_page_and_the_approval_say_to_turn_it_on(
+    tmp_path: Path, held: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Connect cannot give Crew a sign-in while the preview is off: the step is turning it on.
+    _installed(tmp_path)
+    held[SLUG] = None
+    monkeypatch.setattr(grants, "_crew_sign_in_on", lambda: False)
+    row = _row()
+    assert row["crewSignInOff"] is True and row["staged"] == [READ, NOTION]
+    result = _approve([READ], {SLUG: GRANT_A})
+    assert not result.ok and result.error_code == "connection_sign_in_off"
+    assert result.error == (
+        "MCP sign-in by Kiro Crew is off. "
+        "Turn it on in Settings → Feature previews, then approve these tools."
+    )
+    assert _stored() == (frozenset(), {})
+    monkeypatch.setattr(grants, "_crew_sign_in_on", lambda: True)
+    assert "crewSignInOff" not in _row()
+    assert _approve([READ], {SLUG: GRANT_A}).error_code == "connection_not_connected"
 
 
 @pytest.mark.usefixtures("home")
@@ -312,6 +335,7 @@ def test_the_owner_approves_some_tools_now_and_another_later(
     ("code", "status"),
     [
         ("connection_not_connected", 409),
+        ("connection_sign_in_off", 409),
         ("connection_grant_changed", 409),
         ("connection_grant_unreadable", 503),
         ("grants_manifest_unreadable", 400),

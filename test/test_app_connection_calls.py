@@ -171,6 +171,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> dict[str, str | None]:
     """The grant id Crew holds per Connection; set a value to ``None`` for "not connected"."""
     ids: dict[str, str | None] = {SLUG: GRANT_A, "notion": GRANT_A}
     monkeypatch.setattr(grants, "held_grant_id", lambda slug: ids.get(slug))
+    monkeypatch.setattr(grants, "_crew_sign_in_on", lambda: True)
     return ids
 
 

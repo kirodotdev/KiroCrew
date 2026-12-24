@@ -19358,9 +19358,13 @@ the revision a refresh needs, and a refresh that loses its commit returns the wi
 pair whole, never its own token under the winner's id. The owner approves a Connection's
 tools only while Crew holds its grant: the row carries `connectionCallsGrant.grants`
 (`{slug: id | null}`), `refused` and `unreadable`, a tool whose Connection is not connected has no
-checkbox and links to its Connections card, and Approve sends `connectionCallGrants` back
+checkbox and links to its Connections card (while the `crew_oauth` preview is off, Connect gives
+Crew no sign-in: the row carries `crewSignInOff: true`, and the card links to that switch with
+`CrewSignInSettingLink` instead; an update that adds such tools says to turn it on,
+`update_step`), and Approve sends `connectionCallGrants` back
 (`connection_call_grants.connection_consent_bindings`, checked in full before anything is
-written: 409 `connection_not_connected`, 409 `connection_grant_changed` for a stale page or
+written: 409 `connection_not_connected`, 409 `connection_sign_in_off` while the `crew_oauth`
+preview is off, 409 `connection_grant_changed` for a stale page or
 no id, 503 `connection_grant_unreadable`, nothing stored). The ids checked are stored as
 `app-grants/<app>.connection-grants.json` (`protected_app_state.update_connection_grants`)
 with the approved set: a failed write (`connection_calls_not_saved`) puts the whole set

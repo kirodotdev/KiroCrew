@@ -1268,19 +1268,22 @@ def update_app(
             error="update added permissions.api/events entries; approve to grant them",
         )
         # Deferred: it reaches crew_oauth, which the MCP listing path must not load.
-        from kiro_crew.apps.connection_call_grants import only_unconnected  # noqa: PLC0415
+        from kiro_crew.apps.connection_call_grants import update_step  # noqa: PLC0415
 
-        connect_first = False
+        step = None
         try:
-            connect_first = only_unconnected(name, manifest, grant_widening)
+            step = update_step(name, manifest, grant_widening)
         except Exception:  # noqa: BLE001 - the update is already installed
             logger.warning("Could not read which Connections are connected", exc_info=True)
-        asks = (
-            "this version adds tools of a Connection that is not connected; they stay off "
-            "until you connect it in Settings → Connections and approve them on the app page"
-            if connect_first
-            else "this version requests new permissions, which stay off until you "
-            "approve them on the app page"
+        asks = {
+            "sign_in_off": "this version adds Connection tools, and MCP sign-in by Kiro Crew is "
+            "off. Turn it on in Settings → Feature previews, then approve them on the app page",
+            "connect": "this version adds tools of a Connection that is not connected; they stay "
+            "off until you connect it in Settings → Connections and approve them on the app page",
+        }.get(
+            step or "",
+            "this version requests new permissions, which stay off until you "
+            "approve them on the app page",
         )
         return AppResult(
             ok=True,

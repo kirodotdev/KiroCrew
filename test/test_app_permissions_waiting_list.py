@@ -185,6 +185,7 @@ def held(monkeypatch):
 
     monkeypatch.setattr(grants, "held_grant_id", _held)
     monkeypatch.setattr(grants, "_grant_refused", lambda _slug: False)
+    monkeypatch.setattr(grants, "_crew_sign_in_on", lambda: True)
     return ids
 
 
@@ -361,7 +362,26 @@ def test_an_installed_update_is_reported_when_the_sign_in_read_fails(
     def _boom(*_args):
         raise OSError("unreadable")
 
-    monkeypatch.setattr(grants, "only_unconnected", _boom)
+    monkeypatch.setattr(grants, "update_step", _boom)
     result = update_app(_jira_source(tmp_path, "v2", [READ, WRITE], "1.1.0"))
     assert result.ok
     assert "stay off until you approve them on the app page" in result.message
+
+
+def test_an_update_says_to_turn_crew_sign_in_on_while_it_is_off(
+    tmp_path, app_home, held, monkeypatch
+):
+    from kiro_crew.apps import connection_call_grants as grants
+
+    assert install_app(_jira_source(tmp_path, "v1", [READ])).ok
+    assert enable_app(JIRA).ok
+    held[SLUG] = None
+    monkeypatch.setattr(grants, "_crew_sign_in_on", lambda: False)
+    result = update_app(_jira_source(tmp_path, "v2", [READ, WRITE], "1.1.0"))
+    assert result.ok
+    assert result.message.endswith(
+        "this version adds Connection tools, and MCP sign-in by Kiro Crew is off. "
+        "Turn it on in Settings → Feature previews, then approve them on the app page"
+    )
+    assert "connect it in Settings" not in result.message
+    assert _rows() == {JIRA: False}

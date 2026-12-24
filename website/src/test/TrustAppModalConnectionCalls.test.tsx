@@ -132,6 +132,22 @@ describe('Connection tools in the permissions card', () => {
     expect(box.getByTestId('connection-calls-not-connected-notion').textContent).toBe('Connect Notion, then approve these tools here.')
   })
 
+  it('offers the sign-in switch, not a dead Connect, while Kiro Crew holds no sign-in', () => {
+    render(
+      <MemoryRouter>
+        <ConnectionCallsBox grant={{ approved: [], staged: [READ, NOTION], grants: { atlassian: null, notion: null }, crewSignInOff: true }} />
+      </MemoryRouter>,
+    )
+    const box = within(screen.getByTestId('connection-calls'))
+    expect(box.queryByTestId('connection-calls-not-connected-atlassian')).toBeNull()
+    const line = box.getByTestId('connection-calls-sign-in-off')
+    expect(line.textContent).toBe('“MCP sign-in by Kiro Crew” is off. Turn it on, then connect Atlassian and Notion and approve these tools here.')
+    const link = within(box.getByTestId('connection-calls-sign-in-off-link')).getByRole('link')
+    expect(link.getAttribute('href')).toContain('/settings/developer/feature-previews')
+    expect(link.getAttribute('href')).toContain('developer.mcp-sign-in-by-kiro-crew')
+    expect(box.queryAllByRole('link').map(a => a.getAttribute('href'))).toEqual([link.getAttribute('href')])
+  })
+
   it('renders nothing when the app declares none', () => {
     const { container } = render(<ConnectionCallsBox grant={undefined} />)
     expect(container.innerHTML).toBe('')

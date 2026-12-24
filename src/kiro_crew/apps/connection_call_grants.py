@@ -53,6 +53,23 @@ def _supported_slugs() -> frozenset[str]:
     return SUPPORTED_SLUGS
 
 
+def _crew_sign_in_on() -> bool:
+    """Whether the preview that lets Crew hold sign-ins (``crew_oauth``) is on. Blocking.
+
+    Off, Crew holds no sign-in for any Connection, and Connect cannot give it one.
+    """
+    from kiro_crew.connections import crew_oauth  # noqa: PLC0415
+
+    return crew_oauth.enabled()
+
+
+#: What the owner is told while Crew cannot hold any sign-in: the step is the preview.
+SIGN_IN_OFF = (
+    "MCP sign-in by Kiro Crew is off. "
+    "Turn it on in Settings → Feature previews, then approve these tools."
+)
+
+
 def is_tool_name(value: Any) -> bool:
     """Whether *value* can name an MCP tool: 1 to 128 of ``A-Z a-z 0-9 _ - .``."""
     return (
@@ -252,6 +269,7 @@ def _grant_refused(slug: str) -> bool:
 #: or tries again (503).
 CONSENT_REFUSAL_STATUS = {
     "connection_not_connected": 409,
+    "connection_sign_in_off": 409,
     "connection_grant_changed": 409,
     "connection_grant_unreadable": 503,
 }
@@ -291,6 +309,8 @@ def connection_consent_bindings(entries: list[str], shown: Any) -> dict[str, str
                 "connection_grant_unreadable",
                 "Could not read the sign-in for this Connection. Try again.",
             ) from None
+        if current is None and not _crew_sign_in_on():
+            raise ConnectionConsentRefused(409, "connection_sign_in_off", SIGN_IN_OFF)
         if current is None:
             raise ConnectionConsentRefused(
                 409,
@@ -347,15 +367,17 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
         and bound.get(e) == grants[e.partition("/")[0]]
     ]
     staged = [e for e in declared if e not in approved]
-    return {
-        "connectionCallsGrant": {
-            "approved": approved,
-            "staged": staged,
-            "grants": grants,
-            "refused": refused,
-            "unreadable": unreadable,
-        }
+    row: dict[str, Any] = {
+        "approved": approved,
+        "staged": staged,
+        "grants": grants,
+        "refused": refused,
+        "unreadable": unreadable,
     }
+    if None in grants.values() and not _crew_sign_in_on():
+        # Connect gives Crew no sign-in while the preview is off: the page offers the switch.
+        row["crewSignInOff"] = True
+    return {"connectionCallsGrant": row}
 
 
 def connection_calls_waiting(name: str, manifest: Any) -> list[str]:
@@ -371,18 +393,22 @@ def connection_calls_waiting(name: str, manifest: Any) -> list[str]:
     return [e for e in row.get("staged", []) if grants.get(e.partition("/")[0]) is not None]
 
 
-def only_unconnected(name: str, manifest: Any, widening: dict[str, list[str]]) -> bool:
-    """Whether an update's *widening* is only Connection tools the page cannot approve yet.
+def update_step(name: str, manifest: Any, widening: dict[str, list[str]]) -> str | None:
+    """The step an update's *widening* needs before the page can approve it. Blocking.
 
-    Each of them belongs to a Connection that is not connected. One whose sign-in cannot
-    be read is not counted: connecting is not known to be what it needs. Blocking.
+    ``"sign_in_off"`` while Crew holds no sign-in at all (the preview is off), ``"connect"``
+    when each added entry belongs to a Connection that is not connected, else ``None``.
+    Only Connection tools count: any other new permission is approved on the page now. One
+    whose sign-in cannot be read is not counted: connecting is not known to be what it needs.
     """
     if any(entries for family, entries in widening.items() if family != GRANT_FAMILY):
-        return False
+        return None
     added = widening.get(GRANT_FAMILY) or []
     row = connection_calls_grant_row(name, manifest).get("connectionCallsGrant", {})
     grants = row.get("grants", {})
-    return bool(added) and all(grants.get(e.partition("/")[0], "") is None for e in added)
+    if not added or not all(grants.get(e.partition("/")[0], "") is None for e in added):
+        return None
+    return "sign_in_off" if row.get("crewSignInOff") else "connect"
 
 
 __all__ = [
@@ -405,5 +431,5 @@ __all__ = [
     "entry",
     "is_connection_slug",
     "is_tool_name",
-    "only_unconnected",
+    "update_step",
 ]

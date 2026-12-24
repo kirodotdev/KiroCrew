@@ -9102,6 +9102,7 @@
       "connection_calls_card_heading": "このアプリがあなたとして呼び出せる接続のツール",
       "connection_calls_not_connected": "<connect>{{name}} を接続</connect>してから、ここでこれらのツールを承認します。",
       "connection_calls_refused": "{{name}} がサインインを受け付けなくなりました。<connect>{{name}} を再接続</connect>してから、ここでこれらのツールを承認します。",
+      "connection_calls_sign_in_off": "「{{productName}} による MCP サインイン」はオフです。オンにしてから {{names}} を接続し、ここでこれらのツールを承認します。",
       "connection_tools_pick_hint": "承認するツールにチェックを入れます。残りはオフのままです。",
       "connection_calls_unreadable": "{{name}} のサインインを読み取れませんでした。ページを再読み込みしてもう一度試してください。",
       "browser_recipes_card_heading": "ブラウザーでの自動クリック",

@@ -18,6 +18,8 @@ export type ConnectionCallsGrant = {
   refused?: string[]
   /** Connections whose sign-in could not be read this time. */
   unreadable?: string[]
+  /** Kiro Crew holds no sign-in at all (its MCP sign-in preview is off), so Connect cannot give it one. */
+  crewSignInOff?: boolean
 }
 
 /** Whether a held-back entry can be approved now: its Connection's sign-in is held and was read. */

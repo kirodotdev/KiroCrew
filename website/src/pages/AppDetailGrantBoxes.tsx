@@ -1,6 +1,8 @@
 import { Check, EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, Plug, ShieldAlert, Webhook, Wrench } from 'lucide-react'
 import { connectionCallLabel, connectionCallSelectable, connectionName, connectionSlugOf, type ConnectionCallsGrant } from '../components/appstore/connectionCallLabel'
 import { connectionCardHref } from './connections/connectionsLinks'
+import { CrewSignInSettingLink } from '../components/CrewSignInSettingLink'
+import { fmtList } from '../i18n/format'
 import { Link } from 'react-router-dom'
 import { Trans } from 'react-i18next'
 import { useState } from 'react'
@@ -363,7 +365,8 @@ export function KiroOperationsBox({ grant }: { grant?: { approved: string[]; sta
 }
 
 /** `permissions.connectionCalls`: every declared `<connection>/<tool>` entry, the held-back ones marked.
- *  A Connection whose sign-in Crew does not hold has nothing to approve yet: the card links to Connect it. */
+ *  A Connection whose sign-in Crew does not hold has nothing to approve yet: the card links to Connect it,
+ *  or, while Crew holds no sign-in at all, to the switch that lets it (Connect would give it none). */
 export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) {
   const entries = [...(grant?.approved || []), ...(grant?.staged || [])]
   if (entries.length === 0) return null
@@ -372,6 +375,7 @@ export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) 
   const unreadable = slugs.filter(slug => (grant?.unreadable || []).includes(slug))
   const refused = slugs.filter(slug => !unreadable.includes(slug) && (grant?.refused || []).includes(slug))
   const notConnected = slugs.filter(slug => !unreadable.includes(slug) && !refused.includes(slug))
+  const signInOff = !!grant?.crewSignInOff && notConnected.length > 0
   return (
     <div className="rounded-md border border-border px-2.5 py-2" data-testid="connection-calls">
       <div className="flex items-start gap-2 text-text">
@@ -387,7 +391,17 @@ export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) 
               </code>
             ))}
           </div>
-          {[...notConnected, ...refused].map(slug => (
+          {signInOff && (
+            <span data-testid="connection-calls-sign-in-off" className="text-[11px] text-muted">
+              <Trans i18nKey="pages.appDetailPage.connection_calls_sign_in_off" values={{ names: fmtList(notConnected.map(connectionName)) }} />
+            </span>
+          )}
+          {signInOff && (
+            <span data-testid="connection-calls-sign-in-off-link" className="text-[11px] font-medium">
+              <CrewSignInSettingLink />
+            </span>
+          )}
+          {[...(signInOff ? [] : notConnected), ...refused].map(slug => (
             <span key={slug} data-testid={`connection-calls-${refused.includes(slug) ? 'refused' : 'not-connected'}-${slug}`} className="text-[11px] text-muted">
               <Trans
                 i18nKey={refused.includes(slug) ? 'pages.appDetailPage.connection_calls_refused' : 'pages.appDetailPage.connection_calls_not_connected'}
