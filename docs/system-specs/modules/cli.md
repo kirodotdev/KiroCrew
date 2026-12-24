@@ -3225,7 +3225,13 @@ Without `--when-idle`, `restart` behaves as below.
    — `sudo systemctl` for the system unit, `systemctl --user` (never sudo) for
    the per-user one (single
    atomic operation, smaller down-window than stop+start, and the
-   supervisor stays in charge of the lifecycle the whole time). The exit
+   supervisor stays in charge of the lifecycle the whole time). Each scope
+   first runs `systemctl reset-failed kirocrew.service` (best-effort: a failure
+   does not stop the restart, and the system scope uses `sudo -n`, so this step
+   never asks for a password), because the unit's
+   `StartLimitBurst` counts operator-requested starts too, so a few planned
+   restarts in a row would otherwise leave it stopped with `start-limit-hit`.
+   A crash loop after the restart is still capped. The exit
    code of `systemctl restart` is not the verdict: the unit is `Type=simple`,
    whose start job completes the moment the process is forked, so a gateway
    that exits on start still gets exit 0. `service.linux.restart()` therefore

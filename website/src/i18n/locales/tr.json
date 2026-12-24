@@ -14994,8 +14994,8 @@
         "retry": "Yeniden dene"
       },
       "settings": {
-        "auto_add_desc": "Ajanın normal çalışma sırasında okuduğu belgeleri Bilgi Kitaplığı'na eklemesine izin verin.",
-        "auto_add_label": "Belgeleri otomatik ekle",
+        "auto_add_desc": "Bot, bu kapalıyken de kendi kitaplığına belge ekleyebilir.",
+        "auto_add_label": "Belgeleri Genel'e otomatik ekle",
         "auto_artifacts_desc": "Yapıt olarak kaydettiğiniz belgeleri Bilgi Kitaplığı'na yansıtın.",
         "auto_artifacts_label": "Kaydedilen yapıtları otomatik ekle",
         "backend_default": "Varsayılan",
@@ -15534,6 +15534,8 @@
       "bot_channels_remove_body": "{{productName}} yeniden başladıktan sonra {{name}} artık {{channel}} dinlemez. Kayıtlı belirteçler {{settings}} > {{secrets}} altında kalır, oradan silebilirsin.",
       "bot_channels_save_error": "Bağlantı kaydedilemedi",
       "bot_channels_err_local": "Bunu {{productName}}'un çalıştığı bilgisayarda ayarla.",
+      "bot_channels_no_tools": "{{name}}, sohbet uygulamasında yanıt veremeyen {{harness}} üzerinde çalışıyor.",
+      "bot_channels_no_tools_fix": "Yanıt vermek için {{harnesses}} seçeneğine geçin",
       "bot_channels_err_bot_token": "Bot belirteci xoxb- ile başlar.",
       "bot_channels_err_app_token": "Uygulama belirteci xapp- ile başlar.",
       "bot_channels_err_senders": "En az bir Slack üye kimliği ekle, örneğin U0123ABC.",
