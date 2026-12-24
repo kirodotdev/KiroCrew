@@ -397,10 +397,10 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     except BaseException:
         undo_pick()
         raise
-    if answer.status == 200:
-        await mode_scope.after_pick(state, slot, owner_set=owner_set, pick=undo_pick)
-    else:
+    if answer.status != 200:
         undo_pick()
+    elif not await mode_scope.after_pick(state, slot, owner_set=owner_set, pick=undo_pick):
+        return mode_scope.kept_record_response()
     return answer
 
 
@@ -454,11 +454,12 @@ async def apply_approval_mode(
             mode=mode,
             resource=slot_key or "",
         )
+    from kiro_crew.dashboard import mode_scope
+
     # An explicit pick wins over a kept mode the boot restore has not applied yet.
     from kiro_crew.dashboard.chat_trust_restart import (
         end_kept_approve_for_me,
         note_mode_pick,
-        overridden_record_removed,
     )
 
     note_mode_pick(state, slot)
@@ -870,7 +871,7 @@ async def apply_approval_mode(
     await end_approve_for_me(state, named or list(state._slots.values()))
 
     await finish_approval_change(state)
-    await overridden_record_removed(state)
+    await mode_scope.record_or_notify(state)
     # A Kiro Workflows step that asked under a chat's previous mode is judged
     # again, and approved only in a chat whose own held calls the sweep above
     # approved.

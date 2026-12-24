@@ -386,6 +386,18 @@ def _launch_prompt_write(target: _PromptTarget) -> None:
     target.loop.run_in_executor(None, record, state)
 
 
+def wider_record_left(state: Any) -> bool:
+    """Whether the record on disk can still bring back a mode no chat holds now."""
+    writer = getattr(state, _WRITER_ATTR, None)
+    if not isinstance(writer, _Writer):
+        # No record was read, so only the removal a pick started can speak for it.
+        removal = getattr(state, _REMOVAL_ATTR, None)
+        return isinstance(removal, asyncio.Future) and removal.done() and removal.result() is False
+    with writer.commit:
+        now = {(h.key, h.mode) for h in _held_or_pending(state, writer)}
+        return any(h.keep and (h.key, h.mode) not in now for h in writer.written)
+
+
 def record_acknowledged(state: Any) -> bool:
     """:func:`record` for a change about to be answered. Returns whether it is on disk.
 
@@ -816,10 +828,14 @@ def _remove_overridden(writer: _Writer, record: frozenset[HeldMode]) -> None:
             writer.removing = None
 
 
-def _remove_unread(state: Any) -> None:
-    """Remove the record a pick overrode when no :func:`arm` read it; else it is arm's."""
+def _remove_unread(state: Any) -> bool:
+    """Remove the record a pick overrode when no :func:`arm` read it; else it is arm's.
+
+    False when the disk refused: no writer exists to try again or to say so.
+    """
     if getattr(state, _WRITER_ATTR, None) is None:
-        kept_grants.remove_record(kept_grants.CHATS_RECORD)
+        return kept_grants.remove_record(kept_grants.CHATS_RECORD)
+    return True
 
 
 def _start_removal(state: Any, remove: Callable[..., Any], *args: Any) -> None:
@@ -837,7 +853,8 @@ async def overridden_record_removed(state: Any) -> None:
 
     Yields only while a removal runs, or while the boot has yet to read the record a pick
     overrode: it removes it then. A boot that never gets there holds the answer for as long
-    as it may hold the session list, at most. Never raises for a failed removal.
+    as it may hold the session list, at most. Never raises for a failed removal
+    (:func:`wider_record_left` says whether one failed).
     """
     read = getattr(state, _READ_ATTR, None)
     waits = _read_pending(state) and bool(getattr(state, _PICKS_ATTR, None))

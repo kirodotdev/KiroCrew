@@ -697,14 +697,14 @@ async def _owner(request: web.Request, handler):
     return await handler(request)
 
 
-async def _pick(state, slot_key: str, mode: str) -> None:
+async def _pick(state, slot_key: str, mode: str, *, status: int = 200) -> None:
     """The notice's Turn Trust back on button: the picker's own ``POST /api/chat/mode``."""
     app = web.Application(middlewares=[_owner])
     app["state"] = state
     app.router.add_post("/api/chat/mode", api_chat_mode)
     async with TestClient(TestServer(app)) as client:
         resp = await client.post("/api/chat/mode", json={"mode": mode, "slot": slot_key})
-        assert resp.status == 200, await resp.text()
+        assert resp.status == status, await resp.text()
 
 
 def _lead_and_worker(state, monkeypatch: pytest.MonkeyPatch):
@@ -984,7 +984,7 @@ class TestARemovalThatIsSlowOrFails:
         async def _pick_on_a_dead_disk(state, held) -> None:
             monkeypatch.setattr(kept_grants, "remove_record", lambda *_a, **_k: False)
             monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: False)
-            await _pick(state, KEY, "normal")
+            await _pick(state, KEY, "normal", status=503)  # says it was not saved
             await real(state, held)
 
         monkeypatch.setattr(chat_trust_restart, "restore_or_report", _pick_on_a_dead_disk)

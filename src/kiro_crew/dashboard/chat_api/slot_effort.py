@@ -1079,7 +1079,6 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         from kiro_crew.dashboard import mode_scope
         from kiro_crew.dashboard.chat_trust_restart import (
             end_kept_approve_for_me,
-            overridden_record_removed,
         )
 
         # Before this pick's first write: an All chats press in flight yields to it.
@@ -1095,8 +1094,8 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             if enabled:
                 await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
                 state.push_slots_update()
-            else:
-                await overridden_record_removed(state)
+            elif not await mode_scope.record_or_notify(state):
+                return mode_scope.kept_record_response()
             return web.json_response({"ok": True, "approve_for_me": enabled})
         if _switch_target_busy(state, slot, session_key, provider):
             undo_pick()
@@ -1164,9 +1163,11 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
     from kiro_crew.dashboard import mode_scope
 
     # A pick in this chat: its own, recorded for a restart, and it ends its own YOLO.
-    await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
+    saved = await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
     state.push_slots_update()
     logger.info("Slot %s approve_for_me switched to %s", name, enabled)
+    if not (saved or enabled):
+        return mode_scope.kept_record_response()
     return web.json_response({"ok": True, "approve_for_me": enabled})
 
 

@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -396,9 +397,9 @@ async def test_a_chat_all_chats_leaves_alone_keeps_its_own_mode(boot, press, mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("pressed", [False, True])
+@pytest.mark.parametrize(("pressed", "refused"), [(False, False), (True, False), (True, True)])
 async def test_an_off_press_before_the_boot_reads_the_record_keeps_approve_for_me_off(
-    tmp_path, monkeypatch, pressed
+    tmp_path, monkeypatch, pressed, refused
 ) -> None:
     """A chat reopened before the boot read its kept modes is already off: the press
     answers ok, and the restore must not turn Approve for me back on after it."""
@@ -440,11 +441,137 @@ async def test_an_off_press_before_the_boot_reads_the_record_keeps_approve_for_m
                 await async_wait_until(
                     lambda: off.done() or chat_trust_restart._PICKS_ATTR in vars(state)
                 )
+            if refused:
+                _refuse_record_delete(monkeypatch)
             held = await asyncio.to_thread(chat_trust_restart.arm, state)
             if off is not None:
-                assert (await off).status == 200
+                assert (await off).status == (503 if refused else 200)
             await chat_trust_restart.restore_or_report(state, held)
         assert (session in approve_for_me_keys(state)) is not pressed
+        bodies = [n.get("body") for n in state._notification_log]
+        assert (kept_grants.NOT_SAVED in bodies) is refused
+    finally:
+        kept_grants._reset_for_tests()
+        chat_trust_restart._reset_for_tests()
+
+
+def _refuse_record_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The disk refuses every delete of the chats record, as a read-only folder does."""
+    real = Path.unlink
+
+    def _unlink(path: Path, *args, **kwargs) -> None:
+        if path.name == kept_grants.CHATS_RECORD:
+            raise PermissionError("read-only record folder")
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", _unlink)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pick", ["approve_for_me_off", "approve_for_me_on_to_off", "mode_route", "apply", "all_chats"]
+)
+async def test_a_pick_the_disk_refuses_with_no_record_read_says_so(
+    tmp_path, monkeypatch, pick
+) -> None:
+    """A boot that never reads the record leaves no writer: the press itself must report."""
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard import chat_handlers
+    from kiro_crew.dashboard import state as state_module
+    from kiro_crew.dashboard.chat_api import slot_approval, slot_effort
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setattr(state_module, "_SLOT_LIST_PARTIAL_DEADLINE_S", 0.01)
+    monkeypatch.setattr(token_secret, "_SECRET", None)
+    monkeypatch.setattr(token_secret, "_EPHEMERAL_SECRET", None)
+    monkeypatch.setattr(kept_grants, "boot_verdict", lambda: kept_grants.VERDICT_KEPT)
+    monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
+    chat = {
+        "key": EARLY,
+        "mode": "approve_for_me",
+        "session": _history_key_for(EARLY),
+        "keep": True,
+    }
+    kept_grants.write_record(kept_grants.CHATS_RECORD, "chats", {"chats": [chat]})
+    _refuse_record_delete(monkeypatch)
+    state = _make_state(tmp_path / "sessions")
+    state.sessions.get_provider = MagicMock(return_value=None)
+    chat_trust_restart.expect_record(state)
+    slot = state.get_or_create_slot(EARLY)
+    app = web.Application()
+    app["state"] = state
+    app.router.add_post(
+        "/api/chat/slots/{slot}/approve-for-me", slot_effort.api_chat_slot_approve_for_me
+    )
+    app.router.add_post("/api/chat/mode", slot_approval.api_chat_mode)
+    if pick == "approve_for_me_on_to_off":
+        approve_for_me_keys(state).add(_history_key_for(EARLY))
+    try:
+        if pick == "all_chats":
+            monkeypatch.setattr(mode_scope, "_write_default", AsyncMock(return_value=True))
+            monkeypatch.setattr("kiro_crew.dashboard.yolo_migration.cancel", lambda: True)
+            pressed = await mode_scope._press_all_chats(state, "normal", None, None)
+            assert json.loads(pressed.text)["saved"] is False
+        elif pick == "apply":
+            answer = await slot_approval.apply_approval_mode(
+                state,
+                mode="normal",
+                slot=slot,
+                slot_key=slot.key,
+                request_app="",
+                cron_creator="",
+                audit_caller=lambda label: label,
+            )
+            assert answer.status == 200
+        else:
+            url = f"/api/chat/slots/{EARLY}/approve-for-me"
+            body: dict = {"enabled": False}
+            if pick == "mode_route":
+                url, body = "/api/chat/mode", {"mode": "normal", "slot": slot.key}
+            async with TestClient(TestServer(app)) as client:
+                answer = await client.post(url, json=body)
+                assert answer.status == 503, await answer.text()
+        assert kept_grants.NOT_SAVED in [n.get("body") for n in state._notification_log]
+    finally:
+        kept_grants._reset_for_tests()
+        chat_trust_restart._reset_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dead", [False, True])
+async def test_an_all_chats_press_says_whether_the_old_modes_left_the_disk(
+    boot, press, monkeypatch, dead
+) -> None:
+    async with boot({LATE: "trust"}) as run:
+        if dead:
+            monkeypatch.setattr(kept_grants, "remove_record", lambda *_a, **_k: False)
+            monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: False)
+        answer = await mode_scope._press_all_chats(run.state, "normal", None, None)
+        assert json.loads(answer.text)["saved"] is not dead
+
+
+@pytest.mark.asyncio
+async def test_a_delete_the_boot_later_made_good_fails_no_later_pick(tmp_path, monkeypatch) -> None:
+    from kiro_crew.dashboard import state as state_module
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setattr(state_module, "_SLOT_LIST_PARTIAL_DEADLINE_S", 0.01)
+    monkeypatch.setattr(token_secret, "_SECRET", None)
+    monkeypatch.setattr(token_secret, "_EPHEMERAL_SECRET", None)
+    monkeypatch.setattr(kept_grants, "boot_verdict", lambda: kept_grants.VERDICT_KEPT)
+    chat = {"key": EARLY, "mode": "trust", "session": _history_key_for(EARLY), "keep": True}
+    kept_grants.write_record(kept_grants.CHATS_RECORD, "chats", {"chats": [chat]})
+    state = _make_state(tmp_path / "sessions")
+    chat_trust_restart.expect_record(state)
+    try:
+        with monkeypatch.context() as dead:
+            dead.setattr(kept_grants, "remove_record", lambda *_a, **_k: False)
+            chat_trust_restart.note_mode_pick(state, None, session=_history_key_for(EARLY))
+            assert not await mode_scope.record_or_notify(state)
+        await asyncio.to_thread(chat_trust_restart.arm, state)
+        assert await mode_scope.record_or_notify(state)
     finally:
         kept_grants._reset_for_tests()
         chat_trust_restart._reset_for_tests()

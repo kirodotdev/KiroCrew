@@ -738,7 +738,7 @@ class TestAChatsOwnYoloPick:
         recorded = AsyncMock()
         monkeypatch.setattr(mode_scope, "record_or_notify", recorded)
         state = SimpleNamespace()
-        assert await mode_scope.after_pick(state, None, owner_set=True) is None
+        await mode_scope.after_pick(state, None, owner_set=True)
         assert ended == ["picked"]
         # The end is on disk, or said not to be, before the answer.
         recorded.assert_awaited_once_with(state, False)

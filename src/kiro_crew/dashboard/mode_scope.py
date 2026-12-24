@@ -149,6 +149,21 @@ def not_saved_response() -> web.Response:
     )
 
 
+def kept_record_response() -> web.Response:
+    """503 for a pick in force whose older, wider mode may still come back at a restart.
+
+    Its own code: ``mode_not_saved`` tells the picker the chat's mode did not change.
+    """
+    return web.json_response(
+        {
+            "ok": False,
+            "error": "the mode changed, but a restart may bring the old one back",
+            "code": "mode_change_not_saved",
+        },
+        status=503,
+    )
+
+
 async def refuse_yolo_off(caller: str, operation: str, resource: str) -> web.Response:
     """409 for a YOLO pick made outside Settings while YOLO is off there, audited."""
     await asyncio.to_thread(chat_yolo.audit_off_refusal, caller, operation, resource)
@@ -502,7 +517,7 @@ async def approve_for_me_on(
     return True
 
 
-async def record_or_notify(state: DashboardState, yolo_saved: bool = True) -> None:
+async def record_or_notify(state: DashboardState, yolo_saved: bool = True) -> bool:
     """Write the kept-chats record before a mode pick is answered.
 
     A write that fails (``record_acknowledged`` False: no signing key, a full
@@ -510,20 +525,26 @@ async def record_or_notify(state: DashboardState, yolo_saved: bool = True) -> No
     does (``finish_approval_change``): the mode is on, a restart may not keep it.
     *yolo_saved* is whether the pick's own per-chat YOLO writes held
     (``chat_yolo.Saved``), so another chat's later write cannot clear it.
+
+    False when a restart may bring back a mode the pick ended: the caller's answer
+    then says not saved.
     """
     from kiro_crew import kept_grants
     from kiro_crew.dashboard.chat_trust_restart import (
         overridden_record_removed,
         record_acknowledged,
+        wider_record_left,
     )
 
     await overridden_record_removed(state)
     # The chats record, and the per-chat YOLO record the pick may have written.
     saved = await asyncio.to_thread(record_acknowledged, state)
-    if not (saved and yolo_saved):
+    stale = wider_record_left(state)
+    if stale or not (saved and yolo_saved):
         state.notify(
             "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
         )
+    return not stale
 
 
 async def all_chats_plan(
@@ -1066,7 +1087,10 @@ async def _press_saved(
         state, mode, pressed, saved=saved, plan=plan, saved_keys=saved_keys
     )
     applied += await _reach_late(state)
-    return web.json_response({"ok": True, "mode": mode, "applied": applied, "saved": written})
+    from kiro_crew.dashboard.chat_trust_restart import wider_record_left
+
+    saved_all = written and not wider_record_left(state)
+    return web.json_response({"ok": True, "mode": mode, "applied": applied, "saved": saved_all})
 
 
 async def cancel_old_yolo_move(state: Any) -> None:
@@ -1439,22 +1463,22 @@ async def before_pick(
 
 async def after_pick(
     state: DashboardState, slot: Any, *, owner_set: bool, pick: Pick = _NO_PICK
-) -> None:
+) -> bool:
     """After a mode was picked in one chat: end its own YOLO, and mark the pick as its own.
 
     Only the owner's own pick is the chat's own; any pick in the chat ends its YOLO.
     A pick for every chat (no *slot*) ends every chat's own YOLO, as it ends the
     gateway grant; its policies are re-derived by the change callback. *pick* is
     this pick's :func:`begin_pick`: a grant a newer pick in the chat armed meanwhile
-    is left alone, checked under the grant store's lock.
+    is left alone, checked under the grant store's lock. Returns what
+    :func:`record_or_notify` does.
     """
     # The pick is in force: its saved record entries follow the live state now.
     pick.release()
     yolo_saved = chat_yolo.Saved()
     if slot is None:
         await asyncio.to_thread(chat_yolo.end_all, reason="picked", saved=yolo_saved)
-        await record_or_notify(state, yolo_saved.ok)
-        return
+        return await record_or_notify(state, yolo_saved.ok)
     from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
 
     await asyncio.to_thread(chat_yolo.end, _session_of(slot), after_pick=pick.gen, saved=yolo_saved)
@@ -1465,7 +1489,7 @@ async def after_pick(
     # and write the record before the pick is answered, so a crash right after
     # the answer still restores the mode it acknowledged.
     note_trust_changed()
-    await record_or_notify(state, yolo_saved.ok)
+    return await record_or_notify(state, yolo_saved.ok)
 
 
 async def api_yolo_migration_notice_dismiss(request: web.Request) -> web.Response:
