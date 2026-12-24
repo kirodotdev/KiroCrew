@@ -525,8 +525,7 @@ def _handle_workspace(args: argparse.Namespace) -> None:
                     from kiro_crew.terminal_safe import safe_terminal_line
 
                     if refused:
-                        # An entry changed under the copy, or its real path is
-                        # protected: no workspace is made from a copy like that.
+                        # No workspace is made from a copy that refused an entry.
                         if not removed:
                             _name_left_copy(staging)
                         sel().log_api_access(

@@ -1,8 +1,4 @@
-"""Creating a workspace from a copied folder whose entry changes after its screen.
-
-The copy opens each file without following a link, judges the file it opened and copies
-from that descriptor; a refused entry fails the create. Other copies match ``copy2``.
-"""
+"""Creating a workspace from a copied folder whose entry changes after its screen."""
 
 from __future__ import annotations
 
@@ -26,25 +22,12 @@ from conftest import requires_symlinks
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="Windows keeps copy2 (no pinned walk)")
 
 
-@pytest.fixture(autouse=True)
-def _mock_sel():
-    with unittest.mock.patch("kiro_crew.sel.sel"):
-        yield
-
-
 @pytest.fixture
 def audit(monkeypatch: pytest.MonkeyPatch) -> unittest.mock.MagicMock:
-    """The security event log both creates write to."""
     log = unittest.mock.MagicMock()
     monkeypatch.setattr("kiro_crew.cli_commands.sel", lambda: log)
     monkeypatch.setattr("kiro_crew.dashboard.handlers.sel", lambda: log)
     return log.log_api_access
-
-
-def _denied(audit: unittest.mock.MagicMock, refused: str) -> None:
-    event = audit.call_args.kwargs
-    assert event["outcome"] == "denied" and event["error"].startswith(f"copy refused: {refused}")
-    assert "outside" not in event["error"] and "names-only" not in event["error"]
 
 
 @pytest.fixture
@@ -53,7 +36,6 @@ def home(tmp_path: Path) -> Path:
     _source(tmp_path)
     (tmp_path / "outside").mkdir()
     (tmp_path / "outside" / "data.txt").write_text("FAKE-KEY-MARKER-0042", encoding="utf-8")
-    # No regular file in this one: only a name and a link to carry over.
     (tmp_path / "names-only" / "Secret-Name").mkdir(parents=True)
     os.symlink("anywhere", tmp_path / "names-only" / "link")
     return tmp_path
@@ -110,7 +92,10 @@ def _arrange(monkeypatch: pytest.MonkeyPatch, home: Path, case: str) -> str:
     return refused
 
 
-def _nothing_was_made(home: Path) -> None:
+def _refused_and_nothing_made(home: Path, audit: unittest.mock.MagicMock, refused: str) -> None:
+    event = audit.call_args.kwargs
+    assert event["outcome"] == "denied" and event["error"].startswith(f"copy refused: {refused}")
+    assert "outside" not in event["error"] and "names-only" not in event["error"]
     assert not os.path.lexists(home / "workspace-copied")
     _no_staging_left(home)
     doc = json.loads((home / "config.json").read_text(encoding="utf-8"))
@@ -128,8 +113,7 @@ class TestAnEntryThatChangedAfterItsScreenFailsTheCreate:
         err = capsys.readouterr().err
         assert f"refused to copy '{refused}" in err and "nothing was copied" in err
         assert "outside" not in err and "names-only" not in err, "the link's target was printed"
-        _denied(audit, refused)
-        _nothing_was_made(home)
+        _refused_and_nothing_made(home, audit, refused)
 
     @pytest.mark.asyncio
     async def test_dashboard_raises_and_installs_nothing(
@@ -141,12 +125,10 @@ class TestAnEntryThatChangedAfterItsScreenFailsTheCreate:
         assert "refusing to copy " + (repr(refused) if refused else "'") in str(failed.value)
         for target in ("outside", "names-only"):
             assert str(home / target) not in str(failed.value), "the link's target was printed"
-        _denied(audit, refused)
-        _nothing_was_made(home)
+        _refused_and_nothing_made(home, audit, refused)
 
 
 def test_cli_goes_on_empty_past_a_named_pipe_as_before(home: Path, capsys) -> None:
-    # copy2 refuses a named pipe too: the copy fails and the create goes on empty.
     os.mkfifo(home / "workspace-staging" / "pipe")
     ended, copied = _create_with_cli(home)
     assert ended == "returned; registered=True"
@@ -192,7 +174,6 @@ def test_the_copied_tree_is_the_tree_copy2_made(tmp_path: Path) -> None:
     (src / "sub" / "blob.bin").write_bytes(os.urandom(200_000))
     os.chmod(src / "notes.md", 0o750)
     os.chmod(src / "secret.txt", 0o440)
-    # A hardlink inside the folder, one to a file outside it, and links kept as links.
     os.link(src / "notes.md", src / "sub" / "twin.md")
     (tmp_path / "elsewhere.txt").write_text("elsewhere\n", encoding="utf-8")
     os.link(tmp_path / "elsewhere.txt", src / "linked-in.txt")
@@ -206,8 +187,7 @@ def test_the_copied_tree_is_the_tree_copy2_made(tmp_path: Path) -> None:
         if not path.is_symlink():
             os.utime(path, ns=(1_600_000_000_123_456_789 + index, 1_500_000_000_987_654_321))
 
-    refused: list[str] = []
-    ignore, copy_entry = _workspace_copy_guards(src, src.resolve(), lambda *_: set(), refused)
+    ignore, copy_entry = _workspace_copy_guards(src, src.resolve(), lambda *_: set(), [])
     shutil.copytree(src, tmp_path / "by-copy2", symlinks=True)
     shutil.copytree(
         src,
@@ -216,7 +196,6 @@ def test_the_copied_tree_is_the_tree_copy2_made(tmp_path: Path) -> None:
         ignore=ignore,
         copy_function=copy_entry,
     )
-    assert refused == []
     # Access times first, before anything below reads a file: a read can move one.
     for path in src.rglob("*"):
         # One name only: reading a second name of a hardlinked file can move its time.

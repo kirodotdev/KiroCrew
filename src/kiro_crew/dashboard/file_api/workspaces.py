@@ -320,12 +320,10 @@ async def api_workspaces_create(request: web.Request) -> web.Response:
 
         def _copy_staged() -> None:
             # An entry the guards refuse fails the whole copy: nothing is installed.
-            ignore, copy_entry = _workspace_copy_guards(
+            ignore, copy = _workspace_copy_guards(
                 src_path, src_resolved, _ignore_sensitive, refused
             )
-            shutil.copytree(
-                src_path, staging, symlinks=True, ignore=ignore, copy_function=copy_entry
-            )
+            shutil.copytree(src_path, staging, symlinks=True, ignore=ignore, copy_function=copy)
 
         def _drop_staging() -> None:
             if not platform_compat.rmtree_force(staging):
