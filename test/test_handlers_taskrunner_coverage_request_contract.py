@@ -333,7 +333,7 @@ async def test_an_app_that_names_an_agent_that_is_not_its_own_is_refused(
     resp = await handler(req)
     assert resp.status == 403
     assert _body(resp) == {
-        "error": "an app may name only its own agents (exampleapp--*)",
+        "error": "an app may name only its own agents, by the name the agent's spec declares",
         "code": "not_own_agent",
     }
     getattr(runner, method).assert_not_awaited()

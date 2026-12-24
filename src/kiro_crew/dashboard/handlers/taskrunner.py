@@ -298,7 +298,10 @@ async def _foreign_agent_refusal(
     if not await asyncio.to_thread(_foreign_agent_reason, agent, app, operation):
         return None
     return web.json_response(
-        {"error": f"an app may name only its own agents ({app}--*)", "code": "not_own_agent"},
+        {
+            "error": "an app may name only its own agents, by the name the agent's spec declares",
+            "code": "not_own_agent",
+        },
         status=403,
     )
 
