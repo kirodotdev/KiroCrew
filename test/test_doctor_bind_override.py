@@ -14,12 +14,14 @@ from types import SimpleNamespace
 import pytest
 
 from kiro_crew.dashboard import urls
+from kiro_crew.dashboard.headless import bind_address
 from kiro_crew.doctor_checks import services
 from kiro_crew.platform import governance_profiles
 from kiro_crew.platform.governance import compose_tier_ladder, parse_policy
 from kiro_crew.platform.governance_parts.tiers import TIER_CENTRAL
 
 LOOPBACK_ROW = "  bind:        127.0.0.1 (local-only, SSH tunnel for remote)"
+OVERRIDE_ROW = "  bind:        0.0.0.0 (set by KIROCREW_BIND; --headless binds 127.0.0.1)"
 AUTH_ROW = "  auth:        token required — loopback is not exempt (CLI/MCP use the local secret)"
 
 #: What ``KIROCREW_BIND`` may hold: unset, blank, the two wildcards and a long spelling
@@ -119,7 +121,7 @@ def test_the_row_names_a_permitted_override(monkeypatch, capsys, audit_rows):
 
     rows, issues, binding = _doctor(capsys)
 
-    assert rows == ["  bind:        0.0.0.0 (set by KIROCREW_BIND)", AUTH_ROW]
+    assert rows == [OVERRIDE_ROW, AUTH_ROW]
     # The official container image sets the wildcard on purpose: no issue, and the
     # later sections still read a local-only dashboard.
     assert issues == []
@@ -198,3 +200,18 @@ def test_a_caller_without_a_composed_platform_asks_no_policy(
     assert rows == [LOOPBACK_ROW, AUTH_ROW]
     assert issues == []
     assert audit_rows == []
+
+
+@pytest.mark.parametrize(("headless", "bound"), [(True, "127.0.0.1"), (False, "0.0.0.0")])
+def test_the_row_says_what_a_headless_gateway_binds(
+    monkeypatch, capsys, audit_rows, headless, bound
+):
+    _install(monkeypatch, "oss", None)
+    _set_bind(monkeypatch, "0.0.0.0")
+
+    rows, _issues, _binding = _doctor(capsys)
+
+    # The primary listener's address, resolved as ``dashboard.server`` resolves it.
+    assert bind_address(headless, urls.bind_address_for(local_only=True)) == bound
+    assert rows[0] == OVERRIDE_ROW
+    assert OVERRIDE_ROW.endswith(f"; --headless binds {bind_address(True, '0.0.0.0')})")

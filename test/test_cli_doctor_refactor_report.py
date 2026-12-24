@@ -1118,7 +1118,11 @@ def test_slack_and_cloud_transcription_rows(host, capsys) -> None:
 @pytest.mark.parametrize(
     ("boot_error", "asked", "row"),
     [
-        (None, ["0.0.0.0"], "  bind:        0.0.0.0 (set by KIROCREW_BIND)"),
+        (
+            None,
+            ["0.0.0.0"],
+            "  bind:        0.0.0.0 (set by KIROCREW_BIND; --headless binds 127.0.0.1)",
+        ),
         (
             PlatformCompositionError("companion missing"),
             [],

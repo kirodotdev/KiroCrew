@@ -498,7 +498,7 @@ def _doctor_configuration(
     _local = cli_doctor.is_local_only(_host, _has_slack)
     if _local:
         if platform_composed and (_bind := _doctor_bind_override()):
-            print(f"  bind:        {_bind} (set by KIROCREW_BIND)")
+            print(f"  bind:        {_bind} (set by KIROCREW_BIND; --headless binds 127.0.0.1)")
         else:
             print("  bind:        127.0.0.1 (local-only, SSH tunnel for remote)")
         print(
