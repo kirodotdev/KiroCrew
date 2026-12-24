@@ -555,6 +555,17 @@ def trusted_front_peer(request: web.Request) -> _PeerKeyword:
     return {"remote": TRUSTED_FRONT_REMOTE}
 
 
+def trusted_front_origins(app: web.Application) -> frozenset[str]:
+    """Every browser origin the trusted front is configured to serve the dashboard on.
+
+    Empty when the feature is off. These are names of this dashboard whichever
+    listener asks, so the managed browser refuses them as it refuses the gateway's
+    own; :func:`_trusted_front_origins_for` says for which requests they are trusted.
+    """
+    settings = getattr(app.get(TRUSTED_FRONT_APP_KEY), "settings", None)
+    return frozenset(getattr(settings, "origins", ()))
+
+
 def _trusted_front_origins_for(request: web.Request) -> set[str]:
     """The configured front origins, only for a request that arrived on that port.
 
@@ -564,8 +575,7 @@ def _trusted_front_origins_for(request: web.Request) -> set[str]:
     """
     if not is_trusted_front_request(request):
         return set()
-    settings = getattr(request.app.get(TRUSTED_FRONT_APP_KEY), "settings", None)
-    return set(getattr(settings, "origins", ()))
+    return set(trusted_front_origins(request.app))
 
 
 def trusted_front_host_allowed(request: web.Request) -> bool:

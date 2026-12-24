@@ -1401,11 +1401,12 @@ it:
    (`limits.LOCAL_CREDENTIAL_HEADERS`), a path that is not in canonical form, a
    strict internal path, and the routes no remote caller reaches
    (`limits.remote_route_limit`: instances, Crew's local tokens and secrets,
-   shutdown), and two routes that table leaves open (`_CREDENTIAL_ROUTES`, answered
+   shutdown), and three routes that table leaves open (`_CREDENTIAL_ROUTES`, answered
    `trusted_front_local_credential`): `POST /v1/crew/owner/grants`, whose client
-   secret the entry port would honour long after the front's session, and
+   secret the entry port would honour long after the front's session,
    `POST /api/auth/logout`, which reads and revokes the Crew cookies it is sent and
-   answers `Set-Cookie`;
+   answers `Set-Cookie`, and `POST /api/security/redacted-value`, which answers a
+   stored credential in plain text, as the secrets vault does;
 4. requires `Host` to name the address the connection arrived on (`localhost` too
    when that address is loopback) or the host of a configured front origin, the port
    not compared (`origin.trusted_front_host_allowed`), so no app web origin and no
@@ -1419,7 +1420,15 @@ page. `check_host` applies the rule in step 4, the host canonical redirect never
 redirects, and `is_https_request` honours `X-Forwarded-Proto: https`. The CSRF
 bearer exception does not apply: no bearer is read on the port. A request with no
 `Origin` is refused by CSRF, since its peer is no loopback address. The shared
-`allowed_origins` of the gateway's own port is unchanged.
+`allowed_origins` of the gateway's own port is unchanged. Two readers of that set
+take the front origins beside it (`origin.trusted_front_origins`): the managed
+browser's navigate gate refuses them as this dashboard on every listener
+(`browser_ops._own_origins`), and on the port the WakaTime sign-in callback honours
+an `X-Forwarded-Host` whose host is a front origin's host or a loopback name: the
+allowed hosts are theirs and the loopback names every listener allows
+(`build_allowed_hosts` in `dashboard/urls.py`). With no front origin configured no
+forwarded host is honoured there, and with `dashboard.url` set none is read
+(`wakatime._forwarded_host`, `wakatime._oauth_redirect_uri`).
 
 Token auth. `token_auth_middleware(trusted_front=...)` decides a request that
 carries the mark, or whose socket the gate owns, before the SSM gate, the direct
