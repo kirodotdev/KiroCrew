@@ -1496,7 +1496,9 @@ _LAYERED: dict[str, frozenset[str]] = {
     "kiro_crew.sandbox_launcher_parts.sealed_roots": frozenset(
         {"kiro_crew.sandbox_launcher_program"}
     ),
-    "kiro_crew.sandbox_launcher_parts.exec_lockdown": frozenset(),
+    "kiro_crew.sandbox_launcher_parts.exec_lockdown": frozenset(
+        {"kiro_crew.sandbox_launcher_program"}
+    ),
     "kiro_crew.sandbox_launcher": frozenset({"kiro_crew.sandbox_plan"}),
     "kiro_crew.sandbox_seatbelt": frozenset({"kiro_crew.sandbox_plan"}),
 }

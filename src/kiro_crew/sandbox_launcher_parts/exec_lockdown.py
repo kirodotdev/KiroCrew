@@ -15,6 +15,10 @@ import signal
 import stat
 import struct as _struct
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kiro_crew.sandbox_launcher_program import _SockFprog
 
 
 # -- the launcher program continues below this line --
@@ -556,10 +560,6 @@ def install_seccomp(launch):
         )
     _insns = seccomp_program(_machine)
     _prog_bytes = b"".join(_insns)
-
-    class _SockFprog(ctypes.Structure):
-        # struct sock_fprog { unsigned short len; struct sock_filter *filter; }
-        _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_char_p)]
 
     _fprog = _SockFprog()
     _fprog.len = len(_insns)
