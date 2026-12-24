@@ -9,7 +9,6 @@ import json
 import os
 import pathlib
 import shutil
-import site
 import socket
 import struct
 import sys
@@ -212,45 +211,6 @@ def posix_test_shell() -> str:
     return shell
 
 
-# ── Windows and macOS CI ────────────────────────────────────────────────
-# The backend runs natively on Windows (kiro_crew.platform_compat), but a
-# handful of suites exercise POSIX-only-by-design features (OS-level
-# sandbox, process groups / PGID semantics, PTY, AF_UNIX sockets -- see
-# docs/guides/windows-install.md's per-feature table). Skip collecting them on
-# Windows rather than marking test-by-test: several fail at import or
-# fixture time on win32.
-#
-# macOS reuses the same file-driven mechanism (macos-collect-ignore.txt). macOS is
-# POSIX, so the reasons that fill the Windows list do not apply there; that list is
-# expected to stay short or empty, and a file exists so a whole-file exclusion has
-# one documented home instead of an inline literal. The hook, and why it is a hook
-# rather than a ``collect_ignore`` list, is in platform_collect_ignore_helpers.py.
-from platform_collect_ignore_helpers import pytest_ignore_collect  # noqa: E402,F401
-
-from kiro_crew import platform_compat  # noqa: E402
-
-
-@pytest.fixture
-def nonbundled_python_without_user_site(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Model a non-bundled venv whose user site is already unavailable."""
-    monkeypatch.setattr(site, "ENABLE_USER_SITE", False)
-    monkeypatch.setattr(platform_compat, "is_bundled_interpreter", lambda: False)
-
-
-@pytest.fixture
-def nonbundled_python_with_user_site(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Model a hosted interpreter whose user site is enabled."""
-    monkeypatch.setattr(site, "ENABLE_USER_SITE", True)
-    monkeypatch.setattr(platform_compat, "is_bundled_interpreter", lambda: False)
-
-
-@pytest.fixture
-def bundled_python_with_user_site(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Model the bundled interpreter with an otherwise enabled user site."""
-    monkeypatch.setattr(site, "ENABLE_USER_SITE", True)
-    monkeypatch.setattr(platform_compat, "is_bundled_interpreter", lambda: True)
-
-
 # The per-test guards run behind these fixtures; ``seal_guards`` at the end of this
 # file sorts the guards bound here into them.
 from conftest_guards import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -288,6 +248,11 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     plant_day_link,
     rss_runtimes_read_under_ceiling,
     short_sock_dir,
+)
+from conftest_python_site import (  # noqa: E402,F401 -- bound for pytest and importers
+    bundled_python_with_user_site,
+    nonbundled_python_with_user_site,
+    nonbundled_python_without_user_site,
 )
 
 # The thread-CPU ReDoS check and its budgets, read as ``from conftest import ...``.
@@ -762,7 +727,24 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _reset_thread_messages,
     _reset_thread_openers,
 )
+
+# ── Windows and macOS CI ────────────────────────────────────────────────
+# The backend runs natively on Windows (kiro_crew.platform_compat), but a
+# handful of suites exercise POSIX-only-by-design features (OS-level
+# sandbox, process groups / PGID semantics, PTY, AF_UNIX sockets -- see
+# docs/guides/windows-install.md's per-feature table). Skip collecting them on
+# Windows rather than marking test-by-test: several fail at import or
+# fixture time on win32.
+#
+# macOS reuses the same file-driven mechanism (macos-collect-ignore.txt). macOS is
+# POSIX, so the reasons that fill the Windows list do not apply there; that list is
+# expected to stay short or empty, and a file exists so a whole-file exclusion has
+# one documented home instead of an inline literal. The hook, and why it is a hook
+# rather than a ``collect_ignore`` list, is in platform_collect_ignore_helpers.py.
+from platform_collect_ignore_helpers import pytest_ignore_collect  # noqa: E402,F401
 from taskrunner_switch_helpers import task_runner_on  # noqa: E402,F401 -- bound for pytest
+
+from kiro_crew import platform_compat  # noqa: E402
 
 # ``make_dir_link`` lives in kiro_crew.testing.links so the app-embedded test
 # packages, which never see this conftest, share the one copy. Re-exported so
