@@ -312,6 +312,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.kas_subagent_sharing", "parent_places_capped"),
         ("kiro_crew.acp.launch", "launch"),
         ("kiro_crew.acp.runtime_spawn_launch", "_engine_scope_argv"),
+        ("kiro_crew.acp.runtime_spawn_launch", "_handshake_client_capabilities"),
         (
             "kiro_crew.session_allocation_parts.scratch_ownership",
             "_recorded_tree_of_own_session_tree",
@@ -647,6 +648,10 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.providers.acp", "AcpProvider.is_session_sharing_eligible"),
         ("kiro_crew.providers.acp", "AcpProvider.session_sharing_refusal"),
         ("kiro_crew.providers.acp_runtime_start", "_start_kiro_runtime_impl"),
+        (
+            "kiro_crew.providers.acp_runtime_start",
+            "_start_kiro_runtime_impl._found_shared_runtime",
+        ),
         ("kiro_crew.providers.chat_share", "resolve_chat_share"),
         ("kiro_crew.runtime_ownership", "authorize_runtime_kill"),
         ("kiro_crew.runtime_ownership", "table"),

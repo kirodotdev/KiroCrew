@@ -10,8 +10,10 @@ browser, so such a session takes no shared engine.
 The engine starts its own when any of these holds:
 
 * ``ASBX_KIRO_MANDATORY_MCPS`` names a server (``kas_settings_mcp.mandatory_server_names``);
-* the agent opts in to ``mcp.json``, or its file keeps KAS's earlier behaviour: the
-  ``optedIn`` and ``legacy`` fields of its settings stamp, read here from the same spec;
+* the agent opts in to ``mcp.json``, or its file keeps KAS's earlier behaviour (the
+  ``optedIn`` and ``legacy`` fields of its settings stamp, read here from the same spec),
+  and Kiro Crew cannot declare the servers it reaches there itself
+  (``acp.kas_file_servers_fabric``);
 * an agent its sub-agent tool can start does. One Kiro Crew registers carries a stamp and
   is judged by the same two fields. One the engine loads from disk itself
   carries none, and without a stamp nothing excludes those servers, whatever its
@@ -25,6 +27,7 @@ the opt-in off the engine does not start it, and with it on the session already 
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +56,7 @@ def _on_kas(agent: str, work_dir: str | Path | None, session_key: str) -> Tri:
         if mandatory_server_names():
             return Tri.YES
         spec, folder = _session_spec(agent, work_dir, session_key)
-        own = _loads_settings_files(agent, spec, folder) or _a_target_does(
+        own = _loads_settings_files(agent, spec, folder, work_dir) or _a_target_does(
             agent, spec, work_dir, session_key
         )
         return Tri.YES if own else Tri.NO
@@ -127,14 +130,25 @@ def _session_spec(
     return resolve_projected_spec(kiro_agents_dir(), agent, work_dir)
 
 
-def _loads_settings_files(agent: str, spec: dict[str, Any], folder: Path) -> bool:
-    """The ``optedIn`` or ``legacy`` field of the stamp *agent*'s entry would carry."""
+def _loads_settings_files(
+    agent: str, spec: dict[str, Any], folder: Path, work_dir: str | Path | None
+) -> bool:
+    """The ``optedIn`` or ``legacy`` field of the entry *agent* is sent with: off when Kiro
+    Crew declares the servers the engine would start (``acp.kas_file_servers_fabric``)."""
+    from kiro_crew.acp.kas_file_servers_fabric import crew_can_declare
+
+    return has_engine_start_files(agent, spec, folder) and not crew_can_declare(spec, work_dir)
+
+
+def has_engine_start_files(agent: str, spec: Mapping[str, Any], folder: Path) -> bool:
+    """Whether *agent*'s file asks for the ``mcp.json`` servers, stated or as a file from
+    before that rule: what its settings stamp starts as (``optedIn``, ``legacy``)."""
     from kiro_crew.acp.kas_mcp_json_legacy import legacy_mcp_json
     from kiro_crew.acp.kas_settings_mcp import include_mcp_json
     from kiro_crew.config.paths import kiro_agents_dir
 
     agents_dir = kiro_agents_dir()
-    legacy = legacy_mcp_json(agent, agents_dir, spec) and folder == agents_dir
+    legacy = legacy_mcp_json(agent, agents_dir, dict(spec)) and folder == agents_dir
     return legacy or include_mcp_json(spec) is True
 
 
@@ -217,7 +231,7 @@ def _target_loads(name: str, work_dir: str | Path | None) -> bool:
         spec, folder = resolve_projected_spec(kiro_agents_dir(), name, work_dir)
     except KasAgentSpecAbsent:
         return False  # no such agent: the engine has nothing to start
-    return _loads_settings_files(name, spec, folder)
+    return _loads_settings_files(name, spec, folder, work_dir)
 
 
 def _engine_roster(agent: str, spec: dict[str, Any], work_dir: str | Path | None) -> list[str]:

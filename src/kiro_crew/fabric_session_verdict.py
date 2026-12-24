@@ -79,6 +79,10 @@ class SessionFacts:
       unreadable, which counts as YES. Owner: the share placement; decides joining, and
       whether a child rides its parent's engine (:func:`child_may_ride`). A re-injection
       reads it again for a session on a shared engine (``acp.engine_native_leave``).
+    * ``outgrows``: whether a child on its chat's engine would see tools up front that
+      neither its own engine nor its chat's own would show it
+      (``acp.kas_deferral_share_fabric.child_outgrows``). Owner: :func:`child_facts`;
+      decides riding.
     """
 
     bound_work_dir: bool = False
@@ -89,6 +93,7 @@ class SessionFacts:
     org_rule_start: str | None = None
     resumable: bool | None = None
     engine_native: Tri | None = None
+    outgrows: bool = False
 
 
 def facts_in_memory(session_key: str | None, *, remote_workspace: bool) -> SessionFacts:
@@ -208,10 +213,12 @@ def child_may_ride(
 
     An engine that serves only the parent's tree takes every child, as on main. One other
     chats share takes a child only when the engine starts no MCP server itself for the
-    parent or for the child. *child* is ``None`` until it was read (:func:`child_facts`),
+    parent or for the child, and only when its list shows the child no more. *child* is ``None`` until it was read (:func:`child_facts`),
     as when a spawn is priced: the run asks again before it starts.
     """
-    return not serves_other_chats or not (_engine_native(parent) or _engine_native(child))
+    return not serves_other_chats or not (
+        _engine_native(parent) or _engine_native(child) or (child is not None and child.outgrows)
+    )
 
 
 def _shared_kas_host(sessions: Any, parent_key: str) -> tuple[Any, Any] | None:
@@ -240,15 +247,21 @@ async def child_facts(
     host = _shared_kas_host(sessions, parent_key)
     if host is None:
         return None
-    runtime = host[1]
+    from kiro_crew.agent_sdk.kas_engine_native import child_outgrows
+
+    client, runtime = getattr(host[0], "_client", None), host[1]
+    agent = agent or getattr(runtime, "_agent", "") or ""
+    work_dir = work_dir or getattr(runtime, "_work_dir", None)
     native = await asyncio.to_thread(
-        read_engine_native,
-        child_key,
-        runtime.acp_backend,
-        agent or getattr(runtime, "_agent", "") or "",
-        work_dir or getattr(runtime, "_work_dir", None),
+        read_engine_native, child_key, runtime.acp_backend, agent, work_dir
     )
-    return SessionFacts(engine_native=native)
+    outgrows = await asyncio.to_thread(
+        child_outgrows,
+        runtime,
+        (getattr(client, "_agent", ""), getattr(client, "_work_dir", None), parent_key),
+        (agent, work_dir, child_key),
+    )
+    return SessionFacts(engine_native=native, outgrows=outgrows)
 
 
 def rides_parent(sessions: Any, parent_key: str, child: SessionFacts | None) -> bool:

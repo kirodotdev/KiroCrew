@@ -464,20 +464,38 @@ handed back to the engine, and `all` otherwise. No fact names a person. Every jo
 (`metrics.chat_runtime_share.FABRIC_REFUSAL_REASONS`); `test_fabric_session_verdict.py`
 reads the codes from the source, so a code missing there fails.
 
-**Chats that defer their MCP tools share by the settings they send**
+**Chats whose agent names no `tool_search` share by the settings their engine is sent**
 (`acp/kas_deferral_share_fabric.py`). KAS reads `toolSearch` once per process: a second
-`initialize` and a session's own settings change nothing (run on 0.66.179). A chat whose
-spec names no `tool_search` and defers behind the engine's own loader
-(`acp/kas_engine_loader.py`) sends its own never-defer list there, so its engine takes the
-chats that would have sent the same bytes and no other. The key's agent field is empty for
-such a chat and its spec field holds a digest of those settings, thresholds and list, read
-before the placement and again after it by the handshake's own functions. So two agents with
-one list share an engine, and an agent whose list an edit changes starts on another. Each
-chat passes every row of the deferral gate itself. An engine sent anything but its
-founder's key, because the spec moved in between, is published closed to joins. The list
-decides only which granted tools are described up front: each session's catalogue holds its
-own agent's tools. A sub-agent or a workflow step still takes no place on such an engine.
-Pinned by `test_kas_deferral_share.py`.
+`initialize` and a session's own settings change nothing (run on 0.66.179). Its never-defer
+list decides only which granted tools are described up front; a session's catalogue holds
+its own agent's tools whatever the list says. So one engine serves several such agents when
+its list *fits* each: it holds every tool the agent's own engine would be sent, and no other
+tool the agent reaches. Reach is the spec's `tools` read by the engine's own matcher, never
+a server's name, and takes in every agent the spec's sub-agent tool may start there. An
+agent file that cannot be read, or a `*`, reaches everything, so only its own list fits.
+
+- **Groups.** The user's installed agents are split by that rule into groups whose joined
+  list fits every member (`groups`), in a fixed order that names no agent. An agent that
+  fits nobody keeps its own list. Agents that defer behind the engine's loader
+  (`acp/kas_engine_loader.py`) and agents whose tools are all up front are never in one
+  group: an engine that defers hosts no sub-agent. The groups are made again when a
+  starting agent's own list or reach is not the one they were made from.
+- **The key.** Its agent field is empty and its spec field holds the settings the engine is
+  sent. A start takes its group's list when an engine with room has it, then the list of
+  another running engine with room that fits, then its group's list again, under which the
+  lease table founds an engine or has the start wait. Room is the table's own rule
+  (`FabricRuntimeOwnership.keys_with_room`), the bound on servers still connecting
+  included, so chats of one group opened together spread over engines, and once those have
+  connected a later chat goes back to the first. An agent that is installed, edited or
+  removed makes another joined list, and engines on the earlier one serve on.
+- **Checked where it is used.** The fit is asked on the spec as it stands before the
+  placement, after it, and at the handshake. A founder whose spec moved in between sends its
+  own list. An engine sent anything but its key, in either direction, is closed to joins.
+- **Children.** A sub-agent or workflow step rides its chat's engine only when the list
+  shows it no tool up front that neither its own engine nor its chat's own would
+  (`child_outgrows`); a deferring engine still takes none.
+
+Pinned by `test_kas_deferral_share.py` and `test_kas_deferral_groups.py`.
 
 **An engine that starts MCP servers itself.** Crew scopes the servers it sends per chat
 (`acp/kas_mcp_session_scope.py`). A server KAS starts from an `mcp.json` file, or from
@@ -486,7 +504,8 @@ engine that asks for the same server in the same folder, so two chats on one eng
 would drive one browser. `acp.kas_engine_native.engine_native` answers YES when
 `ASBX_KIRO_MANDATORY_MCPS` names a server; when the session's agent opts in to
 `mcp.json` or its file keeps the earlier behaviour (the `optedIn` and `legacy` fields of
-its settings stamp); or when an agent its native sub-agent tool can start does. A target
+its settings stamp) and Crew cannot declare the servers it reaches there itself (next
+paragraph); or when an agent its native sub-agent tool can start does. A target
 Crew registers is judged by its own stamp fields. With no `availableAgents` list the
 engine's own roster answers: an agent it loads from disk carries no stamp, and the engine
 starts the `mcp.json` servers for it whatever its file states, so one such agent on disk
@@ -498,6 +517,25 @@ does not start it while the opt-in is off. None of the agents Crew ships answers
 The spec is read at the admission and again after the acquisition; the agent budget
 charges such a session one slot, not an engine's weight, because the claim is granted
 before the agent file is read.
+
+**Crew declares an agent's `mcp.json` servers** (`acp/kas_file_servers_fabric.py`). For an
+opted-in or legacy agent the projection puts each file server the agent's `tools` reach in
+the agent's own block, through Crew's launcher, and the entry then reads as not opted in.
+Each server so gets its session's scope as any declared one does, one process per chat, and
+the engine starts none. The tools are the ones the engine's own start gives (compared on
+0.66.179): a file server the `tools` do not reach gave the agent none, and a file's
+`disabledTools` go into `excludedTools`. An agent that reaches no file server shares with
+nothing declared. It is all or nothing: when one reached server is not Crew's to declare the
+entry stays as it is and the verdict is YES. Those are a server with a `cwd` or with a
+reference in `command`, `args` or `url`; a remote one the header bridge would not carry the
+same way, one that signs in among them; a registry entry; one of Crew's app servers; one the
+chat's own folder states, which is held until the person approves it there; and any server
+when a settings file cannot be read or declares `powers`. The verdict and the projection ask
+one rule. An edit of the file reaches the chat at its next session or MCP re-injection.
+The declaration is also what keeps the engine from starting the server, so the one load that
+drops an agent's declarations, the one that parks a re-opened session in the start agent
+(`kas_start_agent.parking_load`), excludes each name it drops (`parked_without_files`).
+Pinned by `test_kas_file_servers.py`.
 
 A sub-agent and a workflow step take their parent chat's engine without a placement of
 their own. When other chats may be on that engine, `child_may_ride` refuses it when
@@ -625,13 +663,30 @@ engine opens every session on one node thread, so a burst of chats on one proces
 waits for each other's starts (16 chats on one engine: first token at 55 s against
 29 s with a process each). A start counts from its lease until the provider's
 session is up (`RuntimeOwnership.mark_started`, called by the cold start once
-`create_session` returns), or `START_BURST_WINDOW_SECS` (30 s) at most, and a
+`create_session` returns), or `START_BURST_WINDOW_SECS` (600 s) at most, and a
 release drops it too. A burst is spread across processes up to `burst_processes()`
 (`max(2, cpus // 4)`) of one key and class; past that an arrival waits, up to the window, for
 a place to free on one of them (`_wait_for_a_place`: woken by `mark_started`, a
 release or a founding's end; it counts only its own class's processes, so a person's
 start never waits on background starts) instead of founding one more process per four
-arrivals. A later arrival fills them up to the cap. A KAS
+arrivals. A later arrival fills them up to the cap.
+A start also waits behind few enough MCP servers (`engine_start_load_fabric`): it goes to
+an engine where at most `SERVERS_AHEAD` (36) are still connecting.
+KAS rebuilds a session's tool list, context estimate and search index on that one
+thread each time one of its servers connects, and nothing merges those rebuilds: a
+chat with 28 servers of 15 tools kept the thread busy 4 to 5 s, so seven such chats
+opened together waited for each other. At about 0.14 s a server, 36 are about 5 s.
+So chats with up to 12 servers are placed by the start burst alone, as before, and two
+chats with about 30 start on one engine. The count is the session's: the servers of its
+projected spec and the `mcp.json` ones its agent gets beside them
+(`kas_file_servers_fabric.count_reached`), read before the placement. A start's servers count
+from its lease until its session's MCP report (`McpSessionReport.still_starting`)
+names none of them as starting (the `mcp.json` ones, which that report does not declare,
+are named to it), which for a person's chat is after its session is up
+(`mark_started`); its last one wakes the starts waiting for a place, and a release
+drops them. A server that hangs counts as the one it is, for at most 120 s from its start. An engine
+that connects none takes a chat with any number of servers. Starts of other harnesses,
+and one whose servers cannot be read, are bounded by the start burst alone. A KAS
 key carries no spec, so the spec-decided admission (native sub-agents, a pinned
 tool surface) is read again after the acquisition by the same rule as before it
 (`_refuses_native_subagents`): on an engine that routes native sub-agent frames a

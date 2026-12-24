@@ -394,7 +394,7 @@ async def _acquire_step_session(
         )
     )
     if runtime_fabric_on() and not verdict.rides_parent(sessions, parent_session_key, step_facts):
-        runtime = None  # the engine would start its MCP servers beside other chats
+        runtime = None  # the engine's own MCP servers or its joined tool list forbid it
     # No await between the cap check above and this reservation.
     if runtime is not None:
         # The agent a dedicated start with no agent runs, never the chat's own:

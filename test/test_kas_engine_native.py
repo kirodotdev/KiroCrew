@@ -22,7 +22,7 @@ from test_workflows_shared_nodes import cfg  # noqa: F401 - the fixture is used 
 from test_workflows_shared_nodes import PARENT, _Sessions
 
 import kiro_crew.runtime_ownership as ro
-from kiro_crew.acp import kas_engine_native, kas_mcp_json_legacy
+from kiro_crew.acp import kas_engine_native, kas_file_servers_fabric, kas_mcp_json_legacy
 from kiro_crew.acp.kas_engine_native import engine_native
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
@@ -63,6 +63,8 @@ def _agents_folder():
 @pytest.fixture(autouse=True)
 def agents(_floor_monkeypatch):
     _floor_monkeypatch.delenv("ASBX_KIRO_MANDATORY_MCPS", raising=False)
+    # A file server Kiro Crew cannot declare itself (``acp.kas_file_servers_fabric``).
+    _floor_monkeypatch.setattr(kas_file_servers_fabric, "_entries", lambda *a: None)
     return _agents_folder()
 
 

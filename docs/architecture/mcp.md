@@ -3103,8 +3103,11 @@ again for 60 s. A session left on a stub the front could serve, because it was t
 one or because gatewayd itself was down, moves once: at the start of a later turn the
 gateway asks gatewayd what a grant would serve now (an `http_grant` frame with `ready`,
 which grants nothing), and if anything, main's MCP re-injection closes the session and
-loads the same id with those servers on the front (`acp.front_upgrade_fabric`). Not at the
-first turn after a start, not while the chat holds live work
+loads the same id with those servers on the front (`acp.front_upgrade_fabric`). That load
+connects every server of the session again, and the engine rebuilds the session's tool list
+at each, so a session with more than `SERVERS_AT_A_TURN` (12) servers keeps its stubs, as
+on main. Not at the first turn after a start, nor at one sent again because the last got
+no answer (a throttle), not while the chat holds live work
 (`session_hibernate.holds_live_work`), not on a surface that runs no turn again whose
 session was lost (Slack and Discord chats keep their stubs), and once per chat; a
 re-injection that found nothing to change does not spend it. A set that cannot be

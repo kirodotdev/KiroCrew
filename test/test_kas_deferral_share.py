@@ -1,14 +1,15 @@
-"""KAS chats that defer MCP tools behind the engine's own loader share by what they defer.
+"""KAS chats whose agent names no ``tool_search`` share by the settings their engine is sent.
 
 KAS reads ``toolSearch`` once, at ``initialize``, so a process keeps one never-defer list
-for its life. Most installed agents defer this way, and each chat of theirs founded an
-engine of its own. Two chats whose settings are the same bytes may share one: the key
-holds those settings, not the agent's name.
+for its life. Most installed agents name no loader, and each chat of theirs founded an
+engine of its own. Two chats may share one when its list describes to each what its own
+engine would have: the key holds those settings, not the agent's name.
 """
 
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,9 +18,10 @@ from test_chat_runtime_sharing import spawner
 from test_chat_runtime_sharing_cleanup import _PlacedRuntime, fresh_table_fixture  # noqa: F401
 from test_kas_engine_loader import _Gate
 
+from kiro_crew import agent_discovery
 from kiro_crew.acp import chat_runtime_sharing_fabric
 from kiro_crew.acp import kas_deferral_share_fabric as share
-from kiro_crew.acp import kas_engine_loader, kas_secret_storage
+from kiro_crew.acp import kas_engine_loader, kas_file_servers_fabric, kas_secret_storage
 from kiro_crew.acp.chat_runtime_sharing import agent_pins_tool_surface
 from kiro_crew.acp.harness import kas as kas_harness
 from kiro_crew.acp.runtime import AcpRuntime
@@ -37,7 +39,8 @@ class _Specs(_Gate):
         self.specs: dict[str, dict[str, Any]] = {
             "agent-a": self.spec(),
             "agent-same": {**self.spec(), "prompt": "another agent"},
-            "agent-other": self.spec(tools=["read", "@srv", "@other/second"]),
+            # Picks one tool of a server agent-a grants whole: together agent-a would see it up front.
+            "agent-other": self.spec(tools=["read", "@srv/one"]),
             "loader": self.spec(tools=["tool_search", "@srv"]),
         }
         _floor_monkeypatch.setattr(
@@ -45,6 +48,12 @@ class _Specs(_Gate):
             "resolve_projected_spec",
             lambda agents_dir, agent, work_dir, **_: (self.specs[agent], agents_dir),
         )
+        _floor_monkeypatch.setattr(
+            agent_discovery,
+            "list_agents",
+            lambda *a, **k: [SimpleNamespace(name=name) for name in self.specs],
+        )
+        _floor_monkeypatch.setattr(share, "_GROUPS", {})
         _floor_monkeypatch.setattr(
             chat_runtime_sharing_fabric, "_bundle_engine_version", lambda: "0.66.179-node22.23.4"
         )
@@ -55,11 +64,11 @@ class _Specs(_Gate):
     def engine(self, agent: str, pid: int = 7001) -> _PlacedRuntime:
         """An engine as the handshake leaves it for *agent*'s spec."""
         rt = _PlacedRuntime(pid=pid, backend=ACP_BACKEND_KAS)
-        rt.defers_mcp_tools = True
+        rt.defers_mcp_tools = self.surface(agent).startswith(share.SURFACE_PREFIX + share.DEFERS)
         rt._tool_search_wire = kas_client_meta_settings(
             _ON,
             loader_granted=False,
-            never_defer=kas_engine_loader.never_defer_ids(agent, self.specs[agent], ()),
+            never_defer=share._listed(self.surface(agent)),
         )
         rt.chat_joinable = True
         return rt
@@ -88,7 +97,7 @@ class TestTheKey(_Specs):
         assert self.surface("agent-a") != self.surface("agent-other")
         key = self.placement("agent-a", 1).key
         assert key == self.placement("agent-same", 2).key != self.placement("agent-other", 3).key
-        assert key.agent == "" and "gpu" not in repr(key)
+        assert key.agent == "" and "agent-a" not in repr(key)
 
     @pytest.mark.parametrize("agent", ["agent-a", "agent-other"])
     def test_it_is_what_the_handshake_sends(self, monkeypatch, agent):
@@ -113,14 +122,16 @@ class TestTheKey(_Specs):
     def test_tool_search_off_has_none(self, settings):
         assert self.surface("agent-a", settings=settings) == ""
 
-    def test_an_agent_that_does_not_defer_this_way_keeps_its_own_key(self, monkeypatch):
+    def test_an_agent_whose_spec_names_the_loader_keeps_its_own_key(self):
         assert self.surface("loader") == ""
-        assert share.deferral_surface(_ON, "agent-a", "/work", "cron:job") == ""
         assert share.deferral_surface(_ON, "missing", "/work", _CHAT.format(1)) == ""
+
+    def test_a_chat_that_keeps_every_tool_up_front_never_meets_one_that_defers(self, monkeypatch):
+        deferring = self.surface("agent-a")
+        assert deferring.startswith(share.SURFACE_PREFIX + share.DEFERS)
+        assert share.deferral_surface(_ON, "agent-a", "/work", "cron:job") != deferring
         monkeypatch.setattr(kas_engine_loader, "_has_sub_agents", lambda spec: True)
-        assert self.surface("agent-a") == ""
-        key = self.placement("agent-a", 1).key
-        assert key.agent == "agent-a" and key.spec_generation == "gen-agent-a"
+        assert self.surface("agent-a").startswith(share.SURFACE_PREFIX + share.DIRECT)
 
 
 class TestPlacement(_Specs):
@@ -180,7 +191,7 @@ class TestPlacement(_Specs):
         """The other way round: keyed by its spec, the engine came up deferring."""
         first, second = self.engine("agent-a"), self.engine("agent-a", 7002)
         second.defers_mcp_tools = False
-        monkeypatch.setattr(kas_engine_loader, "_has_sub_agents", lambda spec: True)
+        monkeypatch.setattr(share, "_surface", lambda *a: None)
         assert self._place(["agent-a"] * 3, first, second) == [first, second, second]
         assert first.chat_joinable is False
 
@@ -210,7 +221,7 @@ def test_the_spawn_opens_a_deferring_engine_only_with_the_fabric_on(
     assert rt.chat_joinable is joinable
 
 
-class TestTheAdmission(_Specs):
+class _Admitted(_Specs):
     """``resolve_chat_share`` on real agent files, as a chat's start asks it."""
 
     def _resolved(self, monkeypatch, tmp_path, agent: str, n: int):
@@ -242,6 +253,8 @@ class TestTheAdmission(_Specs):
             )
         )
 
+
+class TestTheAdmission(_Admitted):
     def test_two_agents_with_one_list_get_one_key(self, monkeypatch, tmp_path):
         first = self._resolved(monkeypatch, tmp_path, "agent-a", 1)
         second = self._resolved(monkeypatch, tmp_path, "agent-same", 2)
@@ -262,6 +275,7 @@ class TestTheAdmission(_Specs):
     ):
         """It would defer, with the same list, and still gets no key: the engine runs one
         process of an ``mcp.json`` server for every chat on it."""
+        monkeypatch.setattr(kas_file_servers_fabric, "_entries", lambda *a: None)
         self.specs["agent-native"] = {**self.spec(), **opts_in}
         assert self.surface("agent-native") == self.surface("agent-a") != ""
         assert self._resolved(monkeypatch, tmp_path, "agent-native", 1) is None
@@ -272,6 +286,7 @@ class TestTheAdmission(_Specs):
         placed = self._resolved(monkeypatch, tmp_path, "agent-a", 1)
         other = self._resolved(monkeypatch, tmp_path, "agent-same", 2)
         self.specs["agent-a"] = {**self.spec(), "includeMcpJson": True}
+        monkeypatch.setattr(kas_file_servers_fabric, "_entries", lambda *a: None)
         first, own, second = (self.engine("agent-a", 7001 + n) for n in range(3))
 
         async def go():
@@ -288,9 +303,11 @@ class TestTheAdmission(_Specs):
             {"tools": ["read", "@srv", "@other/pick", "subagent/agent-same"]},
         ],
     )
-    def test_an_agent_that_starts_sub_agents_keeps_its_own_key(self, monkeypatch, tmp_path, roster):
+    def test_an_agent_that_starts_sub_agents_joins_no_engine_that_defers(
+        self, monkeypatch, tmp_path, roster
+    ):
         self.specs["agent-lead"] = {**self.spec(), **roster}
-        assert self.surface("agent-lead") == ""
-        placed = self._resolved(monkeypatch, tmp_path, "agent-lead", 1)
-        assert placed is not None and placed.key.agent == "agent-lead"
-        assert not placed.key.spec_generation.startswith(share.SURFACE_PREFIX)
+        assert self.surface("agent-lead").startswith(share.SURFACE_PREFIX + share.DIRECT)
+        other = self._resolved(monkeypatch, tmp_path, "agent-a", 1)
+        placed = self._resolved(monkeypatch, tmp_path, "agent-lead", 2)
+        assert placed is None or placed.key != other.key

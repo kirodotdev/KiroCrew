@@ -1618,6 +1618,15 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
             )
     elif operator_mandatory_mcps() is None:
         never_defer = job_tool_ids(self._agent, spec, custom=bool(added))
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        from kiro_crew.acp import kas_deferral_share_fabric  # noqa: PLC0415
+
+        # An engine other agents may join is sent the list all of them fit.
+        never_defer = await asyncio.to_thread(
+            kas_deferral_share_fabric.list_to_send, self, spec, never_defer
+        )
     settings = kas_client_meta_settings(
         self._tool_search, loader_granted=loader_granted, never_defer=never_defer
     )

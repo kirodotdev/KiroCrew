@@ -1,0 +1,397 @@
+"""One engine's never-defer list for several agents, and no tool more in any prompt.
+
+KAS applies the list its engine was started with to every session on it. The agents of one
+group are sent their joined list; what each of them, and each sub-agent it starts there,
+sees up front stays what its own engine would show. Checked against the grant every spec
+states, never against a server's name.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import random
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from chat_runtime_sharing_helpers import _PlacementProvider
+from test_chat_runtime_sharing import spawner
+from test_chat_runtime_sharing_cleanup import fresh_table_fixture  # noqa: F401
+from test_kas_deferral_share import _CHAT, _ON, _Admitted, _Specs
+
+from kiro_crew import fabric_session_verdict, runtime_ownership
+from kiro_crew.acp import kas_deferral_share_fabric as share
+from kiro_crew.acp import kas_secret_storage, runtime_spawn_launch
+from kiro_crew.acp.mcp_session_report import McpSessionReport
+from kiro_crew.acp.runtime import AcpRuntime
+from kiro_crew.acp_backends import ACP_BACKEND_KAS
+from kiro_crew.fabric_session_verdict import SessionFacts, Tri
+from kiro_crew.providers import chat_share_fabric
+
+_LISTS = {"toolsSettings": {"subagent": {"availableAgents": ["child"]}}}
+
+
+def _up_front(patterns: tuple[str, ...], listed) -> set[str]:
+    return set(share.reached(patterns, listed))
+
+
+@pytest.mark.parametrize(
+    ("pattern", "granted"),
+    [
+        ("*", True),
+        ("@srv", True),
+        ("@srv/one", True),
+        ("@srv/o*", True),
+        ("@s?v", True),
+        ("@mcp", True),
+        ("@*", True),
+        ("one", True),
+        ("mcp_srv_one", True),
+        ("mcp_*", True),
+        ("@srv/two", False),
+        ("@srv/t*", False),
+        ("@srv2", False),
+        ("@sr", False),
+        ("@builtin", False),
+        ("read", False),
+    ],
+)
+def test_the_grant_is_read_as_the_engine_reads_it(pattern, granted):
+    assert share.reached(("read", pattern), ["srv::one"]) == ["srv::one"] * granted
+
+
+class TestGroups:
+    def test_a_member_never_sees_more_than_its_own_engine_would_show(self):
+        """Every group of 200 made-up rosters, checked tool by tool."""
+        rng = random.Random(20261224)
+        servers = {f"s{n}": [f"t{i}" for i in range(6)] for n in range(5)}
+        for _ in range(200):
+            surfaces = {}
+            for n in range(rng.randint(2, 14)):
+                picks = [
+                    f"@{s}/{t}" for s, ts in servers.items() for t in ts if rng.random() < 0.15
+                ]
+                whole = [f"@{s}" for s in servers if rng.random() < 0.3]
+                own = frozenset(p[1:].replace("/", "::") for p in picks)
+                kind = rng.choice((share.DEFERS, share.DIRECT))
+                surfaces[f"a{n}"] = share.Surface(kind, own, tuple(picks + whole))
+            lists = share.groups(surfaces)
+            assert lists.keys() == surfaces.keys()
+            for name, mine in surfaces.items():
+                assert _up_front(mine.reach, lists[name]) == mine.own and mine.fits(lists[name])
+            assert lists == share.groups(dict(reversed(surfaces.items())))
+
+    def test_agents_that_do_not_disturb_each_other_make_one_group(self):
+        def picks(*names):
+            return share.Surface(
+                share.DEFERS,
+                frozenset(f"srv::{n}" for n in names),
+                tuple(f"@srv/{n}" for n in names),
+            )
+
+        surfaces = {"a": picks("one"), "b": picks("two", "three"), "c": picks()}
+        assert set(share.groups(surfaces).values()) == {
+            frozenset({"srv::one", "srv::two", "srv::three"})
+        }
+        surfaces["whole"] = share.Surface(share.DEFERS, frozenset(), ("@srv",))
+        lists = share.groups(surfaces)
+        assert lists["whole"] == frozenset() and len(set(lists.values())) == 2
+
+
+class TestTheInstalledAgents(_Admitted):
+    @pytest.fixture(autouse=True)
+    def _roster(self, _world):
+        self.specs.clear()
+        self.specs.update(
+            {
+                "one": self.spec(tools=["read", "@srv/one"]),
+                "two": self.spec(tools=["read", "@srv/two", "@other/x"]),
+                "whole": self.spec(tools=["read", "@srv"]),
+            }
+        )
+
+    def listed(self, agent: str, n: int = 1) -> set[str]:
+        return set(share._listed(self.surface(agent, n)))
+
+    def test_two_lists_become_one_and_the_disturbed_agent_keeps_its_own(self):
+        assert self.surface("one") == self.surface("two")
+        assert self.listed("one") == {"srv::one", "srv::two", "other::x"}
+        assert self.listed("whole") == set()
+
+    def test_an_edited_agent_moves_the_joined_list_and_running_engines_serve_on(self):
+        before = self.surface("one")
+        self.specs["two"] = self.spec(tools=["read", "@srv/new"])
+        after = self.surface("two")
+        assert after != before and self.listed("two") == {"srv::one", "srv::new"}
+        # The engine of the earlier list still fits the agent nobody edited.
+        old = share.deferral_surface(_ON, "one", "/work", _CHAT.format(2), (before,))
+        assert old == before
+        assert share.deferral_surface(_ON, "two", "/work", _CHAT.format(3), (before,)) == after
+        # With both running, the installed agents' list comes first.
+        assert share.deferral_surface(_ON, "one", "/work", _CHAT.format(4), (before, after)) == (
+            after
+        )
+
+    def test_a_live_list_that_would_show_more_is_not_taken(self):
+        live = self.surface("one")
+        assert share.deferral_surface(_ON, "whole", "/work", _CHAT.format(2), (live,)) != live
+
+    def test_a_file_of_the_chats_own_folder_joins_a_group_it_fits(self, monkeypatch):
+        installed = dict(self.specs)
+        monkeypatch.setattr(
+            "kiro_crew.agent_discovery.list_agents",
+            lambda *a, **k: [SimpleNamespace(name=n) for n in installed],
+        )
+        self.specs["local"] = self.spec(tools=["@srv/one"])
+        assert self.surface("local") == self.surface("one")
+        self.specs["local"] = self.spec(tools=["@srv/unlisted"])
+        assert self.listed("local") == {"srv::unlisted"}
+
+    @pytest.mark.parametrize(
+        ("child", "together"),
+        [(["read"], True), (["@srv"], False), (["@srv/one"], True), ("*", False)],
+    )
+    def test_a_sub_agent_started_there_sees_no_more_either(self, child, together):
+        self.specs.clear()
+        self.specs["child"] = self.spec(tools=child)
+        self.specs["lead"] = self.spec(tools=["subagent", "@srv/one"], **_LISTS)
+        self.specs["mate"] = self.spec(tools=["subagent", "@srv/two"], **_LISTS)
+        self.specs["mate"]["toolsSettings"] = {"subagent": {"availableAgents": []}}
+        assert self.surface("lead").startswith(share.SURFACE_PREFIX + share.DIRECT)
+        assert (self.surface("lead") == self.surface("mate")) is together
+
+    @pytest.mark.parametrize(
+        "lead",
+        [
+            {"toolsSettings": {"subagent": {"availableAgents": ["nobody"]}}},
+            {"tools": ["subagent", "@srv/one"]},
+        ],
+    )
+    def test_a_sub_agent_whose_file_is_not_known_counts_as_reaching_everything(self, lead):
+        self.specs["lead"] = self.spec(**{"tools": ["subagent", "@srv/one"], **lead})
+        self.specs["mate"] = self.spec(tools=["subagent", "@srv/two"], **_LISTS)
+        assert self.listed("lead") == {"srv::one"}
+
+    def test_a_whole_server_grant_is_expanded_from_the_tools_crew_holds(self, monkeypatch):
+        monkeypatch.setattr(
+            runtime_spawn_launch, "_known_server_tool_names", {"srv": ["one", "two"]}.get
+        )
+        chat = "cron:job"  # no dashboard chat defers, so each lists all it reaches
+        texts = {a: share.deferral_surface(_ON, a, "/work", chat) for a in self.specs}
+        assert len(set(texts.values())) == 1
+        assert share._listed(texts["whole"]) == {"srv::one", "srv::two", "other::x"}
+
+    def _reads(self, monkeypatch) -> list[str]:
+        """The threads the installed agents' files were read on, one entry per read."""
+        read, real = [], share._installed
+
+        def counted(*args):
+            read.append(threading.current_thread().name)
+            return real(*args)
+
+        monkeypatch.setattr(share, "_installed", counted)
+        return read
+
+    def test_chats_starting_together_read_the_agent_files_once(self, monkeypatch):
+        reads = self._reads(monkeypatch)
+        self.specs["local"] = self.spec(tools=["@srv/one"])
+        self.specs["local-2"] = self.spec(tools=["@srv/two"])
+        installed = [SimpleNamespace(name=n) for n in ("one", "two", "whole")]
+        monkeypatch.setattr("kiro_crew.agent_discovery.list_agents", lambda *a, **k: installed)
+        together = threading.Barrier(9)
+
+        def start(agent: str) -> str:
+            together.wait(timeout=30)
+            return self.surface(agent)
+
+        with ThreadPoolExecutor(9) as pool:
+            started = [pool.submit(start, a) for a in ["one", "two", "whole"] * 3]
+            assert len({s.result(timeout=30) for s in started}) == 2
+        assert len(reads) == 1
+        # A file of a chat's own folder is on no such list: asked once, then known.
+        for agent in ("local", "local-2") * 3:
+            self.surface(agent)
+        assert len(reads) == 3
+        self.surface("one")
+        assert len(reads) == 3
+
+    def test_the_agent_files_are_read_off_the_event_loop(self, monkeypatch, tmp_path):
+        reads = self._reads(monkeypatch)
+        placed = self._resolved(monkeypatch, tmp_path, "one", 1)
+        assert len(reads) == 1 and threading.main_thread().name not in reads
+        first = self.engine("one")
+        self.specs["one"] = self.spec(tools=["@srv/moved"])  # moves the placement
+        second = self.engine("one", 7002)
+        share._GROUPS.clear()
+        reads.clear()
+        assert asyncio.run(placed.place(spawner(first, second))) is second
+        assert len(reads) == 1 and threading.main_thread().name not in reads
+
+    def _burst(self, monkeypatch, tmp_path, agents, engines, first=1):
+        """*agents*' chats placed one behind the other, their 20 servers each connecting."""
+        monkeypatch.setattr(chat_share_fabric, "count_declared_servers", lambda *a: 20)
+        spawn = spawner(*engines)
+        shares = [
+            self._resolved(monkeypatch, tmp_path, agent, n) for n, agent in enumerate(agents, first)
+        ]
+        return shares, [share.place(spawn) for share in shares]
+
+    def _connected(self, shares, up: bool = True) -> None:
+        for placed in shares:
+            report = McpSessionReport()
+            report.declared = tuple(f"s{n}" for n in range(20))
+            report.still_starting = lambda names: () if up else names
+            chat_share_fabric.mark_started(placed, SimpleNamespace(_mcp_report=report))
+
+    def test_a_burst_of_one_group_spreads_and_a_later_chat_returns_to_the_first(
+        self, monkeypatch, tmp_path
+    ):
+        engines = [self.engine("one", 7001 + n) for n in range(3)]
+        agents = ["one", "two"] * 3
+        shares, starts = self._burst(monkeypatch, tmp_path, agents, engines)
+        assert len({s.key for s in shares}) == 1  # one list: any of these engines would do
+
+        async def go():
+            placed = [await start for start in starts]
+            # Up, their servers still connecting: every engine is passed over.
+            self._connected(shares, up=False)
+            assert chat_share_fabric._live_surfaces() == ()
+            self._connected(shares)
+            assert chat_share_fabric._live_surfaces() == (shares[0].key.spec_generation,)
+            return placed, await runtime_ownership.table().acquire(
+                shares[0].key, _CHAT.format(9), spawner(), cap=16
+            )
+
+        placed, late = asyncio.run(go())
+        first, second, third = engines
+        assert placed == [first, first, second, second, third, third]
+        assert late.runtime is first and late.joined
+
+    def test_a_list_whose_engines_are_still_connecting_gives_way_to_another_that_fits(
+        self, monkeypatch, tmp_path
+    ):
+        """An engine of an earlier list is idle, the current list's is loaded."""
+        monkeypatch.setattr(chat_share_fabric, "count_declared_servers", lambda *a: 40)
+        old = self.engine("one", 7001)
+        [early], [start] = self._burst(monkeypatch, tmp_path, ["one"], [old])
+        self.specs["two"] = self.spec(tools=["read", "@srv/new"])
+        new = self.engine("two", 7002)
+        loaded = self._resolved(monkeypatch, tmp_path, "two", 2)
+        loaded._servers = 40
+
+        async def go():
+            await start
+            self._connected([early])
+            assert await loaded.place(spawner(new)) is new
+            return chat_share_fabric._live_surfaces()
+
+        live = asyncio.run(go())
+        assert live == (early.key.spec_generation,) != (loaded.key.spec_generation,)
+        ask = share.deferral_surface(_ON, "one", "/work", _CHAT.format(3), live)
+        assert ask == early.key.spec_generation
+        # The edited agent does not fit the idle one: its own list, on a new engine.
+        ask = share.deferral_surface(_ON, "two", "/work", _CHAT.format(4), live)
+        assert ask == loaded.key.spec_generation
+
+    def _handshaken(self, monkeypatch, agent: str, placed: str) -> AcpRuntime:
+        monkeypatch.setattr(kas_secret_storage, "persistence_enabled", lambda: False)
+        rt = AcpRuntime(acp_backend=ACP_BACKEND_KAS, founder_session_key=_CHAT.format(1))
+        rt._agent, rt._tool_search, rt._work_dir = agent, _ON, "/work"
+        rt._harness.bundle_engine_version = "0.66.179-node22.23.4"
+        chat_share_fabric.carry_surface(SimpleNamespace(spawn_surface=lambda: placed), rt)
+        asyncio.run(rt._handshake_client_capabilities())
+        return rt
+
+    def test_the_engine_is_sent_the_list_it_was_placed_under(self, monkeypatch):
+        placed = self.surface("one")
+        assert share.surface_of(self._handshaken(monkeypatch, "one", placed)) == placed
+
+    def test_a_spec_that_moved_is_sent_its_own_list_and_the_engine_closes(self, monkeypatch):
+        placed = self.surface("one")
+        self.specs["one"] = self.spec(tools=["@srv"])
+        rt = self._handshaken(monkeypatch, "one", placed)
+        assert share._listed(share.surface_of(rt)) == set()
+        assert share.surface_of(rt) != placed
+
+    def test_chats_of_two_agents_run_on_one_engine_and_the_third_on_its_own(self):
+        first, second = self.engine("one"), self.engine("whole", 7002)
+        spawn = spawner(first, second)
+
+        async def go():
+            return [
+                await self.placement(agent, n).place(spawn)
+                for n, agent in enumerate(["one", "two", "one", "whole", "whole"], 1)
+            ]
+
+        assert asyncio.run(go()) == [first, first, first, second, second]
+        assert set(chat_share_fabric._live_surfaces()) == {
+            self.surface("one"),
+            self.surface("whole"),
+        }
+
+    def test_the_confirmation_keeps_a_list_that_still_fits(self):
+        """Another agent was installed during the placement: this chat is not moved."""
+        placed = self.placement("one", 1)
+        del placed._read_confirmation
+        placed._provider._tool_search_settings = lambda: _ON
+        self.specs["late"] = self.spec(tools=["@srv/late"])
+        assert placed._deferral_key() == placed.key.spec_generation != self.surface("late")
+
+
+class TestAChildOnItsChatsEngine(_Specs):
+    """A ``spawn_run`` sub-agent or a workflow step runs under the engine's list too."""
+
+    def _asked(self, child: dict[str, Any], *, parent: str = "lead") -> bool:
+        self.specs.clear()
+        self.specs["lead"] = self.spec(tools=["subagent", "@srv/one"])
+        self.specs["child"] = child
+        rt = SimpleNamespace(
+            _tool_search=_ON,
+            defers_mcp_tools=False,
+            _tool_search_wire=share.kas_client_meta_settings(
+                _ON, loader_granted=False, never_defer=["srv::one", "far::two"]
+            ),
+        )
+        return share.child_outgrows(
+            rt, (parent, "/work", _CHAT.format(1)), ("child", "/work", "subagent:1")
+        )
+
+    @pytest.mark.parametrize(
+        ("tools", "outgrows"),
+        [
+            (["read", "@srv"], False),  # its chat's own engine shows it that one too
+            (["@far/two"], False),  # its own engine would
+            (["@far"], True),
+            (["tool_search", "@far"], True),
+            ("*", True),
+        ],
+    )
+    def test_it_rides_only_when_the_joined_list_shows_it_no_more(self, tools, outgrows):
+        assert self._asked(self.spec(tools=tools)) is outgrows
+
+    def test_an_unreadable_one_takes_its_own(self):
+        assert self._asked(self.spec(tools=["@far"]), parent="gone") is True
+
+    @pytest.mark.parametrize("outgrows", [True, False])
+    def test_the_verdict_asks_it(self, monkeypatch, outgrows):
+        monkeypatch.setattr(share, "child_outgrows", lambda *a: outgrows)
+        monkeypatch.setattr(fabric_session_verdict, "read_engine_native", lambda *a: Tri.NO)
+        runtime = SimpleNamespace(acp_backend=ACP_BACKEND_KAS, _agent="lead", _work_dir="/work")
+        provider = _PlacementProvider(backend=ACP_BACKEND_KAS)
+        provider._client = SimpleNamespace(_runtime=runtime, _shared_runtime=True)
+        provider._session_facts = SessionFacts(engine_native=Tri.NO)
+        sessions = SimpleNamespace(get_provider=lambda key: provider)
+
+        async def go():
+            facts = await fabric_session_verdict.child_facts(
+                sessions, "parent", "subagent:1", agent="child", work_dir="/work"
+            )
+            return fabric_session_verdict.rides_parent(sessions, "parent", facts)
+
+        assert asyncio.run(go()) is not outgrows
+
+
+def test_no_engine_no_live_list(runtime_fabric_on, fresh_table):
+    assert runtime_ownership.table().live_keys() == [] == list(chat_share_fabric._live_surfaces())

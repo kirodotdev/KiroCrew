@@ -21,11 +21,12 @@ from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass, field
 from typing import Any
 
-from kiro_crew import cron_wake_fabric
+from kiro_crew import cron_wake_fabric, engine_start_load_fabric
 from kiro_crew import runtime_ownership_leases as _main
 from kiro_crew import runtime_recovery_fabric, runtime_spread, start_waits_fabric
 from kiro_crew.agent_budget_price import ENGINE_COST_MB
 from kiro_crew.engine_heap_fabric import EngineHeap
+from kiro_crew.engine_start_load_fabric import StartLoad
 from kiro_crew.runtime_ownership_leases import (
     CHAT_RUNTIME_CAP,
     Acquisition,
@@ -192,6 +193,8 @@ class _Entry(_main._Entry):
     #: Session key -> the session id whose ``session/close`` went unconfirmed here
     #: (:meth:`FabricRuntimeOwnership.note_unconfirmed_close`).
     unconfirmed: dict[str, str] = field(default_factory=dict)
+    #: The MCP servers its starts are still connecting (``engine_start_load_fabric``).
+    load: StartLoad = field(default_factory=StartLoad)
 
     def holds_unconfirmed(self, session_key: str) -> bool:
         """Whether this runtime may still hold *session_key*'s session: its close went
@@ -216,6 +219,12 @@ class _Entry(_main._Entry):
         }
         return len(self.minted_at)
 
+    def takes_start(self, now: float) -> bool:
+        """Whether the arriving start may begin here now: fewer than :data:`START_BURST` starts
+        in flight, and few enough of their MCP servers still connecting
+        (``engine_start_load_fabric.SERVERS_AHEAD``)."""
+        return self.starting(now) < start_burst() and self.load.takes(now)
+
 
 @dataclass
 class _Founding(_main._Founding):
@@ -229,6 +238,14 @@ class _Founding(_main._Founding):
     priced: tuple[float, float] | None = None
     #: A start gave up waiting on it (:data:`LAUNCH_WAIT_SECS`): no other one joins it.
     stuck: bool = False
+    #: The MCP servers the starts on it will connect.
+    servers: int = 0
+
+    def takes_start(self, cap: int) -> bool:
+        """:meth:`_Entry.takes_start` for the engine it launches."""
+        return len(self.sessions) < min(cap, start_burst()) and engine_start_load_fabric.fits(
+            self.servers
+        )
 
 
 def _person_start(session_key: str = "") -> bool:
@@ -397,11 +414,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 (
                     f
                     for f in self._foundings
-                    # A founding takes at most a start burst (START_BURST).
-                    if f.key == key
-                    and f.person == person
-                    and not f.stuck
-                    and len(f.sessions) < min(cap, start_burst())
+                    # A founding takes what an engine takes (``takes_start``).
+                    if f.key == key and f.person == person and not f.stuck and f.takes_start(cap)
                     # Same rule as _Entry.admits, one step earlier: this session
                     # could not join the runtime being launched, so it founds its
                     # own now instead of waiting out a launch it must then leave.
@@ -459,7 +473,9 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                     await self._park(AGENT_BUDGET.reading_due_in(), clock, parked, session_key)
                     continue
                 break
+            servers = engine_start_load_fabric.arriving_servers()
             founding.sessions.append(session_key)
+            founding.servers += servers
             try:
                 # Shielded: a waiter's cancellation must not cancel the shared
                 # signal every other waiter is parked on.
@@ -471,6 +487,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             finally:
                 if not founding.done.done():
                     founding.sessions.remove(session_key)
+                    founding.servers -= servers
             # What the founding published, even under another key than this one.
             published = founding.entry
             if (
@@ -488,6 +505,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             cap=cap,
             person=person,
             priced=priced,
+            servers=engine_start_load_fabric.arriving_servers(),
         )
         self._foundings.append(founding)
         runtime_recovery_fabric.launching(session_key, founding)
@@ -575,6 +593,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         if starting:
             entry.cap = cap
             entry.minted_at[lease] = _now()
+            entry.load.add(lease, _now())
         self._by_lease[lease] = entry
         self._last_for_session[session_key] = entry
         logger.info(
@@ -592,11 +611,16 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             lease=lease,
         )
 
-    def mark_started(self, lease: str | None) -> None:
-        """*lease*'s session is up: its process may take the next start."""
+    def mark_started(
+        self, lease: str | None, report: Any = None, also: tuple[str, ...] = ()
+    ) -> None:
+        """*lease*'s session is up: its process may take the next start, once the servers
+        *report* (the session's MCP report) still names as starting leave it room. *also*
+        names the ones it connects that its agent's file does not declare."""
         entry = self._by_lease.get(lease) if lease else None
-        if entry is not None:
-            entry.minted_at.pop(lease, None)  # type: ignore[arg-type]
+        if entry is not None and lease:
+            entry.minted_at.pop(lease, None)
+            entry.load.session_up(lease, report, self._wake_place_waiters, also)
         self._wake_place_waiters()
 
     def close_to_joins(self, pid: int) -> int:
@@ -690,7 +714,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         foundings = [f for f in self._foundings if f.key == key and f.person == person]
         if len(open_entries) + len(foundings) < burst_processes():
             return False
-        if not any(e.starting(now) for e in open_entries) and not foundings:
+        starting = any(e.starting(now) or e.load.connecting(now) for e in open_entries)
+        if not starting and not foundings:
             return False
         return await self._park(PLACE_RECHECK_SECS, clock, parked, session_key)
 
@@ -758,6 +783,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             return None
         entry.leases.pop(lease, None)
         entry.minted_at.pop(lease, None)
+        entry.load.drop(lease)
         self._wake_place_waiters()
         if entry.leases:
             # A runtime whose departed sessions leave processes behind (codex: its
@@ -813,7 +839,6 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         """
         self._drop_dead()
         now = _now()
-        burst = start_burst()
         person = _person_start()
         busy = []
 
@@ -827,17 +852,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             return True
 
         for entry in self._entries:
-            if (
-                entry.cap > 1
-                and fits(entry.key)
-                and entry.person == person
-                and entry.key is not entry.runtime
-                and entry.has_room(entry.cap)
-                and self.heap.admits(entry)
-                and self._alive(entry)
-                and not self._drained_for_age(entry)
-                and entry.starting(now) < burst
-            ):
+            if fits(entry.key) and self._open_to(entry, person, now):
                 if person and entry.running_turns() >= BUSY_TURNS:
                     busy.append(entry)
                     continue
@@ -845,9 +860,36 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         if any(not self._person_may_found(entry.key) for entry in busy):
             return True  # :meth:`_pick` joins the least busy one
         return any(
-            f.cap > 1 and fits(f.key) and f.person == person and len(f.sessions) < min(f.cap, burst)
+            f.cap > 1 and fits(f.key) and f.person == person and f.takes_start(f.cap)
             for f in self._foundings
         )
+
+    def _open_to(self, entry: _Entry, person: bool, now: float) -> bool:
+        """Whether shared *entry* has room for a start of this class now, turns aside."""
+        return (
+            entry.cap > 1
+            and entry.person == person
+            and entry.key is not entry.runtime
+            and entry.has_room(entry.cap)
+            and self.heap.admits(entry)
+            and self._alive(entry)
+            and not self._drained_for_age(entry)
+            and entry.takes_start(now)
+        )
+
+    def keys_with_room(self) -> list[Hashable]:
+        """The keys of the shared engines that take a start now, oldest first: for a start
+        that could be placed under more than one key (``acp.kas_deferral_share_fabric``).
+        One still connecting its chats' MCP servers past the bound is not among them, nor
+        one too busy for a person's chat."""
+        now, person = _now(), _person_start()
+        with engine_start_load_fabric.arriving(engine_start_load_fabric.arriving_servers() or 1):
+            return [
+                entry.key
+                for entry in self._entries
+                if self._open_to(entry, person, now)
+                and not (person and entry.running_turns() >= BUSY_TURNS)
+            ]
 
     def join_holder_runtime(
         self,
@@ -926,7 +968,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             and self._alive(sticky)
             and not self._drained_for_age(sticky)
             # Chats that left it together come back together: past its burst they spread.
-            and sticky.starting(now) < start_burst()
+            and sticky.takes_start(now)
         ):
             return sticky
         open_entries = []
@@ -942,7 +984,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             ):
                 if self._drained_for_age(entry):
                     continue
-                if entry.starting(now) >= start_burst():
+                if not entry.takes_start(now):
                     bursting.append(entry)
                     continue
                 if not runtime_spread.is_busy_key(session_key):

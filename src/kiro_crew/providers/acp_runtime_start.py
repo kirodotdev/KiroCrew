@@ -1061,6 +1061,8 @@ async def _start_kiro_runtime_impl(
             founder_session_key=self._owning_session_key(),
             founder_hosts_other_sessions=self.hosts_other_sessions,
         )
+        if runtime_fabric_on():
+            chat_share_fabric.carry_surface(share, fresh)
         await _spawn_checked(fresh)
         return fresh
 
@@ -1392,7 +1394,7 @@ async def _start_kiro_runtime_impl(
         # A live reload re-sends exactly the policy this SID stated.
         self.kas_memory_mode = handle.kas_memory_mode
         if share is not None and runtime_fabric_on():
-            chat_share_fabric.mark_started(share)
+            chat_share_fabric.mark_started(share, handle)
         # Replace the placeholder AcpClient with the real AcpSessionProvider
         provider = AcpSessionProvider(
             handle,

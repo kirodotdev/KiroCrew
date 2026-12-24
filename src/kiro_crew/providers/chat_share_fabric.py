@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import (
+    engine_start_load_fabric,
     fabric_session_verdict,
     runtime_ownership,
     runtime_recovery_fabric,
@@ -58,7 +59,9 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import (
     share_principal_of,
     trust_scope_for,
 )
-from kiro_crew.acp.mcp_session_report import sanitize_sink_text
+from kiro_crew.acp.declared_server_count_fabric import count_declared_servers
+from kiro_crew.acp.kas_file_servers_fabric import connected_from_files
+from kiro_crew.acp.mcp_session_report import McpSessionReport, sanitize_sink_text
 from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 from kiro_crew.claims_fabric import SHARED_ENGINE_DIED
@@ -148,8 +151,11 @@ class ChatSharePlacement:
         harness_era: str | None = None,
         project_seal: tuple[str, ...] = (),
         kas_code_intelligence: bool = True,
+        servers: int = 0,
     ) -> None:
         self._provider = provider
+        #: How many MCP servers this start connects, 0 where they do not load the engine.
+        self._servers = servers
         # KAS takes ``codeIntelligence`` once, at ``initialize``, from the founder's folder.
         self._kas_code_intelligence = kas_code_intelligence
         #: The provider's start-queue callbacks, pinned by a test: a lease-table wait is queue time.
@@ -226,7 +232,7 @@ class ChatSharePlacement:
         p = self._provider
         return ChatRuntimeKey.build(
             work_dir=self._work_dir,
-            # A chat that defers its MCP tools shares by the settings, not by the agent.
+            # A chat whose spec names no loader shares by the settings, not by the agent.
             agent="" if self._shares_by_surface else self._agent,
             sandbox_mode=self._sandbox_tier,
             spawn_sandbox_mode=self._sandbox_mode,
@@ -254,10 +260,17 @@ class ChatSharePlacement:
         )
 
     def _deferral_key(self) -> str:
-        """:func:`_deferral_key` for this chat as its spec stands now. Blocking."""
+        """:func:`_deferral_key` for this chat as its spec stands now: the value it was
+        placed under while that still fits. Blocking."""
         if not self._tool_surface_pinned:
             return ""
-        return _deferral_key(self._provider, self._work_dir, self._agent, self.session_key)
+        return _deferral_key(
+            self._provider,
+            self._work_dir,
+            self._agent,
+            self.session_key,
+            (self._spec_generation,),
+        )
 
     @property
     def _shares_by_surface(self) -> bool:
@@ -277,6 +290,10 @@ class ChatSharePlacement:
     def spawn_kas_telemetry(self) -> bool:
         """The telemetry opt-out a founding KAS spawn sends: the one keyed on."""
         return self._kas_telemetry
+
+    def spawn_surface(self) -> str:
+        """The Tool Search settings a founding KAS spawn sends: the ones keyed on."""
+        return self._spec_generation if self._shares_by_surface else ""
 
     def spawn_codex_external_sandbox(self) -> bool | None:
         """The codex sandbox setting a founding spawn uses: the one keyed on, else fresh."""
@@ -374,14 +391,15 @@ class ChatSharePlacement:
         spawn_shared = _in_instance_slice(self._closed_below_the_floor(spawn))
         table = cast(FabricRuntimeOwnership, runtime_ownership.table())
         for _ in range(_PLACEMENT_ATTEMPTS):
-            placed = await table.acquire(
-                self.key,
-                self.session_key,
-                spawn_shared,
-                cap=self.cap,
-                clock=self._clock,
-                loads=self._resumes(),
-            )
+            with engine_start_load_fabric.arriving(self._servers):
+                placed = await table.acquire(
+                    self.key,
+                    self.session_key,
+                    spawn_shared,
+                    cap=self.cap,
+                    clock=self._clock,
+                    loads=self._resumes(),
+                )
             turn_timing.lap("place", "acquire")
             try:
                 (
@@ -541,8 +559,11 @@ class ChatSharePlacement:
                     self.session_key,
                 )
                 record_refused(refusal, backend=backend)
-            keyed = self._spec_generation if self._shares_by_surface else ""
-            if kas_deferral_share_fabric.surface_of(runtime) != keyed:
+            if self._shares_by_surface:
+                other = kas_deferral_share_fabric.surface_of(runtime) != self._spec_generation
+            else:
+                other = getattr(runtime, "defers_mcp_tools", False) is True
+            if other:
                 # The spec moved between the key and the handshake, to deferring or from
                 # it: the key does not say what this engine describes up front.
                 runtime.chat_joinable = False
@@ -892,14 +913,42 @@ def _log_why_not_joined(key: ChatRuntimeKey, session_key: str, runtime: object) 
         logger.debug("chat-runtime-sharing: key diff log failed", exc_info=True)
 
 
-def _deferral_key(provider: AcpProvider, work_dir: str | Path, agent: str, session_key: str) -> str:
-    """What a KAS chat of *agent* that defers its MCP tools keys in place of its spec: the
-    Tool Search settings its engine is sent. ``""`` for every other chat. Blocking."""
+def _deferral_key(
+    provider: AcpProvider,
+    work_dir: str | Path,
+    agent: str,
+    session_key: str,
+    live: tuple[str, ...],
+) -> str:
+    """What a KAS chat whose spec names no loader keys in place of it: the Tool Search
+    settings its engine is sent, one of *live* when that fits. ``""`` for every other chat.
+    Blocking."""
     if provider._client.backend == ACP_BACKEND_KAS:
         return kas_deferral_share_fabric.deferral_surface(
-            provider._tool_search_settings(), agent, work_dir, session_key
+            provider._tool_search_settings(), agent, work_dir, session_key, live
         )
     return ""
+
+
+def _live_surfaces() -> tuple[str, ...]:
+    """The Tool Search settings of the running engines that take a start now. One whose chats
+    still connect many MCP servers is passed over (``engine_start_load_fabric``): the start
+    goes to another list's engine that fits, or the table founds one of its own."""
+    table = cast(FabricRuntimeOwnership, runtime_ownership.table())
+    return tuple(
+        {
+            key.spec_generation
+            for key in table.keys_with_room()
+            if isinstance(key, ChatRuntimeKey)
+            and key.spec_generation.startswith(kas_deferral_share_fabric.SURFACE_PREFIX)
+        }
+    )
+
+
+def carry_surface(share: Any, runtime: AcpRuntime) -> None:
+    """Hand *runtime*, the engine *share* founds, the settings its key promises
+    (``kas_deferral_share_fabric.list_to_send``)."""
+    setattr(runtime, "_placed_surface", share.spawn_surface())
 
 
 async def _read_facts(
@@ -962,9 +1011,16 @@ def prejoined_placement(held: Any) -> Any:
     return held if isinstance(held, ChatSharePlacement) else None
 
 
-def mark_started(share: Any) -> None:
-    """The session of *share* is up: its shared process may take the next start."""
-    cast(FabricRuntimeOwnership, runtime_ownership.table()).mark_started(share.lease)
+def mark_started(share: Any, handle: Any = None) -> None:
+    """The session of *share* is up: its shared process may take the next start, once the
+    MCP servers *handle*'s session still connects leave room (``engine_start_load_fabric``)."""
+    report = getattr(handle, "_mcp_report", None)
+    table = cast(FabricRuntimeOwnership, runtime_ownership.table())
+    table.mark_started(
+        share.lease,
+        report if isinstance(report, McpSessionReport) else None,
+        connected_from_files(handle),
+    )
 
 
 def carry_refusal(provider: AcpProvider, runtime: AcpRuntime) -> None:
@@ -1086,9 +1142,12 @@ async def resolve_chat_share(
     from kiro_crew.sandbox import _forward_ssh_auth_sock, effective_sandbox_mode
 
     per_session = per_session_fields(backend)
+    live_surfaces = _live_surfaces()
 
     def _read_placement_inputs() -> (
-        tuple[str, str, bool, dict[str, str], bool, bool, str | None, bool, tuple[str, ...], bool]
+        tuple[
+            str, str, bool, dict[str, str], bool, bool, str | None, bool, tuple[str, ...], bool, int
+        ]
     ):
         configured_env = agent_env_overlay()
         telemetry = _kas_telemetry_for(backend, work_dir, configured_env, extra_env)
@@ -1097,7 +1156,7 @@ async def resolve_chat_share(
         )
         return (
             (
-                (pinned and _deferral_key(provider, work_dir, agent, session_key))
+                (pinned and _deferral_key(provider, work_dir, agent, session_key, live_surfaces))
                 or agent_spec_generation(work_dir, agent)
                 if pinned or "spec_generation" not in per_session
                 else ""
@@ -1110,6 +1169,7 @@ async def resolve_chat_share(
             _self_signed_era(backend, extra_env),
             _codex_external_sandbox_for(backend),
             *_folder_inputs(work_dir, backend),
+            count_declared_servers(agent, work_dir) if backend == ACP_BACKEND_KAS else 0,
         )
 
     (
@@ -1123,6 +1183,7 @@ async def resolve_chat_share(
         codex_external_sandbox,
         project_seal,
         code_intelligence,
+        servers,
     ) = await asyncio.to_thread(_read_placement_inputs)
     from kiro_crew.limits_off import arriving
 
@@ -1152,6 +1213,7 @@ async def resolve_chat_share(
         harness_era=harness_era,
         project_seal=project_seal,
         kas_code_intelligence=code_intelligence,
+        servers=servers,
     )
     if goes_back and not table.goes_back(share.key, session_key, cap):
         # That engine cannot take it (another key, full): refused as any other start.
@@ -1199,4 +1261,10 @@ async def _refuses_native_subagents(
     return await asyncio.to_thread(agent_spawns_native_subagents, work_dir, agent, backend)
 
 
-__all__ = ["ChatSharePlacement", "carry_refusal", "prejoined_placement", "resolve_chat_share"]
+__all__ = [
+    "ChatSharePlacement",
+    "carry_refusal",
+    "carry_surface",
+    "prejoined_placement",
+    "resolve_chat_share",
+]
