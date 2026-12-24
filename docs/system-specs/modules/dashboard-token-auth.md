@@ -1924,7 +1924,11 @@ either auth flavor can grant (see `_verify_unix_peer`):
    only after the signature verifies, so it is the publisher's attested statement
    that the pid moved on rather than ambiguity about who is calling, an agent
    cannot plant a signed one, and the orphan sweep leaves one for every live
-   recycled pid — so it goes to step 7.
+   recycled pid — so it goes to step 7. The demand also holds when an ANCESTOR
+   answers past such a mapping: the walk keeps the `unverifiable` flag, and a
+   declared key that the ancestor's 1:1 mapping admits still needs a token
+   naming it, because the closer pid may be a runtime of its own whose record is
+   mid-republication.
 7. Nothing resolved on disk, so the **live session manager** is asked which
    sessions the peer's ancestry hosts. Exactly one, equal to the declared key →
    proceed with `request["peer_verified"] = True` and no token: the manager
