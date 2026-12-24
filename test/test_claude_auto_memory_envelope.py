@@ -9,7 +9,9 @@ process env, and in the flag tier's ``settings.env``, which no other settings
 tier's ``env`` overrides; a persistent session's envelope is unchanged. A
 sub-agent spawned with ``include_memory=false`` carries the same switch in any mode,
 and so does a Side Chat or reply thread opened on an incognito or temporary chat, and
-a chat that others read.
+a chat that others read. The writing style rewrite's session also carries
+``persistSession: false``, settings that turn hooks off, and Claude Code's telemetry
+off in both env tiers.
 """
 
 from __future__ import annotations
@@ -95,6 +97,35 @@ def test_a_persistent_session_keeps_its_empty_envelope(tmp_path):
             "emitRawSDKMessages": _RAW_SDK_FILTER,
         }
     }
+
+
+def test_the_writing_style_rewrite_keeps_no_transcript(tmp_path):
+    """The rewrite's prompt holds the owner's writing style, so its session asks the SDK
+    to write no transcript, turns hooks off as a Side Chat's settings do, and turns
+    Claude Code's telemetry off in both env tiers, without changing the shared inline
+    settings. Another stateless background key's session and an ordinary chat's get
+    none of it."""
+    from kiro_crew.session_parts.policy import CONSOLIDATE_KEY, WRITING_STYLE_KEY
+
+    telemetry_off = {"CLAUDE_CODE_ENABLE_TELEMETRY": "0", "ENABLE_BETA_TRACING_DETAILED": "0"}
+    client = _client(tmp_path, "temporary")
+    client._spec_zero_tools = True
+    inline = {"env": {"AWS_REGION": "us-west-2"}}
+    client._claude_local_settings_excluded = True
+    client._claude_inline_settings = inline
+    client._session_key = WRITING_STYLE_KEY
+    options = _options(client)
+    assert options["persistSession"] is False
+    assert options["settings"]["disableAllHooks"] is True
+    assert options["env"] == {**_OFF, **telemetry_off}
+    assert options["settings"]["env"] == {"AWS_REGION": "us-west-2", **_OFF, **telemetry_off}
+    assert inline == {"env": {"AWS_REGION": "us-west-2"}}
+    client._session_key = CONSOLIDATE_KEY
+    for other in (_options(client), _options(_client(tmp_path, "persistent"))):
+        assert "persistSession" not in other
+        assert "disableAllHooks" not in other["settings"]
+        for env in (other.get("env") or {}, other["settings"].get("env") or {}):
+            assert not set(telemetry_off) & set(env)
 
 
 @pytest.mark.parametrize("mode", [*_RESTRICTED, "persistent"])

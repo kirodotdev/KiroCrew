@@ -416,6 +416,29 @@ export interface MemberGoals {
   }
 }
 
+/** What the owner saves as a Bot's writing style (`PUT /api/members/{slug}/writing-style`). */
+export interface WritingStyleDraft {
+  enabled: boolean
+  profile: string
+  examples: string[]
+}
+
+/** A Bot's writing style as the machine owner reads it. `shared` says the Crew is
+ *  shared, where the switch cannot be turned on. `revision` is the stored record's
+ *  (`''` with none): a Save or Delete sends back the one its form was read from, and
+ *  the gateway refuses another with 409 `stale_revision`. */
+export interface MemberWritingStyle extends WritingStyleDraft {
+  slug: string
+  revision: string
+  shared: boolean
+  limits: {
+    profile_max_chars: number
+    examples_max: number
+    example_min_chars: number
+    example_max_chars: number
+  }
+}
+
 /** The periods the Usage card offers, in days (1 is today). */
 export type UsagePeriod = 1 | 7 | 30
 
@@ -837,6 +860,19 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // Restarts one connection's server from its saved entry; no other server restarts.
     restartBotChannel: (slug: string, member: string, server: string) =>
       post('/api/members/' + encodeURIComponent(slug) + '/channels/restart', { member, server }).then(j) as Promise<BotChannelsRead>,
+    // A Bot's writing style (the machine owner only). `member` is the exact Bot name.
+    memberWritingStyle: (slug: string, member: string, signal?: AbortSignal) =>
+      fetch(
+        '/api/members/' + encodeURIComponent(slug) + '/writing-style?member=' + encodeURIComponent(member),
+        signal ? { signal } : undefined,
+      ).then(j) as Promise<MemberWritingStyle>,
+    saveMemberWritingStyle: (slug: string, member: string, value: WritingStyleDraft, revision: string) =>
+      put('/api/members/' + encodeURIComponent(slug) + '/writing-style', { member, ...value, revision }).then(j) as Promise<{ ok: boolean }>,
+    deleteMemberWritingStyle: (slug: string, member: string, revision: string) =>
+      del(
+        '/api/members/' + encodeURIComponent(slug) + '/writing-style?member=' + encodeURIComponent(member)
+          + '&revision=' + encodeURIComponent(revision),
+      ).then(j) as Promise<{ ok: boolean; removed: boolean }>,
     // A crewmate's goals (the Goals tab). Every write is an owner action and
     // answers the whole record; `member` is the exact crew name (slugs are lossy).
     // With the Crew API data preview on, the record and its goal and key-result writes

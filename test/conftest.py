@@ -446,14 +446,13 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
     _reset_bound_harness_bell,
     _reset_crewmate_worker_slots,
     _reset_roster_goal_facts,
+    _reset_writing_style_unemptied,
 )
 from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_held_cron_output_pipes,
     _forget_cron_turn_agents,
 )
-from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for pytest and importers
-    _isolate_cron_auto_vouch_state,
-)
+from conftest_resets_cron_auto_vouch import _isolate_cron_auto_vouch_state  # noqa: E402,F401
 from conftest_resets_cron_deny_allow import _forget_cron_deny_allow_once  # noqa: E402,F401
 from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers

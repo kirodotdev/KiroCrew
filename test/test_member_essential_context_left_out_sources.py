@@ -313,6 +313,45 @@ def test_a_prompt_crew_writes_for_its_own_agent_leaves_the_guides_their_room(env
             env.builder._build_v2_essentials(env.store, member=env.member, **validate)
 
 
+def test_the_writing_style_desk_line_rides_on_top_of_the_cap(env, monkeypatch):
+    """Turning a Bot's writing style on never stops a Bot whose own text fills the cap.
+
+    The desk line naming ``restyle_as_owner`` follows the owner's switch, not text the
+    user can trim, so it rides on top of the cap as a prompt Kiro Crew writes for its
+    own agent does. Here the core alone sits closer to the cap than the line is long,
+    so no guide left out could make room for it.
+    """
+    from kiro_crew import crewmate_prompts
+    from kiro_crew import member_writing_style as ws
+    from kiro_crew.members import slug_for_name
+
+    monkeypatch.setattr("kiro_crew.member_mate_tools.binding_has_mate_tools", lambda *_a: True)
+    _declare_resources(env, [])
+    (env.project / "AGENTS.md").unlink()
+    (env.project / ".kiro" / "steering" / "always.md").unlink()
+
+    def envelope() -> str:
+        return env.builder._build_v2_essentials(
+            env.store, member=env.member, project=str(env.project)
+        )
+
+    spec = env.project / ".kiro" / "agents" / "writer-template.json"
+    data = json.loads(spec.read_text(encoding="utf-8"))
+    data["prompt"] += "p" * (ESSENTIAL_MAX_CHARS - 50 - len(envelope()))
+    spec.write_text(json.dumps(data), encoding="utf-8")
+    assert len(envelope()) == ESSENTIAL_MAX_CHARS - 50
+    ws.write_writing_style(
+        slug_for_name("writer"),
+        member="writer",
+        member_id=str(KiroCrewConfig.load().agents["writer"].member_id or ""),
+        style=ws.WritingStyle(enabled=True, profile="Short and warm.", examples=()),
+    )
+    line = crewmate_prompts.text("conductor.writing_style_line")
+    on = envelope()
+    assert line in on
+    assert len(on) == ESSENTIAL_MAX_CHARS - 50 + len(line) + 1
+
+
 @requires_symlinks
 def test_the_installed_prompt_read_through_a_linked_home_folder_is_still_crews(
     env, tmp_path, monkeypatch

@@ -27,6 +27,11 @@ tiers that follow who owns the field:
 * **Memory** -- ``memory_list`` reads one page of the crewmate's own facts,
   experiences or lessons (:mod:`kiro_crew.dashboard.handlers.member_memory_self`), admitted
   like the goal tools; ``propose_memory_changes`` is card-backed, below.
+* **Writing style** -- ``restyle_as_owner`` hands a draft the user will send under
+  their own name to the gateway, which rewrites it in the style the user saved for
+  this Bot and returns only the rewritten text
+  (:mod:`kiro_crew.dashboard.handlers.member_restyle`). Admitted only on a turn the
+  user sent in the crewmate's own dashboard chat.
 * **Card-backed** -- ``set_model``, ``set_approval_mode``,
   ``request_capabilities``, ``set_goal`` (add or change one goal), ``set_key_results``
   (how the goals are measured, the whole set at once), ``propose_memory_changes``
@@ -327,6 +332,32 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
         d = _post("/api/member/self/capabilities", {"query": args.get("query", "")}, session_key=sk)
         refused = _error_for(name, d)
         return refused or _render(d)
+
+    if name == "restyle_as_owner":
+        from kiro_crew.member_writing_style import (
+            RESTYLE_BUDGET_SECS,
+            RESTYLE_RESPONSE_MARGIN_SECS,
+        )
+
+        # Longer than the gateway gives the rewrite, so a finished one is not dropped.
+        d = _post(
+            "/api/member/self/writing-style/restyle",
+            {"text": args.get("text", ""), "kind": args.get("kind", "other")},
+            timeout=RESTYLE_BUDGET_SECS + RESTYLE_RESPONSE_MARGIN_SECS,
+            session_key=sk,
+        )
+        refused = _error_for(name, d)
+        if refused:
+            # A refusal can come after the provider answered (an answer withheld for an
+            # echo or a chat that changed), so it says what came back, not what ran.
+            return f"{refused}\nKeep your own draft; no rewritten text was returned."
+        return _render(
+            {
+                "text": d.get("text", ""),
+                "next": "This is the draft in the user's style. Show it to the user as "
+                "the draft; it was not sent.",
+            }
+        )
 
     if name == "update_self":
         fields = {k: args[k] for k in ("display_name", "description", "avatar") if k in args}

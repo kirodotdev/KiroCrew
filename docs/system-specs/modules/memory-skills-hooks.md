@@ -229,6 +229,14 @@ SQLite authority with no JSONL fallback. Global V1 and each configured named
 store are separate destinations selected by the owning execution context.
 See [Memory across surfaces and channels](#memory-across-surfaces-and-channels).
 
+A Bot's writing style is not one of these layers. It is the owner's own notes on
+how they write, kept in `<data home>/member-records/member-writing-style/<slug>.json`
+(`member_writing_style`), where no sandboxed process reaches it. No memory write,
+consolidation pass or recall reads or writes it, and no prompt carries its text:
+only the rewrite turn behind `restyle_as_owner` reads it
+(`member_writing_style_turn`), so recall cannot carry the owner's words into a turn
+the rewrite rules keep them out of.
+
 ### The engine's own memory store (`agent.orchestrator_memory`)
 
 Everything above is Kiro Crew's memory. The KAS engine keeps a SEPARATE local
@@ -5123,13 +5131,18 @@ authorization: it carries the template's `name`, `description`, `model` and
 is bounded whatever a spec spells) rather than listing them, so a template
 declaring hundreds of `skill://` paths keeps a core that fits; the skills reach
 the agent through the skill index and the `file://` guides are documents of
-their own. The one core part outside the 65,000 characters is a persona prompt
-Kiro Crew writes itself: the inline prompt of the spec file its installer writes
-for one of its own agents (`member_essential_context._crew_writes_spec`; a
-conductor's charter, for one) is carried on top of the cap at its own rendered
-length, because the user cannot trim it and it would otherwise take the room their
-guides share. The same prompt in a project override, a fork or any other file that
-declares the name keeps counting. The guide fit, the folder-steering fit,
+their own. Two core parts sit outside the 65,000 characters, both text Kiro Crew
+writes itself. One is a persona prompt: the inline prompt of the spec file its
+installer writes for one of its own agents
+(`member_essential_context._crew_writes_spec`; a conductor's charter, for one) is
+carried on top of the cap at its own rendered length, because the user cannot trim
+it and it would otherwise take the room their guides share. The same prompt in a
+project override, a fork or any other file that declares the name keeps counting.
+The other is Kiro Crew's own text in the identity (the Slack seat's brief and
+`conductor.writing_style_line`), which `build_member_section` hands back through
+`crew_text_out` and which is carried on top of the cap the same way, so a Slack
+grant or turning on a Bot's writing style never stops a Bot whose own text sits
+near the cap. The guide fit, the folder-steering fit,
 `render_essentials`'s refusal and the profile-save validation below all use that
 one cap. An over-budget envelope drops whole guides from the
 tail of declaration order, gives back (in declaration order) each one that still

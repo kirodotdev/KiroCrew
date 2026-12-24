@@ -3012,6 +3012,31 @@ covered: a live chat tightened to incognito or temporary while its claude sessio
 which keeps the envelope it started with until its next `session/new`.
 Contract tests: `test_claude_auto_memory_envelope.py`.
 
+### The writing style rewrite
+
+The rewrite of a Bot's draft in its owner's writing style (`member_writing_style_turn`,
+key `WRITING_STYLE_KEY`) sends the owner's profile and example lines in its prompt.
+Its session is temporary, so it gets the envelope above, and it also gets
+`persistSession: false` in `_meta.claudeCode.options`. claude-agent-acp spreads those
+options into the Agent SDK's query options (verified on 0.115.0, the release the
+Real Adapter Contract lane pins), and with it off the SDK writes no transcript under
+`<config dir>/projects/`. Crew's docs tell an agent to read past sessions there
+(`coming-from-claude-code.md`), and a transcript would stay there until the gateway
+deleted it by id, or for good after a crash. Nothing resumes the session: each
+rewrite starts a fresh conversation. Its settings also turn hooks off through the
+helper a Side Chat's settings use (`_settings_with_hooks_off`, `disableAllHooks: true`),
+because a `UserPromptSubmit` hook would be handed the prompt. In the flag tier the switch
+outranks the user, project and local settings, and plugin hooks go with them; only
+managed settings keep their own hooks on (Claude Code's hooks reference, "Disable or
+remove hooks"). Telemetry is off on the session too: `CLAUDE_CODE_ENABLE_TELEMETRY=0`
+and `ENABLE_BETA_TRACING_DETAILED=0` (`_CLAUDE_TELEMETRY_OFF_ENV`) ride both env tiers
+through the path the auto-memory switch takes (`_put_env_in_both_tiers`), because the
+OpenTelemetry content settings and the detailed beta tracing pipeline can export the
+prompt text, and Claude Code's docs do not say that pipeline needs the first switch.
+Managed settings outrank the flag tier, so a managed `env` is the one setting that can
+turn either back on. Contract test:
+`test_claude_auto_memory_envelope.py::test_the_writing_style_rewrite_keeps_no_transcript`.
+
 ### `/clear` is answered by the dashboard
 
 A dashboard `/clear` on a claude session never reaches the adapter: claude is in

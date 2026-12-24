@@ -194,6 +194,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SelfRenameError,
         SelfUpdateError,
         _copy_value,
+        _require_thread_store,
         _self_target,
         _write_self_fields,
         clean_description,

@@ -142,6 +142,7 @@ _TELEMETRY_EXACT_KEYS: dict[str, str] = {
     "_bg": "background",
     "_hb": "heartbeat",
     "_consolidate": "consolidation",
+    "_writing_style": "background",
     # The CLI chat session's fixed key. Present so this function is a strict
     # SUPERSET of the labels ``validation.infer_use_case`` produced: the turn
     # histogram switched to this helper to gain the background surfaces, and

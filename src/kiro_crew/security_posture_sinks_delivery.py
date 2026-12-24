@@ -960,4 +960,10 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "The text of a `schedule` call passes the URL and credential redactors before it is "
         "signed and stored, since the inbox may be a service on another machine.",
     ),
+    (
+        "Writing-style rewrite responses",
+        "dashboard/handlers/member_restyle.py",
+        "The rewritten draft passes the context-aware credential redactor after the "
+        "post-answer admission check and before the route returns JSON.",
+    ),
 )

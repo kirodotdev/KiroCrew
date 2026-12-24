@@ -5,8 +5,10 @@ setting sources (carrying its deny and ask rules inline instead), the ``_meta`` 
 of ``session/new``, a Side Chat session's sensitive-path deny rules, and every session's
 credential-path ask rules. The starting-mode pin is
 :mod:`kiro_crew.acp.client_claude_starting_mode`, the session's name is
-:mod:`kiro_crew.acp.client_claude_session_name`, and the model-substitution, fork and
-resolved-model re-issues are :mod:`kiro_crew.acp.client_claude_session_reissue`.
+:mod:`kiro_crew.acp.client_claude_session_name`, the model-substitution, fork and
+resolved-model re-issues are :mod:`kiro_crew.acp.client_claude_session_reissue`, and the
+harness seams the shared client calls (the servers a session request carries, the checks
+on its envelope, the starting-mode hook) are :mod:`kiro_crew.acp.client_claude_harness_seams`.
 
 Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
@@ -21,19 +23,20 @@ Instance fields written: ``_claude_exclusion_asks_left_out``, ``_claude_exclusio
 ``_claude_project_mcp_unreadable``, ``_claude_project_memory_loaded``,
 ``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``,
 ``_claude_sent_settings_fit_argv``, ``_claude_sent_settings_over_stdin``,
-``_claude_side_read_denies``, ``_claude_start_response``,
+``_claude_side_read_denies``,
 ``_claude_tools_withheld_reason``, ``_claude_user_memory_loaded``,
-``_claude_user_memory_on_disk``, ``_claude_worker_builtin_tools``, ``_harness_native_documents``,
+``_claude_user_memory_on_disk``, ``_harness_native_documents``,
 ``claude_mode_pinned_notice``.
 
-Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
-``_claude_code_pinned``, ``_claude_credential_asks``, ``_claude_file_asks_incomplete``,
+Instance fields read: ``_agent``, ``_agent_version``,
+``_claude_credential_asks``, ``_claude_file_asks_incomplete``,
 ``_claude_respelled_asks``,
 ``_claude_keeps_commands_in_own_sandbox``, ``_claude_named_as``, ``_claude_names_new_session``,
 ``_claude_process_loads_user_memory``,
 ``_claude_project_settings_hold``, ``_claude_project_settings_seed``,
 ``_claude_stdin_settings_refused``,
-``_claude_whole_settings_in_flag``, ``_claude_write_asks``, ``_governance_app``,
+``_claude_whole_settings_in_flag``, ``_claude_worker_builtin_tools``, ``_claude_write_asks``,
+``_governance_app``,
 ``_include_memory``, ``_model``,
 ``_permission_mode``, ``_session_agent_spec``, ``_session_id``, ``_session_key``,
 ``_session_mcp_cache``,
@@ -85,6 +88,18 @@ from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surfa
     _own_ask_sets,
     _own_claude_file_asks,
     _OwnAsks,
+)
+from kiro_crew.acp.client_claude_harness_seams import (  # noqa: F401  (facade surface)
+    _check_claude_required_run,
+    _claude_session_mcp_servers,
+    _harness_session_mcp_servers,
+    _harness_session_meta,
+    _local_settings_exclusion,
+    _note_harness_adapter_version,
+    _note_worker_builtin_tools,
+    _pin_starting_mode,
+    _session_excludes_local_settings,
+    refuse_claude_zero_tool_mounts,
 )
 from kiro_crew.acp.client_claude_session_name import takes_crew_name
 from kiro_crew.acp.client_permissions import _scrub_observed
@@ -286,6 +301,14 @@ _CLAUDE_SIDE_READ_ONLY_ASK_RULES: tuple[str, ...] = (
 #: ``include_memory=false``, and for a chat that others read.
 _CLAUDE_DISABLE_AUTO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 
+#: The env values that keep the writing style rewrite's prompt out of Claude Code's
+#: telemetry, set in both env tiers like the auto-memory switch: the OpenTelemetry
+#: switch, and detailed beta tracing, whose docs do not say it needs that switch.
+_CLAUDE_TELEMETRY_OFF_ENV: dict[str, str] = {
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
+    "ENABLE_BETA_TRACING_DETAILED": "0",
+}
+
 #: The built-ins a sub-agent run's session leaves out (``disallowedTools``), by the kind
 #: of run its start states (``agent_sdk.capabilities.SubagentRun``). No run's ``AskUserQuestion``
 #: reaches a person: a sub-agent's consumer never sets ``accepts_elicitation``, so each one
@@ -446,6 +469,31 @@ def _held_rules_fit_argv_budget(client: ClaudeAcpClient) -> bool:
     return _fits_credential_ask_argv_budget(carry_held_rules(None, hold))
 
 
+def _put_env_in_both_tiers(options: dict[str, Any], values: dict[str, str]) -> None:
+    """Set *values* in the adapter's process ``env`` and in the flag tier's ``settings.env``.
+
+    The adapter spreads ``env`` over its own process env. Claude Code then copies each
+    settings tier's ``env`` over the process env, so a user or project ``env`` could set
+    a value back; the flag tier is copied last, so it carries each value too. Only a
+    managed settings file outranks it. Copied, never mutated: the inline and Side Chat
+    settings are shared dicts.
+    """
+    options.setdefault("env", {}).update(values)
+    flag = dict(options.get("settings") or {})
+    flag["env"] = {**dict(flag.get("env") or {}), **values}
+    options["settings"] = flag
+
+
+def _settings_with_hooks_off(settings: Any) -> dict[str, Any]:
+    """A copy of *settings* that turns settings and plugin hooks off (``disableAllHooks``).
+
+    Those hooks are commands claude runs unprompted, and a ``UserPromptSubmit`` one is
+    handed the prompt. In the flag tier the switch outranks the user, project and local
+    tiers; only a managed settings file can keep its own hooks on.
+    """
+    return {**dict(settings or {}), "disableAllHooks": True}
+
+
 def _side_chat_settings(settings: Any, read_denies: Iterable[str]) -> dict[str, Any]:
     """A copy of *settings* with a Side Chat's read ask rules, deny rules and hooks off."""
     side_settings = dict(settings or {})
@@ -458,8 +506,7 @@ def _side_chat_settings(settings: Any, read_denies: Iterable[str]) -> dict[str, 
     deny.extend(rule for rule in read_denies if rule not in carried)
     side_permissions["deny"] = deny
     side_settings["permissions"] = side_permissions
-    side_settings["disableAllHooks"] = True
-    return side_settings
+    return _settings_with_hooks_off(side_settings)
 
 
 def _log_credential_asks_over_argv_budget() -> None:
@@ -1425,6 +1472,12 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     applies after the user, project and local tiers' ``env``, so none of those
     can set the switch back.
 
+    The writing style rewrite's session (``WRITING_STYLE_KEY``) also gets
+    ``persistSession: false``, so Claude Code writes no transcript of its prompt,
+    settings that turn hooks off as a Side Chat's do (:func:`_settings_with_hooks_off`),
+    so no settings or plugin hook is handed that prompt, and Claude Code's telemetry off
+    in both env tiers (:data:`_CLAUDE_TELEMETRY_OFF_ENV`), so none exports its text.
+
     Every session's ``settings`` turn the adapter's own idle compaction off
     (:data:`_CLAUDE_ADAPTER_IDLE_COMPACTION_KEY`): Crew's ``session.idle_compaction``
     is the one idle compaction a claude chat runs.
@@ -1671,16 +1724,19 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         or is_shared_session_key(getattr(self, "_session_key", None) or "")
     ):
         # Claude Code's auto-memory reads the project's MEMORY.md into the
-        # session and writes memory files with no permission request. The
-        # adapter spreads this env over its own process env. Claude Code then
-        # copies each settings tier's ``env`` over the process env, so a user
-        # or project ``env`` could set the switch back; the flag tier
-        # (``settings``) is copied last, so it carries the switch too. Copied,
-        # never mutated: the inline and Side Chat settings are shared dicts.
-        options.setdefault("env", {})[_CLAUDE_DISABLE_AUTO_MEMORY_ENV] = "1"
-        flag = dict(options.get("settings") or {})
-        flag["env"] = {**dict(flag.get("env") or {}), _CLAUDE_DISABLE_AUTO_MEMORY_ENV: "1"}
-        options["settings"] = flag
+        # session and writes memory files with no permission request.
+        _put_env_in_both_tiers(options, {_CLAUDE_DISABLE_AUTO_MEMORY_ENV: "1"})
+    from kiro_crew.session_parts.policy import WRITING_STYLE_KEY
+
+    if getattr(self, "_session_key", None) == WRITING_STYLE_KEY:
+        # The rewrite's prompt holds the owner's writing style. A transcript of it
+        # would sit under ``<config dir>/projects/``, which Crew's docs tell an agent
+        # to read, until the gateway deletes it by id, and for good after a crash.
+        options["persistSession"] = False
+        # A ``UserPromptSubmit`` hook would be handed that prompt, so hooks are off,
+        # as on a Side Chat, and so is the telemetry that can export its text.
+        options["settings"] = _settings_with_hooks_off(options.get("settings"))
+        _put_env_in_both_tiers(options, _CLAUDE_TELEMETRY_OFF_ENV)
     # The adapter's idle timer fires ``/compact`` on its own, whatever
     # ``session.idle_compaction`` says, as a turn Crew never started. The flag tier
     # outranks every settings file, so no file can turn it back on.
@@ -1808,166 +1864,6 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     return meta
 
 
-def refuse_claude_zero_tool_mounts(spec_zero_tools: bool, mcp_servers: Any) -> None:
-    """Refuse a zero-tool claude session whose wire array mounts a server.
-
-    On a session whose spec declares ``"tools": []``, :func:`_claude_session_meta`
-    removes every built-in and keeps the harness's own servers out, so the wire
-    array is the one channel left that could mount a tool. The mirror withholds
-    every server such a spec does not reference, so a non-empty array is a
-    composition defect: ``AcpError``, and the session is not started.
-    """
-    if spec_zero_tools and mcp_servers:
-        raise AcpError(
-            'a claude session whose spec declares "tools": [] was composed with '
-            f"{len(mcp_servers)} MCP server(s), so it was not started"
-        )
-
-
-def _claude_session_mcp_servers(self: ClaudeAcpClient) -> list:
-    """MCP server array passed to a claude ``session/new`` / ``session/load``.
-
-    Overridable seam, FILLED for the public build. The claude-agent-acp adapter
-    does not read ``kirocrew.mcp.json`` on its own, so without this array a claude
-    session had zero MCP tools. The harness itself worked -- prompts, streaming,
-    permissions -- but Crew's own tools were absent, with no error anywhere.
-
-    The translation lives in the mirror
-    (:mod:`kiro_crew.providers.mirrors.claude_code`), not here: projecting the
-    agent spec onto a backend's native shape is one named contract with one
-    implementation per backend, rather than a per-harness override each backend
-    author rediscovers. See ``docs/request-for-change/rfc-agent-config-mirror.md``.
-
-    The seam is deliberately KEPT rather than replaced by a capability-set call:
-    an edition already overrides this method, and swapping the call site for a
-    set membership test would silently stop calling that override.
-
-    In-memory only. The spawn path warms ``_session_mcp_cache`` off the loop, so
-    this accessor adds no scheduling or failure point to the shared call site
-    (harness-parity H13).
-    """
-    return self._session_mcp_servers()
-
-
-def _harness_session_mcp_servers(self: ClaudeAcpClient) -> list:
-    """The servers a claude session's MCP array carries ahead of the shared entries.
-
-    A claude Side Chat session mounts no server: READ_ONLY refuses every MCP call,
-    and a tool that is not mounted cannot be pre-approved by a settings allow rule.
-    Checked here, around the seam rather than in it, so an edition's override of
-    :meth:`_claude_session_mcp_servers` cannot mount servers there.
-    """
-    if getattr(self, "_side_read_only", False):
-        return []
-    return self._claude_session_mcp_servers()
-
-
-def _harness_session_meta(self: ClaudeAcpClient, mcp_servers: Any) -> dict[str, Any]:
-    """The ``_meta`` envelope a claude ``session/new`` or ``session/load`` sends.
-
-    Built AFTER the array it travels with: the envelope carries the setting sources
-    that array was authorized under, and a zero-tool session whose array mounts a
-    server is refused here (:func:`refuse_claude_zero_tool_mounts`). A required run's
-    session is checked here too (:func:`_check_claude_required_run`), before the
-    request that would create it is sent.
-    """
-    refuse_claude_zero_tool_mounts(getattr(self, "_spec_zero_tools", False), mcp_servers)
-    meta = self._claude_session_meta()
-    if getattr(self, "_agent_version_read", False):
-        version = getattr(self, "_agent_version", "") or ""
-    else:
-        version = getattr(self, "_claude_adapter_disk_version", "") or ""
-    _check_claude_required_run(
-        getattr(self, "_session_key", "") or "",
-        version,
-        getattr(self, "_session_agent_spec", None),
-        meta,
-        mcp_servers,
-        getattr(self, "_claude_code_pinned", "") or "",
-    )
-    return meta
-
-
-def _check_claude_required_run(
-    session_key: str,
-    version: str,
-    spec: Any,
-    meta: Any,
-    mcp_servers: Any,
-    pinned_build: str = "",
-) -> None:
-    """Stop a required run's session whose envelope or adapter does not hold its claim.
-
-    Only a session ``required_harness.note_session_pick`` marked. ``version`` is the
-    handshake's ``agentInfo.version`` once read, else the one the launch read
-    (``_claude_adapter_disk_version``), as the setting-sources floor check reads it.
-    ``spec`` is the one the client projected the array from; none is not bounded.
-    ``pinned_build`` is the adapter's own Claude Code build the launch named for the
-    process (``ClaudeLaunch`` records it as ``_claude_code_pinned``); a session on a
-    process no launch pinned, such as the shared runtime's, has none and is refused.
-    Raises :class:`AcpRuntimeError` leading with the refusal code.
-    """
-    from kiro_crew import required_harness
-    from kiro_crew.acp.session_handle import AcpRuntimeError
-
-    pick = required_harness.session_pick(session_key)
-    if pick is None:
-        return
-    claude_code = (meta or {}).get("claudeCode") if isinstance(meta, dict) else None
-    options = (claude_code or {}).get("options") if isinstance(claude_code, dict) else None
-    names = [str(e.get("name")) for e in mcp_servers or () if isinstance(e, dict) and e.get("name")]
-    try:
-        required_harness.check_claude_session(
-            pick,
-            agent_version=version,
-            options=options if isinstance(options, dict) else {},
-            mcp_server_names=names,
-            spec=spec,
-            claude_code=pinned_build,
-        )
-    except required_harness.RequiredHarnessUnavailable as exc:
-        raise AcpRuntimeError(str(exc)) from None
-
-
-def _local_settings_exclusion(self: ClaudeAcpClient) -> tuple[bool, dict[str, Any] | None]:
-    """Whether this session leaves the project's ``settings.local.json`` out, and the
-    settings it carries inline instead (:meth:`_exclude_foreign_local_settings`)."""
-    excludes_local = bool(getattr(self, "_claude_local_settings_excluded", False))
-    return excludes_local, (
-        getattr(self, "_claude_inline_settings", None) if excludes_local else None
-    )
-
-
-def _note_worker_builtin_tools(
-    self: ClaudeAcpClient, builtin_tools: tuple[str, ...] | None
-) -> None:
-    """Keep the built-ins a worker's or a named agent's projection allows, carried as
-    claude's ``tools`` option."""
-    self._claude_worker_builtin_tools = builtin_tools
-
-
-def _note_harness_adapter_version(self: ClaudeAcpClient) -> None:
-    """Record the claude-agent-acp version the handshake reported (:meth:`_note_claude_adapter_version`)."""
-    self._note_claude_adapter_version()
-
-
-async def _pin_starting_mode(self: ClaudeAcpClient, resp: dict) -> None:
-    """Pin the asking mode on a session that started in one that approves on its own
-    (:meth:`_pin_claude_starting_mode`), then record the mode the session is in and,
-    for a requested ``auto``, follow its reports (:meth:`_track_claude_starting_mode`).
-
-    The pin runs first and reports where it put the session, so a requested ``auto``
-    it moved to ``default`` is still applied after the startup model. The response is
-    retained for the Claude-owned drain override, the existing seam the shared start
-    reaches after that model step. A title its chat got while the session was starting is
-    sent last (:meth:`_follow_claude_name`).
-    """
-    pinned = await self._pin_claude_starting_mode(resp)
-    self._track_claude_starting_mode(resp, pinned)
-    self._claude_start_response = resp
-    self._follow_claude_name()
-
-
 def _claude_live_session_asks_left_out(client: ClaudeAcpClient) -> bool:
     """Whether the session now open is held to ``default`` for its missing file asks.
 
@@ -1976,19 +1872,4 @@ def _claude_live_session_asks_left_out(client: ClaudeAcpClient) -> bool:
     return bool(
         getattr(client, "_session_id", None)
         and getattr(client, "_claude_exclusion_asks_left_out", False)
-    )
-
-
-def _session_excludes_local_settings(self: ClaudeAcpClient) -> bool:
-    """Whether this session left a settings file out that holds it to the asking mode.
-
-    The exclusion (:meth:`_claude_session_excludes_local`), less one beside another Crew
-    session's seed that requested ``auto``: that session is moved to ``auto``, may hold
-    it, and gets a row for each unasked call (``_claude_exclusion_keeps_auto``). One whose
-    file asks were left out stays held after the other chat closes: its request is unchanged.
-    """
-    if getattr(self, "_claude_exclusion_asks_left_out", False):
-        return True
-    return self._claude_session_excludes_local() and not getattr(
-        self, "_claude_exclusion_keeps_auto", False
     )

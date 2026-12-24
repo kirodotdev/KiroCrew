@@ -180,6 +180,11 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
             "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}"
             "/reactions/{name}",
         ),
+        # A Bot's writing style is the machine owner's own text, read and saved on the
+        # machine running the gateway only (handlers/members_writing_style.py).
+        ("GET", "/api/members/{slug}/writing-style"),
+        ("PUT", "/api/members/{slug}/writing-style"),
+        ("DELETE", "/api/members/{slug}/writing-style"),
     }
 )
 

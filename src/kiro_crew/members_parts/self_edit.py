@@ -200,9 +200,19 @@ def _self_target(member: str, expected_store: str):
     default_crew = getattr(cfg, "default_agent", "") or ""
     if agent is None or member == "default" or member == default_crew:
         raise SelfUpdateError("not_a_crewmate", "only a Bot can change its own settings")
-    if expected_store and agent.memory_store != expected_store:
-        raise SelfUpdateError("not_a_crewmate", "this chat belongs to a Bot that was removed")
+    _require_thread_store(agent, expected_store)
     return cfg, agent
+
+
+def _require_thread_store(agent, expected_store: str) -> None:
+    """Raise unless the roster row *agent* runs on *expected_store*, when that is given.
+
+    *expected_store* is the memory store the caller's thread was opened on: a row under
+    the same key with any other store, or no row at all, is a crewmate deleted (and maybe
+    created again) while the old thread still ran.
+    """
+    if expected_store and (agent is None or agent.memory_store != expected_store):
+        raise SelfUpdateError("not_a_crewmate", "this chat belongs to a Bot that was removed")
 
 
 def _write_self_fields(

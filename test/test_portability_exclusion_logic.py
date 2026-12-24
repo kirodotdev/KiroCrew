@@ -149,3 +149,19 @@ class TestExclusionsSurviveAWindowsSeparator:
             names = zf.namelist()
         assert any(n.endswith("workspace/deep/keep.md") for n in names), names
         assert not any("\\" in n for n in names), names
+
+
+def test_a_bots_writing_style_never_leaves_in_an_export(patched_config_dir) -> None:
+    """It holds text the owner wrote (``member_writing_style``); synthetic here."""
+    record = patched_config_dir / "member-records" / "member-writing-style" / "ada.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text('{"member": "ada", "profile": "WS-SENTINEL notes"}', encoding="utf-8")
+
+    zip_bytes, _ = create_export_zip()
+
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        names = zf.namelist()
+        carried = b"".join(zf.read(name) for name in names)
+    assert names
+    assert not [n for n in names if "member-writing-style" in n or "member-records" in n]
+    assert b"WS-SENTINEL" not in carried
