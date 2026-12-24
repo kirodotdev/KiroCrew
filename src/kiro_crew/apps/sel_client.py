@@ -151,7 +151,7 @@ def _drain_on_sigterm(signum: int, _frame: Any) -> None:
     for client in list(_live_clients):
         client.flush_at_exit(max(0.0, deadline - time.monotonic()))
     signal.signal(signum, signal.SIG_DFL)
-    os.kill(os.getpid(), signum)
+    signal.raise_signal(signum)
 
 
 def _drain_queue_on_sigterm() -> None:
