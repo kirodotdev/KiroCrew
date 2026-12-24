@@ -4636,7 +4636,7 @@
       "conductor_origin_no_unlink": "Este chat do Conductor começou em {{label}}. Inicia um novo chat do Conductor no painel para conectar {{target}}.",
       "conductor_target_not_owner_dm": "Este chat do Conductor não pode se conectar a {{target}} porque não é o teu DM do Slack. Escolhe Slack · Direct Message em vez disso.",
       "conductor_mirror_use_owner_dm": "Este chat do Conductor não pode se conectar a {{target}} aqui. Inicia um novo chat do Conductor no painel e escolhe lá a tua Direct Message.",
-      "conductor_unattended": "Este Conductor é executado numa guia agendada ou automatizada, não na tua própria guia do painel. Ele não pode usar a exceção de Slack por DM do proprietário, então conectá-lo a {{label}} impediria que gerenciasse seus workers. Execute o Conductor na tua própria guia do painel para conectar {{label}}.",
+      "conductor_unattended": "Este Conductor é executado numa guia agendada ou automatizada, que não pode usar o vínculo de Slack por DM do proprietário. Executa-o na tua própria guia do painel para conectar {{label}}.",
       "conductor_already_mirrored": "Este chat do Conductor já está conectado em outro lugar. Desvincula-o no menu do chat e depois conecta {{label}}.",
       "unavailable": "Este destino está indisponível.",
       "unknown_error": "erro desconhecido",

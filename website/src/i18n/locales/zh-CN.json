@@ -4466,7 +4466,7 @@
       "conductor_origin_no_unlink": "此 Conductor 聊天始于 {{label}}。请在仪表板中新建 Conductor 聊天以连接 {{target}}。",
       "conductor_target_not_owner_dm": "此 Conductor 聊天无法连接到 {{target}}，因为它不是你的 Slack 私信。请改为选择 Slack · Direct Message。",
       "conductor_mirror_use_owner_dm": "此 Conductor 聊天无法在此处连接到 {{target}}。请在仪表板中新建 Conductor 聊天，然后选择你的 Direct Message。",
-      "conductor_unattended": "此 Conductor 在计划或自动化标签页中运行，而不是在你自己的仪表板标签页中。它无法使用所有者 DM 的 Slack 例外，因此将其连接到 {{label}} 会停止管理工作器。请在你自己的仪表板标签页中运行 Conductor 以连接 {{label}}。",
+      "conductor_unattended": "此 Conductor 在计划或自动化标签页中运行，该标签页无法使用所有者 DM 的 Slack 链接。请在你自己的仪表板标签页中运行它以连接 {{label}}。",
       "conductor_already_mirrored": "此 Conductor 聊天已连接到其他位置。请先在聊天菜单中取消关联，然后连接 {{label}}。",
       "unavailable": "此目标当前不可用。",
       "unknown_error": "未知错误",

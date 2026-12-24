@@ -4551,7 +4551,7 @@
       "conductor_origin_no_unlink": "এই Conductor চ্যাট {{label}}-এ শুরু হয়েছে। {{target}} সংযোগ করতে ড্যাশবোর্ডে একটি নতুন Conductor চ্যাট শুরু করো।",
       "conductor_target_not_owner_dm": "এই Conductor চ্যাট {{target}}-এ সংযোগ করতে পারে না কারণ এটি তোমার Slack DM নয়। এর বদলে Slack · Direct Message বেছে নাও।",
       "conductor_mirror_use_owner_dm": "এই Conductor চ্যাট এখানে {{target}}-এ সংযোগ করতে পারে না। ড্যাশবোর্ডে একটি নতুন Conductor চ্যাট শুরু করো এবং সেখানে তোমার Direct Message বেছে নাও।",
-      "conductor_unattended": "এই Conductor একটি নির্ধারিত বা স্বয়ংক্রিয় ট্যাবে চলে, তোমার নিজের ড্যাশবোর্ড ট্যাবে নয়। এটি owner-DM Slack ব্যতিক্রম ব্যবহার করতে পারে না, তাই {{label}}-এ সংযোগ করলে এটি তার ওয়ার্কারদের পরিচালনা বন্ধ করে দেবে। {{label}} সংযোগ করতে তোমার নিজের ড্যাশবোর্ড ট্যাবে Conductor চালাও।",
+      "conductor_unattended": "এই Conductor একটি নির্ধারিত বা স্বয়ংক্রিয় ট্যাবে চলে, যা owner-DM Slack লিঙ্ক ব্যবহার করতে পারে না। {{label}} সংযোগ করতে এটি তোমার নিজের ড্যাশবোর্ড ট্যাবে চালাও।",
       "conductor_already_mirrored": "এই Conductor চ্যাট ইতিমধ্যে অন্য কোথাও সংযুক্ত। চ্যাট মেনু থেকে এটি আনলিঙ্ক করো, তারপর {{label}} সংযোগ করো।",
       "unavailable": "এই গন্তব্যটি উপলভ্য নয়।",
       "unknown_error": "অজানা ত্রুটি",

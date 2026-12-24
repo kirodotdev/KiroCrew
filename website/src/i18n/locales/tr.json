@@ -5646,7 +5646,7 @@
       "conductor_origin_no_unlink": "Bu Conductor sohbeti {{label}} içinde başladı. {{target}} hedefine bağlanmak için panelde yeni bir Conductor sohbeti başlatın.",
       "conductor_target_not_owner_dm": "Bu Conductor sohbeti, {{target}} senin Slack DM'n olmadığı için bağlanamaz. Bunun yerine Slack · Direct Message seç.",
       "conductor_mirror_use_owner_dm": "Bu Conductor sohbeti burada {{target}} hedefine bağlanamaz. Panelde yeni bir Conductor sohbeti başlatın ve orada Direct Message seçeneğini seçin.",
-      "conductor_unattended": "Bu Conductor zamanlanmış veya otomatik bir sekmede çalışıyor, kendi pano sekmenizde değil. Sahip DM'si Slack istisnasını kullanamaz; bu nedenle {{label}} hedefine bağlanması worker yönetimini durdurur. {{label}} hedefine bağlanmak için Conductor'u kendi pano sekmenizde çalıştırın.",
+      "conductor_unattended": "Bu Conductor zamanlanmış veya otomatik bir sekmede çalışıyor; bu sekme sahip DM'si Slack bağlantısını kullanamaz. {{label}} hedefine bağlanmak için onu kendi pano sekmenizde çalıştırın.",
       "conductor_already_mirrored": "Bu Conductor sohbeti zaten başka bir yere bağlı. Sohbet menüsünden bağlantıyı kaldırın, ardından {{label}} hedefine bağlanın.",
       "resume_replies_to": "{{label}} için yanıtları sürdür",
       "still_linked": "Yanıtlar duraklatıldı — bağlantı kalır.",

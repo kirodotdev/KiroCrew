@@ -4466,7 +4466,7 @@
       "conductor_origin_no_unlink": "この Conductor チャットは {{label}} で開始されました。{{target}} に接続するには、ダッシュボードで新しい Conductor チャットを開始してください。",
       "conductor_target_not_owner_dm": "この Conductor チャットは、{{target}} が Slack の DM ではないため接続できません。代わりに Slack · Direct Message を選択してください。",
       "conductor_mirror_use_owner_dm": "この Conductor チャットはここでは {{target}} に接続できません。ダッシュボードで新しい Conductor チャットを開始し、そこで Direct Message を選択してください。",
-      "conductor_unattended": "この Conductor はスケジュールまたは自動化されたタブで実行されており、自分のダッシュボードタブではありません。owner-DM の Slack 例外を使用できないため、{{label}} に接続するとワーカーを管理できなくなります。{{label}} に接続するには、自分のダッシュボードタブで Conductor を実行してください。",
+      "conductor_unattended": "この Conductor はスケジュールまたは自動化されたタブで実行されており、owner-DM の Slack リンクを使用できません。{{label}} に接続するには、自分のダッシュボードタブで実行してください。",
       "conductor_already_mirrored": "この Conductor チャットはすでに別の場所に接続されています。チャットメニューでリンクを解除してから、{{label}} に接続してください。",
       "unavailable": "この送信先は利用できません。",
       "unknown_error": "不明なエラー",

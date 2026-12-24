@@ -4636,7 +4636,7 @@
       "conductor_origin_no_unlink": "Questa chat Conductor è iniziata in {{label}}. Avvia una nuova chat Conductor nella dashboard per collegare {{target}}.",
       "conductor_target_not_owner_dm": "Questa chat Conductor non può connettersi a {{target}} perché non è il tuo DM Slack. Scegli invece Slack · Direct Message.",
       "conductor_mirror_use_owner_dm": "Questa chat Conductor non può connettersi a {{target}} qui. Avvia una nuova chat Conductor nella dashboard e scegli lì il tuo Direct Message.",
-      "conductor_unattended": "Questo Conductor viene eseguito in una scheda pianificata o automatizzata, non nella tua scheda della dashboard. Non può usare l’eccezione Slack DM del proprietario, quindi collegarlo a {{label}} gli impedirebbe di gestire i worker. Esegui il Conductor nella tua scheda della dashboard per collegare {{label}}.",
+      "conductor_unattended": "Questo Conductor viene eseguito in una scheda pianificata o automatizzata, che non può usare il collegamento Slack DM del proprietario. Eseguilo nella tua scheda della dashboard per collegare {{label}}.",
       "conductor_already_mirrored": "Questa chat Conductor è già collegata altrove. Scollegala dal menu della chat, poi collega {{label}}.",
       "unavailable": "Questa destinazione non è disponibile.",
       "unknown_error": "errore sconosciuto",

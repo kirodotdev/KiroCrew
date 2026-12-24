@@ -4551,7 +4551,7 @@
       "conductor_origin_no_unlink": "यह Conductor चैट {{label}} में शुरू हुई। {{target}} कनेक्ट करने के लिए डैशबोर्ड में नई Conductor चैट शुरू करो।",
       "conductor_target_not_owner_dm": "यह Conductor चैट {{target}} से कनेक्ट नहीं हो सकती क्योंकि यह तुम्हारा Slack DM नहीं है। इसके बजाय Slack · Direct Message चुनो।",
       "conductor_mirror_use_owner_dm": "यह Conductor चैट यहाँ {{target}} से कनेक्ट नहीं हो सकती। डैशबोर्ड में एक नई Conductor चैट शुरू करो और वहाँ अपना Direct Message चुनो।",
-      "conductor_unattended": "यह Conductor एक निर्धारित या स्वचालित टैब में चलता है, तुम्हारे अपने डैशबोर्ड टैब में नहीं। यह owner-DM Slack अपवाद का उपयोग नहीं कर सकता, इसलिए इसे {{label}} से जोड़ने पर यह अपने वर्कर्स को प्रबंधित करना बंद कर देगा। {{label}} जोड़ने के लिए Conductor को अपने डैशबोर्ड टैब में चलाओ।",
+      "conductor_unattended": "यह Conductor एक निर्धारित या स्वचालित टैब में चलता है, जो owner-DM Slack लिंक का उपयोग नहीं कर सकता। {{label}} जोड़ने के लिए इसे अपने डैशबोर्ड टैब में चलाओ।",
       "conductor_already_mirrored": "यह Conductor चैट पहले से कहीं और कनेक्ट है। चैट मेन्यू में इसे अनलिंक करो, फिर {{label}} कनेक्ट करो।",
       "unavailable": "यह गंतव्य उपलब्ध नहीं है।",
       "unknown_error": "अज्ञात त्रुटि",
