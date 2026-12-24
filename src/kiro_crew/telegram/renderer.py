@@ -389,7 +389,9 @@ def _md_to_telegram_html(text: str) -> str:
                 span_sources[marker] = inner
             fence_sources[marker] = m.group(0)
             return marker
-        return _keep(f"<pre>{html.escape(inner.rstrip(chr(10)))}</pre>")
+        marker = _keep(f"<pre>{html.escape(inner.rstrip(chr(10)))}</pre>")
+        fence_sources[marker] = m.group(0)  # an inline span around it shows this as typed
+        return marker
 
     text = _stash_fences(
         text,

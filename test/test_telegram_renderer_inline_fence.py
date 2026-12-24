@@ -170,3 +170,10 @@ def test_the_settling_bound_redacts_again_after_it_strips_markup(monkeypatch) ->
     source = f"{fires}\nother {key[:10]}({key[10:]}"
     assert _default_redactor(source) == source
     assert key not in _on_screen(source)
+
+
+def test_a_span_that_holds_a_multi_line_fence_shows_its_source_not_a_placeholder() -> None:
+    source = "`x ```a\nb``` y`"
+    out = _md_to_telegram_html(source)
+    assert "\x00" not in out
+    assert html.unescape(out) == source
