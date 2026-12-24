@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
+from session_helpers import _mock_provider_factory, cfg_fixture  # noqa: F401
 
 from kiro_crew.dashboard import chat_handlers
 from kiro_crew.dashboard import session_control as sc
@@ -673,3 +674,73 @@ def test_tool_takes_no_agent_model_or_workspace():
 
     (tool,) = [t for t in _tool_definitions() if t["name"] == "session_reload"]
     assert set(tool["inputSchema"]["properties"]) == {"target"}
+
+
+@pytest.mark.parametrize(
+    "recorded", ["first look", "reload:pre_reset", "reset:pre_pop", "registry", "retry"]
+)
+def test_issue_56763_the_host_s_payer_resets_no_chat_whose_job_was_recorded_on_the_way(
+    tmp_path, eager, cfg, monkeypatch, recorded
+):
+    """The channel host's payer on the real reload, reset and registry. ``registry``:
+    the job is recorded while the reset queues on the registry's lock, held here.
+    ``retry``: by a turn that held the first pop off and then ended."""
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard import crewmate_worker_reload as reloads
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.session import SessionManager
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    key = effective_session_key(slot)
+    mgr = state.sessions = SessionManager(cfg, provider_factory=_mock_provider_factory())
+    monkeypatch.setattr(bt, "provider_session", lambda provider: ("sid-a", bt.BACKEND_KAS))
+    reached: list[tuple] = []  # each reset that got as far as its pop
+    monkeypatch.setattr(chat_handlers, "_unblock_pending_waits", lambda *a: reached.append(a))
+
+    def record() -> None:
+        bt.STORE.upsert("sid-a", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+
+    async def at(point: str) -> None:
+        if point == recorded or (point, recorded) == ("reset:post_pop", "retry"):
+            record()
+            mgr.release(key)  # ``retry``: the turn ends, its job running
+
+    async def run():
+        provider, _, _ = await mgr.get_or_create(key)
+        provider.agent_turn_pending = lambda: False
+        if recorded != "retry":
+            mgr.release(key)
+        monkeypatch.setattr(chat_handlers, "_test_interleave", at)
+        if recorded == "first look":
+            record()
+        await mgr._lock.acquire()
+        reload = asyncio.ensure_future(reloads.reload_unless_held(state, slot, notice="n"))
+        if recorded == "registry":
+            await _queued_on(mgr._lock)
+            record()
+        mgr._lock.release()
+        return await reload, provider
+
+    outcome, provider = asyncio.run(run())
+    assert outcome == reloads.BUSY and mgr.has_session(key)
+    provider.shutdown.assert_not_awaited()
+    assert bt.STORE.running("sid-a") and not reloads.is_owed(state, slot)
+    assert bool(reached) == (recorded not in ("first look", "reload:pre_reset"))
+
+
+def test_issue_56763_only_the_host_s_payer_asks_the_reload_for_a_refusal():
+    """Every other caller of ``reload_slot_session`` leaves ``refuse_if`` out: its
+    reset is called as before."""
+    import ast
+    from pathlib import Path
+
+    asks = sorted(
+        (path.name, any(k.arg == "refuse_if" for k in node.keywords))
+        for path in Path(chat_handlers.__file__).parents[1].rglob("*.py")
+        if "reload_slot_session(" in (text := path.read_text(encoding="utf-8"))
+        for node in ast.walk(ast.parse(text))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "reload_slot_session"
+    )
+    assert len(asks) == 6  # crew update, tab menu, repair, session control, two worker reloads
+    assert [name for name, passed in asks if passed] == ["crewmate_worker_reload.py"]

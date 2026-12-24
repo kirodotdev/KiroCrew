@@ -153,9 +153,10 @@ async def reload_if_idle(
 async def reload_unless_held(state: Any, slot: Any, *, notice: str) -> str:
     """:func:`reload_if_idle` for a reload nobody asked for now, by a caller that
     keeps its own account of what it owes: a chat a background job holds (a running
-    job, or its wake still to come) is :data:`BUSY` too, asked again inside the
-    reset's locks, as is one whose reload or switch is under way. Nothing is marked
-    owed here, so no turn end runs this reload over a job. Never raises.
+    job, or its wake still to come) is :data:`BUSY` too, read again in the reload's
+    two locks and in the lock hold of the session pop itself, as is one whose reload
+    or switch is under way. Nothing is marked owed here, so no turn end runs this
+    reload over a job. Never raises.
     """
     from kiro_crew.dashboard.background_tasks import jobs_held
     from kiro_crew.dashboard.chat_handlers import reload_slot_session
@@ -163,15 +164,14 @@ async def reload_unless_held(state: Any, slot: Any, *, notice: str) -> str:
 
     key = getattr(slot, "key", "")
 
-    def busy(session_key: str) -> bool:
-        held = jobs_held(state.sessions.get_provider(session_key))
-        return held or _is_busy(state, slot, session_key)
+    def held(session_key: str) -> bool:
+        return jobs_held(state.sessions.get_provider(session_key))
 
     try:
         if state._slots.get(key) is not slot:
             return GONE
         session_key = effective_session_key(slot)
-        if slot._lock.locked() or busy(session_key):
+        if slot._lock.locked() or held(session_key) or _is_busy(state, slot, session_key):
             return BUSY
         if state.sessions.get_provider(session_key) is None:
             return NOT_RUNNING
@@ -181,7 +181,8 @@ async def reload_unless_held(state: Any, slot: Any, *, notice: str) -> str:
             key,
             still_ours=lambda _after: state._slots.get(key) is slot,
             denied=lambda _session_key: None,
-            busy=busy,
+            busy=lambda sk: held(sk) or _is_busy(state, slot, sk),
+            refuse_if=held,
             notice=notice,
         )
     except Exception:  # noqa: BLE001 - a missed reload leaves the next spawn to read it

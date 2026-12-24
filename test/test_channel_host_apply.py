@@ -115,6 +115,9 @@ async def _running_host(
             async def wait() -> None:
                 if name in down:
                     await came_up.setdefault(name, asyncio.Event()).wait()
+                else:  # set: a real wait returns at once, so a loop on it would spin
+                    spins.append(name)
+                    await asyncio.sleep(0)
 
             ready = SimpleNamespace(is_set=lambda: name not in down, wait=wait)
             proc = SimpleNamespace(returncode=1 if name in exited else None)
@@ -124,6 +127,8 @@ async def _running_host(
     down: set[str] = set()
     exited: set[str] = set()
     denied: set[str] = set()
+    #: Each wait on a server's ready flag while it was set.
+    spins: list[str] = []
     #: Per down server name, set when a test's ``up`` brings it back.
     came_up: dict[str, asyncio.Event] = {}
 
@@ -171,6 +176,7 @@ async def _running_host(
             policy=policy,
             save=lambda new: saved.update(cfg=_cfg(new)),
             up=up,
+            spins=spins,
         )
     finally:
         release.set()
@@ -593,7 +599,7 @@ class TestApplyConfig:
             assert asked == (["dashboard:chat-Momo"] if down_again else [])
 
     @pytest.mark.asyncio
-    async def test_issue_56763_a_server_that_comes_up_during_another_chat_s_reload_is_paid_too(
+    async def test_issue_56763_a_server_that_comes_up_during_a_reload_that_fails_is_paid_too(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         asked: list[str] = []
@@ -603,6 +609,8 @@ class TestApplyConfig:
             began.set()
             await await_until(may_end, timeout=FALLBACK_TIMEOUT_SECS, what="the reload's release")
             asked.append(session_key)
+            if session_key == "dashboard:chat-Momo":
+                raise OSError("the chat could not be reloaded")
             return boot.PAID
 
         monkeypatch.setattr(boot, "_reload_unheld", pay)
@@ -614,36 +622,12 @@ class TestApplyConfig:
             await boot.apply_config()
             h.up("slack-momo")
             await await_until(began, timeout=FALLBACK_TIMEOUT_SECS, what="a chat reload to begin")
-            # Scout's server comes up while Momo's chat reloads.
+            # Scout's server comes up while Momo's chat reloads, and that reload
+            # fails: the payer goes on and pays Scout in the same pass.
             h.up("slack-scout")
             may_end.set()
             await _paid_up()
             assert asked == ["dashboard:chat-Momo", "dashboard:chat-Scout"]
-
-    @pytest.mark.asyncio
-    async def test_issue_56763_a_chat_reload_that_fails_does_not_end_the_payer(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        asked: list[str] = []
-
-        async def pay(orch: Any, session_key: str, also: Any) -> str:
-            if session_key == "dashboard:chat-Momo":
-                raise OSError("the chat could not be reloaded")
-            asked.append(session_key)
-            return boot.PAID
-
-        monkeypatch.setattr(boot, "_reload_unheld", pay)
-        scout = _entry([OWNER])
-        scout["bots"]["momo"]["bot"] = "Scout"
-        async with _running_host(monkeypatch, tmp_path, {}) as h:
-            h.down.update({"slack-momo", "slack-scout"})
-            h.save({"slack-momo": _entry([OWNER]), "slack-scout": scout})
-            await boot.apply_config()
-            # Momo's reload fails when its server comes up; Scout's is still paid.
-            h.up("slack-momo")
-            h.up("slack-scout")
-            await _paid_up()
-            assert asked == ["dashboard:chat-Scout"]
 
     @pytest.mark.asyncio
     async def test_issue_56763_a_server_marked_ready_whose_child_exited_is_waited_for(
@@ -667,7 +651,7 @@ class TestApplyConfig:
             # Momo's next start listens: its reload is paid with no apply.
             h.exited.clear()
             await _paid_up()
-            assert asked == ["dashboard:chat-Scout", "dashboard:chat-Momo"]
+            assert asked == ["dashboard:chat-Scout", "dashboard:chat-Momo"] and not h.spins
 
     @pytest.mark.asyncio
     async def test_issue_56763_a_host_stop_lets_a_reload_its_payer_began_end(

@@ -64,7 +64,6 @@ _listens: Callable[[str], bool] | None = None
 APPLY_WAIT_SECS = 35.0
 #: How often the payer of an owed chat reload asks again about a chat that is busy.
 PAY_RETRY_SECS = 2.0
-#: What :func:`_reload_unheld` answers.
 PAID, BUSY = "paid", "busy"
 #: Its reloads under way, kept so that one whose payer was cancelled still ends.
 _reloads: set[asyncio.Future[str]] = set()
@@ -195,8 +194,7 @@ async def _reload_chat(orch: Any, session_key: str) -> None:
 async def _reload_unheld(orch: Any, session_key: str, also: Callable[[], None]) -> str:
     """Reload the open chat *session_key* for a reload the host owes it and nobody
     asked for now (``settle``). Unlike :func:`_reload_chat` it never reloads a chat a
-    background job holds, and never leaves the reload to the chat's turn end, whose
-    retry asks about no job.
+    background job holds, and never leaves the reload to the chat's turn end.
     :data:`PAID` once the chat runs on its spec, or has no agent process to reload.
     :data:`BUSY`, ask again: a turn, a queued message, a background job or a reload
     under way keeps the chat, or it owes another caller's reload, which mounts this

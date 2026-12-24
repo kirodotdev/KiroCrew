@@ -578,9 +578,6 @@ def test_a_retry_whose_reload_fails_leaves_it_owed_with_what_it_was_asked(reload
     assert getattr(state, reload_mod.OWED_ATTR) == {"w1": ("n", asked)}
 
 
-JOBS_HELD = "kiro_crew.dashboard.background_tasks.jobs_held"
-
-
 @pytest.mark.parametrize("caller", ["direct", "workers", "turn end", "apply", "app tools"])
 def test_issue_56763_a_reload_that_was_asked_for_does_not_wait_for_a_background_job(
     reloads, monkeypatch, caller
@@ -588,7 +585,7 @@ def test_issue_56763_a_reload_that_was_asked_for_does_not_wait_for_a_background_
     from kiro_crew import bot_chat_app_tools as tools
     from kiro_crew.channel_host import boot
 
-    monkeypatch.setattr(JOBS_HELD, lambda provider: True)
+    monkeypatch.setattr("kiro_crew.dashboard.background_tasks.jobs_held", lambda provider: True)
     state = _state("w1")
     slot = state._slots["w1"]
     state.get_slot = lambda key: slot
@@ -614,22 +611,15 @@ def test_issue_56763_a_reload_that_was_asked_for_does_not_wait_for_a_background_
     assert reloads == [("w1", slot)] and not reload_mod.is_owed(state, slot)
 
 
-def test_issue_56763_the_host_s_payer_leaves_a_chat_a_background_job_holds(reloads, monkeypatch):
-    # Held, held, free at the first look and held inside the reset's locks, free.
-    held = [True, True, False, True, False, False]
-    monkeypatch.setattr(JOBS_HELD, lambda provider: held.pop(0))
+def test_issue_56763_the_host_s_payer_leaves_a_chat_whose_reload_is_under_way(reloads):
     state = _state("w1")
     slot = state._slots["w1"]
 
     async def ask():
-        asked = [await reload_mod.reload_unless_held(state, slot, notice="n") for _ in range(3)]
-        async with slot._lock:  # another reload, or a switch, is under way
-            asked.append(await reload_mod.reload_unless_held(state, slot, notice="n"))
-        assert asked == [reload_mod.BUSY] * 4
-        assert reloads == [] and not reload_mod.is_owed(state, slot)
-        return await reload_mod.reload_unless_held(state, slot, notice="n")
+        async with slot._lock:  # another reload, or a switch, holds the chat
+            return await reload_mod.reload_unless_held(state, slot, notice="n")
 
-    assert asyncio.run(ask()) == reload_mod.RELOADED and reloads == [("w1", slot)]
+    assert asyncio.run(ask()) == reload_mod.BUSY and reloads == []
 
 
 def test_issue_56763_the_host_s_payer_rides_a_reload_the_chat_owes_another_caller(reloads):
@@ -645,19 +635,23 @@ def test_issue_56763_the_host_s_payer_rides_a_reload_the_chat_owes_another_calle
     def also() -> None:
         ran.append("host")
 
+    async def turn_ends():
+        reload_mod.note_turn_end(state, slot)
+        await asyncio.wait_for(asyncio.gather(*state._crewmate_reload_tasks), FALLBACK_TIMEOUT_SECS)
+
     async def run():
+        orch = SimpleNamespace(dashboard_state=state)
         await reload_mod.reload_if_idle(
             state, slot, notice="first", on_reloaded=lambda: ran.append("first")
         )
-        for _ in range(2):  # asked twice, added once
-            asked = await boot._reload_unheld(
-                SimpleNamespace(dashboard_state=state), "dashboard:w1", also
-            )
-            assert asked == boot.BUSY and reloads == []
-        assert reload_mod._owed(state)["w1"][0] == "first"
+        assert await boot._reload_unheld(orch, "dashboard:w1", also) == boot.BUSY
+        # That reload's turn-end tries run out while the chat is busy. Idle after,
+        # it stays owed to the slot's next turn end, and the payer's rides it still.
+        await turn_ends()
         provider.busy = False
-        reload_mod.note_turn_end(state, slot)
-        await asyncio.wait_for(asyncio.gather(*state._crewmate_reload_tasks), FALLBACK_TIMEOUT_SECS)
+        assert await boot._reload_unheld(orch, "dashboard:w1", also) == boot.BUSY
+        assert reloads == [] and reload_mod._owed(state)["w1"][0] == "first"
+        await turn_ends()
 
     asyncio.run(run())
     assert ran == ["first", "host"] and reloads == [("w1", slot)]

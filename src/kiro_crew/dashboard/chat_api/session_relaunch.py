@@ -136,6 +136,7 @@ async def reload_slot_session(
     notice: str,
     after_reset_in_lock: Callable[[str], Awaitable[None]] | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    refuse_if: Callable[[str], bool] | None = None,
 ) -> web.Response:
     """Tear down *slot*'s agent process and re-arm its resume spawn.
 
@@ -163,6 +164,8 @@ async def reload_slot_session(
       returned as-is.
     * ``busy(session_key)`` -- the fast-path busy probe, refusing with
       ``turn_in_flight``.
+    * ``refuse_if(session_key)`` -- optional: busy-ness the reset cannot see, read
+      in its pop's lock hold; true declines that reset. Passed on only when set.
 
     Refused with 409 while a turn is in flight (killing an in-flight ACP
     process orphans the streaming prompt: resume refusals, empty responses)
@@ -261,6 +264,7 @@ async def reload_slot_session(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
         teardown_incomplete = False
+        declines = {} if refuse_if is None else {"refuse_if": lambda: refuse_if(session_key)}
 
         async def _reset() -> bool:
             # SessionManager.reset pops the session before its shutdown can
@@ -273,7 +277,9 @@ async def reload_slot_session(
             nonlocal teardown_incomplete
             prior_provider = state.sessions.get_provider(session_key)
             try:
-                return await _reset_slot_session(state, slot, session_key, skip_if_busy=True)
+                return await _reset_slot_session(
+                    state, slot, session_key, skip_if_busy=True, **declines
+                )
             except Exception:
                 if (
                     prior_provider is not None
