@@ -434,7 +434,7 @@ class TestWorkflowCall:
                 "META = {'name': 'one', 'description': 'one step'}\n"
                 "async def workflow(ctx):\n    return await ctx.agent('p')\n"
             )
-            runner = WorkflowRunner(agent_fn=fn, timeout_secs=ceiling)
+            runner = WorkflowRunner(agent_fn=fn, timeout_secs=ceiling)  # flake-ok: never waited
             run = asyncio.ensure_future(runner.run(source, run_id="wf", now="n"))
             row = workflow_task_id("wf", 1)
             await async_wait_until(
