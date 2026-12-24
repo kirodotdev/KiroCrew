@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from kiro_crew import git_coord
+from kiro_crew.chat_names import ClearedName
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
@@ -105,7 +106,7 @@ async def _open_result_slot(state: DashboardState, task_id: str, execution):
     session_key = task_review_session_key(task_id, token)
     await asyncio.to_thread(bind_session_execution, session_key, execution)
     slot = state.get_or_create_slot(
-        f"{TASK_REVIEW_SLOT_PREFIX}{token}",
+        ClearedName(f"{TASK_REVIEW_SLOT_PREFIX}{token}"),
         linked_session_key=session_key,
         memory_mode=execution.memory_mode,
     )

@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from kiro_crew import chat_names
 from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
@@ -1507,6 +1508,8 @@ class SlotRegistry:
 
         if name and name.casefold().startswith("member-") and mode != "member":
             raise ValueError("member thread slots are created only via the member thread endpoint")
+        if name and mode != "member" and chat_names.makes_no_chat(requested_name):
+            raise ValueError(chat_names.audited("chat_slot_create"))
 
         minted_new = not name
         if not name:
