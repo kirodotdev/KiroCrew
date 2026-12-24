@@ -14237,6 +14237,8 @@
       "saved_switched_off": "Ce hook sera enregistré désactivé — rien ne déclenche encore ce déclencheur.",
       "no_matcher_for_trigger": "Aucun filtre : ce déclencheur n'a aucune donnée d'événement à filtrer.",
       "saved_switched_off_never": "Ce hook sera enregistré désactivé — ce déclencheur ne se déclenche jamais seul.",
+      "changed_elsewhere_refused": "Copie tes modifications, appuie sur Annuler, puis rouvre le hook. Il a été modifié ailleurs depuis que tu l’as ouvert, et rien n’a été enregistré.",
+      "deleted_elsewhere_refused": "Copie tes modifications, puis appuie sur Annuler. Ce hook a été supprimé ailleurs, et rien n’a été enregistré.",
       "on_but_nothing_fires": "Activé, mais rien ne déclenche encore ce déclencheur.",
       "via_test": "exécuté via Tester",
       "skills_only_for_prompt_hooks": "Les compétences ne se chargent que sur les hooks UserPromptSubmit ou AgentSpawn qui n'exécutent aucune commande.",

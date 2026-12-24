@@ -14673,6 +14673,8 @@
       "save": "Kaydet",
       "saved_switched_off": "Bu kanca kapalı olarak kaydedilecek — henüz hiçbir şey bu tetikleyiciyi tetiklemiyor.",
       "saved_switched_off_never": "Bu kanca kapalı olarak kaydedilecek — bu tetikleyici kendiliğinden hiç tetiklenmez.",
+      "changed_elsewhere_refused": "Düzenlemelerinizi kopyalayın, İptal düğmesine basın, ardından kancayı yeniden açın. Siz açtıktan sonra başka bir yerde değiştirildi ve hiçbir şey kaydedilmedi.",
+      "deleted_elsewhere_refused": "Düzenlemelerinizi kopyalayın, ardından İptal düğmesine basın. Bu kanca başka bir yerde silindi ve hiçbir şey kaydedilmedi.",
       "scope_all_chats": "Tüm sohbetler",
       "scope_bot": "Bot",
       "scope_bot_deleted": "Botu silindiği için bu kanca çalışmıyor. Başka bir bot veya klasör seçin.",

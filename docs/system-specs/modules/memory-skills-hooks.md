@@ -11897,10 +11897,18 @@ on Save, sends `PUT /api/hooks/{id}` only the fields that differ from it;
 or an agent changed the hook leaves the fields it never touched (command, matcher,
 timeout, skills, scope) as they are now. A Save that changes nothing sends no request
 and closes the form; the create form sends every field. An event, its matcher and
-its matcher mode travel together, as do the scope's bot and folder: when one changed,
-its group is sent, so a stale tab cannot pair its value with another tab's. The form
-is held while an update is in flight. Two tabs that change the same field still keep
-the last save: the update carries no revision.
+its matcher mode travel together, and so do the scope's bot and folder: when one
+changed, its whole group is sent, so a stale tab cannot pair its value with another
+tab's and two tabs cannot clear one scope field each into every chat. A Save that
+sends a group rereads the hook first and is refused, draft kept, if any field it sends
+moved since the form opened, or if the hook was deleted (its row leaves the list, and
+the form stays open on the draft until closed); after a refusal Save stays off and
+the notice stays up until the form closes, since a second Save would be refused again; the page's list takes that hook from
+the reread, and a reread that lands after Cancel is dropped. A change landing between that reread and the update still goes
+through, leaving one editor's whole group, as a full save does.
+Each hook's update is held and reported on its own, so another hook's Save hides
+none, and closing one hook's failure leaves the next on screen. Two tabs that
+change the same field still keep the last save: the update carries no revision.
 
 ### `safe_read_file(path: str, *, canonical_gate: bool = False) -> str`
 

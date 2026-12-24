@@ -14237,6 +14237,8 @@
       "saved_switched_off": "Questo hook verrà salvato disattivato: ancora nulla attiva questo attivatore.",
       "no_matcher_for_trigger": "Nessun filtro: questo attivatore non ha dati di evento da filtrare.",
       "saved_switched_off_never": "Questo hook verrà salvato disattivato: questo attivatore non si attiva mai da solo.",
+      "changed_elsewhere_refused": "Copia le tue modifiche, premi Annulla, poi riapri l’hook. È stato modificato altrove dopo che l’hai aperto, e non è stato salvato nulla.",
+      "deleted_elsewhere_refused": "Copia le tue modifiche, poi premi Annulla. Questo hook è stato eliminato altrove e non è stato salvato nulla.",
       "on_but_nothing_fires": "Attivo, ma ancora nulla attiva questo attivatore.",
       "via_test": "eseguito tramite Test",
       "skills_only_for_prompt_hooks": "Le competenze si caricano solo sugli hook UserPromptSubmit o AgentSpawn che non eseguono alcun comando.",

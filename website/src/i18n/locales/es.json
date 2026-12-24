@@ -14237,6 +14237,8 @@
       "saved_switched_off": "Este hook se guardará desactivado: todavía nada activa este disparador.",
       "no_matcher_for_trigger": "Sin filtro: este disparador no tiene datos de evento que filtrar.",
       "saved_switched_off_never": "Este hook se guardará desactivado: este disparador nunca se activa por su cuenta.",
+      "changed_elsewhere_refused": "Copia tus cambios, pulsa Cancelar y luego vuelve a abrir el hook. Se cambió en otro lugar después de que lo abriste, y no se guardó nada.",
+      "deleted_elsewhere_refused": "Copia tus cambios y luego pulsa Cancelar. Este hook se eliminó en otro lugar y no se guardó nada.",
       "on_but_nothing_fires": "Activado, pero todavía nada activa este disparador.",
       "via_test": "ejecutado mediante Probar",
       "skills_only_for_prompt_hooks": "Las habilidades solo se cargan en hooks de UserPromptSubmit o AgentSpawn que no ejecutan ningún comando.",

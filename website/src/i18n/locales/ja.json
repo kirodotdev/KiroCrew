@@ -13557,6 +13557,8 @@
       "saved_switched_off": "このフックはオフの状態で保存されます。このトリガーはまだ何も実行しません。",
       "no_matcher_for_trigger": "フィルターなし: このトリガーには絞り込めるイベントデータがありません。",
       "saved_switched_off_never": "このフックはオフの状態で保存されます。このトリガーは自動では実行されません。",
+      "changed_elsewhere_refused": "編集内容をコピーし、キャンセルを押してから、フックをもう一度開いてください。開いた後に別の場所で変更されたため、何も保存されていません。",
+      "deleted_elsewhere_refused": "編集内容をコピーしてから、キャンセルを押してください。このフックは別の場所で削除されたため、何も保存されていません。",
       "on_but_nothing_fires": "オンですが、このトリガーはまだ何も実行しません。",
       "via_test": "テストから実行",
       "skills_only_for_prompt_hooks": "スキルは、コマンドを実行しない UserPromptSubmit または AgentSpawn のフックでのみ読み込まれます。",

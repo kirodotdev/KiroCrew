@@ -13557,6 +13557,8 @@
       "saved_switched_off": "이 훅은 꺼진 상태로 저장됩니다. 이 트리거는 아직 아무것도 실행하지 않습니다.",
       "no_matcher_for_trigger": "필터 없음: 이 트리거에는 걸러낼 이벤트 데이터가 없습니다.",
       "saved_switched_off_never": "이 훅은 꺼진 상태로 저장됩니다. 이 트리거는 스스로 실행되지 않습니다.",
+      "changed_elsewhere_refused": "편집한 내용을 복사하고 취소를 누른 다음 훅을 다시 여세요. 연 후 다른 곳에서 변경되어 아무것도 저장되지 않았습니다.",
+      "deleted_elsewhere_refused": "편집한 내용을 복사한 다음 취소를 누르세요. 이 훅은 다른 곳에서 삭제되었으며, 아무것도 저장되지 않았습니다.",
       "on_but_nothing_fires": "켜져 있지만 이 트리거는 아직 아무것도 실행하지 않습니다.",
       "via_test": "테스트로 실행됨",
       "skills_only_for_prompt_hooks": "스킬은 명령을 실행하지 않는 UserPromptSubmit 또는 AgentSpawn 훅에서만 불러옵니다.",
