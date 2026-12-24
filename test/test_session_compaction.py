@@ -26,7 +26,7 @@ from kiro_crew.agent_sdk.backend_identity import ACP_BACKEND_CLAUDE
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.session import SessionManager
 from kiro_crew.session_map import COMPACTED_FLAG, SessionMap
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, until_parked
 
 #: What a claude session's provider reports: it keeps its native session across
 #: ``/compact``, so ``_compact_session`` takes the in-place arm.
@@ -1075,18 +1075,19 @@ class TestCompactFailureCooldown:
 
 
 class TestCompactTimeout:
-    """provider.compact() must be wrapped in a timeout so a stuck compact
-    cannot hold session.semaphore forever and block concurrent gets."""
+    """A ``session.compact_wait_secs`` a person set limits a claude ``/compact`` itself,
+    never the wait behind a live turn."""
 
     @pytest.mark.asyncio
     async def test_compact_timeout_sets_cooldown_and_fires_failure(self, cfg):
+        cfg.session.compact_wait_secs = 0.05
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
         provider, _, _ = await mgr.get_or_create("k1")
         mgr.release("k1")
 
         async def _hang(*_a, **_kw):
-            # flake-ok: stand-in compact that outlasts the patched 0.05 s budget; wait_for cancels it at that deadline so the test never waits 10 s; moved verbatim
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- stand-in compact that the patched 0.05 s budget cancels so the test never waits the full 10 s
+            # flake-ok: stand-in compact that outlasts the configured 0.05 s limit; wait_for cancels it at that deadline so the test never waits 10 s; moved verbatim
+            # nosemgrep: kirocrew.test-sleep-as-barrier -- stand-in compact that the configured 0.05 s limit cancels so the test never waits the full 10 s
             await asyncio.sleep(10.0)
 
         provider.compact = _hang
@@ -1097,13 +1098,7 @@ class TestCompactTimeout:
 
         mgr.set_compact_callback(cb)
 
-        with (
-            patch.object(provider, "capabilities", CLAUDE_CAPABILITIES),
-            # Only the outer cap is scaled — see _COMPACT_RESULT_WAIT_FLOOR_SECS
-            # note above if the inner wait must time out quickly.
-            # flake-ok: the 0.05 s budget is meant to expire: the stand-in compact sleeps 10 s so the timeout arm runs on any host; moved verbatim
-            patch("kiro_crew.session.COMPACT_WAIT_TIMEOUT_SECS", 0.05),
-        ):
+        with patch.object(provider, "capabilities", CLAUDE_CAPABILITIES):
             await mgr._compact_session("k1", 92.0)
 
         # flake-ok: the timed-out compaction arms the cooldown at monotonic plus 60 s and the real clock is read right after; only a 60 s stall flips it; moved verbatim
@@ -1118,23 +1113,26 @@ class TestCompactTimeout:
         await mgr.close_all()
 
     @pytest.mark.asyncio
-    async def test_compact_timeout_parked_on_turn_arms_no_reinjection(self, cfg):
-        """A budget spent waiting behind a live turn sent no /compact, so it arms nothing."""
+    async def test_the_limit_does_not_count_the_wait_behind_a_live_turn(self, cfg):
+        """The turn outlasts the limit, and the compaction still runs when it ends."""
+        cfg.session.compact_wait_secs = 0.05
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
         provider, _, _ = await mgr.get_or_create("k1")
         provider.compact = AsyncMock()
+        permit = mgr._sessions["k1"].semaphore
 
-        with (
-            patch.object(provider, "capabilities", CLAUDE_CAPABILITIES),
-            # flake-ok: the 0.05 s budget is meant to expire: the held turn is released only after it, so the timeout arm runs on any host
-            patch("kiro_crew.session.COMPACT_WAIT_TIMEOUT_SECS", 0.05),
-        ):
-            await mgr._compact_session("k1", 92.0)
+        with patch.object(provider, "capabilities", CLAUDE_CAPABILITIES):
+            task = asyncio.ensure_future(mgr._compact_session("k1", 92.0))
+            await until_parked(permit)
+            queued_at = time.monotonic()
+            await async_wait_until(lambda: time.monotonic() - queued_at > 0.2)
+            assert not task.done()
+            provider.compact.assert_not_awaited()
+            mgr.release("k1")
+            assert await await_until(task, what="the queued compaction") == "ok"
 
-        provider.compact.assert_not_awaited()
-        assert mgr.consume_needs_reinjection("k1") is False
-        assert mgr._session_map.get_flag("k1", COMPACTED_FLAG) is not True
-        mgr.release("k1")
+        provider.compact.assert_awaited_once()
+        assert mgr._compact_cooldown_until.get("k1") is None
         await mgr.close_all()
 
 

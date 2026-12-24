@@ -17905,7 +17905,7 @@
         "failed_to_clear_agent_effort_pin": "Não foi possível remover o esforço de raciocínio fixado do agente ({{error}}). Tente novamente.",
         "failed_to_clear_agent_effort_pin_no_reason": "Não foi possível remover o esforço de raciocínio fixado do agente. Tente novamente.",
         "compaction_wait_budget": "Tempo máximo da compactação (segundos)",
-        "compaction_wait_budget_hint": "Duração máxima de uma compactação: 0 para o padrão (300 s), ou 60 a 3.600 s. Depois disso, a sessão reinicia ou a compactação manual expira.",
+        "compaction_wait_budget_hint": "Duração máxima de uma compactação: 0 para o padrão, ou 60 a 3.600 s. Depois disso, a sessão reinicia ou a compactação manual expira.",
         "compaction_wait_budget_clamped": "{{stored}} salvo. {{requested}} está fora do intervalo permitido ({{min}} a {{max}}).",
         "idle_compaction": "Compactar chats inativos antes de o cache expirar",
         "idle_compaction_description": "Resume um chat longo inativo para que sua próxima mensagem custe menos. Cada resumo custa cerca de uma ou duas respostas, mesmo que você não volte.",

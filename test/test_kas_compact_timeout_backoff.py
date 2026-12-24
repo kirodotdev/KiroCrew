@@ -271,3 +271,20 @@ class TestOtherBackendsUnchanged:
         limit = kas_budget.KAS_COMPACT_ENGINE_LIMIT_SECS
         assert kas_budget.failed_by_timeout(kas, limit - 1) is False
         assert kas_budget.failed_by_timeout(kas, limit) is True
+
+
+@pytest.mark.parametrize("ran_out_of_time", [False, True], ids=["failed", "timed-out"])
+@pytest.mark.asyncio
+async def test_only_a_failure_that_is_not_a_timeout_is_retried_after_the_cooldown(
+    cfg, monkeypatch, ran_out_of_time
+):
+    """A timeout holds the next attempt far longer than the cooldown, so it arms none."""
+    monkeypatch.setattr(
+        "kiro_crew.session_compaction.failed_by_timeout", lambda *_a: ran_out_of_time
+    )
+    kas = _Kas(pct=92.0)
+    kas.statuses = ["failed"]
+    async with _managed(cfg, kas) as mgr:
+        await _live(mgr)
+        assert await mgr.compact_if_needed(KEY) == "failed"
+        assert mgr._compaction.retry.pending(KEY) is not ran_out_of_time

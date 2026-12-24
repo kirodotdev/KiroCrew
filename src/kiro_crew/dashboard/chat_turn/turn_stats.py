@@ -83,6 +83,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.tool_rows import _MAX_TCID_SOURCES
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _report_consumed, _wt_collect
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
+    from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import _turn_full_reply_text
 
 
@@ -1293,33 +1294,63 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     return _Flow.BREAK
 
 
-async def _turn_context_usage(turn: _ChatTurn) -> None:
-    """The turn's context usage and prompt stats, and its landed verdict (``record_success``, ``_turn_landed``)."""
+def _check_context_threshold(turn: _ChatTurn) -> None:
+    """Hand the turn's context reading to the compaction threshold, once per turn."""
     from kiro_crew.dashboard import responsive_chat
 
+    turn._context_checked = True
+    # An interrupted owner can otherwise queue /compact ahead of the human
+    # answer on the same permit. The protected answering turn checks again.
+    if (
+        turn._responsive_turn.owner is turn._responsive_owner
+        and turn._responsive_turn.interrupted
+        and responsive_chat.first_priority_id(turn.slot) is not None
+    ):
+        turn.state.sessions.check_context_usage(
+            turn.session_key, turn.client, defer_compaction=True
+        )
+    else:
+        turn.state.sessions.check_context_usage(turn.session_key, turn.client)
+
+
+def _check_context_of_a_cut_turn(turn: _ChatTurn) -> None:
+    """The threshold check of a turn that ended before :func:`_turn_context_usage`.
+
+    An error, a stall or a cancel leaves the turn body early, and the context it filled
+    stays in the session. Called with the permit still held, as the ordinary check is,
+    so the compaction runs ahead of the next message. Skipped when nothing is left to
+    compact (the session was reset, replaced or closed, or its process died), and when
+    a message is already queued: the turn that runs it checks at its own end, and a
+    recovery must not wait behind a summary. Never raises: the permit's release follows.
+    """
+    if turn._context_checked or not turn._acquired or turn.slot.is_closing:
+        return
+    if turn.needs_session_reset or turn.needs_conversation_discard or turn.slot._queue:
+        return
+    try:
+        if _gateway_shutdown_requested(turn.state):
+            return
+        if turn.state.sessions.get_provider(turn.session_key) is not turn.client:
+            return
+        if turn.client.is_process_alive():
+            _check_context_threshold(turn)
+    except Exception:
+        logger.warning("Context check after a cut turn failed", exc_info=True)
+
+
+async def _turn_context_usage(turn: _ChatTurn) -> None:
+    """The turn's context usage and prompt stats, and its landed verdict (``record_success``, ``_turn_landed``)."""
     _escalation = turn._escalation
-    _responsive_owner = turn._responsive_owner
-    _responsive_turn = turn._responsive_turn
     client = turn.client
     session_key = turn.session_key
     slot = turn.slot
     state = turn.state
-    # An interrupted owner can otherwise queue /compact ahead of the human
-    # answer on the same permit. The protected answering turn checks again.
-    _defer_compaction = (
-        _responsive_turn.owner is _responsive_owner
-        and _responsive_turn.interrupted
-        and responsive_chat.first_priority_id(slot) is not None
-    )
     # A KAS chat background compaction covers starts its summary here, past its
     # start line, while the chat keeps working (background_compaction). Before the
     # threshold check, so a chat this hands back to today's compaction (a private
     # chat) is compacted by that check at this same turn end.
     _start_background_summary(state, slot, session_key, client)
-    if _defer_compaction:
-        state.sessions.check_context_usage(session_key, client, defer_compaction=True)
-    else:
-        state.sessions.check_context_usage(session_key, client)
+    _check_context_threshold(turn)
     pct = client.context_usage_pct()
     state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
     if turn._turn_lands and not getattr(turn, "_recovering_provider_artifact", False):

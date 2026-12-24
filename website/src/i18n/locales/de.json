@@ -17460,7 +17460,7 @@
         "failed_to_clear_agent_effort_pin": "Angehefteter Denkaufwand des Agenten konnte nicht entfernt werden ({{error}}). Versuch es erneut.",
         "failed_to_clear_agent_effort_pin_no_reason": "Angehefteter Denkaufwand des Agenten konnte nicht entfernt werden. Versuch es erneut.",
         "compaction_wait_budget": "Zeitlimit für Verdichtung (Sekunden)",
-        "compaction_wait_budget_hint": "Höchstdauer einer Komprimierung: 0 für den Standard (300 s) oder 60 bis 3.600 s. Danach startet die Sitzung neu oder eine manuelle Komprimierung läuft ab.",
+        "compaction_wait_budget_hint": "Höchstdauer einer Komprimierung: 0 für den Standard oder 60 bis 3.600 s. Danach startet die Sitzung neu oder eine manuelle Komprimierung läuft ab.",
         "compaction_wait_budget_clamped": "{{stored}} gespeichert. {{requested}} liegt außerhalb des zulässigen Bereichs ({{min}} bis {{max}}).",
         "idle_compaction": "Inaktive Chats vor Ablauf des Caches verdichten",
         "idle_compaction_description": "Fasst einen langen, ruhenden Chat zusammen, damit deine nächste Nachricht weniger kostet. Jede Zusammenfassung kostet etwa eine oder zwei Antworten, auch wenn du nie zurückkehrst.",

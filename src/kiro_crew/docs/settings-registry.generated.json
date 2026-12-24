@@ -899,7 +899,7 @@
       "label": "Compaction Time Limit (seconds)",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Asession.compact_wait_secs",
-      "hint": "Longest a compaction may run: 0 for the default (300 s), or 60 to 3,600 s. Past it, the session restarts or a manual compaction times out.",
+      "hint": "Longest a compaction may run: 0 for the default, or 60 to 3,600 s. Past it, the session restarts or a manual compaction times out.",
       "configKey": "session.compact_wait_secs",
       "guidable": true
     },

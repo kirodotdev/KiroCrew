@@ -17015,7 +17015,7 @@
         "failed_to_clear_agent_effort_pin": "无法清除代理已置顶的推理强度（{{error}}）。请重试。",
         "failed_to_clear_agent_effort_pin_no_reason": "无法清除代理已置顶的推理强度。请重试。",
         "compaction_wait_budget": "压缩时间上限（秒）",
-        "compaction_wait_budget_hint": "一次压缩最长运行时间：0 表示默认（300 秒），或 60 到 3,600 秒。超时后会话重启，或手动压缩报告超时。",
+        "compaction_wait_budget_hint": "一次压缩最长运行时间：0 表示默认，或 60 到 3,600 秒。超时后会话重启，或手动压缩报告超时。",
         "compaction_wait_budget_clamped": "已保存 {{stored}}。{{requested}} 超出允许范围（{{min}} 到 {{max}}）。",
         "idle_compaction": "在缓存过期前压缩空闲聊天",
         "idle_compaction_description": "为长时间闲置的长聊天生成摘要，让你的下一条消息更便宜。每次摘要约花费一到两次回复的费用，即使你不再回来。",

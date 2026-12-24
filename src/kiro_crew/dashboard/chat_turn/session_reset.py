@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.tool_rows import _note_turn_tool_rows
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
+    from kiro_crew.dashboard.chat_turn.turn_stats import _check_context_of_a_cut_turn
 
 # Retry cadence for a deferred project-change reset or conversation discard
 # whose consume DECLINED (busy channel turn, attached children, a pending
@@ -802,6 +803,7 @@ async def _turn_release_session(turn: _ChatTurn) -> None:
     finally:
         # A cancel landing before the renewal timer's stop above skipped it.
         _cancel_mirror_stream_renewal(turn)
+        _check_context_of_a_cut_turn(turn)  # never raises
         if _acquired:
             # A successful reset() above already popped the key under its
             # own lock, so this is a no-op on that path (the popped

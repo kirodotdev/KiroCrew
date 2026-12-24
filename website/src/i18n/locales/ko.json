@@ -17015,7 +17015,7 @@
         "failed_to_clear_agent_effort_pin": "에이전트의 고정 추론 강도를 해제할 수 없습니다 ({{error}}). 다시 시도하세요.",
         "failed_to_clear_agent_effort_pin_no_reason": "에이전트의 고정 추론 강도를 해제할 수 없습니다. 다시 시도하세요.",
         "compaction_wait_budget": "압축 시간 제한(초)",
-        "compaction_wait_budget_hint": "압축의 최대 실행 시간입니다. 0이면 기본값(300초), 또는 60~3,600초. 넘으면 세션이 다시 시작되거나 수동 압축이 시간 초과됩니다.",
+        "compaction_wait_budget_hint": "압축의 최대 실행 시간입니다. 0이면 기본값, 또는 60~3,600초. 넘으면 세션이 다시 시작되거나 수동 압축이 시간 초과됩니다.",
         "compaction_wait_budget_clamped": "{{stored}}(으)로 저장했습니다. {{requested}}은(는) 허용 범위({{min}}~{{max}})를 벗어납니다.",
         "idle_compaction": "캐시 만료 전에 유휴 채팅 압축",
         "idle_compaction_description": "오래 쉬고 있는 긴 채팅을 요약해 다음 메시지 비용을 줄입니다. 요약 한 번에 답변 한두 개 정도의 비용이 들며, 돌아오지 않아도 발생합니다.",

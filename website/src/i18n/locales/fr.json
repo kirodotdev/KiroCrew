@@ -17905,7 +17905,7 @@
         "failed_to_clear_agent_effort_pin": "Impossible de retirer l’effort de raisonnement épinglé de l’agent ({{error}}). Réessaie.",
         "failed_to_clear_agent_effort_pin_no_reason": "Impossible de retirer l’effort de raisonnement épinglé de l’agent. Réessaie.",
         "compaction_wait_budget": "Durée maximale du compactage (secondes)",
-        "compaction_wait_budget_hint": "Durée maximale d'un compactage : 0 pour la valeur par défaut (300 s), ou 60 à 3 600 s. Au-delà, la session redémarre ou un compactage manuel expire.",
+        "compaction_wait_budget_hint": "Durée maximale d'un compactage : 0 pour la valeur par défaut, ou 60 à 3 600 s. Au-delà, la session redémarre ou un compactage manuel expire.",
         "compaction_wait_budget_clamped": "{{stored}} enregistré. {{requested}} est hors de la plage autorisée ({{min}} à {{max}}).",
         "idle_compaction": "Compacter les chats inactifs avant l’expiration du cache",
         "idle_compaction_description": "Résume un long chat inactif pour que ton prochain message coûte moins. Chaque résumé coûte environ une ou deux réponses, même si tu ne reviens jamais.",

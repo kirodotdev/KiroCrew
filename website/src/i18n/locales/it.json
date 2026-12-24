@@ -17905,7 +17905,7 @@
         "failed_to_clear_agent_effort_pin": "Impossibile rimuovere il livello di ragionamento fissato dell’agente ({{error}}). Riprova.",
         "failed_to_clear_agent_effort_pin_no_reason": "Impossibile rimuovere il livello di ragionamento fissato dell’agente. Riprova.",
         "compaction_wait_budget": "Limite di tempo della compattazione (secondi)",
-        "compaction_wait_budget_hint": "Durata massima di una compattazione: 0 per il predefinito (300 s), oppure da 60 a 3.600 s. Oltre, la sessione si riavvia o la compattazione manuale scade.",
+        "compaction_wait_budget_hint": "Durata massima di una compattazione: 0 per il predefinito, oppure da 60 a 3.600 s. Oltre, la sessione si riavvia o la compattazione manuale scade.",
         "compaction_wait_budget_clamped": "Salvato {{stored}}. {{requested}} è fuori dall'intervallo consentito ({{min}}–{{max}}).",
         "idle_compaction": "Compatta le chat inattive prima della scadenza della cache",
         "idle_compaction_description": "Riassume una chat lunga inattiva così il messaggio successivo costa meno. Ogni riepilogo costa circa una o due risposte, anche se non torni.",

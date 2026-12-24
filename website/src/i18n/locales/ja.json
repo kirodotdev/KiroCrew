@@ -17015,7 +17015,7 @@
         "failed_to_clear_agent_effort_pin": "エージェントの固定された推論努力度を解除できませんでした（{{error}}）。もう一度お試しください。",
         "failed_to_clear_agent_effort_pin_no_reason": "エージェントの固定された推論努力度を解除できませんでした。もう一度お試しください。",
         "compaction_wait_budget": "圧縮の制限時間（秒）",
-        "compaction_wait_budget_hint": "圧縮の最長時間です。0 で既定（300 秒）、または 60～3,600 秒。超えるとセッションが再起動するか、手動の圧縮がタイムアウトします。",
+        "compaction_wait_budget_hint": "圧縮の最長時間です。0 で既定、または 60～3,600 秒。超えるとセッションが再起動するか、手動の圧縮がタイムアウトします。",
         "compaction_wait_budget_clamped": "{{stored}} を保存しました。{{requested}} は許可された範囲（{{min}}〜{{max}}）外です。",
         "idle_compaction": "キャッシュ期限切れ前にアイドル状態のチャットを圧縮",
         "idle_compaction_description": "長くアイドルなチャットを要約し、次のメッセージのコストを下げます。要約 1 回のコストは返信 1～2 回分で、チャットに戻らなくてもかかります。",

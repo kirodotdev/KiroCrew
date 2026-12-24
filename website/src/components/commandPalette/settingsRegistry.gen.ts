@@ -1364,7 +1364,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.compaction-time-limit-seconds",
     "label": "Compaction Time Limit (seconds)",
     "labelKey": "pages.settings.chatPanel.compaction_wait_budget",
-    "hint": "Longest a compaction may run: 0 for the default (300 s), or 60 to 3,600 s. Past it, the session restarts or a manual compaction times out.",
+    "hint": "Longest a compaction may run: 0 for the default, or 60 to 3,600 s. Past it, the session restarts or a manual compaction times out.",
     "tab": "chat",
     "type": "input",
     "occurrence": 1,

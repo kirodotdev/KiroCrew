@@ -44,7 +44,9 @@ from kiro_crew.session_compaction_kas_budget import (
     failed_by_timeout,
     timeout_backoff_declines,
 )
+from kiro_crew.session_compaction_kept_session import compact_kept_session
 from kiro_crew.session_compaction_methods import COMPACTION_METHOD_NATIVE
+from kiro_crew.session_compaction_retry import CooldownRetry
 from kiro_crew.session_idle_compaction import (
     COMPACT_TRIGGER_IDLE,
     IdleCompaction,
@@ -219,6 +221,9 @@ class CompactionDeps:
     #: The prompt-cache lifetime, in seconds, of the backend behind a provider,
     #: or ``None`` when Crew cannot know it (``session_idle_compaction``).
     prompt_cache_lifetime_secs: Callable[[Any], float | None] = provider_prompt_cache_lifetime
+    #: The longest a ``/compact`` may run on a harness that ends it inside the prompt
+    #: turn (``session_compaction_kept_session``); ``None``, the default, sets no limit.
+    compact_run_limit_secs: Callable[[], float | None] = lambda: None
     #: The idle timers' monotonic clock and scheduler; ``None`` schedules on the
     #: running loop.
     idle_clock: Callable[[], float] = time.monotonic
@@ -376,6 +381,8 @@ class CompactionCoordinator:
         self.state = state
         #: The ``session.idle_compaction`` trigger (``session_idle_compaction``).
         self.idle = IdleCompaction(self)
+        #: The threshold compaction a cooldown put off (``session_compaction_retry``).
+        self.retry = CooldownRetry(self)
 
     def check_context_usage(
         self, key: str, provider: LLMProvider, *, defer_compaction: bool = False
@@ -409,6 +416,7 @@ class CompactionCoordinator:
         # keep intercepting the call after this extraction.
         decline = owner._trigger_compaction(key, f"context at {pct:.0f}%", pct, provider)
         self.idle.arm_after_turn(key, provider, pct, decline)
+        self.retry.after_turn(key, session, decline)
 
         if decline == "cc_managed":
             if pct > 0:
@@ -510,19 +518,18 @@ class CompactionCoordinator:
         """Whether *key*'s compaction is still waiting for a turn that holds the session.
 
         A trigger commits the compaction (``is_compacting``) before its task has
-        the turn permit, and the task then waits up to ``compact_wait_timeout_secs``
-        for it. Until then the turn holding the permit owns the session, so a Stop
-        pressed in that window is aimed at that turn, not at a ``/compact`` turn.
+        the turn permit, and the task then waits for it. Until then the turn holding
+        the permit owns the session, so a Stop pressed in that window is aimed at that
+        turn, not at a ``/compact`` turn.
         True only when the permit is held by a live task other than the
         compaction's own. Every other state answers False, including a compaction
         with no recorded task, so the Stop decline keeps its old reach there.
 
         The holder is read from ``turn_owner``. Each compaction path names itself
-        there in the step its acquire returns (the Claude arm of
-        ``_compact_session``, ``_recycle_unmanaged``, ``_compact_in_place``,
-        ``_rotate``), and every release clears it in the same step
-        (``SessionManager.release``, those four paths, ``recycle_background``), so
-        the record never names a task that
+        there in the step its acquire returns (``compact_kept_session``,
+        ``_recycle_unmanaged``, ``_compact_in_place``, ``_rotate``), and every
+        release clears it in the same step (``SessionManager.release``, those four
+        paths, ``recycle_background``), so the record never names a task that
         let the permit go. In the hand-off from a turn to the parked compaction the
         record names nobody, and a Stop there is declined: the permit is already the
         compaction's.
@@ -1150,105 +1157,7 @@ class CompactionCoordinator:
             if session and capabilities_of(session.provider).keeps_session_across_compaction:
                 if rotation_first:
                     self._shadow_score_compaction(key)
-                # The harness keeps the same native session across its compact
-                # boundary, so the durable mapping remains untouched.
-                claude_session = session
-
-                # Read once before the wait, so a timeout spent parked behind a
-                # live turn compares against the session's real count and is a
-                # failure, not a cancel; refreshed once the semaphore is held,
-                # so a Stop that ended THAT turn is not this compaction's cancel.
-                stop_gen = self._stop_generation(key)
-                dispatched = False
-
-                async def _run_compact() -> None:
-                    nonlocal stop_gen, dispatched
-                    # Manual acquire/release, not ``async with``: a hard Stop
-                    # that lands on this compaction pops the session and hands
-                    # the permit to a woken claimant, and a context manager
-                    # would release it a second time under that claimant. Same
-                    # ownership record as ``_compact_in_place``'s ``finally``:
-                    # this task names itself the holder, ``reset`` orphans it.
-                    await claude_session.semaphore.acquire()
-                    claude_session.turn_owner = asyncio.current_task()
-                    try:
-                        stop_gen = self._stop_generation(key)
-                        dispatched = True
-                        await claude_session.provider.compact()
-                        # ``compact()`` returns normally on "Compacting failed" (or a
-                        # refusal) and keeps the verdict for ``wait_for_compaction``,
-                        # whose queue wait can block when no status came.
-                        take = getattr(claude_session.provider, "take_compaction_verdict", None)
-                        verdict = take() if callable(take) else None
-                        if isinstance(verdict, dict) and verdict.get("type") == "failed":
-                            reason = verdict.get("summary") or "no reason given"
-                            raise RuntimeError(f"/compact reported failed: {reason}")
-                    finally:
-                        if not owner.absorb_orphaned_release(key):
-                            claude_session.semaphore.release()
-                            claude_session.turn_owner = None
-
-                timeout = self._deps.compact_wait_timeout_secs()
-                try:
-                    # One budget covers both waiting for a live turn and the
-                    # compact call itself.
-                    await asyncio.wait_for(_run_compact(), timeout=timeout)
-                except (Exception, asyncio.TimeoutError) as exc:
-                    if self._stop_generation(key) > stop_gen:
-                        return await self._settle_cancelled(key, pct)
-                    if owner._sessions.get(key) is not claude_session:
-                        # The key holds another session than the one this compaction
-                        # started on, or none (closed, or replaced by a reset or an agent
-                        # switch), during its /compact or while it waited for the
-                        # turn's permit. The error belongs to a session the key
-                        # does not run, so nothing is reported, counted, cooled
-                        # down or marked for the key's next session. Unlike
-                        # ``_compact_in_place``, which still restarts a replaced
-                        # session, this arm never recycles, so a replaced session
-                        # needs nothing from it either.
-                        self._deps.logger.debug(
-                            "Session %s left during claude /compact — nothing to report", key
-                        )
-                        return "absent"
-                    if isinstance(exc, asyncio.TimeoutError):
-                        self._deps.logger.error(
-                            "Compact timed out after %.0fs for %s", timeout, key
-                        )
-                        if dispatched:
-                            # Its /compact may be on the wire and still finish,
-                            # and the next turn's pre-turn drain drops the late
-                            # frames only after that turn's prompt was built.
-                            claude_session.needs_context_reinjection = True
-                            await self._persist_reinjection_mark(key)
-                            # The write yields: a Stop that lands during it ends
-                            # this compaction as the guard above does.
-                            if self._stop_generation(key) > stop_gen:
-                                return await self._settle_cancelled(key, pct)
-                    else:
-                        self._deps.logger.exception("Compact failed for %s", key)
-                    self.state.cooldown_until[key] = (
-                        time.monotonic() + self._deps.compact_failure_cooldown_secs
-                    )
-                    await owner._fire_compact_callback(key, pct, success=False)
-                    return "failed"
-
-                # The guarded reset must happen before the callback, whose
-                # arbitrary surface I/O could otherwise let a queued turn
-                # complete and then be erased by this verdict.
-                did_reset = False
-                escalate = owner._settle_compact_cooldown(key, claude_session.provider, pct)
-                if escalate and not idle:
-                    did_reset = await owner._reset_still_critical(
-                        key,
-                        pct,
-                        claude_session.provider.context_usage_pct(),
-                        expect=claude_session,
-                    )
-                self._deps.logger.info("Compacted session %s (context overflow)", key)
-                await owner._fire_compact_callback(
-                    key, pct, success=True, outcome=COMPACT_OUTCOME_RESET if did_reset else None
-                )
-                return "reset" if did_reset else "ok"
+                return await compact_kept_session(self, key, session, pct, idle=idle)
 
             if session is None:
                 return "absent"
@@ -1739,6 +1648,8 @@ class CompactionCoordinator:
                         # The next turn end would send the same call on a larger
                         # context and run out the same clock.
                         arm_timeout_backoff(self.state.timeout_backoff, key, session.provider, pct)
+                    else:
+                        self.retry.arm_after_failure(key, session)
                     await self._owner._fire_compact_callback(key, pct, success=False)
                     return "failed"
                 return await self._restart_after_failure(

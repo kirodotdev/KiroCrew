@@ -258,9 +258,12 @@ async def reload_provider_factory(
             # session-map or compaction state.
             for item in list(owner._sessions.items()):
                 (deferred if defer_busy and _turn_holds(item[1]) else stale).append(item)
-            for stale_key, _ in stale:
+            for stale_key, stale_session in stale:
                 owner._advance_session_generation(stale_key)
                 owner._sessions.pop(stale_key, None)
+                # A turn still holding the permit releases by key, and the key is now
+                # empty: wake what waits on this session, a compaction included.
+                self.retire_turn_permit(stale_key, stale_session)
             # Same tick as the clear: without an end record, a replacement
             # under a reused key would inherit the old start and report a
             # lifetime spanning two sessions. Recorded as one set, so the

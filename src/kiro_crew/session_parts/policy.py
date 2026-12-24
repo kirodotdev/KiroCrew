@@ -260,6 +260,15 @@ def _resolve_compact_wait_secs(configured: float) -> float:
     return configured if configured > 0 else COMPACT_WAIT_TIMEOUT_SECS
 
 
+def _compact_run_limit_secs(configured: float) -> float | None:
+    """The limit a person set on a ``/compact`` that ends inside its prompt turn.
+
+    ``configured`` is ``cfg.session.compact_wait_secs``. ``None`` when it is unset: such
+    a compaction reports its own end, so no built-in budget is put in its place.
+    """
+    return configured if configured > 0 else None
+
+
 # After a failed compact, suppress auto-compaction for this many seconds so a
 # broken /compact does not fire on every subsequent turn.
 _COMPACT_FAILURE_COOLDOWN_SECS = 60.0

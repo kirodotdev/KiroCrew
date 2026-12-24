@@ -196,6 +196,7 @@ from kiro_crew.session_parts.policy import (  # noqa: F401
     POOL_DECISIONS,
     _bg_runtime_backends,
     _compact_result_wait_secs,
+    _compact_run_limit_secs,
     _resolve_allocation_crew_identity,
     _session_model,
 )
@@ -1042,6 +1043,9 @@ class SessionManager:
                 compact_wait_timeout_secs=lambda: self.compact_wait_budget_secs(),
                 compact_result_wait_secs=lambda elapsed, budget: _compact_result_wait_secs(
                     elapsed, budget
+                ),
+                compact_run_limit_secs=lambda: _compact_run_limit_secs(
+                    self._cfg.session.compact_wait_secs
                 ),
                 context_warn_margin_pct=CONTEXT_WARN_MARGIN_PCT,
                 compact_result_wait_margin_secs=_COMPACT_RESULT_WAIT_MARGIN_SECS,

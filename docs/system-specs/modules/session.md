@@ -2581,14 +2581,30 @@ against sweep completeness, and are torn down at `close_all`.
   successor cannot start, the old session is kept. If its `/compact`
   reported no status, kiro-cli may still finish it after the next prompt
   is built, so the kept session arms the one-shot re-injection flag as
-  the KAS arm above does; a reported `failed` arms nothing. On claude a timed-out
-  compact keeps the session, with the cooldown and the failure callback.
-  Once the compaction held the turn semaphore, its `/compact` may already
-  be on the wire and claude can still finish it, while the next turn's
-  pre-turn drain drops those late frames only after that turn's prompt is
-  built. So the timeout then also arms the one-shot re-injection flag, at
-  the cost of one extra startup context if claude never finished. A budget
-  spent waiting for the semaphore arms nothing. A recycle is never forced
+  the KAS arm above does; a reported `failed` arms nothing.
+
+  The claude arm (`session_compaction_kept_session.compact_kept_session`, any
+  backend with `keeps_session_across_compaction`) has **no clock of its own**.
+  The harness compacts inside the `/compact` prompt turn, so that turn's end is
+  the result, and the arm waits for it as a manual `/compact` does: the harness
+  finishes or reports a failure, its process dies, a person presses Stop, or the
+  prompt reaches the ceiling every turn has (`acp.client_timeouts.resolve_prompt_timeout`).
+  `COMPACT_WAIT_TIMEOUT_SECS` is not applied: a summary that is slow, not stuck,
+  would be reported as failed while claude finishes it, and the released permit
+  would send the next prompt into a claude still compacting. The turn semaphore is
+  waited for without a limit too, as every claimant waits for it. It comes free
+  when the turn ends or when the session leaves the registry (`retire_turn_permit`,
+  `reload_provider_factory` included), and a session that left is sent nothing and
+  answers `"absent"`. Only a `session.compact_wait_secs` a person set
+  (`CompactionDeps.compact_run_limit_secs`; `None` at 0) limits the `/compact`
+  itself, from its send. A failure keeps the session, with the cooldown and the
+  failure callback. When that limit or the prompt ceiling ended the wait, claude can
+  still finish the `/compact`, and the next turn's pre-turn drain drops those late
+  frames only after that turn's prompt is built, so the failure also arms the
+  one-shot re-injection flag, at the cost of one extra startup context if claude
+  never finished.
+
+  On the in-place arm a recycle is never forced
   through a live turn — if the turn semaphore cannot be acquired within
   the budget, the attempt is deferred to the next turn-end check. A
   compaction whose IMMEDIATELY-MEASURED effect verdict (a confirmed reading
@@ -2612,6 +2628,26 @@ against sweep completeness, and are torn down at `close_all`.
   The callback then reports the `reset` outcome (`success=True`), and both
   surfaces say the session was reset and starts without the conversation; a
   declined reset reports `compacted`.
+- **Retry after the cooldown** (`session_compaction_retry.CooldownRetry`, held as
+  `CompactionCoordinator.retry`): the threshold is read at a turn's end only, so a
+  compaction the cooldown put off would otherwise wait for a person's next message,
+  which then runs on the full context. When the cooldown in `cooldown_until` ends,
+  the gate is asked once more for the same session if no turn holds it; a running
+  turn is left alone, because its own end asks. Two things arm it: a threshold
+  compaction that failed and kept its session (the claude arm, and KAS without the
+  `timeout_backoff` hold), and a turn end the gate declined with `cooldown`. A
+  retry that fails arms no other, and neither does a user Stop or an idle
+  compaction, so a harness that cannot compact is asked at most twice per turn. Each
+  turn end replaces what was pending. Nothing is persisted.
+- **Every ending of a dashboard turn asks the threshold**
+  (`chat_turn.turn_stats._check_context_threshold`, once per turn): a turn that runs to
+  its end asks in `_turn_context_usage`. One cut short by an error, a stall or a cancel
+  asks in `_turn_release_session` (`_check_context_of_a_cut_turn`), before the permit
+  is released, so the compaction still runs ahead of the next message. It does not ask
+  when the turn reset or discarded its session, the key holds another provider, the
+  process died, the chat is closing or the gateway is shutting down, nor when a
+  message is queued: that message's turn asks at its own end, and a recovery does not
+  wait behind a summary. The chat channels ask on a completed turn only.
   There is no prompt-count fallback on this path — the 40-prompt blind backstop
   belongs to `recycle_background()` alone (see "Context Overflow Protection").
 - **Compaction method** (`session.compaction_method`, default `native`): the
@@ -3719,7 +3755,9 @@ document validates. Otherwise it does three things, in order:
   the other background tasks. The route's following
   `drain_all_providers(keep_busy=True)` skips the same sessions. A channel
   member's lifelong lease (`lifecycle_lease`) is not a turn, so that session is
-  reset at once, as before. The provider-switch applier calls it without the flag.
+  reset at once, as before. The provider-switch applier calls it without the flag,
+  so it can pop a session a turn holds: `retire_turn_permit` then wakes what is parked
+  on that permit, a waiting compaction included.
   `session.eager_spawn` is deliberately absent: it is read live per spawn in
   `chat_runner`, so draining the pool for it would be pure churn.
 - **Re-clamp the watchdog windows on every live handle**, the registry's and

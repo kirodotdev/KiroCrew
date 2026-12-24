@@ -18790,7 +18790,7 @@
         "compaction_method_soft": "Soft — oturumu döndür, son turları koru",
         "compaction_wait_budget": "Sıkıştırma süre sınırı (saniye)",
         "compaction_wait_budget_clamped": "{{stored}} kaydedildi. {{requested}} izin verilen aralığın ({{min}} ile {{max}} arası) dışında.",
-        "compaction_wait_budget_hint": "Bir sıkıştırmanın çalışabileceği en uzun süre: varsayılan için 0 (300 sn) veya 60 ile 3.600 sn arası. Süre aşılırsa oturum yeniden başlar veya elle başlatılan sıkıştırma zaman aşımına uğrar.",
+        "compaction_wait_budget_hint": "Bir sıkıştırmanın çalışabileceği en uzun süre: varsayılan için 0 veya 60 ile 3.600 sn arası. Süre aşılırsa oturum yeniden başlar veya elle başlatılan sıkıştırma zaman aşımına uğrar.",
         "completion_event_characters": "Tamamlanma olayı karakterleri",
         "completion_event_characters_2": "Tamamlanma olayı karakterleri",
         "completion_event_truncation": "Tamamlanma olayı kırpması",
