@@ -298,7 +298,7 @@ def _workspace_copy_guards(source, root, screen, refused: list[str]):
             return os.open(name, last, dir_fd=at)
         except OSError as exc:
             if exc.errno in (errno.ELOOP, errno.EMLINK, errno.ENOTDIR):
-                why = "it, or a folder on the way to it, became a link during the copy"
+                why = "it, or a folder on the way to it, changed during the copy"
                 raise _refusal(relative, why) from None
             raise
         finally:
