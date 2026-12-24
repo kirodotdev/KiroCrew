@@ -132,7 +132,7 @@ async def test_reset_terminal_output(monkeypatch, replay, performed):
     monkeypatch.setattr(mate_welcome, "app_is_stopping", lambda _: False)
     monkeypatch.setattr(wake, "_SETTLE_SECONDS", 0)
     monkeypatch.setattr(wake, "_idle", lambda *_: True)
-    monkeypatch.setattr(wake, "_start", lambda _, s: starts.append(s))
+    monkeypatch.setattr(wake, "_start", lambda _, s, **_kw: starts.append(s))
     monkeypatch.setattr(output, "collect", collect)
     state._terminal_sessions = {
         key: SimpleNamespace(

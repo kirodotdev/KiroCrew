@@ -158,7 +158,8 @@ def terminal_line(
     (that wait), ``cut`` (earlier output left out) and ``interrupted`` (another
     line was submitted to the tab first, so the read stopped there) and
     ``confirmed`` (False: the shell never marked that it took the command) and
-    ``closed`` (the tab closed or its shell ended before the command did). With it the head says how
+    ``closed`` (the tab closed or its shell ended before the command did) and
+    ``background`` (it left a job running). With it the head says how
     the run ended and the text follows the command, fenced as data.
     """
     if output is not None and outcome == TERMINAL_RAN:
@@ -188,6 +189,8 @@ def _terminal_output_lines(*, source: str, command: str, output: Mapping[str, An
     code = output.get("exit_code")
     if output.get("closed"):
         status = crewmate_prompts.text("user_action.terminal_status_closed")
+    elif output.get("background"):
+        status = crewmate_prompts.text("user_action.terminal_status_background")
     elif output.get("interrupted") and output.get("done"):
         status = crewmate_prompts.text("user_action.terminal_status_answered")
     elif output.get("interrupted"):

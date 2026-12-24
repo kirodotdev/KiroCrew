@@ -12050,6 +12050,7 @@
         "backend_error_continuing": "arka uç hatası · devam mesajı otomatik gönderildi",
         "cancelled_continuing": "takılan araç çağrısı iptal edildi · devam mesajı otomatik gönderildi",
         "command_finished": "Komut tamamlandı",
+        "command_started_in_the_background": "Komut arka planda başlatıldı",
         "consolidated_summary_requested": "birleştirilmiş özet istendi",
         "content_filter_declined": "İçerik filtresi turu reddetti",
         "context_compacted": "Bağlam sıkıştırıldı",

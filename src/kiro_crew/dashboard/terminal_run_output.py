@@ -9,7 +9,9 @@ host reports the run (``POST /api/chat/slots/{slot}/terminal-run`` with the tab'
 * **From the command on.** The tab records the output offset at its first
   submitted line (``_TerminalSession.run_output_from``), which in a fresh tab is
   the command itself; nothing the shell printed before it is read.
-* **Until it ends.** The run has ended when the shell holds the terminal's
+* **Until it ends.** The run has ended when the tab's own Bash marks it
+  (``handlers/terminal_bash_prompt.py``). Without that mark (another shell, a prompt
+  hook lost on the way), it has when the shell holds the terminal's
   foreground again, reads a new line at its prompt, and the output has been
   quiet for a moment, or the shell exited. After :data:`WAIT_SECONDS` it is
   queued as still running, with the output so far, and its end is watched for
@@ -17,7 +19,7 @@ host reports the run (``POST /api/chat/slots/{slot}/terminal-run`` with the tab'
 * **What is sent.** Escape sequences, the shell's echo of the command and its
   prompts are dropped, the last :data:`MAX_LINES`
   lines and :data:`MAX_CHARS` characters are kept, and the exit code is the one
-  the shell reported through an OSC 133 ``D`` mark, else none. The note scrubs
+  the shell reported through its own end mark or an OSC 133 ``D`` mark, else none. The note scrubs
   and fences it (``mate_user_actions.terminal_line``).
 * **Where it goes.** A Bot's own thread gets it as its ``[User action]`` line,
   held until the thread is idle, instead of the plain "ran" line, and after
@@ -49,6 +51,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     TERMINAL_RUN_ENTRY_KEY,
     TERMINAL_RUN_SOURCE,
 )
+from kiro_crew.dashboard.handlers.terminal_bash_prompt import run_marked_end
 from kiro_crew.dashboard.handlers.terminal_session import (
     PASTE_OFF,
     PASTE_ON,
@@ -103,6 +106,8 @@ class RunOutput:
     #: False when the shell never marked that its line editor took the command
     #: (a zsh with bracketed paste turned off), so its end could not be told.
     confirmed: bool = True
+    #: The command left a job running: it was started, and is not known to be finished.
+    background: bool = False
 
     def as_note(self) -> dict[str, Any]:
         return {
@@ -114,6 +119,7 @@ class RunOutput:
             "interrupted": self.interrupted,
             "closed": self.closed,
             "confirmed": self.confirmed,
+            "background": self.background,
         }
 
 
@@ -407,10 +413,11 @@ def _watchable(sess: Any, slot_key: str) -> bool:
     )
 
 
-def _taken(sess: Any, start: int) -> bytes:
-    """The tab's output from offset *start* to now, as far as it is held."""
+def _taken(sess: Any, start: int, end: int | None = None) -> bytes:
+    """The tab's output from offset *start* to *end* (now), as far as it is held."""
     size = max(sess.output_bytes - start, 0)
-    return bytes(sess.scrollback[-size:]) if size else b""
+    held = bytes(sess.scrollback[-size:]) if size else b""
+    return held if end is None else held[: max(len(held) - (sess.output_bytes - end), 0)]
 
 
 def _prompt_again(raw: bytes, prompt: list[str]) -> bool:
@@ -422,6 +429,8 @@ def _prompt_again(raw: bytes, prompt: list[str]) -> bool:
     return len(lines) >= 2 and _shape(lines[-1]) == _shape(prompt[-1])
 
 
+#: A job a subshell leaves behind, which the shell itself does not count: ``(x &)``.
+_SUBSHELL_JOB = re.compile(r"[^&>|\\]&\s*\)")
 #: One piece of a plain word: a character, a closed quote, or a variable.
 _PIECE = (
     r"(?:[^\s;&|<>()`'\"\\$!]|\\[^\n]|'[^'\n]*'|\$(?:\w+|\{\w+\}|[?#@*])"
@@ -552,6 +561,7 @@ async def collect(
     last_bytes, last_change = sess.output_bytes, began
     done = interrupted = closed = maybe_over = False
     status: int | None = None
+    end: int | None = None
     poll = _POLL_SECONDS
     to_end = still_running is not None
     told, extended, exited = -1, False, 0.0
@@ -575,32 +585,56 @@ async def collect(
         if still_running(out):
             told = read_to
 
-    def ended(reading: bool, raw: bytes, child: bool = False) -> bool:
-        """Whether *raw* ends at the shell's prompt, given that its editor is *reading*."""
+    def ended(
+        shown: tuple[bool, bytes] | None, *, quiet: bool = True, child: bool | None = None
+    ) -> bool:
+        """Whether the run is over. The one place that decides it, by one of two rules.
+
+        1. This tab's own Bash marked it, which nothing a command prints can do.
+        2. Without that, *shown*: whether the shell's editor reads a line, and the
+           output it reads it after. Also when the marks stop, as a lost hook leaves it.
+           *child*: whether a child was seen before, None where the look is not live.
+        """
+        if run_marked_end(sess, quiet=quiet):
+            return True
+        if shown is None:
+            return False
+        reading, raw = shown
         if to_end:
             # After Ctrl-Z the prompt is back and the command is only suspended.
-            return reading and not sess.run_suspended and _back_at_prompt(raw, prompt, command)
+            if sess.run_suspended:
+                return False
+            # A shell with no line editor (`dash`) shows only its prompt again.
+            plain = child is not None and not (bash or marked or sess.run_output_accepted)
+            return (reading and _back_at_prompt(raw, prompt, command)) or (
+                plain and _is_plain(command) and _prompt_again(raw, prompt)
+            )
         # A Bot's own thread gets one line and no later one, so an unsure end counts:
         # an unmarked shell's after a *child* gave the terminal back, too.
         if sess.run_output_accepted:
             return reading
-        return child or b"\x1b]133;D" in raw or _prompt_again(raw, prompt)
+        return bool(child) or b"\x1b]133;D" in raw or _prompt_again(raw, prompt)
 
     while True:
         now = loop.time()
+        if sess.output_bytes != last_bytes:
+            last_bytes, last_change = sess.output_bytes, now
+        quiet = now - last_change >= _QUIET_SECONDS
+        if ended(None, quiet=quiet):
+            done, (end, status) = True, sess.run_end
+            interrupted = sess.run_output_next is not None and sess.run_output_next < end
+            break
         if not interrupted and getattr(sess, "run_output_next", None) is not None:
             # A line was typed into the tab. If what came before it already shows
             # the command ended (the editor read at a prompt, the prompt drawn
             # again), the user typed at that prompt: the run is done.
             # The read still stops at the typing, so it stays private.
             # The editor's state when the key was typed, not the live one.
-            done = ended(sess.run_editor_reading_at_next, sess.run_output_typed_at)
+            done = ended((sess.run_editor_reading_at_next, sess.run_output_typed_at))
             interrupted = not done
             maybe_over = maybe_over or sess.run_editor_reading_at_next
             if done or not to_end:
                 break
-        if sess.output_bytes != last_bytes:
-            last_bytes, last_change = sess.output_bytes, now
         if not prompt and sess.run_output_next is None:
             raw = _taken(sess, start)
             if len(raw) == sess.output_bytes - start:  # nothing fell out of it yet
@@ -628,7 +662,7 @@ async def collect(
             if not to_end:
                 done = False
             elif sess.killed:
-                done = ended(sess.run_editor_reading_at_close, _taken(sess, start))
+                done = ended((sess.run_editor_reading_at_close, _taken(sess, start)))
             else:
                 status = sess.proc.returncode
                 done = status is not None
@@ -642,18 +676,10 @@ async def collect(
             # `read` too, so a child seen before says nothing about the end.
             if not front:
                 seen_child = True
-            elif now - last_change >= _QUIET_SECONDS:
+            elif quiet:
                 # A Bot's own thread keeps the shell's own word, as before.
                 reading = _run_editor_open(sess) if to_end else sess.run_editor_reading
-                raw = _taken(sess, start)
-                # A shell with no line editor (`dash`) shows only its prompt again.
-                plain = to_end and not (bash or marked or sess.run_output_accepted)
-                if ended(reading, raw, seen_child) or (
-                    plain
-                    and not sess.run_suspended
-                    and _is_plain(command)
-                    and _prompt_again(raw, prompt)
-                ):
+                if ended((reading, _taken(sess, start)), child=seen_child):
                     done = True
                     break
                 if reading:
@@ -679,6 +705,7 @@ async def collect(
         closed=closed,
         seen_child=seen_child,
         status=status if done else None,
+        end=end,
     )
 
 
@@ -694,19 +721,24 @@ def _read(
     closed: bool = False,
     seen_child: bool = False,
     status: int | None = None,
+    end: int | None = None,
 ) -> RunOutput:
     """What the run that began at offset *start* has printed, up to the first key
-    typed after its command."""
-    end = sess.run_output_next
-    raw = _taken(sess, start) if end is None else sess.run_output_typed_at
+    typed after its command, or to *end*, where its shell marked its end."""
+    marked_end = end is not None
+    if end is not None and not interrupted:
+        raw = _taken(sess, start, end)
+    else:
+        end = sess.run_output_next
+        raw = _taken(sess, start) if end is None else sess.run_output_typed_at
     wrapped = (sess.output_bytes if end is None else end) - start > len(raw)
     # The scrollback may have let go of the mark that says the command was taken
     # (a long first line of a block): what is held is then all after it.
     taken = wrapped and bool(getattr(sess, "run_output_accepted", False))
     text, cut = clean_output(
         raw,
-        # A command that exited its shell left no prompt to drop.
-        done=done and not interrupted and status is None,
+        # A command that exited its shell left no prompt to drop, nor is one before a mark.
+        done=done and not interrupted and status is None and not marked_end,
         prompt=prompt,
         command=command,
         wrapped=wrapped,
@@ -715,7 +747,9 @@ def _read(
     # After more was typed, a mark may be another command's, so no code is claimed.
     code = None
     if done and not interrupted:
-        if status is None:
+        if marked_end:
+            code = status
+        elif status is None:
             code = exit_code(raw, run_prompt(raw, prompt))
         else:  # a signal reads as shells report it
             code = status if status >= 0 else 128 - status
@@ -728,6 +762,8 @@ def _read(
         interrupted=interrupted,
         closed=closed,
         confirmed=closed or done or bool(getattr(sess, "run_output_accepted", False)) or seen_child,
+        background=marked_end
+        and (sess.run_background or _SUBSHELL_JOB.search(command) is not None),
     )
 
 
@@ -910,6 +946,7 @@ async def _watch(
             if not app_is_stopping(state):
                 say(state, slot, gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_WAITING)
             return
+        run.background = out.background
         terminal_run_wake.schedule(state, slot, entry, run)
     except asyncio.CancelledError:
         raise

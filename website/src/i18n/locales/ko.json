@@ -10334,6 +10334,7 @@
         "backend_error_continuing": "백엔드 오류 · 자동으로 후속 요청 전송됨",
         "cancelled_continuing": "중단된 도구 호출 취소됨 · 자동으로 후속 요청 전송됨",
         "command_finished": "명령 완료됨",
+        "command_started_in_the_background": "명령이 백그라운드에서 시작됨",
         "consolidated_summary_requested": "통합 요약 요청됨",
         "content_filter_declined": "콘텐츠 필터가 턴을 거부했습니다",
         "context_compacted": "컨텍스트가 압축됨",

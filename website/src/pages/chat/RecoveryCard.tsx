@@ -537,9 +537,13 @@ export function resolveInjectCard(m: { content: string; meta?: Record<string, un
   }
 
   const ofRun = kind === 'terminal_run'
+  // `PROMPT_BACKGROUND` in `dashboard/terminal_run_wake.py`: `cmd &` left a job running.
+  const started = ofRun && m.content?.startsWith('[Terminal command started in the background]')
   return {
     kind: 'generic',
-    title: ofRun ? i18nT('pages.chat.recoveryCard.command_finished') : i18nT('pages.chat.recoveryCard.system_notice'),
+    title: started
+      ? i18nT('pages.chat.recoveryCard.command_started_in_the_background')
+      : ofRun ? i18nT('pages.chat.recoveryCard.command_finished') : i18nT('pages.chat.recoveryCard.system_notice'),
     detail: ofRun ? i18nT('pages.chat.recoveryCard.output_sent_to_the_agent') : i18nT('pages.chat.recoveryCard.injected_by_the_gateway'),
     chip: '',
     body: m.content ?? '',

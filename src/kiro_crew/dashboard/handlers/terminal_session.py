@@ -131,10 +131,14 @@ class _TerminalSession:
     shell_ready: bool = False
     # Bash inherits a PROMPT_COMMAND that emits this randomized OSC marker once,
     # after its login profiles return. ``ready_probe`` retains the small suffix
-    # needed when the marker straddles two PTY reads; output itself is still
-    # forwarded byte-for-byte.
+    # needed when the marker straddles two PTY reads; the marker itself is still
+    # forwarded.
     ready_marker: bytes | None = None
     ready_probe: bytearray = field(default_factory=bytearray)
+    #: The id in the end marks this tab's own Bash writes ("" for another shell), and
+    #: the start of one held back until its next read (``terminal_bash_prompt``).
+    end_mark_id: str = ""
+    end_mark_held: bytes = b""
     # True for a shell in a remote Session Environment workspace (the provider
     # CLI's login shell). This gateway cannot see that shell's directory or
     # files, so path and command completion answer nothing for it.
@@ -171,6 +175,15 @@ class _TerminalSession:
     #: Ctrl-Z was typed after the command: a prompt then may leave it suspended.
     run_suspended: bool = False
     run_accept_probe: bytes = b""
+    #: How many lines the run was sent as, and how many end marks came for them.
+    run_lines: int = 0
+    run_marks: int = 0
+    #: The last of those: the output offset it came at and the exit status, if known.
+    run_end: tuple[int, int | None] | None = None
+    #: Whether one of them said that a job was left running in the background.
+    run_background: bool = False
+    #: Whether the line editor has taken a line since the last end mark.
+    run_took_line: bool = False
     #: The gateway ended this shell (a closed tab, a sweep): it did not exit itself.
     killed: bool = False
     #: Whether the shell read at its prompt when the gateway ended it.

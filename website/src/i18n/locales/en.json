@@ -4725,6 +4725,7 @@
         "backend_error_continuing": "backend error · continuation sent automatically",
         "cancelled_continuing": "stalled tool call cancelled · continuation sent automatically",
         "command_finished": "Command finished",
+        "command_started_in_the_background": "Command started in the background",
         "consolidated_summary_requested": "consolidated summary requested",
         "content_filter_declined": "Content filter declined the turn",
         "context_compacted": "Context compacted",
