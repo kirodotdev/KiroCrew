@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import suppress
@@ -88,6 +89,42 @@ async def redacted_value_for_app_off_loop(value: Any) -> Any:
     loop awaits this rather than walking it there.
     """
     return await asyncio.to_thread(redacted_value_for_app, value)
+
+
+#: Most upstream error text :func:`error_text_for_app` reads. An app sees a few hundred
+#: characters of it, and the pass runs on the event loop, so a longer text is cut first.
+ERROR_SCAN_LIMIT = 4096
+
+
+def error_text_for_app(text: str) -> str:
+    """An upstream's error *text* through :func:`redacted_for_app`, ``""`` when it cannot run.
+
+    Blocking, on at most :data:`ERROR_SCAN_LIMIT` characters. Text the pass cannot mask
+    is withheld, never handed over as written.
+    """
+    try:
+        return redacted_for_app(text[:ERROR_SCAN_LIMIT])
+    except Exception:  # noqa: BLE001 - unmasked text never reaches the app
+        return ""
+
+
+def redacted_answer_for_app(value: Any) -> Any:
+    """A vendor's JSON *value* through the pass by each string and as JSON text. Blocking.
+
+    A rule that needs a field's name beside its value (``"SessionToken": "..."``) sees
+    the two together only in the JSON text, so the walked value is written out, scanned
+    and read back. Raises as :func:`redacted_for_app` does, and ``ValueError`` when the
+    masked text does not parse as JSON: the caller then hands nothing over.
+    """
+    walked = redacted_value_for_app(value)
+    text = json.dumps(walked, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    masked = redacted_for_app(text)
+    return walked if masked == text else json.loads(masked)
+
+
+async def redacted_answer_for_app_off_loop(value: Any) -> Any:
+    """:func:`redacted_answer_for_app` in a worker thread."""
+    return await asyncio.to_thread(redacted_answer_for_app, value)
 
 
 def masks_errors(turn: Callable[_P, Awaitable[_T]]) -> Callable[_P, Coroutine[Any, Any, _T]]:
