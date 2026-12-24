@@ -59,6 +59,7 @@ from kiro_crew.acp.mcp_prune import PruneResult, prune_session_servers, record_p
 from kiro_crew.acp.mcp_reattempt import retried_over_loopback
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
+from kiro_crew.acp.runtime_late_probe import _close_late_probe
 from kiro_crew.acp.runtime_models import _substitute_model_from_advisory
 from kiro_crew.acp.runtime_session_setup import (
     _disable_check_scope,
@@ -1823,21 +1824,6 @@ async def _finish_create_session(
     self._unclaimed_new_sessions.discard(session_id)
     logger.info("Created session %s on runtime PID %d", session_id, self._pid or 0)
     return handle
-
-
-async def _close_late_probe(runtime: AcpRuntime, answer: asyncio.Future[Any]) -> None:
-    """Tear down the session an abandoned entitlement probe's ``session/new`` created.
-
-    No handle, collector or record holds the probe's id, so nothing else closes it.
-    The id is checked here, with no await before the teardown, so a session
-    registered after the answer landed is never closed.
-    """
-    if answer.cancelled() or answer.exception() is not None:
-        return  # no answer, or the host refused: no session was created
-    resp = answer.result()
-    session_id = str(resp.get("sessionId") or "") if isinstance(resp, dict) else ""
-    if session_id and session_id not in runtime._session_queues:
-        await runtime._teardown_late_session(session_id)
 
 
 async def _probe_answer(runtime: AcpRuntime, sending: Awaitable[dict[str, Any]]) -> dict[str, Any]:
