@@ -159,10 +159,10 @@ def _body_matches(
 def _names_skill(query: str, row: dict) -> bool:
     """Whether *query* is *row*'s name or key and nothing else (``$`` and the word "skill" aside)."""
     asked = [word.lstrip("$").casefold() for word in query.split()]
-    asked = [word for word in asked if word != "skill"]
     key = str(row["key"])
     names = {str(row["name"]).casefold(), key.casefold(), key.rsplit("/", 1)[-1].casefold()}
-    return " ".join(asked) in names
+    # As typed first: a skill's own name may hold the word.
+    return " ".join(asked) in names or " ".join(w for w in asked if w != "skill") in names
 
 
 def _exact_read_while_building(

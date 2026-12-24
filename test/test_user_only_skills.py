@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 from kas_skill_scope_helpers import kas_offers, kas_skill_home, skill_rules  # noqa: F401
 from skills_helpers import (  # noqa: F401
     _close_skills_loaders,
@@ -13,8 +16,11 @@ from skills_helpers import (  # noqa: F401
     _settled,
 )
 
+from kiro_crew.acp import kas_skill_scope
+from kiro_crew.acp.kas_user_only_skills import user_only_names
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
+from kiro_crew.dashboard.handlers import prompts
 from kiro_crew.frontmatter import user_only
 from kiro_crew.skills import SkillsLoader
 from kiro_crew.worker_trigger_skills import scope_keys
@@ -86,6 +92,15 @@ def test_a_search_by_topic_does_not(loader, query):
     assert KEY not in [r["key"] for r in loader.search_skills_report(query).matches]
 
 
+def test_a_search_finds_one_whose_own_name_holds_the_word_skill(tmp_path):
+    key = "skillsh/skill-builder-0123456789ab"
+    _create_skill(tmp_path / "skills", key, HELD.format("Skill Builder", FLAG))
+    held = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
+
+    assert [r["key"] for r in held.search_skills_report("Skill Builder").matches] == [key]
+    assert not held.search_skills_report("builder").matches
+
+
 def test_browsing_still_lists_it_marked(loader):
     rows = {r["key"]: r for r in loader.search_skills_report("", browse=True).matches}
 
@@ -100,6 +115,14 @@ def test_the_user_still_starts_it(loader, typed):
     assert (token, key) == (typed, KEY)
     assert "BODY grill-me" in body
     assert "BODY grill-me" in (loader.read_scoped_skill(KEY) or "")
+
+
+def test_any_registry_skill_answers_to_its_own_name(tmp_path):
+    key = "skillsh/open-docs-0123456789ab"
+    _create_skill(tmp_path / "skills", key, HELD.format("open-docs", ""))
+    held = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
+
+    assert [row[1] for row in held.resolve_dollar_skills("$open-docs please")] == [key]
 
 
 def test_a_name_two_installs_share_starts_neither(tmp_path):
@@ -142,6 +165,35 @@ def test_the_tool_says_when_the_skill_may_be_used(monkeypatch):
     assert "Only when the user asks" not in offered
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("query", "with_body"), [("action=list", False), ("action=search", True)])
+async def test_browsing_does_not_hand_over_a_projects_body(monkeypatch, query, with_body):
+    row = {"key": "held", "name": "held", "description": "d", "confine_root": "/p", "path": "/p/x"}
+    report = SimpleNamespace(
+        matches=[{**row, "user_only": True}, {**row, "key": "open"}], incomplete=False
+    )
+    skills = SimpleNamespace(
+        search_skills_report=lambda *_a, **_k: report, load_skill=lambda *_a, **_k: "BODY"
+    )
+    monkeypatch.setattr(prompts, "_read_session_key", lambda _request: "dashboard:scoped")
+    monkeypatch.setattr(prompts, "_deny_foreign_app_skill_slot", lambda *_a, **_k: None)
+    monkeypatch.setattr(prompts, "_get_skills", lambda _state: skills)
+    monkeypatch.setattr(prompts, "requesting_slot_project", lambda *_a: None)
+    monkeypatch.setattr(prompts, "_named_slot", lambda *_a: SimpleNamespace(agent="custom"))
+    monkeypatch.setattr(prompts, "session_skill_globs", lambda *_a, **_k: ["/p/x"])
+    app = web.Application()
+    app["state"] = SimpleNamespace(sessions=None)
+
+    reply = await prompts.api_skills(
+        make_mocked_request("GET", f"/api/skills?q=held&{query}", app=app)
+    )
+    held, open_row = json.loads(reply.text or "")["matches"]
+
+    assert open_row["content"] == "BODY"
+    assert ("content" in held) is with_body
+    assert "path" not in held
+
+
 def _kas_agent(name: str, spec: dict) -> None:
     agents = paths_mod.kiro_agents_dir()
     agents.mkdir(parents=True, exist_ok=True)
@@ -181,9 +233,24 @@ async def test_kas_is_told_not_to_offer_it(monkeypatch, kas_skill_home, agent): 
 @pytest.mark.asyncio
 async def test_kas_keeps_one_crew_could_not_load_for_the_user(kas_skill_home):  # noqa: F811
     kas_skill_home.skill("held", FLAG)
+    kas_skill_home.skill("Held Too", FLAG)  # KAS refuses the name, so it needs its copy
     _kas_agent("kirocrew-worker", {"tools": ["*"]})
 
-    assert skill_rules(await kas_skill_home.entry("kirocrew-worker")) == []
+    entry = await kas_skill_home.entry("kirocrew-worker")
+
+    assert skill_rules(entry) == []
+    assert {"held", "held-too"} <= {n.lower() for n in kas_offers(kas_skill_home, entry)}
+
+
+def test_the_scan_probes_only_what_the_windows_link_screen_admits(monkeypatch, tmp_path):
+    for name in ("vetted", "share"):
+        _create_skill(tmp_path, name, HELD.format(name, FLAG))
+    pattern = str(tmp_path / "*" / "SKILL.md")
+    vetted = str(tmp_path / "vetted" / "SKILL.md")
+    monkeypatch.setattr(kas_skill_scope, "_SCREENS_WINDOWS_LINKS", True)
+    monkeypatch.setattr(kas_skill_scope, "_matches", lambda _pattern: iter([(vetted, vetted)]))
+
+    assert user_only_names([pattern]) == {"vetted"}
 
 
 @pytest.mark.asyncio

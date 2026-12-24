@@ -398,6 +398,10 @@ async def api_skills(request: web.Request) -> web.Response:
                 if row.get("user_only"):
                     item["user_only"] = True
                 if row.get("confine_root"):
+                    if row.get("user_only") and action == "list":
+                        # Browsing is not the user asking for it, so no body here.
+                        result.append(item)
+                        continue
                     body = skills.load_skill(row["key"], project_dir, max_bytes=remaining)
                     item["content"] = (
                         body

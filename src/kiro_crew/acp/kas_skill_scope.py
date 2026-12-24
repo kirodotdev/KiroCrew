@@ -1452,6 +1452,7 @@ def refused_skill_copies(
     (:func:`_skill_facts`). A skill that cannot be read or written gets no copy
     and stays dropped, as before.
     """
+    from kiro_crew.acp.kas_user_only_skills import served_trees
     from kiro_crew.atomic_write import atomic_write
     from kiro_crew.build_reuse import reuse
     from kiro_crew.config import paths
@@ -1487,8 +1488,10 @@ def refused_skill_copies(
         if read is None or read[0] > _MAX_COPY_BYTES:
             continue
         _size, text, front, body, _st, _seen = read
-        if user_only(parse_frontmatter(text, SKILL_LOADER)):
-            continue  # KAS must not offer it, so a copy would be denied too
+        if user_only(parse_frontmatter(text, SKILL_LOADER)) and (
+            globs is not None or path in _kept_files(served_trees(_default_tree_globs(work_dir)))
+        ):
+            continue  # Crew loads it for the user, and KAS must not offer it
         # Every name a rule may have been written against: kiro-cli's (read
         # whether or not KAS accepts the front matter), the folder, the path.
         authored = {str(path), path.parent.name if path.name == "SKILL.md" else path.stem}

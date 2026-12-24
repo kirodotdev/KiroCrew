@@ -9177,7 +9177,7 @@ matching, `skills.select` and a worker's trigger list leave it out. The director
 says to search for a skill the user names and no row has: without that sentence the model
 loads a listed skill with a similar name. `skill_search`
 returns it only when the query is its name or key and nothing else, and `list` shows it
-with a note that it needs the user's request. `$name` and an exact read load it. KAS does
+with a note that it needs the user's request, never with a project skill's body. `$name` and an exact read load it. KAS does
 not read the field, so `kas_skill_scope.skill_scope_rules` denies each such skill by
 name (`kas_user_only_skills.user_only_names`) in every scope, except a name that a
 skill the model may start also has. A whole-catalog scope denies one only where Crew's
