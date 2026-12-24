@@ -19442,7 +19442,7 @@
         "feature_credential_redaction_description": "Скрывает ключи AWS, закрытые ключи и токены провайдеров во всём, что выводит агент, включая копии в base64.",
         "feature_csrf": "Защита от CSRF",
         "feature_csrf_description": "Отклоняет изменения и живые подключения с другого сайта.",
-        "feature_denied_commands_description": "Блокирует команды оболочки, совпадающие с правилами для разрушительных действий или кражи учётных данных. Правила можно изменить ниже.",
+        "feature_denied_commands_description": "Блокирует команды оболочки, совпадающие с правилами для разрушительных действий или кражи учётных данных.",
         "feature_enterprise_grid": "Проверка Enterprise Grid",
         "feature_enterprise_grid_description": "Помогает не допустить отправки данных в личные или внешние рабочие пространства Slack.",
         "feature_mcp_validation": "Проверка входных данных MCP",

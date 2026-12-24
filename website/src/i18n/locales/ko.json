@@ -18050,7 +18050,7 @@
         "feature_credential_redaction_description": "에이전트가 출력하는 모든 내용에서 AWS 키, 개인 키, 공급자 토큰을 가립니다. base64로 인코딩된 사본도 포함합니다.",
         "feature_csrf": "CSRF 보호",
         "feature_csrf_description": "다른 사이트에서 오는 변경과 실시간 연결을 거부합니다.",
-        "feature_denied_commands_description": "파괴적인 작업이나 자격 증명 탈취 작업 규칙과 일치하는 셸 명령을 차단합니다. 규칙은 아래에서 바꿀 수 있습니다.",
+        "feature_denied_commands_description": "파괴적인 작업이나 자격 증명 탈취 작업 규칙과 일치하는 셸 명령을 차단합니다.",
         "feature_enterprise_grid": "Enterprise Grid 검증",
         "feature_enterprise_grid_description": "데이터가 개인 또는 외부 Slack 워크스페이스로 나가는 것을 막는 데 도움이 됩니다.",
         "feature_mcp_validation": "MCP 입력 검증",

@@ -18050,7 +18050,7 @@
         "feature_credential_redaction_description": "在代理输出的所有内容中隐藏 AWS 密钥、私钥和提供商令牌，包括 base64 编码的副本。",
         "feature_csrf": "CSRF 防护",
         "feature_csrf_description": "拒绝来自其他网站的更改和实时连接。",
-        "feature_denied_commands_description": "阻止与破坏性操作或窃取凭据规则匹配的 shell 命令。你可以在下方修改规则。",
+        "feature_denied_commands_description": "阻止与破坏性操作或窃取凭据规则匹配的 shell 命令。",
         "feature_enterprise_grid": "Enterprise Grid 校验",
         "feature_enterprise_grid_description": "帮助阻止数据发送到个人或外部 Slack 工作区。",
         "feature_mcp_validation": "MCP 输入校验",
