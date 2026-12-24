@@ -428,7 +428,10 @@ async def test_a_persons_steer_whose_call_fails_after_its_write_may_have_run(
 
 
 @pytest.mark.asyncio
-async def test_a_steer_that_waits_for_the_write_lock_is_not_written_after_a_stop(tmp_path: Any):
+@pytest.mark.parametrize("meanwhile", ["stopped", "ending", "full"])
+async def test_a_steer_that_waits_for_the_write_lock_is_not_written_into_a_turn_that_takes_none(
+    tmp_path: Any, meanwhile: str
+):
     """Claude runs a prompt that comes after the cancel, so this one is never written and
     its caller sends it as new."""
     async with _Tasks() as spawned:
@@ -445,11 +448,17 @@ async def test_a_steer_that_waits_for_the_write_lock_is_not_written_after_a_stop
         )
         spawned.append(call)
         await async_wait_until(lambda: bool(chat.client._steer_turn.writing))
-        chat.client._cancelled = True
+        record = chat.client._steer_turn
+        chat.client._cancelled = meanwhile == "stopped"
+        record.ending = meanwhile == "ending"
+        others = dict.fromkeys(range(16), "other") if meanwhile == "full" else {}
+        record.steers.update(others)
         lock.release()
         await asyncio.wait([call], timeout=default_timeout())
         assert call.result() == STEER_UNAVAILABLE
         pipe.write.assert_not_called()
+        assert record.steers == others and not record.raw
+        record.steers.clear()
         chat.wire.answer(PROMPT_ID, "cancelled")
         await turn.done()
         chat.tear_down(turn)

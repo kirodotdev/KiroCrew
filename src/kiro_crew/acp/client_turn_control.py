@@ -1335,7 +1335,11 @@ async def _steer_via_request(self: AcpClient, method: str, text: str) -> bool:
 
 
 class _SteerNotWritten(Exception):
-    """The turn was over or stopped when a claude steer's turn to be written came."""
+    """The turn was over, stopped or full when a claude steer was about to be written."""
+
+
+# Named by the path callers import it from, like the record above.
+_SteerNotWritten.__module__ = "kiro_crew.acp.client"
 
 
 async def _steer_via_concurrent_prompt(self: AcpClient, text: str) -> bool:
@@ -1351,16 +1355,16 @@ async def _steer_via_concurrent_prompt(self: AcpClient, text: str) -> bool:
     False, so the caller queues the text, when no prompt turn of ours is
     running, when the steer is past ``_MAX_CONCURRENT_STEER_CHARS`` or the
     turn already holds ``_MAX_CONCURRENT_STEERS``, and when the turn ended
-    while the frame was being written. The id is registered on the turn's
+    while the frame was being written (claude: below). The id is registered on the turn's
     record before the write, and whoever closes that record -- the settle or
     the turn's own exit -- decides what is owed for it: nothing when it was
     answered, a cancel before the next prompt when it was not. This call never
     decides that itself, so a write that resumes after the close cannot mark an
     answered steer as owed.
 
-    On claude the answer says whether the frame was written, whatever came during the
-    write: a written steer is the turn's, and ``claude_queued_steer.note_unread`` names
-    it for the caller. Its id is registered at the write, under the lock.
+    On claude False means the frame was not written, whatever came during the write: a
+    written steer is the turn's, and ``claude_queued_steer.note_unread`` names it for the
+    caller. The turn is looked at again and the id registered at the write, under the lock.
     """
     turn = getattr(self, "_steer_turn", None)
     if turn is None or turn.closed or turn.ending or not self.has_active_turn():
@@ -1384,7 +1388,8 @@ async def _steer_via_concurrent_prompt(self: AcpClient, text: str) -> bool:
         # Under the write lock. A Stop can have gone out while this call waited for it, and
         # Claude would run a prompt that comes after the cancel.
         nonlocal written
-        if record.closed or record.ending or not self.has_active_turn():
+        over = record.closed or record.ending or not self.has_active_turn()
+        if over or len(steers) >= _MAX_CONCURRENT_STEERS:
             raise _SteerNotWritten
         written = True
         steers[sent[0]] = wrapped
