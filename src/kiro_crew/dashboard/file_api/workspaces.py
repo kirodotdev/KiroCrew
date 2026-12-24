@@ -318,7 +318,9 @@ async def api_workspaces_create(request: web.Request) -> web.Response:
 
         def _copy_staged() -> None:
             # An entry the guards refuse fails the whole copy: nothing is installed.
-            ignore, copy_entry = _workspace_copy_guards(src_path, _ignore_sensitive, [])
+            ignore, copy_entry = _workspace_copy_guards(
+                src_path, src_resolved, _ignore_sensitive, []
+            )
             shutil.copytree(
                 src_path, staging, symlinks=True, ignore=ignore, copy_function=copy_entry
             )

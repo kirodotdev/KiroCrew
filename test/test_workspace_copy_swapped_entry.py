@@ -34,47 +34,65 @@ def _mock_sel():
 
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
-    """A data home with a source workspace and a folder outside it."""
+    """A data home with a source workspace and two folders outside it."""
     _source(tmp_path)
     (tmp_path / "outside").mkdir()
     (tmp_path / "outside" / "data.txt").write_text("FAKE-KEY-MARKER-0042", encoding="utf-8")
-    # A folder with no regular file in it: only names and a link to carry over.
+    # No regular file in this one: only a name and a link to carry over.
     (tmp_path / "names-only" / "Secret-Name").mkdir(parents=True)
     os.symlink("anywhere", tmp_path / "names-only" / "link")
     return tmp_path
 
 
-def _gate(monkeypatch: pytest.MonkeyPatch, gate) -> None:
-    """Install *gate* as the sensitive-path check of both creates, each through its facade."""
-    monkeypatch.setattr("kiro_crew.cli_commands.is_sensitive_path", gate)
-    monkeypatch.setattr("kiro_crew.dashboard.handlers.files.is_sensitive_path", gate)
+#: case -> (entry replaced by a link, where the link points, refused path; "" = any entry).
+_CASES = {
+    "file": ("notes.md", "outside/data.txt", "notes.md"),
+    "folder": ("sub", "outside", "sub"),
+    "folder of names": ("sub", "names-only", "sub"),
+    "source while screened": ("", "outside", ""),
+    "source before the copy": ("", "outside", "."),
+    "linked source before the copy": ("", "outside", "."),
+    "file judged protected once opened": (None, None, "notes.md"),
+}
 
 
-def _swap_after_verdict(monkeypatch: pytest.MonkeyPatch, home: Path, what: str) -> str:
-    """Replace an entry with a link right after the screen passes its name; return its path."""
-    src = home / "workspace-staging"
-    victim, target = {
-        "file": (src / "notes.md", home / "outside" / "data.txt"),
-        "folder": (src / "sub", home / "outside"),
-        "folder of names": (src / "sub", home / "names-only"),
-    }[what]
+def _arrange(monkeypatch: pytest.MonkeyPatch, home: Path, case: str) -> str:
+    """Make one entry stop being what its screen passed; return the path the copy refuses."""
+    name, target, refused = _CASES[case]
+    if name is None:
+        gate = "kiro_crew.security.is_sensitive_canonical_path"
+        monkeypatch.setattr(gate, lambda path: Path(path).name == "notes.md")
+        return refused
+    victim = home / "workspace-staging" / name
+    if case.startswith("linked"):
+        victim.rename(home / "real-source")
+        os.symlink("real-source", victim)
+    done: list[str] = []
 
-    def gate(path: str, *args: object, **kwargs: object) -> bool:
-        if Path(path).name == victim.name and not victim.is_symlink():
-            shutil.rmtree(victim) if victim.is_dir() else victim.unlink()
-            os.symlink(target, victim)
+    def swap() -> None:
+        if not done:
+            done.append(case)
+            (
+                shutil.rmtree(victim)
+                if not victim.is_symlink() and victim.is_dir()
+                else victim.unlink()
+            )
+            os.symlink(home / target, victim)
+
+    def screen(path: str, *args: object, **kwargs: object) -> bool:
+        if Path(path).name == (name or "notes.md"):
+            swap()
         return False
 
-    _gate(monkeypatch, gate)
-    return victim.name
+    from kiro_crew.cli_commands_workspace import _workspace_copy_guards as real
 
-
-def _opened_notes_is_sensitive(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``notes.md`` passes the screen; the file the copy opened is then judged sensitive."""
-    monkeypatch.setattr(
-        "kiro_crew.security.is_sensitive_canonical_path",
-        lambda path: Path(path).name == "notes.md",
-    )
+    for facade in ("kiro_crew.cli_commands", "kiro_crew.dashboard.handlers.files"):
+        if case.endswith("before the copy"):
+            guards = f"{facade}._workspace_copy_guards"
+            monkeypatch.setattr(guards, lambda *args: (swap(), real(*args))[1])
+        else:
+            monkeypatch.setattr(f"{facade}.is_sensitive_path", screen)
+    return refused
 
 
 def _nothing_was_made(home: Path) -> None:
@@ -85,44 +103,28 @@ def _nothing_was_made(home: Path) -> None:
 
 
 @requires_symlinks
-@pytest.mark.parametrize("what", ["file", "folder", "folder of names"])
-class TestEntrySwappedForALinkAfterItsScreen:
-    def test_cli_refuses_the_create_and_names_the_entry(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch, capsys, what: str
+@pytest.mark.parametrize("case", list(_CASES))
+class TestAnEntryThatChangedAfterItsScreenFailsTheCreate:
+    def test_cli_exits_non_zero_and_names_the_entry(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, capsys, case: str
     ) -> None:
-        entry = _swap_after_verdict(monkeypatch, home, what)
-        ended, _ = _create_with_cli(home)
-        assert ended == "exit 1; registered=False"
+        refused = _arrange(monkeypatch, home, case)
+        assert _create_with_cli(home)[0] == "exit 1; registered=False"
         err = capsys.readouterr().err
-        assert f"refused to copy '{entry}'" in err and "nothing was copied" in err
+        assert f"refused to copy '{refused}" in err and "nothing was copied" in err
         assert "outside" not in err and "names-only" not in err, "the link's target was printed"
         _nothing_was_made(home)
 
     @pytest.mark.asyncio
-    async def test_dashboard_fails_the_create_and_installs_nothing(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch, what: str
+    async def test_dashboard_raises_and_installs_nothing(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, case: str
     ) -> None:
-        entry = _swap_after_verdict(monkeypatch, home, what)
-        with pytest.raises(shutil.Error) as failed:
+        refused = _arrange(monkeypatch, home, case)
+        with pytest.raises(OSError) as failed:
             await _create_with_dashboard(home)
-        assert f"refusing to copy {entry!r}" in str(failed.value)
+        assert "refusing to copy " + (repr(refused) if refused else "'") in str(failed.value)
         for target in ("outside", "names-only"):
             assert str(home / target) not in str(failed.value), "the link's target was printed"
-        _nothing_was_made(home)
-
-
-class TestEntryWhoseOpenedPathIsSensitive:
-    def test_cli_refuses_the_create(self, home: Path, monkeypatch, capsys) -> None:
-        _opened_notes_is_sensitive(monkeypatch)
-        assert _create_with_cli(home)[0] == "exit 1; registered=False"
-        assert "refused to copy 'notes.md'" in capsys.readouterr().err
-        _nothing_was_made(home)
-
-    @pytest.mark.asyncio
-    async def test_dashboard_fails_the_create(self, home: Path, monkeypatch) -> None:
-        _opened_notes_is_sensitive(monkeypatch)
-        with pytest.raises(shutil.Error, match="refusing to copy 'notes.md'"):
-            await _create_with_dashboard(home)
         _nothing_was_made(home)
 
 
@@ -140,7 +142,7 @@ def test_without_a_pinned_walk_the_copy_is_the_screen_and_copy2(tmp_path: Path) 
     from kiro_crew.cli_commands_workspace import _workspace_copy_guards
 
     with unittest.mock.patch("kiro_crew.pinned_fs.supports_pinned_walk", return_value=False):
-        assert _workspace_copy_guards(tmp_path, print, []) == (print, shutil.copy2)
+        assert _workspace_copy_guards(tmp_path, tmp_path, print, []) == (print, shutil.copy2)
 
 
 def _entry_facts(root: Path) -> dict[str, tuple]:
@@ -188,7 +190,7 @@ def test_the_copied_tree_is_the_tree_copy2_made(tmp_path: Path) -> None:
             os.utime(path, ns=(1_600_000_000_123_456_789 + index, 1_500_000_000_987_654_321))
 
     refused: list[str] = []
-    ignore, copy_entry = _workspace_copy_guards(src, lambda _folder, _names: set(), refused)
+    ignore, copy_entry = _workspace_copy_guards(src, src.resolve(), lambda *_: set(), refused)
     shutil.copytree(src, tmp_path / "by-copy2", symlinks=True)
     shutil.copytree(
         src,

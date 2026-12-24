@@ -252,18 +252,19 @@ def _locked_config_write(
         raise
 
 
-def _workspace_copy_guards(source, screen, refused: list[str]):
+def _workspace_copy_guards(source, root, screen, refused: list[str]):
     """The ``(ignore, copy_function)`` pair a workspace copy hands to ``copytree``.
 
     ``copytree`` reaches each entry by name after *screen* judged that name, so an entry
     replaced by a link in between is copied as what the link points at. These two walk
-    from the resolved *source* folder without following a link at any step. ``ignore``
-    walks to each folder before *screen* sees its entries. ``copy_function`` walks to
-    each file, judges the path it walked with the sensitive-path gate, and copies the
-    bytes and ``copy2``'s metadata from that descriptor. A hardlinked file is copied as
-    before: its other names cannot be read from the descriptor. A refused entry raises
-    ``OSError`` naming its path relative to *source*, which fails the whole copy, and
-    that path is appended to *refused*.
+    from *root*, the resolved path of *source* that the caller's containment check
+    judged, without following a link at any step. ``ignore`` walks to each folder before
+    *screen* sees its entries and checks it is the folder ``copytree`` listed.
+    ``copy_function`` walks to each file, judges the path it walked with the
+    sensitive-path gate, and copies the bytes and ``copy2``'s metadata from that
+    descriptor. A hardlinked file is copied as before: its other names cannot be read
+    from the descriptor. A refused entry raises ``OSError`` naming its path relative to
+    *source*, which fails the whole copy, and that path is appended to *refused*.
     """
     # Read here, not at module level: the facade's import inventory is frozen.
     import errno
@@ -278,14 +279,18 @@ def _workspace_copy_guards(source, screen, refused: list[str]):
         # reached by name; upgrade when pinned_fs can walk a tree on this platform.
         return screen, shutil.copy2
 
-    root = os.path.realpath(source)
     flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+
+    def _refusal(relative: str, why: str) -> OSError:
+        refused.append(relative)
+        return OSError(f"refusing to copy {relative!r}: {why}")
 
     def _walk(relative: str, last: int) -> int:
         """Open *relative* with *last* flags: one open per step down, each refusing a link."""
         *folders, name = relative.split(os.sep)
-        at = os.open(root, pinned_fs.dir_flags())
+        at = -1
         try:
+            at = os.open(root, pinned_fs.dir_flags())
             for folder in folders:
                 below = os.open(folder, pinned_fs.dir_flags(), dir_fd=at)
                 os.close(at)
@@ -293,15 +298,25 @@ def _workspace_copy_guards(source, screen, refused: list[str]):
             return os.open(name, last, dir_fd=at)
         except OSError as exc:
             if exc.errno in (errno.ELOOP, errno.EMLINK, errno.ENOTDIR):
-                refused.append(relative)
                 why = "it, or a folder on the way to it, became a link during the copy"
-                raise OSError(f"refusing to copy {relative!r}: {why}") from None
+                raise _refusal(relative, why) from None
             raise
         finally:
-            os.close(at)
+            if at != -1:
+                os.close(at)
 
     def _ignore(directory: str, names: list[str]) -> set[str]:
-        os.close(_walk(os.path.relpath(directory, source), pinned_fs.dir_flags()))
+        relative = os.path.relpath(directory, source)
+        fd = _walk(relative, pinned_fs.dir_flags())
+        try:
+            # The folder copytree listed by name must be the one the walk reached.
+            same = os.path.samestat(os.stat(directory), os.fstat(fd))
+        except OSError:
+            same = False
+        finally:
+            os.close(fd)
+        if not same:
+            raise _refusal(relative, "it is not the folder that was checked")
         return screen(directory, names)
 
     def _copy(src: str, dst: str) -> str:
@@ -314,8 +329,7 @@ def _workspace_copy_guards(source, screen, refused: list[str]):
             # The walk followed no link, so this is the file's real path: the gate
             # for a path its caller resolved judges it with no second resolve.
             if is_sensitive_canonical_path(os.path.join(root, relative)):
-                refused.append(relative)
-                raise OSError(f"refusing to copy {relative!r}: it is a protected path")
+                raise _refusal(relative, "it is a protected path")
             with os.fdopen(fd, "rb", closefd=False) as fsrc, open(dst, "wb") as fdst:
                 shutil.copyfileobj(fsrc, fdst)
             # copystat reads its source with os.stat and os.listxattr, which take a
@@ -421,8 +435,10 @@ def _handle_workspace(args: argparse.Namespace) -> None:
             dst_path = _cli_validated_workspace_dst(
                 ws_dir, operation="workspace.create", name=args.name
             )
-            if src_path is None or not platform_compat.strip_extended_length_prefix(
-                src_path.resolve()
+            # Resolved once: the checks below and the copy all use this one path.
+            src_real = src_path.resolve() if src_path is not None else None
+            if src_real is None or not platform_compat.strip_extended_length_prefix(
+                src_real
             ).is_relative_to(platform_compat.strip_extended_length_prefix(config_dir().resolve())):
                 sel().log_api_access(
                     caller="cli",
@@ -435,7 +451,7 @@ def _handle_workspace(args: argparse.Namespace) -> None:
                 sys.exit(1)
             # Reject the config root as a SOURCE (the destination root was refused above).
             cfg_root = config_dir().resolve()
-            if src_path.resolve() == cfg_root:
+            if src_real == cfg_root:
                 sel().log_api_access(
                     caller="cli",
                     operation="workspace.create",
@@ -486,7 +502,9 @@ def _handle_workspace(args: argparse.Namespace) -> None:
                 # the in-lock checks pass.
                 staging = dst_path.parent / f".{dst_path.name}.staging-{uuid.uuid4().hex[:8]}"
                 refused: list[str] = []
-                ignore, copy_entry = _workspace_copy_guards(src_path, _ignore_sensitive, refused)
+                ignore, copy_entry = _workspace_copy_guards(
+                    src_path, src_real, _ignore_sensitive, refused
+                )
                 try:
                     shutil.copytree(
                         src_path,
