@@ -786,6 +786,46 @@ def test_a_file_changed_during_the_body_scan_is_the_changed_refusal(monkeypatch,
     assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
 
 
+def test_a_file_changed_after_the_repair_read_is_not_written_back(monkeypatch, tmp_path) -> None:
+    """One integrity read decides both the turn-off and the write-back: a file that
+    changes after it stays for the launcher to refuse, with its job untouched."""
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = True
+    path = page_refresh._spec_file(job.script)
+    real = page_refresh._swapped_specs
+
+    def then_swap(slug: str, entries: Any) -> set[str]:
+        found = real(slug, entries)
+        path.write_text(_SRC + "import os\n")  # changed after the read
+        return found
+
+    monkeypatch.setattr(page_refresh, "_swapped_specs", then_swap)
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert path.read_text() == _SRC + "import os\n" and store.jobs[0].enabled is True
+    assert page_refresh.tamper_reason(store.jobs[0]) == page_refresh.TAMPERED_ERROR
+
+
+def test_a_job_deleted_before_its_turn_off_is_added_again_off(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = True
+    page_refresh._spec_file(job.script).unlink()
+
+    async def gone(_job_id: str, _enabled: bool = True) -> bool:
+        store.jobs = []  # deleted in Schedule meanwhile
+        return False
+
+    monkeypatch.setattr(store, "enable_job_async", gone)
+    counts = asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert "turned_off" not in counts and counts["added"] == 1
+    assert [j.enabled for j in store.jobs] == [False]
+
+
 def test_an_approved_script_edited_in_place_does_not_run(monkeypatch, tmp_path) -> None:
     from kiro_crew import mcp_cron_vet
 

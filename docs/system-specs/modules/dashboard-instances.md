@@ -149,7 +149,7 @@ so the later of two transitions installs the newer version. Types that differ on
 case are refused, so a page never declares two sources a person cannot tell apart. A type the
 credential redactor would rewrite is refused too, since types are served to the page's
 readers and name its jobs. A page that names no Bot (a root session's own page, keyed `session:<digest>`) has no refresh scripts, so `sync` reconciles nothing for it. The sync is
-idempotent; the scheduler's start runs it for every Bot (`sync_all`) and removes the
+idempotent; the scheduler's start runs it for every Bot (`sync_all`, which changes nothing while the roster is unsure) and removes the
 jobs and scripts folder of a Bot that is gone. The ROSTER decides which Bots exist
 (`member_roster.roster_slugs`, the base of the delete path's `_member_slug_is_claimed`),
 never a DM binding, so a Bot whose DM was never opened keeps its jobs and is synced. A
@@ -165,7 +165,7 @@ check-ins, and `kirocrew agent delete` reports each as a `page refresh job`. A f
 A run that cannot record is SKIPPED when the cause is the recording side, so no switch or
 outage pauses a healthy job or raises an error: the previous outcome stands (`run_skipped`),
 Schedule's run row says why, no failure is counted or reset, no alert is sent, no denial is
-audited and no failure record reaches the page. That covers the Crew Dashboard or the crew
+audited by the cron runner (the record door still logs its own refusal) and no failure record reaches the page. That covers the Crew Dashboard or the crew
 log off when the run comes due or while it waits for a worker (`run_refusal` answers a
 `page_refresh.RefreshSkip`, which both of `cron_exec`'s gates, fire time and claim time,
 settle by its type through `settle_skip`, never by its text); either switch turned off during
@@ -183,10 +183,11 @@ launcher refuses (`run_script_sandboxed` answers `integrity_refused`). Refresh j
 silent, so a refusal sends no alert, with one exception: a script changed or gone after the
 owner's yes (`TAMPERED_ERROR` at fire or claim time, or the launcher's `integrity_refused`)
 is a sign someone else wrote it, so the owner gets the cron failure alert (bell and DM,
-"Blocked: its script changed after you approved it") whatever `silent` says, once per
-reminder window (`_alert_cron_failure(changed_script=True)`), told in the gates' words
+"Blocked: its script changed after you approved it") whatever `silent` says: one sounding alert and DM per
+reminder window (a repeat adds only main's quiet bell row) (`_alert_cron_failure(changed_script=True)`), told in the gates' words
 (`TAMPERED_ERROR`) whichever stage caught it, so one change is one alert. An apply that turns a swapped job off says so in its
-reply (`turned_off`), as it says a new script waits for the owner. A Heartbeat starts only
+reply (`turned_off`), as it says a new script waits for the owner. While a Bot is paused its schedule runs nothing, a changed file included; the first tick
+after Resume refuses and alerts. A Heartbeat starts only
 jobs it can run: one it would
 refuse or skip is left for its scheduled tick, which writes the row. A real script error and a
 record the door refuses for its content count as failures, and an ordinary script cron keeps

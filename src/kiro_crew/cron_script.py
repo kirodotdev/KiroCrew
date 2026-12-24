@@ -805,8 +805,10 @@ def run_script_sandboxed(
                     if k != "status" and isinstance(v, str):
                         parsed[k] = _scrub_grant_values(v, resolved_secret_env)
             if isinstance(parsed, dict):
-                # A started script cannot ask for the rerun.
+                # A started script cannot ask for the rerun, nor claim the launcher's
+                # integrity refusal (which the runner alerts on and never counts).
                 parsed.pop(_CONFIG_SAVE_REFUSED, None)
+                parsed.pop("integrity_refused", None)
                 _log_run_timings(job_id, exited_at - spawned_at, parsed.pop("timings", None))
                 parsed.update(output)
             return parsed

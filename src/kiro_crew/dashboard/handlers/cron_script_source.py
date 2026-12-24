@@ -235,8 +235,8 @@ async def api_cron_script_source(request: web.Request) -> web.Response:
             {
                 "error": (
                     "this Dashboard refresh script's file was changed after it was "
-                    "written; apply the Bot's page again to restore it, then review it "
-                    "and turn it on again"
+                    "written; ask the Bot to apply its page again to restore it, then "
+                    "review it and turn it on again"
                 ),
                 "code": "refresh_script_changed",
             },
