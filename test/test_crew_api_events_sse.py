@@ -28,6 +28,7 @@ from token_auth_helpers import (  # noqa: F401 -- the autouse fixture registers 
 from kiro_crew.dashboard import crew_api_event_records as event_records
 from kiro_crew.dashboard import crew_api_event_sse as event_sse
 from kiro_crew.dashboard import crew_api_events as events
+from kiro_crew.dashboard import crew_api_response_stream
 from kiro_crew.dashboard import crew_api_responses as responses
 from kiro_crew.dashboard.crew_api_event_records import Resync
 from kiro_crew.dashboard.routes import crew_api
@@ -588,6 +589,26 @@ async def test_a_batch_that_outlasts_a_keepalive_interval_checks_its_credential_
     # Valid before the batch, signed out before its first event: no event is sent.
     await stream.ended()
     assert checked == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_every_write_of_a_batch_is_judged(client, monkeypatch) -> None:
+    """No interval has to pass: a credential that failed is sent no write after that."""
+    conversation = await _conversation_with_a_turn(client)
+    monkeypatch.setattr(event_sse, "clock", lambda: 0.0)
+    # One event a write.
+    monkeypatch.setattr(crew_api_response_stream, "WRITE_BYTES", 1, raising=False)
+    answers = iter([True, True, False])
+
+    async def _signed_out_partway(_request: Any, _needs: Any) -> bool:
+        return next(answers)
+
+    monkeypatch.setattr(event_sse, "credential_still_valid", _signed_out_partway)
+    stream = await _open(client, conversation, since=0)
+    assert await stream.frame() == "id: 0"
+    assert len(await stream.events(2)) == 2
+    await stream.ended()
+    assert next(answers, None) is None
 
 
 @pytest.mark.asyncio

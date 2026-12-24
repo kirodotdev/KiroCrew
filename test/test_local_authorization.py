@@ -601,6 +601,50 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
     assert store.grants() == [] and la.REFRESH_IDLE_SECS < la.REFRESH_MAX_SECS
 
 
+def _spoil(store: la.LocalAuthorization, grant_id: str, change: dict[str, Any] | None) -> None:
+    """Write grant *grant_id*'s row with *change*, a key given ``None`` left out; no
+    *change* makes the row no object."""
+    record = json.loads(store._path.read_text(encoding="utf-8"))
+    row = {**record["grants"][grant_id], **(change or {})}
+    for key in [key for key, value in (change or {}).items() if value is None]:
+        del row[key]
+    record["grants"][grant_id] = "no object" if change is None else row
+    store._path.write_text(json.dumps(record), encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", [{"namespace": None}, {"created_at": None}, None])
+def test_a_grant_reads_the_same_beside_another_apps_malformed_row(store, clock, change):
+    own, other = (_tokens(store, clock)["grant_id"] for _ in range(2))
+    whole = store.grant(own)
+    assert whole is not None and whole == store.grants()[0]
+    _spoil(store, other, change)
+    assert store.grant(own) == whole
+
+
+@pytest.mark.parametrize(
+    "change, error",
+    [
+        ({"namespace": None}, KeyError),
+        ({"created_at": None}, KeyError),
+        ({"bots": ["alpha"]}, AttributeError),
+    ],
+)
+def test_a_grant_whose_own_row_is_malformed_raises(store, clock, change, error):
+    own = _tokens(store, clock)["grant_id"]
+    _spoil(store, own, change)
+    with pytest.raises(error):
+        store.grant(own)
+
+
+def test_a_grant_raises_on_an_unreadable_record_and_is_none_without_one(store, clock):
+    own = _tokens(store, clock)["grant_id"]
+    store._path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(ValueError):
+        store.grant(own)
+    store._path.unlink()
+    assert store.grant(own) is None
+
+
 @pytest.mark.parametrize("held", [0, -1, True, "3", 2.5, None])
 def test_a_request_limit_the_patch_could_not_have_written_reads_as_never_lowered(held):
     # Only the validated PATCH writes the number; anything else on the record must not

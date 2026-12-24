@@ -5,7 +5,6 @@
 # RATCHET: only delete lines. A writer that passes the request's app claim loses its line.
 dashboard/chat_handlers.py::deny_non_dashboard_caller
 dashboard/crew_api_grant_requests.py::_host_owner_refusal
-dashboard/crew_api_grant_self.py::_audit_refusal
 dashboard/handlers/auth_mobile.py::_audit
 dashboard/handlers/autonudge.py::_audit_monitor_access
 dashboard/handlers/browser_ops.py::_audit

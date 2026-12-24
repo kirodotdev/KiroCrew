@@ -312,8 +312,8 @@ async def test_a_start_and_a_lease_ask_the_one_check(real, store, monkeypatch) -
 
     monkeypatch.setattr(crew_api_grant_turn, "_may_run", _asked)
     async with _background(real, store, monkeypatch) as turn:
-        # The route's admission, then the lease's first check.
-        assert asked == [(turn.grant_id, "responses:write")] * 2
+        # The route's admission, once more just before the turn, then the lease's first check.
+        assert asked == [(turn.grant_id, "responses:write")] * 3
 
 
 @pytest.mark.asyncio

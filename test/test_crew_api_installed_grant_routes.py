@@ -30,7 +30,7 @@ from test_crew_api_responses import _hermetic_home, _Turn  # noqa: F401 - autous
 from kiro_crew import edition_locks, member_records
 from kiro_crew.apps import crew_api_grant, protected_app_state
 from kiro_crew.apps.host_exec_grants import grant_host_exec
-from kiro_crew.dashboard import crew_api_grant_turn
+from kiro_crew.dashboard import crew_api_grant_turn, crew_api_response_background
 from kiro_crew.dashboard import crew_api_responses as responses
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard import local_authorization_installed as installed
@@ -111,6 +111,13 @@ def _tok(store, app: str = APP) -> str:
     return installed.access_token(store, app, ISSUER)["access_token"]
 
 
+@pytest.fixture(autouse=True)
+def _lease_holds(_floor_monkeypatch) -> None:
+    """These tests are about the sweep after a change. The lease of a turn asks once at its
+    start, on a thread of its own, and could see the change before the sweep does."""
+    _floor_monkeypatch.setattr(crew_api_response_background, "_may_continue", lambda turn: True)
+
+
 @pytest_asyncio.fixture
 async def real(tmp_path, monkeypatch, store, enabled, rows):
     """The real Crew API routes behind the real token auth middleware, on loopback."""
@@ -172,6 +179,15 @@ async def test_a3_an_installed_token_reaches_its_own_things(real, store, enabled
     assert resp.status == 200, body
     resp = await real.get(f"/v1/responses/{body['id']}", headers=_bearer(tok))
     assert resp.status == 200, await _j(resp)
+
+
+async def _assert_ended_unverified(running) -> None:
+    assert len(running.stops) == 1
+    answer = await running.answer()
+    assert (answer["status"], answer["incomplete_details"]) == (
+        "incomplete",
+        {"reason": "grant_unverified"},
+    )
 
 
 async def _things_of(real, tok: str) -> dict[str, str]:
@@ -414,7 +430,14 @@ async def test_uninstall_stops_its_turn_even_when_the_revoke_write_fails(
             assert real.app[STORE_KEY].live == {}
         else:
             assert running.stops == []
-            assert (await running.release())["status"] == "completed"
+            answer = await running.release()
+            if older_install:
+                # The turn ran to its end; its grant is the replaced install's, which is
+                # handed nothing any more.
+                assert answer["incomplete_details"] == {"reason": "grant_unverified"}
+                assert answer["output"] == []
+            else:
+                assert answer["status"] == "completed"
     finally:
         real.turn.release.set()
         await asyncio.gather(running.asking, return_exceptions=True)
@@ -594,8 +617,12 @@ async def test_manifest_change_stops_only_a_committed_ended_grant(
                 assert failed
             assert store.works_now(grant_id)
             assert store.grant(grant_id)["scopes"] == (scopes if outcome == "narrow" else ALL)
-            assert running.stops == []
-            assert (await running.release())["status"] == "completed"
+            if outcome == "narrow":
+                # The scope that lets the turn talk to its Bot is gone.
+                await _assert_ended_unverified(running)
+            else:
+                assert running.stops == []
+                assert (await running.release())["status"] == "completed"
     finally:
         real.turn.release.set()
         await asyncio.gather(running.asking, return_exceptions=True)
@@ -676,7 +703,14 @@ async def test_the_sweep_stops_a_turn_only_when_the_approval_keeps_none_of_its_s
         else:
             assert stopped == 0
             assert running.stops == []
-            assert (await running.release())["status"] == "completed"
+            answer = await running.release()
+            if case in ("unreadable", "unparsable", "record"):
+                # Never settled: the turn ran to its end, and its text is not handed to a
+                # grant that cannot be verified.
+                assert answer["incomplete_details"] == {"reason": "grant_unverified"}
+                assert answer["output"] == []
+            else:
+                assert answer["status"] == "completed"
     finally:
         real.turn.release.set()
         await asyncio.gather(running.asking, return_exceptions=True)
@@ -908,8 +942,12 @@ async def test_registry_reinstall_stops_only_a_committed_ended_grant(
                 assert failed
             assert store.works_now(grant_id)
             assert store.grant(grant_id)["scopes"] == (scopes if outcome == "narrow" else ALL)
-            assert running.stops == []
-            assert (await running.release())["status"] == "completed"
+            if outcome == "narrow":
+                # The scope that lets the turn talk to its Bot is gone.
+                await _assert_ended_unverified(running)
+            else:
+                assert running.stops == []
+                assert (await running.release())["status"] == "completed"
     finally:
         real.turn.release.set()
         await asyncio.gather(running.asking, return_exceptions=True)

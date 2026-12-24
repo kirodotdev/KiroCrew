@@ -551,6 +551,15 @@ def _pause_view(grant: Mapping[str, Any]) -> dict[str, Any] | None:
     return {"by": pause.get("by"), "at": pause.get("at")}
 
 
+def _record_int(value: Any) -> int:
+    """A record's time as an integer; a value ``int()`` cannot take (too big, infinite, NaN,
+    not a number) raises ``ValueError``, which readers treat as an unreadable record."""
+    try:
+        return int(value)
+    except (OverflowError, ValueError, TypeError) as exc:
+        raise ValueError("unreadable record time") from exc
+
+
 def _rate_limit(grant: Mapping[str, Any]) -> int | None:
     """The requests a minute the owner lowered *grant* to (:meth:`LocalAuthorization.update`),
     ``None`` for a grant never lowered, which ``crew_api_auth`` gives its own number."""
@@ -605,8 +614,8 @@ def _request_view(request_id: str, rec: Mapping[str, Any]) -> dict[str, Any]:
         # A request recorded without the key asked for no work folder.
         "requested_workspace_roots": list(rec.get("workspace_roots", ())),
         "namespace": rec["namespace"],
-        "created_at": int(rec["created_at"]),
-        "expires_at": int(rec["expires_at"]),
+        "created_at": _record_int(rec["created_at"]),
+        "expires_at": _record_int(rec["expires_at"]),
     }
 
 
@@ -699,9 +708,9 @@ def _grant_view(grant_id: str, grant: Mapping[str, Any]) -> dict[str, Any]:
         "pause": _pause_view(grant),
         # ``None`` until the owner lowers it.
         RATE_LIMIT: _rate_limit(grant),
-        "created_at": int(grant["created_at"]),
+        "created_at": _record_int(grant["created_at"]),
         # An installed App's grant lasts while the App is installed.
-        "expires_at": None if installed else int(grant["expires_at"]),
+        "expires_at": None if installed else _record_int(grant["expires_at"]),
     }
 
 
@@ -1100,8 +1109,9 @@ class LocalAuthorization:
 
     def grant(self, grant_id: str) -> dict[str, Any] | None:
         """The grant *grant_id* as :meth:`grants` lists it, or ``None`` when it does
-        not work now."""
-        return next((row for row in self.grants() if row["grant_id"] == grant_id), None)
+        not work now. No other grant's row is built, so a malformed one refuses nothing."""
+        grant = self._working_grant(grant_id)
+        return None if grant is None else _grant_view(grant_id, grant)
 
     def bots_in_range(self, grant_id: str, now_is: Mapping[str, str | None]) -> list[str]:
         """The Bots grant *grant_id* may use now, in the grant's order.
@@ -1822,14 +1832,17 @@ class LocalAuthorization:
             return None
         return claims
 
-    def verify(self, access_token: str) -> LocalCredential | None:
+    def verify(self, access_token: str, *, expired_ok: bool = False) -> LocalCredential | None:
         """Who an access token speaks for, or ``None``: forged, expired, or its grant is
         revoked, expired or missing. Any failure to read the record refuses. A paused
-        grant's token verifies with :attr:`LocalCredential.paused` set; the one caller,
-        ``crew_api_auth.judge_app_credential``, refuses it on every route but one."""
+        grant's token verifies with :attr:`LocalCredential.paused` set; ``crew_api_auth``
+        refuses it on every route but one. *expired_ok* is for a request let in while the
+        token was in date: its expiry alone then refuses nothing."""
         claims = self._claims(access_token)
         now = self._clock()
-        if claims is None or not isinstance(claims.get("exp"), int) or claims["exp"] <= now:
+        if claims is None or not isinstance(claims.get("exp"), int):
+            return None
+        if claims["exp"] <= now and not expired_ok:
             return None
         try:
             with _LOCK:

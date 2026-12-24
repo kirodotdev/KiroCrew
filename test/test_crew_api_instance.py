@@ -13,6 +13,9 @@ import test_crew_api_app_credential as kit
 import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from test_shared_crew_teammate_owner_access import TEAMMATES, _publish
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
@@ -387,7 +390,8 @@ async def test_an_apps_agents_are_the_rows_its_model_list_gives(monkeypatch, sto
     monkeypatch.setattr(instance, "models_for_grant", _for_grant)
     body = json.loads((await instance.api_capabilities(request)).body)
     assert list(body["agents"]) == ["helper"]
-    assert asked == [request[CREDENTIAL_KEY]]
+    # Read again once the credential was judged.
+    assert asked == [request[CREDENTIAL_KEY]] * 2
     assert reads == []
 
 

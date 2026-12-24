@@ -9,7 +9,12 @@ A route calls :func:`run_once` once, after its own caller checks and its own bod
 checks, with the parsed body and the work that has the request's effect. Those checks
 therefore answer as they do without the header, an oversized body is refused before
 anything here reads it, and a caller a check refuses (a revoked grant, a missing
-scope) is refused before any key is looked up.
+scope) is refused before any key is looked up. An app's request is judged again by its
+route's own row, then by the Bot or other thing the route had asked for beyond it
+(:func:`_refused_now`), once it holds its key and before the work; one sent without a
+key is judged there too. Such a
+refusal keeps nothing and lets the key go, so once the owner gives the access back a
+retry with the same key runs.
 
 Whose a key is: a verified app credential's keys are its grant's
 (``grant:<grant id>``); every other caller's are that person's
@@ -63,7 +68,7 @@ from aiohttp import web
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
-from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, JUDGE_AGAIN_KEY, LAST_CHECK_KEY
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -477,6 +482,17 @@ def _kept_body(response: web.StreamResponse) -> tuple[str, str] | None:
         return None
 
 
+async def _refused_now(request: web.Request) -> web.Response | None:
+    """The refusal of an app's request whose access the owner took away while it waited
+    here, or ``None``: by its route's own row, then by what the route needs beyond it."""
+    denied: web.Response | None = None
+    for left in (JUDGE_AGAIN_KEY, LAST_CHECK_KEY):
+        judge = request.get(left)
+        if judge is not None and denied is None:
+            denied = await judge()
+    return denied
+
+
 async def run_once(
     request: web.Request,
     body: Any,
@@ -494,7 +510,9 @@ async def run_once(
     """
     sent = request.headers.getall(HEADER, [])
     if not sent:
-        return await work()
+        # Reading the body off the loop, or its Bot, was a wait too.
+        denied = await _refused_now(request)
+        return await work() if denied is None else denied
     route = _route(request)
     if len(sent) != 1 or not valid_key(sent[0]):
         return await _refused(
@@ -576,6 +594,10 @@ async def run_once(
 
     request[_CLAIM_KEY] = claim
     try:
+        # Judged when it arrived and once its body was read; it waited for the key since.
+        denied = await _refused_now(request)
+        if denied is not None:
+            return denied
         response = await work()
         if 200 <= response.status < 300:
             await _keep(request, store, caller, key, claim, response, result)

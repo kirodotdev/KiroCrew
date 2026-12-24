@@ -42,8 +42,9 @@ the two actions are ``.resolve``, not ``.read``.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, Final, TypeVar
 
 from aiohttp import web
@@ -52,6 +53,8 @@ from kiro_crew.dashboard.chat_handlers import write_sse_or_abort
 from kiro_crew.dashboard.crew_api_auth import (
     OWNER_ONLY_PUBLIC_ROUTES,
     app_credential_refusal_for,
+    app_owner_only_routes,
+    credential_refusal,
 )
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
@@ -77,8 +80,8 @@ from kiro_crew.dashboard.crew_api_response_records import (
     belongs_to,
     is_response_id,
 )
-from kiro_crew.dashboard.crew_api_response_stream import encode, opening, rebuilt
-from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_api_response_stream import encode, opening, rebuilt, writes
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY, Refusal, refusal_for
 from kiro_crew.dashboard.openai_compat import _redact
 from kiro_crew.sel import sel
 
@@ -111,9 +114,14 @@ class _NotScheduled(Exception):
 _READS_ANY: Final = ("conversations:read", "responses:write")
 _SCHEDULES_SCOPE: Final = "schedules:manage"
 _SCHEDULES_ENTITLEMENT: Final = "schedules.manage"
+_ONLY_SCHEDULED: Final = (
+    f"needs {' or '.join(_READS_ANY)}; {_SCHEDULES_SCOPE} reads only schedule runs"
+)
 
 #: The scopes ``POST /v1/responses`` asks an app credential for, asked again of a retry.
 _STARTS_A_TURN: Final = frozenset({"responses:write", "bots:chat"})
+#: A stream's events, each as its sequence number and its frame.
+_Frames = list[tuple[int, bytes]]
 
 
 def _unreadable(request: web.Request) -> web.Response:
@@ -315,6 +323,7 @@ def _redacted(found: dict[str, Any]) -> dict[str, Any]:
         "input": _texts_redacted(found["input"]),
         "stream": stream,
         "running": found.get("running", False),
+        "scheduled": found.get(SCHEDULE_FIELD) is True,
     }
 
 
@@ -340,7 +349,44 @@ def _resumed(events: list[dict[str, Any]], after: int | None) -> list[dict[str, 
     return [event for event in events if event["sequence_number"] > after]
 
 
-async def _replay(request: web.Request, frames: list[bytes]) -> web.StreamResponse:
+async def _refusal_of(request: web.Request, scheduled: bool | None) -> web.Response | None:
+    """The refusal of a finished read of a turn, or ``None``: the caller's credential is
+    judged again by what this turn needs. Any scope of :data:`_READS_ANY` reads it, and
+    ``schedules:manage`` only a turn a schedule's run started (*scheduled*, ``None`` when
+    the read gave no turn)."""
+
+    def judge(found: Any) -> Refusal | None:
+        refusal = refusal_for(
+            ("GET", READ_PATH), found.scopes, app_owner_only_routes(), found.entitlements
+        )
+        if refusal is not None or any(map(found.allows, _READS_ANY)):
+            return refusal
+        if _SCHEDULES_ENTITLEMENT not in found.entitlements:
+            return Refusal(
+                "entitlement_required",
+                f"needs the entitlement {_SCHEDULES_ENTITLEMENT}",
+                "entitlement_required",
+                _SCHEDULES_ENTITLEMENT,
+            )
+        if scheduled is not False:
+            return None
+        return Refusal("insufficient_scope", _ONLY_SCHEDULED, "insufficient_scope")
+
+    return await credential_refusal(request, judge, expired_ok=True)
+
+
+async def _replay(
+    request: web.Request,
+    frames: _Frames,
+    refusal: Callable[[], Awaitable[web.Response | None]] | None = None,
+) -> web.StreamResponse:
+    """Send *frames* in as few writes as :func:`writes` allows, asking *refusal*, when
+    given, before each: a caller refused before the first gets that answer, one refused
+    later an ``error`` event in place of the rest, with the number of the first event it
+    is not sent."""
+    denied = await refusal() if refusal is not None else None
+    if denied is not None:
+        return denied
     resp = web.StreamResponse()
     resp.content_type = "text/event-stream"
     resp.headers["Cache-Control"] = "no-cache"
@@ -350,8 +396,22 @@ async def _replay(request: web.Request, frames: list[bytes]) -> web.StreamRespon
     resp.headers[VERSION_HEADER] = CREW_API_VERSION
     try:
         await resp.prepare(request)
-        for frame in frames:
-            await write_sse_or_abort(request, resp, frame)
+        for first, _end, data in writes([frame for _number, frame in frames]):
+            denied = await refusal() if first and refusal is not None else None
+            if denied is not None:
+                error = json.loads(denied.text or "")["error"]
+                data = encode(
+                    {
+                        "type": "error",
+                        "sequence_number": frames[first][0],
+                        "code": error["code"],
+                        "message": error["message"],
+                        "param": None,
+                    }
+                )
+            await write_sse_or_abort(request, resp, data)
+            if denied is not None:
+                break
     except ConnectionResetError:
         pass  # the reader left; nothing runs for it
     return resp
@@ -368,7 +428,11 @@ async def _read(request: web.Request) -> web.StreamResponse:
     except _Invalid as invalid:
         return _bad(request, str(invalid))
 
-    def answer(found: dict[str, Any]) -> dict[str, Any] | list[bytes]:
+    scheduled: bool | None = None
+
+    def answer(found: dict[str, Any]) -> dict[str, Any] | _Frames:
+        nonlocal scheduled
+        scheduled = found["scheduled"]
         if not stream:
             return found["response"]
         if found["running"]:
@@ -378,7 +442,7 @@ async def _read(request: web.Request) -> web.StreamResponse:
         else:
             events = _resumed(rebuilt(found["response"], found["stream"]), after)
         # Every frame is made before the stream's headers leave.
-        return [encode(event) for event in events]
+        return [(event["sequence_number"], encode(event)) for event in events]
 
     credential = request.get(CREDENTIAL_KEY)
     scheduled_only = credential is not None and not any(map(credential.allows, _READS_ANY))
@@ -397,6 +461,8 @@ async def _read(request: web.Request) -> web.StreamResponse:
             request_id_for(request),
             extra={"entitlement": _SCHEDULES_ENTITLEMENT},
         )
+    # Asked of the turn as JSON, and of every failure to read it.
+    request[LAST_CHECK_KEY] = lambda: _refusal_of(request, scheduled)
     try:
         built = await _find(
             request, operation, answer, caller=caller_of(request), scheduled_only=scheduled_only
@@ -408,13 +474,13 @@ async def _read(request: web.Request) -> web.StreamResponse:
         return contract_error(
             403,
             "insufficient_scope",
-            f"needs {' or '.join(_READS_ANY)}; {_SCHEDULES_SCOPE} reads only schedule runs",
+            _ONLY_SCHEDULED,
             request_id_for(request),
         )
     if built is None:
         return _missing(request)
     if isinstance(built, list):
-        return await _replay(request, built)
+        return await _replay(request, built, lambda: _refusal_of(request, scheduled))
     return web.json_response(built)
 
 
@@ -436,13 +502,14 @@ async def replay_turn(
     """
     operation = OWNER_ONLY_PUBLIC_ROUTES[READ_PATH]
 
-    def answer(found: dict[str, Any]) -> dict[str, Any] | list[bytes] | None:
+    def answer(found: dict[str, Any]) -> dict[str, Any] | _Frames | None:
         if found["running"]:
             # A stream is never a background turn's, so its claim still holds.
             return None if stream else found["response"]
         if not stream:
             return found["response"]
-        return [encode(event) for event in rebuilt(found["response"], found["stream"])]
+        events = rebuilt(found["response"], found["stream"])
+        return [(event["sequence_number"], encode(event)) for event in events]
 
     try:
         built = await _find(

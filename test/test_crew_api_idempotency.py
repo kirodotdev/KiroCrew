@@ -22,6 +22,9 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from test_crew_api_responses import (  # noqa: F401 -- fixtures
     AS_OWNER,
     ASK,
@@ -35,6 +38,8 @@ from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.dashboard import crew_api_artifacts as arts
 from kiro_crew.dashboard import crew_api_idempotency as idem
 from kiro_crew.dashboard import crew_api_responses as responses
+from kiro_crew.dashboard import crew_api_scopes
+from kiro_crew.dashboard.crew_api_errors import contract_error
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY as RESPONSES_KEY
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.testing.wait import await_until
@@ -104,6 +109,8 @@ async def api(tmp_path: Path, monkeypatch):
 
     async def handler(request: web.Request) -> web.StreamResponse:
         body = await request.json()
+        if "judge" in kind:
+            request[crew_api_scopes.JUDGE_AGAIN_KEY] = kind["judge"]
         replay = (kind.get("replay") or _replay) if kind["result"] == idem.TURN else None
         return await idem.run_once(
             request, body, lambda: work(request), result=kind["result"], replay=replay
@@ -284,6 +291,33 @@ async def test_another_grant_never_gets_the_running_turns_id(api) -> None:
     _, body_a = await await_until(first, what="the first request")
     _, body_b = await await_until(second, what="the second request")
     assert (body_a["id"], body_b["id"]) == ("thing_1", "thing_2")
+
+
+@pytest.mark.asyncio
+async def test_a_request_refused_with_its_key_held_leaves_the_key_to_the_next(api) -> None:
+    """The owner takes the access away while the request waits for its key. One that comes
+    at the same time is told to retry, and that retry runs: the refusal is no result."""
+    judging, answer_now = asyncio.Event(), asyncio.Event()
+    refusals = [contract_error(403, "grant_paused", "paused", "req_1"), None]
+
+    async def _judge() -> web.Response | None:
+        judging.set()
+        await answer_now.wait()
+        return refusals.pop(0)
+
+    api.kind["judge"] = _judge
+    first = asyncio.ensure_future(_post(api))
+    try:
+        await await_until(judging, what="the judgement")
+        waiter, said = await _post(api)
+        assert (waiter.status, _code(said)) == (409, "idempotency_key_in_use")
+    finally:
+        answer_now.set()
+    refused, body = await await_until(first, what="the first request")
+    assert (refused.status, _code(body)) == (403, "grant_paused")
+    assert (api.work.runs, api.store.claims, list(api.directory.rglob("*.json"))) == (0, {}, [])
+    retried, body = await _post(api)
+    assert (retried.status, body["id"], api.work.runs) == (200, "thing_1", 1)
 
 
 # ── whose a key is ────────────────────────────────────────────────────────────

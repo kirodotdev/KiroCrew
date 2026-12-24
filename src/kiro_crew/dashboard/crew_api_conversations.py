@@ -82,7 +82,7 @@ from kiro_crew.atomic_write import (
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.crew_api_approval_records import set_aside
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, refused_again
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_event_records import EventLog
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
@@ -104,7 +104,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     is_conversation_id,
     is_response_id,
 )
-from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -1017,7 +1017,10 @@ def workspace_roots(credential: Any) -> tuple[str, ...]:
             return la.gateway_local_authorization().workspace_roots(
                 str(getattr(credential, "grant_id", "") or "")
             )
-        except (OSError, ValueError):
+        except Exception:  # unreadable or malformed: the grant gives no folder
+            logger.warning(
+                "grant %s: its work folders cannot be read", getattr(credential, "grant_id", "")
+            )
             raise session_mounts.WorkspaceRefused(
                 "workspace_not_granted", "this grant's work folders cannot be read now"
             ) from None
@@ -1216,6 +1219,20 @@ def _create_within_limit(
     return store.create(metadata, caller, workspace=workspace)
 
 
+#: The refusals of a folder the grant does not give.
+_FOLDER_NOT_GIVEN: Final = ("workspace_not_granted", "mount_outside_grant")
+
+
+async def _folder_refusal(request: web.Request, crew: Any) -> web.Response | None:
+    """The refusal of a create in a folder the app's grant does not give now, else ``None``."""
+    try:
+        await asyncio.to_thread(workspace_requested, crew, request[CREDENTIAL_KEY])
+    except session_mounts.WorkspaceRefused as refused_ws:
+        if refused_ws.code in _FOLDER_NOT_GIVEN:
+            return await refused_again(request, 403, refused_ws.code, refused_ws.message)
+    return None
+
+
 async def _created(
     request: web.Request, metadata: dict[str, Any], crew: Any = None, given: bool = False
 ) -> web.Response:
@@ -1230,12 +1247,17 @@ async def _created(
             return unavailable(request)
         if full:
             return await _limit_reached(request)
+        if request.get(CREDENTIAL_KEY) is not None:
+            # What is wrong with a folder is not told once the grant does not give it.
+            request[LAST_CHECK_KEY] = lambda: _folder_refusal(request, crew)
         try:
             # Off the loop: each folder is read from disk.
             workspace = await asyncio.to_thread(
                 workspace_requested, crew, request.get(CREDENTIAL_KEY)
             )
         except session_mounts.WorkspaceRefused as refused_ws:
+            if refused_ws.code in _FOLDER_NOT_GIVEN:
+                request.pop(LAST_CHECK_KEY, None)  # Already that refusal.
             await audit(request, CREATE_OPERATION, "status=refused", refused_ws.code)
             return contract_error(
                 _WORKSPACE_STATUS.get(refused_ws.code, 400),

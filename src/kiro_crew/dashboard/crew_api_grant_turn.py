@@ -23,6 +23,8 @@ from kiro_crew.dashboard.local_authorization import BOTS_CHAT, LocalCredential
 
 #: What ``POST /v1/responses`` needs of an app credential (``crew_api_scopes``).
 RESPONSES_WRITE: Final = "responses:write"
+_NO_BOT: Final = "no agent or Bot has that name"
+_UNREADABLE: Final = "the Bot roster is unavailable"
 
 
 @dataclass(frozen=True)
@@ -88,13 +90,29 @@ def gives_folder(grant_id: str, workspace: session_mounts.SessionWorkspace) -> b
 def may_continue(turn: GrantTurn) -> bool:
     """Whether *turn*, a ``POST /v1/responses`` turn, may run on: its grant would still
     be given a turn with the same Bot (:func:`_may_run`), and still gives the folder the
-    turn works in (:func:`gives_folder`). A background turn's lease asks this
+    turn works in (:func:`gives_folder`). A turn's lease asks this
     (``crew_api_response_background``), and so does the sweep after an owner's change
     (``crew_api_response_cancel``). Raises when the roster or the grant record cannot
     be read."""
     if turn.member_id not in _may_run(turn.grant_id, RESPONSES_WRITE).values():
         return False
     return turn.workspace is None or gives_folder(turn.grant_id, turn.workspace)
+
+
+def judge_again(turn: GrantTurn) -> None:
+    """Raise the :class:`TurnRefused` a request for *turn* would get now for its Bot or
+    its work folder, by the reads of :func:`may_continue`; nothing while it may go on."""
+    try:
+        bot = turn.member_id in _may_run(turn.grant_id, RESPONSES_WRITE).values()
+        folder = turn.workspace is None or gives_folder(turn.grant_id, turn.workspace)
+    except Exception:  # noqa: BLE001 - neither the roster's nor the record's text is kept
+        raise TurnRefused(503, "instance_unavailable", _UNREADABLE) from None
+    if not bot:
+        raise TurnRefused(404, "model_not_found", _NO_BOT)
+    if not folder:
+        raise TurnRefused(
+            403, "workspace_not_granted", "the grant no longer gives this turn's work folder"
+        )
 
 
 def admit(credential: LocalCredential, model: str) -> GrantTurn:
@@ -124,8 +142,8 @@ def _admit(credential: LocalCredential, model: str, needs: str | None) -> GrantT
             credential.grant_id
         )
     except Exception:  # noqa: BLE001 - neither the roster's nor the record's text is kept
-        raise TurnRefused(503, "instance_unavailable", "the Bot roster is unavailable") from None
+        raise TurnRefused(503, "instance_unavailable", _UNREADABLE) from None
     member_id = allowed.get(model)
     if not member_id:
-        raise TurnRefused(404, "model_not_found", "no agent or Bot has that name")
+        raise TurnRefused(404, "model_not_found", _NO_BOT)
     return GrantTurn(credential.grant_id, member_id, memory)

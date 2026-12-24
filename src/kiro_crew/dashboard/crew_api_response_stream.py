@@ -36,6 +36,7 @@ redacted text deltas.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator, Sequence
 from typing import Any, Final
 
 from kiro_crew.dashboard.openai_compat import _redact
@@ -79,6 +80,29 @@ def terminal_event(status: str) -> str:
 def encode(event: dict[str, Any]) -> bytes:
     """*event* as one SSE frame: its type on the ``event:`` line, the object as ``data:``."""
     return f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
+
+
+#: The most bytes of ready events that leave in one write, except one event that alone is
+#: larger. An app's credential is judged once per write, so this is also the most an app is
+#: sent after a permission was taken away. A number we chose, not a measured limit: large
+#: enough that a long reply is some tens of judgements, small enough to stop it partway.
+WRITE_BYTES: Final = 64 * 1024
+
+
+def writes(frames: Sequence[bytes], most: int | None = None) -> Iterator[tuple[int, int, bytes]]:
+    """*frames*, all ready to send, as the writes they leave in: the index of each write's
+    first frame, the index after its last, and its bytes, at most *most* of them
+    (:data:`WRITE_BYTES`) or one frame. The bytes of all the writes are those of
+    *frames*."""
+    most = WRITE_BYTES if most is None else most
+    first = size = 0
+    for index, frame in enumerate(frames):
+        if index > first and size + len(frame) > most:
+            yield first, index, b"".join(frames[first:index])
+            first, size = index, 0
+        size += len(frame)
+    if frames:
+        yield first, len(frames), b"".join(frames[first:])
 
 
 def item_id(first: str, index: int, prefix: str = "msg_") -> str:
@@ -402,6 +426,14 @@ class Events:
             *self._close_calls(),
             self._event("error", code="internal_error", message=message, param=None),
         ]
+
+    def refused(self, code: str, message: str, number: int | None) -> dict[str, Any]:
+        """The one event for a reader that may not be sent the rest of the turn. Nothing the
+        stream still held is sent with it. *number* is that of the event it takes the place
+        of, ``None`` when no event was about to be sent."""
+        if number is not None:
+            self._sequence = number
+        return self._event("error", code=code, message=message, param=None)
 
     def _close_calls(self) -> list[dict[str, Any]]:
         """A call whose result never came ended with the turn: its ``incomplete`` item."""

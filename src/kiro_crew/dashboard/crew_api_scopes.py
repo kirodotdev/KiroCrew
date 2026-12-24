@@ -58,6 +58,14 @@ NONE: Final = frozenset({"none"})
 
 #: Where token auth puts the verified app credential on the request.
 CREDENTIAL_KEY: Final = "crew_api_credential"
+#: Where ``crew_api_owner.owner_route`` leaves the judgement of an app's request by its
+#: route's own row, for the work below the handler that waits before a change.
+JUDGE_AGAIN_KEY: Final = "crew_api_judge_again"
+#: Where a handler leaves what its route needs beyond that row, a Bot, a folder, a
+#: switch or an entitlement of the grant: a call that gives the refusal the request gets
+#: now, or ``None``.
+#: ``crew_api_owner.judged_answer`` asks it of every answer it judges, last of all.
+LAST_CHECK_KEY: Final = "crew_api_last_check"
 
 APP_REFUSED = "an app credential may not call this endpoint"
 _NO_CALLER = "this caller may not call this endpoint"

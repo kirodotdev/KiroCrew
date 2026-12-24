@@ -5,7 +5,9 @@ when approving it, read from the grant the verified credential names
 (:data:`crew_api_scopes.CREDENTIAL_KEY`). Nothing in the request chooses the grant,
 and no row of any other Bot is built, so an app cannot learn from this route which
 other Bots exist: a name its grant holds that no Bot has today is left out, and an
-``after`` cursor is compared only with the ids the caller itself can list.
+``after`` cursor is compared only with the ids the caller itself can list. A cursor that
+names a Bot the owner took away, one that never existed or one the caller was not given
+gets one and the same 400, and the caller starts again from the first page.
 
 Which Bots those are is decided in one place, ``LocalAuthorization.bots_in_range``:
 the Bot must still hold the member id it held when the owner gave it. A Bot made
@@ -90,7 +92,9 @@ def _page(ids: list[str], after: str | None, limit: int) -> tuple[list[str], boo
     start = 0
     if after is not None:
         if after not in ids:
-            raise _Invalid("after is not an id of this list")
+            raise _Invalid(
+                "after is not an id of this list; read the list again from the first page"
+            )
         start = ids.index(after) + 1
     return ids[start : start + limit], len(ids) > start + limit
 
@@ -147,13 +151,28 @@ def _read(
     File IO.
 
     *grant_id* is the verified app credential's grant, or ``None`` for the machine
-    owner. Only the Bots on the page are read from disk.
+    owner. Only the Bots on the page are read from disk. A Bot the owner takes from the
+    grant while the files are read leaves the list, and the page is made again from the
+    Bots that stay: the answer, a refused cursor included, is that of a list that never
+    held it.
     """
     cfg = KiroCrewConfig.load()
     now_is = _bot_identities(cfg)
     ids = _names(now_is, grant_id)
-    page, has_more = _page(ids, after, limit)
-    return [_row(cfg, name, now_is.get(name)) for name in page], has_more
+    page, more = _page(ids, after, limit)
+    rows: dict[str, tuple[dict[str, Any], str, str]] = {}
+    while True:
+        for name in page:
+            if name not in rows:
+                rows[name] = _row(cfg, name, now_is.get(name))
+        if grant_id is not None:
+            left = set(bot_names(KiroCrewConfig.load(), grant_id))
+            ids = [name for name in ids if name in left]
+        read = page
+        page, more = _page(ids, after, limit)
+        # *ids* only shrinks, so this ends.
+        if page == read:
+            return [rows[name] for name in page], more
 
 
 async def _list_bots(request: web.Request) -> web.Response:

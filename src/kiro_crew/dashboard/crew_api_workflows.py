@@ -58,7 +58,11 @@ from aiohttp import web
 from kiro_crew.apps.app_workflows import run_app
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import (
+    OWNER_ONLY_PUBLIC_ROUTES,
+    refused_again,
+    route_refusal_now,
+)
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit, _page
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
@@ -267,10 +271,21 @@ def _grant_works(grant_id: str) -> bool:
     )
 
 
-async def _ended(request: web.Request, operation: str) -> web.Response:
-    return await _refused(
-        request, operation, 401, "token_revoked", "the grant stopped working; no run started"
-    )
+async def _start_refusal(request: web.Request, grant_id: str) -> web.Response | None:
+    """The refusal a start by *grant_id* gets now, or ``None``: its grant works and the
+    start route's own row, scope and entitlement, still lets it in. A token that only ran
+    out since the request was let in refuses nothing. A grant that cannot be read is
+    refused 503, unless the credential's own check refuses it first."""
+    try:
+        works = await asyncio.to_thread(_grant_works, grant_id)
+    except Exception as exc:
+        logger.warning("Crew API workflow grant could not be read: %s", type(exc).__name__)
+        return await refused_again(request, 503, "instance_unavailable", "the grant is unavailable")
+    if not works:
+        return await refused_again(
+            request, 401, "token_revoked", "the grant stopped working; no run started"
+        )
+    return await route_refusal_now(request, START_KEY, expired_ok=True)
 
 
 def _fields(raw: bytes) -> dict[str, Any]:
@@ -333,25 +348,34 @@ async def _started(
     if grant_id is not None:
         # The grant may have ended while the body was read: a run started now would
         # escape the sweep that stopped its other work.
-        if not await asyncio.to_thread(_grant_works, grant_id):
-            return await _ended(request, op)
+        denied = await _start_refusal(request, grant_id)
+        if denied is not None:
+            return denied
         # Step tool policy and internal calls derive app confinement from this carrier.
         execution = replace(
             await asyncio.to_thread(capture_execution), app=LOCAL_GRANT_APP_PREFIX + grant_id
         ).with_mode(APP_MEMORY_MODE)
+    begun: dict[str, Any] = {}
+
+    async def start() -> dict[str, Any]:
+        nonlocal begun
+        begun = await svc.start_definition(
+            fields["workflow"],
+            input_text=fields["input"],
+            args=fields["args"],
+            budget_total=None,
+            execution_context=execution,
+            apps_only=grant_id is not None,
+        )
+        return begun
+
+    stop = False
     try:
         out = await _start_admitted(
             request,
             svc,
             ("crew_api_workflow_run", fields),
-            lambda: svc.start_definition(
-                fields["workflow"],
-                input_text=fields["input"],
-                args=fields["args"],
-                budget_total=None,
-                execution_context=execution,
-                apps_only=grant_id is not None,
-            ),
+            start,
             # One admission session per caller, so one app's key never replays another's run.
             session_key=f"{ADMISSION_SESSION}:{grant_id or 'owner'}",
             # ``run_once`` already de-duplicates retries per grant; an admission keyed
@@ -359,8 +383,12 @@ async def _started(
             request_key=False,
         )
     except Exception as exc:
-        logger.warning("Crew API workflow run did not start: %s", type(exc).__name__)
-        return await _unavailable(request, op)
+        if "run_id" not in begun:
+            logger.warning("Crew API workflow run did not start: %s", type(exc).__name__)
+            return await _unavailable(request, op)
+        # The run is registered but its admission is not recorded: it is cancelled below.
+        logger.warning("Crew API workflow run was not recorded: %s", type(exc).__name__)
+        out, stop = begun, True
     if isinstance(out, web.StreamResponse):
         if out.status >= 400:
             # A Shared Crew refusal; ``owner_route`` gives it the contract's error body.
@@ -383,13 +411,19 @@ async def _started(
     handle = svc.registry.get(str(out["run_id"]))
     if handle is None:
         return await _unavailable(request, op)
-    if grant_id is not None and not await asyncio.to_thread(_grant_works, grant_id):
-        # It ended while the run started, maybe after its sweep: the run is registered
-        # now, so cancelling it here leaves nothing of the grant running.
+    if not stop and grant_id is not None:
+        stop = await _start_refusal(request, grant_id) is not None
+    if stop:
+        # Not recorded, or taken away while the run started, maybe after the grant's
+        # sweep: the run is registered now, so cancelling it here leaves none running. The
+        # start is still answered as made: a refusal would keep nothing under its
+        # Idempotency-Key, and the same key could then start a second run.
         await _cancel_and_settle(svc, handle)
-        return await _ended(request, op)
     await _audit(request, op, f"workflow_run={handle.run_id}")
-    return await _answer(served(handle, with_result=False), status=202)
+    run = served(handle, with_result=False)
+    if stop:
+        run["error"] = None  # The run's own text, which the app may not read now.
+    return await _answer(run, status=202)
 
 
 def _runs_page(
