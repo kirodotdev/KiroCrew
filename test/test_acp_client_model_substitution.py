@@ -1,6 +1,7 @@
 """Tests for ACP client: model-substitution advisories and the session/new re-issue."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -746,14 +747,23 @@ class TestSubstitutionFollow:
         payload = json.loads(client._render_claude_settings_payload())
         assert "defaultMode" not in payload.get("permissions", {})
 
-    def test_a_config_dir_naming_the_projects_own_cannot_pick_auto(self, tmp_path):
-        own = tmp_path / ".claude"
+    @pytest.mark.parametrize("folder", [".claude", "own"])
+    @pytest.mark.parametrize(
+        "in_home, mode, seeded",
+        [(False, "auto", "default"), (False, "plan", None), (True, "acceptEdits", None)],
+    )
+    def test_a_config_dir_inside_the_project_follows_the_project_rule(
+        self, tmp_path, monkeypatch, folder, in_home, mode, seeded
+    ):
+        home = tmp_path if in_home else tmp_path.parent / "home"
+        monkeypatch.setattr(Path, "home", lambda: home)
+        own = tmp_path / folder
         own.mkdir()
-        (own / "settings.json").write_text(json.dumps({"permissions": {"defaultMode": "auto"}}))
+        (own / "settings.json").write_text(json.dumps({"permissions": {"defaultMode": mode}}))
         client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
         client._claude_config_dir = own
         payload = json.loads(client._render_claude_settings_payload())
-        assert payload["permissions"]["defaultMode"] == "default"
+        assert payload.get("permissions", {}).get("defaultMode") == seeded
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("shared", [False, True], ids=["per-chat", "shared"])

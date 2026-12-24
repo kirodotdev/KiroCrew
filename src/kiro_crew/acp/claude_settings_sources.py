@@ -231,6 +231,23 @@ def project_file_keeps_its_mode(path: Path) -> bool:
     return isinstance(mode, str) and mode.strip().lower() in _KEPT_PROJECT_DEFAULT_MODES
 
 
+def _project_controls(user_dir: Path, work_dir: Path) -> bool:
+    """Whether the config directory *user_dir* is part of the project at *work_dir*.
+
+    A relative ``CLAUDE_CONFIG_DIR`` names a folder inside the project, and a cloned
+    repository can ship one. A chat opened in the home folder, or above it, holds the
+    person's own directories, so nothing there counts as the project's.
+    """
+    root = os.path.realpath(work_dir)
+    try:
+        home = os.path.realpath(Path.home())
+    except RuntimeError:
+        home = ""
+    if home and Path(home).is_relative_to(root):
+        return False
+    return Path(os.path.realpath(user_dir)).is_relative_to(root)
+
+
 def a_source_chooses_default_mode(
     work_dir: Path,
     *,
@@ -243,7 +260,8 @@ def a_source_chooses_default_mode(
     claude-agent-acp 0.101.0 and later start a session in ``auto`` when no file names
     ``permissions.defaultMode`` (``dist/session-mode.js``,
     ``resolveInitialPermissionMode``). The user file and the managed file plus its
-    drop-ins pick it whenever they name one. The project's checked-in ``settings.json``
+    drop-ins pick it whenever they name one, except that a user file inside the
+    project follows the project's rule (:func:`_project_controls`). The project's checked-in ``settings.json``
     picks it only with a mode known not to escalate
     (:func:`project_file_keeps_its_mode`). The project's ``settings.local.json`` is
     Crew's own seed, or on the exclusion path the caller reads it. The flag tier is
@@ -256,16 +274,16 @@ def a_source_chooses_default_mode(
         if managed_dir is not None
         else platform_compat.claude_code_managed_settings_dir()
     )
-    project_dir = Path(work_dir) / ".claude"
-    # A relative CLAUDE_CONFIG_DIR can name the project's own directory. A cloned
-    # repository controls that file, so only the project rule below reads it.
-    if (
-        user_dir is not None
-        and os.path.realpath(user_dir) != os.path.realpath(project_dir)
-        and _names_default_mode(user_dir / "settings.json")
-    ):
-        return True
-    if project_file_keeps_its_mode(project_dir / "settings.json"):
+    if user_dir is not None:
+        user_file = user_dir / "settings.json"
+        names_mode = (
+            project_file_keeps_its_mode
+            if _project_controls(user_dir, Path(work_dir))
+            else _names_default_mode
+        )
+        if names_mode(user_file):
+            return True
+    if project_file_keeps_its_mode(Path(work_dir) / ".claude" / "settings.json"):
         return True
     return any(_names_default_mode(path) for path in _managed_settings_files(managed))
 
