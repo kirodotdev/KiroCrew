@@ -209,15 +209,54 @@ class TestDoctorFlagsSpecPins:
     ):
         """On the Claude backend the registry's own Claude id is the right spelling."""
         from kiro_crew import cli_doctor
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig()
+        cfg.agent.acp_backend = backend
 
         agents_dir = tmp_path / "agents"
         pin = f"global.anthropic.{model}[1m]"
         self._spec(agents_dir, "reviewer", pin)
 
-        problems = cli_doctor._agent_spec_model_problems(agents_dir=agents_dir, backend=backend)
+        problems = cli_doctor._agent_spec_model_problems(agents_dir=agents_dir, cfg=cfg)
 
         kiro_id = model.replace("5-6", "5.6")
         assert problems == ([] if backend == "claude" else [("reviewer", pin, kiro_id)])
+
+    @pytest.mark.parametrize(
+        "default, bots, flagged",
+        [
+            ("kas", ["claude"], False),
+            ("claude", ["kas"], True),
+            ("kas", ["claude", "kas"], True),
+        ],
+    )
+    def test_a_bots_spec_is_judged_on_the_bots_own_harness(self, tmp_path, default, bots, flagged):
+        from kiro_crew import cli_doctor
+        from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+
+        cfg = KiroCrewConfig()
+        cfg.agent.acp_backend = default
+        for i, backend in enumerate(bots):
+            cfg.agents[f"bot-{i}"] = KiroCrewAgentConfig(kiro_agent="reviewer", acp_backend=backend)
+        agents_dir = tmp_path / "agents"
+        self._spec(agents_dir, "reviewer", "global.anthropic.claude-opus-5-6[1m]")
+
+        problems = cli_doctor._agent_spec_model_problems(agents_dir=agents_dir, cfg=cfg)
+
+        assert bool(problems) is flagged
+
+    def test_an_unreadable_spec_is_reported_on_the_claude_backend_too(self, tmp_path):
+        from kiro_crew import cli_doctor
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig()
+        cfg.agent.acp_backend = "claude"
+        agents_dir = tmp_path / "agents"
+        agents_dir.mkdir()
+        (agents_dir / "broken.json").write_text("{not json", encoding="utf-8")
+
+        assert cli_doctor._agent_spec_model_problems(agents_dir=agents_dir, cfg=cfg) is None
 
     def test_appledouble_sidecar_is_not_an_unreadable_spec(self, tmp_path):
         from kiro_crew import cli_doctor
