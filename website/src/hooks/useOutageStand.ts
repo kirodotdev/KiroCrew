@@ -21,6 +21,10 @@ import {
  * "Appeared" counts from when this message first showed, so a failure from after
  * the outage keeps its card, and so does one from before it, also when its read
  * is tried again meanwhile.
+ *
+ * shortcut: that memory is the mounted notice's own. One mounted again during the
+ * outage counts as new, so it hides until the return; keep it per message in a
+ * module if that is ever reported.
  */
 export function useOutageStand(message: string | null | undefined, read?: boolean): 'shown' | 'waits' | 'hidden' {
   const quiet = useSyncExternalStore(subscribeTransportOutage, getQuietOutage)
@@ -30,7 +34,8 @@ export function useOutageStand(message: string | null | undefined, read?: boolea
   let { during } = seen
   if (seen.message !== message) {
     const now = outageInProgress()
-    const keeps = seen.message && seen.during !== now ? now : seen.keeps
+    // Back in reach, so the next failure is a new one.
+    const keeps = seen.message && seen.during !== now ? now : now && seen.keeps
     during = keeps === now ? 0 : now
     setSeen({ message, during, keeps })
   }

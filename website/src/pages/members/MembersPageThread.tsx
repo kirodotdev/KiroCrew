@@ -338,15 +338,19 @@ export function useMembersPageThread({
   const hadConnectionRef = useRef(false)
   const activeRowRef = useRef<MemberRosterRow | undefined>(undefined)
   activeRowRef.current = active
+  const threadFailedRef = useRef(false)
+  threadFailedRef.current = activeThreadFailed
   useEffect(() => {
     if (!connected) return
-    if (hadConnectionRef.current && activeRowRef.current) postThread(activeRowRef.current)
+    if (hadConnectionRef.current && activeRowRef.current) {
+      threadFailedRef.current = false
+      postThread(activeRowRef.current)
+    }
     hadConnectionRef.current = true
   }, [connected, postThread])
   // An open that failed while the gateway was away is sent again when it is back,
-  // also when the socket never dropped or this is the page's first connect.
-  const threadFailedRef = useRef(false)
-  threadFailedRef.current = activeThreadFailed
+  // also when the socket never dropped or this is the page's first connect. The
+  // reconnect above clears the flag, so one return sends one.
   const gatewayAway = useSyncExternalStore(subscribeTransportOutage, getTransportOutage) !== null
   useEffect(() => {
     if (!gatewayAway && threadFailedRef.current && activeRowRef.current) postThread(activeRowRef.current)

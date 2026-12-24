@@ -7,7 +7,7 @@ import { apiErrorCode, isNotFoundError } from '../../api/apiError'
 import { retryPolicy } from '../../api/queryClient'
 import { asFrontRead } from '../../api/readGate'
 import { Badge, Btn, IconButton } from '../../components/ui'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { useNoticeHidden } from '../../hooks/useOutageStand'
 import { useTheme } from '../../hooks/useTheme'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
@@ -1360,10 +1360,12 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
             and would not render. Two dead ends that read the same tell a reader
             nothing about which one they are in. */}
         <ErrorNotice message={i18nT('pages.membersPage.dashboard_unavailable')} read testId="crew-dashboard-error" />
-        <Btn onClick={() => void refetch()} data-testid="crew-dashboard-error-retry">
-          <RotateCw className="lucide-inline" aria-hidden />
-          {i18nT('pages.membersPage.webview_retry')}
-        </Btn>
+        <HiddenWhileWaiting message={i18nT('pages.membersPage.dashboard_unavailable')} read>
+          <Btn onClick={() => void refetch()} data-testid="crew-dashboard-error-retry">
+            <RotateCw className="lucide-inline" aria-hidden />
+            {i18nT('pages.membersPage.webview_retry')}
+          </Btn>
+        </HiddenWhileWaiting>
       </div>
     )
   }

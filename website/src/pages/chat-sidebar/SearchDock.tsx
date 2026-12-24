@@ -1399,14 +1399,15 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
        *  not a failed read: this caller is not given the list, a Retry cannot
        *  change that, and the chats still list unfiled, so no notice (#32031). */}
       {foldersFailed && !isPermissionRefusal(foldersError) && (
-        <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0">
+        <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0 empty:hidden">
           <ErrorNotice
             title={i18nT('pages.chatSidebar.folders_load_failed')}
             message={foldersNotice}
+            read
             askAgent
             testId="chat-folders-error"
           />
-          <HiddenWhileWaiting message={foldersNotice}>
+          <HiddenWhileWaiting message={foldersNotice} read>
             <div>
               <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchFolders()}>
                 {i18nT('pages.chatSidebar.retry')}
@@ -1416,14 +1417,15 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         </div>
       )}
       {columnsFailed && !isPermissionRefusal(columnsError) && (
-        <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0">
+        <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0 empty:hidden">
           <ErrorNotice
             title={i18nT('pages.chatSidebar.columns_load_failed')}
             message={columnsNotice}
+            read
             askAgent
             testId="tag-columns-error"
           />
-          <HiddenWhileWaiting message={columnsNotice}>
+          <HiddenWhileWaiting message={columnsNotice} read>
             <div>
               <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchColumns()}>
                 {i18nT('pages.chatSidebar.retry')}
@@ -1524,6 +1526,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         <ErrorNotice
           title={i18nT('pages.chatSidebar.folder_order_unavailable')}
           message={folderSortRead.error}
+          read
           // The server's own words ("config store", "gateway") stay the message --
           // they are the journal key the hand-off reads -- but under the title as
           // a smaller line, not as the lead: the title says what happened.
