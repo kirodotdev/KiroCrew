@@ -1,0 +1,9 @@
++382
+The self-kill floor reads the pager a `git grep` opens (#34098 forms 2 to 5) with the
+git/tar floor's own extractor, `_git_grep_pagers`, extended for `-c core.pager` /
+`pager.grep` and `GIT_PAGER` / `PAGER`; `self_kill_git_pager` blanks every here-document
+body the reader places (`_without_bodies`), walks a frame's commands to the extractor
+with no option's value in them, reading each option word from the left as git does and
+in the case it was written in (`_option_cut`, `_written_frames`),
+reads a `git` word only at its command's run position (`argv_rules._program_index`), and
+charges each pager and the array elements it reads to the substitution budget.
