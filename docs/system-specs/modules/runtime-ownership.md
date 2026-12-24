@@ -656,13 +656,28 @@ engine opens every session on one node thread, so a burst of chats on one proces
 waits for each other's starts (16 chats on one engine: first token at 55 s against
 29 s with a process each). A start counts from its lease until the provider's
 session is up (`RuntimeOwnership.mark_started`, called by the cold start once
-`create_session` returns), or `START_BURST_WINDOW_SECS` (30 s) at most, and a
+`create_session` returns), or `START_BURST_WINDOW_SECS` (600 s) at most, and a
 release drops it too. A burst is spread across processes up to `burst_processes()`
 (`max(2, cpus // 4)`) of one key and class; past that an arrival waits, up to the window, for
 a place to free on one of them (`_wait_for_a_place`: woken by `mark_started`, a
 release or a founding's end; it counts only its own class's processes, so a person's
 start never waits on background starts) instead of founding one more process per four
-arrivals. A later arrival fills them up to the cap. A KAS
+arrivals. A later arrival fills them up to the cap.
+A start also waits behind few enough MCP servers (`engine_start_load_fabric`): it goes to
+an engine where at most `SERVERS_AHEAD` (36) are still connecting.
+KAS rebuilds a session's tool list, context estimate and search index on that one
+thread each time one of its servers connects, and nothing merges those rebuilds: a
+chat with 28 servers of 15 tools kept the thread busy 4 to 5 s, so seven such chats
+opened together waited for each other. At about 0.14 s a server, 36 are about 5 s.
+So chats with up to 12 servers are placed by the start burst alone, as before, and two
+chats with about 30 start on one engine. The count is the session's: its projected
+spec and the user's `mcp.json`, read before the placement. A start's servers count
+from its lease until its session's MCP report (`McpSessionReport.still_starting`)
+names none of them as starting, which for a person's chat is after its session is up
+(`mark_started`); its last one wakes the starts waiting for a place, and a release
+drops them. A server that hangs counts as the one it is, for at most 120 s from its start. An engine
+that connects none takes a chat with any number of servers. Starts of other harnesses,
+and one whose servers cannot be read, are bounded by the start burst alone. A KAS
 key carries no spec, so the spec-decided admission (native sub-agents, a pinned
 tool surface) is read again after the acquisition by the same rule as before it
 (`_refuses_native_subagents`): on an engine that routes native sub-agent frames a

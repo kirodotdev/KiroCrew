@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import (
+    engine_start_load_fabric,
     fabric_session_verdict,
     runtime_ownership,
     runtime_recovery_fabric,
@@ -58,7 +59,8 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import (
     share_principal_of,
     trust_scope_for,
 )
-from kiro_crew.acp.mcp_session_report import sanitize_sink_text
+from kiro_crew.acp.declared_server_count_fabric import count_declared_servers
+from kiro_crew.acp.mcp_session_report import McpSessionReport, sanitize_sink_text
 from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 from kiro_crew.claims_fabric import SHARED_ENGINE_DIED
@@ -148,8 +150,11 @@ class ChatSharePlacement:
         harness_era: str | None = None,
         project_seal: tuple[str, ...] = (),
         kas_code_intelligence: bool = True,
+        servers: int = 0,
     ) -> None:
         self._provider = provider
+        #: How many MCP servers this start connects, 0 where they do not load the engine.
+        self._servers = servers
         # KAS takes ``codeIntelligence`` once, at ``initialize``, from the founder's folder.
         self._kas_code_intelligence = kas_code_intelligence
         #: The provider's start-queue callbacks, pinned by a test: a lease-table wait is queue time.
@@ -385,14 +390,15 @@ class ChatSharePlacement:
         spawn_shared = _in_instance_slice(self._closed_below_the_floor(spawn))
         table = cast(FabricRuntimeOwnership, runtime_ownership.table())
         for _ in range(_PLACEMENT_ATTEMPTS):
-            placed = await table.acquire(
-                self.key,
-                self.session_key,
-                spawn_shared,
-                cap=self.cap,
-                clock=self._clock,
-                loads=self._resumes(),
-            )
+            with engine_start_load_fabric.arriving(self._servers):
+                placed = await table.acquire(
+                    self.key,
+                    self.session_key,
+                    spawn_shared,
+                    cap=self.cap,
+                    clock=self._clock,
+                    loads=self._resumes(),
+                )
             turn_timing.lap("place", "acquire")
             try:
                 (
@@ -1001,9 +1007,12 @@ def prejoined_placement(held: Any) -> Any:
     return held if isinstance(held, ChatSharePlacement) else None
 
 
-def mark_started(share: Any) -> None:
-    """The session of *share* is up: its shared process may take the next start."""
-    cast(FabricRuntimeOwnership, runtime_ownership.table()).mark_started(share.lease)
+def mark_started(share: Any, handle: Any = None) -> None:
+    """The session of *share* is up: its shared process may take the next start, once the
+    MCP servers *handle*'s session still connects leave room (``engine_start_load_fabric``)."""
+    report = getattr(handle, "_mcp_report", None)
+    table = cast(FabricRuntimeOwnership, runtime_ownership.table())
+    table.mark_started(share.lease, report if isinstance(report, McpSessionReport) else None)
 
 
 def carry_refusal(provider: AcpProvider, runtime: AcpRuntime) -> None:
@@ -1128,7 +1137,9 @@ async def resolve_chat_share(
     live_surfaces = _live_surfaces()
 
     def _read_placement_inputs() -> (
-        tuple[str, str, bool, dict[str, str], bool, bool, str | None, bool, tuple[str, ...], bool]
+        tuple[
+            str, str, bool, dict[str, str], bool, bool, str | None, bool, tuple[str, ...], bool, int
+        ]
     ):
         configured_env = agent_env_overlay()
         telemetry = _kas_telemetry_for(backend, work_dir, configured_env, extra_env)
@@ -1150,6 +1161,7 @@ async def resolve_chat_share(
             _self_signed_era(backend, extra_env),
             _codex_external_sandbox_for(backend),
             *_folder_inputs(work_dir, backend),
+            count_declared_servers(agent, work_dir) if backend == ACP_BACKEND_KAS else 0,
         )
 
     (
@@ -1163,6 +1175,7 @@ async def resolve_chat_share(
         codex_external_sandbox,
         project_seal,
         code_intelligence,
+        servers,
     ) = await asyncio.to_thread(_read_placement_inputs)
     from kiro_crew.limits_off import arriving
 
@@ -1192,6 +1205,7 @@ async def resolve_chat_share(
         harness_era=harness_era,
         project_seal=project_seal,
         kas_code_intelligence=code_intelligence,
+        servers=servers,
     )
     if goes_back and not table.goes_back(share.key, session_key, cap):
         # That engine cannot take it (another key, full): refused as any other start.

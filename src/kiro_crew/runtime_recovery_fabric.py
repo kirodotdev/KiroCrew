@@ -185,8 +185,6 @@ def place(
     also past ``BUSY_TURNS``: every chat of the wave has a turn, and an engine for each
     four of them is what the wave is there to avoid.
     """
-    from kiro_crew.runtime_ownership_leases_fabric import start_burst
-
     if cap <= 1:
         return None
     aimed = _aimed.get(session_key, frozenset())
@@ -204,7 +202,7 @@ def place(
         return None
     if wave.over() or table.goes_back(key, session_key, cap):
         return None
-    now, burst = _now(), start_burst()
+    now = _now()
     open_ = [
         e
         for e in table._entries
@@ -214,12 +212,12 @@ def place(
         and table.heap.admits(e, session_key)
         and table._alive(e)
         and not table._drained_for_age(e)
-        and e.starting(now) < burst
+        and e.takes_start(now)
     ]
     if open_:
         return min(open_, key=lambda e: (e.running_turns() + e.starting(now), len(e.leases)))
     launching = [f for f in table._foundings if f.key == key and f.person == person and not f.stuck]
-    if any(len(f.sessions) < min(cap, burst) for f in launching):
+    if any(f.takes_start(cap) for f in launching):
         return None  # joins the launch
     opened = sum(
         1
