@@ -252,6 +252,78 @@ def _locked_config_write(
         raise
 
 
+def _workspace_copy_function(source, is_sensitive, refused: list[str]):
+    """The ``copy_function`` a workspace copy hands to ``copytree``.
+
+    ``copy2`` opens each entry by name after the screen judged that name, so an entry
+    replaced by a link in between is copied as the link target's bytes. This one opens
+    the entry by walking the resolved *source* folder without following a link at any
+    component, judges the path it walked with *is_sensitive*, and copies the bytes and
+    ``copy2``'s metadata from that descriptor. A hardlinked file is copied as before:
+    its other names cannot be read from the descriptor.
+
+    A refused entry raises ``OSError`` naming its path relative to *source*, which
+    fails the whole copy, and that path is appended to *refused*.
+    """
+    # Read here, not at module level: the facade's import inventory is frozen.
+    import errno
+    import os
+    import stat
+
+    from kiro_crew import pinned_fs
+    from kiro_crew.security import caller_canonicalised
+
+    if not pinned_fs.supports_pinned_walk():
+        # shortcut: no descriptor-relative open here (Windows), so the entry is still
+        # opened by name; upgrade when pinned_fs can walk a tree on this platform.
+        return shutil.copy2
+
+    root = os.path.realpath(source)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+
+    class _FolderChanged(OSError):
+        pass
+
+    def _refuse(relative: str, why: str) -> OSError:
+        refused.append(relative)
+        return OSError(f"refusing to copy {relative!r}: {why}")
+
+    def _copy(src: str, dst: str) -> str:
+        relative = os.path.relpath(src, source)
+        walked = os.path.join(root, relative)
+        try:
+            fd = pinned_fs.open_in_pinned_parent(
+                os.path.dirname(walked),
+                os.path.basename(walked),
+                flags=flags,
+                mode=0,
+                what="workspace entry",
+                refusal=_FolderChanged,
+            )
+        except _FolderChanged:
+            raise _refuse(relative, "a folder on the way to it changed during the copy") from None
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.EMLINK):
+                raise _refuse(relative, "it became a link during the copy") from None
+            raise
+        with os.fdopen(fd, "rb") as fsrc:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                # copy2 raises the same type for a named pipe.
+                raise shutil.SpecialFileError(f"{relative!r} is not a regular file")
+            # The walk followed no link, so *walked* is this file's real path.
+            with caller_canonicalised(walked):
+                if is_sensitive(walked):
+                    raise _refuse(relative, "it is a protected path")
+            with open(dst, "wb") as fdst:
+                shutil.copyfileobj(fsrc, fdst)
+            # copystat reads its source with os.stat and os.listxattr, which take a
+            # descriptor: the metadata comes from the file the bytes came from.
+            shutil.copystat(fd, dst)  # type: ignore[arg-type]
+        return dst
+
+    return _copy
+
+
 def _handle_workspace(args: argparse.Namespace) -> None:
     """Dispatch workspace subcommands: list, create, update, delete."""
 
@@ -409,12 +481,16 @@ def _handle_workspace(args: argparse.Namespace) -> None:
                 # tree is installed inside the locked mutate below, only after
                 # the in-lock checks pass.
                 staging = dst_path.parent / f".{dst_path.name}.staging-{uuid.uuid4().hex[:8]}"
+                refused: list[str] = []
                 try:
                     shutil.copytree(
                         src_path,
                         staging,
                         symlinks=True,
                         ignore=_ignore_sensitive,
+                        copy_function=_workspace_copy_function(
+                            src_path, is_sensitive_path, refused
+                        ),
                     )
                 except OSError as exc:
                     # A source that cannot be read (a folder that denies
@@ -423,6 +499,18 @@ def _handle_workspace(args: argparse.Namespace) -> None:
                     removed = platform_compat.rmtree_force(staging)
                     from kiro_crew.terminal_safe import safe_terminal_line
 
+                    if refused:
+                        # An entry changed under the copy, or its real path is
+                        # protected: no workspace is made from a copy like that.
+                        if not removed:
+                            _name_left_copy(staging)
+                        print(
+                            f"Error: refused to copy '{safe_terminal_line(refused[0])}' from "
+                            f"source workspace '{copy_from}': it changed during the copy or "
+                            "is a protected path; nothing was copied",
+                            file=sys.stderr,
+                        )
+                        sys.exit(1)
                     print(
                         f"Warning: could not copy source workspace '{copy_from}' "
                         f"({safe_terminal_line(type(exc).__name__)}); nothing was copied",

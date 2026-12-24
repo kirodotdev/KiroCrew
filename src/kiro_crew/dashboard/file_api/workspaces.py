@@ -316,7 +316,16 @@ async def api_workspaces_create(request: web.Request) -> web.Response:
         staging = dst_path.parent / f".{dst_path.name}.staging-{uuid.uuid4().hex[:8]}"
 
         def _copy_staged() -> None:
-            shutil.copytree(src_path, staging, symlinks=True, ignore=_ignore_sensitive)
+            from kiro_crew.cli_commands_workspace import _workspace_copy_function
+
+            # An entry the copy refuses fails the whole copy: nothing is installed.
+            shutil.copytree(
+                src_path,
+                staging,
+                symlinks=True,
+                ignore=_ignore_sensitive,
+                copy_function=_workspace_copy_function(src_path, is_sensitive_path, []),
+            )
 
         def _drop_staging() -> None:
             if not platform_compat.rmtree_force(staging):
