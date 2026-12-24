@@ -496,8 +496,9 @@ class TestHomeFolderWithTwoSpellings:
 
     def test_only_the_resolved_copy_of_a_named_pair_repeats(self, asks, tmp_path):
         (cred, cred_again), _ = asks
-        alone = f"Read(/{(tmp_path / 'data').resolve()}/home/only-here)"
-        beside = f"Read(/{(tmp_path / 'data').resolve()}/home-2/.aws)"
+        home = (tmp_path / "data" / "home").resolve()
+        alone = f"Read(/{home}/only-here)"
+        beside = f"Read(/{home}-2/.aws)"
 
         repeats = client_claude_file_asks._respelled_home_asks(
             [*cred, *cred_again, alone, beside, *_PROJECT_WRITE_ASKS]
