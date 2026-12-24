@@ -22,6 +22,7 @@ import reducer, {
   patchSlotLink,
   dropSlotLinks,
   selectSlotListComplete,
+  selectAwaitsSocketList,
   selectSlotListLoading,
   selectSlotListRestoring,
   selectSlotListWaiting,
@@ -498,6 +499,16 @@ describe('dashboardSlice', () => {
 
       expect(state.unreadSlots).toEqual(['chat-1'])
       expect(state.unreadSince['chat-1']).toBe('2026-01-01T00:00:00Z')
+    })
+
+    it('a socket that closes before its first list leaves the HTTP list to decide', () => {
+      let state = reducer(initial, sseSlotsPartial(false))
+      state = reducer(state, sseSlots([slot1, slot2]))
+      state = reducer(state, sseConnected())
+      state = reducer(state, sseDisconnected())
+      expect(selectAwaitsSocketList({ dashboard: state })).toBe(false)
+      state = reducer(state, fetchSlots.fulfilled([], 'after-close'))
+      expect(state.slots).toEqual([])
     })
 
     it('a GET reply during the hold does not drain an absent key', () => {

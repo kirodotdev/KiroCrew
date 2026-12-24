@@ -929,7 +929,14 @@ const dashboardSlice = createSlice({
       state.slotsHoldChannels = false
       relayUnreadIfHolding(state, hadUnreadRelayHold)
     },
-    sseDisconnected(state, action: PayloadAction<OfflineCause | null | undefined>) { state.connected = false; state.firstSocketPending = false; state.offlineCause = action.payload ?? null; state.unreadDrainHeld = true },
+    sseDisconnected(state, action: PayloadAction<OfflineCause | null | undefined>) {
+      state.connected = false
+      state.firstSocketPending = false
+      state.offlineCause = action.payload ?? null
+      state.unreadDrainHeld = true
+      // No list comes from a closed socket; the next one waits for its own again.
+      state.slotsAwaitSocketList = false
+    },
     /** The `slotsPartial` label on a `slots` frame (see `unreadDrainHeld`).
      *  Dispatched for every frame, before its list: an absent field is an
      *  older gateway and reads as complete. */
