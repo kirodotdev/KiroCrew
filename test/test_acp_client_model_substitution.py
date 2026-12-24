@@ -1,6 +1,7 @@
 """Tests for ACP client: model-substitution advisories and the session/new re-issue."""
 
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -18,7 +19,9 @@ from kiro_crew.acp.client import (
 )
 from kiro_crew.acp.client_claude_session_reissue import ListedModels
 from kiro_crew.acp.no_model_provider import AcpModelListRefused
+from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+from kiro_crew.providers.acp import AcpProvider
 
 
 class TestSubstitutionAdvisory:
@@ -682,10 +685,29 @@ class TestSubstitutionFollow:
         assert says in error and "the model list in your Claude Code settings" in error
         assert "settings.json" not in error
 
-    def test_no_notice_before_the_list_is_read_when_the_served_model_is_unknown(self, tmp_path):
-        client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
-        client._listed_models = ListedModels("auto")
-        assert client.listed_model_notice("") == ""
+    @pytest.mark.parametrize("shared", [False, True], ids=["per-chat", "shared"])
+    @pytest.mark.parametrize("served", [None, "", "auto", "claude-sonnet-5"])
+    @pytest.mark.parametrize("picked", ["", "claude-opus-4-8"])
+    def test_an_unknown_model_gives_no_notice(self, tmp_path, picked, served, shared):
+        """Read as the chat reads it; only a known served model equal to the pick has one."""
+        state = client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
+        state._listed_models = ListedModels("auto", tier="user", picked=picked)
+        if shared:
+            handle = SimpleNamespace(session_id="s", served_model=served)
+            runtime = SimpleNamespace(_session_harness_states={"s": state})
+            client = AcpSessionProvider.__new__(AcpSessionProvider)
+            client._handle, client._runtime = handle, runtime
+        else:
+            client._resolved_model_id = served
+        provider = AcpProvider.__new__(AcpProvider)
+        provider._client = client
+        assert provider.listed_model_notice == ""
+        if picked:
+            if shared:
+                handle.served_model = picked
+            else:
+                client._resolved_model_id = picked
+            assert picked in provider.listed_model_notice
 
     def test_an_organizations_list_is_named_as_such(self):
         walk = ListedModels("", tier="managed", left=[])
