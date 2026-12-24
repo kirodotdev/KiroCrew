@@ -431,6 +431,13 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # derived from a credential, and a judge's answer over redacted state
         # would be logged as if it had judged the real thing.
         "decisions/gate.py",
+        # The reading order the decision seam's scans share: it undoes JSON's escapes
+        # level by level and hands each level to the redactor its CALLER passes in. It
+        # names no scanner of its own and sends nothing. What it returns leaves through
+        # its three callers, the registered sinks decisions/points/message_steer.py,
+        # compaction_keep.py and memory_recall.py, whose rows say which scanners run;
+        # decisions/gate.py (above) reads the same levels only to refuse.
+        "decisions/scan_text.py",
         # Capture-side, not egress: the opt-in frame recorder scrubs a raw ACP
         # frame as it WRITES it to a local file, so a credential never lands in
         # a recording the operator may later commit to the replay corpus. There

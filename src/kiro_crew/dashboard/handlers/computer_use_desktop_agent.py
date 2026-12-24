@@ -94,6 +94,16 @@ ERR_STOPPED = "desktop_agent_stopped"
 #: person had in front, its window title, and whether screenshots are on.
 #: Context for the person's next message, never a turn or a transcript row.
 DESKTOP_AGENT_REQUEST_PREFIX = "[Desktop agent request]"
+#: The request entry's routing line: Kiro Crew's own sessions and places are read and
+#: opened through the session tools (``mcp_tools.catalog.desktop_sessions``), never by
+#: driving the app's window, and told in the person's language. Said here alone: no tool
+#: description repeats it.
+DESKTOP_AGENT_SESSIONS_ROUTING = (
+    "For the person's Kiro Crew sessions or a place in Kiro Crew, use sessions_overview, "
+    "sessions_find and open_in_app, never the computer_* tools on the Kiro Crew window. "
+    "For a closed chat use search_chat_history. Those tools answer in English: tell the "
+    "person in their own language, with session titles unchanged."
+)
 #: The pending-context source the request entry is seated under.
 CONTEXT_SOURCE = "desktop agent"
 #: How long the request entry stays seatable: one ask, answered soon after.
@@ -465,6 +475,14 @@ def _audit(request: web.Request, operation: str, outcome: str, error: str = "") 
         logger.debug("SEL audit for %s failed", operation, exc_info=True)
 
 
+async def _preview_refusal(request: web.Request, operation: str) -> web.Response | None:
+    """The refusal of a new ask while the feature preview is off, audited, else ``None``."""
+    if await _preview_admits():
+        return None
+    _audit(request, operation, "denied", "feature preview off")
+    return _error(ERR_OFF, 409)
+
+
 async def _gate(
     request: web.Request, operation: str
 ) -> "tuple[DesktopAgent | None, web.Response | None]":
@@ -484,9 +502,11 @@ async def _gate(
     agent = request.app.get(_AGENT_KEY)
     if agent is None or not agent.is_macos():
         return None, _error("not_found", 404)
-    if operation in NEW_ASK_OPS and not await _preview_admits():
-        _audit(request, operation, "denied", "feature preview off")
-        return None, _error(ERR_OFF, 409)
+    # ``is not None``, here and in each caller: a response is an empty mapping, which some
+    # aiohttp versions take as false.
+    off = await _preview_refusal(request, operation) if operation in NEW_ASK_OPS else None
+    if off is not None:
+        return None, off
     return agent, None
 
 
@@ -494,11 +514,17 @@ async def _gate(
 
 
 async def api_desktop_agent_read(request: web.Request) -> web.Response:
-    """GET /api/computer-use/desktop-agent: the ``State``."""
+    """GET /api/computer-use/desktop-agent: the ``State``. With ``?open=<id>`` the shell also
+    asks whether that ``open_in_app`` may show now (``open``)."""
     agent, refused = await _gate(request, OP_READ)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
-    return web.json_response(await agent.payload())
+        return refused if refused is not None else _error("not_found", 404)
+    payload = await agent.payload()
+    if open_id := request.query.get("open", ""):
+        from kiro_crew.dashboard.handlers.desktop_agent_sessions_routes import may_still_open
+
+        payload["open"] = await may_still_open(agent.state, open_id)
+    return web.json_response(payload)
 
 
 async def api_desktop_agent_summon(request: web.Request) -> web.Response:
@@ -510,7 +536,7 @@ async def api_desktop_agent_summon(request: web.Request) -> web.Response:
     """
     agent, refused = await _gate(request, OP_SUMMON)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
+        return refused if refused is not None else _error("not_found", 404)
     agent.summons += 1
     mine = agent.summons
     agent.front = None
@@ -531,7 +557,7 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     stops_seen = _stops_now(request)
     agent, refused = await _gate(request, OP_ASK)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
+        return refused if refused is not None else _error("not_found", 404)
     body, err = await read_bounded_json(request, max_bytes=MAX_BODY_BYTES, allow_absent=True)
     if err is not None or body is None:
         return err if err is not None else _error("invalid_json", 400)
@@ -541,6 +567,10 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     facts = await asyncio.to_thread(agent.read_facts)
     if not facts.computer_use_on:
         return _error(ERR_COMPUTER_USE_OFF, 409)
+    # Asked again of the live config once the last wait is over: what the worker read can
+    # be old by now. From here to the run's start nothing else runs.
+    if (off := await _preview_refusal(request, OP_ASK)) is not None:
+        return off
     current = agent.current_slot()
     if current is not None and bool(getattr(current, "turn_running", False)):
         return _error(ERR_BUSY, 409)
@@ -572,7 +602,7 @@ async def api_desktop_agent_stop(request: web.Request) -> web.Response:
     """POST .../stop: set the latch, then stop the chat's turn through the slot stop path."""
     agent, refused = await _gate(request, OP_STOP)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
+        return refused if refused is not None else _error("not_found", 404)
     from kiro_crew.computer_use.desktop_agent import hold
 
     agent.hold.stop(hold.REASON_PERSON)
@@ -589,7 +619,7 @@ async def api_desktop_agent_pause(request: web.Request) -> web.Response:
     """POST .../pause: pause a running run."""
     agent, refused = await _gate(request, OP_PAUSE)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
+        return refused if refused is not None else _error("not_found", 404)
     from kiro_crew.computer_use.desktop_agent import hold
 
     agent.hold.pause(hold.REASON_PERSON)
@@ -601,7 +631,7 @@ async def api_desktop_agent_resume(request: web.Request) -> web.Response:
     """POST .../resume: resume a paused run."""
     agent, refused = await _gate(request, OP_RESUME)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
+        return refused if refused is not None else _error("not_found", 404)
     agent.hold.resume()
     _audit(request, OP_RESUME, "ok")
     return web.json_response(await agent.payload())
@@ -615,7 +645,7 @@ async def api_desktop_agent_panel_input(request: web.Request) -> web.Response:
     """
     agent, refused = await _gate(request, OP_PANEL_INPUT)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
+        return refused if refused is not None else _error("not_found", 404)
     agent.hold.note_panel_input()
     return web.json_response({"ok": True})
 
@@ -629,7 +659,7 @@ async def api_desktop_agent_addressed(request: web.Request) -> web.Response:
     """
     agent, refused = await _gate(request, OP_ADDRESSED)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
+        return refused if refused is not None else _error("not_found", 404)
     body, err = await read_bounded_json(
         request, max_bytes=ADDRESSED_MAX_BODY_BYTES, allow_absent=True
     )
@@ -699,7 +729,8 @@ def _push_slots(state: Any) -> None:
 
 
 def request_entry_text(front: "FrontApp | None", *, screenshots: bool) -> str:
-    """The ``[Desktop agent request]`` entry: the front app, its window, the screen mode."""
+    """The ``[Desktop agent request]`` entry: the front app, its window, the screen mode,
+    and the routing line for Kiro Crew's own sessions and places."""
     from kiro_crew.computer_use import policy
 
     name = _one_line(front.name if front is not None else "") or "unknown"
@@ -713,6 +744,7 @@ def request_entry_text(front: "FrontApp | None", *, screenshots: bool) -> str:
         f"Front app: {policy.redact_result(name)}",
         f"Front window: {policy.redact_result(title) if title else 'unknown'}",
         f"Screen: {SCREEN_SCREENSHOTS_ON if screenshots else SCREEN_TEXT_ONLY}",
+        DESKTOP_AGENT_SESSIONS_ROUTING,
     ]
     return "\n".join(lines)
 

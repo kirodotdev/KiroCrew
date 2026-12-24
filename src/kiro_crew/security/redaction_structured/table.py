@@ -460,6 +460,8 @@ ROWS: tuple[Mapping[str, Any], ...] = (
      "key": "apikey"},  # fmt: skip
     {"id": "url.secret_param.private_token", "tier": SECRET, "detector": "url_param",
      "key": "private_token"},  # fmt: skip
+    {"id": "url.secret_param.auth_token", "tier": SECRET, "detector": "url_param",
+     "key": "auth_token"},  # fmt: skip
     {"id": "url.signature_param.sig", "tier": SECRET, "detector": "url_param",
      "key": "sig"},  # fmt: skip
     {"id": "url.signature_param.signature", "tier": SECRET, "detector": "url_param",
@@ -952,7 +954,9 @@ _FIELDS: dict[str, frozenset[str]] = {
 }
 #: The URL query and fragment keys whose values are replaced: each value grants access
 #: by itself (a secret, a token, a password, an API key, or the signature or session
-#: token of a signed link). A ``url_param`` row may name only one of these. Names whose
+#: token of a signed link). A ``url_param`` row may name only one of these; the URL reader
+#: also takes the camel-case and dashed spellings of a key written with ``_``
+#: (``accessToken``, ``access-token``: ``identifiers._snake_key``). Names whose
 #: value does not grant access alone stay readable and are refused here: ``code`` (an
 #: OAuth authorization code is single use and needs the client secret or the PKCE
 #: verifier), ``state``, ``client_id``, ``x-amz-credential`` (an access key ID and a
@@ -970,6 +974,7 @@ URL_PARAM_KEYS = frozenset(
         "api_key",
         "apikey",
         "private_token",
+        "auth_token",
         "sig",
         "signature",
         "x-amz-signature",

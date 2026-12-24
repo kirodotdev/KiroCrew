@@ -538,6 +538,7 @@ async def run_script_hook(
 
     try:
         # circular import: sandbox → registry → apps → hooks, so import at call time
+        from kiro_crew.channel_host.mcp_stdio import _spawn_tier
         from kiro_crew.sandbox import (
             create_subprocess_limited,
             sandboxed_spawn_argv,
@@ -568,6 +569,7 @@ async def run_script_hook(
                 cwd = await timing.hop("hook_cwd", _drive_spelling, cwd) or cwd
         else:
             argv = ["/bin/sh", "-c", command]
+
         # Route argv and the strict hook allowlist through the shared spawn
         # funnel. Besides filesystem isolation and cgroup limits, this lets an
         # outer systemd-run wrapper receive its user-bus locators while inserting
@@ -577,13 +579,28 @@ async def run_script_hook(
         # hook could run.
         # The prepare reads the caller's platform scope and governed sandbox
         # floor, so its own pool runs it in a copy of this task's context.
+        def _prepare_at_hook_tier(
+            argv: list[str], **kwargs: Any
+        ) -> tuple[list[str], dict[str, str], str | None]:
+            # The operator's ``agent.sandbox`` with the governance floor, never looser
+            # than ``standard``, as a channel server gets it: ``strict`` and ``cc`` hide
+            # from a hook what they hide from the agent, since a hook often runs a linter
+            # or test over the agent's folder and so loads files the agent wrote. Read
+            # here, on the prepare pool, because it reads the config.
+            tier = _spawn_tier()
+            # ``standard`` is the chokepoint's own default, so only a stricter tier is
+            # named; that keeps the narrow ``(argv, *, env)`` prepare seam working.
+            if tier != "standard":
+                kwargs["mode"] = tier
+            return sandboxed_spawn_argv(argv, **kwargs)
+
         prepare_phase = timing.begin("prepare")
         wrapped_argv, env, cleanup_path = await sandboxed_spawn_argv_async(
             argv,
             env=env,
             executor=hook_prepare_executor(),
             _prepare=functools.partial(
-                copy_context().run, prepare_phase.worker(sandboxed_spawn_argv)
+                copy_context().run, prepare_phase.worker(_prepare_at_hook_tier)
             ),
         )
         timing.end(prepare_phase)

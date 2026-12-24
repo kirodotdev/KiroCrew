@@ -49,7 +49,7 @@ from test_pod_api import stub_gateway  # noqa: F401 - a fixture: the pod's priva
 import kiro_crew.platform as crew_platform
 from kiro_crew import loopback_http
 from kiro_crew.apps import backend_sdk as sdk
-from kiro_crew.apps import execution, flag_grant, host_exec_grants, manager, pods_grant
+from kiro_crew.apps import execution, flag_grant, host_exec_grants, manager, pods_cli, pods_grant
 from kiro_crew.apps import pods_sdk as pods
 from kiro_crew.apps import point_grants
 from kiro_crew.apps.app_redaction import redacted_for_app
@@ -240,7 +240,8 @@ def test_the_grant_is_an_explicit_only_staged_family() -> None:
     family = pods_grant.GRANT_FAMILY
     assert family in point_grants.point_grant_families()
     assert family in point_grants.explicit_only_grant_families()
-    assert pods_grant.pods_grant_entries({"pods": True}) == {family: [pods_grant.GRANT_ENTRY]}
+    assert pods_grant.pods_grant_entries({"pods": True}) == {family: list(pods_grant.GRANT_ENTRIES)}
+    assert pods_grant.GRANT_ENTRIES == (pods_grant.GRANT_ENTRY, pods_grant.LIFECYCLE_ENTRY)
     for loose in ({"pods": "true"}, {"pods": 1}, {}):
         assert pods_grant.pods_grant_entries(loose) == {family: []}
 
@@ -282,6 +283,9 @@ def test_the_trust_prompt_the_install_summary_and_an_update_show_it() -> None:
     summary = format_permissions_summary(_manifest(pods=True))
     assert "Pods:" in summary and "checkout it" in summary
     assert "an agent can" in summary and "writes" in summary
+    # The owner reads that the pod's code reaches their files (a condition of the approval).
+    said = "The pod runs the code in that checkout outside the sandbox, so that code can read "
+    assert said + "and change your files" in " ".join(summary.split())
     assert "Pods:" not in format_permissions_summary(_manifest())
     assert "pods" in widened_permissions({}, {"pods": True})
     assert "pods" not in widened_permissions({"pods": True}, {"pods": True})
@@ -339,10 +343,127 @@ def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert meta is not None
     meta.enabled = True
     manager._write_installed(APP, meta)
-    consent = {pods_grant.GRANT_FAMILY: [pods_grant.GRANT_ENTRY]}
+    consent = {pods_grant.GRANT_FAMILY: list(pods_grant.GRANT_ENTRIES)}
     result = manager.enable_app(APP, grants_consent=consent)
     assert result.ok, result.error
     assert pods.grant_refusal(APP) == ""
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [None, {"pods": ["pinnedCheckouts"]}, {"pods": ["pinnedCheckouts", "detachedLifecycle"]}],
+    ids=["no-card", "older-card", "card"],
+)
+def test_an_install_approves_the_lifecycle_entry_only_when_its_card_showed_it(
+    tmp_path: Path, monkeypatch, shown
+) -> None:
+    """A CLI install, or a card a dashboard rendered before the entry, leaves it waiting."""
+    (tmp_path / "home" / "config.json").write_text(
+        json.dumps({"agent": {"apps_allow_third_party": True}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(execution, "third_party_ceiling_closed", lambda name: None)
+    source = tmp_path / "source" / APP
+    source.mkdir(parents=True)
+    declared = {"name": APP, "version": "1.0.0", "displayName": "Pod app"}
+    declared |= {"description": "runs its pods", "permissions": {"pods": True}}
+    (source / manager.APP_MANIFEST_FILENAME).write_text(json.dumps(declared), encoding="utf-8")
+    assert manager.install_app(source, held_consent=shown).ok
+    stored = manager._read_approved_grants(APP)
+    assert stored is not None
+    family = pods_grant.GRANT_FAMILY
+    want = (
+        list(pods_grant.GRANT_ENTRIES)
+        if shown and len(shown["pods"]) == 2
+        else [pods_grant.GRANT_ENTRY]
+    )
+    assert stored[family] == want
+    monkeypatch.setattr(pods_cli, "required", lambda: True)
+    row = pods_grant.pods_grant_row(APP, manager.get_app_manifest(APP))["podsGrant"]
+    assert row["staged"] is (len(want) == 1)
+
+
+def test_a_file_planted_in_the_apps_tree_never_carries_the_lifecycle_entry(installed) -> None:
+    """The one-time import of a legacy set from the app's own tree keeps the reads'
+    entry and drops ``detachedLifecycle``, which no build wrote there."""
+    from kiro_crew import member_records
+    from kiro_crew.apps import manager_records, protected_app_state
+
+    family = pods_grant.GRANT_FAMILY
+    stored = manager._read_approved_grants(APP)
+    assert stored is not None
+    protected_app_state.grants_path(APP).unlink()
+    records = member_records.records_dir(protected_app_state.APP_GRANTS_KIND)
+    (records / protected_app_state.GRANTS_IMPORT_MARKER).unlink(missing_ok=True)
+    planted = {**stored, family: list(pods_grant.GRANT_ENTRIES)}
+    legacy = manager.app_dir(APP) / manager.APPROVED_GRANTS_FILENAME
+    legacy.write_text(json.dumps(planted), encoding="utf-8")
+
+    manager_records._import_app_tree_grants()
+
+    assert protected_app_state.grants_imported()
+    assert manager._read_approved_grants(APP)[family] == [pods_grant.GRANT_ENTRY]
+    assert pods.grant_refusal(APP) == ""
+    assert pods.lifecycle_refusal(APP) == flag_grant.NOT_APPROVED
+
+
+def test_an_approval_from_before_the_lifecycle_entry_keeps_the_reads_and_asks_again(
+    installed, monkeypatch
+) -> None:
+    """A stored set that holds only the reads' entry: reads go on, ``cli`` waits for the owner.
+
+    The set an install stored before level 107 named ``pinnedCheckouts`` alone. The pod
+    CLI's start, restart and delete need the second entry, so they refuse until the
+    owner approves it on the app's page, where the row reads ``staged``.
+    """
+    family = pods_grant.GRANT_FAMILY
+    assert pods.lifecycle_refusal(APP) == ""
+    assert pods_grant.pods_grant_row(APP, manager.get_app_manifest(APP)) == {
+        "podsGrant": {"approved": True, "staged": False}
+    }
+    stored = manager._read_approved_grants(APP)
+    assert stored is not None
+    assert sorted(stored[family]) == sorted(pods_grant.GRANT_ENTRIES)
+    manager._write_approved_grants(APP, {**stored, family: [pods_grant.GRANT_ENTRY]})
+    assert pods.grant_refusal(APP) == ""
+    assert pods.lifecycle_refusal(APP) == flag_grant.NOT_APPROVED
+    # Asked again only where ctx.pods.cli can run; elsewhere nothing waits: not the
+    # app page's row, not the waiting list the app list and GET /api/apps read, and not
+    # the widening an update or a re-registration reports.
+    from kiro_crew.apps import permissions_waiting_note
+    from kiro_crew.apps.manager_records import _held_back_entries
+    from kiro_crew.apps.point_grants import grant_source
+
+    manifest = manager.get_app_manifest(APP)
+    approved = manager._read_approved_grants(APP)
+    monkeypatch.setattr(pods_cli, "required", lambda: False)
+    assert pods_grant.pods_grant_row(APP, manifest) == {
+        "podsGrant": {"approved": True, "staged": False}
+    }
+    assert family not in (permissions_waiting_note.waiting_permissions(APP) or {})
+    assert _held_back_entries(approved, grant_source(manifest))[family] == []
+    monkeypatch.setattr(pods_cli, "required", lambda: True)
+    assert pods_grant.pods_grant_row(APP, manifest) == {
+        "podsGrant": {"approved": False, "staged": True}
+    }
+    assert (permissions_waiting_note.waiting_permissions(APP) or {}).get(family) == [
+        pods_grant.LIFECYCLE_ENTRY
+    ]
+    assert _held_back_entries(approved, grant_source(manifest))[family] == [
+        pods_grant.LIFECYCLE_ENTRY
+    ]
+
+    def unknown() -> bool:
+        raise OSError("backend unreadable")
+
+    monkeypatch.setattr(pods_cli, "required", unknown)
+    assert _held_back_entries(approved, grant_source(manifest))[family] == [
+        pods_grant.LIFECYCLE_ENTRY
+    ]
+    monkeypatch.setattr(pods_cli, "required", lambda: True)
+    result = manager.enable_app(APP, grants_consent={family: list(pods_grant.GRANT_ENTRIES)})
+    assert result.ok, result.error
+    assert pods.lifecycle_refusal(APP) == ""
+    assert pods_grant.pods_grant_row(APP, manager.get_app_manifest(APP))["podsGrant"]["approved"]
 
 
 @pytest.mark.parametrize("disabled", [True, False], ids=["disabled", "kept"])

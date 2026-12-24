@@ -169,6 +169,30 @@ async def _bound(wire: Wire, hub: hub_mod.ComputerUseLiveHub) -> None:
 
 class TestATick:
     @pytest.mark.asyncio
+    async def test_a_sub_agents_frame_names_its_run_and_its_follow_ups_names_that_one(
+        self, facts_on, audit
+    ) -> None:
+        """Both runs have one session, so the key says nothing of which one it is."""
+        wire = Wire()
+        hub, registry, clock = _hub(Service())
+        await _bound(wire, hub)
+        for run in ("d1", "f1"):
+            registry.turn_began("subagent:d1")
+            registry.dispatch_started("subagent:d1", run=run)
+            registry.target_published("subagent:d1", APP, BUDGET, had_image=True)
+            registry.dispatch_ended("subagent:d1")
+            clock.now += 1
+            hub.source.set_visible("subagent:d1", True, run, run)
+            assert hub.run_step(threading.Event())
+        await wire.settle(lambda: len(wire.frames) == 2)
+        headers = [decode_frame(frame)[0] for frame in wire.frames]
+        assert [(h["session_key"], h["run"]) for h in headers] == [
+            ("subagent:d1", "d1"),
+            ("subagent:d1", "f1"),
+        ]
+        assert headers[0]["stream"] != headers[1]["stream"]
+
+    @pytest.mark.asyncio
     async def test_a_frame_leaves_through_the_host_owner_sender_with_the_shared_header(
         self, facts_on, audit
     ) -> None:

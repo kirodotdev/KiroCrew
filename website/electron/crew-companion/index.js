@@ -16,7 +16,7 @@
 const { ipcMain } = require("electron");
 const http = require("http");
 const { hostOwnsAppWindows } = require("../app-window-host-rules");
-const { sessionCookieHeader } = require("../mochi-session-token");
+const { sessionCookieHeader, sessionPortShared } = require("../mochi-session-token");
 const { linkTokenIsStale } = require("../link-token-age");
 const { createIdleTicks } = require("../idle-ticks");
 const {
@@ -131,6 +131,8 @@ let emptyAuthAt = 0;
  * @returns {Promise<{value: string, viaCookie: boolean}>}
  */
 async function authForProbe(forceMint) {
+  // A shared `localhost` port gets no credential, cached or not.
+  if (sessionPortShared(backendUrl)) return NO_AUTH;
   if (!forceMint && cachedAuth.value && !linkTokenIsStale(cachedAuth, cachedAuthAt, Date.now())) {
     return cachedAuth;
   }
@@ -147,6 +149,8 @@ async function authForProbe(forceMint) {
     cachedAuth = NO_AUTH;
   }
   emptyAuthAt = cachedAuth.value ? 0 : Date.now();
+  // Asked again: the port can become shared while the mint is in flight.
+  if (sessionPortShared(backendUrl)) return NO_AUTH;
   return cachedAuth;
 }
 

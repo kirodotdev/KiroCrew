@@ -106,6 +106,8 @@ const PREVIEW_RETRY_MS = 2_000;
  * @param {() => void} deps.refreshTrayMenu
  * @param {{ apply: (face: string) => boolean }} [deps.trayFace] the menu bar
  *   item's face (tray-face.js `createTrayFace`)
+ * @param {(request: unknown) => boolean} [deps.openInApp] bring the main window up
+ *   on a session or a dashboard page (open-in-app.js `createOpenInApp`)
  * @param {(url: string) => void} [deps.openExternal]
  * @param {() => Promise<string|null>} [deps.frontApp] the app in front now
  *   (front-app.js `readFrontApp`)
@@ -143,6 +145,7 @@ function init({
   reservations,
   refreshTrayMenu,
   trayFace = { apply: () => false },
+  openInApp = () => false,
   openExternal = () => {},
   frontApp = async () => null,
   openAskApp = async () => false,
@@ -582,6 +585,9 @@ function init({
       },
       isPanelContents: (wc) => panel.isPanelContents(wc),
       panelDocument: (wc) => panel.panelDocument(wc),
+      // Asked of the gateway when the open's turn comes: while it waited the person may have
+      // paused, stopped or replaced the run, or closed the session.
+      openInApp: async (request) => (await stopper.mayOpen(request && request.id)) && openInApp(request),
     },
   });
 

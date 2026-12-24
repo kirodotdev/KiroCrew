@@ -56,6 +56,44 @@ and `slack/gateway_runtime/cron_exec.py` wrap the text the same way:
   sign-in hold, memory preparation or an entry already queued. A slot that is
   closing or receives the message during gateway shutdown takes nothing, and the
   notification takes the out-of-session fallback.
+- A send with `steer: true` (`ctx.notify(text, session="origin", steer=True)`)
+  is steered into a running turn instead of queued (`session_deliver.cron(label,
+  steer=True)`). It is a `user` steer row (`user_origin=False`,
+  `automation_origin=True`, `textInjected`), with no human stamp, no cron chip
+  and no sender label, and the wrapper stays in `content`. Like a loop's or a
+  conductor's steer it is the owner's own crew at work: it ends the running
+  turn's chat mode only under the Shared Crew preview
+  (`deny_override.note_steer`), and it reaches the turn ahead of notifications
+  already queued behind it. A turn that cannot take a steer (including a
+  harness that needs `agent.peer_steer_loss_recovery` while that is off), or
+  that ended first, gets the plain notification above, so the text is never
+  dropped, unless the chat's audience changed while the steer was being sent
+  (`newly_held_constraints` against the snapshot it was sent under): then it is
+  delivered nowhere (`DROPPED_AUDIENCE_CHANGED`), as the queue's admission
+  sweep would decide: the chat gets the sweep's dropped notice, the route
+  answers 409 `steer_dropped_audience_changed` with no fallback, and its
+  audit row is an error naming the drop. A steer the turn accepted but ended before reading is requeued as
+  the cron notification it would have been without `steer`
+  (`CRON_NOTIFICATION_KIND`), so it drains as a cron turn whose cron card
+  replaces the steer row. Unlike a fresh cron card it keeps its
+  `steerWireAutomation` mark, so the drain's admission sweep re-checks it
+  against the audience recorded when it was sent. While pending it is not a
+  person stepping in
+  (`steer_wire_origin.person_pending_steers`): no recovery gate that
+  asks whether a person stepped in (promise-only, capacity and post-token
+  retries, replays, stop recovery) counts it. The steer and any resend name the automation
+  origin to the harness (`steer_wire_origin.steer_origin_kwargs`). An idle slot
+  ignores the flag. The route refuses `steer` that is
+  not a boolean (`invalid_steer`) and `steer: true` from anything but a cron
+  caller with `session="origin"` (`steer_needs_origin`), and with 403
+  `steer_unattested` a request not attested as that same cron
+  (`attributable_session_key`, which `ctx.notify`'s session token satisfies),
+  because the origin is resolved from the body's `caller_session`; that refusal
+  writes a denied `send_message` audit row under the attested caller. So the
+  reach stays the job's own chat. The containment held when the steer was
+  sent rides along (`containment_meta`), so a requeue of an unread steer is
+  checked against it. Only a steered send answers `"steered": true`, and its
+  `send_message` audit row reads `session=origin steered=1`.
 - When the origin slot is not in memory it is rehydrated from history. A session
   that is genuinely gone (never persisted, deleted, or closed) resolves to nothing
   and delivery falls back to a dashboard notification (plus a Slack DM when the

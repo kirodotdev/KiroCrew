@@ -180,6 +180,7 @@ class AcpProvider(LLMProvider):
         extra_env: dict[str, str] | None = None,
         acp_backend: str = "",
         harness_pin: str = "",
+        model_pin_scoped_out: str = "",
         effort_per_model: dict[str, str] | None = None,
         unbound_effort: str = "",
         inherited_effort: str = "",
@@ -266,6 +267,10 @@ class AcpProvider(LLMProvider):
         # The Bot pin the factory's selection used (``crewmate_harness.route_pin``),
         # for the runtimes this provider builds.
         self._harness_pin = harness_pin
+        # The caller's pin the factory's selection scoped out as another harness's
+        # model and did not hand on (``acp_model_selection``); kept here because the
+        # kiro runtime path replaces the client below.
+        self._model_pin_scoped_out = model_pin_scoped_out
         # Start-queue exit/entry callbacks, forwarded to BOTH ``runtime.spawn`` calls
         # (the first spawn and the resume-died respawn: the cold-start admission)
         # and to ``runtime.create_session`` on the fresh-session path
@@ -466,6 +471,18 @@ class AcpProvider(LLMProvider):
         return value if isinstance(value, str) else ""
 
     @property
+    def model_pin_scoped_out(self) -> str:
+        """A pin this session's start scoped out as another harness's model, or ``""``.
+
+        The factory's selection records the caller's pin it fell past; a launch
+        that takes its model as an argument (Strands) records one it left off
+        the command line on the client. Read by a sub-agent spawn, which fails
+        rather than run its own pin's fallback.
+        """
+        value = self._model_pin_scoped_out or getattr(self._client, "model_pin_scoped_out", "")
+        return value if isinstance(value, str) else ""
+
+    @property
     def model_pin_partial(self) -> str:
         """The bare model a ``<model>[<effort>]`` pin landed as, or ``""``.
 
@@ -519,6 +536,20 @@ class AcpProvider(LLMProvider):
         else:
             model = str(getattr(client, "_resolved_model_id", "") or "").strip()
         return "" if model == DEFAULT_MODEL else model
+
+    @property
+    def reported_effort(self) -> str | None:
+        """Read confirmed effort without inferring it from a pin or requested level."""
+        from kiro_crew.dashboard.chat_persistence import cap_effort_capability_levels
+
+        # The one reader of the option's advertised ``currentValue``.
+        value = _acp_model_effort._running_effort(
+            self, effort_config_option_id(self._client.backend)
+        )
+        if value in ("", "auto", "default"):
+            return None
+        accepted = cap_effort_capability_levels([value], source="reported")
+        return accepted[0] if accepted else None
 
     @property
     def _effort_model(self) -> str:
@@ -785,6 +816,12 @@ class AcpProvider(LLMProvider):
         """The agent batch this session registered with KAS, or ``None`` with no batch."""
         value = getattr(self._client, "kas_registered_agents", None)
         return value if isinstance(value, list) else None
+
+    @property
+    def kas_auto_judged_ids(self) -> list[str]:
+        """The ids a KAS session judges ``auto`` by; ``[]`` with none known or another client."""
+        value = getattr(self._client, "kas_auto_judged_ids", None)
+        return value if isinstance(value, list) else []
 
     @property
     def kas_active_mode_id(self) -> str:

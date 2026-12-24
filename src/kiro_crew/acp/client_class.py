@@ -624,6 +624,9 @@ class AcpClient:
         # Callers that bill or label a turn by the pin read this to learn the
         # pin never ran.
         self.model_pin_refused: str = ""
+        # The pin a launch that takes its model as an argument left off the command
+        # line, as another harness's model, or ``""``. Set by each Strands launch.
+        self.model_pin_scoped_out: str = ""
         # The bare model a ``<model>[<effort>]`` pin landed as when its effort
         # half was refused, or ``""``. Set by ``_push_model_via_effort_split``.
         self.model_pin_partial: str = ""

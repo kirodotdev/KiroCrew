@@ -259,8 +259,16 @@ async def _gateway(
         # loop. run_config_write does not fit here — the dashboard's asyncio
         # config lock guards loop-side handler writers, none of which exist
         # before run_gateway starts serving.
-        await asyncio.to_thread(cfg.save)
-        print(f"👻 Created default config: {config_path()}")
+        # Imported here: this module's import list is a frozen facade inventory.
+        from kiro_crew.config.loader import ConfigWriteRefused
+
+        try:
+            await asyncio.to_thread(cfg.save)
+            print(f"👻 Created default config: {config_path()}")
+        except ConfigWriteRefused as exc:
+            # Another process wrote the file after the check above, or a deleted file
+            # still has its endorsed copy. Either way the load below reads the owner's.
+            logging.getLogger(__name__).warning("Default config not created: %s", exc)
 
     cfg = KiroCrewConfig.load()
     # Local recording is on by default; the start says so in one stderr line,

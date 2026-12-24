@@ -179,7 +179,11 @@ export function SlackStaged() {
 
 /** The reconsent line for a held-back `permissions.pods`. */
 export function PodsStaged() {
-  return <div className="text-[13px]" data-testid="pods-staged">{i18nT('pages.appDetailPage.grants_reconsent_pods')}</div>
+  return (
+    <div className="text-[13px]" data-testid="pods-staged">
+      {i18nT('pages.appDetailPage.grants_reconsent_pods')} {i18nT('pages.appDetailPage.grants_reconsent_pods_lifecycle')} {i18nT('components.appstore.trustAppModal.pods_lifecycle_files')}
+    </div>
+  )
 }
 
 /** The reconsent line for a held-back `permissions.hosts`. */

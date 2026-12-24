@@ -38,6 +38,7 @@ import { useSidePanelDock } from '../hooks/useSidePanelDock'
 import { useAppRailOrder } from './nav/appRail'
 import { setRailWidth, railWidthFor } from '../hooks/useRailWidth'
 import { useFocusChrome } from './focus/focusChrome'
+import { useFocusModeDefault } from './focus/useFocusModeDefault'
 import { useNativeNotification } from '../hooks/useNativeNotification'
 import { useAgentInstallLatch } from '../hooks/useAgentInstallLatch'
 import { useNotificationSound } from '../hooks/useNotificationSound'
@@ -661,6 +662,9 @@ export function useAppShell() {
     focusMode, toggleFocusMode, focusModeOffered, focusActive, topPeek, railPeek, topPeekTrigger, topPeekSurface,
     railPeekTrigger, railPeekSurface, topChromeShown, localHeaderDragGaps,
   } = useFocusChrome({ isMobile, navCollapsed, activeInstanceId, topReservePx })
+  // Start in Focus Mode (`dashboard.focus_mode_default`): off by default; on,
+  // focus mode turns on once per page load where it is offered.
+  useFocusModeDefault({ offered: focusModeOffered, skip: isEmbed || isPopout })
   // Whether the shell's one-shot entrance animation has already played.
   //
   // The local pane is HIDDEN, not unmounted, while a remote instance tab is

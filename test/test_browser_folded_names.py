@@ -25,7 +25,7 @@ import test_browser_reflex as _reflex
 from credential_cut_cases import CUT_CORPUS, spans_of
 
 from kiro_crew.browser_harness import decide, frames
-from kiro_crew.decisions import gate
+from kiro_crew.decisions import consent, gate
 
 MARK = "\u2026"
 #: The gate over a consented keystone, once for the outline's ops and once for the loop.
@@ -283,7 +283,7 @@ def test_no_request_of_the_loop_passes_the_gate_with_a_key(seam, tmp_path, where
 
 
 def _judge_calls(seam, tmp_path, monkeypatch, where: str, name: str) -> list[dict]:
-    seam.write(memory_text=True)
+    seam.write(**{consent.STATE_KEY_MEMORY_TEXT: True})
     seam.provider = _reflex.Provider(_judge.answers())
     kept = [name] if where == "note" else []
     monkeypatch.setattr(_judge.judge, "recall", lambda *_a: kept)

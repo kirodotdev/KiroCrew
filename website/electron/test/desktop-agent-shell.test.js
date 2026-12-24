@@ -23,7 +23,7 @@ const ROOT = path.join(__dirname, "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8").split("\r\n").join("\n");
 const OWNER_FILES = [
   "index.js", "hotkey.js", "panel-window.js", "tray-items.js", "tray-face.js", "ipc.js", "mic-owner.js", "run-stop.js",
-  "ask-app.js",
+  "ask-app.js", "open-in-app.js",
 ];
 
 // --- tray -------------------------------------------------------------------
@@ -278,7 +278,7 @@ test("the registrar's gate admits the panel while it is admitted, and no other w
 const API_METHODS = [
   "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "reportState", "hidePanel",
   "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onPanelShown", "onStopOtherVoice", "claimMic",
-  "setPanelSize",
+  "setPanelSize", "openInApp",
 ];
 
 test("the preload exposes desktopAgentAPI with exactly the contract's methods, on macOS for a local gateway only", () => {
@@ -296,6 +296,18 @@ test("the preload declares the pinned origin this shell keeps, as a literal true
   // edge only when the preload says so. An older shell has no such line, so
   // the page keeps the centered growth that shell's window has.
   assert.strictEqual(loadPreload().api.pinsPanelOrigin, true);
+});
+
+test("the preload's open carries an id, a route and an end, and nothing else", BOUNDED, async () => {
+  const { api, calls } = loadPreload();
+  for (const bad of [null, "/chat", { id: "o", route: "/chat" }, { id: "o", route: 1, expiresAt: 5 }, { route: "/chat", expiresAt: 5 }]) {
+    assert.equal(await api.openInApp(bad), false, JSON.stringify(bad));
+  }
+  assert.equal(
+    await api.openInApp({ id: "o", route: "/chat", expiresAt: 5, extra: "x" }),
+    "answer:desktop-agent:open-in-app",
+  );
+  assert.deepEqual(calls, [["invoke", "desktop-agent:open-in-app", { id: "o", route: "/chat", expiresAt: 5 }]]);
 });
 
 test("the preload's calls carry only what the contract names", BOUNDED, async () => {

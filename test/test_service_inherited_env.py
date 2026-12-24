@@ -21,6 +21,7 @@ import pytest
 from service_helpers import (  # noqa: F401 -- autouse fixtures, found by name
     _clear_sudo_user,
     _posix_installer_path,
+    unit_is_up,
 )
 
 from kiro_crew.service import common, controller
@@ -92,6 +93,7 @@ def _install(plat: Platform) -> int:
     with (
         patch.object(controller, "current_platform", return_value=plat),
         patch.object(controller.linux, "install", MagicMock(return_value=MagicMock(message=""))),
+        patch.object(controller.linux, "confirm_installed_unit", unit_is_up),
         patch.object(controller.linux, "enable_service_account_linger", return_value=None),
         patch.object(controller.macos, "install", MagicMock(return_value=None)),
         patch.object(controller, "headless_auth_warning", return_value=""),

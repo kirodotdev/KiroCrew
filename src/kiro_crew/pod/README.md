@@ -24,7 +24,7 @@ a child pod.
 ## Interface
 
 ```bash
-kirocrew pod install              # lay down the systemd --user template unit (Linux only; a no-op elsewhere)
+kirocrew pod install              # lay down the systemd --user template unit (systemd hosts only; a no-op elsewhere)
 kirocrew pod provision <wt> [--venv-only]  # build the venv and, unless opted out, the SPA dist
 kirocrew pod up   <wt> [--json]   # bring up an isolated pod → {base_url, token, port}
 kirocrew pod up   <wt> --provision# provision (if needed) then bring it up
@@ -43,7 +43,7 @@ kirocrew pod prune [--older-than 3d] [--all] [--dry-run] [--json]  # bulk-reclai
 kirocrew pod status <wt> [--json] # up/down + health; --json also names its unit, home, pin, build state, backend_present and sign_in
 kirocrew pod token  <wt> [--ttl]  # (re)mint a dashboard token for a running pod
 kirocrew pod url    <wt> [--json] # print its base_url (--json: {name, port, base_url})
-kirocrew pod logs   <wt> [-n N] [--json]  # tail its log (the user journal on Linux, log files on macOS and Windows); the text form exits 1 when journalctl fails
+kirocrew pod logs   <wt> [-n N] [--json]  # tail its log (the user journal under systemd, log files on macOS, Windows and detached pods); the text form exits 1 when journalctl fails
 kirocrew pod down   <wt> [--expect-checkout PATH [--expect-missing]] [--json]  # evict → delete its HOME, verified (zero residue); refuse unless pinned to PATH (and PATH is gone)
 ```
 
@@ -503,9 +503,10 @@ The pod CLI and the pod test suite reach the pod runtime as one namespace,
 `kiro_crew.pod.runtime`. An app reaches pods through the CLI and the App Kit
 context's `ctx.pods`. The runtime module holds the core: pod names and the
 pod exception types, the per-pod env file, git worktree resolution, a pod's
-identity paths, the `systemd --user` adapter with the launchd / Task Scheduler
-dispatch (`require_backend`, `is_active`, `main_pid`, `unit_state`,
-`active_names`, `recent_journal`), the lifecycle locks (`pod_name_mutex`,
+identity paths, the `systemd --user` adapter with the launchd / Task Scheduler /
+detached dispatch (`require_backend`, `is_active`, `main_pid`, `unit_state`,
+`active_names`, `recent_journal`, and `uses_systemd` for the sites that only ask
+whether pods here are user units), the lifecycle locks (`pod_name_mutex`,
 `pod_plane_mutex`), seed sanitization, `build_pod_env` and `_ensure_pod_dir`. Six
 owners build on that core. The core imports them at the end of its own body, once
 its own names are bound and before it installs its forwarding, so each owner's
@@ -673,7 +674,7 @@ names `provisioned`, `{venv, dist}` for the checkout the pod's env file pins (th
 `has_venv` / `has_dist` checks `pod up` makes) or `null` when no readable pin names a
 directory, and `--usage` adds `usage` to each row: on Linux the unit's
 `memory_current`, `memory_max`, `cpu_usage_nsec`, `tasks_current` and `invocation_id`
-from one `systemctl --user show`, and `null` on macOS and Windows, for a pod the query
+from one `systemctl --user show`, and `null` on macOS, Windows and for a detached pod, for a pod the query
 printed nothing for, or when the query fails. Without `--usage` nothing is asked.
 An app backend asks the same two checks of any checkout it names, a worktree no pod pins
 included, through the backend SDK's `checkout_has_venv` and `checkout_has_dist`
@@ -818,6 +819,7 @@ worktree build, and pinning a colliding pod's own `PORT=` remains the manual way
 | `KIROCREW_POD_BASE_PORT` | `7810` | port derivation base; a value outside 1–65336 (so the band BASE+1..BASE+199 stays bindable) logs a warning and uses the default |
 | `KIROCREW_POD_LIVE_PORT` | `5476` | the port a pod must never bind; a value that is not a port in 1–65535 logs a warning and uses the default |
 | `KIROCREW_POD_UNIT_PREFIX` | `kirocrew-pod` | service-manager unit/task prefix |
+| `KIROCREW_POD_BACKEND` | `auto` | Linux only: `auto` runs pods as detached processes when the host was not booted with systemd and as `systemd --user` units otherwise; `systemd` keeps the systemd backend on any host (see [Linux without systemd](#linux-without-systemd-detached)); any other value logs a warning and reads as `auto` |
 | `KIROCREW_POD_PATH` | `~/.local/bin`, the user tool-manager bins the host gateway also searches (`env._EXTRA_PATH_DIRS`: mise shims, `~/.volta/bin`, `/opt/homebrew/bin`, ...), then `/usr/local/bin:/usr/bin:/bin` | `PATH` handed to the booted gateway; pinned into the template at `pod install`, so re-run it after an upgrade to pick up a new default |
 | `KIROCREW_POD_HEALTH_SECS` | `90` | `pod up` readiness budget: the pod must be serving AND have published a fresh internal-API credential within it. Once ready, a pod `up` or `restart` started also waits, in the same budget, for the mint's ownership proof, which reads the gateway's pid record (under `--no-token` too: the agent pod surface runs both and mints right after); when the budget is spent first, the pod still comes up and the mint says why ownership is unproven. A pod still serving with no credential when it runs out fails with the same advice to raise the budget as a slow boot. `--wait-secs` wins and the result is clamped to 5–3600 seconds |
 | `KIROCREW_POD_BIN` | (auto) | binary baked into the Linux template unit; `pod up` replaces it with the worktree binary through a per-instance drop-in |
@@ -900,20 +902,20 @@ applied after the env scrub at boot. Each `pod up` replaces the overrides, so an
 
 ## Platform
 
-Three backends, one platform-neutral core. Name validation, port derivation and
+Four backends, one platform-neutral core. Name validation, port derivation and
 allocation, checkout resolution and pinning, env scrubbing, seeding, token
 minting, `boot` and the `cleanup_home` teardown check are shared; only the
 service-manager mechanics differ.
 
-| | Linux | macOS | Windows |
-|---|---|---|---|
-| Manager | `systemd --user` | `launchd` | Task Scheduler (`schtasks.exe`) |
-| Definition | one template unit + per-pod drop-in | one plist per pod | one task per pod + a generated `.cmd` wrapper |
-| Elevation | none | none | none |
-| Logs | `journalctl --user` | files | files |
-| Restart on crash | `Restart=on-failure` | `KeepAlive` | **none** |
-| Memory / CPU ceiling | `MemoryMax` + `CPUQuota` (cgroup), per pod via `--memory` / `--cpu` | **not enforced** (recorded) | memory + process cap (Job object, from `resource_limits`; `--memory` recorded, not enforced); **no CPU cap** |
-| `pod api` / `pod token` | yes | yes | `token` yes, `api` **no** (needs an AF_UNIX dashboard socket) |
+| | Linux | macOS | Windows | Linux, no systemd (detached) |
+|---|---|---|---|---|
+| Manager | `systemd --user` | `launchd` | Task Scheduler (`schtasks.exe`) | none: a detached process and its run record |
+| Definition | one template unit + per-pod drop-in | one plist per pod | one task per pod + a generated `.cmd` wrapper | one run record per pod |
+| Elevation | none | none | none | none |
+| Logs | `journalctl --user` | files | files | boot files + the gateway's own rotated `gateway.log` |
+| Restart on crash | `Restart=on-failure` | `KeepAlive` | **none** | **none** |
+| Memory / CPU ceiling | `MemoryMax` + `CPUQuota` (cgroup), per pod via `--memory` / `--cpu` | **not enforced** (recorded) | memory + process cap (Job object, from `resource_limits`; `--memory` recorded, not enforced); **no CPU cap** | **not enforced** (recorded): no memory, CPU or task cap |
+| `pod api` / `pod token` | yes | yes | `token` yes, `api` **no** (needs an AF_UNIX dashboard socket) | yes |
 
 Every backend keeps earlier starts' output: launchd and the Windows wrapper
 append each boot to the same `pod.out.log` / `pod.err.log`, and the user journal
@@ -924,16 +926,147 @@ the time for `journalctl --since`) before it starts the pod, and shows only what
 this start wrote. An earlier start's `FATAL` stays in `pod logs`, not in this
 start's failure report.
 
-On a host with none of the three — a Linux box with no systemd on PATH, or any
-other platform — the verbs that touch a service manager **refuse with a single
+On a host with none of the four — any platform other than Linux, macOS and
+Windows — the verbs that touch a service manager **refuse with a single
 actionable line** and exit 1. They never raise a traceback, and `pod install`
 writes **no** definition when the host cannot load it.
 
 The gate is `runtime.require_backend()`, which dispatches to
-`launchd.require_backend()` on darwin, `windows.require_backend()` on win32, and
+`launchd.require_backend()` on darwin, `windows.require_backend()` on win32,
+`detached.require_backend()` where `detached.selected()` says so, and
 `require_systemd()` everywhere else. `pod url` is pure port arithmetic and works
 anywhere; `pod up` / `provision` fail earlier on their own preconditions
 (worktree resolution, venv/dist) before reaching the service manager.
+
+### Linux without systemd (detached)
+
+A container whose PID 1 is not systemd (a plain Docker container, a hosted development
+container) has no user manager and no way to start one, so a pod there cannot be a unit.
+`kiro_crew.pod.detached` runs it as a detached process instead.
+
+**Selection.** A Linux host takes `detached` exactly when it was not booted with
+systemd (`/run/systemd/system` is not a directory, the `sd_booted(3)` test). That is a
+fact of the boot, so a host whose user manager is merely down (linger off, a session
+that ended) keeps the systemd backend and its refusal, and never loses its ceilings
+silently; a host booted with systemd but with no per-user manager (Amazon Linux 2)
+keeps today's refusal too. Nothing selects detached pods on a host booted with
+systemd, so no host carries pods of both kinds. `KIROCREW_POD_BACKEND=systemd` keeps
+even a host not booted with systemd on the systemd backend and its refusal; the test
+suite's floor pins it. `kirocrew doctor` reports the detached backend's own gate where
+it is selected, before any systemd probe. A `pod up` of a checkout older than detached
+pods is refused before anything is pinned, claimed or built.
+
+**Start.** A checkout without `src/kiro_crew/pod/detached.py` predates this backend and
+is refused before anything is stopped or started (`detached.DETACHED_BOOT_FILE`): its
+boot would not wait for the start gate below, and its gateway would keep an unreaped
+predecessor's pid record, so the host could neither stop nor attest it. `pod up` runs the
+checkout's own `.venv/bin/kirocrew pod _run <name>`, the
+command the systemd drop-in runs, in a session of its own (no controlling terminal, so
+no SIGHUP), stdin on `/dev/null`, with the login variables a user manager gives a
+service (`HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`,
+`XDG_RUNTIME_DIR`), the pod plane (`config.environment_vars`), `PATH` from
+`KIROCREW_POD_PATH` and `KIROCREW_POD_RUN_ID`, the pod's name and a random part
+(`<name>:<hex>`), so a record filed under one name never names another pod's run. Nothing else of the caller's
+shell reaches the pod, as under systemd. `boot` copies the run id into the gateway's
+exec environment and `exec`s it, so the started pid is the gateway's pid. While the
+child is still `pod up`'s unreaped child, `pod up` writes
+`<pods dir>/<prefix>.<name>.run` (owner-only, no-follow): the pod's name, pid, start
+id, incarnation (start ticks plus the kernel boot id) and run id. A record that cannot
+be written stops the child again. The child waits on a pipe (`KIROCREW_POD_START_GATE`)
+for one byte `pod up` writes once the record is on disk, so a `pod up` that ends before
+then (killed, timed out) leaves no pod running without a record. Both boot logs are
+opened without waiting for a reader, relative to the pinned artifact directory (a link
+there refuses), and one that is not a regular file refuses the start. The pods directory is `KIROCREW_POD_ENV_DIR`, by default
+`~/.kiro/crew/pods` under the account's home whatever `KIROCREW_HOME` names, so a host
+gateway with its own data home still keeps its pods' run records, env files and locks
+there.
+
+**Locks.** Every verb that changes a pod, on every backend, holds the name's lock file
+`<pods dir>/<prefix>@<name>.lock` (`runtime.pod_name_mutex`), and `pod down` takes it for a
+name that never had a pod too. The lock file is never deleted, on purpose: unlinking a
+lock another process is opening lets two transactions hold two different files under
+one name. So the pods directory keeps one empty lock per name ever used, plus
+`<prefix>@@plane.lock` and `<name>.provision.lock`. A read-only verb (`pod status`,
+`pod ls`, `pod logs`) takes none.
+
+**Identity.** `is_active`, `main_pid` and `unit_state` believe the record only while
+the incarnation matches, the process is no zombie, and `/proc/<pid>/environ` carries
+the run id. A recycled pid fails the first check and a record edited to name another
+process the last; a record that names another pod, or cannot be read, raises
+`PodError`, never "down". A record whose
+process is gone reads `failed` (restarts 0): the pod went away without a `down`.
+`pod host sign-in`'s check that the peer is the pod's main process reads this verified
+pid, so it holds as written.
+
+**Stop.** SIGTERM to the verified gateway through a pidfd
+(`platform_compat.signal_pid_pinned`), `POD_STOP_TIMEOUT_SECS` (the unit's
+`TimeoutStopSec`) for it to end, then SIGKILL. Then every live process whose exec
+environment carries the run id gets SIGTERM and, after 3 s, SIGKILL: that set stands
+in for the unit's cgroup, and holds a descendant that started a session of its own.
+A process whose environment this user cannot read (one that made itself non-dumpable,
+such as the browser daemon) and whose command line names a path in the pod's HOME is
+not signalled: it is reported, and `pod down` keeps the record until it is gone.
+A process that exec'd with a clean environment is not in it, so `pod down` deletes
+the HOME only once `home_liveness` sees nothing using it (the gateway lock, or a
+process with its cwd or an open file there), waited for over `DRAIN_TIMEOUT_SECS`;
+then it verifies the HOME is gone and removes the record. `pod restart` stops, keeps
+the HOME and starts again. A stale record (the container restarted, the pod crashed)
+is swept the same way at the next `up` or `down`.
+
+**Lifetimes.** The CLI that started a pod exiting leaves it running, reparented. The
+gateway that ran `kirocrew pod up` being killed leaves it running too, unless that
+gateway runs in a systemd system unit whose stop kills its whole cgroup. A container
+restart ends it with everything else; `pod ls` then lists its HOME as an orphan. A
+crash or a kill leaves it down, as a systemd unit whose `Restart=` gives up reads
+`failed`: `pod status` says `down`, `pod status --json` adds `"process": "died"`
+(`"none"` for a pod that never started or was stopped by `pod down` or `pod restart`),
+and the text form says the process died. `pod up` or `pod restart` starts it again with
+its HOME kept, as `systemctl start` starts a failed unit; the stale record's sweep first
+stops whatever of the crashed run is left. Only a boot that dies during `pod up`'s own
+health wait makes `up` fail fast with the log, because that is the record `up` itself
+wrote.
+
+**Reaping.** A pod's processes are reparented to the container's PID 1, so only PID 1
+can reap them. A container started on a plain command (`sleep infinity`, a shell) never
+reaps, and each pod process that ends stays a zombie that holds its pid until the
+container stops. Pods still work there: a zombie reads as exited everywhere a pod's
+identity is checked, including the gateway pid record that proves which process holds
+the pod's port. Start such a container with an init (`docker run --init`) so the
+zombies are collected.
+
+**Logs.** The boot writes `pod.out.log` / `pod.err.log` under the pod's artifacts
+directory, each moved to `.1` at the next start once over 1 MiB. Before the exec,
+`boot` points the gateway's stdout and stderr at `<pod home>/gateway.log`, which the
+gateway rotates itself (`cli_logging`): at each boot it moves the previous boot's
+`gateway.log` to `gateway.log.prev` (older boots go to `logs/gateway-boots/`), so after a
+`pod restart` the earlier gateway output is `gateway.log.prev`, and while it runs it rolls
+the live file over at 2 MiB, three backups.
+`pod logs` and a failed `pod up` read the boot files and `gateway.log`, each opened
+without following a link and read from at most its last 256 KiB. `gateway.log` goes
+with the HOME at `pod down`; the boot files stay.
+
+**Not enforced.** There is no cgroup scope, so nothing bounds the pod tree's memory,
+CPU or task count, and nothing restarts it (the launchd section says why an rlimit is
+not that ceiling). `MEMORY=` / `CPU=` are still validated and recorded. Every
+`pod up` and `pod restart` prints `pod: note: pods here run as detached processes, not
+systemd units: memory, CPU and task limits are not enforced, and a pod that crashes
+stays down until `kirocrew pod up` or `kirocrew pod restart`.` on stderr, and
+`pod status --json` and each `pod ls --json` row add `"backend": "detached"` and
+`"not_enforced": ["memory", "cpu", "tasks", "restart"]`, beside `sign_in`; the other
+backends' documents carry neither key.
+
+**Refused.** A kernel without pidfd (before 5.3) refuses with `PodBackendAbsent`: a pod
+that cannot be stopped by identity is not started. Inside Kiro Crew's sandbox, `pod up`
+and `pod restart` refuse, because the pod would inherit the sandbox and no service
+manager can start it outside. Every identity read refuses there too (`is_active`,
+`main_pid`, `active_names`, and so `pod status`, `pod ls` and `pod down`): the sandbox is
+a user namespace of its own, and the kernel lets a process read another's
+`/proc/<pid>/environ` only from the same user namespace or an ancestor, so the run id
+cannot be read and "not running" would be a guess that lets `pod down` drop a live pod's
+record. `unit_state` reads `unknown`; `pod logs` reads files and works. Run those verbs
+from a host shell. An app's pod calls go through `ctx.pods.cli` (App Kit level 107,
+`apps/pods_cli.py`), which runs them in the gateway, outside the sandbox, for a fixed
+grammar. `pod install` writes nothing.
 
 ### Windows (Task Scheduler)
 

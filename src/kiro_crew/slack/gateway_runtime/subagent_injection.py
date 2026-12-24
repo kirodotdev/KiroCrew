@@ -1114,6 +1114,14 @@ async def _inject_subagent_into_channel_parent(
             _sid = getattr(client, "session_id", "")
             _continuing = _completion_sent and isinstance(_sid, str) and _sid == _sent_session_id
             _provider = self._cfg.agent.provider if hasattr(self, "_cfg") else "acp"
+            # A Temporary thread reads no memory, and this turn runs in that
+            # thread. The durable record is restored first: after a restart the
+            # trackers start empty, and a completion can land before any message
+            # restores them. Temporary only: Incognito still reads.
+            from kiro_crew.messaging import privacy_mode
+
+            await privacy_mode.hydrate_inbound(self.sessions, parent_key)
+            _blocks_reads = is_thread_temporary(parent_key)
 
             async def _build(text: str) -> str:
                 if not self.ctx_builder:
@@ -1137,6 +1145,7 @@ async def _inject_subagent_into_channel_parent(
                     # not a person's request: it triggers no skill, as on
                     # the dashboard runner.
                     skill_trigger_text="",
+                    blocks_reads=_blocks_reads,
                 )
                 return built
 

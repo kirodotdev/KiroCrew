@@ -16,7 +16,6 @@ from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES, STORED_BACKEN
 from kiro_crew.agent_spec_pins import coerce_spec_pins
 from kiro_crew.config import sections as _sections
 from kiro_crew.config.loader_document import (
-    _raw_agent_section,
     _raw_stt_provider,
     unsandboxed_exec_platform_default,
 )
@@ -102,6 +101,7 @@ _JSON_TYPE_LABELS: dict[str, str] = {
 
 
 _POD_ENV = "KIROCREW_POD"
+_SUPERVISED_ENV = "KIROCREW_SUPERVISED"
 
 
 def resolve_loop_stall_exit_after(
@@ -127,32 +127,40 @@ def resolve_loop_stall_exit_after(
     # authority; systemd metadata is ambiguous because descendants inherit
     # INVOCATION_ID. A pod gateway is booted by its own service manager with no
     # desktop app watching it, so the pod marker its boot sets counts too; that
-    # boot never sets the live marker, which the restart checks also read.
-    managed = source.get(_MANAGED_SERVICE_ENV) == "1" or source.get(_POD_ENV) == "1"
+    # boot never sets the live marker, which the restart checks also read. A
+    # supervisor that is neither (a container entrypoint, runit, a restart loop)
+    # declares the same launch class with the supervised marker, which only this
+    # budget reads.
+    managed = any(
+        source.get(name) == "1" for name in (_MANAGED_SERVICE_ENV, _POD_ENV, _SUPERVISED_ENV)
+    )
     return LOOP_STALL_EXIT_AFTER_MANAGED_DEFAULT if managed else LOOP_STALL_EXIT_AFTER_DEFAULT
 
 
 def consume_managed_service_launch_environment(
     environ: MutableMapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """Remove and return the one-shot managed-service launch marker.
+    """Remove and return the one-shot launch markers a supervisor set for this gateway.
 
-    The generated service definition sets this marker for the gateway itself.
-    Consuming it before the dashboard starts app backends or child terminals
-    prevents those descendants from being misclassified as managed services.
-    A pod marker is copied into the result but left in place, since every
-    descendant of a pod gateway is still in that pod.
+    The generated service definition sets the managed-service marker, and an
+    external supervisor sets the supervised marker, for the gateway itself.
+    Consuming both before the dashboard starts app backends or child terminals
+    keeps a gateway those descendants start from inheriting either launch
+    class. A pod marker is copied into the result but left in place, since
+    every descendant of a pod gateway is still in that pod.
     """
     source = os.environ if environ is None else environ
     launch = {_POD_ENV: "1"} if source.get(_POD_ENV) == "1" else {}
-    value = source.pop(_MANAGED_SERVICE_ENV, None)
-    if value is None:
-        return launch
-    if environ is None:
-        # Consumed for descendants only: the gateway's own exec successor (an
-        # in-app restart) is the same service launch and gets it back.
-        platform_compat.keep_for_reexec(_MANAGED_SERVICE_ENV, value)
-    return {**launch, _MANAGED_SERVICE_ENV: value}
+    for name in (_SUPERVISED_ENV, _MANAGED_SERVICE_ENV):
+        value = source.pop(name, None)
+        if value is None:
+            continue
+        if environ is None:
+            # Consumed for descendants only: the gateway's own exec successor (an
+            # in-app restart) is the same launch and gets it back.
+            platform_compat.keep_for_reexec(name, value)
+        launch[name] = value
+    return launch
 
 
 def launched_as_managed_service() -> bool:
@@ -657,15 +665,15 @@ def _stored_agent_dict(agent: AgentConfig) -> dict:
     return d
 
 
-def _restore_stored_harness_fields(doc: dict) -> None:
-    """In place: set *doc*'s harness fields to the raw ``config.json`` values.
+def _restore_stored_harness_fields(doc: dict, stored: dict) -> None:
+    """In place: set *doc*'s harness fields to those of *stored*, the raw ``config.json``.
 
     A key the base file does not hold is removed, so a full-document write never
     invents a choice; a key it holds is written back verbatim, so a resolved
-    floor never replaces a stored pick. Read from disk for the same reason as
-    :func:`unsandboxed_exec_declared`.
+    floor never replaces a stored pick.
     """
-    stored_agent = _raw_agent_section(config_path()) or {}
+    stored_agent = stored.get("agent")
+    stored_agent = stored_agent if isinstance(stored_agent, dict) else {}
     agent_section = doc.get("agent")
     if not isinstance(agent_section, dict):
         if not any(key in stored_agent for key in _HARNESS_CHOICE_KEYS):
@@ -1597,6 +1605,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         show_unread_dot=section.read("show_unread_dot", _safe_bool),
         expand_linked_items=section.read("expand_linked_items", _safe_bool),
         command_bar_enabled=section.read("command_bar_enabled", _safe_bool),
+        focus_mode_default=section.read("focus_mode_default", _safe_bool),
         channels_enabled=section.read("channels_enabled", _safe_bool),
         schedule_enabled=section.read("schedule_enabled", _safe_bool),
         bots_enabled=section.read("bots_enabled", _safe_bool),

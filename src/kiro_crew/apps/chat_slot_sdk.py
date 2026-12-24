@@ -179,8 +179,10 @@ def _with_usable_send_id(meta: dict[str, Any] | None) -> dict[str, Any] | None:
 
     ``chat_delivery.normalize_send_id``, read when called: the shape (the id
     alphabet, at most ``SEND_ID_MAX_LEN``) and a credential scan that finds nothing.
-    A refused id is removed, never rewritten, as every dashboard send treats it.
+    A refused id is removed, never rewritten, as every dashboard send treats it. An id
+    of the Crew API's own form is removed too (``crew_api_chat_stream``).
     """
+    meta = _host("kiro_crew.dashboard.crew_api_chat_stream", "without_message_ids")(meta) or None
     if not isinstance(meta, dict) or "sendId" not in meta:
         return meta
     normalize = _host("kiro_crew.dashboard.chat_delivery", "normalize_send_id")
@@ -386,7 +388,7 @@ class ChatSlotSDK:
         (``chat_slot_status.slot_status``). Seam level 52 adds the model's pick
         generation and whether the runtime wrote it, the backend's verdict on the model,
         and whether a retry carrying a turn's consumption callbacks is queued, never the
-        entry or a callback. Seam level 107 adds ``sandbox_level``, the live process's
+        entry or a callback. Seam level 108 adds ``sandbox_level``, the live process's
         wrap-reported tier: ``"off"`` for an off exit, ``""`` when not running or the
         wrap reports no tier (including a native Windows credential-mask launch).
         See ``chat_sandbox_floor.slot_sandbox_status``. Answers without blocking.
@@ -498,7 +500,7 @@ class ChatSlotSDK:
         can only be tightened afterwards, never loosened, so the app's pick cannot
         reopen what the Gateway has already closed.
 
-        *sandbox* (seam level 107) sets a new chat's immutable floor before
+        *sandbox* (seam level 108) sets a new chat's immutable floor before
         publishing its slot. It accepts ``auto``, ``standard``, ``cc``, ``strict``
         or ``off``; a new floor cannot be looser than the gateway's request.
         A live slot, saved app metadata (even without messages), or saved floor

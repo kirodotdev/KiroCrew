@@ -15,7 +15,8 @@ pod; the owner's choice lends to a pod whose sign-in is ``host_login``
 * **Host side** (``dashboard.handlers.pod_host_sign_in``). The host answers only
   on its own dashboard socket, and only when the connecting process is the named
   pod's running gateway itself: its kernel-reported pid is the pod unit's main
-  process, it runs as this user, and it shares the host gateway's namespaces, so
+  process (for a detached pod, the verified process its run record names), it runs
+  as this user, and it shares the host gateway's namespaces, so
   a sandboxed shell inside the pod is refused. Each request re-checks that, the
   owner's grant to an enabled pod app and the preview. The answer comes from the
   host's own Crew vault only (never a workload identity, kiro-cli's sign-in or an

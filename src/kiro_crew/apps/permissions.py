@@ -550,7 +550,12 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("             so an agent can drive them with no click (turn on YOLO, open")
         lines.append("             chats, send messages), and gives you a pod's sign-in link")
         lines.append("             when you open it; only for a pod on this computer running")
-        lines.append("             the checkout it names, never another clone's pod")
+        lines.append("             the checkout it names, never another clone's pod.")
+        lines.append("             On a Linux host without systemd it also lists pods, reads")
+        lines.append("             any pod's status and logs, starts a pod for a checkout it")
+        lines.append("             names, and restarts and deletes a pod running that checkout.")
+        lines.append("             The pod runs the code in that checkout outside the sandbox,")
+        lines.append("             so that code can read and change your files")
     if perms.pullRequests:
         lines.append("  Pull requests: reads a pull request your code site sign-in can see,")
         lines.append("             with its checks and review comments; never changes one")

@@ -85,6 +85,9 @@ _MAX_KEPT_BUNDLES = 10
 # Per-member byte cap for text sources — tail the last N bytes of a giant log
 # rather than shipping (and scrubbing) hundreds of MB.
 _MAX_MEMBER_BYTES = 4 * 1024 * 1024
+# What a cut member is read with in front of those bytes: scrubbed with them, then left out
+# (`_scrub_member`), so a secret that begins before the kept text is still found.
+_LEAD_IN_BYTES = 1024 * 1024
 
 
 # ── Extra redaction rules ────────────────────────────────────────────────────
@@ -809,7 +812,7 @@ def _tail_fd(fd: int, max_bytes: int, keep_cut_line: bool = False) -> bytes | No
         # From a byte before the window, so one opening right after a newline keeps its first line.
         os.lseek(fd, max(0, size - max_bytes - 1), os.SEEK_SET)
         if size > max_bytes:
-            marker = b"...[truncated: showing last %d bytes]...\n" % max_bytes
+            marker = _cut_note(max_bytes).encode()
             raw = bounded_read.bounded_read_fd(fd, max_bytes + 1)
             # Drop the partial line the offset landed inside (line-boundary cut), or keep it.
             nl = raw.find(b"\n")
@@ -1001,6 +1004,39 @@ def _begin_at_event_boundary(text: str, bundle: bool = False) -> str:
         if bundle and seen.strip():
             opens = diagnostics_bundle_names.opens_value(seen)
     return note
+
+
+def _cut_note(max_bytes: int) -> str:
+    """The line :func:`_read_log_tail` puts before the last *max_bytes* of a longer log."""
+    return f"{_TRUNCATION_NOTE_PREFIX}: showing last {max_bytes} bytes]...\n"
+
+
+def _scrub_member(text: str) -> tuple[str, int, int]:
+    """:func:`_scrub_bundle` for a log as :func:`_read_log_tail` read it for the bundle.
+
+    A rule finds a credential by what comes before it: a value by its name, a private key
+    by its BEGIN line. So a log this read cut is scrubbed whole first, and only then loses
+    its lead-in (:data:`_LEAD_IN_BYTES`) and starts at a record start
+    (:func:`_begin_at_event_boundary`): what the cut left of a secret lies in the lead-in,
+    unless it goes on for longer than that.
+
+    The lead-in goes by its LINES. The scrub changes lengths both ways, but it never adds a
+    line break, so the scrubbed text without that many lines never starts before the
+    lead-in's end in the log. Where it joins lines, as for a key, the lines after them go.
+
+    Any other text keeps the order trim, then scrub. A copy that was cut when it was kept
+    starts with the note of that cut, not of this read, and has no lead-in.
+    """
+    note = _cut_note(_MAX_MEMBER_BYTES + _LEAD_IN_BYTES)
+    if not text.startswith(note):
+        return _scrub_bundle(_begin_at_event_boundary(text, bundle=True))
+    body = text[len(note) :]
+    clean, secrets, collapses = _scrub_bundle(body)
+    ended = body.encode()[:_LEAD_IN_BYTES].count(b"\n")
+    # The line the lead-in ends in stays for the trim to judge and drop, as a cut line.
+    kept = clean.split("\n", ended)[ended:]
+    clean = _cut_note(_MAX_MEMBER_BYTES) + (kept[0] if kept else "")
+    return _begin_at_event_boundary(clean, bundle=True), secrets, collapses
 
 
 def _looks_like_protocol_frames(text: str) -> bool:
@@ -1739,13 +1775,11 @@ def collect_bundle(
             # /tmp/kiro-log, so the O_NOFOLLOW|O_NONBLOCK open plus the fstat
             # regular-file check are what make the bytes provably come from the
             # path that was validated. Returns None (skip) instead of raising.
-            text = _read_log_tail(src, _MAX_MEMBER_BYTES, keep_cut_line=True)
+            text = _read_log_tail(src, _MAX_MEMBER_BYTES + _LEAD_IN_BYTES, keep_cut_line=True)
             if text is None:
                 result.skipped.append(member)
                 continue
-            # A cut member starts at a record start, so no value is kept without its name.
-            text = _begin_at_event_boundary(text, bundle=True)
-            clean, secrets, collapses = _scrub_bundle(text)
+            clean, secrets, collapses = _scrub_member(text)
             zf.writestr(member, clean)
             result.included.append(member)
             result.redaction_summary[member] = secrets

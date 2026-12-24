@@ -923,6 +923,10 @@ def _write_installed(
             # Same revoke-only rule for the app's worker auto-approve grants: one
             # minted while a disable was in flight ends once the record says so.
             revoke_worker_auto_approve(name)
+            # And what the gateway's audit route kept for it (limiter, retry ids).
+            from kiro_crew.apps.sel_routes import forget_app  # noqa: PLC0415
+
+            forget_app(name)
         # Pause-or-narrow only, for the same reason: never makes or resumes a grant.
         # Deferred: keeps the Crew API grant code off the facade's import path.
         from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
@@ -1109,6 +1113,11 @@ def _import_app_tree_grants_locked() -> None:
         # the owner's (a built-in's start carries the stored one, ``builtin_approved_grants``).
         never_carried = (*_OWNER_APPROVED_FAMILIES, UNATTENDED)
         grants = {**grants, **{family: [] for family in never_carried}}
+        # Nor the pods lifecycle entry: no build wrote it to an app tree, and the
+        # owner approves it only where its trust card or the app's page named it.
+        from kiro_crew.apps.pods_grant import without_unshown_lifecycle  # noqa: PLC0415
+
+        grants = without_unshown_lifecycle(grants, None)
         protected_app_state.write_grants_text_locked(name, _approved_grants_text(grants))
     protected_app_state.mark_grants_imported()
 
@@ -1333,14 +1342,25 @@ def _card_approved_agent_tools(name: str, declared: Any, consent: Any) -> list[s
     ]
 
 
-def _consented_grant_entries(permissions: Any) -> dict[str, list[str]]:
+def _consented_grant_entries(permissions: Any, shown: Any = None) -> dict[str, list[str]]:
     """What an install or a first registration approves: the declared entries, less
-    every :data:`_OWNER_APPROVED_FAMILIES` family, which starts empty."""
+    every :data:`_OWNER_APPROVED_FAMILIES` family, which starts empty.
+
+    The ``pods`` lifecycle entry (``pods_grant.LIFECYCLE_ENTRY``) is approved only when
+    *shown*, the entries the owner's trust card listed and sent back, names it: a CLI
+    install, a registration and a card rendered by a dashboard from before the entry
+    show no text naming start, restart and delete, so it waits on the app's page.
+    """
+    from kiro_crew.apps.pods_grant import without_unshown_lifecycle  # noqa: PLC0415
+
     declared = _declared_grant_entries(permissions)
-    return {
-        family: [] if family in _OWNER_APPROVED_FAMILIES else entries
-        for family, entries in declared.items()
-    }
+    return without_unshown_lifecycle(
+        {
+            family: [] if family in _OWNER_APPROVED_FAMILIES else entries
+            for family, entries in declared.items()
+        },
+        shown,
+    )
 
 
 def _approved_grants_after_manifest_change(
@@ -1392,7 +1412,10 @@ def _held_back_entries(
         # One set per family: a link-preview provider may list any number of hosts.
         granted = set(approved[family]) if family in approved else None
         held[family] = [] if granted is None else [e for e in declared[family] if e not in granted]
-    return held
+    # The pods lifecycle entry waits only where ``ctx.pods.cli`` can run.
+    from kiro_crew.apps.pods_grant import without_unneeded_lifecycle  # noqa: PLC0415
+
+    return without_unneeded_lifecycle(held)
 
 
 def _widening_entries(
@@ -1708,6 +1731,8 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
         pull_requests_grant,
         slack_grant,
     )
+    from kiro_crew.apps.aws_cli_operations import GRANT_KEY as AWS_CLI_KEY  # noqa: PLC0415
+    from kiro_crew.apps.github_cli_commands import GRANT_FAMILY as GITHUB_CLI_KEY  # noqa: PLC0415
     from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY  # noqa: PLC0415
 
     name = str(app_info.get("name", ""))
@@ -1726,14 +1751,16 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
             or family in WORKER_AUTO_APPROVE_GRANT_FAMILIES
             or family in members_grant.MEMBERS_GRANT_FAMILIES
             or family in flags
-            or family == HOST_DATA_KEY
+            or family in (HOST_DATA_KEY, AWS_CLI_KEY, GITHUB_CLI_KEY)
         ):
             # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack``,
             # ``pods``, ``pullRequests`` and ``hosts`` are flags, not entry lists, and
-            # ``permissions.hostData`` builds its seams from what is declared: each stays
-            # as declared, because every use re-reads the owner's approval
+            # ``permissions.hostData``, ``awsCli`` and ``githubCli`` build their seams from
+            # what is declared: each stays as declared, because every use re-reads the
+            # owner's approval
             # (``app_holds_worker_auto_approve``, ``app_members_sdk.grant_refusal``,
-            # ``FlagGrant.refusal``, ``host_data_grants.grant_refusal``), so an entry the
+            # ``FlagGrant.refusal``, ``host_data_grants.grant_refusal``,
+            # ``aws_cli_sdk.grant_refusal``, ``github_cli_sdk._granted``), so an entry the
             # owner approves after an update works with no restart.
             continue
 

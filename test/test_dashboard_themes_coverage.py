@@ -95,6 +95,12 @@ def _make_pack(root: Path, *, slug: str = "lcars", level: int = 0) -> Path:
     return root
 
 
+@pytest.fixture(autouse=True)
+def _no_official_packs(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests list the person's own themes; ``test_official_themes.py`` lists ours."""
+    _floor_monkeypatch.setattr(th, "_OFFICIAL_THEME_SLUGS", ())
+
+
 @pytest.fixture
 def themes_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Redirect KIROCREW_HOME into tmp_path and return the themes directory."""

@@ -335,6 +335,14 @@ def _register_config_watch(
         if change.touched("dashboard.update_reminders"):
             state.push_refresh("config")
 
+    def _push_decisions(change: ConfigChange) -> None:
+        # The Decisions card says what is sent and who answers from three reads that never
+        # go stale on their own, and the sampled share, the judge and the provider under
+        # ``decisions`` decide them. A change from the CLI, $EDITOR, an agent's shell or
+        # another dashboard reaches every open one only through this frame.
+        if change.touched("decisions"):
+            state.push_refresh("decisions")
+
     sandbox_posture_keys = ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
 
     sidebar_switch_keys = (
@@ -614,6 +622,7 @@ def _register_config_watch(
             callback=_push_update_reminders,
             name="dashboard.update_reminders",
         ),
+        live.subscribe("decisions", callback=_push_decisions, name="decisions.card"),
         live.subscribe(
             *sandbox_posture_keys, callback=_push_sandbox_posture, name="agent.sandbox.posture"
         ),

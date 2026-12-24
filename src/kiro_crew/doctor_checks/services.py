@@ -68,6 +68,8 @@ def _doctor_pod_session_bus(issues: list[str]) -> None:
     A host without a per-user manager unit is not applicable: enabling linger
     cannot start a unit that does not exist. This advisory check precedes the
     connection probe; the execution gate remains permissive when a bus exists.
+    Where ``pod up`` runs detached processes instead, only that backend's own gate
+    is reported, before any systemd probe.
 
     Advisory only. Pods are an optional development feature, so an unavailable
     backend never changes doctor's exit code. Doctor reports the action but does
@@ -80,6 +82,20 @@ def _doctor_pod_session_bus(issues: list[str]) -> None:
             f"  session bus: ⏹ not applicable ({sys.platform} — pods are "
             "Linux `systemd --user` only)"
         )
+        return
+    # Asked before any systemd probe: on a host where `pod up` starts detached
+    # processes, a user manager or a bus is not needed, so its advice would mislead.
+    from kiro_crew.pod import detached
+    from kiro_crew.pod.runtime import PodError
+
+    if detached.selected():
+        try:
+            detached.require_backend()
+        except PodError as exc:
+            print(f"  backend:     ❌ detached processes: {exc}")
+            return
+        print("  backend:     ✅ detached processes (no systemd user manager is needed)")
+        print("               Memory, CPU and task limits are not enforced on this backend.")
         return
     if shutil.which("systemctl") is None:
         print("  session bus: ⏹ not applicable (no `systemctl` on PATH)")

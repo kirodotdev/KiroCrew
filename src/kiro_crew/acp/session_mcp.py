@@ -430,15 +430,11 @@ def _read_mcp_settings(path: Path) -> dict[str, Any]:
 def _global_settings(*, strict: bool = False) -> dict[str, Any]:
     """The user's global ``~/.kiro/settings/mcp.json``, ``{}`` when absent or bad.
 
-    Read here because the dashboard's tool-off action (``/api/mcp/toggle-tool``)
-    writes ``disabledTools`` to THIS file and to nothing else -- kiro-cli reads it
-    for enforcement alongside the agent spec, and the spec rebuild copies a global
-    entry into the spec only when the spec lacks that server, never onto Crew's
-    own managed servers. So a restriction on ``kirocrew-core`` written the ordinary
-    way lives only here, and a deny set read from the spec alone would miss the one
-    path a user actually takes. Resolved through the ``agent`` module attribute at
-    call time so a test can point it at a temp file the same way it points the
-    agents directory.
+    kiro-cli reads this file for enforcement alongside the agent spec, and the
+    spec rebuild never copies a global entry onto Crew's own managed servers, so a
+    ``disabledTools`` written here for ``kirocrew-core`` (by hand, or by
+    ``/api/mcp/toggle-tool``) is in no spec. Resolved through the ``agent`` module
+    attribute at call time so a test can point it at a temp file.
 
     ``strict`` preserves read failures for Kiro overrides: native restrictions
     must remain authoritative when their settings cannot be inspected safely.
@@ -741,18 +737,16 @@ def session_mcp_deny_rules(agent: str | None, *, work_dir: str | Path | None = N
     array element -- but it is a RESTRICTION, and dropping a restriction while
     forwarding the server that carries it widens the session's tool surface
     behind the user's back. The dashboard writes that key when someone turns an
-    individual tool off, and the repo already treats losing it as a defect
-    elsewhere ("dropping ``disabledTools`` on a save would silently widen the
-    agent's tool surface"). Claude has no per-server allowlist, but it does have
+    individual tool off. Claude has no per-server allowlist, but it does have
     ``permissions.deny``, which is evaluated ahead of every allow rule and of the
-    host callback, so the disabled tool is refused rather than merely asked
-    about.
+    host callback, so the disabled tool is refused rather than merely asked about.
 
     Returned as rules for the settings writer rather than applied here: this
     module owns the array, ``settings.local.json`` belongs to the client. Ordered
     and de-duplicated so a re-seed produces a byte-identical file. The pairs come
-    from :func:`session_mcp_disabled_tools`, so a restriction the dashboard wrote
-    to the global settings file is carried too, not only one written in the spec.
+    from :func:`session_mcp_disabled_tools`, plus, for the managed default agent,
+    the control plane's switch-offs in the Kiro Crew store (``<data home>/mcp.json``),
+    which the MCP page writes and the spec rebuild never copies onto a managed server.
 
     Each rule is spelled as Claude Code names the tool (``claude_mcp_names``):
     a rule naming a raw ``dot.probe`` matches no tool and denies nothing.
@@ -764,6 +758,12 @@ def session_mcp_deny_rules(agent: str | None, *, work_dir: str | Path | None = N
     gate; they are a wider surface, not an ungated one.
     """
     pairs = session_mcp_disabled_tools(agent, work_dir=work_dir)
+    if agent == Path(_agent_mod.AGENT_FILENAME).stem:
+        with contextlib.suppress(OSError, ValueError, RecursionError):
+            # Deliberate: a store that cannot be read adds no rule, like an absent one.
+            store = load_mcp_servers(_agent_mod._user_dir() / "mcp.json")
+            own = {"mcpServers": {n: store[n] for n in CONTROL_PLANE_SERVERS if n in store}}
+            pairs |= session_mcp_disabled_tools(None, spec=own, settings={})
     return sorted({claude_mcp_tool_name(server, tool) for server, tool in pairs})
 
 
@@ -791,12 +791,12 @@ def session_mcp_disabled_tools(
     (see :func:`session_mcp_restricted_servers` for the one place the control
     plane is treated differently, and why).
 
-    Two sources, unioned. The agent spec carries the key when a spec author wrote
-    it or the rebuild copied a global entry in. The global ``settings/mcp.json``
-    carries it when the dashboard's tool-off action wrote it -- and for Crew's own
-    managed servers that is the ONLY place it can be, because the spec rebuild
-    never copies a global entry onto a managed server (see
-    :func:`_global_settings`). kiro-cli reads both for enforcement; so does this.
+    Two sources, unioned: the agent spec, and the global ``settings/mcp.json``,
+    which the spec rebuild never copies onto a managed server
+    (:func:`_global_settings`). kiro-cli reads both for enforcement; so does this.
+    shortcut: a managed server's switch-off in the Kiro Crew store is in neither,
+    and only :func:`session_mcp_deny_rules` reads it; read it here once that switch
+    is meant for every backend and every agent.
     A union is the only safe combination: a restriction can only ever restrict.
 
     Keys are read as each source spells them, and a raw slash key

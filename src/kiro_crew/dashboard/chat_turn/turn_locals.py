@@ -146,9 +146,9 @@ class _ChatTurn:
     # background-turn mode rule (``tool_approval``).
     _kas_wake: "bool"
     _kas_wake_mark: "tuple[str, tuple[int, int]] | None"
-    # That turn's event stream, closed in ``_run_chat``'s ``finally``: while it is
+    # The turn's event stream, closed in ``_run_chat``'s ``finally``: while it is
     # open the client holds back the next prompt (``agent_started``).
-    _agent_turn_stream: "Any"
+    _event_stream: "Any"
     # A Stop pressed while this turn was being prepared, owed to the agent's
     # cycle once its stream is open (``agent_started._send_owed_agent_cancel``).
     _agent_cancel_owed: "bool"
@@ -430,6 +430,7 @@ class _ChatTurn:
     _turn_landed: "bool"
     _turn_lands: "bool"
     _turn_model: "str"
+    _turn_reasoning_effort: "str | None"
     _turn_msg_boundary: "int"
     _turn_native_activity: "bool"
     _turn_priority: "StartPriority"
@@ -607,7 +608,7 @@ class _ChatTurn:
         self.monitor_completion = monitor_completion
         self._current_message = _current_message
         self._agent_started = _agent_started
-        self._agent_turn_stream = None
+        self._event_stream = None
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False

@@ -128,6 +128,7 @@ produces exactly those silent failures, which is why the helper is named per cal
 | Process-group liveness | `pgroup_exists(pgid)`; an out-of-native-range positive identity is unknown and therefore conservatively reads as alive, so persisted-state cleanup refuses it without aborting the rest of the sweep | `os.killpg(pgid, 0)` directly, or treating an oversized integer as a dead group |
 | Whether this process runs as a supervisor's child (no terminal on stdin, inside its parent's process group, not its leader) | `supervision_shape_failure()`: `None` when it does, else `SUPERVISION_TERMINAL` (`os.tcgetpgrp(0)` answers), `SUPERVISION_OWN_GROUP` (it leads its group, or its parent's group differs or cannot be read) or, off POSIX, `SUPERVISION_NOT_POSIX` | `os.getpgrp()` / `os.tcgetpgrp()` / `os.getpgid()` outside the compatibility layer (absent on Windows) |
 | Kill a process | `kill_pid(pid, sig)` | `os.kill(pid, sig)` |
+| Send one signal to a captured identity, the caller owning the wait | `signal_pid_pinned(pid, start_id, sig)`: one signal through a pidfd held across the identity check; True when delivered, None when the target is gone or is another process now, False when refused, for pid 0, 1 or this process, and on every host but Linux. For a stop that gives a process its own shutdown budget before SIGKILL, which `terminate_pids_pinned` bundles into one grace: the detached pod backend (`pod/detached.py`) SIGTERMs a pod's gateway, waits the unit's `TimeoutStopSec`, then SIGKILLs it this way | `kill_pid` on a pid whose identity was read earlier; `terminate_pids_pinned` with the whole shutdown budget as its grace (a zombie the caller could reap holds it for the full budget) |
 | Terminate a captured PID set without crossing PID reuse | `terminate_pids_pinned([(pid, start_id), ...], protected_pids=..., grace_secs=...)`; the caller supplies leaf-first identities, Linux opens a pidfd before each identity check and signals through it (the raw syscalls via `_process_group_supervisor` when the interpreter lacks the wrappers), every other host signals nothing, the filter drops protected and current PIDs, a call that delivered no SIGTERM returns 0 without the grace wait or SIGKILL, and the return value counts only confirmed exits or accepted SIGKILLs; a target that took the SIGTERM and that the SIGKILL attempt finds gone (`ESRCH` from the pidfd open or send, or its start id gone under the pin: exited but not yet reaped during the grace) counts as a confirmed exit | a bare PID list; checking an identity before opening its process handle; a numeric-PID fallback when pinning is unavailable; a raw Linux syscall number on any other kernel; waiting out the grace when no SIGTERM was delivered; counting SIGTERM delivery as confirmed termination; signalling a protected runtime |
 | Kill a tree | `kill_process_tree(pid, sig)`; on Windows `taskkill /T /F` with the root's handle held; when the root could be opened and identified before it and taskkill exits 0 or 128 (no such process), the exact-handle drain then ends what that one-snapshot walk missed (a child started after it, the children of an exited root whose process object a caller still holds) or raises `OSError` saying what it could not confirm (a `TimeoutError` while the root itself still runs); a process whose parent below the root exited before the call is reached only through a tree Job: `assign_windows_tree_job` for an admitted tree, or `start_in_tree_job` for a child started in one, whose Job this call ends after taskkill and the drain, whatever they answered or raised, while the root's handle (which keeps the pid from naming another process) opened before taskkill holds the pid | `os.killpg(os.getpgid(pid), sig)`; `taskkill /T` alone |
 | Stop a child whose TERM trap must run (an installer that restores what it moved aside) | `terminate_and_reap(proc, grace=…, reap_timeout=…)` — SIGTERM to the child's own group (read while its leader is alive), pipes drained for up to *grace*, then SIGKILL to whatever is left and `kill_and_reap`'s bounded reap; shielded against the caller's cancellation. A caller that walked the descendants first passes them leaf-first as `pinned=`: after the group SIGKILL each one still running gets SIGKILL by identity, and, when the stop falls back to `kill_and_reap` (the leader found reaped), before it. The group is read every 0.05 s from the SIGTERM on, and once it has read empty it is not signalled again. Windows, or a child that does not lead its own group: exactly `kill_and_reap`. `terminate_and_reap_sync(popen, grace=…)` is the blocking sibling for a `Popen` child writing to the caller's terminal (`kirocrew update`'s installer) | `kill_and_reap` (SIGKILL first, so the trap never runs) |
@@ -667,6 +668,25 @@ loop turning; cancellation reaps; the fallback logs once) and
 `test/test_fork_free_spawn.py` (no fork start inside the scope; cwd, session and
 inherited-descriptor closing match `Popen`'s; the scope is per task; the manifest
 fan-out opens it).
+
+## A thread's answer waits behind the calls it queued
+
+`await asyncio.to_thread(f)` and `await loop.run_in_executor(pool, f)` resume their
+caller after the calls `f`'s thread queued with `call_soon_threadsafe`, and after the
+first step of every task created before the await. Code relies on that: a give-up hook
+handed to the loop during `TaskStore.run` has run by the time the caller continues.
+CPython 3.13.12 and 3.14.3 dropped it as a side effect of gh-105836: when the thread
+has already ended by the time asyncio starts to watch it, the answer is set on the spot
+and the caller resumes first. Both loop classes `gateway_loop_factory()` uses therefore
+inherit `loop_thread_answers.QueuedThreadAnswers`, whose `run_in_executor` hands a
+finished answer over through the loop's queue. On an interpreter without the change
+the answer is never finished there, so nothing is added.
+
+It covers `run_in_executor` and what is built on it (`asyncio.to_thread`,
+`getaddrinfo`) on the gateway's loops. A direct `asyncio.wrap_future`, or a loop from
+`asyncio.run` in a short CLI command, keeps the interpreter's own order, so code there
+must not count on a queued call having run. `test/test_loop_thread_answers.py` pins
+the order on every Python with a pool whose threads always end first.
 
 ## The loop's thread pools never wait on a worker start
 
