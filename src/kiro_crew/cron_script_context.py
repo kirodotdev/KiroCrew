@@ -416,6 +416,10 @@ class ScriptContext:
         result = self._post("/api/agent-panel/dashboard/record", safe)
         if not isinstance(result, dict) or "error" in result:
             code = result.get("code") if isinstance(result, dict) else None
+            if isinstance(result, dict) and code is None and "status_code" not in result:
+                # No answer at all (the gateway's loopback refused or reset): the
+                # recording side is down, not the script's record.
+                code = "gateway_unreachable"
             # The door's code rides in the message, so the run's settlement can tell a
             # refusal of the recording side (``page_refresh.unrecorded_reason``) from
             # the script's own failure.

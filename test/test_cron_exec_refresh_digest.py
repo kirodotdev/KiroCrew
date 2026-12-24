@@ -159,7 +159,13 @@ async def test_any_other_failed_run_still_counts(monkeypatch, managed_by, error)
     ("reply", "message"),
     [
         ({"error": "off", "code": "crew_log_off"}, "crew_log_append() failed (crew_log_off): off"),
-        ({"error": "no code"}, "crew_log_append() failed: no code"),
+        # No answer at all (the loopback refused): the recording side is down.
+        ({"error": "refused"}, "crew_log_append() failed (gateway_unreachable): refused"),
+        # An answer with no code is the door's own, never the recording side's.
+        (
+            {"error": "no code", "status_code": 400},
+            "crew_log_append() failed: no code",
+        ),
         ({"error": "odd", "code": "not an id"}, "crew_log_append() failed: odd"),
     ],
 )
@@ -362,6 +368,12 @@ _LIFE: list[tuple[str, Any, Any, dict[str, Any]]] = [
         dict(ran=True, status="ok", skipped=True, fails=0, alert=None, denied=False, record=False),
     ),
     (
+        "recording unreachable mid-run",
+        "",
+        {"status": "error", "error": _REFUSED.format(code="gateway_unreachable")},
+        dict(ran=True, status="ok", skipped=True, fails=0, alert=None, denied=False, record=False),
+    ),
+    (
         "script error",
         "",
         {"status": "error", "error": "RuntimeError: upstream 503"},
@@ -396,6 +408,7 @@ async def test_a_refresh_runs_life_settles_as_its_table_row_says(
     job.last_status = "ok"
     launched: list[str] = []
     alerts: list[bool] = []
+    details: list[str] = []
     records: list[str] = []
 
     def runner(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
@@ -404,6 +417,7 @@ async def test_a_refresh_runs_life_settles_as_its_table_row_says(
 
     async def alert(_self: Any, _job: Any, *_a: Any, **kw: Any) -> None:
         alerts.append(bool(kw.get("changed_script")))
+        details.append(str(_a[0]) if _a else "")
 
     async def failure(_self: Any, failed: Any) -> None:
         records.append(failed.id)
@@ -426,3 +440,6 @@ async def test_a_refresh_runs_life_settles_as_its_table_row_says(
     )
     assert got == want
     assert job.enabled is True  # no row turns the job off
+    if want["alert"]:
+        # One change is one alert, whichever stage caught it: told in the gates' words.
+        assert details == [page_refresh.TAMPERED_ERROR]

@@ -826,7 +826,16 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
         # A PERSISTED spec, already vetted at authoring time, so a stored
         # absolute app-bundle path is legitimate here; authoring paths stay
         # confined to crons/ because they pass neither keyword.
-        script_path, _ = resolve_script_path(job.script, allow_bundle_roots=True)
+        try:
+            script_path, _ = resolve_script_path(job.script, allow_bundle_roots=True)
+        except FileNotFoundError:
+            if page_refresh.job_owner(job) is None:
+                raise
+            # Gone since `run_refusal` read it: the same refusal as gone before it.
+            _audit_fire_time_decision(
+                job.id, "dashboard_refresh_script", "denied", page_refresh.TAMPERED_ERROR
+            )
+            return page_refresh.TAMPERED_ERROR
         reason = _vet_script_file(script_path)
         if reason:
             _audit_fire_time_decision(job.id, "cron_script_body", "denied", reason)

@@ -102,12 +102,11 @@ def job_type(job: Any) -> str:
     return (job_owner(job) or ("", ""))[1]
 
 
-def is_refresh_job(job: Any, slug: str, member: str = "") -> bool:
+def is_refresh_job(job: Any, slug: str) -> bool:
     """Whether *job* is an enabled refresh job of Bot *slug*.
 
     Matched by its installer key alone: the slug is in the key, and the job's stored
     ``member_id`` is the cron store's own resolved id for the Bot, not its name.
-    *member* is unused and kept for the callers' signature.
     """
     owner = job_owner(job)
     return (
@@ -134,7 +133,7 @@ async def run_page_refresh(crons: Any, slug: str, member: str) -> int:
         return 0
     started = 0
     for job in jobs:
-        if not is_refresh_job(job, slug, member):
+        if not is_refresh_job(job, slug):
             continue
         try:
             refusal = await asyncio.to_thread(run_refusal, job)
@@ -327,6 +326,7 @@ UNRECORDED_CODES: Final[frozenset[str]] = frozenset(
         "member_identity_unavailable",
         "cron_not_member_bound",
         "append_failed",
+        "gateway_unreachable",
     }
 )
 #: How a run that ended on such a refusal settles: a skip, not a failure.
@@ -353,6 +353,14 @@ def unrecorded_reason(job: Any, error: str) -> str:
     if found is None or found["code"] not in UNRECORDED_CODES:
         return ""
     return UNRECORDED_SKIP.format(code=found["code"])
+
+
+#: The deny reason a run fails with while the page in force cannot be read: nothing is
+#: decided about its jobs (no sync removes one), so it waits for the page to be repaired.
+UNREADABLE_PAGE_ERROR: Final[str] = (
+    "Error: the Dashboard page in force cannot be read, so its refresh scripts do not "
+    "run; apply the page again to repair it"
+)
 
 
 RETIRED_ERROR: Final[str] = (
@@ -386,7 +394,7 @@ def run_refusal(job: Any) -> str | None:
     try:
         _version, entries = applied_refresh(slug)
     except PageUnreadable:
-        return RETIRED_ERROR
+        return UNREADABLE_PAGE_ERROR
     if not any(
         e.get("type") == type_name and script_spec(slug, str(e.get("script") or "")) == job.script
         for e in entries
@@ -688,6 +696,8 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
         if want is not None and want[0] in swapped and getattr(job, "script", "") == want[0]:
             if getattr(job, "enabled", False):
                 await crons.enable_job_async(job.id, False)
+                # Said in the reply like a new script: it waits for the owner again.
+                counts["turned_off"] = counts.get("turned_off", 0) + 1
     await asyncio.to_thread(_write_scripts, slug, entries)
     kept: set[str] = set()
     removed: list[str] = []

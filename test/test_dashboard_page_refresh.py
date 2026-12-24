@@ -700,6 +700,42 @@ def test_a_refresh_file_that_is_gone_is_refused_before_its_path_is_resolved(
     assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
 
 
+def test_a_refresh_file_gone_after_its_check_is_refused_not_failed(monkeypatch, tmp_path) -> None:
+    """Gone between ``run_refusal``'s read and the path's resolution: still a refusal."""
+    from kiro_crew import mcp_cron_vet
+
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = True
+    job.command = ""
+
+    def resolve(_spec: str, **_kw: Any) -> Any:
+        raise FileNotFoundError("gone since the check")
+
+    monkeypatch.setattr(page_refresh, "run_refusal", lambda _job: None)
+    monkeypatch.setattr(mcp_cron_vet, "_vet_app_owner_enabled", lambda _job: None)
+    monkeypatch.setattr(mcp_cron_vet, "_vet_cron_capability_governance", lambda **_kw: None)
+    monkeypatch.setattr(mcp_cron_vet, "_audit_fire_time_decision", lambda *_a: None)
+    monkeypatch.setattr(mcp_cron_vet, "resolve_script_path", resolve)
+    assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
+
+
+def test_an_apply_that_turns_a_swapped_job_off_says_it_waits(monkeypatch, tmp_path) -> None:
+    from kiro_crew import mcp_panel
+
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = True
+    page_refresh._spec_file(job.script).write_text("def refresh(ctx):\n    pass\n")
+    counts = asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert counts["turned_off"] == 1 and store.jobs[0].enabled is False
+    assert "OFF until the person turns it on" in mcp_panel._refresh_tail({"refresh": counts})
+
+
 def test_an_approved_script_edited_in_place_does_not_run(monkeypatch, tmp_path) -> None:
     from kiro_crew import mcp_cron_vet
 
@@ -711,7 +747,7 @@ def test_an_approved_script_edited_in_place_does_not_run(monkeypatch, tmp_path) 
     assert page_refresh.tamper_reason(job) is None
     path = page_refresh._spec_file(job.script)
     path.write_text(_SRC + "import os\n")  # edited in place, name unchanged
-    # Every run passes the fire-time gate: a scheduled run, a Heartbeat, a press.
+    # Every run passes the fire-time gate: a scheduled run, a Heartbeat, a Run now.
     monkeypatch.setattr(mcp_cron_vet, "_vet_app_owner_enabled", lambda _job: None)
     monkeypatch.setattr(mcp_cron_vet, "_vet_cron_capability_governance", lambda **_kw: None)
     monkeypatch.setattr(mcp_cron_vet, "_vet_script_file", lambda _path: None)
@@ -952,7 +988,8 @@ def test_a_page_record_that_cannot_be_read_refuses_the_job_and_raises_nothing(
         raise instance_store.InstanceError("instance.json is not an object")
 
     monkeypatch.setattr(instance_store, "read", damaged)
-    assert page_refresh.run_refusal(job) == page_refresh.RETIRED_ERROR
+    # Not "retired": no sync removes a job while the page cannot be read.
+    assert page_refresh.run_refusal(job) == page_refresh.UNREADABLE_PAGE_ERROR
     crons = _Crons([_Job(job.id, managed_by=job.managed_by, script=job.script)])
     assert asyncio.run(page_refresh.run_page_refresh(crons, "ada-bot", "ada")) == 0
 
@@ -1080,7 +1117,7 @@ def test_a_foreign_key_under_the_prefix_survives_an_apply_and_a_start_up_sync(
 
 
 def test_a_foreign_key_under_the_prefix_is_not_listed_as_the_bots(monkeypatch) -> None:
-    """``refresh_jobs`` is what a Bot delete and the state read take as the Bot's."""
+    """``refresh_jobs`` is what a Bot delete takes as the Bot's."""
     store = _Store()
     store.jobs.append(_foreign_job())
     store.jobs.append(

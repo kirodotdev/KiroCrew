@@ -117,7 +117,7 @@ host, so it runs only once the owner turns it on (the Schedule page, an owner-on
 write), as a `cron_add` script waits for its approval card; an unchanged script keeps
 its job and with it the owner's earlier yes. That yes is to the bytes the file name
 hashes: `crons/` stays writable by agents, so `page_refresh.tamper_reason` refuses a
-run whose file no longer matches its name (or is gone), inside `mcp_cron_vet.vet_job_at_fire_time` before the script path is resolved,
+run whose file no longer matches its name (or is gone, including gone between that check and the path's resolution), inside `mcp_cron_vet.vet_job_at_fire_time` before the script path is resolved,
 (fire time and claim time, so a scheduled run, a Heartbeat and a Run now alike), and the
 run fails with that reason; a refresh job that is off is refused there too, so a
 "Run now" on one still waiting for the owner runs nothing. So is a job whose type and script
@@ -169,21 +169,24 @@ audited and no failure record reaches the page. That covers the Crew Dashboard o
 log off when the run comes due or while it waits for a worker (`run_refusal` answers a
 `page_refresh.RefreshSkip`, which both of `cron_exec`'s gates, fire time and claim time,
 settle by its type through `settle_skip`, never by its text); either switch turned off during
-the run, no crew-log unit for the thread yet, the Bot's identity unresolvable or not persisted (an older Bot's run carries no member id, `cron_not_member_bound`), or a crew-log
+the run, the gateway not answering the record call (`gateway_unreachable`), no crew-log unit for the thread yet, the Bot's identity unresolvable or not persisted (an older Bot's run carries no member id, `cron_not_member_bound`), or a crew-log
 append failing (the door's code rides in `ctx.crew_log_append`'s error, and the settlement,
 `page_refresh.unrecorded_reason`, reads the run's own terminal error, so a script that caught
 the refusal and then failed some other way still counts); and a paused Bot, whose schedule
 `cron_fire` skips before anything runs, or one paused while its run waits for a worker,
 which `run_refusal` skips at claim time with `bot_pause.PAUSED_SKIP`. A REFUSAL stays a denial (`fire_time_denied`, an
 error row in Schedule and a denied audit, still never counted): a changed file, a job that is off, a
-page no longer in force or a Bot that is gone (`RETIRED_ERROR`, a job a failed sync left
-behind until the next sync removes it), a fire-time policy, and a file whose digest the
+page no longer in force (`RETIRED_ERROR`, a job a failed sync left behind until the next
+sync removes it), a page in force that cannot be read (`UNREADABLE_PAGE_ERROR`, which no
+sync removes a job for), a fire-time policy, and a file whose digest the
 launcher refuses (`run_script_sandboxed` answers `integrity_refused`). Refresh jobs are
 silent, so a refusal sends no alert, with one exception: a script changed or gone after the
 owner's yes (`TAMPERED_ERROR` at fire or claim time, or the launcher's `integrity_refused`)
 is a sign someone else wrote it, so the owner gets the cron failure alert (bell and DM,
 "Blocked: its script changed after you approved it") whatever `silent` says, once per
-reminder window (`_alert_cron_failure(changed_script=True)`). A Heartbeat starts only
+reminder window (`_alert_cron_failure(changed_script=True)`), told in the gates' words
+(`TAMPERED_ERROR`) whichever stage caught it, so one change is one alert. An apply that turns a swapped job off says so in its
+reply (`turned_off`), as it says a new script waits for the owner. A Heartbeat starts only
 jobs it can run: one it would
 refuse or skip is left for its scheduled tick, which writes the row. A real script error and a
 record the door refuses for its content count as failures, and an ordinary script cron keeps

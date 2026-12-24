@@ -5,7 +5,7 @@ Date: 2026-12-24
 
 ## Decision
 
-A Bot's v3 Dashboard package may carry up to four `refresh` scripts of its own, which the gateway runs on a schedule, on each Heartbeat and from the Refresh data button, where a new or changed script stays off until the owner turns it on in Schedule and a script runs only the bytes whose hash names its file.
+A Bot's v3 Dashboard package may carry up to four `refresh` scripts of its own, which the gateway runs on a schedule and on each Heartbeat (and, once the Dashboard tab has it, from its Refresh data button), where a new or changed script stays off until the owner turns it on in Schedule and a script runs only the bytes whose hash names its file.
 
 ## Why
 
@@ -15,6 +15,6 @@ A Bot's v3 Dashboard package may carry up to four `refresh` scripts of its own, 
 
 ## Evidence
 
-- https://github.com/kirodotdev/KiroCrew/pull/54907#issuecomment-8013897819 -- Bolin Chen's maintainer decision, Q1 (and Q2, which the stale-page hint follows).
+- https://github.com/kirodotdev/KiroCrew/pull/54907#issuecomment-8013897819 -- Bolin Chen's maintainer decision on Q1.
 - https://github.com/kirodotdev/KiroCrew/pull/57869 -- the RFC text updates, merged before this change.
 - https://github.com/kirodotdev/KiroCrew/pull/54907 -- the first change that carried it, split into smaller pull requests by Bolin's yes.

@@ -315,7 +315,7 @@ class TestTheApplyAndRollbackRoutesOverHttp:
     async def test_the_tab_is_told_only_after_the_refresh_scripts_are_synced(
         self, vetted, monkeypatch, path, body
     ) -> None:
-        """A tab refetches on the frame; its refresh bar must find the new files."""
+        """A tab refetches on the frame: the new page's script files are written first."""
         _page_store(monkeypatch)
         order: list[str] = []
 

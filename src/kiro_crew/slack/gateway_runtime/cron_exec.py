@@ -963,7 +963,10 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                     logger.debug(
                         "SEL logging failed in cron script launcher deny path", exc_info=True
                     )
-                await self._alert_cron_failure(job, err, denied=True, changed_script=True)
+                # Told in the gates' own words, so the reminder window holds one alert
+                # for one change whichever stage caught it.
+                told = page_refresh.TAMPERED_ERROR if page_refresh.job_owner(job) else err
+                await self._alert_cron_failure(job, told, denied=True, changed_script=True)
                 return None
             unrecorded = page_refresh.unrecorded_reason(job, err)
             if unrecorded:

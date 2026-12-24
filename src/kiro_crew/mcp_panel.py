@@ -471,9 +471,10 @@ def _refresh_tail(reply: dict[str, Any]) -> str:
         return ""
     if refresh.get("error"):
         return f" Refresh scripts: NOT reconciled ({refresh['error']}); apply again to retry."
-    if refresh.get("added"):
+    waiting = int(refresh.get("added") or 0) + int(refresh.get("turned_off") or 0)
+    if waiting:
         return (
-            f" Refresh scripts: {refresh['added']} new or changed, each OFF until the "
+            f" Refresh scripts: {waiting} new, changed or restored, each OFF until the "
             "person turns it on in Schedule -- tell them it waits there."
         )
     return ""
