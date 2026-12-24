@@ -215,9 +215,10 @@ so a stop between the record and the book cannot leave a summary of other data s
 its text goes through the platform redactor (`redact_via_context`) before the log. A summary's inputs are each source's data as the page may show it
 (`_page_safe`: session keys dropped, strings redacted). A row a summary wrote is never read as a source's
 data, and each summary after the first in one pass reads the fold again, so it neither
-says data an earlier model call outlived nor spends its floor on it. The worker runs off the
-request path, so it folds a cold slot itself (`latest_records`, `cold=True`) and the tick
-that found it cold still runs. A result is written only while its definition is still in force,
+says data an earlier model call outlived nor spends its floor on it. A cold slot is never
+folded on a gateway thread: `latest_records` schedules the prime (`slot_prime`) and waits up
+to `PRIME_WAIT_S` for the warm cell, so the tick that found it cold usually still runs; a
+prime that does not settle in time answers `{}`, and the next record or Heartbeat ticks again. A result is written only while its definition is still in force,
 read again after the model call under the page's write lock (`instance.write_lock`, the
 lock apply, rollback and adopt hold) together with the append (`_record_if_current`), so a page applied meanwhile (a new prompt, or the name
 reused as a refresh type) never gets the old answer over its own record. The same step
