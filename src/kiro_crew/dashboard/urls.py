@@ -838,6 +838,7 @@ def build_allowed_origins(
         f"http://localhost:{port}",
         f"http://[::1]:{port}",
         f"http://kirocrew.localhost:{port}",
+        *_served_pod_link(port),
     }
     # Each also as a browser sends it (``dashboard_origin`` drops port 80).
     origins |= {dashboard_origin(o) for o in origins}
@@ -946,6 +947,32 @@ def _governed_origins(
     return (origins - set(extras)) | {stored_origin(o) for o in approved}
 
 
+def pod_link_origin(port: int) -> str:
+    """The origin a browser opens the pod on *port* at: ``http://kc-pod-<port>.localhost:<port>``.
+
+    Every pod link a person opens is built from this. Browsers scope cookies by
+    host, not port, so a link on ``127.0.0.1`` would send the pod the dashboard's
+    ``mc_token_<port>`` session cookie, and the pod's own ``Set-Cookie`` would land
+    in the dashboard's jar. A ``*.localhost`` name resolves to loopback in the
+    browser, and no dashboard is served on this one, so it is a cookie jar of its
+    own: a host-only cookie crosses in neither direction, and the pod cannot set
+    one for ``localhost`` (an unlisted top-level name is a public suffix). The
+    port in the name keeps each pod apart from every other. A browser that does
+    not resolve ``*.localhost`` (Safari) fails to open the link rather than
+    sending the cookie.
+    """
+    return f"http://kc-pod-{port}.localhost:{port}"
+
+
+def _served_pod_link(port: int) -> tuple[str, ...]:
+    """The pod's own link origin when this gateway is a pod (``KIROCREW_POD=1``), else none.
+
+    A loopback-only name like ``kirocrew.localhost``, so it is floor: no
+    ``dashboard_origins`` policy decides whether a pod serves its own link.
+    """
+    return (pod_link_origin(port),) if os.environ.get("KIROCREW_POD") == "1" else ()
+
+
 def origin_floor(port: int, tailnet_host: str, tailnet_https_port: int = 443) -> set[str]:
     """The origins ``dashboard_origins`` is never asked about (:func:`_governed_origins`)."""
     floor = {
@@ -953,6 +980,7 @@ def origin_floor(port: int, tailnet_host: str, tailnet_https_port: int = 443) ->
         f"http://localhost:{port}",
         f"http://[::1]:{port}",
         f"http://kirocrew.localhost:{port}",
+        *_served_pod_link(port),
     }
     floor |= {dashboard_origin(o) for o in floor}
     if tailnet_host:
