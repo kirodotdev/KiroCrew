@@ -682,6 +682,11 @@ class TestSubstitutionFollow:
         assert says in error and "the model list in your Claude Code settings" in error
         assert "settings.json" not in error
 
+    def test_no_notice_before_the_list_is_read_when_the_served_model_is_unknown(self, tmp_path):
+        client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
+        client._listed_models = ListedModels("auto")
+        assert client.listed_model_notice("") == ""
+
     def test_an_organizations_list_is_named_as_such(self):
         walk = ListedModels("", tier="managed", left=[])
         assert "the model list your organization set" in walk.refusal()

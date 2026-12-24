@@ -166,7 +166,7 @@ def listed_model_notice(self: ClaudeAcpClient, served: str) -> str:
     """The chat notice while *served*, the live session's model, is one from the user's
     enforced list that the chat did not ask for, else ``""``."""
     walk = self._listed_models
-    if walk is None or walk.picked != served or walk.picked == walk.asked:
+    if walk is None or not walk.picked or walk.picked != served or walk.picked == walk.asked:
         return ""
     return (
         f"ℹ Claude refused another model. This chat runs on {walk.picked}, from "
