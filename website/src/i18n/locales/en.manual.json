@@ -8717,6 +8717,7 @@
         "import_crons_unrunnable_merge": "Of these, jobs that run a shell command cannot run on Windows. Recreate each new one as a script or message cron instead of resuming it.",
         "import_hooks_disabled": "Hooks imported disabled because they run a shell command: {{names}}. Check each one, then enable it on the {{link}} page.",
         "import_mcp_servers_disabled": "MCP servers imported disabled because they can run a command or connect to a URL: {{names}}. Review each server on the {{link}} page.",
+        "import_mcp_servers_left_on": "MCP servers still on, with the same settings as before: {{names}}. The archive may have replaced a file that one of them runs. Review each server on the {{link}} page.",
         "import_settings_kept": "This install kept its own {{files}}. To use the archive's instead, set the mode to Replace, tick \"Also replace my settings and hooks with the archive's\", then import again. Replace backs up this install first.",
         "import_settings_kept_in_replace": "This install kept its own {{files}}. To use the archive's instead, tick \"Also replace my settings and hooks with the archive's\" and import again.",
         "import_settings_kept_replace": "This install kept its own {{files}}. To use the archive's instead, change Merge to Replace next to Choose file, then import again. Replace backs up this install first, then overwrites its settings with the archive's.",
