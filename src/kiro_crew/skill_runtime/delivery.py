@@ -520,9 +520,9 @@ def get_context(
         )
         # Equal usage ranks fall back to key order so the eight names shown
         # do not depend on directory iteration order.
-        by_key = sorted(on_demand, key=lambda s: s["key"])
+        in_key_order = sorted(on_demand, key=lambda s: s["key"])
         named: set[str] = set()
-        for skill in loader._user_first(sorted(by_key, key=loader._rank_key, reverse=True))[
+        for skill in loader._user_first(sorted(in_key_order, key=loader._rank_key, reverse=True))[
             : sk._INDEX_HEAD_SLOTS
         ]:
             line = f"- {skill['key']}: {loader._short_desc(skill['description'])[:100]}\n"
@@ -562,9 +562,8 @@ def get_context(
     elif on_demand:
         ranked = loader._user_first(sorted(on_demand, key=loader._rank_key, reverse=True))
         # The key read is offered only when every row shows its key (see _index_row).
-        header = _index_header(
-            by_key=not any(_is_package_key(str(s["key"])) for s in ranked), hint=user_only_hint
-        )
+        by_key = not any(_is_package_key(str(s["key"])) for s in ranked)
+        header = _index_header(by_key)
 
         def summary(lines: list[str], hidden: list[dict]) -> str:
             # *hidden* is passed in rather than derived from the row count: the
@@ -587,7 +586,13 @@ def get_context(
         # so it still lists a skill.
         one_row = len(wrap([summary([], ranked)])) + min(map(len, candidates)) + 1
         if min(one_row, len(wrap([summary(candidates, [])]))) > optional_budget:
-            header = _index_header(by_key=False)
+            by_key = False
+            header = _index_header(by_key)
+        # The user-only sentence never takes the room of a row: it joins the instructions
+        # of a complete index, and else follows the rows, each only where it fits.
+        plain, header = header, _index_header(by_key, user_only_hint)
+        if len(wrap([summary(candidates, [])])) > optional_budget:
+            header = plain
         lines: list[str] = []
         admitted: list[int] = []
         hidden: list[dict] = []
@@ -614,6 +619,10 @@ def get_context(
             lines = [candidates[i] for i in admitted]
             hidden = [row for i, row in enumerate(ranked) if i not in taken]
             block = summary(lines, hidden)
+        if user_only_hint and header == plain:
+            followed = f"{block}\n\n{user_only_hint}"
+            if len(wrap(optional + [followed])) <= optional_budget:
+                block = followed
         admitted_block = len(wrap(optional + [block])) <= optional_budget
         if admitted_block:
             optional.append(block)

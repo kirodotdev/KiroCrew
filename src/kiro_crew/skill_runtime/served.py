@@ -1,4 +1,4 @@
-"""Which skill files a scope really serves, for a caller that must agree with the catalog."""
+"""Which user-only skill files a scope really delivers, told by the readers that deliver them."""
 
 from __future__ import annotations
 
@@ -6,33 +6,34 @@ import math
 import os
 
 
-def served_files(project_dirs: list[str], only: list[str] | None) -> set[str]:
-    """The real path of each skill file a session scoped to *only* can load, in no project
-    and in each of *project_dirs*. Walks now, so a file just written counts. Blocking.
+def readable_user_only_files(project_dirs: list[str], only: list[str] | None) -> set[str]:
+    """The real path of each user-only skill file that an exact read delivers to a session
+    scoped to *only*, in any of *project_dirs* (in no project when there is none).
+
+    Each one is read, because a listed skill can still be refused: by its size, its key or
+    its ``repo_scope``. Walks now, so a file just written counts. Blocking.
     """
-    from kiro_crew import hooks
     from kiro_crew import skills as sk  # circular import: the facade imports this package
     from kiro_crew.skill_runtime import catalog
 
     loader = sk.SkillsLoader(install_builtins=False)
     try:
-        served: set[str] = set()
+        readable: set[str] = set()
         scopes: list[str | None] = [*project_dirs] or [None]
         for project_dir in scopes:
-            key = loader._catalog_scope_key(project_dir)
+            scope = loader._catalog_scope_key(project_dir)
             # A stored list can lag the tree, and a first build can answer empty.
-            rows = catalog._iter_uncached(loader, key or None)
+            rows = catalog._iter_uncached(loader, scope or None)
             with loader._catalog_lock:
-                loader._iter_cache[key] = (math.inf, rows)
-            for entry in catalog._scoped_entries(loader, project_dir, only):
-                # A read refuses a longer file, whoever names it.
-                cap = sk.PROJECT_SKILL_BODY_CAP if entry.project_root else hooks.MAX_FILE_BYTES
-                path = os.path.realpath(entry.path)
-                try:
-                    if os.path.getsize(path) <= cap:
-                        served.add(path)
-                except OSError:  # removed since the walk
+                loader._iter_cache[scope] = (math.inf, rows)
+            for row in loader.scoped_skills(project_dir=project_dir, only=only):
+                if not row["user_only"]:
                     continue
-        return served
+                page = loader.read_scoped_skill_page(
+                    row["key"], only=only, project_dir=project_dir, limit=1
+                )
+                if isinstance(page, sk.SkillBodyPage):
+                    readable.add(os.path.realpath(row["path"]))
+        return readable
     finally:
         loader.close()

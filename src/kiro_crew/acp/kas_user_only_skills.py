@@ -67,14 +67,14 @@ class SkillReach:
 
     @cached_property
     def _served(self) -> set[str]:
-        """What Crew's own catalog serves in this scope, shared by one session start."""
+        """The user-only files Crew delivers in this scope, shared by one session start."""
         from kiro_crew.build_reuse import reuse
-        from kiro_crew.skill_runtime.served import served_files
+        from kiro_crew.skill_runtime.served import readable_user_only_files
 
         scope = None if self._scope is None else tuple(self._scope)
         return reuse(
             ("skills-served", scope, tuple(self._workspaces)),
-            lambda: served_files(self._workspaces, self._scope),
+            lambda: readable_user_only_files(self._workspaces, self._scope),
             weight=lambda files: sum(map(len, files)),
         )
 
@@ -89,7 +89,7 @@ class SkillReach:
         return native, set(scope._kept_files(self._resource_globs))
 
     def crew_loads(self, match: str) -> bool:
-        """Whether Crew itself can load the skill file at *match*, a path KAS matched.
+        """Whether Crew itself can load the user-only file at *match*, a path KAS matched.
 
         Never one of Kiro cloud's replica. Crew's catalog refuses files KAS reads: one
         linked from outside the folders it admits, and, for a whole-catalog agent, any in

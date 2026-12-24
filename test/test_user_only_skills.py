@@ -78,17 +78,25 @@ def test_the_startup_index_does_not_offer_it(loader, budget, discovery_only):
 
 @pytest.mark.parametrize("discovery_only", [False, True])
 def test_the_sentence_never_costs_a_listed_skill_its_row(tmp_path, discovery_only):
-    _create_skill(tmp_path / "skills", "open", HELD.format("open", ""))
-    before = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
-    budgets = range(300, 1_400, 20)
+    keys = [f"open-{i}" for i in range(6)]
+    for root in ("skills-0", "skills-1"):  # one length, so the rows are too
+        for key in keys:
+            _create_skill(tmp_path / root, key, HELD.format(key, ""))
+    _create_skill(tmp_path / "skills-1", "held", HELD.format("held", FLAG))
+    before = _settled(SkillsLoader(tmp_path / "skills-0", install_builtins=False))
+    after = _settled(SkillsLoader(tmp_path / "skills-1", install_builtins=False))
+    budgets = range(300, 3_600, 20)
     listed = {b: before.get_context(budget=b, discovery_only=discovery_only) for b in budgets}
-    _create_skill(tmp_path / "skills", "held", HELD.format("held", FLAG))
-    after = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
+    named = 0
 
     for budget, text in listed.items():
         now = after.get_context(budget=budget, discovery_only=discovery_only)
         assert len(now) <= budget
-        assert ("Sharpen a plan" in now) == ("Sharpen a plan" in text), budget
+        # Counted: which one fits a tiny budget follows the files' own times.
+        assert sum(k in now for k in keys) == sum(k in text for k in keys), budget
+        if "Only the user starts" in now:
+            named += 1
+    assert named
 
 
 def test_the_index_names_a_bounded_number_of_held_skills(tmp_path):
@@ -531,3 +539,17 @@ async def test_a_skill_the_agent_allows_by_name_is_in_the_scope_that_is_asked(
     )
 
     assert kas_offers(home, await home.entry("mapped")) == {"mine"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["key", "repo"])
+async def test_kas_keeps_one_crew_lists_but_does_not_read(
+    monkeypatch, kas_skill_home, why  # noqa: F811
+):
+    home = kas_skill_home
+    home.skill("held", FLAG + ("repo_scope: no-such-marker\n" if why == "repo" else ""))
+    # An extra path that is the skill's own folder gives it the key ".", which no read takes.
+    _in_catalog(monkeypatch, home, root=home.skills / "held" if why == "key" else None)
+    _kas_agent("kirocrew-worker", {"tools": ["*"]})
+
+    assert kas_offers(home, await home.entry("kirocrew-worker")) == {"held"}
