@@ -5,11 +5,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../../api/client'
+import { DESKTOP_AGENT_CONFIG_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import type { DesktopAgentState } from '../../api/client/browserAndComputerUse'
 import { renderWithProviders } from '../../test/helpers'
 import { grants } from '../../test/computerUseSetupFixtures'
-import { DESKTOP_AGENT_CONFIG_QUERY_KEY, DESKTOP_AGENT_STATE_READ_RETRIES } from '../../hooks/useDesktopAgent'
+import { DESKTOP_AGENT_STATE_READ_RETRIES } from '../../hooks/useDesktopAgent'
 import { i18nT } from '../../i18n/t'
+import { PREVIEW_ASK_KIRO_CREW } from '../../utils/previewFlags'
 import DesktopAgentCard, { type DesktopAgentCardProps } from './DesktopAgentCard'
 
 const HANDOFF = i18nT('components.askAgent.ask_the_agent')
@@ -19,6 +21,7 @@ const STATE: DesktopAgentState = {
   reason: '',
   screenshots: false,
   speak_replies: false,
+  preview: true,
   slot: '',
   session_key: '',
   run: { state: 'idle', reason: '', target_app: '' },
@@ -40,6 +43,7 @@ function installBridge({ offered = true, mic = 'not-determined' as DesktopAgentM
     claimMic: vi.fn(),
   }
   window.desktopAgentAPI = bridge as unknown as DesktopAgentAPI
+  localStorage.setItem(PREVIEW_ASK_KIRO_CREW, '1')
   return bridge
 }
 
@@ -76,6 +80,7 @@ beforeEach(() => {
 afterEach(() => {
   delete window.desktopAgentAPI
   delete window.computerUseGrantAPI
+  localStorage.removeItem(PREVIEW_ASK_KIRO_CREW)
   vi.restoreAllMocks()
 })
 

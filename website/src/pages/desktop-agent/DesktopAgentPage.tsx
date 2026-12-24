@@ -242,7 +242,7 @@ function IslandHead({ panel, view, mood, status }: { panel: DesktopAgentPanel; v
  *   itself, and it closes back to the mark once the card is answered or the
  *   person's Stop ends the run.
  */
-export default function DesktopAgentPage() {
+export default function DesktopAgentPage({ onLive }: { onLive?: (live: boolean) => void }) {
   const panel = useDesktopAgentPanel()
   const still = useReducedMotion()
   const dispatch = useAppDispatch()
@@ -250,6 +250,8 @@ export default function DesktopAgentPage() {
   const bridge = desktopAgentBridge()
   usePanelInputMarks()
   useIslandDocument()
+  // After the panel's own effect, so the app has this state's report first.
+  useEffect(() => { onLive?.(live) }, [onLive, live])
 
   const report = useMemo(() => {
     const set = bridge?.setPanelSize

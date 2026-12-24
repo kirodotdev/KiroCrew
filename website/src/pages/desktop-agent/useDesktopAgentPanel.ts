@@ -99,6 +99,8 @@ export const INPUT_MODE_STORAGE_KEY = 'mc-desktop-agent-input'
  *  Restart Kiro Crew, a reload) parks them here, and the next panel document
  *  takes them back into its field once. */
 export const UNSENT_WORDS_STORAGE_KEY = 'mc-desktop-agent-unsent'
+/** Set beside the words when they were typed after New, for a chat of their own. */
+export const UNSENT_NEW_CHAT_STORAGE_KEY = 'mc-desktop-agent-unsent-new'
 
 /** The panel's mode toggle, matched on the letter the layout types. */
 export const MODE_TOGGLE_LETTER = 'd'
@@ -215,6 +217,9 @@ function unhandledReceipt(status: never): never {
  *  or the reads that would tell failed. */
 export type LateSendVerdict = 'admitted' | 'not-admitted' | 'unknown'
 
+/** Gives words to the field of the panel on the page now, or null while there is none. */
+let openField: ((words: string) => void) | null = null
+
 /** A run the hold still keeps: `ask` set it running, and only a turn's end or a
  *  stop releases it. */
 const RUN_HELD = new Set(['running', 'paused'])
@@ -268,18 +273,32 @@ export function useDesktopAgentPanel() {
   // The words a previous document parked are this one's now, so no later
   // document takes them again; this one parks its own as it goes away. A page
   // shown again from the back/forward cache still holds them in its field.
+  const freshRef = useRef(false)
+  /** The panel went while its page stays: words handed back later go to the panel that
+   *  came since, or are parked. */
+  const goneRef = useRef(false)
   useEffect(() => {
-    safeRemoveItem(UNSENT_WORDS_STORAGE_KEY)
+    goneRef.current = false
+    const take = () => {
+      safeRemoveItem(UNSENT_WORDS_STORAGE_KEY)
+      safeRemoveItem(UNSENT_NEW_CHAT_STORAGE_KEY)
+    }
+    take()
     const park = () => {
       const words = draftRef.current()
-      if (words.trim()) safeSetItem(UNSENT_WORDS_STORAGE_KEY, words)
+      if (!words.trim()) return
+      safeSetItem(UNSENT_WORDS_STORAGE_KEY, words)
+      if (freshRef.current) safeSetItem(UNSENT_NEW_CHAT_STORAGE_KEY, '1')
     }
-    const unpark = (e: PageTransitionEvent) => { if (e.persisted) safeRemoveItem(UNSENT_WORDS_STORAGE_KEY) }
+    const unpark = (e: PageTransitionEvent) => { if (e.persisted) take() }
     window.addEventListener('pagehide', park)
     window.addEventListener('pageshow', unpark)
     return () => {
       window.removeEventListener('pagehide', park)
       window.removeEventListener('pageshow', unpark)
+      // The panel can also go while its page stays: its feature preview was turned off.
+      goneRef.current = true
+      park()
     }
   }, [])
   const [sending, setSending] = useState(false)
@@ -293,7 +312,8 @@ export function useDesktopAgentPanel() {
   const [unconfirmed, setUnconfirmed] = useState(false)
   const [micBlocked, setMicBlocked] = useState(false)
   /** New was pressed: the feed is empty and the next ask starts a new chat. */
-  const [fresh, setFresh] = useState(false)
+  const [fresh, setFresh] = useState(() => safeGetItem(UNSENT_NEW_CHAT_STORAGE_KEY) === '1')
+  freshRef.current = fresh
   /** The request field while one is mounted. */
   const fieldEl = useRef<HTMLInputElement | null>(null)
   /** A focus asked for the field that no field has taken yet: the face that
@@ -446,10 +466,19 @@ export function useDesktopAgentPanel() {
    *  the field the focus, so a bare Enter sends them again: what held it at the
    *  send (the pill's field, Send) left the page as the send went out. */
   const handBack = useCallback((words: string) => {
+    if (goneRef.current) {
+      if (openField) openField(words)
+      else safeSetItem(UNSENT_WORDS_STORAGE_KEY, afterFieldText(safeGetItem(UNSENT_WORDS_STORAGE_KEY) ?? '', words))
+      return
+    }
     // While a hands-free session is open it owns the field between utterances.
     if (!sessionHandBack(words)) setText(prev => afterFieldText(prev, words))
     focusField()
   }, [setText, focusField, sessionHandBack])
+  useEffect(() => {
+    openField = handBack
+    return () => { if (openField === handBack) openField = null }
+  }, [handBack])
 
   /** What every Stop does in the panel itself: listening and unanswered sends
    *  end, nothing is spoken, and the status reads Stopping. A stop the shell
@@ -959,6 +988,14 @@ export function useDesktopAgentPanel() {
   useEffect(() => {
     void Promise.resolve(bridge?.reportState({ live, listening })).catch(() => false)
   }, [bridge, live, listening])
+  // The panel can go while its page stays (its feature preview was turned off): no
+  // control is left for a reply being read or a recording, so a start that still waits
+  // for the microphone's answer, or for the microphone, records nothing (`wanted`).
+  useEffect(() => () => {
+    listenAskRef.current += 1
+    stopSpeaking()
+    void Promise.resolve(bridge?.reportState({ live: liveRef.current, listening: false })).catch(() => false)
+  }, [bridge])
 
   // Command+D, inside the panel only.
   useEffect(() => {

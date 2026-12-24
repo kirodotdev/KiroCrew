@@ -769,7 +769,16 @@ and the display turns off.
 
 ## The desktop agent (Mac)
 
-On a Mac you can ask Kiro Crew to act on the app in front of you from a small panel
+Ask Kiro Crew is a feature preview, off by default and for macOS only. Turn it on in
+Settings > Developer > Feature Previews > **Ask Kiro Crew**. While it is off,
+Settings shows no setup or shortcut for it, the menu bar has no **Ask Kiro Crew** and
+your shortcut does nothing. What you set up is kept for when you turn it on again, and
+a request that is running when you turn it off keeps its **Stop** until it ends.
+Computer Use in your chats does not depend on it. The switch can be turned on only in the
+Kiro Crew desktop app on a Mac. While your config file cannot be read, Ask Kiro Crew is
+off; it comes back when the file is repaired.
+
+With the preview on, you can ask Kiro Crew to act on the app in front of you from a small panel
 over that app, without switching to the dashboard. Computer Use must be on, and the
 panel comes with the Kiro Crew desktop app when it runs its own gateway: set it up in
 Settings, then press your shortcut or choose **Ask Kiro Crew** from the menu bar icon.
