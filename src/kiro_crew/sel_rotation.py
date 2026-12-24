@@ -3,7 +3,8 @@
 The live log is closed into ``security_events.d`` at ``_SEGMENT_MAX_BYTES`` under a
 cross-process rotation lock, at most ``_SEGMENT_KEEP`` closed segments are kept (or the
 operator's raise of that count, ``sel.keep`` in the config beside the log), and
-``prune`` drops whole segments and live-log records older than ``_RETENTION_DAYS``.
+``prune`` closes a live log that holds records older than ``_RETENTION_DAYS`` and drops
+each segment whose every record is older than that.
 Whether the calling thread may rotate at all is the class's ``_may_rotate``.
 
 Each function here whose first parameter is ``self`` is a ``SecurityEventLog`` method:
@@ -14,8 +15,7 @@ of the family that binds them (``kiro_crew._facade_mirror``).
 
 Instance fields written: ``_keep_fresh``, ``_last_hash``, ``_operator_keep``.
 
-Instance fields read: ``_dir``, ``_lock``, ``_operator_config_seen``, ``_path``,
-``_segment_dir``.
+Instance fields read: ``_lock``, ``_path``, ``_segment_dir``.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from typing import IO, TYPE_CHECKING
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
-from kiro_crew.sel_reader import _parse_timestamp
+from kiro_crew.sel_reader import _MAX_LINE_BYTES, _parse_timestamp
 
 if TYPE_CHECKING:
     from kiro_crew.sel import SecurityEventLog
@@ -200,18 +200,22 @@ def _refresh_operator_keep(self: SecurityEventLog) -> None:
     self._keep_fresh = False
     if self._live_size() < _SEGMENT_MAX_BYTES:
         return
+    self._keep_fresh, self._operator_keep = _operator_keep_or_unknown(self)
+
+
+def _operator_keep_or_unknown(log: SecurityEventLog) -> tuple[bool, int | None]:
+    """:func:`_read_operator_keep` for *log*; a read that raises is "unknown". Hold no lock."""
     try:
-        self._keep_fresh, self._operator_keep = _read_operator_keep(
-            self._dir, self._operator_config_seen
-        )
+        return _read_operator_keep(log._dir, log._operator_config_seen)
     except Exception as exc:  # noqa: BLE001 -- like rotation, never fails the audit write
         _warn_once(
-            self._operator_config_seen,
+            log._operator_config_seen,
             "read",
             "SEL could not read sel.keep (%s); keeping up to %d old segments",
             type(exc).__name__,
             _SEGMENT_KEEP_CEILING,
         )
+        return False, None
 
 
 @contextmanager
@@ -415,24 +419,7 @@ def _rotate_under_lock(self: SecurityEventLog) -> None:
         logger.warning("SEL rotation failed; continuing to append to %s", self._path, exc_info=True)
         return
     logger.info("SEL rotated %s -> %s (%d bytes)", self._path, target, size)
-    # Anchor on the REPLACEMENT log -- normally absent, so genesis -- and write
-    # the rotation record through the guarded append rather than assuming it
-    # lands first. Another process can create and append to the replacement in
-    # the gap after the rename (it sees a small file, so it never enters the
-    # rotation window and never takes this lock). Writing a genesis record
-    # blindly would then put TWO records claiming an empty prev_hash in the new
-    # log and break its chain from the second line. The guard notices the file
-    # already has content and the record chains off it instead, so the rotation
-    # record is the first one we could place rather than necessarily line 1.
-    self._reanchor_if_replaced()
-    try:
-        self._append_chained_locked([self._rotation_event(target, size)])
-    except OSError:
-        # The boundary record is lost but nothing is corrupt: the new log simply
-        # starts without one. _append_chained_locked already rolled the tip back
-        # to what it was, so the next batch chains off a record that is really
-        # on disk.
-        logger.warning("SEL rotation record could not be written", exc_info=True)
+    _open_replacement_log(self, target, size)
     self._enforce_segment_retention_locked()
 
 
@@ -622,14 +609,18 @@ def _enforce_segment_retention_locked(self: SecurityEventLog) -> int:
     up to ``_SEGMENT_KEEP_CEILING``, the most a setting can ask for, so the bound holds
     and no writer trims below a count it did not just read.
     """
-    raw = self._operator_keep
-    if not self._keep_fresh:
+    return _trim_segments(self, self._keep_fresh, self._operator_keep)
+
+
+def _trim_segments(log: SecurityEventLog, fresh: bool, raw: int | None) -> int:
+    """:func:`_enforce_segment_retention_locked` for the count its caller read (*fresh*, *raw*)."""
+    if not fresh:
         keep = _SEGMENT_KEEP_CEILING
     elif raw is None:
         keep = _SEGMENT_KEEP
     else:
         keep = min(max(raw, _SEGMENT_KEEP), _SEGMENT_KEEP_CEILING)
-    segments = self._segments_oldest_first()
+    segments = log._segments_oldest_first()
     excess = len(segments) - keep
     if excess <= 0:
         return 0
@@ -656,10 +647,14 @@ def _enforce_segment_retention_locked(self: SecurityEventLog) -> int:
 
 
 def prune(self: SecurityEventLog, keep_days: int = _RETENTION_DAYS) -> int:
-    """Remove entries older than keep_days. Returns count removed.
+    """Age out whole segments past keep_days. Returns count of entries removed.
 
-    Streams the log line-by-line to bound memory usage, writes survivors
-    to a temp file, then atomically replaces the original. The append lock
+    A live log holding an entry past the cutoff is closed into a segment, never
+    cut, so an entry stays until every entry of its segment is past the cutoff.
+
+    Streams the log line-by-line to bound memory usage. Unparseable lines are
+    dropped by writing the rest to a temp file, then atomically replacing the
+    original. The append lock
     is held across the whole read+replace critical section so a concurrent
     append cannot land in the old file after the read pass and be lost by
     the replace: appends either complete before the read (and are copied)
@@ -682,20 +677,23 @@ def prune(self: SecurityEventLog, keep_days: int = _RETENTION_DAYS) -> int:
     is a once-a-day sweep on the maintenance executor, never on the event
     loop, and skipping it would postpone retention for a whole day. When
     the lock cannot be taken at all the live sweep is skipped and reported,
-    because doing it unserialized is what loses events. A rewrite that fails
+    because doing it unserialized is what loses events. A rewrite or rename that fails
     once the lock is held (a Windows reader holding the live log past the
     rename's retry budget, say) is not a lock problem: it is raised after the
     lock is released, so the heartbeat's ``SEL prune failed`` WARNING and its
     ``kirocrew.sel.prune_failed.count`` counter report it.
 
     Rotated segments are aged out WHOLE rather than rewritten: a segment
-    whose newest record is past the cutoff is deleted outright, which keeps
+    whose every record is past the cutoff is deleted outright, which keeps
     every surviving segment's chain intact (rewriting one would orphan its
     first record's ``prev_hash``). Their entries are included in the
-    returned count.
+    returned count. The segment count is enforced last, since a quiet log may never
+    reach a size rotation; entries that go with a segment over it are not counted.
     """
     if self._no_write:  # a process with no signing key rewrites nothing
         return 0
+    # Read before any lock, and passed on: the writer thread owns the instance's copy.
+    fresh, keep = _operator_keep_or_unknown(self)
     self.flush()  # don't rewrite the file out from under queued appends
     cutoff_dt = datetime.now(tz=timezone.utc) - timedelta(days=keep_days)
 
@@ -716,6 +714,7 @@ def prune(self: SecurityEventLog, keep_days: int = _RETENTION_DAYS) -> int:
             with platform_compat.file_lock(lock_fh.fileno(), exclusive=True):
                 try:
                     removed += self._prune_live_locked(cutoff_dt, keep_days)
+                    _trim_segments(self, fresh, keep)
                 except OSError as exc:
                     rewrite_error = exc
         except OSError:
@@ -731,45 +730,72 @@ def prune(self: SecurityEventLog, keep_days: int = _RETENTION_DAYS) -> int:
 
 
 def _prune_live_locked(self: SecurityEventLog, cutoff_dt: datetime, keep_days: int) -> int:
-    """Rewrite the live log without its aged-out entries. Returns count removed.
+    """Close the live log into a segment once it holds an aged-out entry. Returns count removed.
 
-    Caller holds ``_lock`` AND the cross-process rotation lock, so no sibling
-    can rotate the file out from under the read-then-replace below.
+    Caller holds the chain lock, ``_lock`` AND the cross-process rotation lock, so no
+    sibling can append to or rotate the file out from under the steps below.
+
+    No parseable record is ever cut from the file: the live log is one HMAC chain, and
+    dropping its head leaves the first survivor's ``prev_hash`` naming a deleted record,
+    which ``security verify`` cannot tell from tampering. The only lines the rewrite
+    drops are blank or unparseable (a crash's torn append), which no ``prev_hash`` names.
+
+    The scan writes nothing, so a clean regular log is closed by the rename alone and a
+    full disk can still be reclaimed.
     """
-    cutoff_str = cutoff_dt.isoformat()
     _remove_orphan_prune_temps(self._path.parent)
-    tmp_fd, tmp_path = tempfile.mkstemp(
-        dir=str(self._path.parent), prefix=_PRUNE_TMP_PREFIX, suffix=_PRUNE_TMP_SUFFIX
+    unclean = aged = False
+    with open(self._path, encoding="utf-8", newline="") as src_f:
+        for line in src_f:
+            # Verify counts no blank line and at most one os.linesep a record, so a
+            # rotation record must not count more (a Windows log's CRLF read on Linux).
+            unclean = unclean or len(line) > len(line.strip()) + len(os.linesep)
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                unclean = True  # blank or torn
+                continue
+            written_at = _parse_timestamp(data.get("timestamp", ""))
+            aged = aged or (written_at is not None and written_at < cutoff_dt)
+    # None when nothing is aged, or no name is free (the next prune retries).
+    target = self._next_segment_path() if aged else None
+    # Segment readers refuse a link, so a symlinked log becomes a regular file first.
+    rewrite = unclean or (target is not None and self._path.is_symlink())
+    torn = _rewrite_live(self) if rewrite else 0
+    if target is None:
+        return torn
+    size = self._live_size()
+    replace_with_retry(self._path, target)
+    logger.info(
+        "SEL closed %s -> %s: it holds entries older than %d days", self._path, target, keep_days
     )
-    live_removed = 0
+    _open_replacement_log(self, target, size)
+    # A live log idle for the whole window holds nothing recent, so its segment goes now.
+    return torn + self._prune_segments_locked(cutoff_dt)
+
+
+def _rewrite_live(log: SecurityEventLog) -> int:
+    """Replace the live log with a regular-file copy of its parseable lines.
+
+    Returns the torn lines dropped. Same locks as :func:`_prune_live_locked`, its caller.
+    """
+    torn = 0
+    tmp_fd, tmp_path = tempfile.mkstemp(
+        dir=str(log._path.parent), prefix=_PRUNE_TMP_PREFIX, suffix=_PRUNE_TMP_SUFFIX
+    )
     try:
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as tmp_f:
-            with open(self._path, encoding="utf-8") as src_f:
+            with open(log._path, encoding="utf-8") as src_f:
                 for raw_line in src_f:
                     line = raw_line.strip()
-                    if not line:
-                        continue
                     try:
-                        data = json.loads(line)
-                        if data.get("timestamp", "") < cutoff_str:
-                            live_removed += 1
-                            continue
+                        json.loads(line)
                     except json.JSONDecodeError:
-                        live_removed += 1
+                        torn += bool(line)  # a blank line is no entry
                         continue
                     tmp_f.write(line)
                     tmp_f.write("\n")
-
-        if live_removed:
-            replace_with_retry(tmp_path, self._path)
-            # The replace gives the live log a NEW inode and a smaller size, so
-            # re-anchor both the tip and the identity we compare against.
-            # Leaving the identity stale would make the next append see a
-            # foreign change and re-chain needlessly.
-            self._reanchor_now()
-            logger.info("SEL pruned %d entries older than %d days", live_removed, keep_days)
-        else:
-            os.unlink(tmp_path)
+        replace_with_retry(tmp_path, log._path)
     except BaseException:
         # Clean up temp file on any failure
         try:
@@ -777,7 +803,36 @@ def _prune_live_locked(self: SecurityEventLog, cutoff_dt: datetime, keep_days: i
         except OSError:
             pass
         raise
-    return live_removed
+    # The replace gives the live log a NEW inode, so re-anchor both the tip and
+    # the identity we compare against. Leaving the identity stale would make the
+    # next append see a foreign change and re-chain needlessly.
+    log._reanchor_now()
+    logger.info("SEL rewrote the live log with its parseable lines only")
+    return torn
+
+
+def _open_replacement_log(log: SecurityEventLog, target: Path, size: int) -> None:
+    """Start the live log that replaces the one just closed as *target*. Same locks as the rename.
+
+    Anchor on the REPLACEMENT log -- normally absent, so genesis -- and write
+    the rotation record through the guarded append rather than assuming it
+    lands first. Another process can create and append to the replacement in
+    the gap after the rename (it sees a small file, so it never enters the
+    rotation window and never takes this lock). Writing a genesis record
+    blindly would then put TWO records claiming an empty prev_hash in the new
+    log and break its chain from the second line. The guard notices the file
+    already has content and the record chains off it instead, so the rotation
+    record is the first one we could place rather than necessarily line 1.
+    """
+    log._reanchor_if_replaced()
+    try:
+        log._append_chained_locked([log._rotation_event(target, size)])
+    except OSError:
+        # The boundary record is lost but nothing is corrupt: the new log simply
+        # starts without one. _append_chained_locked already rolled the tip back
+        # to what it was, so the next batch chains off a record that is really
+        # on disk.
+        logger.warning("SEL rotation record could not be written", exc_info=True)
 
 
 def _remove_orphan_prune_temps(directory: Path) -> None:
@@ -800,11 +855,12 @@ def _remove_orphan_prune_temps(directory: Path) -> None:
 
 
 def _prune_segments_locked(self: SecurityEventLog, cutoff: datetime) -> int:
-    """Delete whole rotated segments whose NEWEST record predates *cutoff*.
+    """Delete whole rotated segments whose every record predates *cutoff*.
 
     Returns the number of entries dropped with them. Caller holds ``_lock``.
-    A segment is deleted only when its last record is past the cutoff, so a
-    segment straddling the boundary is kept in full rather than rewritten:
+    The last record is a cheap first check, not proof: a queued event can land
+    after a newer one from another process, so every record is checked before the
+    delete. A segment straddling the boundary is kept in full rather than rewritten:
     rewriting it would orphan its first record's ``prev_hash`` and turn a
     retention sweep into an apparent chain break. Best-effort — a segment
     that cannot be read or unlinked is logged and left alone.
@@ -816,7 +872,9 @@ def _prune_segments_locked(self: SecurityEventLog, cutoff: datetime) -> int:
             # Unreadable/undatable, or still within retention. Segments are
             # chronological, so the first keeper ends the sweep.
             break
-        count = sum(1 for _ in self._iter_lines_backward(path))
+        count = _count_if_all_expired(self, path, cutoff)
+        if count is None:
+            break
         try:
             path.unlink()
         except OSError:
@@ -827,8 +885,43 @@ def _prune_segments_locked(self: SecurityEventLog, cutoff: datetime) -> int:
     return removed
 
 
+def _count_if_all_expired(log: SecurityEventLog, path: Path, cutoff: datetime) -> int | None:
+    """Lines in segment *path*, or ``None`` unless every event in it predates *cutoff*.
+
+    An event that cannot be dated, or a file that cannot be read to its end, is not
+    proof of age. An unparseable line (a torn append) and the log's own ``sel_rotation``
+    record are no evidence to keep a segment for, so they only count.
+    """
+    handle = log._reader_handle(path, binary=True)
+    if handle is None:
+        return None
+    count = 0
+    try:
+        with handle as f:
+            while line := f.readline(_MAX_LINE_BYTES + 1):
+                if len(line) > _MAX_LINE_BYTES:
+                    logger.warning("SEL keeping %s: it holds an over-long line", path)
+                    return None
+                if not line.strip():
+                    continue
+                count += 1
+                try:
+                    data = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(data, dict) or data.get("event_type") == "sel_rotation":
+                    continue
+                written_at = _parse_timestamp(data.get("timestamp", ""))
+                if written_at is None or written_at >= cutoff:
+                    return None
+    except OSError:
+        logger.warning("SEL could not read %s", path, exc_info=True)
+        return None
+    return count
+
+
 def _newest_timestamp(self: SecurityEventLog, path: Path) -> datetime | None:
-    """Timestamp of *path*'s newest parseable record, or ``None``."""
+    """Timestamp of *path*'s last datable record, or ``None``."""
     for line in self._iter_lines_backward(path):
         try:
             data = json.loads(line)

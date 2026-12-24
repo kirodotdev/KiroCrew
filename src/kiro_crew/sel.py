@@ -13,7 +13,8 @@ Storage: ``<config_dir>/security_events.jsonl`` (append-only JSONL); the HMAC
 signing key lives OUTSIDE the log directory in ``<config_dir>/trust/`` so an
 actor who can rewrite the log dir cannot also read the key and re-sign a
 clean-looking chain.
-Rotation: the live log is closed at ``_SEGMENT_MAX_BYTES`` and renamed into
+Rotation: the live log is closed at ``_SEGMENT_MAX_BYTES``, or by the daily prune
+once it holds a record past retention, and renamed into
 ``<config_dir>/security_events.d/``, keeping ``_SEGMENT_KEEP`` closed segments
 (an operator can raise that count with ``sel.keep`` in ``config.json``).
 Each segment is an INDEPENDENT HMAC chain (it starts from genesis), and the
