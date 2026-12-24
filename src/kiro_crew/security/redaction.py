@@ -1048,6 +1048,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _vowel_ratio,
         _wrapped_b64_blocks,
         _wrapped_b64_credential,
+        _wrapped_b64_runs,
     )
     from kiro_crew.security.redaction_patterns import (  # noqa: F401
         _ARN_ACCOUNT_ID_12_DIGITS_RE,

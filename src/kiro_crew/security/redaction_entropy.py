@@ -647,35 +647,44 @@ def _wrapped_b64_blocks(text: str) -> Iterator[list[str]]:
         yield block
 
 
-def _wrapped_b64_credential(text: str) -> bool:
-    """Whether a line-wrapped base64 block of *text* decodes to a credential.
+def _wrapped_b64_runs(text: str) -> Iterator[str]:
+    """Yield each line-wrapped base64 block of *text* as the run it wraps.
 
-    `_decode_b64_safe` reads one `_B64_CHUNK_RE` match at a time and a line break
-    ends a match, so a credential that crosses a line break is in no match. This
-    reads each block with its line breaks removed, which is the run it wraps,
-    through `_decode_b64_chunk`, so a wrapped block answers as its single run
-    does. A text with no line break holds no block and is not read.
+    A run is a block with its line breaks removed, so a caller reads it as it
+    reads a single run and applies its own floor: a run can be shorter than a
+    `_B64_CHUNK_RE` match. A text with no line break holds no block and yields
+    nothing.
 
     A line next to a block looks like part of it: a wider line above it (or text
     glued in front of its first line), and under a block that needs no padding a
     word or an exit status (or text glued behind its last line). So a block whose
-    first line is wider than its width is also read without that line, and one
-    whose last line is not full width without that one: at most four reads. Text
-    glued to a block can leave its one-run form undecodable; the block is then
-    still refused when its other lines decode to a credential by themselves.
+    first line is wider than its width is also yielded without that line, and one
+    whose last line is not full width without that one: at most four runs. Text
+    glued to a block can leave its one-run form undecodable; its other lines are
+    then still a run by themselves.
     """
     if "\n" not in text:
-        return False
+        return
     for block in _wrapped_b64_blocks(text):
         width = len(block[1]) if len(block) > 2 else 0
         starts = (0, 1) if width and len(block[0]) > width else (0,)
         stops = (None, -1) if width and len(block[-1]) != width else (None,)
         for start in starts:
             for stop in stops:
-                joined = "".join(block[start:stop])
-                if _B64_CHUNK_RE.fullmatch(joined) and _decode_b64_chunk(joined):
-                    return True
-    return False
+                yield "".join(block[start:stop])
+
+
+def _wrapped_b64_credential(text: str) -> bool:
+    """Whether a line-wrapped base64 block of *text* decodes to a credential.
+
+    `_decode_b64_safe` reads one `_B64_CHUNK_RE` match at a time and a line break
+    ends a match, so a credential that crosses a line break is in no match. This
+    reads each run of :func:`_wrapped_b64_runs` through `_decode_b64_chunk`, so a
+    wrapped block answers as its single run does.
+    """
+    return any(
+        _B64_CHUNK_RE.fullmatch(run) and _decode_b64_chunk(run) for run in _wrapped_b64_runs(text)
+    )
 
 
 def _reads_as_fixed_credential(text: str) -> bool:

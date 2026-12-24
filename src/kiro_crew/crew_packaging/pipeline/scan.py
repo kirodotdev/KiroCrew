@@ -275,6 +275,16 @@ def scan_text(text: str, origin: str) -> list[Leak]:
     if _CANONICAL_REDACTOR is not None:
         try:
             _, warnings = _CANONICAL_REDACTOR(text)
+            # A base64 block wrapped over lines is read as the run it wraps, by the same
+            # redactor, so a wrapped block answers as its one-run form does. The reader is
+            # the repo's own and is imported here, where the redactor is known to import.
+            from kiro_crew.security.redaction import _wrapped_b64_runs
+
+            for run in _wrapped_b64_runs(text):
+                # Two words a line break apart are a run too. One under this module's own
+                # floor for a base64 run is too short to hide a credential, and is skipped.
+                if _B64_RUN_RE.fullmatch(run):
+                    warnings = warnings + _CANONICAL_REDACTOR(run)[1]
         except Exception:  # a detector fault must not become a silent pass
             warnings = ["credential redactor raised; treating the content as unscannable"]
         for warning in warnings:
