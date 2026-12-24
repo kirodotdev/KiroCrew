@@ -126,15 +126,19 @@ def test_a_pinned_file_gone_before_launch_is_a_refusal_not_a_failure(spawned) ->
     assert spawned == []
 
 
+@pytest.mark.parametrize(
+    "error",
+    [PermissionError("Script path blocked by security policy"), RuntimeError("Symlink loop")],
+)
 def test_a_pinned_file_the_resolver_refuses_is_a_refusal_not_a_failure(
-    spawned, monkeypatch
+    spawned, monkeypatch, error
 ) -> None:
-    """Swapped for a link outside the script roots after the claim-time check: the
-    resolver's refusal ran nothing, so it settles as the uncounted integrity refusal."""
+    """Swapped for a link outside the script roots, or one that loops, after the
+    claim-time check: nothing ran, so it settles as the uncounted integrity refusal."""
     path = _script(_GOOD)
 
     def refuse(_spec: str, **_kw: object) -> tuple[str, str]:
-        raise PermissionError("Script path blocked by security policy")
+        raise error
 
     monkeypatch.setattr(cron_script, "resolve_script_path", refuse)
     result = run_script_sandboxed(

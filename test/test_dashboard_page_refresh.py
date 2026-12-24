@@ -722,9 +722,15 @@ def test_a_refresh_file_gone_after_its_check_is_refused_not_failed(monkeypatch, 
     assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
 
 
-def test_a_refresh_link_the_resolver_refuses_is_refused_not_failed(monkeypatch, tmp_path) -> None:
-    """Swapped for a link outside the roots after ``run_refusal`` read it: the resolver's
-    refusal is the changed-script refusal, never an error the job is counted for."""
+@pytest.mark.parametrize(
+    "error",
+    [PermissionError("Script path blocked by security policy"), RuntimeError("Symlink loop")],
+)
+def test_a_refresh_link_the_resolver_refuses_is_refused_not_failed(
+    monkeypatch, tmp_path, error
+) -> None:
+    """Swapped for a link outside the roots, or one that loops, after ``run_refusal``
+    read it: the changed-script refusal, never an error the job is counted for."""
     from kiro_crew import mcp_cron_vet
 
     store = _Store()
@@ -740,7 +746,7 @@ def test_a_refresh_link_the_resolver_refuses_is_refused_not_failed(monkeypatch, 
     path.symlink_to(outside)
 
     def resolve(_spec: str, **_kw: Any) -> Any:
-        raise PermissionError("Script path blocked by security policy")
+        raise error
 
     monkeypatch.setattr(page_refresh, "run_refusal", lambda _job: None)
     monkeypatch.setattr(mcp_cron_vet, "_vet_app_owner_enabled", lambda _job: None)
