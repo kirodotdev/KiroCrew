@@ -55,6 +55,16 @@ const keys = {
  *  together). The gateway reads the policy at start, so it holds until a restart. */
 export const POLICY_REFUSED = 'bot messaging is turned off by the channels policy'
 
+/** The gateway's words while no bot messaging runs and none will until a
+ *  restart (`channel_host.bot_messaging.not_running_message`). */
+export const NOT_RUNNING = 'bot messaging is not running; restart applies it'
+
+/** Whether *error* says no bot messaging runs until a restart: the policy's
+ *  refusal or the not-running answer, both a steady state. */
+export function isBotMessagingNotRunning(error: unknown): boolean {
+  return error instanceof Error && (error.message === POLICY_REFUSED || error.message === NOT_RUNNING)
+}
+
 /** Whether *error* is the channels policy's refusal: a steady state, not a failed read. */
 export function isBotMessagingBlocked(error: unknown): boolean {
   return error instanceof Error && error.message === POLICY_REFUSED
@@ -166,7 +176,11 @@ export function useBotHome(bot: string): BotHome {
   const on = useBotHomeOn()
   const q = useQuery({ queryKey: keys.home(bot), queryFn: () => botMessagingApi.openHome(bot), enabled: on && !!bot, staleTime: Infinity, retry: false })
   const failed = on && !!bot && q.isError && !q.data
-  const unsupported = failed && q.error instanceof ApiError && q.error.status === 404
+  // No home channel can open until a restart: a gateway without the route
+  // (404), or bot messaging not running (the channels policy refuses it, or a
+  // preview turned on since the start). Either keeps the Bot's chat, as with the
+  // preview off; only a failure that can pass (still starting) offers Retry.
+  const unsupported = failed && q.error instanceof ApiError && (q.error.status === 404 || isBotMessagingNotRunning(q.error))
   return {
     id: on && bot ? q.data?.id ?? null : null,
     // The first open only: a retry after a failure keeps the chat on screen.

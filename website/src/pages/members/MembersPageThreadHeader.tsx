@@ -35,7 +35,8 @@ import { type MembersPageNavigation } from './useMembersPageNavigation'
 import { type MembersPageRosterSignals } from './useMembersPageRoster'
 import { BAR_STACK_FLOOR_REM, useBarStackCap } from './useBarStackCap'
 import { useBotMessagingSwitcherSlot } from './botMessaging/useBotMessaging'
-import { OwnChatBackMenuRow, OwnChatBackOpener, WorkingTranscriptMenuRow, WorkingTranscriptOpener, transcriptSwitchShown, useBotHomeStream } from './botMessaging/BotHomeStream'
+import { trailLeadShown } from './botMessaging/headerTrail'
+import { OwnChatBackOpener, WorkingTranscriptMenuRow, WorkingTranscriptOpener, transcriptSwitchShown, useBotHomeStream } from './botMessaging/BotHomeStream'
 
 interface MembersPageThreadHeaderProps {
   layout: MembersPageLayout
@@ -429,15 +430,20 @@ export function MembersPageThreadHeader({
         {/* With a home channel, its Working transcript switch takes Search's place:
             the transcript is where the Bot's own chat, and its search, still are.
             Behind a linked channel's chip it is the menu's first row. */}
+        {/* In the Bot's own chat Back to messages is a button; beside the
+            panel opener it stands alone (`headerTrail`: two at most). */}
+        {home.ownChat && <OwnChatBackOpener inBar={headerInBar} />}
+        {trailLeadShown(home.ownChat, showOpener) && (
         <BotLinkedChannels
           slotKey={confirmedSlot}
           inBar={headerInBar}
           onOpenSearch={(home.channel && !home.transcript) || home.ownChat ? undefined : onOpenSearch}
-          leadRow={transcriptSwitchShown(home) ? <>{home.ownChat && <OwnChatBackMenuRow />}<WorkingTranscriptMenuRow bot={active.slug} /></> : null}
-          searchFallback={transcriptSwitchShown(home)
-            ? <>{home.ownChat && <OwnChatBackOpener inBar={headerInBar} />}<WorkingTranscriptOpener bot={active.slug} inBar={headerInBar} /></>
+          leadRow={transcriptSwitchShown(home) ? <WorkingTranscriptMenuRow bot={active.slug} /> : null}
+          searchFallback={home.ownChat ? null : transcriptSwitchShown(home)
+            ? <WorkingTranscriptOpener bot={active.slug} inBar={headerInBar} />
             : onOpenSearch && <SearchOpener inBar={headerInBar} onOpen={onOpenSearch} />}
         />
+        )}
         {showOpener && <PanelOpener inBar={headerInBar} pressed={panelVisible} onToggle={togglePanel} />}
       </div>
       {/* The unread column (issue #19045), hanging under the switcher

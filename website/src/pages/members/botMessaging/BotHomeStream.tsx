@@ -233,17 +233,6 @@ export function OwnChatBackOpener({ inBar }: { inBar: boolean }) {
   )
 }
 
-/** The same as a menu row, for a header that holds a linked channel's chip. */
-export function OwnChatBackMenuRow() {
-  const { t } = useTranslation()
-  return (
-    <DropdownMenuItem onSelect={() => botMessagingView.backToMessages()} data-testid="bot-home-own-chat-back-menu-row">
-      <MessagesSquare size={13} className="shrink-0 text-muted" aria-hidden="true" />
-      <span className="flex-1">{t('pages.botMessaging.back_to_messages')}</span>
-    </DropdownMenuItem>
-  )
-}
-
 /** The header's switch between the home channel and the Bot's working transcript. */
 export function WorkingTranscriptOpener({ bot, inBar }: { bot: string; inBar: boolean }) {
   const { t } = useTranslation()

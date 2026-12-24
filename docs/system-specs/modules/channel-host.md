@@ -522,7 +522,8 @@ longer its parent.
   shows its picture with no control over the browser; the pending question and tool approval
   cards stay and answer the waiting turn with no chat message). The home stream's
   "Waiting for your answer" opens the transcript at those cards. A
-  `PUT bots/{bot}/home` answered 404 (a gateway without home channels) keeps the Bot's
+  `PUT bots/{bot}/home` answered 404 (a gateway without home channels) or 503 because no bot messaging runs until a restart (the
+  channels policy, or a preview turned on since the start) keeps the Bot's
   chat; any other failure shows that chat under one plain sentence ("Couldn't open
   radar's messages. Showing its working transcript instead.") and Retry, with no
   Ask the agent. Once that chat has stood in during a visit of the page, it
@@ -539,8 +540,10 @@ longer its parent.
   in that chat, never in the channel's draft. Only that click switches the
   view, and only while that Bot's page is still shown (a late refusal of a Bot
   left behind restores its draft and moves nothing); moving to another Bot,
-  Open after a failed open, or the header's Working transcript switch (offered
-  there too) ends it. The stream's "New messages below" sits in its own row
+  Open after a failed open, or the header's Working transcript switch ends it.
+  Its header has Back to messages as its one button and stays at two controls
+  (`headerTrail.ts`): Working transcript is a row of the linked-channel chip's
+  menu when that chip shows beside it, else one press away through Back. The stream's "New messages below" sits in its own row
   above the composer, never over the rows. The
   read-only footer names the draft: "Unsent draft in radar's chat". The home composer's draft is kept
   per channel in the tab's sessionStorage, so a reload keeps it. The header's

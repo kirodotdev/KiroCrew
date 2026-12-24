@@ -433,7 +433,7 @@ describe('Bot home stream', () => {
     expect(renderHook(() => useBotMessagingView()).result.current).toMatchObject({ transcript: null, answer: false })
   })
 
-  it('the header offers the Working transcript switch over the Bot\'s own chat too', () => {
+  it('the header\'s chip menu holds the Working transcript row over the Bot\'s own chat too', () => {
     expect(transcriptSwitchShown({ channel: null, ownChat: true })).toBe(true)
     expect(transcriptSwitchShown({ channel: 'home-momo', ownChat: false })).toBe(true)
     expect(transcriptSwitchShown({ channel: null, ownChat: false })).toBe(false)
@@ -499,6 +499,22 @@ describe('Bot home stream', () => {
     fireEvent.click(within(line).getByTestId('bot-home-ready-open'))
     expect(open).toHaveBeenCalledWith('momo')
     expect(readPaneDraft('member-momo').text).toBe('half typed')
+  })
+
+  it.each([
+    ['the channels policy', 'bot messaging is turned off by the channels policy'],
+    ['a preview turned on since the start', 'bot messaging is not running; restart applies it'],
+  ])('bot messaging not running (%s) keeps the Bot\'s chat, with no Retry, as on a gateway without home channels', async (_why, message) => {
+    vi.spyOn(botMessagingApi, 'openHome').mockRejectedValue(new ApiError(503, message, ''))
+    const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.pending).toBe(false))
+    expect(result.current).toMatchObject({ channel: null, error: null, ready: false, transcript: false })
+  })
+
+  it('a failure that can pass (still starting) keeps Retry', async () => {
+    vi.spyOn(botMessagingApi, 'openHome').mockRejectedValue(new ApiError(503, 'bot messaging is starting', ''))
+    const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.error).not.toBeNull())
   })
 
   it('a failed open says so in one sentence, with Retry, and no reason on screen', async () => {

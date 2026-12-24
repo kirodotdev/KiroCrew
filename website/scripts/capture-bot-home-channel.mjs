@@ -23,7 +23,8 @@
  *   bot-home-ready              the open failed, then Retry opened it: radar's chat stays
  *                               under "radar's messages are ready." and Open
  *   bot-home-own-chat-<theme>   a Dashboard prompt clicked: radar's own chat, editable,
- *                               holding the draft, with Back to messages
+ *                               holding the draft, Back to messages in the header
+ *   bot-home-own-chat-phone     the same at 390px: Back beside the panel opener only
  *   bot-home-wide-team-top      the 2200px team stream scrolled to its top: the first
  *                               date clears the header card
  *   bot-home-transcript-top     the Working transcript at its top, the same check
@@ -320,8 +321,8 @@ for (const theme of ['light', 'dark']) {
 
 // A Dashboard prompt clicked on radar's page: the page shows radar's own chat,
 // editable, with the draft in its composer and the way back to messages.
-for (const theme of ['light', 'dark']) {
-  const page = await newPage({ theme })
+for (const [theme, viewport, tag] of [['light', undefined, 'light'], ['dark', undefined, 'dark'], ['dark', { width: 390, height: 844 }, 'phone']]) {
+  const page = await newPage({ theme, ...(viewport ? { viewport } : {}) })
   await page.getByTestId('bot-home-stream').getByText('Bump the version and push.').waitFor()
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('capture:frame', { detail: { kind: 'dashboard-prompt', slot: 'member-radar', text: 'Summarize this week\'s open PRs' } })))
   await page.getByTestId('bot-home-own-chat-back').waitFor()
@@ -329,12 +330,14 @@ for (const theme of ['light', 'dark']) {
   const box = page.getByTestId('member-thread-pane').locator('textarea').first()
   await box.waitFor()
   const draft = await box.inputValue()
-  check(`own chat ${theme}`, stream === 0 && draft.includes('Summarize this week'), `home stream=${stream} draft="${draft}"`)
+  // Two controls at most in the header's right-hand group (max-two-buttons-per-row).
+  const controls = await page.getByTestId('member-thread-header-trail').locator('button:visible').count()
+  check(`own chat ${tag}`, stream === 0 && draft.includes('Summarize this week') && controls <= 2, `home stream=${stream} header controls=${controls} draft="${draft}"`)
   await page.waitForTimeout(300)
-  await page.screenshot({ path: `${OUT}/bot-home-own-chat-${theme}.png` })
+  await page.screenshot({ path: `${OUT}/bot-home-own-chat-${tag}.png` })
   await page.getByTestId('bot-home-own-chat-back').click()
   await page.getByTestId('bot-home-stream').waitFor()
-  check(`own chat back ${theme}`, true, 'home stream again')
+  check(`own chat back ${tag}`, true, 'home stream again')
   await page.close()
 }
 
