@@ -38,6 +38,7 @@ from kiro_crew.history_files import (
     STAGED_PURGE_HINT,
     _retained,
     archive_segments_listed,
+    damaged_segment_header,
     path_present,
 )
 from kiro_crew.history_metadata_line import METADATA_LINE_TRANSIENT, read_metadata_state
@@ -379,7 +380,7 @@ def _discarded_segment(path: Path) -> bool:
             header = json.loads(next(records, ""))
     except (OSError, ValueError, RecursionError):
         return False
-    return isinstance(header, dict) and header.get("reason") != "rotate"
+    return not damaged_segment_header(header) and header.get("reason") != "rotate"
 
 
 def rotated_row_count(base_dir: Path, key: str, live: Path) -> int | None:

@@ -480,6 +480,7 @@ class TranscriptReadProjection:
             rotated_segment_paths,
             segment_counts,
         )
+        from kiro_crew.history_files import damaged_segment_header
 
         # Raises when the archive DIRECTORY cannot be listed: `return []` there is
         # indistinguishable from "this session never rotated", and an unreadable
@@ -549,12 +550,12 @@ class TranscriptReadProjection:
                 _HISTORY_LOGGER.warning("rotated segment header unparseable: %s", p.name)
                 complete = False
                 continue
-            if not isinstance(header, dict):
+            if damaged_segment_header(header):
                 # DAMAGE, not classification. A header that parses as valid JSON
-                # but is not an object (`[]`, a bare string) is not "some other
-                # archive reason" -- no writer produces that shape, so the segment
-                # is corrupt and its rows are unaccounted for.
-                _HISTORY_LOGGER.warning("rotated segment header is not an object: %s", p.name)
+                # but is not an object (`[]`, a bare string), or is a message, is
+                # not "some other archive reason" -- no writer produces that shape,
+                # so the segment is corrupt and its rows are unaccounted for.
+                _HISTORY_LOGGER.warning("rotated segment header is damaged: %s", p.name)
                 complete = False
                 continue
             if header.get("reason") != "rotate":

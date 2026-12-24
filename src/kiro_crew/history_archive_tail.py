@@ -36,7 +36,7 @@ from kiro_crew.history_archive_text import (
     rotated_row_count,
     rotated_segment_paths,
 )
-from kiro_crew.history_files import archive_segment_stem
+from kiro_crew.history_files import archive_segment_stem, damaged_segment_header
 from kiro_crew.history_projection import drop_persisted_tail_prefix
 from kiro_crew.jsonl_util import UnreadableRecord
 from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
@@ -147,6 +147,8 @@ def segment_rows_newest_first(
             newline = view.find(b"\n")
             start = size if newline < 0 else newline + 1
             header = _parsed(view[:start], path)
+            if damaged_segment_header(header):
+                raise OSError(f"rotated segment {path.name} has no header")
             if header.get("reason") != "rotate":
                 return
             if whole:

@@ -458,6 +458,26 @@ def test_a_header_damaged_after_the_sweep_listed_it_keeps_its_segment(tmp_path, 
     assert path.exists()
 
 
+@pytest.mark.parametrize("bad", list(_BAD_HEADERS))
+def test_a_segment_whose_header_is_damaged_is_not_taken_for_discarded_rows(tmp_path, bad):
+    """No reader passes its rows by in silence, and no record counts it as empty."""
+    from kiro_crew.history_archive_tail import newest_first
+    from kiro_crew.history_archive_text import rotated_row_count
+    from kiro_crew.history_consolidation_skills import _rotated_session_touched_sensitive
+
+    log = history_mod.ConversationLog(base_dir=tmp_path)
+    log.append("chat-1", "user", "newer")
+    path = _bad_header_segment(tmp_path, bad)
+
+    assert _rotated_session_touched_sensitive(log, "chat-1")
+    assert rotated_row_count(tmp_path, "chat-1", log._path("chat-1")) is None
+    rows, whole = newest_first(log, "chat-1", list)
+    assert [row["content"] for row in rows] == ["newer"] and not whole
+    with pytest.raises(OSError):
+        log.read_messages_chained_full("chat-1")
+    assert path.exists()
+
+
 def test_a_read_in_another_process_keeps_retentions_note(tmp_path, monkeypatch):
     """The sweep of one process waits for a record that another one is writing."""
     from kiro_crew import history_archive_text as archive

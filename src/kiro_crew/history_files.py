@@ -329,6 +329,15 @@ def _cleanup_old_archives(retention_days: int | None = None, base: Path | None =
     return removed
 
 
+def damaged_segment_header(header: object) -> bool:
+    """Whether *header*, a segment's parsed first line, is not one a writer put there.
+
+    A line that is a message is the segment's first row: the header line is gone. It names
+    no ``reason``, and the segment is still not one of rows the product discarded.
+    """
+    return not isinstance(header, dict) or "role" in header
+
+
 def _retained(path: Path) -> bool:
     """Whether *path*'s archive header carries ``"retain": true`` (a slot save's rotation).
 
@@ -345,7 +354,7 @@ def _retained(path: Path) -> bool:
         header = json.loads(head)
     except (ValueError, RecursionError):
         header = None
-    if not isinstance(header, dict) or "role" in header:  # a row: the header line is gone
+    if damaged_segment_header(header):
         raise OSError(f"archive segment {path.name} has a damaged header")
     return header.get("retain") is True
 
