@@ -1347,9 +1347,13 @@ carry that id in `providers.acp` (Fable 5.1's row carries `claude-fable-5.1`):
 a row without one makes every kiro or KAS pin of that model fail whenever no
 live session has advertised a list, after a gateway restart for example. A row
 for a model kiro-cli does not list yet carries no `acp` id, so this refusal is
-what a kiro or KAS pin of it gets, while the Claude backend stores and sends it
-(`opus-5.6-1m` and `sonnet-5.6-1m` today). The id is added once
-`kiro-cli chat --list-models` lists the model.
+what a kiro or KAS pin of it gets, while the Claude backend stores and sends it.
+The id is added once Kiro lists the model for any account, even while it is
+turned on account by account (`opus-5.6-1m` and `sonnet-5.6-1m`). On an account
+without the model, a session start that has the account's model list withholds the
+pin and runs on the backend default (`apply_configured_model`). A start without
+that list judges no pin, and a reopened KAS chat is one: see "A reopened chat's
+select is not the account's list" above.
 
 ## The one allowed concrete fallback
 
