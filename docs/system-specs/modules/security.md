@@ -3559,7 +3559,10 @@ part's text goes; `pinned_mounts` holds the checked mounts, the no-follow pin an
 post-mount read-back, `mask_stages` the stages `place_masks` runs and the pre-mount
 crew-home alias check, `sealed_roots` the checks once the masks are placed
 (`confirm_sealed_roots`, the post-mount crew-home alias check, the test-only mount report),
-and `exec_lockdown` what runs after the masks up to the exec. The renderer splices
+and `exec_lockdown` what runs after the masks up to the exec. No function of the program
+holds an import or a class: a host's security module can deny the isolated child a
+standard-library read, and from Python 3.14 the first `ctypes.Structure` with `_fields_`
+does one. The renderer splices
 each part's text in at its marker and drops the facade's module glue, so the program a
 child runs is byte for byte the one-file program; imported as a module, the facade binds
 every part's names and `kiro_crew._facade_compose.compose` runs them on its globals, so a
