@@ -334,9 +334,13 @@ async def test_a_held_steer_the_turn_outlived_queues_ahead_of_a_later_plain_send
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("created_here", [True, False], ids=["creator", "third-chat"])
+@pytest.mark.parametrize(
+    "created_here,clean_at_send,named",
+    [(True, True, True), (True, False, False), (False, True, False)],
+    ids=["creator", "creator-cleaned-after-the-send", "third-chat"],
+)
 async def test_a_held_steer_the_turn_outlived_still_names_the_creator_that_sent_it(
-    tmp_path, created_here
+    tmp_path, created_here, clean_at_send, named
 ):
     from kiro_crew.dashboard import deferred_steer
     from kiro_crew.dashboard.slot_queue_repository import batch_live_sender
@@ -344,14 +348,41 @@ async def test_a_held_steer_the_turn_outlived_still_names_the_creator_that_sent_
     state = _make_state(tmp_path)
     caller, target, _client = _loss_recovery_target(state)
     target._lineage_minted, target._created_by = True, caller.key if created_here else "chat-x"
-    caller._wake_foreign_wrote = False
+    caller._wake_foreign_wrote = not clean_at_send
     assert (await _send(state, caller)).get("pending_steer") is True
+    # Trust picked on the sender while its text waits speaks for later sends only.
+    caller._wake_foreign_wrote = False
     try:
         await deferred_steer.requeue_all(state, target)
     finally:
         target.task.cancel()
 
-    assert batch_live_sender(target._queue) == (caller.key if created_here else "")
+    assert batch_live_sender(target._queue) == (caller.key if named else "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clean_at_send", [True, False])
+async def test_a_held_steer_marks_the_worker_by_who_wrote_in_its_creator_at_the_send(
+    tmp_path, clean_at_send
+):
+    from kiro_crew.dashboard import deferred_steer
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _running(_peer_target(state, "chat-2", caller))
+    target._lineage_minted, target._created_by = True, caller.key
+    target._wake_foreign_wrote = False
+    caller._wake_foreign_wrote = not clean_at_send
+    assert (await _send(state, caller)).get("pending_steer") is True
+    caller._wake_foreign_wrote = False
+    target._acp_client = _steerable(accepted=True)
+    try:
+        await deferred_steer.flush_at_boundary(state, target)
+    finally:
+        target.task.cancel()
+
+    target._acp_client.steer.assert_awaited_once()
+    assert target._wake_foreign_wrote is (not clean_at_send)
 
 
 @pytest.mark.asyncio

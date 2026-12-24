@@ -320,7 +320,8 @@ async def test_a_steer_the_turn_never_took_keeps_the_creator_that_sent_it(
 
 
 @pytest.mark.asyncio
-async def test_a_retry_of_the_creators_turn_is_still_the_creators(monkeypatch):
+@pytest.mark.parametrize("clean_at_open", [True, False])
+async def test_a_retry_of_the_creators_turn_is_still_the_creators(monkeypatch, clean_at_open):
     from turn_harness import TurnScript, run_turn
 
     from kiro_crew.acp.types import STOP_REASON_END_TURN, AcpEvent
@@ -330,7 +331,15 @@ async def test_a_retry_of_the_creators_turn_is_still_the_creators(monkeypatch):
 
     seen: list[str] = []
 
+    def setup(ctx: Any) -> None:
+        _state, creator, _worker = _crew(monkeypatch)
+        creator._wake_foreign_wrote = not clean_at_open
+        ctx.state._slots["chat-c"] = creator
+        ctx.slot._lineage_minted, ctx.slot._created_by = True, "chat-c"
+
     async def retry(turn: Any) -> None:
+        # Trust picked on the creator meanwhile does not speak for the turn that opened.
+        turn.state._slots["chat-c"]._wake_foreign_wrote = False
         turn_ledgers._queue_recovery(turn, 0, "go on", kind="hook")
         seen.append(batch_live_sender([turn.slot.queue_pop(0)]))
 
@@ -344,9 +353,10 @@ async def test_a_retry_of_the_creators_turn_is_still_the_creators(monkeypatch):
                 AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok"),
                 AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN),
             ],
+            setup=setup,
         )
     )
-    assert seen == ["chat-c"]
+    assert seen == (["chat-c"] if clean_at_open else [""])
 
 
 def test_only_a_turn_written_verb_hands_its_caller_on():

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import deferred_steer, session_managers
+from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound, start_queue_persist
 from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.relay_archive import (
@@ -400,8 +401,10 @@ async def send_to_target(
     from kiro_crew.dashboard import session_deliver
 
     caller_key = caller_slot_key(state, caller_session_key)
-    # The key the delivery may vouch with (``background_tasks.creator_vouches``).
-    live_caller = caller_key if via in _TURN_WRITTEN_VIAS else ""
+    # The key the delivery may vouch with, only while it vouches now: a held steer is
+    # asked again when it lands, and Trust picked meanwhile must not speak for this text.
+    vouched = via in _TURN_WRITTEN_VIAS and creator_vouches(state, slot, caller_key)
+    live_caller = caller_key if vouched else ""
 
     def _peer(**arm: Any) -> session_deliver.Origin:
         # Every arm says whose words these are, a fallback and a held steer included.
