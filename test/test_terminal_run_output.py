@@ -756,6 +756,37 @@ def test_a_command_that_exits_its_shell_finished_and_a_closed_tab_did_not(
     assert out.exit_code == code
 
 
+@pytest.mark.parametrize("bot", [False, True])
+def test_a_slow_connection_holds_the_end_of_an_exited_shell_until_all_is_read(
+    instant, monkeypatch, bot
+):
+    # The reader waits for the browser to take what it read before it reads on, for
+    # longer than any short bound. A Bot thread's wait can be over by then: it still
+    # gets the moments after the exit.
+    over, left = ("WAIT_SECONDS", "_START_SECONDS") if bot else ("_START_SECONDS", "WAIT_SECONDS")
+    monkeypatch.setattr(tro, over, 0)
+    monkeypatch.setattr(tro, left, FALLBACK_TIMEOUT_SECS)
+    sess = _Sess(CHAT)
+    sess.submit(b"make; exit\r\nfirst\r\n")
+    sess.proc.returncode = 0
+
+    async def scenario():
+        async def reader():
+            for _ in range(20):
+                await asyncio.sleep(0)
+            sess.scrollback.extend(b"last\r\n")
+            sess.output_bytes += 6
+
+        sess.reader_task = asyncio.create_task(reader())
+        told = None if bot else lambda _: True
+        return await tro.collect(sess, command="make; exit", still_running=told)
+
+    monkeypatch.setattr(tro, "WATCH_SECONDS", FALLBACK_TIMEOUT_SECS)
+    out = asyncio.run(scenario())
+    # A Bot's own thread says "closed" for an exit, as on main.
+    assert out is not None and out.done is not bot and "last" in out.text
+
+
 def test_a_shell_that_exits_is_read_to_its_last_line(instant, monkeypatch):
     sess = _Sess(CHAT)
     sess.submit(b"make; exit\r\nfirst\r\n")

@@ -554,7 +554,7 @@ async def collect(
     status: int | None = None
     poll = _POLL_SECONDS
     to_end = still_running is not None
-    told, extended = -1, False
+    told, extended, exited = -1, False, 0.0
 
     def tell() -> None:
         """Hand over what the run has printed so far, once for each new output."""
@@ -610,11 +610,13 @@ async def collect(
             # The command ended its own shell (`exit`, a signal to an `exec`): it
             # finished, once the reader has taken the last of its output. A closed tab
             # or a reap cut it off, unless the shell was back at its prompt.
-            waited = loop.time()
-            while not (sess.killed or sess.reader_task is None or sess.reader_task.done()):
-                if loop.time() - waited > _START_SECONDS:
-                    break
-                await asyncio.sleep(_POLL_SECONDS)
+            exited = exited or now
+            last_look = wait if extended or not to_end else wait + WATCH_SECONDS
+            last_look = max(began + last_look, exited + _START_SECONDS)
+            if not (sess.killed or sess.reader_task is None or sess.reader_task.done()):
+                if now < last_look:  # a slow browser holds the reader up
+                    await asyncio.sleep(poll)
+                    continue
             if not to_end:
                 done = False
             elif sess.killed:
