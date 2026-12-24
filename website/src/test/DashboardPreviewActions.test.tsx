@@ -64,7 +64,7 @@ describe('DashboardPreviewActions', () => {
     fireEvent.click(screen.getByTestId('dashboard-preview-keep'))
     await waitFor(() => expect(onDone).toHaveBeenCalledWith('kept_refresh_failed'))
     renderWithProviders(<DashboardPreviewOutcomeNote outcome="kept_refresh_failed" name="Atlas" />)
-    expect(screen.getByTestId('dashboard-preview-refresh-failed')).toHaveTextContent("The old page's refresh scripts may still run until the next apply or restart. You don't need to do anything.")
+    expect(screen.getByTestId('dashboard-preview-refresh-failed')).toHaveTextContent("The old page's refresh scripts are still scheduled. Crew removes them on the next restart.")
   })
 
   it('a newer staged page refuses Keep, says so, and redraws the preview', async () => {

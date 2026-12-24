@@ -11328,7 +11328,7 @@
         "outcome_discarded": "Atıldı. Yayındaki sayfa değişmedi.",
         "outcome_kept": "Saklandı. Yayındaki sayfa artık bu.",
         "outcome_undo": "Geri almak için {{name}} adlı bottan önceki panoyu geri yüklemesini isteyin.",
-        "outcome_refresh_failed": "Eski sayfanın yenileme betikleri bir sonraki uygulamaya ya da yeniden başlatmaya kadar çalışabilir. Bir şey yapmana gerek yok.",
+        "outcome_refresh_failed": "Eski sayfanın yenileme betikleri hâlâ zamanlanmış. Crew bunları bir sonraki yeniden başlatmada kaldırır.",
         "roster_failed": "Bot listesi yüklenemediği için önizleme gösterilemiyor.",
         "tab_title": "{{name}} (önizleme)"
       },
@@ -16293,9 +16293,13 @@
         "off_teammate_updated": "{{source}} yenilemesi kapalı · {{ago}} güncellendi · Crew sahibi açar",
         "changed": "Betik dosyası, sayfa uygulandıktan sonra diskte değiştirildi.",
         "ask_restore": "{{source}} için Pano yenileme betiğim diskte değiştirildi, bu yüzden çalışmayacak. Geri getirmek için sayfayı yeniden uygula.",
-        "all_off": "Bunu kullanmak için bir yenilemeyi aç",
+        "all_off": "Bunu kullanmak için Zamanlama'da bir yenilemeyi aç",
         "script_failed_title": "{{source}} yenilemesi başarısız oldu. Betiği düzeltmesini aracıdan iste.",
-        "changed_title": "{{source}} yenilemesi durdu. Sayfayı yeniden uygulamasını aracıdan iste."
+        "changed_title": "{{source}} yenilemesi durdu. Sayfayı yeniden uygulamasını aracıdan iste.",
+        "off_failed": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı",
+        "off_failed_teammate": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı · Crew sahibi açar",
+        "off_failed_updated": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı · {{ago}} güncellendi",
+        "off_failed_teammate_updated": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı · {{ago}} güncellendi · Crew sahibi açar"
       }
     },
     "migrationPage": {

@@ -11900,7 +11900,7 @@
         "outcome_discarded": "Supprimé. La page en ligne n’a pas changé.",
         "outcome_closed": "Aperçu terminé. C’est maintenant la page en ligne.",
         "outcome_undo": "Pour annuler, demande à {{name}} de remettre le tableau de bord précédent.",
-        "outcome_refresh_failed": "Les scripts d'actualisation de l'ancienne page peuvent encore s'exécuter jusqu'à la prochaine application ou au prochain redémarrage. Tu n'as rien à faire."
+        "outcome_refresh_failed": "Les scripts d'actualisation de l'ancienne page sont encore planifiés. Crew les supprime au prochain redémarrage."
       },
       "browserLiveStage": {
         "stage_load_failed": "Impossible de charger la vue du navigateur de l’agent. Vérifie la connexion à la passerelle, puis réessaie.",
@@ -22031,9 +22031,13 @@
         "off_teammate_updated": "L'actualisation de {{source}} est désactivée · mis à jour {{ago}} · le propriétaire de la Crew l'active",
         "changed": "Son fichier de script a été modifié sur le disque après l'application de la page.",
         "ask_restore": "Mon script d’actualisation du tableau de bord pour {{source}} a été modifié sur le disque, donc il ne s’exécutera pas. Applique de nouveau la page pour le restaurer.",
-        "all_off": "Active une actualisation pour utiliser ceci",
+        "all_off": "Active une actualisation dans Planification pour utiliser ceci",
         "script_failed_title": "L'actualisation de {{source}} a échoué. Demande à l'agent de corriger le script.",
-        "changed_title": "L'actualisation de {{source}} est arrêtée. Demande à l'agent d'appliquer de nouveau la page."
+        "changed_title": "L'actualisation de {{source}} est arrêtée. Demande à l'agent d'appliquer de nouveau la page.",
+        "off_failed": "L'actualisation de {{source}} a été désactivée après un échec",
+        "off_failed_teammate": "L'actualisation de {{source}} a été désactivée après un échec · le propriétaire de la Crew l'active",
+        "off_failed_updated": "L'actualisation de {{source}} a été désactivée après un échec · mis à jour {{ago}}",
+        "off_failed_teammate_updated": "L'actualisation de {{source}} a été désactivée après un échec · mis à jour {{ago}} · le propriétaire de la Crew l'active"
       }
     },
     "tasksCapacityCard": {

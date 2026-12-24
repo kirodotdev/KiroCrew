@@ -11900,7 +11900,7 @@
         "outcome_discarded": "Descartada. A página no ar não mudou.",
         "outcome_closed": "Prévia encerrada. Esta é a página no ar agora.",
         "outcome_undo": "Para desfazer, peça para {{name}} restaurar o painel anterior.",
-        "outcome_refresh_failed": "Os scripts de atualização da página antiga podem continuar rodando até a próxima aplicação ou reinício. Você não precisa fazer nada."
+        "outcome_refresh_failed": "Os scripts de atualização da página antiga ainda estão agendados. A Crew os remove no próximo reinício."
       },
       "browserLiveStage": {
         "stage_load_failed": "Não foi possível carregar a visualização do navegador do agente. Verifique a conexão com o gateway e tente novamente.",
@@ -22031,9 +22031,13 @@
         "off_teammate_updated": "A atualização de {{source}} está desativada · atualizado {{ago}} · o dono da Crew a ativa",
         "changed": "O arquivo de script foi alterado no disco depois que a página foi aplicada.",
         "ask_restore": "Meu script de atualização do painel para {{source}} foi alterado no disco, então não vai rodar. Aplique a página de novo para restaurá-lo.",
-        "all_off": "Ative uma atualização para usar isto",
+        "all_off": "Ative uma atualização em Agendamento para usar isto",
         "script_failed_title": "A atualização de {{source}} falhou. Peça ao agente para corrigir o script.",
-        "changed_title": "A atualização de {{source}} está parada. Peça ao agente para aplicar a página de novo."
+        "changed_title": "A atualização de {{source}} está parada. Peça ao agente para aplicar a página de novo.",
+        "off_failed": "A atualização de {{source}} foi desativada depois de falhar",
+        "off_failed_teammate": "A atualização de {{source}} foi desativada depois de falhar · o dono da Crew a ativa",
+        "off_failed_updated": "A atualização de {{source}} foi desativada depois de falhar · atualizado {{ago}}",
+        "off_failed_teammate_updated": "A atualização de {{source}} foi desativada depois de falhar · atualizado {{ago}} · o dono da Crew a ativa"
       }
     },
     "tasksCapacityCard": {

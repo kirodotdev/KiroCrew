@@ -11900,7 +11900,7 @@
         "outcome_discarded": "Descartada. La página activa no cambió.",
         "outcome_closed": "Vista previa terminada. Esta es la página activa ahora.",
         "outcome_undo": "Para deshacerlo, pídele a {{name}} que restaure el panel anterior.",
-        "outcome_refresh_failed": "Los scripts de actualización de la página anterior pueden seguir ejecutándose hasta la próxima aplicación o reinicio. No tienes que hacer nada."
+        "outcome_refresh_failed": "Los scripts de actualización de la página anterior siguen programados. Crew los elimina en el próximo reinicio."
       },
       "browserLiveStage": {
         "stage_load_failed": "No se pudo cargar la vista del navegador del agente. Comprueba la conexión con el gateway y vuelve a intentarlo.",
@@ -22031,9 +22031,13 @@
         "off_teammate_updated": "La actualización de {{source}} está desactivada · actualizado {{ago}} · la activa el propietario de la Crew",
         "changed": "Su archivo de script se cambió en el disco después de aplicar la página.",
         "ask_restore": "Mi script de actualización del panel para {{source}} cambió en el disco, así que no se ejecutará. Aplica la página de nuevo para restaurarlo.",
-        "all_off": "Activa una actualización para usar esto",
+        "all_off": "Activa una actualización en Programación para usar esto",
         "script_failed_title": "Falló la actualización de {{source}}. Pide al agente que corrija el script.",
-        "changed_title": "La actualización de {{source}} está detenida. Pide al agente que vuelva a aplicar la página."
+        "changed_title": "La actualización de {{source}} está detenida. Pide al agente que vuelva a aplicar la página.",
+        "off_failed": "La actualización de {{source}} se desactivó tras fallar",
+        "off_failed_teammate": "La actualización de {{source}} se desactivó tras fallar · la activa el propietario de la Crew",
+        "off_failed_updated": "La actualización de {{source}} se desactivó tras fallar · actualizado {{ago}}",
+        "off_failed_teammate_updated": "La actualización de {{source}} se desactivó tras fallar · actualizado {{ago}} · la activa el propietario de la Crew"
       }
     },
     "tasksCapacityCard": {

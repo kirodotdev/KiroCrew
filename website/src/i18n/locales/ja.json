@@ -11390,7 +11390,7 @@
         "outcome_discarded": "破棄しました。ライブページは変わっていません。",
         "outcome_closed": "プレビューは終わりました。これが今のライブページです。",
         "outcome_undo": "元に戻すには、{{name}} に前のダッシュボードに戻すよう頼んでね。",
-        "outcome_refresh_failed": "古いページの更新スクリプトは、次の適用か再起動まで動くことがあります。何もする必要はありません。"
+        "outcome_refresh_failed": "古いページの更新スクリプトはまだスケジュールされています。Crew は次の再起動でそれらを削除します。"
       },
       "browserLiveStage": {
         "stage_load_failed": "エージェントのブラウザー表示を読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。",
@@ -21021,9 +21021,13 @@
         "off_teammate_updated": "{{source}} の更新はオフです · {{ago}}に更新 · Crew のオーナーがオンにします",
         "changed": "ページの適用後に、ディスク上のスクリプトファイルが変更されました。",
         "ask_restore": "{{source}} のダッシュボード更新スクリプトがディスク上で変更されたため実行されません。ページを再適用して元に戻してください。",
-        "all_off": "使うには更新をオンにしてください",
+        "all_off": "使うにはスケジュールで更新をオンにしてください",
         "script_failed_title": "{{source}} の更新に失敗しました。エージェントにスクリプトの修正を頼んでください。",
-        "changed_title": "{{source}} の更新は止まっています。エージェントにページの再適用を頼んでください。"
+        "changed_title": "{{source}} の更新は止まっています。エージェントにページの再適用を頼んでください。",
+        "off_failed": "{{source}} の更新は失敗したためオフになりました",
+        "off_failed_teammate": "{{source}} の更新は失敗したためオフになりました · Crew のオーナーがオンにします",
+        "off_failed_updated": "{{source}} の更新は失敗したためオフになりました · {{ago}}に更新",
+        "off_failed_teammate_updated": "{{source}} の更新は失敗したためオフになりました · {{ago}}に更新 · Crew のオーナーがオンにします"
       }
     },
     "tasksCapacityCard": {
