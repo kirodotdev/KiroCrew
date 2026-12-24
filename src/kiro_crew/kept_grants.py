@@ -401,6 +401,33 @@ def remove_record(name: str, *, home: Path | None = None) -> bool:
         return False
 
 
+def void_record(name: str) -> bool:
+    """End record *name* for good: emptied where it lies and synced, then deleted.
+
+    Returns whether the delete is durable. One the disk refuses still leaves nothing a
+    later boot reads as kept, since an emptied file carries no signature. Blocks on the
+    disk: call it off the event loop's thread. A refusal is logged, never raised.
+    """
+    path = kept_dir() / name
+    flags = os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        if path.exists() and not path.is_symlink():
+            fd = os.open(path, flags)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    except OSError:
+        logger.warning("kept grants: could not empty %s", name, exc_info=True)
+    try:
+        path.unlink(missing_ok=True)
+        _sync_dir(path.parent, best_effort=False)
+        return True
+    except OSError:
+        logger.warning("kept grants: could not delete %s", name, exc_info=True)
+        return False
+
+
 def _reject(path: Path, name: str, reason: str) -> None:
     logger.warning("kept grants: discarding %s (%s)", name, reason)
     _audit("kept_grants:record_rejected", "denied", f"record:{name}, reason:{reason}")

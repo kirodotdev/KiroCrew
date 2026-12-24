@@ -943,7 +943,7 @@ async def _handle_restart(
         if orch.dashboard_state:
             from kiro_crew.dashboard import kept_wake_marks  # loaded with the dashboard
 
-            kept_wake_marks.save_at_exit(orch.dashboard_state)
+            await kept_wake_marks.save_at_exit(orch.dashboard_state)
         platform_compat.hard_exit(1)
     finally:
         # Reached when the restart raised or was refused, or once the in-place restart

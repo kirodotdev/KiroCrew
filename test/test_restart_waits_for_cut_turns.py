@@ -178,10 +178,10 @@ async def test_a_restart_never_cancels_or_outwaits_a_hung_turn(
         restart.turn.cancel()
 
 
-def _marks_saved(restart: _Restart) -> Callable[[object], None]:
+def _marks_saved(restart: _Restart) -> Callable[[object], Awaitable[None]]:
     """Stands in for ``save_at_exit``; any later turn of the loop shows in the order."""
 
-    def _save(state: object) -> None:
+    async def _save(state: object) -> None:
         assert state is restart.state
         restart.order.append("marks saved")
         asyncio.get_running_loop().call_soon(restart.order.append, "the loop ran")
@@ -212,11 +212,14 @@ async def test_a_refused_exec_takes_the_saved_marks_back(monkeypatch, _first_sav
     restart = _Restart()
     restart.turn.set_result(None)
     monkeypatch.setattr(kept_wake_marks, "save_at_exit", _marks_saved(restart))
-    monkeypatch.setattr(kept_wake_marks, "take", restart.end("marks taken back"))
+
+    async def _withdraw() -> None:
+        restart.order.append("marks taken back")
 
     async def _exit(_target) -> None:
         restart.order.append("exit")
 
+    monkeypatch.setattr(kept_wake_marks, "withdraw", _withdraw)
     monkeypatch.setattr(updates, "exit_after_failed_restart_exec", _exit)
 
     def _refuse(*_a, **_k) -> None:

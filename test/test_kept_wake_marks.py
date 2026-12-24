@@ -10,6 +10,7 @@ while no gateway runs.
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from test_chat_trust_restart_notice import _settle, _wake_follows, home  # noqa:
 
 from kiro_crew import kept_grants
 from kiro_crew.config.loader import config_dir
-from kiro_crew.dashboard import chat_persistence, chat_trust_restart
+from kiro_crew.dashboard import chat_persistence, chat_trust_restart, crash_dump_store
 from kiro_crew.dashboard.deny_override import mark_wake_foreign
 
 #: One open chat with a transcript, and its own signing key.
@@ -67,7 +68,25 @@ async def _clean(mode=_follows_its_creator):
 async def _stop(state, kept_wake_marks) -> None:
     """The saves every planned exit runs, the marks last."""
     await asyncio.to_thread(chat_persistence.save_all_slots_to_history, state)
-    kept_wake_marks.save_at_exit(state)
+    await kept_wake_marks.save_at_exit(state)
+
+
+def _refuse_on_record(patch: pytest.MonkeyPatch, *steps: str) -> None:
+    """The disk refuses to *empty* or *delete* the record, and takes every other step."""
+    real_open, real_unlink = os.open, Path.unlink
+
+    def _open(path, flags, *a, **k):
+        if "empty" in steps and Path(path) == _record() and flags & os.O_TRUNC:
+            raise OSError("refused")
+        return real_open(path, flags, *a, **k)
+
+    def _unlink(self, *a, **k):
+        if "delete" in steps and self == _record():
+            raise OSError("refused")
+        return real_unlink(self, *a, **k)
+
+    patch.setattr(os, "open", _open)
+    patch.setattr(Path, "unlink", _unlink)
 
 
 @pytest.mark.asyncio
@@ -110,12 +129,28 @@ async def test_a_running_gateway_holds_the_marks_only_in_memory(kept_wake_marks)
 
 
 @pytest.mark.asyncio
-async def test_a_record_the_disk_would_not_delete_gives_nothing_back(
+@pytest.mark.parametrize("refused", ["empty", "delete"])
+async def test_one_refused_step_never_brings_a_used_record_back(
+    kept_wake_marks, monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    """Someone writes in the chat, the gateway crashes, and the disk works again."""
+    before = await _clean()
+    await _stop(before, kept_wake_marks)
+    with monkeypatch.context() as patch:
+        _refuse_on_record(patch, refused)
+        running = await _boot()
+        mark_wake_foreign(running.get_slot(KEY))
+    after_crash = await _boot()
+    assert after_crash.get_slot(KEY)._wake_foreign_wrote is True
+
+
+@pytest.mark.asyncio
+async def test_a_record_the_disk_would_not_end_gives_nothing_back(
     kept_wake_marks, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     before = await _clean()
     await _stop(before, kept_wake_marks)
-    monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: False)
+    _refuse_on_record(monkeypatch, "empty", "delete")
     after = await _boot()
     assert after.get_slot(KEY)._wake_foreign_wrote is True
 
@@ -160,21 +195,56 @@ async def test_a_chat_that_now_addresses_another_session_stays_marked(kept_wake_
 async def test_a_chat_that_does_not_come_back_is_never_named_on_disk(kept_wake_marks) -> None:
     state = await _clean()
     state.get_slot(KEY).memory_mode = "incognito"
-    kept_wake_marks.save_at_exit(state)
+    await kept_wake_marks.save_at_exit(state)
     assert KEY not in _record().read_text(encoding="utf-8")
 
 
+class _SlowWrite:
+    """The exit's write, held on its thread until the test lets it go on."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, before=lambda: None) -> None:
+        self.started, self.go_on = threading.Event(), threading.Event()
+        write = kept_grants.write_record
+
+        def _held(*args) -> bool:
+            before()
+            self.started.set()
+            assert self.go_on.wait(30)
+            return write(*args)
+
+        monkeypatch.setattr(kept_grants, "write_record", _held)
+
+
 @pytest.mark.asyncio
-async def test_a_stalled_disk_never_holds_the_exit(
+async def test_the_loop_runs_while_the_exit_writes_and_a_write_then_still_counts(
     kept_wake_marks, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = await _clean()
-    stalled = threading.Event()
-    monkeypatch.setattr(kept_wake_marks, "EXIT_WRITE_SECS", 0.01)  # flake-ok: the write never ends
-    written: list[bool] = []
-    monkeypatch.setattr(kept_grants, "write_record", lambda *_a: written.append(stalled.wait(30)))
+    slow = _SlowWrite(monkeypatch)
+    saving = asyncio.create_task(kept_wake_marks.save_at_exit(state))
     try:
-        kept_wake_marks.save_at_exit(state)
-        assert written == []
+        assert await asyncio.to_thread(slow.started.wait, 30)
+        assert not saving.done()
+        mark_wake_foreign(state.get_slot(KEY))
     finally:
-        stalled.set()
+        slow.go_on.set()
+    await asyncio.wait_for(saving, timeout=30)
+    assert not _record().exists()
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_disk_never_holds_the_exit_and_a_late_write_is_still_taken_back(
+    kept_wake_marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = await _clean()
+    # The write outlasts any bound: only the test lets it go on.
+    monkeypatch.setattr(crash_dump_store, "MARKER_STEP_BOUND_SECS", 0.01)  # flake-ok: held write
+    slow = _SlowWrite(monkeypatch, before=lambda: mark_wake_foreign(state.get_slot(KEY)))
+    try:
+        # Both the write and the withdrawal behind it are given up on.
+        await asyncio.wait_for(kept_wake_marks.save_at_exit(state), timeout=30)
+        assert slow.started.is_set() and not _record().exists()
+    finally:
+        slow.go_on.set()
+    await asyncio.get_running_loop().shutdown_default_executor()
+    assert not _record().exists()

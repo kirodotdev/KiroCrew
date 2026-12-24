@@ -392,7 +392,7 @@ async def _restart_gateway(
         from kiro_crew.dashboard import crash_dump_store
 
         await crash_dump_store.mark_clean_exit()
-        kept_wake_marks.save_at_exit(state)
+        await kept_wake_marks.save_at_exit(state)
         try:
             if launcher is not None:
                 reexec_launcher(launcher, sys.argv[1:])
@@ -400,7 +400,7 @@ async def _restart_gateway(
                 reexec_python_module("kiro_crew", sys.argv[1:], executable=exe)
         except OSError:
             # The loop runs again until this process exits, so the marks may change.
-            await asyncio.to_thread(kept_wake_marks.take)
+            await kept_wake_marks.withdraw()
             await crash_dump_store.unmark_clean_exit()
             await exit_after_failed_restart_exec(launcher or exe)
         return True

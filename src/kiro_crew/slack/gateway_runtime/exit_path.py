@@ -1071,11 +1071,11 @@ async def _shutdown_and_exit(
     marking = getattr(self, "_ctrl_c_marking", None)
     if marking is not None:
         await asyncio.to_thread(marking.join, _CTRL_C_MARK_WAIT_SECS)
-    await self._park_if_force_exit_claimed()
     if self.dashboard_state:
         from kiro_crew.dashboard import kept_wake_marks  # loaded with the dashboard
 
-        kept_wake_marks.save_at_exit(self.dashboard_state)
+        await kept_wake_marks.save_at_exit(self.dashboard_state)
+    await self._park_if_force_exit_claimed()
     os._exit(exit_code)
 
 
