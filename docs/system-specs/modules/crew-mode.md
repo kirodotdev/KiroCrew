@@ -4423,7 +4423,8 @@ view: a stage opened for another of its sessions closes the older one.
   Before any thread check, right after the pause check, a Heartbeat wake starts
   the Bot page's own refresh jobs (`dashboard/page_refresh.run_page_refresh`):
   each enabled script cron whose installer key is
-  `dashboard-refresh:<slug>:<type>` (matched by that key alone), through
+  `dashboard-refresh:<slug>:<type>` (matched by that key alone) that its fire-time
+  check would run (`page_refresh.run_refusal`), through
   `CronService.trigger_run` (a job with a run in flight is left to it). Their
   `ctx.crew_log_append` records reach the page through the `custom` fold with no
   model turn, so the page is current even on a wake that skips as busy or ends

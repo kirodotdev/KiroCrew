@@ -947,10 +947,13 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             if result.get("integrity_refused") is True:
                 # The launcher refused bytes that do not hash to the approved
                 # name: nothing ran. The gates' own disposition -- result-less, a
-                # denial the owner is told of, and never record_failure().
+                # denial the owner is told of, and never record_failure(). Said in the
+                # gates' own words (Schedule's row and the alert), so the reminder
+                # window holds one alert for one change whichever stage caught it.
+                told = page_refresh.TAMPERED_ERROR if page_refresh.job_owner(job) else err
                 job.clear_carried_result()
                 job.last_status = "error"
-                job.last_error = redact(err)
+                job.last_error = redact(told)
                 job.fire_time_denied = True
                 try:
                     sel().log_tool_invocation(
@@ -963,9 +966,6 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                     logger.debug(
                         "SEL logging failed in cron script launcher deny path", exc_info=True
                     )
-                # Told in the gates' own words, so the reminder window holds one alert
-                # for one change whichever stage caught it.
-                told = page_refresh.TAMPERED_ERROR if page_refresh.job_owner(job) else err
                 await self._alert_cron_failure(job, told, denied=True, changed_script=True)
                 return None
             unrecorded = page_refresh.unrecorded_reason(job, err)

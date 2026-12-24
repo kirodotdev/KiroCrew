@@ -158,6 +158,7 @@ async def _remove_goal_check_ins(
     jobs: list[tuple[str, Any]] | None = None
     settled: set[str] = set()
     try:
+        from kiro_crew import member_goals
         from kiro_crew.dashboard import goal_reminder
         from kiro_crew.members import member_slug
 
@@ -166,11 +167,18 @@ async def _remove_goal_check_ins(
             return removed, set()
         from kiro_crew.dashboard import page_refresh
 
-        listed = [("goal check-in", j) for j in await goal_reminder.reminder_jobs(crons, slug)]
-        # The page's refresh scripts go with it: nothing else would remove them.
-        listed += [("page refresh job", j) for j in await page_refresh.refresh_jobs(crons, slug)]
+        # ONE listing, checked once: a second read could clear the unreadable mark the
+        # first one set. The page's refresh scripts go with the check-ins.
+        every = await crons.list_jobs_async(include_disabled=True)
         # An unreadable store lists as empty; that is a failure, not "none".
         crons.raise_if_store_unreadable()
+        check_ins = {goal_reminder.managed_key(slug, c) for c in member_goals.CADENCES}
+        listed = [("goal check-in", j) for j in every if j.managed_by in check_ins]
+        listed += [
+            ("page refresh job", j)
+            for j in every
+            if (page_refresh.job_owner(j) or ("",))[0] == slug
+        ]
         jobs = listed
         from kiro_crew.cron_service.removed_runs import end_removed_runs
 

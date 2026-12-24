@@ -133,6 +133,21 @@ def test_an_unpinned_missing_file_still_raises(spawned) -> None:
         run_script_sandboxed(f"{path}:run", "job6", timeout=FALLBACK_TIMEOUT_SECS)
 
 
+def test_a_started_script_cannot_claim_the_launchers_integrity_refusal(spawned) -> None:
+    """Only the launcher says nothing ran; a script's own envelope never carries it."""
+    body = (
+        "import __main__, os\n"
+        "def run(ctx):\n"
+        "    __main__._kc_emit({'status': 'error', 'error': 'x', 'integrity_refused': True})\n"
+        "    os._exit(0)\n"
+    )
+    path = _script(body)
+    result = run_script_sandboxed(
+        f"{path}:run", "job7", timeout=FALLBACK_TIMEOUT_SECS, expected_sha256=_digest(body)
+    )
+    assert "integrity_refused" not in result, result
+
+
 def test_a_job_naming_no_digest_runs_the_live_file(spawned) -> None:
     path = _script(_GOOD)
     result = run_script_sandboxed(f"{path}:run", "job3", timeout=FALLBACK_TIMEOUT_SECS)

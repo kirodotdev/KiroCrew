@@ -243,7 +243,8 @@ def script_intact(spec: str) -> bool:
 #: The deny reason a run of a changed refresh script fails with.
 TAMPERED_ERROR: Final[str] = (
     "Error: this Dashboard refresh script changed on disk after it was written, so it "
-    "will not run. Apply the page again to restore it, then turn it on again in Schedule."
+    "will not run. Ask the Bot to apply its page again to restore it, then turn it on "
+    "again in Schedule."
 )
 
 
@@ -586,15 +587,17 @@ def _swapped_specs(slug: str, entries: list[dict[str, Any]]) -> set[str]:
     return out
 
 
-def _write_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
-    """Write each entry's source to its file, and again over a file that does not
-    hold it, so applying the page restores an edited script. Blocking IO."""
-    if not entries:
+def _write_scripts(slug: str, entries: list[dict[str, Any]], repair: set[str]) -> None:
+    """Write the source of each entry whose spec is in *repair* (gone or changed, from
+    the ONE read :func:`_swapped_specs` made), so applying the page restores an edited
+    script only after its job went off. A file that changes after that read is not
+    written: the launcher refuses it, and the next apply repairs it. Blocking IO."""
+    if not repair:
         return
     with _pinned_scripts_dir(slug, create=True) as pin:
         for entry in entries:
             path = script_path(slug, entry["script"])
-            if not script_intact(f"{path}:refresh"):
+            if script_spec(slug, entry["script"]) in repair:
                 # Bytes, so no newline translation changes what the name hashes.
                 _write_into(pin, path.name, entry["script"].encode("utf-8"))
 
@@ -696,22 +699,30 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     # the write would otherwise leave an enabled job on bytes the owner never saw, and
     # a retry would find the file intact and skip the turn-off.
     swapped = await asyncio.to_thread(_swapped_specs, slug, entries)
+    gone: set[str] = set()
     for job in jobs:
         type_name = job_type(job)
         want = wanted.get(type_name)
         if want is not None and want[0] in swapped and getattr(job, "script", "") == want[0]:
             if getattr(job, "enabled", False):
-                await crons.enable_job_async(job.id, False)
-                # Said in the reply like a new script: it waits for the owner again.
-                counts["turned_off"] = counts.get("turned_off", 0) + 1
-    await asyncio.to_thread(_write_scripts, slug, entries)
+                if await crons.enable_job_async(job.id, False):
+                    # Said in the reply like a new script: it waits for the owner again.
+                    counts["turned_off"] = counts.get("turned_off", 0) + 1
+                else:
+                    gone.add(job.id)  # deleted meanwhile: added again below, off
+    await asyncio.to_thread(_write_scripts, slug, entries, swapped)
     kept: set[str] = set()
     removed: list[str] = []
     try:
         for job in jobs:
             type_name = job_type(job)
             want = wanted.get(type_name)
-            if want is not None and type_name not in kept and getattr(job, "script", "") == want[0]:
+            if (
+                want is not None
+                and type_name not in kept
+                and job.id not in gone
+                and getattr(job, "script", "") == want[0]
+            ):
                 if not _matches(job, *want):
                     # Same script, new interval: rescheduled in place, so the job keeps
                     # its id, run history and the owner's on/off state. A job deleted
@@ -807,26 +818,28 @@ async def sync_all(crons: Any) -> None:
 
     Run once when the scheduler starts, so the store matches the pages in force
     whatever happened while the gateway was down. A Bot is gone only when a roster
-    that was read whole holds no crew deriving its slug (:func:`_roster`); a roster
-    that is unsure removes nothing. Each Bot's failure is logged and the rest go on.
+    that was read whole holds no crew deriving its slug (:func:`_roster`). A roster
+    that is unsure changes nothing at all: a crew it may have missed could share a
+    slug a visible Bot's sync would act on, and every apply syncs its own Bot anyway.
+    Each Bot's failure is logged and the rest go on.
     """
     if crons is None:
         return
     claimed, bots, sure = await asyncio.to_thread(_roster)
-    if sure:
-        jobs = await crons.list_jobs_async(include_disabled=True)
-        # An unreadable store lists as empty; going on would decide from nothing.
-        crons.raise_if_store_unreadable()
-        stray: dict[str, list[Any]] = {}
-        for job in jobs:
-            parsed = parse_managed_key(getattr(job, "managed_by", ""))
-            if parsed is None:
-                continue  # not a page's job: a malformed key is left alone
-            if parsed[0] not in claimed:
-                stray.setdefault(parsed[0], []).append(job)
-        await _remove_stray(crons, stray)
-    else:
-        logger.warning("page refresh: the roster is unsure, so no Bot's jobs are removed")
+    if not sure:
+        logger.warning("page refresh: the roster is unsure, so no refresh job is changed")
+        return
+    jobs = await crons.list_jobs_async(include_disabled=True)
+    # An unreadable store lists as empty; going on would decide from nothing.
+    crons.raise_if_store_unreadable()
+    stray: dict[str, list[Any]] = {}
+    for job in jobs:
+        parsed = parse_managed_key(getattr(job, "managed_by", ""))
+        if parsed is None:
+            continue  # not a page's job: a malformed key is left alone
+        if parsed[0] not in claimed:
+            stray.setdefault(parsed[0], []).append(job)
+    await _remove_stray(crons, stray)
     for slug, member in bots.items():
         try:
             await sync(crons, slug, member, member)
