@@ -47,14 +47,14 @@ _NOTED: set[tuple[str, str, str]] = set()
 
 #: Where the owner finds why a tool looks signed out: the tool itself does not say.
 _STORE_HIDDEN = (
-    "At the %(tier)s sandbox level, commands cannot see a folder or file that %(setting)s "
-    "names. If a tool looks signed out there, this is why. See agent.sandbox in the "
-    "configuration guide."
+    "At the %(tier)s sandbox level, commands cannot see a sign-in that %(setting)s moves. "
+    "If a tool looks signed out there, this is why. See agent.sandbox in the configuration "
+    "guide."
 )
 _PROJECT_HIDDEN = (
-    "A session's project folder lies inside the folder that %(setting)s names, which the "
-    "%(tier)s sandbox level hides, so that session cannot see its project. Move the project, "
-    "or change %(setting)s and restart Kiro Crew."
+    "A session's project folder lies inside a tool's sign-in folder that %(setting)s moves. "
+    "The %(tier)s sandbox level hides that folder, so the session cannot see its project. "
+    "Move the project, or change %(setting)s and restart Kiro Crew."
 )
 
 
