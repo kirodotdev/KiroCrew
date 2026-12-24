@@ -25,8 +25,7 @@ def _forget_artifact_creation_marks():
 
     def clear() -> None:
         module = sys.modules.get("kiro_crew.artifacts_writes")
-        if module is not None:
-            module._created_high_water.clear()
+        getattr(module, "_created_high_water", {}).clear()
 
     clear()
     try:

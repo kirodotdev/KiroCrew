@@ -557,7 +557,7 @@ def test_a_backward_clock_step_never_stamps_a_create_behind_an_earlier_one(
     now = "2026-01-01T00:00:00.000005+00:00"
     monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
     lib.create(name="before", content="a")
-    artifacts_writes._created_high_water.clear()
+    monkeypatch.setattr(artifacts_writes, "_created_high_water", {}, raising=False)
     now = "1999-01-01T00:00:00.000000+00:00"
     first = lib.create(name="stepped", content="b")
     second = lib.create_image(name="pic", image_bytes=b"GIF89a", mime="image/gif")
@@ -581,7 +581,7 @@ def test_a_record_the_first_scan_could_not_read_is_scanned_again(
     lib.create(name="newest", content="a")
     from kiro_crew import artifacts_writes
 
-    artifacts_writes._created_high_water.clear()
+    monkeypatch.setattr(artifacts_writes, "_created_high_water", {}, raising=False)
     real_read = lib._read_meta_file
 
     def held(path: Path) -> Any:
