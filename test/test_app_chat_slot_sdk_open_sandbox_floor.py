@@ -16,6 +16,7 @@ from sandbox_floor_helpers import delete_chat, share_store, started_tier
 
 from kiro_crew import chat_sandbox_floor, sandbox
 from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
+from kiro_crew.chat_names import OpenChatName
 from kiro_crew.config.paths import data_home
 from kiro_crew.history_files import transcript_stem
 from kiro_crew.memory_stores import UnknownMemoryStore
@@ -1101,3 +1102,18 @@ async def test_a_floor_whose_name_cannot_be_synced_creates_no_chat(tmp_path, mon
     with pytest.raises(OSError, match="directory sync failed"):
         await ChatSlotSDK(APP).open(state, KEY, sandbox="strict")
     assert state.get_slot(KEY) is None and not _path().exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", [None, OpenChatName(KEY)], ids=["refused", "chat-closed"])
+async def test_a_name_no_new_chat_may_take_saves_no_floor(tmp_path, monkeypatch, verdict):
+    state = _state(tmp_path, monkeypatch)
+
+    async def usable(*args: object, **kwargs: object) -> OpenChatName | None:
+        return verdict
+
+    monkeypatch.setattr("kiro_crew.apps.chat_slot_sdk.usable", usable)
+    with pytest.raises(ValueError, match="Use another"):
+        await ChatSlotSDK(APP).open(state, KEY, sandbox="strict")
+    assert not _path().exists()
+    assert state.get_slot(KEY) is None

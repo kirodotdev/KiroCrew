@@ -23,9 +23,12 @@ from kiro_crew.knowledge.chunker import HeadingAwareChunker
 from kiro_crew.knowledge.extractor import EntityExtractor
 from kiro_crew.knowledge.folder_watcher import _PAUSE_RECHECK_FILES, FolderWatcher
 from kiro_crew.knowledge.ingestion import IngestionPipeline
+from kiro_crew.knowledge.llm_pool import LLMPoolClosed
 from kiro_crew.knowledge.readers import FileReader
 from kiro_crew.knowledge.store import KnowledgeStore
+from kiro_crew.knowledge.sync import MAX_FAILURES, SyncScheduler
 from kiro_crew.knowledge.url_fetch import FetchedPage
+from kiro_crew.knowledge.watcher import KnowledgeWatcher
 
 REPLY = json.dumps(
     {"title": "Doc", "entities": [], "relations": [], "category": "document", "summary": "s"}
@@ -241,3 +244,95 @@ async def test_a_dashboard_sync_keeps_a_pause_clicked_during_it(
 
     assert pool.calls >= 1
     assert _row(store, holder["sid"])["sync_status"] == ("paused" if pause else "synced")
+
+
+class _ClosingPool(_PausingPool):
+    """Runs the hook, then fails the ingest the way a pool shut down under it does."""
+
+    async def send_batch(self, prompts, timeout=60.0):
+        await super().send_batch(prompts, timeout)
+        raise LLMPoolClosed()
+
+
+def _job_statuses(store: KnowledgeStore, source_id: str) -> list[str]:
+    rows = store.db.execute(
+        "SELECT status FROM ingestion_jobs WHERE source_id = ?", (source_id,)
+    ).fetchall()
+    return [r["status"] for r in rows]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pause", [True, False], ids=["paused", "unpaused"])
+async def test_a_failed_sweep_ingest_keeps_a_pause_clicked_during_it(store, tmp_path, pause):
+    """'error' is a status the single-file sweep reads. Stamped over a pause, it
+    has the next sweep read the file again with nobody resuming it."""
+    path = tmp_path / "doc.md"
+    path.write_text(TEXT, encoding="utf-8")
+    source_id = store.add_source("doc.md", "local_file", str(path))
+    pool = _ClosingPool(on_call=(lambda: _pause_source_row(store, source_id)) if pause else None)
+    sweeper = KnowledgeWatcher(store=store, pipeline=_watcher(store, pool).pipeline)
+
+    await sweeper._scan()
+
+    assert pool.calls == 1
+    assert _row(store, source_id)["sync_status"] == ("paused" if pause else "error")
+    assert _job_statuses(store, source_id) == ["failed"], "the failure stays on the job"
+
+    await sweeper._scan()
+
+    assert pool.calls == (1 if pause else 2)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_folder_ingest_keeps_a_pause_clicked_during_it(store, tmp_path):
+    folder = _folder(tmp_path, 1)
+    source_id = store.add_source("folder", "local_folder", str(folder))
+    pool = _ClosingPool(on_call=lambda: _pause_source_row(store, source_id))
+
+    # A pool that shut down ends the scan: the folder watcher hands it on.
+    with pytest.raises(LLMPoolClosed):
+        await _watcher(store, pool).scan_source(_row(store, source_id))
+
+    assert pool.calls == 1
+    assert _row(store, source_id)["sync_status"] == "paused"
+    assert _job_statuses(store, source_id) == ["failed"]
+
+
+@pytest.mark.parametrize("pause", [True, False], ids=["paused", "unpaused"])
+def test_a_sync_that_keeps_failing_does_not_end_a_pause(store, pause):
+    """The scheduler's failure count is still kept; only the stamp is held back."""
+    source_id = store.add_source("remote", "webhook", "x://remote")
+    if pause:
+        _pause_source_row(store, source_id)
+    scheduler = SyncScheduler(store, MagicMock(), {})
+
+    for _ in range(MAX_FAILURES):
+        scheduler._record_failure(source_id)
+
+    row = _row(store, source_id)
+    assert json.loads(row["properties"])["consecutive_failures"] == MAX_FAILURES
+    assert row["sync_status"] == ("paused" if pause else "error")
+
+
+@pytest.mark.parametrize(
+    ("status", "kept"),
+    [
+        ("paused", True),
+        ("pending_confirmation", True),
+        ("pending", False),
+        ("active", False),
+        ("syncing", False),
+        ("synced", False),
+        ("missing", False),
+    ],
+)
+def test_an_error_stamp_replaces_every_status_but_a_held_one(store, status, kept):
+    source_id = store.add_source("doc.md", "local_file", "/nowhere/doc.md")
+    store.update_source(source_id, sync_status=status)
+
+    def _fail(props: dict) -> str:
+        props["note"] = "written"
+        return "error"
+
+    assert store.revise_source_properties(source_id, _fail)["note"] == "written"
+    assert _row(store, source_id)["sync_status"] == (status if kept else "error")

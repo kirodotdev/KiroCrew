@@ -31,7 +31,7 @@ from kiro_crew.agent_sdk.backends import (  # noqa: F401
     agent_process_markers,
     node_adapter_entry_relpaths,
 )
-from kiro_crew.atomic_write import atomic_write  # noqa: F401
+from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window  # noqa: F401
 from kiro_crew.config.paths import config_dir
 from kiro_crew.constants import (  # noqa: F401
     KIROCREW_SANDBOX_TOOL_ENV,

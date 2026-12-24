@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew.apps.agent_turn_sdk import _KEY_ID_RE
 from kiro_crew.apps.scrub_sdk import ScrubSDK
+from kiro_crew.chat_names import audited, makes_no_chat, usable
 from kiro_crew.execution_context import MEMORY_MODES
 
 if TYPE_CHECKING:
@@ -526,10 +527,13 @@ class ChatSlotSDK:
         from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
         from kiro_crew.dashboard.slot_ownership import live_case_alias_reason
 
-        key = _host("kiro_crew.dashboard.state_parts.slot_directory", "_normalize_slot_key")(key)
         # Normalize the request here; the gateway minimum applies only at birth.
         requested = floors.judged_floor(sandbox, "off")
         birth_memory_mode = _birth_memory_mode(memory_mode)
+        if not (named := await usable(state, key, self._app, own=True)):
+            raise ValueError(audited("chat_slot_create", self._app))
+        fold = _host("kiro_crew.dashboard.state_parts.slot_directory", "_normalize_slot_key")
+        key = type(named)(fold(named))  # the folded key keeps the name's verdict
         existing = state.get_slot(key)
         if existing is not None:
             self._require_own(existing)
@@ -569,6 +573,8 @@ class ChatSlotSDK:
         created_floor = ""
 
         def check_key_is_free() -> None:
+            if existing is None and makes_no_chat(key):  # its chat closed meanwhile
+                raise ValueError(audited("chat_slot_create", self._app))
             if log is not None and log.delete_in_flight(own_key):
                 raise ChatSlotRefused("this session is being deleted; try again")
             if requested and existing is None:

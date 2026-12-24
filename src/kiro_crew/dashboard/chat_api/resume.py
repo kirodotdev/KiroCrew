@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from kiro_crew import chat_names
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import (
         _REOPEN_REREAD_EXTRA_ATTEMPTS,
@@ -545,7 +547,7 @@ async def api_chat_slot_resume(request: web.Request) -> web.Response:
     title = body.get("title", "")
     outcome = await resume_slot_from_history(
         state,
-        name=name,
+        name=request.match_info["slot"],  # as asked: the fold can part a label from its value
         history_key=history_key,
         request_app=request_app,
         caller_label=request.remote or "",
@@ -650,8 +652,9 @@ async def resume_slot_from_history(
         from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
         from kiro_crew.dashboard.slot_persistence.metadata_codec import own_cron_link
 
-        key = _normalize_slot_key(name) if history_key is None else history_key
-        meta = await asyncio.to_thread(state.conversation_log.get_metadata, key)
+        key, meta = _normalize_slot_key(name) if history_key is None else history_key, {}
+        with contextlib.suppress(OSError):  # a path that cannot be read is no cron match
+            meta = await asyncio.to_thread(state.conversation_log.get_metadata, key)
         if link := own_cron_link(meta, key):
             if app_holds_gateway_key(state, cron_tab_name(link), "cron.resume", caller_label):
                 unavailable = "this job's chat tab is unavailable"
@@ -659,7 +662,7 @@ async def resume_slot_from_history(
                     refusal=ResumeRefusal(unavailable, "cron_slot_unavailable", 409)
                 )
             name, history_key = cron_tab_name(link), key
-    noted_key = _normalize_slot_key(name)
+    noted_key = _normalize_slot_key(_normalize_slot_key(name))  # `dashboard notes` is `notes`
     noted: dict[str, TakeoverNote | None] = {"note": None}
 
     def _noted(note: TakeoverNote) -> None:
@@ -801,14 +804,7 @@ async def _resume_slot_from_history_noted(
     raised, because the wire wrapper reproduces each one's historical body and
     status and a session-control caller maps them onto its own error class.
     """
-    # Fold the requested name with the function that keys the slot table, so
-    # every spelling of one slot resolves to that slot: a caller may hold a
-    # filename stem, a session key (a notification deep link carries the
-    # conversation's own ``slack:<ts>``), or a display-style name. A partial
-    # fold leaves the lookup below missing an open tab and falls through to the
-    # create path, which re-reads the transcript into the slot it should have
-    # returned.
-    name = _normalize_slot_key(name)
+    asked, name = name, _normalize_slot_key(_normalize_slot_key(name))  # as noted_key
     if history_key is None:
         history_key = name
     if request_app and history_key == name:
@@ -831,11 +827,15 @@ async def _resume_slot_from_history_noted(
             operation="chat_resume",
             outcome="denied",
             source="app_isolation",
-            resources=f"slot={name}",
+            resources=f"slot={members_mod.DM_SLOT_KEY_PREFIX}*",  # the name is not judged yet
             error="app cannot access member slots",
         )
         return ResumeOutcome(refusal=_RESUME_APP_NOT_FOUND)
-
+    refused = _RESUME_APP_NOT_FOUND if request_app else ResumeRefusal(*chat_names.REFUSED)
+    verdict = await chat_names.usable(state, asked, request_app, history_key, key=name)
+    if verdict is None:
+        chat_names.audited("chat_resume", request_app)
+        return ResumeOutcome(refusal=refused)
     # If slot already exists (active session), just return it — no duplicate.
     # Check by slot name, by canonical session key and by transcript file, so two
     # slots never share one kiro-cli process or write one file.
@@ -910,7 +910,6 @@ async def _resume_slot_from_history_noted(
             return ResumeOutcome(refusal=pin_refusal)
     # The archived tab id, read before anything rebuilds the slot under a new one.
     archived_tab = str(meta.get("tab_id") or "")
-
     # An app may open only a transcript it owns, and only under a name it may
     # hold. A persisted conversation has no live slot for the per-slot checkpoint
     # to judge, so the app recorded on the transcript is its owner record.
@@ -1225,6 +1224,9 @@ async def _resume_slot_from_history_noted(
     # single binding means a future change cannot fix one and leave the other
     # behind.
     session_existed = bool(meta or all_messages)
+    if verdict.reuse_only and not (session_existed and _normalize_slot_key(history_key) == name):
+        chat_names.audited("chat_resume", request_app)
+        return ResumeOutcome(refusal=refused)
     # Resuming a session that never existed stays untouched: no metadata and no
     # transcript leaves this false, so an absent key is treated as a new
     # conversation rather than a deletion. A legitimately empty session that is
@@ -1492,7 +1494,6 @@ async def _resume_slot_from_history_noted(
     # put transcript-sized GIL regex on the loop for bytes that never change.
     # Bounded by the window, so a long transcript costs the same as a short one.
     all_messages = _redact_history_rows(all_messages, window_limit=500)
-
     if name in getattr(state, "_slots_under_construction", ()):
         # Another resume of this key is between hydration and publish with the
         # slot retracted (the containment hook's window; the import path's tail
@@ -1540,7 +1541,7 @@ async def _resume_slot_from_history_noted(
         )
     slot = _materialise_slot_from_history(
         state,
-        name=name,
+        name=chat_names.ClearedName(name),
         history_key=history_key,
         meta=meta,
         all_messages=all_messages,

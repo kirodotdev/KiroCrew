@@ -24,6 +24,8 @@ from __future__ import annotations
 
 from typing import Iterable, Mapping
 
+from kiro_crew.chat_names import ClearedName
+
 #: Session keys with a live dashboard surface. Replaced, never mutated.
 _dashboard_surfaced: frozenset[str] = frozenset()
 #: ``(session key, live tab name)`` pairs. Replaced, never mutated; a frozenset,
@@ -88,7 +90,7 @@ def cron_tab_name(session_key: str) -> str:
     Here rather than in the dashboard so a layer below it (the work ledger's slot
     carry) names a cron key's tab without importing the dashboard.
     """
-    return "cron-" + session_key.removeprefix("cron:").replace(":", "-")
+    return ClearedName("cron-" + session_key.removeprefix("cron:").replace(":", "-"))
 
 
 def dashboard_surfaced_keys() -> frozenset[str]:
