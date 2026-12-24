@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-import io
 import math
 import os
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:  # pragma: no cover - typing only
-    from kiro_crew.skills import _ScopedSkillEntry
+from typing import Any
 
 
 def readable_user_only_files(
@@ -23,9 +19,9 @@ def readable_user_only_files(
     readers widen it: the skills it allows by name, then each companion skill.
 
     Each one is read, because a listed skill can still be refused: by its size, its key or
-    its ``repo_scope``. Walks now, so a file just written counts. Blocking.
+    its ``repo_scope``. One over the size ``$name`` loads whole does not count: only an agent
+    with ``skill_search`` could page it. Walks now, so a file just written counts. Blocking.
     """
-    from kiro_crew import hooks
     from kiro_crew import skills as sk  # circular import: the facade imports this package
     from kiro_crew import skills_body_reads
     from kiro_crew.agent_discovery import with_companion_skills
@@ -61,27 +57,13 @@ def readable_user_only_files(
                     only=only,
                     project_dir=project_dir,
                     max_bytes=(
-                        sk.PROJECT_SKILL_BODY_CAP if entry.project_root else hooks.MAX_FILE_BYTES
+                        sk.PROJECT_SKILL_BODY_CAP
+                        if entry.project_root
+                        else sk.PINNED_SKILL_BODIES_CAP
                     ),
                 )
-                if read.content is not None and _fits_kas(read.content, entry):
+                if read.content is not None:
                     readable.add(os.path.realpath(entry.path))
         return readable
     finally:
         loader.close()
-
-
-def _fits_kas(content: str, entry: _ScopedSkillEntry) -> bool:
-    """Whether *content* reaches a KAS model: whole, as ``$name`` loads *entry*'s file, or
-    in the pages an exact read by its key returns."""
-    from kiro_crew import skills_body_reads as reads
-
-    try:
-        if os.path.getsize(entry.path) <= reads.PINNED_SKILL_BODIES_CAP:
-            return True
-    except OSError:  # gone since it was read
-        return False
-    page = reads.kas_read_capacity(entry.key, reads.SKILL_READ_CAPACITY)
-    # ``_page_skill_body`` ends a line only at a line feed, and refuses one over a page.
-    lines = io.StringIO(content, newline="\n")
-    return all(len(line.encode("utf-8")) <= page for line in lines)

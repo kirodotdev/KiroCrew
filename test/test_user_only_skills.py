@@ -30,7 +30,6 @@ from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
 from kiro_crew.dashboard.handlers import prompts
 from kiro_crew.frontmatter import user_only
-from kiro_crew.skill_runtime import served
 from kiro_crew.skill_runtime.served import readable_user_only_files
 from kiro_crew.skills import SkillsLoader
 from kiro_crew.worker_trigger_skills import scope_keys
@@ -197,6 +196,14 @@ def test_any_registry_skill_answers_to_its_own_name(tmp_path):
     held = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
 
     assert [row[1] for row in held.resolve_dollar_skills("$open-docs please")] == [key]
+
+
+def test_a_longer_word_does_not_start_the_skill_it_begins_with(tmp_path):
+    _create_skill(tmp_path / "skills", "skillsh/plan-0123456789ab", HELD.format("plan", FLAG))
+    installed = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
+
+    assert installed.resolve_dollar_skills("Explain $planReview") == []
+    assert len(installed.resolve_dollar_skills("Run $plan, please")) == 1
 
 
 def test_a_name_two_installs_share_starts_neither(tmp_path):
@@ -542,31 +549,13 @@ async def test_a_hidden_skill_kas_refuses_does_not_free_the_name(
     assert rule["match"] == ["shared"]
 
 
-@pytest.mark.parametrize(("line", "times"), [("x", 99_500), ("x\u2028", 30_000), ("x\n", 60_000)])
-def test_a_body_no_page_can_carry_is_not_delivered(tmp_path, line, times):
-    _create_skill(tmp_path / "own", "held", HELD.format("held", FLAG) + line * times)
+@pytest.mark.parametrize(("size", "delivered"), [(98_000, True), (99_500, False)])
+def test_a_body_too_large_to_load_whole_is_not_delivered(tmp_path, size, delivered):
+    _create_skill(tmp_path / "own", "held", HELD.format("held", FLAG) + "x\n" * (size // 2))
 
     files = readable_user_only_files(None, [str(tmp_path / "own" / "*" / "SKILL.md")])
 
-    assert bool(files) is (line == "x\n")
-
-
-def test_a_file_removed_after_its_read_is_not_delivered(monkeypatch, tmp_path):
-    for name in ("gone", "held"):
-        _create_skill(tmp_path / "own", name, HELD.format(name, FLAG))
-    read = skills_body_reads._read_entry
-
-    def then_remove(loader, key, entry, **kwargs):
-        found = read(loader, key, entry, **kwargs)
-        if entry.path.parent.name == "gone":
-            entry.path.unlink()
-        return found
-
-    monkeypatch.setattr(skills_body_reads, "_read_entry", then_remove)
-
-    files = readable_user_only_files(None, [str(tmp_path / "own" / "*" / "SKILL.md")])
-
-    assert files == {os.path.realpath(tmp_path / "own" / "held" / "SKILL.md")}
+    assert bool(files) is delivered
 
 
 def test_a_full_key_is_not_answered_with_a_skill_that_only_ends_in_it(tmp_path):
@@ -589,16 +578,6 @@ def test_a_name_that_holds_the_word_skill_is_read_as_typed_first(tmp_path):
     found = both.search_skills_report("Skill Builder", limit=1).matches
 
     assert [r["key"] for r in found] == ["market/sb-1"]
-
-
-@pytest.mark.parametrize(("over", "delivered"), [(0, True), (1, False)])
-def test_a_last_line_of_exactly_one_page_is_delivered(tmp_path, over, delivered):
-    page = skills_body_reads.kas_read_capacity("held", skills_body_reads.SKILL_READ_CAPACITY)
-    path = tmp_path / "SKILL.md"
-    body = "x\n" * 60_000 + "y" * (page + over)
-    path.write_text(body, encoding="utf-8")
-
-    assert served._fits_kas(body, SimpleNamespace(key="held", path=path)) is delivered
 
 
 def test_either_of_two_identical_copies_is_found_by_its_key(tmp_path):

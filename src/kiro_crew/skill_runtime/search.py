@@ -364,17 +364,20 @@ def resolve_dollar_skills(
         title = str(row["name"]).casefold()
         if title not in leaves:
             titled.setdefault(title, []).append(str(row["key"]))
-    leaves.update(titled)
 
     resolved: list[tuple[str, str, str]] = []
     seen_names: set[str] = set()
     for match in sk._DOLLAR_SKILL_PATTERN.finditer(text):
         token = match.group(1)
         matched = exact.get(token)
+        choices = leaves.get(token.casefold(), [])
+        # The pattern stops at a capital: ``$planReview`` does not ask for ``plan``.
+        after = text[match.end() : match.end() + 1]
+        if not choices and not (after.isascii() and after.isalnum()):
+            choices = titled.get(token.casefold(), [])
         if matched is None and "/" not in token:
-            choices = leaves.get(token.casefold(), [])
             matched = choices[0] if len(choices) == 1 else None
-        if matched is None and not leaves.get(token.casefold()):
+        if matched is None and not choices:
             # A built-in that moved or was renamed keeps answering to its old
             # name (a saved hook's `$prepare-pr`, an AGENTS.md line), but only
             # when no installed skill holds that name -- an ambiguous leaf
