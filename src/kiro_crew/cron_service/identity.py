@@ -1034,6 +1034,63 @@ def cron_capture_execution(
     return execution
 
 
+def _creator_session_restricted(session_key: str) -> bool:
+    """Whether the creator session is Incognito or Temporary by its own records.
+
+    A channel thread (Slack, Telegram, Discord, Weixin) binds no execution
+    carrier, so :func:`cron_capture_execution` falls back to the persistent
+    store default for it. Its mode lives in the two records the privacy-mode
+    commit writes: the in-process tracker and the transcript header's
+    ``memory_mode``, the one an out-of-process caller (the MCP ``cron_add``) can
+    read. A header that cannot be read is treated as restricted: the mode it
+    holds is unknown, and a create must not run looser than its thread. The
+    header's value is judged here, by the rule the write gate's allowlist
+    (``history_derivation.memory_mode_from_header_line``) applies to a value:
+    none is a legacy persistent header, and one that is set must read as
+    ``persistent``.
+    """
+    if not session_key:
+        return False
+    from kiro_crew.history import ConversationLog
+    from kiro_crew.messaging import privacy_mode
+
+    if privacy_mode.is_restricted(session_key):
+        return True
+    metadata, readable = ConversationLog().get_metadata_status(session_key)
+    if not readable:
+        return True
+    mode = metadata.get("memory_mode")
+    if mode is None:
+        # Deliberate: no transcript, an empty first line and a first line that is
+        # not the metadata record all read as persistent, as
+        # ``capture_session_execution`` reads them.
+        return False
+    return not isinstance(mode, str) or mode.strip().lower() != "persistent"
+
+
+def restricted_creator_refusal(session_key: str, captured: ExecutionContext | None = None) -> str:
+    """The refusal a schedule create by *session_key* gets as a restricted session, else ``""``.
+
+    One decision, asked twice. :func:`bind_cron_memory` enforces it at the store
+    with the execution it *captured*. ``cron_add`` asks it first, with no capture,
+    for the calling session and for the owner it records the job under, before it
+    makes a folder or holds a chat folder for the create. Without a capture the
+    session's carrier is read here; a carrier that cannot be read is no verdict
+    on the mode, and the store's own refusal reports it.
+    """
+    if captured is None and session_key:
+        from kiro_crew.execution_context import read_session_execution
+
+        try:
+            captured = read_session_execution(session_key)
+        except (ValueError, OSError):
+            captured = None
+    by_carrier = captured is not None and captured.memory_mode != "persistent"
+    if by_carrier or _creator_session_restricted(session_key):
+        return "Restricted sessions cannot create persistent schedules"
+    return ""
+
+
 def bind_cron_memory(job: CronJob) -> None:
     """Capture existing member or creator once inside the new job record."""
     if job.execution_context is not None:
@@ -1044,8 +1101,9 @@ def bind_cron_memory(job: CronJob) -> None:
     )
     # The template swap leaves the mode as derived, so checking it after the
     # swap refuses exactly what checking it before did.
-    if execution.memory_mode != "persistent":
-        raise ValueError("Restricted sessions cannot create persistent schedules")
+    refusal = restricted_creator_refusal(job.session_key, execution)
+    if refusal:
+        raise ValueError(refusal)
     job.execution_context = execution.to_record()
     job.member_id = execution.member_id or ""
     job.memory_store = execution.store.legacy_name
