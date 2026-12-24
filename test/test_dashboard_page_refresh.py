@@ -700,8 +700,12 @@ def test_a_refresh_file_that_is_gone_is_refused_before_its_path_is_resolved(
     assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
 
 
-def test_a_refresh_file_gone_after_its_check_is_refused_not_failed(monkeypatch, tmp_path) -> None:
-    """Gone between ``run_refusal``'s read and the path's resolution: still a refusal."""
+@pytest.mark.parametrize("gone", [True, False], ids=["gone", "back-intact"])
+def test_a_refresh_file_gone_after_its_check_is_refused_not_failed(
+    monkeypatch, tmp_path, gone
+) -> None:
+    """Gone between ``run_refusal``'s read and the path's resolution: still a refusal.
+    Back with its approved bytes by then: the resolver's error, no false alert."""
     from kiro_crew import mcp_cron_vet
 
     store = _Store()
@@ -710,6 +714,8 @@ def test_a_refresh_file_gone_after_its_check_is_refused_not_failed(monkeypatch, 
     (job,) = store.jobs
     job.enabled = True
     job.command = ""
+    if gone:
+        page_refresh._spec_file(job.script).unlink()
 
     def resolve(_spec: str, **_kw: Any) -> Any:
         raise FileNotFoundError("gone since the check")
@@ -719,7 +725,11 @@ def test_a_refresh_file_gone_after_its_check_is_refused_not_failed(monkeypatch, 
     monkeypatch.setattr(mcp_cron_vet, "_vet_cron_capability_governance", lambda **_kw: None)
     monkeypatch.setattr(mcp_cron_vet, "_audit_fire_time_decision", lambda *_a: None)
     monkeypatch.setattr(mcp_cron_vet, "resolve_script_path", resolve)
-    assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
+    if gone:
+        assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
+    else:
+        with pytest.raises(FileNotFoundError):
+            mcp_cron_vet.vet_job_at_fire_time(job)
 
 
 @pytest.mark.parametrize(

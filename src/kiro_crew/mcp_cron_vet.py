@@ -828,17 +828,16 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
         # confined to crons/ because they pass neither keyword.
         try:
             script_path, _ = resolve_script_path(job.script, allow_bundle_roots=True)
-            reason = _vet_script_file(script_path)
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError):
             # Gone, refused, or a link loop (RuntimeError on Python 3.12, OSError
             # later) since `run_refusal` read it: the integrity refusal below, not a
-            # failure. An error on a file that still passes its check stands.
-            if page_refresh.job_owner(job) is None or (
-                not isinstance(exc, FileNotFoundError)
-                and page_refresh.script_intact(str(job.script))
-            ):
+            # failure. An error on a file that still holds its bytes stands, as at
+            # the launcher.
+            if page_refresh.job_owner(job) is None or page_refresh.script_intact(str(job.script)):
                 raise
             reason = page_refresh.TAMPERED_ERROR
+        else:
+            reason = _vet_script_file(script_path)
         if (
             reason
             and page_refresh.job_owner(job) is not None
