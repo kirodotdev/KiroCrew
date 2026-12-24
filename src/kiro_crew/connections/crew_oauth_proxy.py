@@ -617,11 +617,13 @@ def _refresh_refusal(code: str) -> Any:
         )
     if is_transient(code):
         # The stored sign-in may be fine: the provider gave no verdict on it.
-        return _refuse(
-            502,
-            "could not refresh the sign-in (the provider was unreachable); try again",
-            "refresh_unavailable",
-        )
+        if code == "token_unreachable":
+            why = "the provider was unreachable; try again"
+        elif code in ("token_http_429", "slow_down"):
+            why = "the provider is limiting requests; wait a minute and try again"
+        else:
+            why = "the provider had a temporary problem; try again"
+        return _refuse(502, f"could not refresh the sign-in: {why}", "refresh_unavailable")
     if code in ("grant_unreadable", "renewal_failed"):
         return _refuse(
             502,

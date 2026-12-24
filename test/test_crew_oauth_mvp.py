@@ -374,6 +374,25 @@ def test_a_refresh_refused_by_a_stopping_gateway_names_the_restart_not_the_provi
     assert "provider" not in message
 
 
+@pytest.mark.parametrize(
+    ("code", "says", "never"),
+    [
+        ("token_unreachable", "the provider was unreachable", "limiting"),
+        ("token_http_429", "the provider is limiting requests; wait a minute", "unreachable"),
+        ("slow_down", "the provider is limiting requests; wait a minute", "unreachable"),
+        ("token_http_503", "the provider had a temporary problem", "unreachable"),
+        ("server_error", "the provider had a temporary problem", "unreachable"),
+        ("token_http_407", "the provider had a temporary problem", "unreachable"),
+    ],
+)
+def test_a_retryable_refresh_names_what_the_provider_did(code, says, never):
+    resp = crew_oauth_proxy._refresh_refusal(code)
+    message = json.loads(resp.text)["error"]
+    assert resp.status == 502
+    assert resp.headers[crew_oauth_proxy.REFUSAL_HEADER] == "refresh_unavailable"
+    assert says in message and never not in message
+
+
 # --- sign-in listener -------------------------------------------------------
 
 
