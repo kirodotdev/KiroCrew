@@ -100,10 +100,12 @@ def test_on_a_shared_tree_over_its_ceiling_is_closed_on_the_table_in_use(fabric)
     rt = _runtime()
     _lease(fabric, rt, session_key="dashboard:chat-1-1")
     _lease(fabric, rt, session_key="dashboard:chat-2-1")
-    state = type("S", (), {"rss_max_mb": 100})()
-    cleanup = type("C", (), {"state": state})()
+    state = type("S", (), {"rss_max_mb": 100, "rss_over": {}})()
+    deps = type("D", (), {"monotonic": staticmethod(lambda: 7.0)})()
+    cleanup = type("C", (), {"state": state, "_deps": deps})()
     assert session_cleanup_spare.rss_limit_for(cleanup, rt.pid, 500) == 200
     assert [e.closed for e in fabric._entries if e.runtime is rt] == [True]
+    assert list(state.rss_over) == [rt.pid]
 
 
 def test_on_a_provider_returns_its_lease_to_the_table_in_use(fabric):
