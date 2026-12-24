@@ -251,16 +251,25 @@ def _runs(text: str, split: bytes, min_length: int) -> Iterator[tuple[int, str]]
 Block = tuple[list[int], int, list[str], bool]
 
 
-def _joins(text: str, chain: list[tuple[int, str]], start: int, run: str) -> bool:
+def _ends_line(text: str, at: int, quantum: int) -> bool:
+    """Whether a line ends at *at*: nothing but its padding (base64 alone, at most two
+    ``=``) stands before a line break or the text's end. ``step=compile`` ends none."""
+    stop = at
+    while quantum == 4 and stop - at < 2 and text.startswith("=", stop):
+        stop += 1
+    return stop == len(text) or text[stop] in "\r\n"
+
+
+def _joins(text: str, chain: list[tuple[int, str]], start: int, run: str, quantum: int) -> bool:
     """Whether *run*, at *start*, is the next line of *chain*: one line break after a
     full-width line, and no wider than it; a narrower one is a whole line (not ``Word:``)."""
     last_start, last = chain[-1]
-    end, after = last_start + len(last), start + len(run)
+    end = last_start + len(last)
     return (
         len(last) == len(chain[0][1]) >= len(run)
         and start - end <= 2
         and text[end:start] in _LINE_BREAKS
-        and (len(run) == len(last) or text[after : after + 1] in ("", "=", "\r", "\n"))
+        and (len(run) == len(last) or _ends_line(text, start + len(run), quantum))
     )
 
 
@@ -284,10 +293,14 @@ def _blocks(text: str, split: bytes, alphabet: str, quantum: int, final: bool) -
                 yield from _block(text, chain, alphabet, quantum, final)
             chain = []
             continue
-        if chain and not _joins(text, chain, start, run):
+        if chain and not _joins(text, chain, start, run, quantum):
             yield from _block(text, chain, alphabet, quantum, final)
             short = len(chain) > 1 and len(chain[-1][1]) < len(chain[0][1])
-            chain = chain[-1:] if short and _joins(text, chain[-1:], start, run) else []
+            if short and not _joins(text, chain[-1:], start, run, quantum):
+                # It may still start a block with a last line too short to be a run.
+                yield from _block(text, chain[-1:], alphabet, quantum, final)
+                short = False
+            chain = chain[-1:] if short else []
         chain.append((start, run))
     if chain:
         yield from _block(text, chain, alphabet, quantum, final)
@@ -310,8 +323,8 @@ def _block(
     if len(lines[-1]) == width:
         brk = 2 if text.startswith("\r\n", end) else 1 if text.startswith("\n", end) else 0
         stop = run_end(text, end + brk, alphabet, _WRAP_MIN) if brk else end
-        # The last line is a whole line: what follows it ends a line or pads it.
-        if end + brk < stop < end + brk + _WRAP_MIN and (stop == n or text[stop] in "=\r\n"):
+        # The last line is a whole line: what follows it pads it and ends the line.
+        if end + brk < stop < end + brk + _WRAP_MIN and _ends_line(text, stop, quantum):
             starts.append(end + brk)
             lines.append(text[end + brk : stop])
             end = stop
@@ -449,10 +462,10 @@ def _read_blocks(
             continue
         if len(lines) < 2:
             continue
-        if budget <= 0:
-            hit(start, stop)  # text no decode is left to read: withheld, as a run is
-            continue
         full = len(lines) - (len(lines[-1]) < width)
+        if sum(map(len, lines)) > budget:
+            hit(start, stop)  # text the decodes left cannot read: withheld, as a run is
+            continue
         joined = "".join(lines)
         budget -= len(joined)
         decoded = decode(joined) if len(joined) >= row.min_length else None
@@ -464,6 +477,9 @@ def _read_blocks(
             # only the end of the block, which is all a word under it can change.
             first = 0 if decoded is None else max(0, full - _RETRY_MAX // width)
             joined = "".join(lines[first:full])
+            if len(joined) > budget:
+                hit(start, stop)
+                continue
             budget -= len(joined)
             decoded = decode(joined) if len(joined) >= row.min_length else None
             if decoded is not None and holds_secret(decoded, depth + 1):

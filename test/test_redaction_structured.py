@@ -397,7 +397,8 @@ def test_a_large_clean_wrapped_block_does_not_mask_the_one_before_it() -> None:
 
     text = block(18) + "\n$ next\n" + block(6300) + "\n$ next\n" + block(18)
     assert redact(text) == (text, [])
-    # Past the budget a text block is withheld, as a text run is: never passed unread.
+    # A text block the budget left cannot read is withheld, as a text run is: never passed
+    # unread, and never decoded past the budget. A later block that fits is still read.
     text = "\n$ next\n".join([block(6300, 16), block(6300, 16), block(18, 16)])
-    out, spans = redact(text)
-    assert out == text[: -len(block(18, 16))] + TAG and len(spans) == 1
+    assert redact(text)[0] == text.replace(block(6300, 16), TAG).replace(TAG, block(6300, 16), 1)
+    assert redact(block(17000, 16))[0] == TAG

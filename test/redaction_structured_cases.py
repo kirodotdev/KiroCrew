@@ -949,6 +949,9 @@ def _wrapped_secret_cases(T: str) -> list[tuple[str, str, str, list[str]]]:
     exact = base64.b64encode(WRAPPED_PLAIN.encode() + b"!" * 15).decode()
     # A last line of 60 characters that ends in a byte that is not UTF-8.
     latin = base64.b64encode(WRAPPED_PLAIN[:-1].encode() + b" caf\xe9\n").decode()
+    # 68 bytes: one 76-character line that ends five characters into the value, then a
+    # last line of 15 characters and ``=``, too short to be a run.
+    tail = base64.b64encode(("x" * 39 + " db_password=" + synth(16, ALNUM, 72)).encode()).decode()
     rule = ["encoded_credential"]
     return [
         (f"encoded.wrapped_{name}", f"{lead}\n{body}\n{rest}", f"{lead}\n{T}\n{rest}", rule)
@@ -964,6 +967,8 @@ def _wrapped_secret_cases(T: str) -> list[tuple[str, str, str, list[str]]]:
             ("b64_under_equal_divider", "-" * 76, wrapped(b64, 76), "$ next"),
             ("b64_under_digests", "\n".join([synth(64, HEX, 81)] * 2), wrapped(b64, 64), "$"),
             ("b64_over_a_label", "$ cmd", wrapped(exact, 76), "ConnectionFailed: retrying\n"),
+            ("b64_over_a_field", "$ cmd", wrapped(exact, 76), "step=compile\n"),
+            ("b64_short_tail_before_a_word", "-" * 80, wrapped(tail, 76), "BuildFinishedOk12\n"),
             ("b64_over_a_word", "$ cmd", wrapped(exact, 76), "BuildFinishedSuccessfully\n"),
             ("b64_under_divider", "-" * 80, wrapped(b64, 76), "-" * 80),
             ("b64_under_path", "$ base64 /" + "d/" * 42 + "k", wrapped(b64, 76), "$ next"),
