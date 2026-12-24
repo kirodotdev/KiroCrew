@@ -164,7 +164,7 @@ def test_first_turn_carries_the_dashboard_rendering_contract():
     assert _CRITICAL_RULES_HEAD in out
     assert _CRITICAL_RULES_TAIL.rstrip("\n") in out
     # The rules the side transcript's own renderer acts on.
-    assert "ALWAYS use the absolute path inside inline `code` backticks" in out
+    assert "use the absolute path inside inline `code` backticks" in out
     assert "Write every URL as [text](url) instead" in out
     assert "[OPTIONS: Choice A | Choice B | Choice C] as the very last line" in out
     # Nothing to describe: a read-only turn never changes a file.

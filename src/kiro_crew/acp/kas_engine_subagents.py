@@ -76,9 +76,16 @@ SPAWN_SUB_AGENTS_SENTENCE = (
 #: ``spawn_run`` and its completion events; the chats that drop it read
 #: :data:`ENGINE_STEPS` in their place.
 _SPAWN_STEP_STARTS = (
+    "1. Submit all independent tasks in one `spawn_run(tasks=[…])` batch.",
+    "2. Report the dispatch and **end your turn**.",
+    "3. Results arrive as `[Subagent completion event]` messages.",
+)
+#: The same steps as earlier releases shipped them, which a ``prompt.md`` override
+#: copied from one still carries.
+_OLDER_SPAWN_STEP_STARTS = (
     "1. Submit all independent tasks in ONE `spawn_run(tasks=[…])` batch.",
     "2. Report the dispatch and **END YOUR TURN**.",
-    "3. Results arrive as `[Subagent completion event]` messages.",
+    _SPAWN_STEP_STARTS[2],
 )
 #: The orchestration steps for a mounted chat, which drops ``spawn_run``.
 ENGINE_STEPS = (
@@ -87,8 +94,8 @@ ENGINE_STEPS = (
     "hand a task a result that is still being worked out.\n"
     f"2. Each call's result comes back in this turn as the tool's own result: read "
     "the actual outcome before you answer; a failed or refused call is not success.\n"
-    f"3. When `{KAS_SUBAGENT_TOOL}` is not in your tool list, submit the tasks in ONE "
-    "`spawn_run(tasks=[…])` batch instead, report the dispatch and END YOUR TURN, then "
+    f"3. When `{KAS_SUBAGENT_TOOL}` is not in your tool list, submit the tasks in one "
+    "`spawn_run(tasks=[…])` batch instead, report the dispatch and end your turn, then "
     "wait for the whole batch's `[Subagent completion event]` messages before you "
     "answer."
 )
@@ -294,11 +301,15 @@ def _with_engine_steps(prompt: str) -> str:
     """*prompt* with the shipped three ``spawn_run`` steps replaced by :data:`ENGINE_STEPS`.
 
     Only when all three are there, one after the other, each a whole line; a prompt
-    of the person's own is left as it is.
+    of the person's own is left as it is. The steps as an earlier release shipped them
+    match too.
     """
     lines = prompt.split("\n")
     for i in range(len(lines) - 2):
-        if all(lines[i + n].startswith(_SPAWN_STEP_STARTS[n]) for n in range(3)):
+        if any(
+            all(lines[i + n].startswith(starts[n]) for n in range(3))
+            for starts in (_SPAWN_STEP_STARTS, _OLDER_SPAWN_STEP_STARTS)
+        ):
             return "\n".join([*lines[:i], ENGINE_STEPS, *lines[i + 3 :]])
     return prompt
 

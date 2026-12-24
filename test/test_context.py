@@ -160,7 +160,7 @@ class TestContextBuilder:
         # ...and the option-label voice rule. Labels are sent verbatim as the
         # user's next message, so agent-voice labels ("I'll merge it") read
         # backwards once clicked.
-        assert "in the USER's voice" in ctx
+        assert "in the user's voice" in ctx
 
     def test_option_labels_must_be_self_contained(self, tmp_path):
         """Each [OPTIONS:] chip carries its own send control, so any single
@@ -175,10 +175,10 @@ class TestContextBuilder:
             lessons=LessonStore(base_dir=tmp_path),
         )
         ctx = builder.build_session_context()
-        assert "SELF-CONTAINED" in ctx, "critical rules missing self-contained option rule"
+        assert "self-contained:" in ctx, "critical rules missing self-contained option rule"
         # The rule qualifies the label rules, so it must come after the voice
         # rule it extends -- before it, it reads as a standalone non sequitur.
-        assert ctx.index("in the USER's voice") < ctx.index("SELF-CONTAINED")
+        assert ctx.index("in the user's voice") < ctx.index("self-contained:")
         # The per-turn reminder is the version most models actually act on;
         # it must carry the same constraint.
         msg, _ = builder.build_message("pick one", is_new_session=False, interactive=True)
@@ -202,9 +202,9 @@ class TestContextBuilder:
             lessons=LessonStore(base_dir=tmp_path),
         )
         ctx = builder.build_session_context()
-        assert "Backtick file PATHS only" in ctx
-        assert "NEVER a URL" in ctx
-        assert ctx.index("inside inline `code` backticks") < ctx.index("Backtick file PATHS only")
+        assert "Backtick file paths only" in ctx
+        assert "never a URL" in ctx
+        assert ctx.index("inside inline `code` backticks") < ctx.index("Backtick file paths only")
 
     def test_diff_rule_is_runtime_selected(self, tmp_path):
         """The diff-block rule is selected server-side from the trusted runtime
@@ -219,8 +219,8 @@ class TestContextBuilder:
             lessons=LessonStore(base_dir=tmp_path),
         )
         dash = builder.build_session_context(session_key="dashboard_chat-1-1")
-        assert "do NOT repeat them as ```diff" in dash
-        assert "No exceptions" not in dash
+        assert "do not repeat them as ```diff" in dash
+        assert "single-line ones included" not in dash
         for key, src in (
             ("slack-thread-123", None),
             ("discord:456", None),
@@ -230,8 +230,8 @@ class TestContextBuilder:
             ("dashboard_chat-1-1", "slack"),
         ):
             ctx = builder.build_session_context(session_key=key, runtime_source=src)
-            assert "No exceptions" in ctx, f"channel mandate missing for {key}/{src}"
-            assert "do NOT repeat them as ```diff" not in ctx
+            assert "single-line ones included" in ctx, f"channel mandate missing for {key}/{src}"
+            assert "do not repeat them as ```diff" not in ctx
 
     def test_cc_provider_has_full_parity_with_kiro(self, tmp_path):
         """Full parity: anything injected for kiro ACP must also be injected for
@@ -293,7 +293,7 @@ class TestContextBuilder:
         )
         assert "ask_question" in dash, "dashboard session must get the question nudge"
         # The nudge must say ask_question blocks and returns the answers as its result.
-        assert "BLOCKS until the" in dash
+        assert "blocks until the" in dash
         assert "tool result" in dash
         assert "END YOUR TURN" not in dash
         assert "NON-BLOCKING" not in dash
@@ -302,7 +302,7 @@ class TestContextBuilder:
         # A card is an interruption, so the nudge must also carry the restraint
         # contract: silence is the default and only a human-only decision that
         # actually blocks the work earns the interruption.
-        assert "DEFAULT TO SILENCE" in dash
+        assert "Default to silence" in dash
         assert "human-only decision" in dash
         assert "suggest_followup" in dash, "dashboard session must get the follow-up nudge"
 

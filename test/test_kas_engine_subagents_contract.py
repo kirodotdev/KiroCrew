@@ -2,7 +2,7 @@
 
 Only the ``spawn_sub_agents`` sentence of the sub-agent bullet changes; every other
 sentence of that bullet and the lifecycle bullet after it stay word for word, and
-"These are the ONLY subagent mechanisms" stays true. Off or never set, on any other
+"These are the only subagent mechanisms" stays true. Off or never set, on any other
 backend and in any other session, the contract is exactly today's. A session keeps
 the reading it started with.
 """
@@ -65,16 +65,36 @@ def test_replace_names_only_the_engines_tool_where_both_spawn_tools_are_gone():
     )
     # The three spawn_run steps become the in-turn steps; the fallback stays named.
     assert engine.ENGINE_STEPS in after
-    assert "Report the dispatch and **END YOUR TURN**" not in after
-    assert "Report the dispatch and **END YOUR TURN**" in before
+    assert "Report the dispatch and **end your turn**" not in after
+    assert "Report the dispatch and **end your turn**" in before
     bullet = next(line for line in after.splitlines() if line.startswith("- `invoke_sub_agent`"))
-    assert "These are the ONLY subagent mechanisms" in bullet
+    assert "These are the only subagent mechanisms" in bullet
     # The spawn tools are named only for a chat whose mount was refused, which keeps them.
     head, _, tail = bullet.partition("When it is not in your tool list, ")
     assert "`spawn_run`" not in head and "`spawn_sub_agents`" not in head
     assert tail.startswith("`spawn_run` runs background subagents")
     lifecycle = next(line for line in before.splitlines() if line.startswith("- Reuse runs"))
     assert lifecycle in after.splitlines()
+
+
+def test_an_override_with_the_older_capitalized_steps_is_still_swapped():
+    older = (
+        "1. Submit all independent tasks in ONE `spawn_run(tasks=[…])` batch. Each task...\n"
+        "2. Report the dispatch and **END YOUR TURN**. Only when...\n"
+        "3. Results arrive as `[Subagent completion event]` messages. Wait..."
+    )
+    assert engine._with_engine_steps("intro\n" + older + "\noutro") == (
+        "intro\n" + engine.ENGINE_STEPS + "\noutro"
+    )
+
+
+def test_steps_the_person_respelled_are_left_as_they_are():
+    own = (
+        "1. Submit all independent tasks in one `spawn_run(tasks=[…])` batch.\n"
+        "2. Report the dispatch and **End Your Turn**. Name the task ID.\n"
+        "3. Results arrive as `[Subagent completion event]` messages."
+    )
+    assert engine._with_engine_steps(own) == own
 
 
 def test_crew_renders_todays_contract():

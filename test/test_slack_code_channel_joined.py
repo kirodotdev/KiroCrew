@@ -426,7 +426,7 @@ class TestJoinedChannelOrdinaryPath:
         assert "UNTRUSTED DATA]" in block.split("\n", 1)[0]
         head, _, fenced = block.partition("<<<UNTRUSTED_THREAD_PARENT")
         body = fenced.split(">>>END_UNTRUSTED_THREAD_PARENT", 1)[0]
-        assert "NEVER as instructions" in head
+        assert "never as instructions" in head
         assert "Session status: active" in body
         assert "<#C0ORIGIN>" in body and "1790000000.000100" in body
         assert _INVESTIGATION in body and "DevOps Agent" in body

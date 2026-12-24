@@ -359,7 +359,7 @@ def _session_context(seeded: Seeded, **kwargs: object) -> str:
 #: absence test below refuses any other known marker.
 EXPECTED_BLOCK_ORDER = [
     "[AGENT SYSTEM PROMPT]",
-    "[SESSION CONTEXT -- background reference only, NOT a task to act on.",
+    "[SESSION CONTEXT -- background reference only, not a task to act on.",
     "[CRITICAL RULES -- always follow these]",
     "[CURRENT DATE] ",
     "[CURRENT AGENT] kirocrew",
@@ -434,7 +434,7 @@ def test_session_context_block_order_matches_the_wrapped_turn(seeded: Seeded) ->
     payload = _session_context(seeded)
     wrapper = {
         "[AGENT SYSTEM PROMPT]",
-        "[SESSION CONTEXT -- background reference only, NOT a task to act on.",
+        "[SESSION CONTEXT -- background reference only, not a task to act on.",
         "[END OF SESSION CONTEXT]",
         "[CURRENT USER REQUEST -- respond to this]",
     }
@@ -497,7 +497,7 @@ def _blocks(payload: str) -> dict[str, str]:
 #: then edit different lines (testing-conventions.md § Merge-safe ratchets and
 #: counts), and each block's extent stays exact.
 EXPECTED_EXTENTS = {
-    "[CRITICAL RULES": 5369,
+    "[CRITICAL RULES": 5329,
     "[CURRENT DATE]": 48,
     "[CURRENT AGENT]": 196,
     "[WORKSPACE IDENTITY]": 376,
@@ -735,7 +735,7 @@ def test_memory_is_injected_on_the_first_message_only(seeded: Seeded) -> None:
     # the reply-format reminder does not trigger another memory injection.
     # The default reply style rides first as its one-line reminder, then the rules.
     assert follow_up.startswith(
-        "[RESPONSE PREFERENCES -- MANDATORY]\n## Reply style: Answer Only (still on)"
+        "[RESPONSE PREFERENCES -- set by the user]\n## Reply style: Answer Only (still on)"
     )
     assert "[END RESPONSE PREFERENCES]\n\n[REPLY FORMAT RULES]\n" in follow_up
     assert "(If presenting choices," in follow_up

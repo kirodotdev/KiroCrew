@@ -227,13 +227,13 @@ def _build_user_profile_section(cfg: "KiroCrewConfig") -> str:
         "Calibrate communication to this profile: match vocabulary, depth of "
         "explanation, and examples to their role and technical comfort. Explain "
         "concepts outside their domain plainly; skip basic explanations inside "
-        "it. This adjusts HOW you communicate, never WHAT you can do — if they "
+        "it. This adjusts how you communicate, never what you can do — if they "
         "ask for code, provide code.\n"
         "[End of user profile]\n\n"
     )
 
 
-_RESPONSE_PREFERENCES_HEADER = "[RESPONSE PREFERENCES — MANDATORY]"
+_RESPONSE_PREFERENCES_HEADER = "[RESPONSE PREFERENCES — set by the user]"
 _RESPONSE_PREFERENCES_FOOTER = "[END RESPONSE PREFERENCES]"
 
 
@@ -407,8 +407,9 @@ def _build_response_preferences_section(
     in the agent prompt, because a token reaches only the specs that carry it;
     every other spec would run with the setting silently ignored.
 
-    The wrapper is deliberately loud (a bracketed MANDATORY header, an explicit
-    precedence sentence) because the block competes with a long agent prompt
+    The wrapper states its rank (a bracketed header naming the user as the
+    source, an explicit precedence sentence) because the block competes with a
+    long agent prompt
     that carries its own style guidance; a bare ``##`` heading in the middle of
     the context would have no stated rank against it.
 
@@ -435,9 +436,9 @@ def _build_response_preferences_section(
         return ""
     return (
         f"{_RESPONSE_PREFERENCES_HEADER}\n"
-        "The user chose how your replies must read. These rules bind EVERY "
+        "The user chose how your replies must read. These rules bind every "
         "reply in this session, on every surface, for every agent, and they "
-        "OUTRANK any response-style guidance in your agent prompt. They shape "
+        "outrank any response-style guidance in your agent prompt. They shape "
         "prose only: code, commands, paths, identifiers, error strings and any "
         "required output format stay exactly as they are.\n\n"
         f"{rules}\n"
@@ -612,8 +613,8 @@ def runtime_refresh_blocks(session_key: str, runtime_source: str) -> list[str]:
     # rule — leaves the user with no record of what changed).
     if _resolve_runtime_source(session_key, runtime_source) != "dashboard":
         blocks.append(
-            "For THIS turn: this surface renders no tool cards, so "
-            "after ANY file change you MUST include a ```diff code "
+            "For this turn: this surface renders no tool cards, so "
+            "after any file change include a ```diff code "
             "block in your message text — it is the only place the "
             "user can see what changed.\n\n"
         )

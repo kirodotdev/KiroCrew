@@ -265,7 +265,7 @@ _APPEND_CLASSIFICATIONS = {
     ),
     "not counted again: the session wrapper contains the six builder caps": _calls(
         "build_message",
-        ("parts.append", "[SESSION CONTEXT — background reference only, NO", 1),
+        ("parts.append", "[SESSION CONTEXT — background reference only, no", 1),
     ),
     "charged separately: the outer conversation replay owns its budget": _calls(
         "build_message",

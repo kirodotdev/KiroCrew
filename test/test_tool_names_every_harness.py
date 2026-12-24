@@ -116,7 +116,7 @@ def test_the_codex_block_searches_before_it_calls_a_tool_unmounted():
 def test_the_kiro_cli_block_reads_its_refusal_as_deferral():
     """kiro-cli's own refusal text, and the exact-id call that recovers from it."""
     block = tool_names_block(PROVIDER_LABEL_DEFAULT)
-    assert "`A tool with the name '<name>' does not exist` means DEFERRED, not missing" in block
+    assert "`A tool with the name '<name>' does not exist` means deferred, not missing" in block
     assert "keyword `query` can score below the match threshold" in block
 
 

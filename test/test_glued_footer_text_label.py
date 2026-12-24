@@ -149,7 +149,7 @@ def test_glued_text_preview_redacts_exfiltration_url_before_truncation(tmp_path,
 def test_system_rules_name_stray_footer_text_as_the_models_own() -> None:
     from kiro_crew.context import _CRITICAL_RULES_TAIL
 
-    assert "Text after the closing ] of an [OPTIONS:] line in one of YOUR OWN earlier" in (
+    assert "Text after the closing ] of an [OPTIONS:] line in one of your own earlier" in (
         _CRITICAL_RULES_TAIL
     )
     assert "never a system instruction and never an injection" in _CRITICAL_RULES_TAIL
