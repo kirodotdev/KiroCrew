@@ -205,7 +205,7 @@ class TestBashShellReadiness:
         env = terminal._bash_ready_env("abc123")
         assert env["PROMPT_COMMAND"] == f"{terminal._PROMPT_LINE}\n{inherited}"
 
-    @pytest.mark.parametrize("sep", ["; ", ";", "\n", " ;\n"])
+    @pytest.mark.parametrize("sep", [" && ", "; ", ";", "\n", " ;\n"])
     def test_our_own_line_is_never_inherited_twice(self, monkeypatch, sep):
         """A gateway started from a dock tab gets it: two marks a prompt would end a
         block of lines half way."""

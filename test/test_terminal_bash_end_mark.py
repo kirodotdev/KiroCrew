@@ -729,15 +729,20 @@ async def test_a_profiles_array_hook_still_runs(real_tab):
 
 @real_bash
 @pytest.mark.asyncio
-@pytest.mark.parametrize("array", ["", "; PROMPT_COMMAND+=(:)"], ids=["text", "array"])
+@pytest.mark.parametrize("where", ["profile", "array", "typed", "nested"])
 @pytest.mark.parametrize("sep", [" && ", "&&"])
-async def test_a_command_chained_behind_our_line_runs_after_a_failure(real_tab, sep, array):
-    """Our line hands on the failed command's status, which must not skip it."""
-    chained = f"PROMPT_COMMAND=\"${{PROMPT_COMMAND:+$PROMPT_COMMAND{sep}}}echo SAW''IT=\\$?\""
-    async with real_tab(chained + array) as tab:
-        for n in range(1, 4):
+async def test_a_command_chained_behind_our_line_runs_after_a_failure(real_tab, sep, where):
+    """There our line leaves 0, or the failed command's status would skip it."""
+    chained = f"PROMPT_COMMAND=\"${{PROMPT_COMMAND:+$PROMPT_COMMAND{sep}}}echo SAW''IT\""
+    profile = {"typed": "", "array": chained + "; PROMPT_COMMAND+=(:)"}.get(where, chained)
+    async with real_tab(profile) as tab:
+        if where == "typed":
+            await tab.ws.send_bytes(chained.encode() + b"\n")
+        elif where == "nested":
+            await tab.ws.send_bytes(b"bash --norc\n")
+        for n in range(2, 5):
+            await async_wait_until(lambda n=n: tab.seen.count(b"SAWIT") >= n - 1)
             await tab.ws.send_bytes(b"false\n")
-            await async_wait_until(lambda n=n: tab.seen.count(b"SAWIT=1") >= n)
 
 
 @real_bash

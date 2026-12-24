@@ -30,10 +30,14 @@ _PROMPT_CODE_VAR = "_KIROCREW_PROMPT"
 #: the variable unset and only hands ``$?`` on. The redirection keeps it silent under
 #: ``set -x``; 3 is the shell's own error output, for the check below. Before ``&&``,
 #: inside the ``eval`` and after it, a status that is not 0 fires no ``ERR`` trap and ends
-#: no ``set -e`` shell, and it is still what the line leaves for whatever follows it.
+#: no ``set -e`` shell, and it is still what the line leaves for whatever follows it,
+#: unless that is chained with ``&&`` or ``||``: a command chained behind our line must
+#: run after a failed one too, so there the line leaves 0.
 _PROMPT_LINE = (
-    f'{{ builtin eval "${{{_PROMPT_CODE_VAR}-(exit \\$?)}} && builtin :" && builtin :; }}'
-    " 3>&2 2>/dev/null"
+    f'{{ builtin eval "${{{_PROMPT_CODE_VAR}-(exit \\$?)}} && builtin :" && builtin :'
+    ' || case "${PROMPT_COMMAND-}" in'
+    ' *"3>&2 2>/dev/null"[\\&\\|]*|*"3>&2 2>/dev/null "[\\&\\|]*) ;;'
+    " *) (exit $?) && builtin :;; esac; } 3>&2 2>/dev/null"
 )
 
 #: Bash 3.2 (macOS) must parse this. ``%(line)s`` holds no single quote. The marks go to
@@ -45,9 +49,7 @@ _PROMPT_LINE = (
 #: (``exec > >(tee log)``). Nor where the user would notice how: a ``RETURN`` trap that
 #: functions inherit (``set -T``), and a trace sent to a file of its own (``BASH_XTRACEFD``). Before Bash
 #: 5.1 only element zero of ``PROMPT_COMMAND`` runs, so there our line leaves an array to
-#: the profile that made it, and what was inherited with it in place. A profile that chains
-#: its own command with ``&&`` gets a new line there instead: our line hands on the failed
-#: command's ``$?``, which would skip it.
+#: the profile that made it, and what was inherited with it in place.
 _PROMPT_SETUP = r"""_kirocrew_end() {
 case "${#FUNCNAME[@]}${FUNCNAME[1]-}" in 1|2starship_precmd) ;; *) builtin return "$1";; esac
 builtin local _kirocrew_s="$1" _kirocrew_r="$1" _kirocrew_j || builtin return "$1"
@@ -69,8 +71,6 @@ then %(var)s='case $-${BASH_XTRACEFD+F} in *T*|*x*F) (exit "$?") && builtin :;; 
 fi
 builtin export -n %(var)s _kirocrew_job _kirocrew_id
 builtin export -fn _kirocrew_end
-case "${PROMPT_COMMAND-}" in '%(line)s&&'*|'%(line)s &&'*)
-PROMPT_COMMAND='%(line)s'$'\n'${PROMPT_COMMAND#'%(line)s'*'&&'};; esac
 if [[ -z "${PROMPT_COMMAND[1]+x}" ]]; then
 if [[ "${PROMPT_COMMAND-}" == '%(line)s' ]]; then builtin export -n PROMPT_COMMAND; fi
 elif (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 501 )); then
@@ -118,7 +118,7 @@ def _bash_ready_env(token: str) -> dict[str, str]:
     """
     # A gateway started from a dock tab inherits our line; twice, it would mark twice.
     inherited = re.sub(
-        re.escape(_PROMPT_LINE) + r"[ \t]*;?\n?", "", os.environ.get("PROMPT_COMMAND") or ""
+        re.escape(_PROMPT_LINE) + r"[ \t]*(?:;|&&)?\n?", "", os.environ.get("PROMPT_COMMAND") or ""
     )
     return {
         _PROMPT_CODE_VAR: _PROMPT_SETUP
