@@ -170,7 +170,7 @@ async def test_a_stalled_disk_never_holds_the_exit(
 ) -> None:
     state = await _clean()
     stalled = threading.Event()
-    monkeypatch.setattr(kept_wake_marks, "EXIT_WRITE_SECS", 0.01)
+    monkeypatch.setattr(kept_wake_marks, "EXIT_WRITE_SECS", 0.01)  # flake-ok: the write never ends
     written: list[bool] = []
     monkeypatch.setattr(kept_grants, "write_record", lambda *_a: written.append(stalled.wait(30)))
     try:
