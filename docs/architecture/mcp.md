@@ -3154,7 +3154,12 @@ Three things differ on Windows, and none of them shows to an engine:
 - **The hand-over.** `socket.share(pid)` makes a duplicate that one process can open, so
   the gateway writes it to the stdin of the gatewayd it just started and closes the pipe
   (`http_listener.hand_over`); gatewayd reads it to its end. No data, or data that is no
-  socket, is a gatewayd handed none. The pid must be the daemon's own, and a virtual
+  socket, is a gatewayd handed none. Chats that already hold the front's URL would then have
+  no tools until the next daemon, so such a gatewayd names `front_missing` in its pong, and
+  the gateway answers with an `http_listener` frame holding another duplicate, on that
+  pong (within about a minute of the restart) and before it grants its sessions again; a call
+  that waited meanwhile is answered then. gatewayd takes the frame from
+  its owner only and starts the front on it (`gatewayd_fabric.take_listener`). The pid must be the daemon's own, and a virtual
   environment's `python.exe` is a launcher with the interpreter as its child, so the
   gateway starts that interpreter itself (`http_listener.launch`).
 - **The bind.** The socket carries `SO_EXCLUSIVEADDRUSE`: without it Windows lets a socket

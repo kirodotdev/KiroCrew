@@ -8,9 +8,11 @@ scope stops at a clean shutdown. Loaded only with the runtime fabric on;
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import logging
-from collections.abc import Callable
+import socket
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,11 @@ from kiro_crew.sandbox import (
     declared_temp_refusal_reasons,
     format_declared_temp_refusals,
 )
+
+logger = logging.getLogger(__name__)
+
+#: What starts the front once a listener comes, while this daemon has none (one or none).
+_AWAITS_LISTENER: list[Callable[[socket.socket], Awaitable[None]]] = []
 
 
 def calls_in_flight() -> int:
@@ -93,6 +100,11 @@ async def start_front(
             work_dir=work_dir,
         )
 
+    async def _serve(sock: socket.socket) -> None:
+        await http_front_carry.open_ended(http_front_carry.ended_path(socket_path))
+        await http_front.start(handle, sock, _shared_backend_up, _retreated, _attested)
+
+    _AWAITS_LISTENER.clear()
     http_front._STATE["stopping"] = False
     backend_record.set_target(backend_record.record_path(socket_path), pool)
     try:
@@ -101,10 +113,48 @@ async def start_front(
         if handed is None:
             log.info("no http MCP listener handed in; sessions keep their stubs")
         else:
-            await http_front_carry.open_ended(http_front_carry.ended_path(socket_path))
-            await http_front.start(handle, handed, _shared_backend_up, _retreated, _attested)
+            await _serve(handed)
+            return
     except Exception:
         log.warning("http MCP endpoint did not start; sessions keep their stubs", exc_info=True)
+    _AWAITS_LISTENER.append(_serve)
+
+
+def front_missing() -> bool:
+    """Whether this daemon runs no front and would start one on a listener sent to it."""
+    return bool(_AWAITS_LISTENER)
+
+
+async def take_listener(
+    frame: dict[str, Any], peer_pid: int | None, owner_pid: int
+) -> dict[str, Any]:
+    """Start the front on the listener an ``http_listener`` frame brings (Windows).
+
+    The hand-over at the spawn failed, and chats that hold the front's URL have no tools
+    until some daemon accepts there. Taken from the owning gateway only, and checked as the
+    one handed at the spawn is. A front that runs already is left as it is.
+    """
+    refused: dict[str, Any] = {"type": "http-refused", "reason": "not the owner"}
+    if owner_pid <= 0 or peer_pid != owner_pid:
+        return refused
+    if _AWAITS_LISTENER:
+        serve = _AWAITS_LISTENER.pop()
+        try:
+            data = base64.b64decode(str(frame.get("share") or ""), validate=True)
+            sock = await asyncio.to_thread(http_listener.adopt_shared, data)
+            if sock is None:
+                raise OSError("no loopback listener")
+            if http_front.stopping():
+                sock.close()
+                return {**refused, "reason": "stopping"}
+            await serve(sock)
+        except Exception:
+            logger.warning("http MCP endpoint did not start on the listener sent", exc_info=True)
+            _AWAITS_LISTENER.append(serve)
+            return {**refused, "reason": "no listener"}
+    if not http_front.http_port():
+        return {**refused, "reason": "stopping"}
+    return {"type": "http-listening", "port": http_front.http_port()}
 
 
 async def drain_for_new_credential(pool: Any) -> tuple[int, int]:
@@ -126,6 +176,7 @@ async def drain_for_new_credential(pool: Any) -> tuple[int, int]:
 
 async def begin_stop() -> None:
     """The HTTP front takes no new work; its calls in flight drain with the stubs'."""
+    _AWAITS_LISTENER.clear()
     with contextlib.suppress(Exception):
         await http_front.begin_stop()
 

@@ -22,6 +22,7 @@ holds them; past that, new connection attempts wait in the client's SYN retries.
 new daemon accepts what was held.
 
 A gatewayd whose hand-over failed (Windows: no data on its stdin) is one handed no socket.
+It says so in its pong, and the gateway sends it another duplicate (:func:`duplicate_for`).
 """
 
 from __future__ import annotations
@@ -149,6 +150,22 @@ def hand_over(socket_path: str, process: Any) -> None:
         pipe.close()
 
 
+def duplicate_for(socket_path: str, daemon_pid: object) -> bytes | None:
+    """Windows: a duplicate of the held socket for *daemon_pid*, whose hand-over failed.
+
+    Only for the gatewayd this gateway started on *socket_path*. ``None`` for another, on
+    another platform (the spawn itself passes the socket there), or when it cannot be made.
+    """
+    held = _HELD.get(socket_path)
+    if not IS_WINDOWS or held is None or not held.daemon_pid or held.daemon_pid != daemon_pid:
+        return None
+    try:
+        return bytes(held.sock.share(held.daemon_pid))  # type: ignore[attr-defined,unused-ignore]
+    except OSError:
+        logger.warning("the HTTP listener cannot be handed to gatewayd again", exc_info=True)
+        return None
+
+
 def note_spawned(socket_path: str, daemon_pid: int) -> None:
     """Record that *daemon_pid* was spawned serving this gateway's socket."""
     held = _HELD.get(socket_path)
@@ -180,11 +197,28 @@ def adopt_handed(fd: int) -> Optional[socket.socket]:
     try:
         if IS_WINDOWS and fd == _STDIN:
             # To its end: the gateway closes the pipe behind the data, or by exiting.
-            sock = socket.fromshare(sys.stdin.buffer.read())  # type: ignore[attr-defined,unused-ignore]
-        else:
-            sock = socket.socket(fileno=fd)
+            return adopt_shared(sys.stdin.buffer.read())
+        sock = socket.socket(fileno=fd)
     except (OSError, ValueError):
         return None
+    return _checked(sock)
+
+
+def adopt_shared(data: bytes) -> Optional[socket.socket]:
+    """Windows: the listener *data* duplicates for this process, or ``None``; checked alike."""
+    try:
+        sock = _open_shared(data)
+    except (OSError, ValueError):
+        return None
+    return _checked(sock)
+
+
+def _open_shared(data: bytes) -> socket.socket:
+    return socket.fromshare(data)  # type: ignore[attr-defined,unused-ignore,no-any-return]
+
+
+def _checked(sock: socket.socket) -> Optional[socket.socket]:
+    """*sock* when it listens on loopback (:func:`adopt_handed`), else ``None``, closed."""
     try:
         try:
             listening = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)

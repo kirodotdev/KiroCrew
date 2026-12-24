@@ -21,6 +21,7 @@ lost but the memory.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextvars
 import functools
 import json
@@ -265,6 +266,23 @@ async def _ask(socket_path: str, frame: dict[str, Any]) -> Any:
     except OSError:
         pass
     return json.loads(raw.decode("utf-8")) if raw else {}
+
+
+async def send_listener_again(socket_path: str, daemon_pid: object) -> None:
+    """Send the front's listener to a daemon that says it has none (Windows).
+
+    The hand-over at its spawn failed, and the sessions that hold the front's URL wait on
+    that listener. One that does not take it is sent it again on its next pong.
+    """
+    data = await asyncio.to_thread(http_listener.duplicate_for, socket_path, daemon_pid)
+    if data is None:
+        return
+    frame = {"type": "http_listener", "share": base64.b64encode(data).decode("ascii")}
+    try:
+        answer = await asyncio.wait_for(_ask(socket_path, frame), _GRANT_TIMEOUT_SECS)
+    except (OSError, ValueError, asyncio.TimeoutError) as exc:
+        answer = type(exc).__name__
+    logger.warning("gatewayd had no HTTP listener; it was sent one: %s", answer)
 
 
 async def _grant(

@@ -60,7 +60,8 @@ spawns (which clears its inheritable flag), so no other OS user can bind the por
 the gateway lives, gatewayd restarts included, and a token is only honoured on a
 listener that has been ours since it was minted; a gatewayd handed none runs no front.
 On Windows the hand-over is a duplicate that opens in the new gatewayd only, written to
-its stdin. The bearer token is minted per session by the gateway and is not
+its stdin, or, when that failed, sent in an `http_listener` frame under the grant's own
+owner gate and checked the same way (SEL `mcp-gateway.http-listener`). The bearer token is minted per session by the gateway and is not
 the stub token; it is in no env, argv or file, and reaches gatewayd only in an
 `http_grant` frame whose peer must be the daemon's owning gateway, a narrower gate than
 the same-uid socket admits for other control frames. With the runtime fabric off,

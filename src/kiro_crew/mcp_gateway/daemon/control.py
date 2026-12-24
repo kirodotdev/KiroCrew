@@ -117,6 +117,11 @@ def _pong_payload() -> dict[str, Any]:
         # Its HTTP front holds the organization rule's gate (``http_rule``): a gateway
         # with the switch on replaces a daemon that does not name it.
         pong["front_rule"] = FRONT_RULE_VERSION
+        from kiro_crew.mcp_gateway import gatewayd_fabric
+
+        if gatewayd_fabric.front_missing():
+            # It was handed no listener: the gateway sends it one (``http_listener`` frame).
+            pong["front_missing"] = True
     return pong
 
 
@@ -1219,10 +1224,19 @@ async def _serve_control_frame(
     # process the kernel names as this daemon's owner, the gateway that minted
     # the token, not from any same-uid peer the socket admits. A runtime fabric
     # frame: off, none is a control frame, as on main.
-    if register.get("type") in ("http_grant", "http_revoke", "http_rule") and runtime_fabric_on():
-        from kiro_crew.mcp_gateway import http_front, http_rule, socketsec
+    fabric_frames = ("http_grant", "http_revoke", "http_rule", "http_listener")
+    if register.get("type") in fabric_frames and runtime_fabric_on():
+        from kiro_crew.mcp_gateway import gatewayd_fabric, http_front, http_rule, socketsec
 
         peer_pid = socketsec.get_peer_pid(writer)
+        if register["type"] == "http_listener":
+            # The front's listener, when the hand-over at the spawn failed.
+            taken = await gatewayd_fabric.take_listener(register, peer_pid, facade._OWNER_PID)
+            decision = "denied" if taken["type"] == "http-refused" else "allowed"
+            who, why = f"pid:{peer_pid}", str(taken.get("reason") or "")
+            facade._audit_front("mcp-gateway.http-listener", decision, who, why)
+            await _write_json_line(writer, taken)
+            return True
         if register["type"] == "http_rule":
             # It grants nothing, so no grant row is audited.
             ruled = http_rule.apply_rule(register, peer_pid, facade._OWNER_PID)

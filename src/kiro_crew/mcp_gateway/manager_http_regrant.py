@@ -36,9 +36,14 @@ async def reconcile_http_grants(self: GatewayManager, pong: dict) -> None:
     """
     if not runtime_fabric_on():
         return
-    from kiro_crew.mcp_gateway.http_session import regrant_after_restart  # noqa: PLC0415
+    from kiro_crew.mcp_gateway.http_session import (  # noqa: PLC0415
+        regrant_after_restart,
+        send_listener_again,
+    )
 
     try:
+        if pong.get("front_missing") is True:
+            await send_listener_again(str(self._spec.socket_path), pong.get("pid"))
         await regrant_after_restart(str(self._spec.socket_path), pong.get("pid"))
     except Exception:  # noqa: BLE001 - a failed re-grant is retried on the next pong
         logger.debug("mcp-gateway: http MCP re-grant failed", exc_info=True)
