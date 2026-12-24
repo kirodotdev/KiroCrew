@@ -33,7 +33,7 @@ linux_glibc = pytest.mark.skipif(
     platform.system() != "Linux" or platform.libc_ver()[0] != "glibc",
     reason="--bundle runs on glibc Linux only",
 )
-posix = pytest.mark.skipif(os.name == "nt", reason="cli.sh is POSIX only")
+posix = pytest.mark.skipif(os.name == "nt", reason="installer and shadow venv require POSIX")
 
 
 # ── cli.sh ───────────────────────────────────────────────────────────────────
@@ -56,6 +56,7 @@ def _run(tmp_path: Path, key, *args: str, marker: str = "", feed: dict[str, byte
     log = tmp_path / "urls"
     log.touch()
     shim = f'curl() {{ for _u in "$@"; do case "$_u" in http*) echo "$_u" >> "{log}" ;; esac; done; command curl "$@"; }}\n'
+    shim += "df() { printf '%s\\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' 'disk 8388608 0 8388608 0% /'; }\n"
     script.write_text(text.replace("set -eu\n", "set -eu\n" + shim, 1), encoding="utf-8")
     result, _curl, installed = signing._run_installer(script, root, cdn, *args)
     urls = [u.removeprefix(signing.CDN_BASE) for u in log.read_text(encoding="utf-8").splitlines()]
@@ -293,6 +294,7 @@ def test_an_extra_the_bundle_does_not_hold_is_named(tmp_path: Path, monkeypatch)
         _pip_arguments(tmp_path, monkeypatch, ("feishu",))
 
 
+@posix
 def test_an_offline_build_runs_one_pip_command_and_no_other(tmp_path: Path, monkeypatch) -> None:
     seen = _stub_children(monkeypatch)
     offline = ["--isolated", "install", "--no-index", "-r", "lock"]
@@ -303,6 +305,13 @@ def test_an_offline_build_runs_one_pip_command_and_no_other(tmp_path: Path, monk
     assert pip == [offline]
 
 
+def test_bundle_requires_a_trusted_env_binary(monkeypatch) -> None:
+    monkeypatch.setattr(bundle, "trusted_system_bin", lambda name: None)
+    with pytest.raises(wheel_engine.WheelUpdateError, match="trusted system directory"):
+        bundle.pip_env_prefix()
+
+
+@posix
 def test_only_the_bundle_pip_child_disables_config_files(tmp_path: Path, monkeypatch) -> None:
     seen = _stub_children(monkeypatch)
     shadow = tmp_path / "crew-venv-9.9.9"
@@ -311,7 +320,7 @@ def test_only_the_bundle_pip_child_disables_config_files(tmp_path: Path, monkeyp
     venv, pip = (argv for argv, _kw in seen)
     assert f"PIP_CONFIG_FILE={os.devnull}" not in venv
     assert pip == [
-        "/usr/bin/env",
+        bundle.trusted_system_bin("env"),
         f"PIP_CONFIG_FILE={os.devnull}",
         str(shadow / "bin/python3"),
         "-I",

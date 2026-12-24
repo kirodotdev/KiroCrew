@@ -276,7 +276,7 @@ def test_no_release_workflow_can_reach_the_bundle_lane() -> None:
             assert "cli-bundle" not in str(job.get("uses", "")), f"{path.name}:{name}"
     lane = _yaml(PUBLISH)
     assert lane["concurrency"]["group"] == "publish-cli-bundle"
-    assert not {"workflow_call", "workflow_run", "push", "release"} & set(lane[True])
+    assert set(lane[True]) == {"schedule", "workflow_dispatch"}
 
 
 def test_only_the_publish_job_can_sign_or_upload() -> None:
@@ -289,9 +289,12 @@ def test_only_the_publish_job_can_sign_or_upload() -> None:
     publish = lane["jobs"]["publish"]
     assert publish["environment"] == "prod"
     assert publish["runs-on"] == "ubuntu-latest", "release publishers wait on the runner group"
-    allowed = {"contents": "read", "id-token": "write", "attestations": "write"}
-    assert publish["permissions"].items() <= allowed.items(), "no wider grant than it needs"
-    assert {"resolve", "build"} <= set(publish["needs"])
+    assert publish["permissions"] == {
+        "contents": "read",
+        "id-token": "write",
+        "attestations": "write",
+    }
+    assert set(publish["needs"]) == {"resolve", "build"}
     names = [step.get("name") for step in publish["steps"]]
     check = names.index("Check every bundle and write the payloads to sign")
     assert (
@@ -331,7 +334,7 @@ def test_the_build_reads_only_a_plain_notices_file(tmp_path: Path, kind: str) ->
 
 def test_both_cpu_types_are_gated_before_a_sha256_is_reported() -> None:
     job = _yaml(BUILD)["jobs"]["build"]
-    assert {"x86_64", "aarch64"} <= {leg["arch"] for leg in job["strategy"]["matrix"]["include"]}
+    assert {leg["arch"] for leg in job["strategy"]["matrix"]["include"]} == {"x86_64", "aarch64"}
     names = [step.get("name") for step in job["steps"]]
     gate = names.index("Gate - install from the bundle with the network off")
     assert gate < names.index("Record the sha256 of the gated bundle")

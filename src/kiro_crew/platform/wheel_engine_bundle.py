@@ -13,6 +13,7 @@ Python too. Until then pip refuses the build and the old version keeps running.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import tarfile
@@ -28,6 +29,7 @@ from kiro_crew.platform.wheel_engine_contract import (
 )
 from kiro_crew.platform.wheel_engine_extras import MEMORY_INDEX_EXTRA
 from kiro_crew.platform.wheel_engine_transfer import _download_to_file
+from kiro_crew.platform_compat import trusted_system_bin
 
 BUNDLE_SCHEMA = "kirocrew-cli-bundle-manifest-v1"
 #: The signed fields a bundle manifest has beside the CLI manifest's.
@@ -88,6 +90,13 @@ def _refuse_other_extras(extras: tuple[str, ...], lock: Path) -> None:
                 f"{', '.join(lacking)}. Uninstall {', '.join(lacking)} from the running install "
                 "to update without it"
             )
+
+
+def pip_env_prefix() -> list[str]:
+    env = trusted_system_bin("env")
+    if env is None:
+        raise WheelUpdateError("bundle update requires env in a trusted system directory")
+    return [env, f"PIP_CONFIG_FILE={os.devnull}"]
 
 
 def pip_arguments(
