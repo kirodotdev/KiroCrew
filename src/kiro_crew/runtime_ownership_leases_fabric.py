@@ -302,9 +302,11 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         self._spare_kills: set[asyncio.Task[None]] = set()
         #: The next look at the host's memory while a spare is kept (``runtime_spare``).
         self.spare_watch: asyncio.Task[None] | None = None
-        #: Session key -> the reap of the dead-but-alive runtime it was on
+        #: Session key -> the reaps of the dead-but-alive runtimes it was on
         #: (:meth:`_reap_dead`), which its next placement waits for.
-        self._reaping: dict[str, asyncio.Task[None]] = {}
+        self._reaping: dict[str, set[asyncio.Task[None]]] = {}
+        #: Every reap that runs: the loop itself holds a task only weakly.
+        self._reaps: set[asyncio.Task[None]] = set()
         #: The budget reading the last background floor founding went at (:meth:`_price_founding`).
         self._floor_at: float | None = None
         #: The reading *overdue* starts last founded at, and how many did.
@@ -1222,13 +1224,17 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         except RuntimeError:
             return
         task = loop.create_task(self._reap(runtime, process))
+        self._reaps.add(task)
         for session_key in session_keys:
-            self._reaping[session_key] = task
+            self._reaping.setdefault(session_key, set()).add(task)
 
         def _done(finished: asyncio.Task[None]) -> None:
+            self._reaps.discard(finished)
             for session_key in session_keys:
-                if self._reaping.get(session_key) is finished:
-                    del self._reaping[session_key]
+                reaps = self._reaping.get(session_key, set())
+                reaps.discard(finished)
+                if not reaps:
+                    self._reaping.pop(session_key, None)
 
         task.add_done_callback(_done)
 
@@ -1261,14 +1267,14 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             )
 
     async def _await_reap(self, session_key: str) -> None:
-        """Wait for the reap of the dead runtime *session_key* was on, if one runs."""
-        task = self._reaping.get(session_key)
-        if task is None or task.done():
+        """Wait for the reap of every dead runtime *session_key* was on, if one runs."""
+        reaps = {task for task in self._reaping.get(session_key, ()) if not task.done()}
+        if not reaps:
             return
-        try:
-            await asyncio.wait_for(asyncio.shield(task), REAP_BOUND_SECS)
-        except (asyncio.TimeoutError, Exception):  # noqa: BLE001 - placement goes on
-            logger.debug("runtime_ownership: reap wait ended without a reap", exc_info=True)
+        with cron_wake_fabric.waiting():
+            _ended, left = await asyncio.wait(reaps, timeout=REAP_BOUND_SECS)
+        if left:  # placement goes on
+            logger.debug("runtime_ownership: reap wait ended without a reap")
 
 
 #: The gateway's one runtime ownership table. A module-level singleton because

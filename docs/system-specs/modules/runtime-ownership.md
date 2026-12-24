@@ -1113,8 +1113,8 @@ and the live engine kept owning its sessions: the next engine asked to load one
 refused it ("This session is loaded in another program"). So the drop starts a reap
 (`_reap_dead`): `runtime.kill` through the kill gate, asked again each second while a
 tenant refuses it, for at most `REAP_BOUND_SECS` (15 s). Every session key that was on
-the runtime waits for that reap at the top of its next `acquire` (`_await_reap`),
-after the dead entry is dropped and before any placement.
+the runtime waits for that reap, and for each other one when two of its runtimes died
+together, at the top of its next `acquire` (`_await_reap`), after the dead entry is dropped and before any placement.
 
 ### Kill paths outside the runtime gate
 
