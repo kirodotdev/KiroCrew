@@ -69,14 +69,17 @@ describe('MemoryDocCard sends the loaded text as the base of its Save', () => {
     await waitFor(() => expect(card.write).toHaveBeenLastCalledWith('second edit', undefined, 'first edit\n- their line\n'))
   })
 
-  it('sends its Save while the browser reports itself offline', async () => {
+  it('saves and reads back while the browser reports itself offline', async () => {
     const card = mount('loaded text')
     await card.ready()
     onlineManager.setOnline(false)
     try {
       card.type('offline edit')
+      // The read after the Save runs too, so the next draft starts from the stored text.
+      card.read.mockResolvedValue({ content: 'offline edit\n' })
       await card.save()
       await waitFor(() => expect(card.write).toHaveBeenCalledWith('offline edit', undefined, 'loaded text'))
+      await waitFor(() => expect(card.box()).toHaveValue('offline edit\n'))
     } finally {
       onlineManager.setOnline(true)
     }

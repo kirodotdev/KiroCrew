@@ -43,6 +43,8 @@ export default function MemoryDocCard({ docKey, store, title, info, rows, mono, 
     // The backend has the final CAS guard, but this keeps a remounted editor from
     // offering an action while its source may already require masking.
     refetchOnMount: 'always',
+    // As the Save below: the gateway is usually on loopback, whatever the browser says.
+    networkMode: 'always',
   })
   /** The user's in-progress body, or null when they have not typed since the last
    *  load. Null rather than "equal to the server copy" so a background refetch
@@ -70,7 +72,7 @@ export default function MemoryDocCard({ docKey, store, title, info, rows, mono, 
 
   const save = useMutation({
     // The gateway is usually on loopback: a browser that reports itself offline must
-    // not park the Save, or the box would stay read-only with nothing in flight.
+    // not park the Save or its confirming read, or the card would sit on a stale base.
     networkMode: 'always',
     mutationFn: ({ content, base }: { content: string; base: string | undefined }) => write(content, store || undefined, base),
     onSuccess: (_result, { content: saved }) => {
