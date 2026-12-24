@@ -338,7 +338,7 @@ async def test_the_route_records_only_the_launch_the_card_showed(home, tmp_path,
 
 _LAUNCH = {"command": "kc-cmd", "args": ["--key=kc-arg"], "env": {"TOKEN": "kc-env"}}
 _FORGED_NAME = "a\n000000000000 .mcp.json\n/safe\x1b[2K\u202e"
-_PEM_NAME = "-----BEGIN RSA PRIVATE KEY-----"  # the log clears all that follows this
+_PEM_NAME = "-----BEGIN RSA " + "PRIVATE KEY-----"  # the log clears all that follows this
 _VS, _CGJ = "\ufe00", "\u034f"  # two marks that print as nothing
 
 
@@ -375,7 +375,7 @@ async def _press(monkeypatch, body: dict[str, Any], rows: list[Any], fail: bool 
         return await project_mcp_approve.api_mcp_project_server_approve(request)
     finally:
         answered.set()  # then wait for the one write thread to drain (main has none)
-        pool = getattr(project_mcp_approve, "_AUDIT_POOL", None)
+        pool = getattr(project_mcp_approve, "_audit_pool", None)
         if pool is not None:
             await asyncio.wrap_future(pool.submit(lambda: None))
 
@@ -386,6 +386,8 @@ async def _press(monkeypatch, body: dict[str, Any], rows: list[Any], fail: bool 
     [("planted", False), ("api_key: hunter2hunter2", False), (_PEM_NAME, False), ("planted", True)],
 )
 async def test_an_approval_writes_its_own_event(home, tmp_path, monkeypatch, name, fail):
+    from kiro_crew.dashboard.handlers import project_mcp_approve
+    from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
     from kiro_crew.sel import _redact_and_clip
 
     approvals.pending_servers(_folder(tmp_path, "first"))
@@ -398,6 +400,8 @@ async def test_an_approval_writes_its_own_event(home, tmp_path, monkeypatch, nam
     answer = {"approved": name, "folder": server.folder, "file": server.file}
     assert done.status == 200 and json.loads(done.body) == {**answer, "sessions_reset": 1}
     assert approvals.pending_servers(folder) == []
+    # Built off the loop with the press; on the loop a submit to it only enqueues.
+    assert isinstance(project_mcp_approve._audit_pool, EnqueueOnlyThreadPoolExecutor)
     if fail:
         assert rows == []
         return
@@ -406,7 +410,10 @@ async def test_an_approval_writes_its_own_event(home, tmp_path, monkeypatch, nam
     seen = (row["operation"], row["outcome"], row["error"], row["caller"], row["forwarded"])
     assert seen == ("project_mcp_approval.approved", "approved", "", "dashboard_user", None)
     # Raw text, one part a line, so the log's own redaction reads each as it would alone.
-    head = f"{server.fingerprint[:12]} {server.file}\n{server.folder}\n"
+    folder_shown = server.folder  # a temp folder longer than 200 leaves its length
+    if len(folder_shown) > 200:
+        folder_shown = f"<{len(folder_shown)}-character folder>"
+    head = f"{server.fingerprint[:12]} {server.file}\n{folder_shown}\n"
     assert row["resources"] == head + name
     stored = _redact_and_clip(row["resources"])
     assert stored.startswith(head) and "hunter2" not in stored

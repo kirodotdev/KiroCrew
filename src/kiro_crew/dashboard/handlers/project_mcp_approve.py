@@ -21,14 +21,16 @@ import asyncio
 import logging
 import os
 import string
-from concurrent.futures import ThreadPoolExecutor
+import threading
 
 from aiohttp import web
 
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.project_mcp_approvals import (
     MAX_FOLDER_CHARS,
     MAX_SERVER_NAME_CHARS,
     ApprovalStale,
+    ProjectServer,
     RecordFull,
     RecordUnreadable,
     approve,
@@ -39,8 +41,10 @@ from kiro_crew.terminal_safe import reads_as_written
 logger = logging.getLogger(__name__)
 
 #: The event write's own thread, so a slow log never holds a worker ``approve`` needs.
+#: Built by :func:`_approve_off_loop`: building starts threads, a ``submit`` only enqueues.
 #: shortcut: its queue has no bound, bound it if a press can ever come from a script.
-_AUDIT_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="project-mcp-audit")
+_audit_pool: EnqueueOnlyThreadPoolExecutor | None = None
+_audit_pool_lock = threading.Lock()
 #: The longest server name or folder the event shows.
 _AUDIT_TEXT_CHARS = 200
 
@@ -55,6 +59,18 @@ _HEX = frozenset(string.digits + "abcdef")
 
 def _refuse(status: int, code: str, message: str) -> web.Response:
     return web.json_response({"error": message, "code": code}, status=status)
+
+
+def _approve_off_loop(folder: str, file: str, server: str, expected: str) -> ProjectServer:
+    """:func:`approve`, on a worker thread, once the event write's thread exists."""
+    global _audit_pool
+    try:
+        with _audit_pool_lock:
+            if _audit_pool is None:
+                _audit_pool = EnqueueOnlyThreadPoolExecutor(1, "mc-mcp-audit")
+    except Exception:  # noqa: BLE001 - an audit failure must not break the request
+        logger.debug("could not start the project MCP approval event thread", exc_info=True)
+    return approve(folder, file, server, expected)
 
 
 def _shown(text: str, what: str) -> str:
@@ -107,7 +123,8 @@ def _audit(request: web.Request, code: str, server: str, sha: str, file: str, fo
             except Exception:  # noqa: BLE001 - an audit failure must not break the request
                 logger.debug("could not write the project MCP approval event", exc_info=True)
 
-        _AUDIT_POOL.submit(write)
+        if _audit_pool is not None:
+            _audit_pool.submit(write)
     except Exception:  # noqa: BLE001 - an audit failure must not break the request
         logger.debug("could not queue the project MCP approval event", exc_info=True)
 
@@ -136,7 +153,7 @@ async def api_mcp_project_server_approve(request: web.Request) -> web.Response:
     if not isinstance(expected, str) or not _is_fingerprint(expected):
         return _refuse(400, "invalid_param", "'fingerprint' must be a sha256 digest")
     try:
-        done = await asyncio.to_thread(approve, folder, file, server, expected)
+        done = await asyncio.to_thread(_approve_off_loop, folder, file, server, expected)
     except ApprovalStale:
         _audit(request, "changed", server, expected, file, folder)
         return _refuse(
