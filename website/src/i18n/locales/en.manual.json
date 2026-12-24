@@ -10411,7 +10411,7 @@
         "feature_credential_redaction_description": "Masks AWS keys, private keys and provider tokens in everything the agent outputs, including base64-encoded copies.",
         "feature_csrf": "CSRF Protection",
         "feature_csrf_description": "Refuses changes and live connections that come from another site.",
-        "feature_denied_commands_description": "Blocks shell commands that match rules for destructive or credential-stealing actions. You can change the rules below.",
+        "feature_denied_commands_description": "Blocks shell commands that match rules for destructive or credential-stealing actions.",
         "feature_enterprise_grid": "Enterprise Grid Validation",
         "feature_enterprise_grid_description": "Helps stop data from going to personal or outside Slack workspaces.",
         "feature_mcp_validation": "MCP Input Validation",

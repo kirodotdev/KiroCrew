@@ -18542,7 +18542,7 @@
         "feature_credential_redaction_description": "एजेंट जो कुछ भी आउटपुट करता है, उसमें AWS की, प्राइवेट की और प्रोवाइडर टोकन छिपाता है, base64-एन्कोडेड कॉपी भी।",
         "feature_csrf": "CSRF सुरक्षा",
         "feature_csrf_description": "किसी दूसरी साइट से आने वाले बदलाव और लाइव कनेक्शन अस्वीकार करता है।",
-        "feature_denied_commands_description": "विनाशकारी या क्रेडेंशियल चुराने वाली कार्रवाइयों के नियमों से मेल खाने वाले शेल कमांड रोकता है। तुम नियम नीचे बदल सकते हो।",
+        "feature_denied_commands_description": "विनाशकारी या क्रेडेंशियल चुराने वाली कार्रवाइयों के नियमों से मेल खाने वाले शेल कमांड रोकता है।",
         "feature_enterprise_grid": "Enterprise Grid जाँच",
         "feature_enterprise_grid_description": "डेटा को निजी या बाहरी Slack वर्कस्पेस में जाने से रोकने में मदद करता है।",
         "feature_mcp_validation": "MCP इनपुट जाँच",

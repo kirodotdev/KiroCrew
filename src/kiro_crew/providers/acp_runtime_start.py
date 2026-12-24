@@ -31,7 +31,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import turn_timing
 from kiro_crew.acp import kiro_signin_hold
@@ -48,6 +48,7 @@ from kiro_crew.acp.mcp_session_report import (
     sanitize_sink_text,
     servers_exposing_no_tools,
 )
+from kiro_crew.acp.no_model_provider import AcpModelListRefused
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
 from kiro_crew.acp.runtime_session_create import _add_start_phase
 from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -328,6 +329,9 @@ async def _start_kiro_runtime(self: AcpProvider) -> None:
             kiro_signin_hold.note_signed_in(backend)
     except AcpAuthRequired:
         outcome = "auth_required"
+        raise
+    except AcpModelListRefused as exc:
+        outcome = exc.startup_outcome
         raise
     except asyncio.CancelledError as exc:
         # Stop, a closed chat or a reset is "cancelled", a caller's expired
@@ -1388,11 +1392,7 @@ async def _start_kiro_runtime_impl(
         # A live reload re-sends exactly the policy this SID stated.
         self.kas_memory_mode = handle.kas_memory_mode
         if share is not None and runtime_fabric_on():
-            from kiro_crew.runtime_ownership import table
-            from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
-
-            # This session is up: its shared process may take the next start.
-            cast(FabricRuntimeOwnership, table()).mark_started(share.lease)
+            chat_share_fabric.mark_started(share)
         # Replace the placeholder AcpClient with the real AcpSessionProvider
         provider = AcpSessionProvider(
             handle,

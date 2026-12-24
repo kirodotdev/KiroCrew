@@ -18542,7 +18542,7 @@
         "feature_credential_redaction_description": "এজেন্ট যা কিছু আউটপুট করে, তাতে AWS কি, প্রাইভেট কি আর প্রোভাইডার টোকেন লুকায়, base64-এনকোড করা কপিও।",
         "feature_csrf": "CSRF সুরক্ষা",
         "feature_csrf_description": "অন্য সাইট থেকে আসা পরিবর্তন ও লাইভ সংযোগ প্রত্যাখ্যান করে।",
-        "feature_denied_commands_description": "ধ্বংসাত্মক বা ক্রেডেনশিয়াল চুরির কাজের নিয়মের সঙ্গে মেলে এমন শেল কমান্ড আটকায়। তুমি নিচে নিয়মগুলো বদলাতে পারো।",
+        "feature_denied_commands_description": "ধ্বংসাত্মক বা ক্রেডেনশিয়াল চুরির কাজের নিয়মের সঙ্গে মেলে এমন শেল কমান্ড আটকায়।",
         "feature_enterprise_grid": "Enterprise Grid যাচাই",
         "feature_enterprise_grid_description": "ব্যক্তিগত বা বাইরের Slack ওয়ার্কস্পেসে ডেটা যাওয়া আটকাতে সাহায্য করে।",
         "feature_mcp_validation": "MCP ইনপুট যাচাই",

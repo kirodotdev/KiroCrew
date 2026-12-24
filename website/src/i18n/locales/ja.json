@@ -18076,7 +18076,7 @@
         "feature_credential_redaction_description": "エージェントが出力するすべての内容で、AWS キー、秘密鍵、プロバイダーのトークンを隠します。base64 でエンコードしたコピーも対象です。",
         "feature_csrf": "CSRF保護",
         "feature_csrf_description": "別のサイトから来た変更とライブ接続を拒否します。",
-        "feature_denied_commands_description": "破壊的な操作や認証情報を盗む操作のルールに一致するシェルコマンドをブロックします。ルールは下で変更できます。",
+        "feature_denied_commands_description": "破壊的な操作や認証情報を盗む操作のルールに一致するシェルコマンドをブロックします。",
         "feature_enterprise_grid": "エンタープライズグリッド検証",
         "feature_enterprise_grid_description": "個人用や外部の Slack ワークスペースにデータが送られるのを防ぐ助けになります。",
         "feature_mcp_validation": "MCP 入力検証",

@@ -281,9 +281,9 @@ def _waiting_work(slot: Any) -> bool:
     """Whether *slot*'s queue holds an entry a drain may start: an unsent restored
     card waits for its person and never runs on its own, so it holds nothing; a
     parked send the startup drain accepted does hold it."""
-    from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
+    from kiro_crew.dashboard.slot_queue_repository import holds_sendable_entry
 
-    return any(not is_held_queue_entry(item) for item in slot._queue)
+    return holds_sendable_entry(slot._queue)
 
 
 def _yolo_holds(slot: Any) -> bool:

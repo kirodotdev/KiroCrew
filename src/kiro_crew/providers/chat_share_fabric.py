@@ -928,6 +928,11 @@ def prejoined_placement(held: Any) -> Any:
     return held if isinstance(held, ChatSharePlacement) else None
 
 
+def mark_started(share: Any) -> None:
+    """The session of *share* is up: its shared process may take the next start."""
+    cast(FabricRuntimeOwnership, runtime_ownership.table()).mark_started(share.lease)
+
+
 def carry_refusal(provider: AcpProvider, runtime: AcpRuntime) -> None:
     """Hand *runtime*, a start's own process, the refusal that kept it from sharing, so
     its launch is judged by main's limits (``acp.launch_fabric``, ``limits_off.arriving``)."""

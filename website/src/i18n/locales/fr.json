@@ -19008,7 +19008,7 @@
         "feature_credential_redaction_description": "Masque les clés AWS, les clés privées et les jetons de fournisseurs dans tout ce que l’agent produit, y compris les copies encodées en base64.",
         "feature_csrf": "Protection CSRF",
         "feature_csrf_description": "Refuse les modifications et connexions en direct venant d'un autre site.",
-        "feature_denied_commands_description": "Bloque les commandes shell qui correspondent à des règles d’actions destructrices ou de vol d’identifiants. Tu peux modifier les règles ci-dessous.",
+        "feature_denied_commands_description": "Bloque les commandes shell qui correspondent à des règles d’actions destructrices ou de vol d’identifiants.",
         "feature_enterprise_grid": "Validation Enterprise Grid",
         "feature_enterprise_grid_description": "Aide à empêcher les données d’aller vers des espaces de travail Slack personnels ou externes.",
         "feature_mcp_validation": "Validation des entrées MCP",

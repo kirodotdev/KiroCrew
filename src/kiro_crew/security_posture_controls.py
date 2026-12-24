@@ -438,10 +438,10 @@ _CONTROLS: tuple[PostureControl, ...] = (
         unit="built-in rules",
         summary=(
             "Destructive and credential-exfiltrating shell operations the PreToolUse "
-            "gate can block. Every built-in rule ships off; the owner turns each on "
-            "below, and policy-pinned rules cannot be turned off. The count is the "
-            "SHIPPED catalogue -- the set actually enforced is the rules turned on, "
-            "pinned or floor-enforced, so it is usually smaller."
+            "gate can block. Every built-in rule ships off, and policy-pinned rules "
+            "cannot be turned off. The count is the SHIPPED catalogue. Only the rules "
+            "turned on, pinned or floor-enforced are enforced, and that set is usually "
+            "smaller."
         ),
         source="src/kiro_crew/security/denied_rules_catalog.py",
         items_fn=_denied_command_items,
@@ -454,7 +454,7 @@ _CONTROLS: tuple[PostureControl, ...] = (
             "Deletion, exfiltration, and pipe-to-interpreter shapes. Advisory: these "
             "are surfaced by the `kirocrew security audit` history scan, NOT blocked at the "
             "PreToolUse gate — the gate enforces the narrower denied-command rules "
-            "and exfiltration checks above."
+            "and exfiltration checks."
         ),
         source="src/kiro_crew/security/denied_rules.py",
         items_fn=_suspicious_pattern_items,
@@ -480,9 +480,8 @@ _CONTROLS: tuple[PostureControl, ...] = (
         unit="output paths",
         summary=(
             "Every boundary where agent output reaches a human or an external "
-            "service runs a redaction pass first while credential redaction is on "
-            "(Settings → Security → Redaction). Most run both scanners; the few "
-            "that run only one say so on their own row."
+            "service runs a redaction pass first while credential redaction is on. "
+            "Most run both scanners; the few that run only one say so on their own row."
         ),
         source="src/kiro_crew/security_posture.py",
         items_fn=_redaction_sink_items,
