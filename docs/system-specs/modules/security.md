@@ -328,10 +328,53 @@ parents guarded against rename. The Linux launcher seals a name that exists, so
 `sandbox_seals._materialize_kiro_hooks_dirs` creates an absent default directory
 (0o700, under a parent that exists) before the spawn, and keeps a dangling link there,
 creating its absent target the same way when the target's folder exists (no parents
-are made); like the MCP registry's, that step never refuses a spawn. Reads are
+are made). The configured folder below, unless it is also a default spelling, is
+created with its missing parents through the shared pinned walk
+(`pinned_fs_primitives.pin_parent` with `traverse_only`, then
+`pinned_fs_dirs.create_and_open_dir_at` per name), which walks the existing parent from `/` through no-follow directory descriptors (`O_PATH`
+where the platform has it, so an execute-only folder such as a 0711 `/home` can be
+passed) and creates each missing component relative to its pinned parent, so a parent
+replaced with a link after validation is never followed. It is walked as the reader
+resolved it, never resolved again, never created by pathname and never followed through
+a link it became after it was read: a walk that cannot be done that way (no such
+descriptors, or a folder the user may pass but not read where `O_PATH` is missing, as on
+macOS) leaves it uncreated for that spawn, with a warning.
+Like the MCP registry's, that step never refuses a spawn. Reads are
 unchanged, and Kiro Crew writes no file there. These targets are not part of the
 agents targets, so the delegated-workspace guard (``sandbox_delegation``) refuses no
-new workspace. The seal covers the folder's names, not what a link there points to, and
+new workspace. When `agent.kiro_hooks_dir` names another folder that Kiro Crew accepts
+(`agent.resolved_kiro_hooks_dir`), the readers read that folder instead, so it gets the
+same treatment: `sandbox_seals._configured_kiro_hooks_dirs` adds the setting as written
+and the folder it resolves to, both launchers seal it with the project MCP files
+(`PlanHost.project_mcp_targets`, after any operator write exception, so it never refuses
+an exception that holds it) and an absent one is created the same way, from the one reading
+of the setting that launch seals, the Windows mask names
+it among its `kiro_cli` folders (`sandbox_windows._kiro_cli_folders`), so a project that is or
+sits in it is refused as the default folder is. A project or a write folder that holds the
+configured hooks folder starts, as one holding another Kiro folder does: the write folder's walk
+labels the configured folder (the plan's `kiro_hooks`) and everything in it read-only to the harness
+instead of writable (`Mask._write_label`, the `EXPOSE` label, raised to keep whatever an entry's
+own label already denies Low, `read_only_keeping`), so a Low process cannot write a hook
+there. An absent configured folder is created before any label is written
+(`Mask._make_kiro_hooks`), as on Linux and macOS, so the harness cannot create it later with its
+write folder's writable label. Like the no-follow walk there, it is made one folder at a time inside
+a held folder that sits where it is named, so a link put at a missing name is never entered and
+nothing is made through it; the label walk holds the hooks folder the same way first. A session whose write folders do not hold it labels it the same way at start
+(`Mask.label_kiro_hooks`), so hooks an earlier session in the holding project left writable are
+read-only to every later harness; a file there with a second name keeps its label, as in a write
+folder. Its own name still sits in a Low folder, so the harness can rename or replace the folder
+through its parent (a known limit, the same as main's default hooks folder in a project). A name
+stays put only when it and every folder above it keep Low out (`Mask._ceiling_held`'s reason), which
+is why a write folder holding a governance policy file is refused; only a refusal would close this
+one too, and a project start is never refused for it. A folder that only
+holds another Kiro folder (the default hooks, agents or settings folder, or a `KIRO_HOME`) still
+labels that folder writable, the known limit `project_refusal` states; when the reader's
+sensitive-path check stalls, the seal seals it anyway if the reader's other rules pass
+(`kiro_hooks.kiro_hooks_dir_within_path_rules`), and `paths._configured_kiro_hooks_targets` puts it on the file-tool write tier,
+read from `config.json` at each check, both as written and as the folder it resolves to. Those
+comparisons, and the fence's match of a write against the folder, go by `config.paths.at_or_under`: a
+spelling that differs only in case or Unicode form (NFKC, then case-folded) is asked of the disk, so
+it is the same folder on a volume that ignores the difference and another folder on one that keeps it. A setting Kiro Crew rejects adds no seal or configured-folder fence; besides one outside `$HOME` or sensitive, that is one that equals or holds `~/.kiro`, the data home or `KIRO_HOME` (`config.paths.kiro_state_roots`), one that is, holds or sits inside the agent scratch root (`agent_scratch.scratch_root`; the fence reads it with no filesystem I/O, `config.paths.pinned_scratch_root_override`, so a check never waits on validating a share, and while a set `KIROCREW_SCRATCH_ROOT` is not yet validated in its process the root is unknown and the fence excuses no setting for sitting in it), one that names something other than a folder (the fence asks the resolver child, `_child_realpath.non_folders`; an absent folder is still accepted), one whose text contains a `..` path segment or one whose text cannot be encoded for filesystem lookup. The readers then use the default `~/.kiro/hooks` folder and log a warning; the fix for `..` is to write the path without it. An accepted setting that is a link to a default folder is still pinned. The configured folder's hooks' links and hard links are not walked by the seal (a known limit). The seal is fixed when a runtime launches while the readers and the fence read the setting at each turn, so a running runtime whose setting changes reads hooks from a folder its sandbox does not seal until it is relaunched (a known limit; the user doc says to start a new chat); the rest of this paragraph covers the default folders. The seal covers the folder's names, not what a link there points to, and
 kiro-cli follows a link when it loads a hook, and a hook's command runs a script by any
 name under the folder, through a folder link too (`hooks/lib -> ~/dotfiles/lib`). So the
 hooks folders take the run-later folders' folder-link walk (`sandbox_run_later.link_folder_walk`):
