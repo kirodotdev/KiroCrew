@@ -546,3 +546,34 @@ def test_a_restored_session_that_becomes_a_teammates_publishes_its_row(
     state.push_slots_update.reset_mock()
     asyncio.run(count_restored_workers(state))
     assert state.push_slots_update.call_count == 0
+
+
+def test_two_overlapping_restart_scans_send_the_rows_once(crewmate, monkeypatch):  # noqa: F811
+    """A session verb's scan and the restore's both read one restored slot at once."""
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from kiro_crew.dashboard import state as state_facade
+    from kiro_crew.dashboard.state import count_restored_workers
+
+    state, caller, _execution = crewmate
+    restored = state.get_or_create_slot("chat-restored-twice", agent="kirocrew")
+    restored._created_by = caller.key
+    restored.memory_store = caller.memory_store
+    both_reading = threading.Barrier(2, timeout=30)
+
+    def read_once_both_scans_selected_the_slot(_key):
+        both_reading.wait()
+        return SimpleNamespace(member_id=None)
+
+    monkeypatch.setattr(
+        state_facade, "read_worker_execution", read_once_both_scans_selected_the_slot
+    )
+    state.push_slots_update = MagicMock()
+
+    async def _both() -> None:
+        await asyncio.gather(count_restored_workers(state), count_restored_workers(state))
+
+    asyncio.run(_both())
+    assert state.push_slots_update.call_count == 1

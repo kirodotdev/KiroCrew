@@ -269,10 +269,13 @@ async def count_restored_workers(state: "DashboardState") -> None:
     for key, slot, execution in records:
         if execution is None or open_now.get(key) is not slot:
             continue
+        # Read before the record applies: another scan that read the same slot while
+        # this one awaited already made it a session and sent its row.
+        was_session = is_teammate_session(slot)
         _RECORDS_READ.add(_slot_part(key))
         if not crewmate_worker_member_id(key) and not note_worker_session(key, execution):
             note_bot_session(key, execution)
-        became_session = became_session or is_teammate_session(slot)
+        became_session = became_session or (not was_session and is_teammate_session(slot))
     if became_session:
         # Its row went out while the record was unread (``teammate_session`` false):
         # send the rows again so a teammate's controls follow the session it now is.
