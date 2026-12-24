@@ -104,6 +104,9 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
   // Every script waits to be turned on or to be restored: a press could start none, and
   // each row or notice says why.
   const allOff = sources.every((source) => source.off || source.changed)
+  // Turning one on helps only when an intact script is off; a changed one needs the
+  // page applied again, which its own notice says.
+  const canTurnOn = sources.some((source) => source.off && !source.changed)
   return (
     <div className="flex flex-col gap-1 px-3 py-1.5 text-xs text-[var(--muted)] border-b border-[var(--border)]" data-testid="dashboard-refresh-bar">
       {/* The ages and the one Refresh button share a row; each notice below has its
@@ -124,7 +127,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
       <span className="ml-auto" />
       {owner && waitS > 0 && <span aria-live="polite">{t('pages.membersPage.dashboardRefresh.too_soon', { seconds: waitS })}</span>}
       {/* A greyed button says why: every refresh waits to be turned on or restored. */}
-      {owner && allOff && waitS === 0 && <span data-testid="dashboard-refresh-all-off">{t('pages.membersPage.dashboardRefresh.all_off')}</span>}
+      {owner && allOff && canTurnOn && waitS === 0 && <span data-testid="dashboard-refresh-all-off">{t('pages.membersPage.dashboardRefresh.all_off')}</span>}
       {owner && (
         <Btn type="button" disabled={allOff || waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
           {t('pages.membersPage.dashboardRefresh.button')}

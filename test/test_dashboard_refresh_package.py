@@ -137,6 +137,21 @@ def test_a_utf8_coding_line_is_accepted(head: str):
     assert stored["refresh"][0]["script"] == script
 
 
+@pytest.mark.parametrize(
+    "script",
+    [
+        # The runner calls the LAST binding: a generator that never runs its body.
+        "def refresh(ctx):\n    pass\ndef refresh(ctx):\n    yield 1\n",
+        "def refresh(ctx):\n    pass\nrefresh = print\n",
+        "def refresh(ctx):\n    pass\nfrom os import system as refresh\n",
+        "def refresh(ctx):\n    pass\nclass refresh:\n    pass\n",
+    ],
+)
+def test_a_script_that_binds_refresh_more_than_once_is_refused(script: str):
+    with pytest.raises(ArtifactValidationError, match="def refresh"):
+        _canon([{"type": "ci", "every_min": 10, "script": script}])
+
+
 def test_two_entries_for_one_type_and_too_many_entries_are_refused():
     one = {"type": "ci", "every_min": 10, "script": SCRIPT}
     with pytest.raises(ArtifactValidationError, match="already refreshed"):

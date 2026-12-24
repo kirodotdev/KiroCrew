@@ -65,14 +65,32 @@ def _defines_refresh(source: str) -> bool:
         tree = ast.parse(body)
     except (SyntaxError, ValueError):
         return False
-    return any(
+    # Exactly one top-level binding of the name: a later ``def`` or assignment would be
+    # the one the runner calls, so the definition checked here must be the only one.
+    bindings = [node for node in tree.body if REFRESH_FUNC in _top_level_names(node)]
+    if len(bindings) != 1:
+        return False
+    (node,) = bindings
+    return (
         isinstance(node, ast.FunctionDef)
-        and node.name == REFRESH_FUNC
         and _takes_ctx_alone(node.args)
         # A generator's body runs only when iterated, and the runner calls it once.
         and not _yields(node)
-        for node in tree.body
     )
+
+
+def _top_level_names(node: ast.stmt) -> set[str]:
+    """The module-level names *node* binds: a ``def``, a class, an assignment, an import."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return {node.name}
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return {(a.asname or a.name).split(".")[0] for a in node.names}
+    targets: list[ast.expr] = []
+    if isinstance(node, ast.Assign):
+        targets = list(node.targets)
+    elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+        targets = [node.target]
+    return {n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)}
 
 
 def _yields(func: ast.FunctionDef) -> bool:

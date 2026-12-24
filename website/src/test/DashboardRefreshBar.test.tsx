@@ -89,6 +89,18 @@ describe('DashboardRefreshBar', () => {
     expect(screen.getByTestId('dashboard-refresh-all-off')).toHaveTextContent('Turn on a refresh to use this')
   })
 
+  it('a changed script alone does not say to turn a refresh on', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('ci', { off: false, changed: true, job: 'j1' })],
+      wait_s: 0,
+    })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    // Turning it on cannot restore the file: the restore notice says what to do.
+    expect(await screen.findByTestId('dashboard-refresh-script-changed')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled())
+    expect(screen.queryByTestId('dashboard-refresh-all-off')).toBeNull()
+  })
+
   it('asks the page for unsaved drafts before opening Schedule', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', { off: true, job: 'j1' })], wait_s: 0 })
     const guard = vi.fn(() => false) // a draft is on screen and the owner keeps it
