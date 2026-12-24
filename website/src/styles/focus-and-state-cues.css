@@ -289,9 +289,11 @@
 /* Offline reading (lib/offlineReading.ts): in an embedded pane whose link is
    down, a control refused by `offlineProps` keeps its place and label and
    reads as unavailable. A natively disabled control and a menu row already
-   carry their own dimmed look, so neither is dimmed twice. */
+   carry their own dimmed look, so neither is dimmed twice. A control that is
+   also something to read (a session row or tab, the chat title) carries
+   `data-offline-readable` and keeps its own look, so the pane stays readable. */
 /* `filter: opacity()` multiplies with the control's own opacity, so a control
    that shows only on hover (opacity-0 until then) stays hidden. */
-html[data-reads-offline] [data-offline]:not(:disabled):not([role="menuitem"]){
+html[data-reads-offline] [data-offline]:not(:disabled):not([role="menuitem"]):not([data-offline-readable]){
   filter:grayscale(.6) opacity(.45);cursor:not-allowed}
 html[data-reads-offline] [data-offline]:not(:disabled):not([role="menuitem"]) *{cursor:not-allowed}

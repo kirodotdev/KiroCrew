@@ -1375,6 +1375,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 : reclickPanel && !isMobile ? reclickPanelTitle() : undefined
           }
           {...offlineProps(connected, i18nT('utils.offline.switch_sessions'), undefined, gatewayConnecting)}
+          data-offline-readable=""
           role="button"
           tabIndex={0}
           data-session-row={rowIdentity}
