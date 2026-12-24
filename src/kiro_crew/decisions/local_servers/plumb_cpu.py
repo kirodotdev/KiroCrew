@@ -332,9 +332,44 @@ def _float32_fits() -> bool:
         return False
 
 
+def _float32_headroom() -> bool:
+    if sys.platform == "darwin":
+        return True
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            available = next(
+                int(line.split()[1]) << 10 for line in f if line.startswith("MemAvailable:")
+            )
+        if available < FLOAT32_PEAK_BYTES:
+            return False
+        with open("/proc/self/cgroup", "rb") as f:
+            group = next(line[3:] for line in f.read().split(b"\n") if line.startswith(b"0::"))
+        cgroup = "/sys/fs/cgroup" + group.decode(errors="surrogateescape").rstrip("/")
+        while True:
+            limits = []
+            for name in ("memory.max", "memory.high"):
+                try:
+                    with open(f"{cgroup}/{name}", encoding="utf-8") as f:
+                        limit = f.read().strip()
+                except FileNotFoundError:
+                    continue
+                if limit != "max":
+                    limits.append(int(limit))
+            if limits:
+                with open(f"{cgroup}/memory.current", encoding="utf-8") as f:
+                    used = int(f.read().strip())
+                if min(limits) - used < FLOAT32_PEAK_BYTES:
+                    return False
+            if cgroup == "/sys/fs/cgroup":
+                return True
+            cgroup = cgroup.rsplit("/", 1)[0]
+    except (IndexError, OSError, StopIteration, ValueError):
+        return False
+
+
 def _dtype(device: str) -> str:
     """``bfloat16``, or ``float32`` on a CPU without native bf16 that has the memory."""
-    if device == "cpu" and _cpu_lacks_native_bf16() and _float32_fits():
+    if device == "cpu" and _cpu_lacks_native_bf16() and _float32_fits() and _float32_headroom():
         return "float32"
     return "bfloat16"
 

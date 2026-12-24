@@ -42,6 +42,7 @@ _NAMES = {
     "_log_disk_waits",
     "_x86_cpu_flags",
     "_float32_fits",
+    "_float32_headroom",
     "_dtype",
 }
 _CONSTANTS = {"FLOAT32_PEAK_BYTES", "FLOAT32_RAM_FACTOR"}
@@ -101,6 +102,7 @@ def _dtype(cpuinfo: str | None, float32_fits: bool = True) -> str:
 
     namespace = _load({"open": fake_open})
     namespace["_float32_fits"] = lambda: float32_fits
+    namespace["_float32_headroom"] = lambda: True
     return namespace["_dtype"]("cpu")
 
 
@@ -224,6 +226,110 @@ def test_float32_does_not_fit_where_memory_cannot_be_read() -> None:
     assert not _float32_fits(64, "linux", _ROOMY_CGROUP, sysconf=False)
 
 
+_SCOPE = "/sys/fs/cgroup/user.slice/strands.scope"
+_ROOMY_HOST = {
+    "/proc/meminfo": f"MemTotal: {64 << 20} kB\nMemAvailable: {50 << 20} kB\n",
+    "/proc/self/cgroup": "0::/user.slice/strands.scope\n",
+    f"{_SCOPE}/memory.max": f"{48 * _GIB}\n",
+    f"{_SCOPE}/memory.current": f"{4 * _GIB}\n",
+}
+
+
+def _float32_headroom(platform: str, files: dict[str, str]) -> bool:
+    def fake_open(path: str, mode: str = "r", **_kwargs: Any) -> Any:
+        if path not in files:
+            raise FileNotFoundError(path)
+        raw = io.BytesIO(files[path].encode())
+        return raw if "b" in mode else io.TextIOWrapper(raw, encoding="utf-8")
+
+    namespace = _load({"open": fake_open, "sys": SimpleNamespace(platform=platform)})
+    return namespace["_float32_headroom"]()
+
+
+def test_float32_has_headroom_where_free_memory_holds_one_peak() -> None:
+    assert _float32_headroom("linux", _ROOMY_HOST)
+    assert _float32_headroom("linux", {k: v for k, v in _ROOMY_HOST.items() if "memory." not in k})
+    assert _float32_headroom("darwin", {})
+    assert _float32_headroom(
+        "linux",
+        {
+            **_ROOMY_HOST,
+            "/proc/self/cgroup": "0::/\n",
+            "/sys/fs/cgroup/memory.max": f"{40 * _GIB}\n",
+            "/sys/fs/cgroup/memory.current": f"{4 * _GIB}\n",
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param(
+            {**_ROOMY_HOST, "/proc/meminfo": f"MemAvailable: {20 << 20} kB\n"}, id="busy-host"
+        ),
+        pytest.param(
+            {**_ROOMY_HOST, f"{_SCOPE}/memory.current": f"{30 * _GIB}\n"}, id="busy-cgroup"
+        ),
+        pytest.param(
+            {
+                **_ROOMY_HOST,
+                f"{_SCOPE}/memory.max": "max\n",
+                "/sys/fs/cgroup/user.slice/memory.high": f"{40 * _GIB}\n",
+                "/sys/fs/cgroup/user.slice/memory.current": f"{20 * _GIB}\n",
+            },
+            id="busy-parent",
+        ),
+        pytest.param(
+            {k: v for k, v in _ROOMY_HOST.items() if not k.endswith("memory.current")},
+            id="no-memory-current",
+        ),
+        pytest.param(
+            {k: v for k, v in _ROOMY_HOST.items() if k != "/proc/meminfo"}, id="no-meminfo"
+        ),
+        pytest.param(
+            {
+                **_ROOMY_HOST,
+                "/proc/self/cgroup": "0::/\n",
+                "/sys/fs/cgroup/memory.max": f"{40 * _GIB}\n",
+                "/sys/fs/cgroup/memory.current": f"{20 * _GIB}\n",
+            },
+            id="busy-namespace-root",
+        ),
+        pytest.param({**_ROOMY_HOST, "/proc/meminfo": "MemAvailable:\n"}, id="short-meminfo"),
+    ],
+)
+def test_float32_has_no_headroom_where_others_hold_the_memory(files: dict[str, str]) -> None:
+    assert not _float32_headroom("linux", files)
+
+
+def test_the_gateway_predicts_float32_where_the_launcher_lacks_headroom(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.decisions import local_dtype
+
+    monkeypatch.setattr(local_dtype, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(local_dtype, "platform", SimpleNamespace(machine=lambda: "x86_64"))
+    monkeypatch.setattr(local_dtype, "_x86_cpu_flags", lambda: [{"avx2"}])
+    monkeypatch.setattr(local_dtype, "_float32_fits", lambda: True)
+    namespace = _load()
+    namespace["_x86_cpu_flags"] = lambda: [{"avx2"}]
+    namespace["_float32_fits"] = lambda: True
+    namespace["_float32_headroom"] = lambda: False
+
+    assert local_dtype.strands_loads_float32() is True
+    assert namespace["_dtype"]("cpu") == "bfloat16"
+
+
+def test_the_launcher_needs_headroom_for_float32() -> None:
+    namespace = _load()
+    namespace["_x86_cpu_flags"] = lambda: [{"avx2"}]
+    namespace["_float32_fits"] = lambda: True
+    namespace["_float32_headroom"] = lambda: False
+    assert namespace["_dtype"]("cpu") == "bfloat16"
+    namespace["_float32_headroom"] = lambda: True
+    assert namespace["_dtype"]("cpu") == "float32"
+
+
 def _create_app_keywords() -> dict[str, str]:
     tree = ast.parse(_LAUNCHER.read_text(encoding="utf-8"))
     calls = [
@@ -254,7 +360,7 @@ def _code_of(path: Path, name: str) -> str:
     return ast.unparse(fn)
 
 
-@pytest.mark.parametrize("name", ["_x86_cpu_flags", "_float32_fits"])
+@pytest.mark.parametrize("name", ["_x86_cpu_flags", "_float32_fits", "_float32_headroom"])
 def test_both_launchers_carry_the_same_cpu_and_memory_reads(name: str) -> None:
     plumb = _LAUNCHER.with_name("plumb_cpu.py")
 
@@ -301,6 +407,7 @@ def test_the_gateway_predicts_the_launchers_dtype(
     namespace = _load()
     namespace["_x86_cpu_flags"] = lambda: flags
     namespace["_float32_fits"] = lambda: fits
+    namespace["_float32_headroom"] = lambda: True
 
     assert local_dtype.strands_loads_float32() is float32
     assert (namespace["_dtype"](device) == "float32") is float32
@@ -317,6 +424,7 @@ def test_the_gateway_predicts_bfloat16_on_a_mac_whose_cpu_would_run_float32(
     namespace = _load()
     namespace["_x86_cpu_flags"] = lambda: []
     namespace["_float32_fits"] = lambda: True
+    namespace["_float32_headroom"] = lambda: True
 
     assert local_dtype.strands_loads_float32() is False
     assert namespace["_dtype"]("cpu") == "float32"
