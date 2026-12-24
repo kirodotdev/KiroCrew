@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import platform_compat
-from kiro_crew.mcp_gateway import gatewayd, stub, stub_fallback, stub_fallback_fabric
+from kiro_crew.mcp_gateway import gatewayd, stub, stub_fallback_fabric
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.testing import wait
 
@@ -221,7 +221,7 @@ async def test_a_stop_during_the_trial_starts_no_server(monkeypatch) -> None:
         asyncio.get_running_loop().call_soon(stop.set)
         raise stub_fallback_fabric.TrialDue(args, stays, dict(os.environ))
 
-    monkeypatch.setattr(stub_fallback, "fallback_exec", started.append)
+    monkeypatch.setattr(stub, "fallback_exec", started.append)
     served = stub_fallback_fabric.serve(amain)
     assert await asyncio.wait_for(served, wait.default_timeout()) == 0
     assert started == []
