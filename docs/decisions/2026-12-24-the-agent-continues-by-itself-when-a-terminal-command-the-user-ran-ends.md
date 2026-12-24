@@ -1,0 +1,32 @@
+# The agent continues by itself when a terminal command the user ran from a chat ends
+
+Decided by: Bolin Chen (maintainer, @bolichen97)
+Date: 2026-12-24
+
+## Decision
+
+In every chat except a Bot's own, when a command the user ran from the chat ends (the run-it-yourself card, a code block's Run button, or `!`), the agent continues by itself, with one new turn that carries the output.
+
+What the yes covers, in the question's terms:
+
+- One turn per run, started once the chat is idle. Runs that end close together share one turn. If the user writes first, their message carries the output and no extra turn starts.
+- No turn after Stop, at a usage limit, in a closed chat, after a gateway restart, or when the terminal tab is closed before the command ends.
+- The turn uses the chat's own approval mode. In a chat on Trust or YOLO, the agent can therefore act on the output without asking. The output is still marked as untrusted data and approves nothing itself.
+- A Bot's own chat already starts a turn for the output, and that delivery stays as it is.
+
+## Why
+
+- The maintainer's answer, 2026-12-24, in full: "yes". It quotes the whole question, which asked: "When a command the user ran from a chat ends (the run-it-yourself card, a code block's Run button, or `!`), should the agent continue by itself, with one new turn that carries the output?"
+- The question named what this changes: #56842 said "No auto-reply: no new turn is started for the output". That was a limit of that pull request, not an entry here.
+
+How it reads where the question is silent; this part describes the pull request that adds this entry and is not the maintainer's ruling:
+
+- The turn carries output, so a command whose output does not reach the chat starts none: one that was copied or did not run, one in a tab the gateway cannot read, and output held back because it looks like a credential.
+- "Without asking" is within the table of `2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md`: what that entry still asks for under Trust or YOLO is asked for in this turn too.
+
+## Evidence
+
+- https://github.com/kirodotdev/KiroCrew/issues/58068#issuecomment-8015946504 -- the maintainer's "yes", quoting the question in full.
+- https://github.com/kirodotdev/KiroCrew/issues/58068#issuecomment-8015165648 -- the question.
+- https://github.com/kirodotdev/KiroCrew/issues/58068 -- the issue.
+- https://github.com/kirodotdev/KiroCrew/pull/56842 -- the pull request whose "No auto-reply" this changes.

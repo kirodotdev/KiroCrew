@@ -6893,7 +6893,8 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   operator context to keep silent about. A run that was typed into is delivered
   when it ends too, with what it had printed by that typing (kept from that moment,
   `run_output_typed_at`) and no exit code, since a later mark may be another command's.
-- **One turn starts for it** (`dashboard/terminal_run_wake.py`, the same
+- **One turn starts for it** (decided in `docs/decisions/2026-12-24-the-agent-continues-by-itself-when-a-terminal-command-the-user-ran-ends.md`;
+  `dashboard/terminal_run_wake.py`, the same
   `enqueue_or_run_prompt` path as a workflow's follow-up: an `inject` row,
   `injectKind: terminal_run`, drawn as a "Command finished" note). The queued entry is the
   record: a turn that starts first (the user's message, a queued one) takes it, and
