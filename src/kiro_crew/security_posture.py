@@ -1627,6 +1627,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # snapshot/injection sinks, which redact again; this is retained-input
         # hygiene, not an output boundary.
         "workflows/registry.py",
+        # Internal partition behind the registered "Diagnostics support bundle"
+        # sink (diagnostics.py): the bundle-only name rules ``_scrub_bundle`` runs.
+        # It asks the shared redaction only whether a value is an Identifier to
+        # keep, and emits nothing itself.
+        "diagnostics_bundle_names.py",
     }
 )
 

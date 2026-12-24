@@ -7766,7 +7766,9 @@ than nothing.
 a constraint that is easy to lose: `validation.strip_hidden_unicode` runs FIRST, then
 `security/exfil.py::redact_exfiltration_urls`, then
 `security/redaction.py::redact_credentials`, then the collector's `_EXTRA_REDACTIONS` for
-the bearer / `Authorization` / `mc_token` shapes those miss. Stripping hidden characters
+the bearer / `Authorization` / `mc_token` shapes those miss; the diagnostics bundle alone
+also runs the name rules of `diagnostics_bundle_names` on the same text (`_scrub_bundle`),
+for a value under a credential name the shared table does not list. Stripping hidden characters
 afterwards is worse than not stripping at all: `redact_credentials` matches a secret's
 literal shape, so an invisible planted inside one defeats it, and a later strip — every MCP
 response leaves through `validation.build_tool_response` and its `sanitize_response` —
@@ -7783,9 +7785,19 @@ Caller identity is the third piece: an operator-triggered diagnostics bundle may
 than an agent-callable tool, because the human who runs it is the caller and is entitled to
 that gateway's data. `diagnostics.collect_bundle` does read `kiro-chat.log`; the
 agent-callable tool does not. That asymmetry is the rule holding, not an inconsistency to
-reconcile, and it also decides where a control lives: the orphaned-line discard sits in the
-agent-facing reader rather than in the byte-tailing helper the bundle shares, because it
-discards data and only the cross-session boundary justifies that loss.
+reconcile. The orphaned-line discard runs in each reader rather than in the byte-tailing
+helper they share, each for its own reason: the agent-facing reader drops a cut window's
+leading lines because they may be another session's frame, and the bundle drops them because
+a cut can take a credential's name and leave its value, which no name rule then finds. The
+bundle starts a cut member at the first line its name rules treat as a record start
+(`diagnostics_bundle_names.starts_record`), so the window starts only where a value read
+from its name would have ended; a cut member none of whose lines starts a record keeps only
+the cut notice. The line the cut fell in is read too, then dropped: when it, or the last
+line dropped after it that is not blank, ends with a separator, or the cut line's end cannot
+be told (it holds only blanks, or what may be the rest of an escape, a `=>` or a character
+the cut split), a value may start on the next record (`diagnostics_bundle_names.opens_value`),
+so that record is dropped as well. Each of these tests reads the line as the scrub will,
+after `validation.strip_hidden_unicode`; the kept lines are the original text.
 
 So a new channel arrives with four things stated: its source list, the content property
 that keeps those sources in scope, the tripwire that fails closed when the property drifts,

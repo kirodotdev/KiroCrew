@@ -13,10 +13,10 @@ Instance fields written: ``_dead_reason``, ``_forward_id_seq``, ``_grant_callers
 ``_init_pending``, ``_lease_pending_riders``, ``_lease_release_waiters``,
 ``_lease_replacement_subscribes``, ``_orphaned_leases``, ``_pending_requests``,
 ``_rekey_generation``, ``_resource_subscriptions``, ``_served_tool_surfaces``,
-``_stub_agents``, ``_stub_inboxes``, ``refcount``.
+``_stub_agents``, ``_stub_inboxes``, ``last_attached_at``, ``refcount``.
 
 Instance fields read: ``_gone_broadcast``, ``_inbox_lock``, ``_lease_awaiting_release``,
-``exclusive_token``, ``pool_key``, ``stdin``, ``supports_caller_identity``.
+``exclusive_token``, ``last_used_at``, ``pool_key``, ``stdin``, ``supports_caller_identity``.
 """
 
 from __future__ import annotations
@@ -94,6 +94,7 @@ async def attach_stub(self: Backend, stub_uuid: str, *, agent: str = "") -> "asy
             self._stub_agents[stub_uuid] = agent
         self.refcount = len(self._stub_inboxes)
     self.touch()
+    self.last_attached_at = self.last_used_at
     logger.debug(
         "attach_stub pool=%s stub=%s refcount=%d",
         self.pool_key.human_readable(),

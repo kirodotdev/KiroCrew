@@ -7331,6 +7331,11 @@ pid field fails its parse. There is no exception: a damaged gateway-pid field is
 pruned and skipped exactly as an ASCII-garbled one is. No reader, including the
 `cleanup_orphaned_sessions` boot sweep, lets a decode error escape.
 
+On Windows another program can hold a tracking file or its `.lock` sidecar for a
+moment, which refuses the open with `PermissionError`. Off the event loop both
+opens wait that out inside the shared bounded budget (`retry_read_sharing_window`,
+under half a second). A hold that outlasts it still raises, from the boot sweep too.
+
 If the gateway crashes, the entries remain in the file for the next startup.
 
 **Detection**: reads `kiro_pids.txt`, processes only `child:parent` lines
