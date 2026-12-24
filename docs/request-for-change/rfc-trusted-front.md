@@ -95,9 +95,11 @@ in by hand. None of them fits a front the deployer runs:
 1. **The front must hold a gateway secret.** To let its signed-in user reach the
    dashboard, the front has to mint a Crew token. That takes the signing key or
    the local secret. The key is symmetric: whoever holds it can sign any subject
-   for any lifetime up to `MAX_SESSION_TTL_SECS`
-   (`dashboard/token_auth_tokens.py`). A deployer with many gateways copies a
-   secret out of each one.
+   for any lifetime. In `dashboard/token_auth_tokens.py`, `generate_token` caps
+   the session lifetime Crew issues at `MAX_SESSION_TTL_SECS`. For lifetime,
+   `validate_token` checks only the signed expiry. That cap does not bind a front
+   that signs its own token. A deployer with many gateways copies a secret out
+   of each one.
 2. **The gateway cannot tell who the person is.** A token minted that way names
    the owner subject. The audit record shows the owner at the machine, not a
    person who came through the front.
