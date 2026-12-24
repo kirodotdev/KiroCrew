@@ -8018,7 +8018,7 @@ pin). Both are false in KAS machine mode and on a workload-identity host, whose 
 never take the stored sign-in. A model pin's
 kiro-cli spelling check is judged on the harness the pin runs on
 (`kiro_spelling_applies(backend)`), pinned or inherited. A pin to a harness Bots cannot run on (outside the saved-spec,
-dispatch and worker-kit sets: goose, opencode, ...) runs the Bot on KAS
+dispatch and worker-kit sets: goose, strands, ...) runs the Bot on KAS
 (`CrewBackendPin.checked`, `harness_fallback`), logged once as an error and rung in
 the bell as an error; a pin that cannot start at all still refuses (H17). Where a
 policy denies KAS the gate lands elsewhere, so the Bot runs on the first selectable

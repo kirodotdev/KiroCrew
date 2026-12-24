@@ -1205,15 +1205,12 @@ class OpencodeLaunch(ProcessAdapter):
         from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 
         subagent = str(getattr(session, "_session_key", None) or "").startswith("subagent:")
-        if subagent or ctx.agent in (
-            MATE_CONDUCTOR_AGENT,
-            MATE_WORKER_AGENT,
-            *INSTALLER_MERGED_TEMPLATES,
-        ):
+        bot_session = ctx.agent in (MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT)
+        if subagent or bot_session or ctx.agent in INSTALLER_MERGED_TEMPLATES:
             # A Bot's own chat and a conductor run only Crew's servers, and a spawn_run
             # sub-agent those its spec's tools allowlist grants, all riding the
             # session/new array, so none of the servers opencode's own config mounts.
-            # A worker must confirm that only its Bot's servers can start. Older
+            # A Bot or its worker must confirm that only its Bot's servers can start. Older
             # releases may reject the switch-off, so other chats keep the first seed.
             servers_off = _opencode_config_servers_off(
                 self._config_content, session._harness_read_back().native_mounts
@@ -1229,7 +1226,7 @@ class OpencodeLaunch(ProcessAdapter):
                     expose,
                     self._disable_project_config,
                 )
-                if off_issue and ctx.agent != MATE_WORKER_AGENT:
+                if off_issue and not bot_session:
                     logger.warning(
                         "opencode: the switch-off of the MCP servers in its own config did "
                         "not read back for a %s %s (%s), so they start beside Kiro Crew's "
@@ -1241,10 +1238,8 @@ class OpencodeLaunch(ProcessAdapter):
                     )
                 elif not off_issue:
                     self._config_content = servers_off
-            if ctx.agent == MATE_WORKER_AGENT and (
-                off_issue or session._harness_read_back().native_servers_enabled
-            ):
-                raise AcpToolGateUnroutable("OpenCode could not isolate the worker MCP servers")
+            if bot_session and (off_issue or session._harness_read_back().native_servers_enabled):
+                raise AcpToolGateUnroutable("OpenCode could not isolate the Bot MCP servers")
         return SpawnPlan(
             argv=argv,
             spawn_label=spawn_label,

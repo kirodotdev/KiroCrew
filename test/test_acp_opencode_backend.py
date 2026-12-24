@@ -1021,18 +1021,20 @@ def test_a_kept_sub_agent_run_on_opencode_never_takes_a_pooled_session(key, bypa
 
 
 @pytest.mark.parametrize("native", [frozenset(), frozenset({"decoy"})])
-def test_worker_refuses_active_native_servers(monkeypatch, tmp_path, native):
+@pytest.mark.parametrize("agent", [MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT])
+def test_bot_session_refuses_active_native_servers(monkeypatch, tmp_path, native, agent):
     rig = _OpencodeLaunchRig(monkeypatch, tmp_path, native=native, still_enabled=True)
     with pytest.raises(acp_client.AcpToolGateUnroutable, match="isolate"):
-        rig.run(agent=MATE_WORKER_AGENT)
+        rig.run(agent=agent)
 
 
-def test_worker_refuses_unverified_native_server_switch_off(monkeypatch, tmp_path):
+@pytest.mark.parametrize("agent", [MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT])
+def test_bot_session_refuses_unverified_native_server_switch_off(monkeypatch, tmp_path, agent):
     rig = _OpencodeLaunchRig(
         monkeypatch, tmp_path, native=frozenset({"decoy"}), off_routing=("unverified", "remedy")
     )
     with pytest.raises(acp_client.AcpToolGateUnroutable, match="isolate"):
-        rig.run(agent=MATE_WORKER_AGENT)
+        rig.run(agent=agent)
 
 
 def test_a_release_that_cannot_load_the_switch_off_keeps_the_verified_seed(

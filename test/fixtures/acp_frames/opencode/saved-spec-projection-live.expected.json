@@ -63,12 +63,6 @@
   },
   {
     "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "available_commands_update"
-  },
-  {
-    "action": "update",
     "events": [
       {
         "kind": "tool_call",

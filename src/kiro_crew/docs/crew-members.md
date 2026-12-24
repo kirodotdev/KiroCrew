@@ -306,7 +306,7 @@ kirocrew agent delete oncall
 
 OpenCode 1.x can run a Bot and its workers. The worker receives its Bot's
 prompt and MCP servers for that session. If OpenCode cannot confirm that its
-own configured MCP servers are disabled, the worker stops before the first
+own configured MCP servers are disabled, the Bot or worker stops before the first
 turn. Worker specs that require individual tool restrictions still need a
 harness that can enforce them.
 
