@@ -1061,8 +1061,6 @@ async def _start_kiro_runtime_impl(
             founder_session_key=self._owning_session_key(),
             founder_hosts_other_sessions=self.hosts_other_sessions,
         )
-        if runtime_fabric_on():
-            chat_share_fabric.carry_surface(share, fresh)
         await _spawn_checked(fresh)
         return fresh
 

@@ -134,6 +134,12 @@ def parking_load(params: dict[str, Any]) -> dict[str, Any] | None:
         return None
     own = {key: value for key, value in batch[0].items() if key != "mcpServers"}
     own["includeMcpJson"] = False
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.acp.kas_file_servers_fabric import parked_without_files
+
+        own = parked_without_files(own, params)
     return {
         **params,
         "mcpServers": [],
