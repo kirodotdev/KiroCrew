@@ -68,7 +68,8 @@ from kiro_crew.apps.mcp_reply import (
     read_answer,
     tool_result,
 )
-from kiro_crew.apps.sent_redaction import remove_sent, sent_removed_text
+from kiro_crew.apps.app_redaction import redacted_value_for_app_off_loop
+from kiro_crew.apps.sent_redaction import host_redacted_text, remove_sent, sent_removed_text
 from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
 
 logger = logging.getLogger(__name__)
@@ -527,11 +528,14 @@ def _result(reply: Any, token: str) -> dict[str, Any]:
         from kiro_crew.security.text_redaction import redact_and_truncate  # noqa: PLC0415
 
         message = redact_and_truncate(
-            sent_removed_text(error.get("message"), (token,)), MAX_ERROR_MESSAGE
+            host_redacted_text(sent_removed_text(error.get("message"), (token,))),
+            MAX_ERROR_MESSAGE,
         )
         code = error.get("code")
         kind = (
-            redact_and_truncate(sent_removed_text(str(code), (token,)), MAX_ERROR_MESSAGE)[:64]
+            redact_and_truncate(
+                host_redacted_text(sent_removed_text(str(code), (token,))), MAX_ERROR_MESSAGE
+            )[:64]
             if code is not None
             else ""
         )
@@ -880,9 +884,18 @@ async def _call(
         # Before success is recorded: an answer that cannot be handed on is a bad reply.
         try:
             result = remove_sent(result, sent)
-            size_out = answer_size(result)
+            answer_size(result)
         except (ValueError, RecursionError):
             raise _bad_reply("cannot be written as JSON") from None
+        try:
+            result = await redacted_value_for_app_off_loop(result)
+        except Exception:  # noqa: BLE001 - an answer that cannot be masked is not handed over
+            raise ConnectionCallError(
+                502,
+                "redaction_unavailable",
+                "The answer could not be checked for credentials." + _MAY_HAVE_RUN,
+            ) from None
+        size_out = answer_size(result)
     finally:
         left = _in_flight.get(app, 1) - 1
         if left > 0:

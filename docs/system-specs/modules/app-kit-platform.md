@@ -19520,7 +19520,10 @@ calls of one app in flight (429 `too_many_calls`, `Retry-After: 1`); Crew holds 
 (`crew_oauth.custody_on` and `holds_grant`: otherwise 409 `connection_unavailable` with the
 `connect_block` step's words, or 409 `connection_sign_in_required` with "Connect it in
 Settings → Connections." where Connect serves it; a held sign-in the vendor refuses answers
-the same way, `_sign_in_lost`); the
+the same way, `_sign_in_lost`); what the call hands the app, its answer and the vendor's error text and
+code, passes the app credential pass (`app_redaction.redacted_value_for_app`,
+`sent_redaction.host_redacted_text`; Kiro calls' errors too), and an answer it cannot mask is
+502 `redaction_unavailable`; the
 governance ceiling this process composed at boot, with the profile bound to the app, admits
 `@<slug>/<tool>` in the `mcp` scope (403 `connection_governance_denied`; an evaluation error
 denies). Then one MCP session to the slug's registry `mcp_url`, HTTPS only, no redirect

@@ -59,7 +59,7 @@ from kiro_crew.apps.kiro_operations import (
     kiro_app_enabled,
 )
 from kiro_crew.apps.rpc_cbor import cbor_decode, cbor_encode
-from kiro_crew.apps.sent_redaction import sent_removed_text
+from kiro_crew.apps.sent_redaction import host_redacted_text, sent_removed_text
 from kiro_crew.http_proxy import resolve_proxy
 
 logger = logging.getLogger(__name__)
@@ -359,7 +359,8 @@ def _output(reply: _Reply, sent: tuple[str, ...]) -> dict[str, Any]:
     error_type = decoded.get("__type")
     error_type = error_type.rsplit("#", 1)[-1] if isinstance(error_type, str) else ""
     message = redact_and_truncate(
-        sent_removed_text(decoded.get("message", decoded.get("Message")), sent), MAX_ERROR_MESSAGE
+        host_redacted_text(sent_removed_text(decoded.get("message", decoded.get("Message")), sent)),
+        MAX_ERROR_MESSAGE,
     )
     # Only a 401 after the renewal is a sign-in problem; a 403 can be the
     # operation's own refusal of a valid sign-in, which signing in again cannot fix.
@@ -370,7 +371,9 @@ def _output(reply: _Reply, sent: tuple[str, ...]) -> dict[str, Any]:
             f"Kiro refused the sign-in. {SIGN_IN_HINT}",
             upstream={
                 "status": reply.status,
-                "type": redact_and_truncate(sent_removed_text(error_type, sent), MAX_ERROR_MESSAGE),
+                "type": redact_and_truncate(
+                    host_redacted_text(sent_removed_text(error_type, sent)), MAX_ERROR_MESSAGE
+                ),
                 "message": message,
             },
         )
@@ -380,7 +383,9 @@ def _output(reply: _Reply, sent: tuple[str, ...]) -> dict[str, Any]:
         message or f"Kiro answered HTTP {reply.status}.",
         upstream={
             "status": reply.status,
-            "type": redact_and_truncate(sent_removed_text(error_type, sent), MAX_ERROR_MESSAGE),
+            "type": redact_and_truncate(
+                host_redacted_text(sent_removed_text(error_type, sent)), MAX_ERROR_MESSAGE
+            ),
             "message": message,
         },
     )
