@@ -877,8 +877,8 @@ def _native_flush_cut_short(turn: _ChatTurn) -> None:
     a card. A turn whose session goes with it keeps none, whatever ended it. Claude's
     ``AcpClient`` and the runtime's ``AcpSessionProvider`` (for an announced codex child)
     hold child text; another client either lacks the method or holds nothing. A card the
-    landing closed gets no text after its end. It never suspends, as the release phase
-    that calls it must not.
+    landing closed gets no text after its end: what its child still held is dropped.
+    It never suspends, as the release phase that calls it must not.
     """
     if not _session_lost(turn) and getattr(turn, "_stop_reason", "") not in (
         "",

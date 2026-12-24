@@ -578,7 +578,7 @@ async def test_text_that_comes_between_turns_is_read_before_the_end_after_it() -
 
 @pytest.mark.asyncio
 async def test_a_card_that_closed_at_the_landing_gets_no_text_at_the_release() -> None:
-    """An Agent with no cancel grant still works, so its text stays held for its next card."""
+    """The session goes with the turn, and a card that has ended takes no more text."""
     client, _reader, dashboard, events = await _last_words_held()
     client._native_child_cancellable.discard(A)
     turn = _whole_turn(dashboard, client, needs_session_reset=True)
