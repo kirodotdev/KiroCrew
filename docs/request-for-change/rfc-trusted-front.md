@@ -437,8 +437,14 @@ Credentials on this listener:
   of the relay's rule is stated in section 8.
 - **No Crew credential is issued.** No `Set-Cookie` leaves. The entry port's
   token exchange (`api_token` in `dashboard/crew_api_entry_grants.py`) answers
-  404 anywhere but the entry port, so it is refused here too. `_caller_bounds` (`dashboard/handlers/_shared_access.py`)
-  already bounds a mint to zero lifetime when no credential was published.
+  404 anywhere but the entry port, so it is refused here too. The route
+  limits in the table above refuse the link mint routes. `_caller_bounds`
+  (`dashboard/handlers/_shared_access.py`) is the second layer, and it needs
+  an edit. Today it returns a zero lifetime only for a direct tailnet or SSM
+  request. For any other request with no published token, it returns
+  `MAX_SESSION_TTL_SECS` with `no_refresh`. A trusted-front request must get
+  zero there too, so `_caller_bounds` must also read the request mark beside
+  those two tests, as the class 5 table in section 5.8 lists.
 - **No token-free path.** The paths token auth serves without a credential
   (`dashboard/token_auth_paths.py`), the liveness probes included, are not
   served without admission here (section 5.2, known limits).
