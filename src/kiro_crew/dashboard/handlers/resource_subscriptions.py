@@ -142,6 +142,8 @@ def _row(record: "HolderRecord", uri: str) -> dict[str, Any]:
     meta = record.subscriptions.get(uri)
     if record.paused_reason:
         state, reason = "paused", record.paused_reason
+    elif record.dormant_reason:
+        state, reason = "paused", record.dormant_reason
     elif uri in record.paused_uris:
         state, reason = "paused", record.paused_uris[uri]
     else:
