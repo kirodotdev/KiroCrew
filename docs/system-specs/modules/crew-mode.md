@@ -6984,7 +6984,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | Ctrl-Z was typed into it | any | either | no | - |
   | It exits its shell | no | either | with the shell; a Bot's own thread hears that the tab closed | the shell's |
   | Any, the hook lost before the shell was ready | - | - | it is never typed (#7657) | - |
-  | Any, no random source, a `PROMPT_COMMAND` array before Bash 5.1, `set -T`, or `BASH_XTRACEFD` with `set -x` | no | either | by what the terminal shows | another tool's mark, else not known |
+  | Any, no random source, a `PROMPT_COMMAND` array before Bash 5.1, text chained behind our line there (`&& history -a`), `set -T`, or `BASH_XTRACEFD` with `set -x` | no | either | by what the terminal shows | another tool's mark, else not known |
   | Any, the hook lost after that (`exec bash`) | no more | either | by what the terminal shows | another tool's mark, else not known |
 
   A run that may leave work behind ends by the second rule alone: the end of its line is

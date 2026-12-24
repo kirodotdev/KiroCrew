@@ -26,18 +26,21 @@ if TYPE_CHECKING:
 
 #: Holds the code the prompt line runs: the setup at first, then the end mark's function.
 _PROMPT_CODE_VAR = "_KIROCREW_PROMPT"
+#: Matches ``PROMPT_COMMAND`` when something other than a new line or ``;`` is right behind
+#: our line. It may be chained to it (``&& history -a``) and must run after a failed
+#: command too: there our line leaves 0, and there are no marks.
+_CHAINED = r"*3\>\&2\ 2\>/dev/null[[:blank:]\&\|]*"
+#: Hands ``$?`` on where no function of ours does.
+_HAND_ON = f"case $PROMPT_COMMAND in {_CHAINED}) ;; *) (builtin exit $?);; esac"
 #: Our line in ``PROMPT_COMMAND``. It stays there. A nested shell that inherits it finds
 #: the variable unset and only hands ``$?`` on. The redirection keeps it silent under
 #: ``set -x``; 3 is the shell's own error output, for the check below. Before ``&&``,
 #: inside the ``eval`` and after it, a status that is not 0 fires no ``ERR`` trap and ends
 #: no ``set -e`` shell, and it is still what the line leaves for whatever follows it,
-#: unless that is chained with ``&&`` or ``||``: a command chained behind our line must
-#: run after a failed one too, so there the line leaves 0.
+#: unless it is ``_CHAINED``.
 _PROMPT_LINE = (
-    f'{{ builtin eval "${{{_PROMPT_CODE_VAR}-(exit \\$?)}} && builtin :" && builtin :'
-    ' || case "${PROMPT_COMMAND-}" in'
-    ' *"3>&2 2>/dev/null"[\\&\\|]*|*"3>&2 2>/dev/null "[\\&\\|]*) ;;'
-    " *) (exit $?) && builtin :;; esac; } 3>&2 2>/dev/null"
+    f'{{ builtin eval "${{{_PROMPT_CODE_VAR}-' + _HAND_ON.replace("$", r"\$") + '} && builtin :"'
+    " && builtin :; } 3>&2 2>/dev/null"
 )
 
 #: Bash 3.2 (macOS) must parse this. ``%(line)s`` holds no single quote. The marks go to
@@ -51,6 +54,7 @@ _PROMPT_LINE = (
 #: 5.1 only element zero of ``PROMPT_COMMAND`` runs, so there our line leaves an array to
 #: the profile that made it, and what was inherited with it in place.
 _PROMPT_SETUP = r"""_kirocrew_end() {
+if [[ "${PROMPT_COMMAND-}" == %(chained)s ]]; then builtin return 0; fi
 case "${#FUNCNAME[@]}${FUNCNAME[1]-}" in 1|2starship_precmd) ;; *) builtin return "$1";; esac
 builtin local _kirocrew_s="$1" _kirocrew_r="$1" _kirocrew_j || builtin return "$1"
 if [[ "${PROMPT_COMMAND-}" != '%(line)s'* ]]; then
@@ -62,12 +66,12 @@ builtin printf '\033]133;D;%%s;aid=%%s\007' "$_kirocrew_r" "$_kirocrew_id" >/dev
 builtin return "$_kirocrew_s"
 }
 case $- in *u*) builtin set +u; _kirocrew_job=$!; builtin set -u;; *) _kirocrew_job=$!;; esac
-%(var)s='(exit "$?")'
+%(var)s='%(hand_on)s'
 if [[ -z "${BASH_XTRACEFD-}" ]] &&
 _kirocrew_id=$(builtin command od -An -v -N16 -tx1 /dev/urandom) &&
 _kirocrew_id=${_kirocrew_id//[!0-9a-f]/} && [[ ${#_kirocrew_id} == 32 ]] &&
 builtin printf '\033]697;KiroCrewEnd;%(token)s;%%s\007' "$_kirocrew_id" >/dev/tty
-then %(var)s='case $-${BASH_XTRACEFD+F} in *T*|*x*F) (exit "$?") && builtin :;; *) _kirocrew_end "$?" && builtin :;; esac'
+then %(var)s='case $-${BASH_XTRACEFD+F} in *T*|*x*F) %(hand_on)s && builtin :;; *) _kirocrew_end "$?" && builtin :;; esac'
 fi
 builtin export -n %(var)s _kirocrew_job _kirocrew_id
 builtin export -fn _kirocrew_end
@@ -116,16 +120,23 @@ def _bash_ready_env(token: str) -> dict[str, str]:
     terminal there are no marks. Bash itself restores ``$?``, ``$_`` and ``PIPESTATUS``
     for the prompt.
     """
-    # A gateway started from a dock tab inherits our line; twice, it would mark twice.
-    inherited = re.sub(
-        re.escape(_PROMPT_LINE) + r"[ \t]*(?:;|&&)?\n?", "", os.environ.get("PROMPT_COMMAND") or ""
-    )
+    # A gateway started from a dock tab inherits our line with what follows it: that text
+    # is kept whole. A second line of ours would mark twice.
+    inherited = os.environ.get("PROMPT_COMMAND") or ""
+    if _PROMPT_LINE not in inherited:
+        inherited = f"{_PROMPT_LINE}\n{inherited}" if inherited.strip() else _PROMPT_LINE
     return {
         _PROMPT_CODE_VAR: _PROMPT_SETUP
-        % {"token": token, "line": _PROMPT_LINE, "var": _PROMPT_CODE_VAR},
+        % {
+            "token": token,
+            "line": _PROMPT_LINE,
+            "var": _PROMPT_CODE_VAR,
+            "chained": _CHAINED,
+            "hand_on": _HAND_ON,
+        },
         # Blankness is tested on a stripped copy, but the value carried is the raw one:
         # trailing whitespace can be escaped, and stripping it changes the command.
-        "PROMPT_COMMAND": f"{_PROMPT_LINE}\n{inherited}" if inherited.strip() else _PROMPT_LINE,
+        "PROMPT_COMMAND": inherited,
     }
 
 
