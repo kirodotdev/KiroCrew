@@ -16,7 +16,7 @@ import { SettingsSection, SettingsCard } from '../../components/settings'
 import { api, type DeniedCommandsData, type SandboxPosture, type SecurityPostureData } from '../../api/client'
 import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { LINUX_SANDBOX_GUIDE_URL, OS_SANDBOX_DOC_URL } from '../../utils/docsLink'
-import { PostureDisclosureRow, CODE_BASE as POSTURE_CODE_BASE } from './PostureDisclosure'
+import { PostureDisclosureRow, POSTURE_LINK_CLS, CODE_BASE as POSTURE_CODE_BASE } from './PostureDisclosure'
 import { MobileConnectMethodsReadError } from './MobileConnectMethodsReadError'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -94,8 +94,6 @@ function tierLabel(tier: string): string {
   return tier
 }
 
-const SANDBOX_LINK_CLS = 'inline-flex items-center gap-0.5 rounded text-[12px] text-accent hover:underline focus-ring'
-
 /** The line under the row, with the next step on a line of its own: a link
  *  glued to the end of a translated sentence would be one sentence assembled
  *  from two catalog keys. Indented to the row's label.
@@ -149,7 +147,7 @@ function SandboxRow({ sandbox, loading, platform }: {
         row={row(i18nT('pages.settings.securityPanel.sandbox_off'), 'err')}
         text={i18nT('pages.settings.securityPanel.sandbox_off_note')}
       >
-        <Link to={AGENT_SANDBOX_PATH} data-testid="sandbox-row-link" className={SANDBOX_LINK_CLS}>
+        <Link to={AGENT_SANDBOX_PATH} data-testid="sandbox-row-link" className={POSTURE_LINK_CLS}>
           <span>{i18nT('pages.settings.securityPanel.ssh_agent_sandbox_link')}</span>
           <ChevronRight size={12} aria-hidden="true" className="shrink-0" />
         </Link>
@@ -171,7 +169,7 @@ function SandboxRow({ sandbox, loading, platform }: {
         target="_blank"
         rel="noopener noreferrer"
         data-testid="sandbox-row-link"
-        className={SANDBOX_LINK_CLS}
+        className={POSTURE_LINK_CLS}
       >
         <span>{i18nT('pages.settings.securityPanel.sandbox_guide_link')}</span>
         <ExternalLink size={11} aria-hidden="true" className="shrink-0" />

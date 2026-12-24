@@ -590,13 +590,13 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "follow_up_reinjection": (
-        "c135298d322273478ccdd6b03e515d16cedde44b85896eee73645ac23da89de0",
+        "370e3ebe7efec51bd30a7f339698c0c0345b18e32366d7325b39e0b2da9f7698",
         [
             ("agent_instructions", 1675),
             ("unclassified", 272),
             ("memory_tools", 84),
             ("recovery", 218),
-            ("skill_index", 439),
+            ("skill_index", 482),
             ("memory", 355),
             ("lessons", 259),
             ("response_preferences", 402),
@@ -797,7 +797,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "skills_discovery": (
-        "d7d3e83e01e93a04644a98013a0532d322ebe42e6fea4f08ed86e80f36cee607",
+        "385c21eb6b7800aa4fe551a6bb70c20ca0300d7534261b4f9449a4e1826964aa",
         [
             ("agent_instructions", 1675),
             ("session_wrapper", 288),
@@ -806,7 +806,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
             ("workspace_identity", 371),
             ("docs_pointer", 235),
             ("memory_tools", 425),
-            ("skill_index", 416),
+            ("skill_index", 459),
             ("unclassified", 45),
             ("reply_format_rules", 1282),
             ("request_header", 50),

@@ -11,6 +11,7 @@ routes go here.
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import re
 from collections.abc import Iterable
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 import kiro_crew.dashboard.handlers as _h
 from kiro_crew.context_assembly.replay import REPLAY_ROLES
 from kiro_crew.cron_service.identity import is_stateless_cron_run_key
+from kiro_crew.dashboard.crew_tool_data import line_without_tool_data, rows_without_tool_data
 from kiro_crew.dashboard.handlers._shared import (
     SESSION_SEARCH_TEXT_FIELDS,
     guard_owner_surface_routes,
@@ -600,11 +602,13 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         # The dashboard's own search ranks open tabs first. Only this arm marks
         # them: an app caller and a remote crew read get the rows unchanged.
         _mark_open_sessions(sessions, state)
+    from kiro_crew.search_shown_text import installed_text, rules_added
+
     for s in sessions:
         for field in SESSION_SEARCH_TEXT_FIELDS:
             value = s.get(field)
             if value:
-                s[field] = redact(value)
+                s[field] = installed_text(value) if rules_added() else redact(value)
     if not request_app:
         # The spans of each excerpt the query matched, found by the gate's own needles, so
         # the page marks what matched and not the typed words. Imported here: a module-level
@@ -658,7 +662,11 @@ def _guarded_tail_wanted(request: web.Request) -> int:
 
 
 def _search_excluding_incognito(
-    log: ConversationLog, q: str, limit: int, folders: FolderScope | None = None
+    log: ConversationLog,
+    q: str,
+    limit: int,
+    folders: FolderScope | None = None,
+    may_read: Callable[[str], bool] | None = None,
 ) -> SearchRows:
     """Ranked search rows with every restricted session excluded, judged under lock.
 
@@ -681,10 +689,17 @@ def _search_excluding_incognito(
     the ranking already read it under the transcript lock through the derivation
     guard, and the keyword extractor would centre it on a word the chunk need not
     hold. The row is still re-judged here like any other.
-    """
-    from kiro_crew.history_search import split_title_scope
 
-    candidates = log.search_sessions(q, search_candidate_cap(q), folders=folders)
+    *may_read* narrows the rows further: asked of a row's key in that same lock hold, so
+    what it reads of the file is the incarnation the snippet comes from.
+    """
+    from kiro_crew.history_search import EXCERPT_LATER, same_chat, split_title_scope
+    from kiro_crew.search_shown_text import WITHHELD, rules_added
+
+    added = rules_added()  # an excerpt then costs a read of the chat: only for rows kept
+    candidates = log.search_sessions(
+        q, search_candidate_cap(q), snippets=EXCERPT_LATER if added else True, folders=folders
+    )
     # The snippet looks for what the ranking searched: a leading ``title:`` term
     # only narrows the window (``search_sessions``), so it is not a content needle.
     scope = split_title_scope(q)
@@ -705,11 +720,16 @@ def _search_excluding_incognito(
             with log._locked(key):
                 if transcript_withholds_derivation(log, key):
                     continue
+                if may_read is not None and not may_read(key):
+                    continue
                 if row.get("match") == "meaning":
                     snippet = row.get("snippet") or ""
                 else:
                     snippet = log._content_snippet(key, snippet_q) if row.get("snippet") else ""
+                if snippet and added and not same_chat(log, row):
+                    snippet = WITHHELD
         except HistoryLockTimeout:
+            out.held.append(key)
             continue
         if snippet:
             row["snippet"] = snippet
@@ -778,7 +798,7 @@ async def api_session_detail(request: web.Request) -> web.Response:
                 # for and not the transcript's size.
                 guarded = await asyncio.to_thread(log.derive_recent, key, tail, REPLAY_ROLES)
             else:
-                guarded = await asyncio.to_thread(log.derive_messages, key)
+                guarded = rows_without_tool_data(await asyncio.to_thread(log.derive_messages, key))
         except TranscriptBusy:
             # Before TranscriptWithheld: Busy is its subclass, and a busy lock is
             # "cannot vouch right now", not a refusal.
@@ -805,7 +825,7 @@ async def api_session_detail(request: web.Request) -> web.Response:
                 request_app, "session_detail", f"session={key}", _NOT_TRANSCRIPT_OWNER
             )
         _audit_app_allow(request_app, "session_detail", f"session={key}")
-        return web.json_response(messages)
+        return web.json_response(rows_without_tool_data(messages))
     # read_messages() opens and parses the transcript on a cache miss, which for
     # the multi-MB sessions a long-lived store accumulates is 100-300 ms of
     # blocking file IO — on the event loop, stalling every other request. Off the
@@ -815,7 +835,7 @@ async def api_session_detail(request: web.Request) -> web.Response:
         messages = await asyncio.to_thread(state.conversation_log.read_messages, key)
     except UnicodeDecodeError:
         return _detail_corpus_unreadable(key)
-    return web.json_response(messages)
+    return web.json_response(rows_without_tool_data(messages))
 
 
 def _detail_corpus_unreadable(key: str) -> web.Response:
@@ -957,20 +977,24 @@ async def api_session_archive_read(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid archive name"}, status=400)
 
     def _read_capped(p: Path, limit: int = 250_000) -> str:
-        with p.open(encoding="utf-8") as f:
-            data = f.read(limit)
+        # What the owner's Crew API alone reads of a row is taken out before the rows are
+        # counted. It is a small part of a row, so twice the limit is enough to read.
+        with p.open(encoding="utf-8", errors="surrogateescape") as f:
+            data = f.read(2 * limit)
+        data = "".join(line_without_tool_data(line) for line in io.StringIO(data))[:limit]
         # Truncate at last newline to keep NDJSON valid.
         if len(data) == limit:
             nl = data.rfind("\n")
             if nl > 0:
                 data = data[: nl + 1]
+        data.encode("utf-8")  # Raises for damage in what is served, not past it.
         return data
 
     try:
         raw = await asyncio.to_thread(_read_capped, resolved)
     except FileNotFoundError:
         return web.json_response({"error": "not found"}, status=404)
-    except (OSError, UnicodeDecodeError) as exc:
+    except (OSError, UnicodeError) as exc:
         logger.warning("Failed to read archive %s: %s", name, exc)
         return web.json_response({"error": "unreadable archive"}, status=422)
     # Archives contain LLM output; redact credentials and exfiltration URLs before serving.

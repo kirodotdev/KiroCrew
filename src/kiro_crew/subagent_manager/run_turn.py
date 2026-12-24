@@ -1360,11 +1360,11 @@ async def _run_inner_impl(
         # one.
         if not event.runtime_global:
             await self._manager._touch_activity(info)
-        if event.kind != EVENT_THINKING_CHUNK and not event.runtime_global:
+        if event.kind != EVENT_THINKING_CHUNK and _rts.shows_something(event):
             # Any sender's frame may sit between two thoughts: release, never flush,
             # so a credential split around it is still read whole.
             await _send_thinking(_thinking.release_at_boundary())
-        if event.kind != EVENT_TEXT_CHUNK and not event.runtime_global:
+        if event.kind != EVENT_TEXT_CHUNK and _rts.shows_something(event):
             await _send_text(_text.release_at_boundary())
         if event.kind == EVENT_TEXT_CHUNK:
             # The CC/raw provider only learns its served model once the

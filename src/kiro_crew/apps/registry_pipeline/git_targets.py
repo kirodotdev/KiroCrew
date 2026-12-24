@@ -143,6 +143,26 @@ def _git_target_has_ambiguous_ssh_userinfo(url: str) -> bool:
     return bool(at and ":" in userinfo)
 
 
+def _git_target_has_encoded_authority(url: str) -> bool:
+    """Whether a non-http URI has a percent escape in its authority.
+
+    Git percent-decodes such a URL before it splits out the user and host, so
+    ``ssh://git%40evil%2f@github.com/r`` dials ``evil`` while this file would
+    read ``github.com``. curl (http, https, ftp, ftps) does not decode the
+    authority, so those keep an escaped username.
+    """
+    target = (url or "").strip()
+    scheme, sep, rest = target.partition("://")
+    if not sep or scheme.lower() in {"http", "https", "ftp", "ftps"}:
+        return False
+    authority_end = len(rest)
+    for delimiter in "/?#":
+        found = rest.find(delimiter)
+        if found >= 0:
+            authority_end = min(authority_end, found)
+    return "%" in rest[:authority_end]
+
+
 def _normalized_ipv6_literal(value: str) -> str:
     """Canonical bracket contents, or ``""`` for malformed/non-IPv6 text."""
     if not value or "%" in value:
@@ -173,6 +193,7 @@ def _git_url_host(url: str) -> str:
         or "#" in target
         or _git_target_has_ambiguous_scp_prefix(target)
         or _git_target_has_ambiguous_ssh_userinfo(target)
+        or _git_target_has_encoded_authority(target)
     ):
         return ""
 
@@ -366,6 +387,7 @@ def _git_target_is_unsupported(url: str) -> bool:
         _git_target_has_query_or_fragment(url)
         or _git_target_has_ambiguous_scp_prefix(url)
         or _git_target_has_ambiguous_ssh_userinfo(url)
+        or _git_target_has_encoded_authority(url)
     )
 
 

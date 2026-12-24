@@ -448,12 +448,13 @@ def _read_text(result: dict[str, Any]) -> str:
     content = str(result.get("content", ""))
     offset = result.get("offset", 0)
     offset = offset if isinstance(offset, int) else 0
-    head = f"Browser read of {url}"
+    head = f"Browser read {'(html) ' if result.get('format') == 'html' else ''}of {url}"
     head += f"\ncharacters {offset}-{offset + len(content)} of {result.get('total', len(content))}"
     if isinstance(result.get("digest"), str):
         head += f"; digest {result['digest']}"
     if result.get("next_offset") is not None:
-        head += f"; more: call read again with offset {result['next_offset']}"
+        head += "; more: call read again with the same format and ref, and offset "
+        head += str(result["next_offset"])
     if result.get("truncated"):
         head += "; the page is longer than the gateway reads, the content stops there"
     # The gateway's own fixed text (ops.py), never page content.

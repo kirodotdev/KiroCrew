@@ -419,6 +419,7 @@ def init(self: VectorMemoryStore) -> None:
             self._connection_generation += 1
             self._count_cache = {}
             self._count_cache_ignored = 0
+            self._fact_rows_ignored = 0
     try:
         self._init_database()
         # Hand plain reads to the pool only once the file is open, migrated and in
@@ -770,6 +771,7 @@ def close(self: VectorMemoryStore) -> None:
             self._connection_generation += 1
             self._count_cache = {}
             self._count_cache_ignored = 0
+            self._fact_rows_ignored = 0
         finally:
             self._release_store_use_lock()
 

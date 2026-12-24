@@ -35,12 +35,15 @@ from kiro_crew.agent_sdk import host_auth, native_allow_stores
 
 from .paths_app_rows import _AppRowsListing, _Listed
 from .paths_lists import (
+    _APPDATA_ANCHORED_LEAVES,
     _CREW_HOME_PREFIXES,
     _KAS_KEYS_DIR,
     _KEYSTONE_ARTIFACT_PARENTS,
     _KIRO_CLI_WRITE_TIER_LEAVES,
     _MCP_REGISTRY_ROWS,
     _POLICY_FILE_ENVS,
+    _PROFILE_FOLDER_LEAVES,
+    _PROFILE_FOLDER_ONLY_ENVS,
     _SENSITIVE_HOME_DIRS,
     _WRITE_PROTECTED_HOME_PATHS,
     _leaf_segments,
@@ -52,9 +55,14 @@ from .paths_resolver import (
     StallStage,
     _expanded_env_root,
     _expanded_spellings,
+    _fold_same_file_alias,
+    _fold_unc_namespace,
     _fold_windows_alias,
+    _held_off_drive,
     _keeps_short_name,
     _lexical_root,
+    _on_drive_of,
+    _qualified_env_root,
     _realpaths_of_files_in_folders,
     _realpaths_or_none,
     _resolved_forms_bounded,
@@ -183,8 +191,9 @@ def _spelling_forms(
     candidates.update((os.path.normpath(expanded), expanded, os.path.normpath(unfolded), unfolded))
     if raw != expanded:
         candidates.update((os.path.normpath(raw), raw))
-    # Fold again (a loopback-share CWD or base_dir shows only here); trim the name ends Win32 drops.
+    # Fold again (a loopback-share CWD or base_dir shows only here), then UNC namespaces; trim.
     candidates.update([_fold_windows_alias(form) for form in candidates])
+    candidates.update([_fold_unc_namespace(form) for form in candidates])
     trims = [_trim_windows_name_ends(f, loopback=lb) for f in candidates for lb in (True, False)]
     candidates.update(trims)
     return candidates
@@ -577,25 +586,29 @@ def _anchor_targets(
             _over_real = resolve_target(_over_full)
             if _over_real is not None:
                 sensitive_targets.add(_over_real.casefold())
-    # An ACP adapter's OAuth token follows that adapter's own home override, so
-    # the ``$HOME``-rooted entry anchored above covers only the documented
-    # default. Re-anchor the token leaf under each override the adapter honours
-    # (the default form stays, so every location is always covered). Guarded on
-    # membership in *home_dirs* for the same reason as the agents dir above: a
-    # write-tier build must not gain a read-tier target.
+    # A leaf that follows a home override is re-anchored under each override that moves it, a
+    # profile folder's under its configured and found roots only (resolved only on a home's drive)
+    # and in their plain spellings; the default form stays. Guarded as the agents dir above.
     _adapter_roots = dict(resolved.adapter_roots)
+    _profile_roots = {env: (root, found) for env, root, found in resolved.profile_roots}
     for _leaf, _root_envs, _under_root in _OVERRIDE_ANCHORED_LEAVES:
         if _leaf not in listed:
             continue
+        _under = _leaf_segments(_under_root)
         for _env in _root_envs:
-            _root = _adapter_roots.get(_env)
-            if not _root:
+            if _leaf in _PROFILE_FOLDER_LEAVES:
+                _set, _found = _profile_roots.get(_env, (None, None))
+                _forms = [os.path.join(r, *_under) for r in (_set, _found) if r]
+                if (_base := _found or _set) and _on_drive_of(_base, home, logical_home):
+                    _forms.append(resolve_target(_forms[-1]) or _forms[-1])  # under _base
+                _folds = (_fold_same_file_alias, _fold_unc_namespace)
+                _forms += [fold(f) for f in _forms for fold in _folds]
+            elif _root := _adapter_roots.get(_env):
+                _full = os.path.join(_root, *_under)
+                _forms = [_full, resolve_target(_full) or _full]
+            else:
                 continue
-            _full = os.path.join(_root, *_leaf_segments(_under_root))
-            sensitive_targets.add(_full.casefold())
-            _full_real = resolve_target(_full)
-            if _full_real is not None:
-                sensitive_targets.add(_full_real.casefold())
+            sensitive_targets.update(_form.casefold() for _form in _forms)
     for (_leaf, _env), _file in zip(_POLICY_FILE_ENVS, resolved.policy_files):
         if _file and _leaf in listed:  # already resolved, like every root
             sensitive_targets.add(_file.casefold())
@@ -901,6 +914,8 @@ def _home_targets_tier(home_dirs: list[str]) -> str:
         # The artifact parents with the installed apps' folded in (paths._matches_gate_rows).
         if home_dirs == _KEYSTONE_ARTIFACT_PARENTS + list(masks.artifact_parents):
             return f"keystone-artifact + {_APP_CREDENTIAL_MASK_ROWS.name}"
+    if home_dirs and _PROFILE_FOLDER_LEAVES.issuperset(home_dirs):
+        return "profile-folder"  # paths.profile_folder_refusal
     return f"unnamed {len(home_dirs)}-entry"
 
 
@@ -1050,30 +1065,51 @@ class _ResolvedRoots(NamedTuple):
     #: The resolved file each ``_POLICY_FILE_ENVS`` variable names; ``None`` when unset, or
     #: when its loader's spelling walks to no folder or names one.
     policy_files: tuple[str | None, ...] = ()
+    #: Each ``_PROFILE_FOLDER_ENVS`` variable, its root as configured (``_qualified_env_root``) and
+    #: where root resolution found it (``None``: not looked up or not found); refused under both.
+    profile_roots: tuple[tuple[str, str | None, str | None], ...] = ()
 
 
-#: Sensitive leaf -> the ``$HOME``-override VARIABLES that move it, and the
-#: spelling it takes under each of them.
-#:
-#: PROJECTED from the harness declarations and the POSIX identity-store rows, not
-#: enumerated: the pairing has to name the same leaf the list above fences and the
-#: same variable the resolver below reads, and it was a third hand-maintained copy
-#: of both. A leaf absent from the *home_dirs* list being built is skipped, so a
-#: write-tier build never leaks a read-tier target.
-#:
-#: Read once at import, like the leaf list itself: the declarations are static
-#: data, and re-projecting per gate call would put a table walk on the hot path.
+#: Sensitive leaf -> the ``$HOME``-override VARIABLES that move it, and its spelling under each.
+#: PROJECTED, once at import, from the harness declarations, the identity-store rows and the Windows
+#: profile-folder rows, so it names the leaf the list above fences and the variable the resolver
+#: below reads. A leaf absent from the *home_dirs* list being built is skipped: a write-tier build
+#: never gains a read-tier target.
 _OVERRIDE_ANCHORED_LEAVES: tuple[tuple[str, tuple[str, ...], str], ...] = (
     host_auth.override_anchored_leaves()
     + native_allow_stores.override_anchored_leaves()
     + identity_stores.override_anchored_leaves()
+    + _APPDATA_ANCHORED_LEAVES
+)
+#: The variables profile-folder rows name (none off Windows); each root is kept as configured too.
+_PROFILE_FOLDER_ENVS: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        env
+        for leaf, envs, _under in _OVERRIDE_ANCHORED_LEAVES
+        if leaf in _PROFILE_FOLDER_LEAVES
+        for env in envs
+    )
+)
+#: A backend is sent a profile folder as written (``apps.backend_settings_env``); each other row on
+#: that variable (goose's ``%APPDATA%``) also names this one, the gateway's ``~``-expanded root.
+_ADAPTER_SPELLING_ENVS = {
+    e: "KIROCREW_ADAPTER_ROOT_" + e
+    for e in sorted({*_PROFILE_FOLDER_ENVS} - _PROFILE_FOLDER_ONLY_ENVS)
+}
+_OVERRIDE_ANCHORED_LEAVES = tuple(  # unset, as in the gateway, the added variable anchors nothing
+    (
+        (leaf, es + tuple(filter(None, map(_ADAPTER_SPELLING_ENVS.get, es))), under)
+        if leaf not in _PROFILE_FOLDER_LEAVES
+        else (leaf, es, under)
+    )
+    for leaf, es, under in _OVERRIDE_ANCHORED_LEAVES
 )
 #: Every variable an anchored leaf names; each root is resolved and keys the cache.
 _ADAPTER_ROOT_ENVS: tuple[str, ...] = tuple(
     dict.fromkeys(
         host_auth.home_override_env_vars()
         + native_allow_stores.override_env_vars()
-        + tuple(env for _l, envs, _u in identity_stores.override_anchored_leaves() for env in envs)
+        + tuple(env for _l, envs, _u in _OVERRIDE_ANCHORED_LEAVES for env in envs)
     )
 )
 
@@ -1095,18 +1131,25 @@ _OVERRIDE_ROOT_ENVS: tuple[tuple[str, str], ...] = (
 def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     """Resolve every root the target set anchors on, in ONE child round trip.
 
-    ``$HOME``, the override roots and every declared harness home travel in one
-    request (:func:`_realpaths_or_none`), so :func:`_resolved_root_key` -- which
-    runs once per ``is_sensitive_path`` call, on the event loop -- pays a single
-    round trip rather than seven.  Each failed root keeps its lexical form, exactly
-    as :func:`_resolved_env_root` does.  The stall bookkeeping is charged to the
-    logical home's prefix: that is the mount every root ordinarily lives under,
-    and it is the one the crash dumps named.  A named policy file is a second request,
-    sent only while one is set (:func:`_realpaths_of_files_in_folders`).
+    ``$HOME``, the override roots, every declared harness home and each profile-folder root as
+    configured travel in one request (:func:`_realpaths_or_none`), so :func:`_resolved_root_key`
+    -- which runs once per ``is_sensitive_path`` call, on the event loop -- pays a single
+    round trip rather than seven.  Each failed root keeps its lexical form, exactly as
+    :func:`_resolved_env_root` does; so does a root only profile-folder rows name, off the logical
+    home's drive, which is never probed.  Stalls are charged to the logical home's prefix: the
+    mount every root ordinarily lives under, as the crash dumps named.  A named policy file is a
+    second request, sent only while one is set (:func:`_realpaths_of_files_in_folders`).
     """
     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
-    adapters = tuple((env, _expanded_env_root(env)) for env in _ADAPTER_ROOT_ENVS)
-    wanted = [logical_home, *overrides.values(), *(root for _env, root in adapters)]
+    configured = {env: _qualified_env_root(env) for env in _PROFILE_FOLDER_ENVS}
+    only = _PROFILE_FOLDER_ONLY_ENVS
+    adapters = tuple(
+        (env, configured[env] if env in only else _expanded_env_root(env))
+        for env in _ADAPTER_ROOT_ENVS
+    )
+    rooted = (*adapters, *configured.items())
+    probed = (r for e, r in rooted if e not in only or not _held_off_drive(r, logical_home))
+    wanted = [logical_home, *overrides.values(), *probed]
     distinct = list(dict.fromkeys(p for p in wanted if p is not None))
     answers = dict(zip(distinct, _realpaths_or_none(distinct)))
     # As each loader spells it. No answer is no target: a lexical fold of a ``..`` the
@@ -1119,7 +1162,7 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     def _root(expanded: str | None) -> str | None:
         if expanded is None:
             return None
-        return answers[expanded] or _lexical_root(expanded)
+        return answers.get(expanded) or _lexical_root(expanded)
 
     return _ResolvedRoots(
         home=answers[logical_home] or logical_home,
@@ -1127,6 +1170,7 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
         adapter_roots=tuple((env, _root(root)) for env, root in adapters),
         **{field: _root(root) for field, root in overrides.items()},
         policy_files=tuple(found[path] if path else None for path in files),
+        profile_roots=tuple((e, r, answers.get(r) if r else None) for e, r in configured.items()),
     )
 
 

@@ -691,6 +691,9 @@ async def test_a_sweep_reads_current_file_times_not_cached_directory_entries(
     conversation_store, response_store = _conversations(client), _responses(client)
     monkeypatch.setattr(conversation_store, "clock", clock)
     monkeypatch.setattr(response_store, "clock", clock)
+    # A turn's file time is its ``created_at``, which the route stamps from its own
+    # ``time``: one clock for both, so how long the writes take decides nothing.
+    ManualClock(start=clock.now).install(monkeypatch, responses)
     _response, renewed = await _ask(client)
     _response, expired = await _ask(client)
     subject = conversation_store if kind == "conversation" else response_store

@@ -1336,6 +1336,8 @@ def _prepare_messages(
 
 def _prepare_messages_scoped(messages: list[dict], running: bool, *, live_child: str) -> list[dict]:
     """:func:`_prepare_messages` inside its allowed-host scope."""
+    from kiro_crew.dashboard import crew_tool_data
+
     out: list[dict] = []
     for m in _collapse_wire_rows(messages):
         role = m.get("role", "")
@@ -1393,6 +1395,9 @@ def _prepare_messages_scoped(messages: list[dict], running: bool, *, live_child:
             wire = serialize_wire_content(text)
             if wire is not text:
                 m = {**m, "content": wire}
+        if isinstance(m.get("meta"), dict) and crew_tool_data.META_KEY in m["meta"]:
+            # The owner's Crew API reads it from the row; no dashboard reader does.
+            m = {**m, "meta": crew_tool_data.without_tool_data(m["meta"])}
         msg_out = without_unknown_row_fields(m)
         if msg_out.get("variants"):
             # Snapshot for the same reason as _redact_meta — this runs in a

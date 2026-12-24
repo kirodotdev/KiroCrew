@@ -1382,6 +1382,26 @@ def unix_socket_peer_pidfd(sock: socket.socket) -> int | None:
     return int(fd) if fd >= 0 else None
 
 
+def pidfd_is_running(pidfd: int, pid: int) -> bool:
+    """Whether the process *pidfd* names still runs, numbered *pid* here. Linux only.
+
+    ``False`` once it has exited, reaped or not, and when it cannot be read. *pidfd*
+    stays the caller's to close.
+    """
+    # Imported here: a module-level binding would become a name the facade serves.
+    import select
+
+    try:
+        with open(f"/proc/self/fdinfo/{pidfd}", encoding="ascii") as handle:
+            numbers = [line.split()[1] for line in handle if line.startswith("Pid:")]
+        poller = select.poll()
+        poller.register(pidfd, select.POLLIN)
+        # A pidfd turns readable when its process exits.
+        return numbers == [str(pid)] and not poller.poll(0)
+    except (OSError, ValueError, IndexError):
+        return False
+
+
 def unix_socket_peer_uid(sock: socket.socket) -> int | None:
     """The effective uid of the process at the other end of a connected unix socket.
 

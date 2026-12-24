@@ -11,7 +11,7 @@ import { dispatchMcNotification, dispatchLiveNotification } from './notification
 import { NOTIFICATION_DND_KEY, notificationDndQueryOptions, parseNotificationDnd } from './useNotificationDnd'
 import { quietsWorkerNote } from './quietWorkerChats'
 import {
-  fetchHistory, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, refreshSlot, retireSwappedRows, warmSlotCache, sseContextUsage, clearMessages, clearSlotCache, resolveElicitationRow, sseSubagentPending, setSubagentApprovalTarget, sseSubagentSpawn, sseSubagentQueued, sseSubagentTool, sseSubagentToolResult, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentBatchUpdate, sseSubagentBatchChunks, sseToolResult, sseActivityEvent, sseSideResult, sseWorkflowEvent, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages, sseMcpAppRender, sseSideQueue, sideClose, sideClosedElsewhere, queueEntryAttachments, isTerminalWorkflowStatus,
+  fetchHistory, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, refreshSlot, retireSwappedRows, warmSlotCache, sseContextUsage, clearMessages, clearSlotCache, resolveElicitationRow, sseSubagentPending, setSubagentApprovalTarget, sseSubagentSpawn, sseSubagentQueued, sseSubagentTool, sseSubagentComputerUse, sseSubagentToolResult, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentBatchUpdate, sseSubagentBatchChunks, sseToolResult, sseActivityEvent, sseSideResult, sseWorkflowEvent, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages, sseMcpAppRender, sseSideQueue, sideClose, sideClosedElsewhere, queueEntryAttachments, isTerminalWorkflowStatus,
   forgetSideSteerSubmittedText, noteSideQueueDroppedByClose, readSideSteerSubmittedText,
   takeSideQueueEditForClose, abortActiveOlderFetch, selectSlotMessages,
 } from '../store/chatSlice'
@@ -88,6 +88,7 @@ import { createReconnectSnapshotWait, runFirstConnect, runReconnectCatchUp, type
 import { browserLiveStore } from './useBrowserLive'
 import { computerUseLiveStore } from './useComputerUseLive'
 import { DESKTOP_AGENT_STATE_FRAME, handleDesktopAgentStateFrame } from './websocket/desktopAgentState'
+import { DESKTOP_AGENT_OPEN_FRAME, handleDesktopAgentOpenFrame } from './websocket/desktopAgentOpen'
 import { applySharedCrewFrame, onSharedCrewSocketOpen, setSharedCrewSender } from './sharedCrew/sharedCrewSocket'
 import { autoBatched, batchedUnlessAnyOpen, batchedUnlessOpen } from '../lib/streamBatch'
 import { ackRead } from '../lib/readOutbox'
@@ -115,6 +116,7 @@ export { identityOf, askIdsOf, reconcileQuestions, staleAskIds, useComposerCards
 export { resolvedSince } from './websocket/retiredIds'
 export { UPDATE_RESTART_LATCH_KEY, UPDATE_RESTART_LATCH_TTL_MS, consumeUpdateRestartLatch, handleUpdateProgress } from './websocket/bundleReload'
 export { emitSlotFocused, endSplitPaneFocus } from './websocket/attention'
+export { handleDesktopAgentOpenFrame, listenDesktopAgentOpen, type DesktopAgentOpenRequest } from './websocket/desktopAgentOpen'
 // The revision ledger is module state, so it has one home and is reached through
 // this facade like every other owner binding.
 // The crew-log panel's cache key and frame applier, reached through this facade
@@ -679,6 +681,8 @@ export function useWebSocket() {
               dispatch(sseChatMessageUpdate(data as { slot: string; tool_call_id: string; content?: string; meta?: Record<string, unknown> }))
             } else {
               const patch = data as { slot: string; ts: string; mid?: string; meta?: Record<string, unknown>; content?: string }
+              // It may be for text that still waits in the buffer.
+              if (patch.meta?.turn_end) buffers.flushChunks()
               dispatch(sseChatMessagePatchByTs(patch))
               // The prompt above a loaded page has no row in the store to patch.
               patchPromptAbove(patch.slot, patch)
@@ -858,6 +862,9 @@ export function useWebSocket() {
             window.dispatchEvent(new Event('mc:apps-changed'))
             break
           }
+          case 'subagent_computer_use':
+            dispatch(batchedUnlessOpen(data.slot, sseSubagentComputerUse(data as { slot: string; id: string; child_session?: string; computer_use?: unknown })))
+            break
           case 'subagent_snapshot': {
             // Clear any buffered chunks for this agent — the snapshot's streaming
             // field is authoritative and already includes any in-flight text.
@@ -1311,6 +1318,10 @@ export function useWebSocket() {
           case DESKTOP_AGENT_STATE_FRAME:
             // The desktop agent's run and slot (owner sockets only).
             handleDesktopAgentStateFrame(queryClient, data)
+            break
+          case DESKTOP_AGENT_OPEN_FRAME:
+            // A session or place for the desktop agent's panel to bring up.
+            handleDesktopAgentOpenFrame(data)
             break
           case 'browser_live':
             // The live-browser card's state (owner sockets only). The store

@@ -12,6 +12,7 @@ import {
 import { Badge } from '../../components/ui'
 import { SettingsSection, SettingsCard } from '../../components/settings'
 import { i18nT } from '../../i18n/t'
+import { ControlSettingsLink } from './PostureDisclosure'
 
 /* ── Security feature registry ──
  *
@@ -135,6 +136,7 @@ function FeatureRow({ feature }: { feature: SecurityFeature }) {
           <Badge variant={layerColor(feature.layer)}>{layerLabel(feature.layer)}</Badge>
         </div>
         <div className="text-[12px] text-muted mt-0.5 leading-relaxed">{i18nT(FEATURE_DESCRIPTION_KEY[feature.key])}</div>
+        <ControlSettingsLink controlKey={feature.key} />
       </div>
       <CheckCircle2 size={14} className="text-ok shrink-0 mt-1" />
     </div>

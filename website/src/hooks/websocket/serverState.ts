@@ -27,7 +27,7 @@ import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { slotChangeUrls } from '../../utils/pullRequestLinks'
 import { dashboardSessionKey, SESSION_CONTROL_STATUS_KEY } from '../useSessionControls'
 import { NOTIFICATION_DND_KEY } from '../useNotificationDnd'
-import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
+import { DESKTOP_AGENT_CONFIG_QUERY_KEY, DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import type { ChatSlot, PullRequestStatusBatch } from '../../types'
 import { emitArtifactDeleted } from './browserEvents'
 import type { FrameData } from './frames'
@@ -131,6 +131,10 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   TEMPLATES_TARGET,
   { queryKey: ['workspaces'] },
   { queryKey: ['kirocrewConfig'] },
+  // The panel's page goes by its `preview`, which a config change moves, and Settings by
+  // the desktop app's reading of it; the frame comes once the gateway acts on the new value.
+  { queryKey: DESKTOP_AGENT_STATE_QUERY_KEY },
+  { queryKey: DESKTOP_AGENT_CONFIG_QUERY_KEY },
   { queryKey: ['kas-login-sources'] },
   // The sign-in status lists the portals the company form warns for, which the
   // `crew_client` preview in config.json decides (`useKasLogin` KAS_LOGIN_STATUS_KEY).
@@ -195,7 +199,19 @@ const NARROW_KINDS: Readonly<Record<string, readonly RefreshTarget[]>> = {
   // `['voiceConfig']`, is invalidated below rather than listed in
   // `ALL_TARGETS`, so a turn-end frame does not re-read it.
   voice: [],
+  // Pushed when a `decisions` config key, the Decisions consent or its provider changes,
+  // from any window, the CLI or an editor. Its three reads are `DECISIONS_READS`.
+  decisions: [],
 }
+
+/** What the Decisions card writes its lines from (`refreshDecisionsReads`). Each read of
+ *  the last two records an audit row, so those are re-read for a `decisions` frame alone
+ *  and are not in `ALL_TARGETS`: a turn-end frame leaves them. */
+const DECISIONS_READS: readonly RefreshTarget[] = [
+  { queryKey: ['kirocrewConfig'] },
+  { queryKey: ['decisionsConsent'] },
+  { queryKey: ['decisionsProvider'] },
+]
 
 /** Invalidate one cache a frame made stale. The crew registry (and the roster under
  *  it) is marked stale but not read while the tab is hidden: nobody sees it, and the
@@ -284,7 +300,7 @@ function scheduleTurnEndCronRefresh(qc: QueryClient, onCronsStale?: () => void):
  *  frame when it starts and when it ends. */
 const REGISTRY_NEUTRAL_KINDS: readonly string[] = [
   'crons', 'cron_history', 'lessons', 'taskrunner', 'update_available', 'update_failed', 'updating',
-  'mcp_servers', 'voice',
+  'mcp_servers', 'voice', 'decisions',
 ]
 
 /** Whether a `refresh` frame can have changed an agent, a template or a crewmate.
@@ -335,6 +351,8 @@ const isTurnEndOnly = (kinds?: readonly string[]) => !!kinds?.length && kinds.ev
 export function invalidateRefreshQueries(
   qc: QueryClient, kinds?: readonly string[], onCronsStale?: () => void, onOthersStale?: () => void,
 ): void {
+  // Through the queued re-read: an answer whose first read is still out may be the old one.
+  if (kinds?.includes('decisions')) for (const target of DECISIONS_READS) refreshDashboardReads(qc, target.queryKey)
   const narrow = !!kinds?.length && kinds.every(kind => Object.prototype.hasOwnProperty.call(NARROW_KINDS, kind))
   if (!narrow) {
     const turnEnd = isTurnEndOnly(kinds)

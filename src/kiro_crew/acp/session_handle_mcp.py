@@ -52,6 +52,7 @@ from kiro_crew.acp.mcp_reattempt import (
     is_start_timeout_failure,
     mcp_pre_registered,
 )
+from kiro_crew.acp.mcp_report_bound import blocked_on
 from kiro_crew.acp.mcp_session_report import (
     BUCKET_CAP,
     NAME_CAP,
@@ -67,6 +68,7 @@ from kiro_crew.acp.session_handle_runtime_contract import (
     AcpRuntimeError,
 )
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
+from kiro_crew.acp.transport_errors import is_auth_failure_output
 from kiro_crew.acp.types import (
     EVENT_MCP_SERVER_INIT_FAILURE,
     METHOD_KAS_MCP_GOVERNANCE_DISABLED,
@@ -1278,9 +1280,17 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
             # A waiting server failed again. A listed connect that failed ends its
             # phase, as ``"failed"`` if it was our re-attempt's and timed out;
             # under ``"sent"`` or ``"failed"`` this entry is the old failure.
-            timed_out = is_start_timeout_failure(server.get("errorMessage"))
+            error = server.get("errorMessage")
+            timed_out = is_start_timeout_failure(error)
             phase = self._mcp_reattempt_phase.get(name)
-            if phase == "acting" and timed_out:
+            if phase == "saved-acting" and not timed_out:
+                # The one try of a sign-in saved elsewhere failed (``_try_saved_sign_in``).
+                # Only a refusal asks for another; after any other end it reads failed.
+                self._mcp_reattempt_waiting.discard(name)
+                refused = is_sse_fallback_failure(error) and not is_sse_passing_failure(error)
+                if (refused or is_auth_failure_output(str(error))) and not blocked_on(server):
+                    _await_sign_in(self, name)
+            elif phase in ("acting", "saved-acting") and timed_out:
                 self._mcp_reattempt_phase[name] = "failed"
             elif phase in ("acting", "connecting"):
                 del self._mcp_reattempt_phase[name]
@@ -1288,8 +1298,12 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
                 self._probe_mcp_sign_in(name)
         elif server.get("status") != "failed" and name in self._mcp_reattempt_waiting:
             # A connect is listed: our re-attempt's if one was sent.
-            sent = self._mcp_reattempt_phase.get(name) in ("sent", "acting")
-            self._mcp_reattempt_phase[name] = "acting" if sent else "connecting"
+            phase = self._mcp_reattempt_phase.get(name)
+            if phase in ("saved", "saved-acting"):
+                self._mcp_reattempt_phase[name] = "saved-acting"
+            else:
+                sent = phase in ("sent", "acting")
+                self._mcp_reattempt_phase[name] = "acting" if sent else "connecting"
     self._mcp_sign_in_needed &= present
     self._mcp_sign_in_wanted &= self._mcp_sign_in_needed
     self._mcp_reattempt_waiting &= present
@@ -1345,6 +1359,10 @@ def _probe_mcp_sign_in(self: AcpSessionHandle, name: str, *, passing: bool = Fal
     still holds that sign-in. Its ``needs_auth`` answer counts only once a message
     names the server after a re-attempt sent since its last connect also timed out
     (``_take_asked_sign_ins``).
+
+    The failure can be older than a sign-in the person saved elsewhere (Settings,
+    another chat), before this chat inherited it or while the probe ran. Such a
+    sign-in is tried once before the server is tracked (``_try_saved_sign_in``).
     """
     # Only a name this session declared with a url is probed; a url entry with a
     # placeholder ``command`` is still in ``_mcp_network_urls``, an over-long url
@@ -1371,9 +1389,20 @@ def _probe_mcp_sign_in(self: AcpSessionHandle, name: str, *, passing: bool = Fal
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    probe = loop.create_task(
-        _remote_wants_sign_in(name, self._mcp_network_urls[name], passing=passing)
-    )
+    url = self._mcp_network_urls[name]
+    saved_elsewhere = False
+
+    async def _ask() -> bool:
+        nonlocal saved_elsewhere
+        wants = await _remote_wants_sign_in(name, url, passing=passing)
+        if wants is not False and not on_ask and await _saved_sign_in_unread(self, name, url):
+            # Not refused yet, so only a finished sign-in may replace it.
+            self._mcp_sign_in_kept_apart.add(name)
+            counts = self._mcp_reattempt_counts
+            saved_elsewhere = name not in counts and len(counts) < BUCKET_CAP
+        return saved_elsewhere or wants is True
+
+    probe = loop.create_task(_ask())
     self._mcp_sign_in_probes[name] = probe
 
     def _landed(done: asyncio.Future[bool]) -> None:
@@ -1383,10 +1412,13 @@ def _probe_mcp_sign_in(self: AcpSessionHandle, name: str, *, passing: bool = Fal
             or not done.result()
         ):
             return
-        if not on_ask:
-            self._mcp_sign_in_probed.add(name)
-            self._mcp_sign_in_needed.add(name)
-            self._mcp_report.set_unauthorized(self._mcp_sign_in_probed)
+        if saved_elsewhere and name not in self._mcp_sign_in_needed:
+            self._mcp_reattempt_waiting.add(name)
+            self._mcp_reattempt_phase[name] = "saved"
+            _try_saved_sign_in(self, name)
+            self._sync_mcp_reattempting()
+        elif not on_ask:
+            _await_sign_in(self, name)
         self._match_mcp_sign_in_ask()
         if self.is_turn_active:
             self._offer_mcp_sign_in()
@@ -1394,7 +1426,55 @@ def _probe_mcp_sign_in(self: AcpSessionHandle, name: str, *, passing: bool = Fal
     probe.add_done_callback(_landed)
 
 
-async def _remote_wants_sign_in(name: str, declared_url: str, *, passing: bool = False) -> bool:
+def _await_sign_in(handle: AcpSessionHandle, name: str) -> None:
+    """Track probed server *name* as awaiting a sign-in, in the session report too."""
+    handle._mcp_reattempt_waiting.discard(name)
+    handle._mcp_sign_in_probed.add(name)
+    handle._mcp_sign_in_needed.add(name)
+    handle._mcp_report.set_unauthorized(handle._mcp_sign_in_probed)
+
+
+async def _saved_sign_in_unread(handle: AcpSessionHandle, name: str, url: str) -> bool:
+    """Whether a sign-in for *url* was saved that this session's engine has not read."""
+    secrets = getattr(handle._runtime, "_mcp_secret_server", None)
+    if secrets is None:
+        return False
+    try:
+        return await secrets.holds_unread_sign_in(url) is True
+    except Exception as exc:  # noqa: BLE001 -- unknown asks for a sign-in, as with none
+        logger.debug(
+            "saved MCP sign-in check of %s raised %s",
+            sanitize_sink_text(name, NAME_CAP),
+            type(exc).__name__,
+        )
+        return False
+
+
+def _try_saved_sign_in(handle: AcpSessionHandle, name: str) -> None:
+    """Send the one re-attempt that lets the engine use a sign-in saved elsewhere.
+
+    For a server in phase ``"saved"``. One the runtime refuses stays owed to the next
+    turn start; one answered but never listed leaves the server failed. A refusal is
+    listed before the reset is answered, so the answer offers the turn's held ask again.
+    """
+    if (handle._session_id, name) in getattr(handle._runtime, "_mcp_reattempts", ()):
+        return
+    counts = handle._mcp_reattempt_counts
+    if name in counts or len(counts) >= BUCKET_CAP:
+        handle._mcp_reattempt_waiting.discard(name)
+        return
+
+    def _answered() -> None:
+        handle._match_mcp_sign_in_ask()
+        if handle.is_turn_active:
+            handle._offer_mcp_sign_in()
+
+    begin = getattr(handle._runtime, "begin_mcp_reattempt", None)
+    if begin is not None and begin(handle._session_id, name, _answered):
+        counts[name] = 1
+
+
+async def _remote_wants_sign_in(name: str, declared_url: str, *, passing: bool) -> bool | None:
     """Whether configured remote server *name* answers the tokenless probe with ``needs_auth``.
 
     The probe the MCP Servers page runs (``mcp_discovery.probe_server`` on the
@@ -1408,9 +1488,8 @@ async def _remote_wants_sign_in(name: str, declared_url: str, *, passing: bool =
     reports a stored grant the server refuses at connect with the same SSE
     fallback error (KAS 0.66.179, a ``401`` with ``error="invalid_token"``).
     Except for a fallback answered with a status that passes (*passing*, see
-    ``mcp_reattempt.is_sse_passing_failure``): that server erred or asked for a
-    later try, so a grant the vault holds for the url makes it False, as one the
-    server did not refuse.
+    ``mcp_reattempt.is_sse_passing_failure``): that server refused nothing, so a
+    grant the vault holds for the url makes it None: only one not yet read is tried.
     """
     from kiro_crew import mcp_discovery, mcp_grant_kas  # deferred: discovery is heavy
 
@@ -1424,9 +1503,9 @@ async def _remote_wants_sign_in(name: str, declared_url: str, *, passing: bool =
         row = await mcp_discovery.probe_server(row)
         if row.status != "needs_auth":
             return False
-        if not passing:
-            return True
-        return await mcp_grant_kas.kas_grant_observed(row.url) is not True
+        if passing and await mcp_grant_kas.kas_grant_observed(row.url) is True:
+            return None
+        return True
     except Exception as exc:  # noqa: BLE001 -- no answer leaves the failure as it reads
         logger.debug(
             "MCP sign-in probe of %s raised %s",
@@ -1747,6 +1826,12 @@ def _reattempt_failed_mcp_servers(self: AcpSessionHandle) -> None:
     if begin is None or not self._runtime_reattempts_mcp():
         return
     for name in sorted(self._mcp_reattempt_waiting):
+        phase = self._mcp_reattempt_phase.get(name)
+        if phase in ("saved", "saved-acting"):
+            if phase == "saved":
+                _try_saved_sign_in(self, name)
+                self._sync_mcp_reattempting()
+            continue
         attempts = self._mcp_reattempt_counts.get(name, 0)
         if attempts >= REATTEMPT_MAX:
             continue

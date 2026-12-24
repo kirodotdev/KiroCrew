@@ -159,6 +159,30 @@ function foldMovesRows(scroller: HTMLElement): boolean {
   return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= room
 }
 
+/** What a card prints of a call's input beside *shown*, the command it already
+ *  shows whole. A shell call's command is then not printed again; whatever else
+ *  the call carries (a working directory, a timeout) is, since it changes what
+ *  the command does. Any other input (a tool's arguments, a command the gateway
+ *  could not give a grantable form) is shown as the transcript shows it. */
+export function callPayload(isShell: boolean, shown: string, input: string): string {
+  if (!isShell || !shown) return input
+  // Input the card cannot split shows as it came, unless it is only the command.
+  const whole = input.trim() === shown.trim() ? '' : input
+  try {
+    const parsed: unknown = JSON.parse(input)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return whole
+    // Only the `command` field, the one the gateway reads the command from,
+    // is dropped, and only when it is the string shown. Every other field
+    // stays, even one whose value happens to equal the command (a `cwd` of
+    // `make` beside `make`): it changes what the command does.
+    const rest = Object.entries(parsed).filter(([key, value]) => !(key === 'command' && typeof value === 'string' && value.trim() === shown.trim()))
+    return rest.length > 0 ? JSON.stringify(Object.fromEntries(rest)) : ''
+  } catch {
+    // Not JSON: shown as it came, unless it is only the command.
+    return whole
+  }
+}
+
 export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, dispatch }: {
   slotId: string | null
   slotApprovalChrome: boolean

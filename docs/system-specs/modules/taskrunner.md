@@ -505,6 +505,7 @@ one that ended on a tool result: each prompt of the step streams through
 - `_start_lock` serializes concurrency admission, completed-run pruning, ID allocation, durable planning-placeholder persistence, and `_tasks` registration
 - Step, review and decompose sessions are opened through `sessions.open_task_session(..., agent=...)` so the task runs with the run's explicit `run.agent`, or, when there is none, the template its own captured carrier names, resolved per run as each session opens (`inherited_step_agent`, § Module Architecture); `get_or_create()` is only the lesson-extraction fallback when there is no runtime key
 - A fresh Codex session on the run's shared runtime applies Crew's model and reasoning settings before it is registered for a turn. When Crew's model resolution yields no pin, the adapter selects the model. Crew applies the configured effort if that model offers it and leaves the adapter's effort in place otherwise. If Codex refuses a model pin or an offered effort, startup closes the session and reports the setting that failed before sending a prompt.
+- A fresh KAS session on the run's shared runtime (planner, step, review, lesson) starts on the model and effort a chat on the same agent gets, applied before the session is registered. A pin the account is not served, or an effort KAS refuses, is logged as a warning and the run goes on with the model the session has.
 - Each step gets its own session: `taskrunner:{task_id}:task{N}` (fresh per step, reset after)
 - Each task gets its own work dir: `{work_dir}/{spec_stem}/`
 - `cancel(task_id)` cancels specific task; `cancel()` cancels all. A cancel sent while a pause is still in progress (`pausing`) wins: the run ends `cancelled` with its unfinished steps cancelled, as a cancel on a running run does. A stop-frozen run whose pause `_settle_stopped_run` is already writing keeps that pause
@@ -731,6 +732,7 @@ A graceful gateway stop or restart ends active runs the same way a crash does. `
 `task_executor.execute_single_task()` evaluates task-level approval before agent execution.
 
 - With an `on_approval` callback, either `requires_approval` or `force_approval` prompts the owning surface; a denial pauses the project for editing, and `_try_replan` plans nothing for a `paused` run.
+- A plan reply, a plan edit and a pending-task edit read both flags with `task_planner.approval_flag`: the texts `true` and `false`, in any case, are the booleans, and any other value keeps its truthiness, so an unclear flag asks for the approval.
 - `on_approval` is called as `on_approval(task)`. Before the call the executor sets `task.run_task_id` to its run's `task_id`, so a gate can name which run it holds: up to three runs execute at once and their task indexes overlap.
 - Without that callback, `requires_approval` logs a warning and continues, while `force_approval` fails closed and prevents replanning around the gate: it fails the run, and `_try_replan` plans nothing for a run that is already `failed`.
 - `cli_server.py` constructs the standalone `kirocrew run TASK.md` runner without an approval callback. Use `force_approval`, not `requires_approval`, for an action that must not execute unattended.
@@ -896,7 +898,7 @@ The `/api/projects` alias (list, get, rename, delete) answers only the owner and
 | GET | `/api/taskrunner` | Status with all runs, each with its `task_details` |
 | POST | `/api/taskrunner` | Start from file path or inline (`__inline__:` prefix) |
 | POST | `/api/taskrunner/cancel` | Cancel specific (`{task_id}` in body) or all |
-| POST | `/api/taskrunner/plan` | Decompose input into a planned project |
+| POST | `/api/taskrunner/plan` | Decompose input into a planned project. `"include_memory": false` plans and later runs every step without the memory group |
 | POST | `/api/taskrunner/plan/cancel` | Cancel planning |
 | POST | `/api/taskrunner/from-chat` | Create or update a plan from chat-provided steps |
 | DELETE | `/api/taskrunner/{task_id}` | Delete finished run from memory + disk |
@@ -1376,11 +1378,13 @@ Independent review using separate session (`taskrunner:{task_id}:review`):
 - Step set to `REVIEWING` status before review starts (visible in UI as 🔍)
 - Only set to `PASSED` after review succeeds
 - Reads the step's actual diff (`git_coord.get_step_diff`, first 8000 characters), not the LLM's self-report
-- Reads the reviewer's verdict, not JSON its reply quotes from the diff: in a reply with prose around its JSON the first object with a falsy `ok` and an `issue` decides wherever it stands; with none, the first object shaped like the asked-for answer (a boolean `ok`, at most an `issue`); a reply with neither, and a pure-JSON reply, read their first object as before. So in a reply that carries a verdict, a quoted config line or API response like `{"ok": false, "error": ...}` does not decide the step, and a quoted `{"ok": true}` does not outrank a rejection that names its issue; a quoted bare `{"ok": false}` before an approval, or a quoted `{"ok": false, "issue": ...}` anywhere, rejects the step (one re-run)
+- Reads the reviewer's verdict, not JSON its reply quotes from the diff: in a reply with prose around its JSON the first object with a falsy `ok` and an `issue` decides wherever it stands; with none, the first object shaped like the asked-for answer (a boolean `ok`, at most an `issue`); with none, and no boolean `ok` in the reply's first object, the first object whose `ok` cannot be read (below); a reply with none of these, and a pure-JSON reply, read their first object as before. So in a reply that carries a verdict, a quoted config line or API response like `{"ok": false, "error": ...}` does not decide the step, and a quoted `{"ok": true}` does not outrank a rejection that names its issue; a quoted bare `{"ok": false}` before an approval, or a quoted `{"ok": false, "issue": ...}` anywhere, rejects the step (one re-run)
+- Reads an `ok` sent as the text `true` or `false`, in any case and trimmed, as exactly that boolean, before the rules above apply (`llm_helpers.read_llm_flag`), so a reply decides the same way in either form. A null, zero or empty `ok` is a rejection. Any other `ok` is no verdict: the step fails as unverified (below), with the reply's `issue` in the error
+- Redacts the reviewer's `issue` (`platform.redact_via_context`, so a companion's credential policy applies) before it reaches `task.error`, the log or the run's blockers, because it can quote a secret from the diff
 - Separate session = no bias from having written the code
 - The generic review prompt is used only for a non-git run, or a git run whose commit failed
-- **Fails closed.** A review that raises, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
-- Only a real `{"ok": false}` verdict → revert commit → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
+- **Fails closed.** A review that raises (one whose turn was cut at `max_tokens` or `max_turn_requests` included; its usage row is still written), a verdict whose `ok` cannot be read, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
+- Only a rejection (`{"ok": false}`, or an `ok` read as one) → revert commit → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
 - A step whose declared status file fails it never reaches the review (see Declared step status)
 
 ## Tool Approval
@@ -1530,7 +1534,8 @@ reading, no clarifying questions — just a fast spec rewrite.
 only job is to produce a better-written spec from the user's input.
 
 **WS events**: `refine` type with `{status, text, error}` fields. A refine whose turn the
-backend never finished (stop reason `timeout` or `stale_recover`) ends with status `error`
+backend never finished (stop reason `timeout` or `stale_recover`) or cut at a limit
+(`max_tokens` or `max_turn_requests`) ends with status `error`
 and an error that names the stop reason, with the partial text still sent beside it, so it
 cannot pass for a finished spec. However the turn ends, the final `refine` event and the GET
 status carry the text without kiro-cli's complete `[STEERING steer-…]` acks

@@ -1267,20 +1267,25 @@ class TestWindowsTreeJobMemberPids:
         replies = iter(answers)
         monkeypatch.setattr(pc, "_query_job_member_pids", lambda _job, _capacity: next(replies))
         assert pc.windows_tree_job_member_pids(100) is None
+        assert pc.windows_tree_keeps_job(100) is True
 
     def test_no_job_no_pin_or_a_retired_tree_names_no_members(self, monkeypatch, tree):
         monkeypatch.setattr(
             pc, "_query_job_member_pids", lambda *_a: pytest.fail("no job may be queried")
         )
         assert pc.windows_tree_job_member_pids(101) is None
+        assert pc.windows_tree_keeps_job(101) is False
         tree.job = None
         assert pc.windows_tree_job_member_pids(100) is None
+        assert pc.windows_tree_keeps_job(100) is False
         tree.job = 7001
         tree.retired = True
         assert pc.windows_tree_job_member_pids(100) is None
+        assert pc.windows_tree_keeps_job(100) is False
         tree.retired = False
         tree.handles.clear()
         assert pc.windows_tree_job_member_pids(100) is None
+        assert pc.windows_tree_keeps_job(100) is False
 
     @pytest.mark.parametrize(
         ("ok", "error", "counts", "expected"),

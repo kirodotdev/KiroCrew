@@ -1736,7 +1736,8 @@ call's arguments arrive only after the answer, so no approval can bind them.
 codex, copilot, pi and strands are bridged too. Their child runs under a credential
 mask that withholds `kas-mcp-launch`, so bridge snapshots live in their own leaf,
 `crew-oauth-bridge` (slug, port, per-bridge token; no vendor credential), which that
-child may read. codex's `{server, tool, arguments}` raw input is unwrapped, and the
+child may read. A wrong bridge token, one that is not valid UTF-8 included, is an
+audited 403 `bridge_unregistered`. codex's `{server, tool, arguments}` raw input is unwrapped, and the
 proxy strips `annotations` from `tools/list` so a `readOnlyHint` tool still asks.
 On every harness the proxy also leaves the MCP Apps extension
 (`io.modelcontextprotocol/ui`) out of the `initialize` it forwards
@@ -1767,7 +1768,11 @@ Cloud project. The account is the id_token `sub` (Google's consent adds `openid`
 stored as the pair's `account`; the issuing client id is stored with each pair and
 compared by its leading project number. Google's revoke ends the whole grant
 across that project's clients, so that card deletes only its own entry and the
-last such Google card to disconnect revokes.
+last such Google card to disconnect revokes. GitHub and Asana revoke as a client,
+so their revoke is sent only when the pair's stored issuing client is the one
+configured now. After the OAuth App is replaced, Disconnect deletes the old pair,
+sends nothing and answers `revoked: false`; the owner ends the old grant at the vendor.
+A pair stored without its client is revoked with the client configured now.
 
 Slack is a confidential client like the others (`auth.confidential` true): the
 code swap and refresh post `client_id`, `client_secret` and the PKCE verifier

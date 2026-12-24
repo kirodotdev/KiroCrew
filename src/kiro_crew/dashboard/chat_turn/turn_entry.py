@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         _keep_background_open_at_release,
         _native_flush_cut_short,
         _native_subagent_close_all,
+        _open_native_output,
         _retain_terminal_native,
     )
     from kiro_crew.dashboard.chat_turn.queue_cycle import _send_chat_done
@@ -819,6 +820,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         _is_refusal_retry_turn=_is_refusal_retry_turn,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _synthetic_payload=_synthetic_payload,
+        _replay=_replay,
     )
     # tool_call_id -> DISPLAY TITLE (LLM-authored prose for shell tools; used
     # only for PostToolUse hook name-matching — NOT trustworthy for security).
@@ -886,6 +888,14 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     turn._tcid_first_source = _tcid_first_source
     _tcid_collapsed: set[str] = set()
     turn._tcid_collapsed = _tcid_collapsed
+    # What the engine said of each call, redacted (``chat_tool_data``), and the calls whose
+    # row does not hold the latest of it yet.
+    turn._tool_data = {}
+    turn._tool_data_unsaved = set()
+    # The digest of the long parts each call's last frame sent: a repeat is not read again.
+    turn._tool_data_sent = {}
+    # By digest of the form an id is shown in, the first id shown so ("" once two are).
+    turn._tool_data_ids = {}
     # Identified failed calls only: bounded by the turn's first-source map.
     _failed_write_calls: set[str] = set()
     turn._failed_write_calls = _failed_write_calls
@@ -1021,10 +1031,13 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # native card id -> accumulated activity feed (tool calls + outputs). The
     # published frontend replaces a card's live `streaming` text with `result`
     # on done, so we persist the feed here and send it as the done `result`.
-    _native_card_output: dict[str, list[str]] = {}
+    # It starts with what the cards an earlier turn left open have shown.
+    _native_card_output: dict[str, list[str]] = _open_native_output(slot)
     turn._native_card_output = _native_card_output
     slot._native_subagent_output = _native_card_output
-    _native_card_output_len: dict[str, int] = {}
+    _native_card_output_len: dict[str, int] = {
+        card: sum(map(len, out)) for card, out in _native_card_output.items()
+    }
     turn._native_card_output_len = _native_card_output_len
     needs_session_reset = False
     turn.needs_session_reset = needs_session_reset
@@ -1303,7 +1316,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
         )
     finally:
         slot._native_subagent_tracker = _retain_terminal_native(_native_tracker)
-        slot._native_subagent_output = {}
+        slot._native_subagent_output = _open_native_output(slot)
     slot._batch_rejected = False
     slot._batch_rejected_cause = ""
     # A top-level turn ends its retry cycle unless a retry still waits to continue it
@@ -1379,8 +1392,9 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
 async def _turn_flush_file_changes(turn: _ChatTurn) -> asyncio.CancelledError | None:
     """Surface the turn's file changes on every exit, cancel and error included.
 
-    The one phase of the ``finally`` before ``_turn_release_session`` that
-    suspends: the after-content reads run off the loop. A cancellation landing
+    One of the two phases of the ``finally`` before ``_turn_release_session`` that
+    suspend (``_close_event_stream`` is the other): the after-content reads run off the
+    loop. A cancellation landing
     on this await comes back up only after the attach, and is HELD and
     returned rather than let through -- raised here it would pass every
     ``except Exception`` in the turn's finally, skip the session permit release

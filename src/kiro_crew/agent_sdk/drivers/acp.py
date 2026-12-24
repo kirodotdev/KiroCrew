@@ -61,6 +61,7 @@ __all__ = [
     "kas_session_spec",
     "spec_with_default_crew_servers",
     "spec_withholds_server_whole",
+    "spec_narrows_server_tools",
     "default_crew_servers_pass",
     "agent_spec_mcp_refs",
     "claude_adapter_cached_negative",
@@ -257,6 +258,7 @@ def build_acp_provider(
     extra_env: dict[str, str] | None = None,
     acp_backend: str = "",
     harness_pin: str = "",
+    model_pin_scoped_out: str = "",
     effort_per_model: dict[str, str] | None = None,
     unbound_effort: str = "",
     inherited_effort: str = "",
@@ -316,6 +318,7 @@ def build_acp_provider(
         extra_env=extra_env,
         acp_backend=acp_backend,
         harness_pin=harness_pin,
+        model_pin_scoped_out=model_pin_scoped_out,
         effort_per_model=effort_per_model,
         unbound_effort=unbound_effort,
         inherited_effort=inherited_effort,
@@ -902,6 +905,14 @@ def spec_withholds_server_whole(spec: Any, server: str) -> bool:
     return bool(withheld_whole(spec, [server]))
 
 
+def spec_narrows_server_tools(spec: Any, server: str) -> bool:
+    """Whether an exclusion or deny rule of *spec* may reach a tool of *server*; see
+    :func:`kiro_crew.acp.default_crew_servers.narrowed_per_tool`."""
+    from kiro_crew.acp.default_crew_servers import narrowed_per_tool
+
+    return isinstance(spec, dict) and narrowed_per_tool(spec, server)
+
+
 def kiro_cli_resolves() -> bool:
     """Does kiro-cli resolve, through the resolver ``_resolve_spawn_plan`` calls?
 
@@ -1246,7 +1257,8 @@ def claude_adapter_cached_negative() -> bool:
 
     ``AcpClient`` resolves the adapter once per process and keeps the answer for
     the process's whole life (``_claude_acp_argv_cache``, set behind an
-    ``_UNRESOLVED`` sentinel and never invalidated). A fresh resolve can therefore
+    ``_UNRESOLVED`` sentinel; only a found path whose file is gone is resolved
+    again, by the spawn itself). A fresh resolve can therefore
     disagree with what a spawn will actually do, and the dangerous direction is
     exactly the one an operator walks into: a failed Claude session caches
     ``None``, they install the adapter the panel told them to install, and a fresh
@@ -1298,9 +1310,10 @@ def claude_adapter_honours_session_options() -> bool:
     Blocking (resolves the adapter and reads its package.json); call it off the loop.
     """
     from kiro_crew.acp import client as _client
+    from kiro_crew.acp.launch import resolution_gone
 
     resolution = _client._claude_acp_argv_cache
-    if resolution is _client._UNRESOLVED:
+    if resolution is _client._UNRESOLVED or resolution_gone(resolution):
         resolution = _client._resolve_claude_acp_bin()
     argv = resolution[0] if isinstance(resolution, tuple) else None
     if not argv:

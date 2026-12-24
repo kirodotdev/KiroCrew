@@ -177,7 +177,7 @@ def kas_saved_sign_in_names(mcp_url: str) -> tuple[str, ...]:
 def _vault_entries(mcp_url: str, store_root: Path | None) -> dict[str, object] | None:
     """The grant vault's entry map, ``{}`` with no vault yet, ``None`` when unknowable.
 
-    The shared read of :func:`kas_grant_presence` and :func:`kas_grant_fingerprint`;
+    The shared read of :func:`kas_grant_presence` and :func:`kas_grant_revisions`;
     see the former for what counts as unknowable. Never opens the key file.
     """
     if not mcp_url.isascii():
@@ -245,12 +245,17 @@ def kas_grant_fingerprint(mcp_url: str, *, store_root: Path | None = None) -> st
     value. Nothing is decrypted and the key file is never opened. ``None`` on absence
     and on anything :func:`kas_grant_presence` cannot answer. Blocking.
     """
+    return next(iter(kas_grant_revisions(mcp_url, store_root=store_root).values()), None)
+
+
+def kas_grant_revisions(mcp_url: str, *, store_root: Path | None = None) -> dict[str, str]:
+    """Each stored sign-in entry for *mcp_url* by name, with its revision. Blocking.
+
+    Empty wherever :func:`kas_grant_fingerprint`, which gives the first, is ``None``.
+    """
     entries = _vault_entries(mcp_url, store_root) or {}
-    for name in kas_tokens_entry_names(mcp_url):
-        entry = entries.get(name)
-        if isinstance(entry, dict):
-            return entry_revision(entry)
-    return None
+    found = ((name, entries.get(name)) for name in kas_tokens_entry_names(mcp_url))
+    return {name: entry_revision(entry) for name, entry in found if isinstance(entry, dict)}
 
 
 async def forget_kas_grant(mcp_url: str, *, store_root: Path | None = None) -> None:

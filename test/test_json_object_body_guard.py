@@ -168,6 +168,8 @@ _CAP_REASONS = {
 _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # Pre-existing capped sites -- the bounded read's live consumers.
     "chat_pins.py::api_chat_pins_create": ("<default>", _BOUNDED_BY_DEFAULT),
+    # One field: a title of at most 200 characters, or a language model's id.
+    "crew_api_chat_edit.py::_edit": ("BODY_MAX", _BOUNDED_SIZED_TO_BODY),
     # Every milestones POST body is an id, an action and a surface name.
     "milestones_api.py::_body": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # A checklist tick is one task id and one boolean, so the shared default
@@ -264,6 +266,17 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # flag, so the same 4 KiB cap.
     "handlers/computer_use_desktop_agent.py::api_desktop_agent_addressed": (
         "ADDRESSED_MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    # The desktop agent's open_in_app: one target of at most 256 characters, so the
+    # route caps the body at 4 KiB.
+    "handlers/desktop_agent_sessions_routes.py::api_desktop_agent_open_in_app": (
+        "MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    # The panel's answer to an open: an id and one flag, so the same 4 KiB cap.
+    "handlers/desktop_agent_sessions_routes.py::api_desktop_agent_opened": (
+        "MAX_BODY_BYTES",
         _BOUNDED_SIZED_TO_BODY,
     ),
     # An app page's media button: a session key, an action and one number, so the
@@ -562,8 +575,12 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "_MAX_BODY_BYTES",
         _BOUNDED_EXPLICIT,
     ),
+    # one text of a chat message
+    "crew_api_chat_send.py::_send": ("BODY_MAX", _BOUNDED_EXPLICIT),
     # an action, a person, a role or one line of at most 200 characters, line numbers
     "handlers/permissions.py::api_slack_permissions": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # empty or an empty object: every field is refused
+    "crew_api_chat_create.py::_create": ("BODY_MAX", _BOUNDED_EXPLICIT),
     "handlers/mcp.py::api_mcp_toggle": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a folder, one of two file names, a server name and one server entry
     "handlers/mcp_project_file.py::api_mcp_project_file": ("<default>", _BOUNDED_CONTROL_FIELDS),

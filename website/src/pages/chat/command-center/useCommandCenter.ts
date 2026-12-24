@@ -8,7 +8,7 @@ import { fmtList } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { isAnsweredQuestionEnding, markQuestionSettled, selectSubagentsBySlot, type WorkflowRunProgress } from '../../../store/chatSlice'
-import { answersAsText, questionName } from '../../../utils/questionAnswers'
+import { answersAsText, questionName, type DraftAnswers } from '../../../utils/questionAnswers'
 import { restoreToComposer } from '../../../utils/composerRestore'
 import { viewSubagentSlots } from '../../../lib/subagentReplayScope'
 import {
@@ -133,11 +133,11 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
   const draftScope = JSON.stringify([scope, root])
   const [drafts, setDrafts] = useState<{
     scope: string
-    cards: Record<string, { question: PendingQuestion; answers: Record<string, string> }>
+    cards: Record<string, { question: PendingQuestion; answers: DraftAnswers }>
     notices: Record<string, { slot: string; question: string }>
   }>({ scope: draftScope, cards: {}, notices: {} })
   if (drafts.scope !== draftScope) setDrafts({ scope: draftScope, cards: {}, notices: {} })
-  const onQuestionDraftChange = (question: PendingQuestion, answers: Record<string, string>) => {
+  const onQuestionDraftChange = (question: PendingQuestion, answers: DraftAnswers) => {
     // A trailing `[OPTIONS:]` ask (`followUp`) has neither id, but a pick in it
     // is unsent text all the same; one per session is all the model ever offers.
     if (!question.ask_id && !question.card_id && !question.followUp) return

@@ -224,9 +224,9 @@ def message_update(ev: dict[str, Any], bot_user: str) -> tuple[str, dict[str, An
         "conversation": channel,
         "user": str(ev.get("user") or ev.get("bot_id") or ""),
         # Another app's or bot's post, a post an app made under a person's own id
-        # included (it carries the app's id or profile). ``"*"`` lets every person
-        # through, never a bot: two bots on "*" would otherwise answer each other
-        # without end.
+        # included (it carries the app's id or profile). ``"*"`` hears it too; the
+        # gateway bounds how many in a row a thread takes, so two bots on "*"
+        # cannot answer each other without end.
         "is_bot": bool(ev.get("bot_id") or ev.get("app_id") or ev.get("bot_profile"))
         or ev.get("subtype") == "bot_message"
         # Slackbot's own post (a reminder) carries none of those marks.

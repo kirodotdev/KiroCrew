@@ -76,8 +76,9 @@ and each says whether it was READ, because the sweep skips only on an answer:
   the comments exactly when that holds.
 - `newest_disposition_at` is the `updatedAt` of the newest disposition record
   changed after the readiness verdict, null when none was. It is an answer only
-  when `dispositions_read` is true. The scan reads it, after the walk, for every
-  pull request whose newest comment is newer than its verdict, which are the
+  when `dispositions_read` is true. The scan reads it for every pull request
+  whose newest comment is newer than its verdict, holding those rows until a
+  batch is full or the walk ends, which are the
   ones the sweep would read over REST: their DISPOSITION_COMMENTS most recently
   updated comments, DISPOSITION_BATCH_SIZE pull requests a request. Comments
   come newest-updated first, so the first record met is the newest, and the
@@ -218,9 +219,12 @@ BACKOFF_SECONDS = (2.0, 4.0)
 #
 # `$first` is the page size, 12 until a page fails (see the module docstring).
 #
-# UPDATED_AT DESC is the order `gh pr list` used, kept so the log reads the same
-# way; the sweep sorts its own candidates by staleness afterwards, so the order
-# here decides nothing.
+# CREATED_AT DESC, newest pull request first. The order decides nothing about
+# which pull request the sweep re-fires, but it decides whether every one is
+# read: `updatedAt` moves while the walk runs, and a pull request updated after
+# its page was passed jumps ahead of the cursor and is not read in that scan
+# (1-2 a scan, measured under UPDATED_AT DESC). The creation time
+# never moves, so every pull request open when the walk starts is read once.
 #
 # Two fragments are optional, and PR_PAGE_QUERY carries both:
 #
@@ -238,7 +242,7 @@ _PR_PAGE_QUERY_TEMPLATE = """
 query($owner: String!, $name: String!, $first: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, first: $first, after: $cursor,
-                 orderBy: {field: UPDATED_AT, direction: DESC}) {
+                 orderBy: {field: CREATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number
@@ -927,6 +931,15 @@ def _read_dispositions(
                 counters.dispositions_read += 1
 
 
+def _write(records: list[dict[str, Any]], *, owner: str, name: str, counters: Counters) -> None:
+    """Answer the disposition reads `records` need, then write each as one line."""
+    if not records:
+        return
+    _read_dispositions(records, owner=owner, name=name, counters=counters)
+    for record in records:
+        print(json.dumps(record), flush=True)
+
+
 def _repo(value: str) -> tuple[str, str]:
     owner, _, name = value.partition("/")
     if not owner or not name or "/" in name:
@@ -949,7 +962,7 @@ def main(argv: list[str] | None = None) -> int:
     counters = Counters()
     # Every record, in walk order, printed once the disposition reads after
     # the walk have answered what they can.
-    emitted: list[dict[str, Any]] = []
+    waiting: list[dict[str, Any]] = []
     cursor: str | None = None
     page_size = PR_PAGE_SIZE
     query = PR_PAGE_QUERY
@@ -1041,7 +1054,18 @@ def main(argv: list[str] | None = None) -> int:
         )
         for record, rollup in scanned:
             counters.pull_requests += 1
-            emitted.append(_with_evidence(record, rollup))
+            row = _with_evidence(record, rollup)
+            # Written as its page is read, so the sweep can re-fire it while the
+            # walk goes on. A row whose comments changed after its verdict waits
+            # for the batched disposition read, which keeps that read at
+            # DISPOSITION_BATCH_SIZE pull requests a request.
+            if _comments_changed_after_verdict(row):
+                waiting.append(row)
+                if len(waiting) >= DISPOSITION_BATCH_SIZE:
+                    _write(waiting, owner=owner, name=name, counters=counters)
+                    waiting = []
+            else:
+                _write([row], owner=owner, name=name, counters=counters)
         if document.get("errors"):
             counters.left_out += len(left_out)
             names = ", ".join(f"#{n}" for n in left_out)
@@ -1061,9 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
             break
         cursor = str(next_cursor)
 
-    _read_dispositions(emitted, owner=owner, name=name, counters=counters)
-    for record in emitted:
-        print(json.dumps(record))
+    _write(waiting, owner=owner, name=name, counters=counters)
     print(
         f"::notice::readiness sweep scan: {counters.pull_requests} pull requests, "
         f"{counters.pr_pages} GraphQL pages, {counters.context_pages} context pages "

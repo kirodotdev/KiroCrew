@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
 from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
@@ -729,7 +728,12 @@ _RESTART_SESSION_CLOSE_SECS = 5.0
 async def _handle_restart(
     orch: GatewayOrchestrator, caller_id: str, args: str, respond: Callable
 ) -> None:
-    """Restart the gateway process (owner-only, requires systemd supervisor)."""
+    """Restart the gateway process (owner-only).
+
+    A gateway the generated service definition launched tears down and exits, and its
+    service manager starts it again. Any other one re-execs itself in place, as the
+    dashboard's Restart button does (:mod:`kiro_crew.slack.restart_in_place`).
+    """
     if not is_owner(caller_id):
         sel().log_tool_invocation(
             session_key="",
@@ -741,18 +745,22 @@ async def _handle_restart(
         await respond("⛔ Only the owner can restart the gateway.")
         return
 
-    if not os.environ.get("INVOCATION_ID"):
+    # Only the marker consumed at launch proves a service manager will start this
+    # process again: INVOCATION_ID and KIROCREW_POD pass to every descendant, so a
+    # gateway started from a shell under some unit or pod carries them too.
+    from kiro_crew.config.loader import launched_as_managed_service
+
+    relaunched = launched_as_managed_service()
+    state = orch.dashboard_state
+    if not relaunched and state is None:
         sel().log_tool_invocation(
             session_key="",
             source="slack",
             tool_name="/kirocrew restart",
             outcome="denied",
-            resources=f"user={caller_id},reason=no_supervisor",
+            resources=f"user={caller_id},reason=not_ready",
         )
-        await respond(
-            "⛔ Restart requires a process supervisor (systemd). "
-            "Running in bare mode — restart manually."
-        )
+        await respond("⛔ The gateway is still starting. Try again in a moment.")
         return
 
     # The successor reaps every app backend, and the exit can land between a cutover's
@@ -783,6 +791,20 @@ async def _handle_restart(
             await respond("♻️ Restarting gateway…")
         except Exception:
             logger.debug("Restart notification failed", exc_info=True)
+        if not relaunched and state is not None:
+            from kiro_crew.slack import restart_in_place
+
+            refused = await restart_in_place.start(state, respond)
+            if refused is not None:
+                sel().log_tool_invocation(
+                    session_key="",
+                    source="slack",
+                    tool_name="/kirocrew restart",
+                    outcome="denied",
+                    resources=f"user={caller_id},reason={refused[0]}",
+                )
+                await respond(f"⛔ {refused[1]}")
+            return
         # The exit below skips the gateway shutdown's app-update drain. An
         # unattended app update between stopping its app and putting it back gets
         # the same wait shutdown gives it, and the loop starts no other. One still
@@ -920,7 +942,8 @@ async def _handle_restart(
 
         platform_compat.hard_exit(1)
     finally:
-        # Reached only when the restart raised instead of exiting.
+        # Reached when the restart raised or was refused, or once the in-place restart
+        # has a task, which holds restart_pending itself.
         restart_pending.release(claim)
 
 

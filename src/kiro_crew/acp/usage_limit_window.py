@@ -3,8 +3,8 @@
 A frame from Kiro CLI or the KAS engine is a spent limit when any of these holds:
 
 - ``data.errorType`` is one of :data:`~kiro_crew.usage_limit_contract.LIMIT_ERROR_TYPES`
-  (KAS sends ``UsageLimitReachedError`` for every HTTP 402, whatever its sentence says,
-  a spent 5-hour or weekly window included);
+  (KAS sends ``UsageLimitReachedError`` for a quota refusal whose reason it knows,
+  whatever its sentence says; the contract module says what it sends for the rest);
 - the text matches the shared usage-limit pattern (``_RE_USAGE_LIMIT``);
 - the text is one of the two Kiro sentences that pattern misses: an hourly limit,
   and a "5-hour usage limit".

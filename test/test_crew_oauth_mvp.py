@@ -477,6 +477,8 @@ def test_no_approval_is_minted_without_a_bridge_or_trusted_identity():
 def test_admission_needs_the_registered_secret_and_pins_one_process():
     _register()
     assert crew_oauth_proxy.admit_bridge("v1", "wrong", 100)[0] is None
+    # The raw byte 0xFF as aiohttp delivers it: refused with its reason, never a raise.
+    assert crew_oauth_proxy.admit_bridge("v1", "a\udcffb", 100) == (None, "unregistered bridge")
     assert crew_oauth_proxy.admit_bridge("nope", "tok", 100)[0] is None
     me = os.getpid()
     assert crew_oauth_proxy.admit_bridge("v1", "tok", me)[0] is not None

@@ -164,7 +164,9 @@ def quiet_sdk_log() -> None:
         sdk.propagate = False
 
 
-def web_client(base: str, token: str, retries: bool = True, rate_limit: bool = True) -> WebClient:
+def web_client(
+    base: str, token: str, retries: bool = True, rate_limit: bool = True, timeout: int = 45
+) -> WebClient:
     """The official client: it waits out an HTTP 429's ``Retry-After`` and retries,
     and retries a dropped connection twice.
 
@@ -179,7 +181,7 @@ def web_client(base: str, token: str, retries: bool = True, rate_limit: bool = T
     if retries and rate_limit:
         handlers.append(RateLimitErrorRetryHandler(max_retry_count=_RATE_RETRIES))
     return WebClient(
-        token=token, base_url=base.rstrip("/") + "/", timeout=45, retry_handlers=handlers
+        token=token, base_url=base.rstrip("/") + "/", timeout=timeout, retry_handlers=handlers
     )
 
 
@@ -387,6 +389,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         base = _vet_base(env.get("SLACK_API_BASE", ""), real)
     client = web_client(base, token)
     api = SlackApi(client, web_client(base, token, retries=False))
+    share_client = web_client(base, token, rate_limit=False, timeout=int(slack_files.SHARE_WAIT_S))
     try:
         auth = client.auth_test()
     except SlackApiError as exc:
@@ -429,7 +432,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     state_dir = Path(env["CHANNEL_STATE_DIR"]) if env.get("CHANNEL_STATE_DIR") else None
     if state_dir:
         state_dir.mkdir(parents=True, exist_ok=True)
-    own = frozenset(u for u in (bot_user,) if u)
+    # The app's own posts: under its user id, or under its bot id when Slack names
+    # no user. ``"*"`` hears every other bot, so both are dropped.
+    own = frozenset(u for u in (bot_user, str(auth.get("bot_id") or "")) if u)
     feed: Any = None
     # Reply-only mode (SLACK_REPLY_ONLY=1): the bot sees every message from an
     # allowed person and decides itself whether to speak, but only where a person
@@ -723,7 +728,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     @mcp.tool(
         description="Upload a file into a Slack conversation, or into a thread when thread_id "
         "is given. path is relative to your work dir, or absolute under the outbox or the "
-        f"workspace. Kiro Crew's file_send check runs first; at most {file_max} bytes."
+        f"workspace. Kiro Crew's file_send check runs first; at most {file_max} bytes. "
+        "message_id is the post's id, for update_message; null means the file was posted but "
+        "Slack did not give the id in time, so do not upload it again."
     )
     async def upload_file(
         ctx: Context,
@@ -760,6 +767,12 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         except SlackApiError as exc:
             raise ToolError(f"slack files upload: {exc.response.get('error', 'failed')}") from None
         log("file_upload", conversation=conversation, size=r["size"])
+        if r["message_id"] is None and r["file_id"]:
+            r["message_id"] = await slack_files.wait_share_ts(
+                share_client, r["file_id"], conversation, thread_id
+            )
+        if r["message_id"]:
+            grants.own(bot, conversation, r["message_id"])
         return r
 
     @mcp.tool(

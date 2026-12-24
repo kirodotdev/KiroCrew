@@ -474,7 +474,8 @@ from its working directory
 (`ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD`). On `claude` it leaves the file out only
 while the session loads the project's memory files (its envelope sent no
 `settingSources`) and the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
-directly `@`-imports it. `claude_code.py`, `codex.py` and `opencode.py` give `withheld`
+directly `@`-imports it, and it leaves out each file that is also directly in
+`~/.claude/rules` and that the session loads whole from there. `claude_code.py`, `codex.py` and `opencode.py` give `withheld`
 the shared reason `RESOURCES_NO_READER` (`providers/mirrors/base.py`), which opens
 with this page's class name, `no-reader`; `goose.py`'s reason says no channel is
 advertised for them. A new session of a custom agent on a backend whose mirror

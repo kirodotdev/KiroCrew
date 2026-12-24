@@ -390,6 +390,18 @@ class TestBotsPage:
         key.parent.mkdir(parents=True)
         key.write_text("{}", encoding="utf-8")
         assert row()["restart_needed"] is False
+        # The shared server is the one asked whether it listens.
+        (down,) = bot_channels.connections_for(
+            servers,
+            "Momo",
+            "momo",
+            tmp_path,
+            applied,
+            frozenset(),
+            shared,
+            listening=lambda server: server != shared["slack-momo"]["server"],
+        )
+        assert down["restart_needed"] is True
         # The server to restart is the one every Bot on the connection shares.
         assert row()["entry"] == "slack-momo"
         assert row()["server"] == shared["slack-momo"]["server"]

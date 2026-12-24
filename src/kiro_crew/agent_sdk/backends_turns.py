@@ -526,7 +526,8 @@ ACP_BACKENDS_SENT_IMAGE_RECORD = frozenset(
 # harness ran on its own can never leave a conversation without them
 # (harness-parity H6). Its other reader is the slim resume in the same function:
 # in the set, a resume whose caller read the re-injection mark unset re-sends no
-# lessons, owner preferences or steering, since only a compaction takes them out.
+# lessons, owner preferences or steering, since only a compaction takes them out
+# (on claude the steering is re-sent when the new process loads less of it itself).
 ACP_BACKENDS_COMPACTION_REPORTED = ACP_BACKENDS_SENT_IMAGE_RECORD
 
 # How long each backend's provider keeps a conversation's prompt prefix cached

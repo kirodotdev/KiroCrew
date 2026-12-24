@@ -78,7 +78,7 @@ def _native_child_roster(self: AcpSessionHandle) -> list[AcpEvent]:
     ahead of a Workflow run's agents, so that roster names every child.
     """
     rows = [
-        dict(self._native_child_rows[sid])
+        children.roster_row(self, sid)
         for sid in self._native_child_turn
         if self._native_child_rows[sid]["initialQuery"]
     ]

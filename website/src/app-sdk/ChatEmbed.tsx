@@ -95,6 +95,7 @@ import { Composer, type ComposerCapabilities } from '../chat-core/composer/Compo
 import { ComposerEditor, ComposerSend } from '../chat-core/composer/atoms'
 import { useBusySendMode } from '../components/BusySendButton'
 import { useTextareaListContinuation } from '../components/chat-input/listContinuation'
+import { handleTextareaLineEdgeKey } from '../components/lineEdgeKey'
 import { ComposerPickerMenus } from '../chat-core/composer/PickerMenus'
 import { EMBED_HIDDEN_COMMANDS, useEmbedPickers } from './useEmbedPickers'
 import { useEmbedSendRefocus } from './useEmbedSendRefocus'
@@ -1929,8 +1930,8 @@ function ChatEmbed({
                 pasteEditor.rawPasteRef.current = isRawPasteChord(e)
                 // Undo/redo first, so a restored chip gets its block back.
                 if (undo.handleUndoKey(e)) return
-                // A paste chip deletes and steps as one unit, before Enter.
-                if (pasteEditor.handleTokenKey(e)) return
+                // A paste chip deletes and steps as one unit, before Enter; then macOS Home / End.
+                if (pasteEditor.handleTokenKey(e) || handleTextareaLineEdgeKey(e, pastes.blocks)) return
                 submitOnEnter(e, () => send())
               }}
               // Files go to the attach path first; text it leaves alone may collapse.

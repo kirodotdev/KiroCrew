@@ -147,8 +147,9 @@ to one sample every 60 s. Event rows use a closed set of kinds: `gateway_start`,
 The dashboard's cleanup hook writes the `gateway_stop` row on an orderly stop. An
 in-place restart (Restart in the app, an applied update) and an exit after a graceful
 shutdown that ran out of time skip that hook; the pre-exec stops write it instead, and
-give up on it after 2 s. The owner's `/kirocrew restart`, which exits for the service
-manager to start a new gateway, writes none.
+give up on it after 2 s. The owner's `/kirocrew restart` on a managed service, which
+exits for the service manager to start a new gateway, writes none; on any other gateway it
+is an in-place restart.
 
 On Windows, where `mem_available_mb`, `mem_total_mb` and the `swap_*` fields are null,
 each sample row also carries `commit_used_mb` and `commit_limit_mb`: the host's commit

@@ -40,20 +40,26 @@ def _fake_os(monkeypatch: pytest.MonkeyPatch, **fakes: Any) -> None:
     monkeypatch.setattr(shim, "os", SimpleNamespace(**{**vars(os), **fakes}))
 
 
-def _host(monkeypatch: pytest.MonkeyPatch, *forks: Any) -> mock.Mock:
+def _host(monkeypatch: pytest.MonkeyPatch, *forks: Any, leads_group: bool = True) -> mock.Mock:
     """One mock recording, in order, every step the anchor takes.
 
     ``forks`` are what successive ``fork()`` calls return, or raise. The anchor
     imports ``signal`` when called, so it gets a fake from ``sys.modules`` and
-    the worker's own handlers are never touched.
+    the worker's own handlers are never touched. ``leads_group`` is whether the
+    shim leads its own process group, as it does after the spawn's new session.
     """
     host = mock.Mock()
     host.fork.side_effect = list(forks)
     host.open.return_value = _NULL
-    host.execv.side_effect = OSError(errno.ENOENT, "no cat")
+    host.execv.side_effect = OSError(errno.ENOENT, "no sh")
     host._exit.side_effect = _Exited
     names = "fork waitpid close dup2 open execv _exit"
-    _fake_os(monkeypatch, **{name: getattr(host, name) for name in names.split()})
+    _fake_os(
+        monkeypatch,
+        getpid=lambda: 4242,
+        getpgrp=lambda: 4242 if leads_group else 4241,
+        **{name: getattr(host, name) for name in names.split()},
+    )
     monkeypatch.setattr(shim, "_close_inherited_fds", host.close_inherited_fds)
     fake_signal = SimpleNamespace(SIG_IGN=_IGN, signal=host.signal, **{n: n for n in _SIGNALS})
     monkeypatch.setitem(sys.modules, "signal", fake_signal)
@@ -151,13 +157,28 @@ _ANCHOR_SETUP = [
 ]
 
 
-def test_the_anchor_becomes_cat_on_the_pipe_and_exits_when_cat_cannot_run(monkeypatch):
-    host = _host(monkeypatch, 0, 0)
+#: The anchor's reader: it leaves on the release line and reads past a probe's empty one.
+_READER = 'while IFS= read -r line; do [ "$line" = release ] && exit 0; done'
+
+
+@pytest.mark.parametrize(
+    ("leads_group", "script"),
+    [
+        pytest.param(True, _READER + "; kill -9 0", id="own-group"),
+        pytest.param(False, _READER, id="callers-group"),
+    ],
+)
+def test_the_anchor_becomes_sh_on_the_pipe_and_exits_when_sh_cannot_run(
+    monkeypatch, leads_group, script
+):
+    """The group kill at end of file is added only when the command has a group of
+    its own: a group shared with the caller is the caller's, not the anchor's."""
+    host = _host(monkeypatch, 0, 0, leads_group=leads_group)
     with pytest.raises(_Exited):
         shim._start_group_anchor(_FD)
     assert host.mock_calls == [
         *_ANCHOR_SETUP,
-        mock.call.execv("/bin/cat", ["cat"]),
+        mock.call.execv("/bin/sh", ["sh", "-c", script]),
         mock.call._exit(0),
     ]
 

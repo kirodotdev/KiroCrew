@@ -69,6 +69,30 @@ class TestMalformedMarkers:
         assert record["spans"] == [span]
         assert record["bullets"] == 1
 
+    def test_documented_example_parses_as_well_formed(self) -> None:
+        """The example in references/dispositions.md is what writers copy, so it
+        must parse strictly and claim exactly the one span it names."""
+        module = _load_script()
+        doc = (SCRIPT.parents[1] / "references" / "dispositions.md").read_text(encoding="utf-8")
+        blocks = [b for b in doc.split("```text\n")[1:] if "ai-review-disposition" in b]
+        assert len(blocks) == 1
+        span = module.span_hash("a.py", "gpt/BLOCKING")
+        body = (
+            "\n".join(line.strip() for line in blocks[0].split("```")[0].splitlines())
+            .replace("<prior-reviewed-sha>", _OLD)
+            .replace("<id>", span)
+        )
+
+        record = module.parse_disposition_record(
+            {"id": 1, "user": {"login": "alice", "type": "User"}, "body": body}
+        )
+
+        assert record is not None
+        assert record["malformed"] is False
+        assert (record["target"], record["head"]) == ("gpt", _OLD)
+        assert record["spans"] == [span]
+        assert record["bullets"] == 1
+
     def _malformed(self, head: str, spans: list[str], **overrides) -> dict:
         return self._record("gpt", spans, head=head, malformed=True, bullets=1, **overrides)
 

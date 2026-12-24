@@ -204,7 +204,8 @@ def _note_left_out(calls: WorkflowAgentCalls, session_id: str, look: _LeftOut) -
 def note_frame(calls: WorkflowAgentCalls, session_id: str, msg: JsonRpcMessage) -> None:
     """Record the call *msg* opens on the root session, or forget the one it ends.
 
-    A call stamped with an Agent call is a subagent's, whose results the adapter sends.
+    A call stamped with an Agent call, or named on another session, is a subagent's, whose
+    results the adapter sends.
     A call opened past the bound drops the oldest, and one whose id is too long is not
     recorded; the row of either is told.
     """
@@ -220,9 +221,9 @@ def note_frame(calls: WorkflowAgentCalls, session_id: str, msg: JsonRpcMessage) 
         return
     status = update.get("status")
     ended = isinstance(status, str) and status in TERMINAL_TOOL_STATUSES
-    if ended or parent_tool_use(update):
+    if ended or parent_tool_use(update) or msg.params.get("sessionId") != session_id:
         calls.open.pop(call_id, None)
-    elif kind == UPDATE_TOOL_CALL and msg.params.get("sessionId") == session_id:
+    elif kind == UPDATE_TOOL_CALL:
         if len(call_id.encode("utf-8", "surrogatepass")) > MAX_CALL_ID_BYTES:
             _untracked(calls, session_id, call_id, "its id is too long")
             return
@@ -472,6 +473,23 @@ def _ran_workflow(reader: Any) -> bool:
     return any(record.workflow is not None for record in reader._raw_sdk.tasks.values())
 
 
+def _works_for_message(reader: Any) -> bool:
+    """Whether a waiting message may end the agent-started turn *reader* reads.
+
+    A turn that saw a background Agent: only while an Agent or a Workflow still runs. Once
+    the last one ended, Claude is about to answer their results, and says nothing until it
+    does. Any other such turn: in a session that ran a Workflow.
+    """
+    if workflow_steer.running_children(reader):
+        return True
+    if not reader._native_child_turn:
+        return _ran_workflow(reader)
+    return any(
+        record.workflow is not None and not record.ended
+        for record in reader._raw_sdk.tasks.values()
+    )
+
+
 async def _close_stopped(reader: Any, calls: WorkflowAgentCalls) -> None:
     """Queue the end of each call a stopped agent left with no result.
 
@@ -520,10 +538,10 @@ async def next_frame(
     A response read while a call waits is returned after one more look and its results.
 
     *agent_turn_id* is the id a turn the agent started ends under; None in any other
-    turn. In a session that ran a Workflow such a turn's wait is always cut into slices,
-    and once a person's message waits and only agents work in it, or a Stop ended the
-    Workflow (``workflow_steer.may_end``), its end is returned as soon as nothing more
-    arrives.
+    turn. In a session that ran a Workflow, or that saw or runs a background Agent, such a
+    turn's wait is always cut into slices, and once a person's message waits and only
+    agents work in it, or a Stop ended them (``workflow_steer.may_end``), its end is
+    returned as soon as nothing more arrives.
     """
     deadline = time.monotonic() + timeout
     remaining = timeout
@@ -535,7 +553,11 @@ async def next_frame(
         watching = calls is not None and bool(calls.open) and _ran_workflow(reader)
         answer = None
         if calls is not None:
-            if agent_turn_id is not None and _ran_workflow(reader):
+            if agent_turn_id is not None and (
+                _ran_workflow(reader)
+                or reader._native_child_turn
+                or workflow_steer.running_children(reader)
+            ):
                 agent_turn = True
                 watching = watching or bool(calls.steer.unproven)
             due = calls.answer is None and time.monotonic() >= calls.next_poll
@@ -545,16 +567,26 @@ async def next_frame(
                 watching = bool(calls.open)
             workflow_steer.release(reader)
             if agent_turn:
+                await workflow_steer.stop_late_children(reader)
                 await _close_stopped(reader, calls)
             if calls.ready:
                 return calls.ready.popleft()
             answer, calls.answer = calls.answer, None
-        ending = agent_turn and calls is not None and workflow_steer.may_end(reader, calls.steer)
+        ending = (
+            agent_turn
+            and calls is not None
+            and bool(reader._cancelled or _works_for_message(reader))
+            and workflow_steer.may_end(reader, calls.steer)
+        )
         sliced = (watching or agent_turn) and remaining > POLL_SECS
         wait = POLL_SECS if sliced else remaining
         if ending:
             wait = min(wait, workflow_steer.QUIET_SECS)
-        elif agent_turn and calls is not None and calls.steer.stopping:
+        elif (
+            agent_turn
+            and calls is not None
+            and (calls.steer.stopping or calls.steer.stopping_children)
+        ):
             sliced = sliced or wait > workflow_steer.STOP_POLL_SECS
             wait = min(wait, workflow_steer.STOP_POLL_SECS)
         started = time.monotonic()
@@ -588,6 +620,6 @@ async def next_frame(
             note_frame(calls, str(reader._session_id or ""), msg)
             if agent_turn_id is not None:
                 workflow_steer.note_agent_turn_frame(
-                    calls.steer, str(reader._session_id or ""), msg
+                    calls.steer, str(reader._session_id or ""), msg, calls.open
                 )
         return msg

@@ -1192,7 +1192,9 @@ class TestApiSpawnDelete:
 
     def test_native_cancel_marks_tracker_and_broadcasts(self) -> None:
         record: dict[str, Any] = {"done": False}
-        slot = SimpleNamespace(_native_subagent_tracker={"sess1": record})
+        slot = SimpleNamespace(
+            _native_subagent_tracker={"sess1": record}, _native_subagent_output={}
+        )
         state = _state()
         state._native_cards = {
             "native:c1": {"slot": "chat-1", "session_id": "sess1", "started": 1.0}
@@ -1202,6 +1204,7 @@ class TestApiSpawnDelete:
         resp = _run(mod.api_spawn_delete, req)
         assert _payload(resp) == {"ok": True, "cancelled": True}
         assert record["stopped"] is True and record["outcome"] == "stopped"
+        assert record["result"] == "(cancelled)"
         assert "native:c1" not in state._native_cards
         assert state.broadcast_ws.call_args.args[0] == "subagent_done"
 

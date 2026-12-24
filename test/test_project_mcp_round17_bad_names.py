@@ -123,7 +123,7 @@ def claude_envelope_carries_credential_asks(monkeypatch, folder):
     """
     from kiro_crew.acp import client as client_mod
 
-    monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: ("/fake-home/.aws",))
+    monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: ("/fake-home/.aws",))
     path = Path(folder) / ".claude" / "settings.local.json"
     path.parent.mkdir(parents=True)
     hooks = {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}

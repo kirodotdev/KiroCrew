@@ -899,10 +899,10 @@ def refuse_withheld_pin(info: SubagentInfo, client: Any) -> None:
     if refused_pin:
         info.error_code = "model_unavailable"
         raise RuntimeError(
-            f"model_unavailable: model {_sa._redact(refused_pin)!r} is not served to this "
-            "account on this backend, so the run stopped before its prompt instead of "
-            "running on the backend default. Spawn again with a model from the "
-            "backend's list, or without model."
+            f"model_unavailable: model {_sa._redact(refused_pin)!r} was not applied when "
+            "the session started, so the run stopped before its prompt instead of running "
+            "on the backend default. Spawn again on the backend that serves this model or "
+            "without model."
         )
 
 

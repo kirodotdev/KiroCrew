@@ -68,10 +68,14 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # emits nothing; the call-site scan matches the seam names its prose
         # lists (`redact(x)`, `redact_log_via_context`).
         "redaction_seams.py",
+        # It redacts a tool's output only to count its bytes for `dashboard/crew_tool_data.py`;
+        # the text is not kept.
+        "acp/tool_call_facts.py",
         # Pinned memory redacts a pinned record's text before it goes into the
         # agent's prompt, as recalled memory is; the module emits nothing off the
         # host.
         "pinned_memory.py",
+        "chat_names.py",  # judges the name of a new chat; it emits nothing
         # Search matches the redacted text shown in results; it emits nothing.
         "search_shown_text.py",
         # The SEL's memo of short strings its full pass left unchanged: it calls the
@@ -427,6 +431,13 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # derived from a credential, and a judge's answer over redacted state
         # would be logged as if it had judged the real thing.
         "decisions/gate.py",
+        # The reading order the decision seam's scans share: it undoes JSON's escapes
+        # level by level and hands each level to the redactor its CALLER passes in. It
+        # names no scanner of its own and sends nothing. What it returns leaves through
+        # its three callers, the registered sinks decisions/points/message_steer.py,
+        # compaction_keep.py and memory_recall.py, whose rows say which scanners run;
+        # decisions/gate.py (above) reads the same levels only to refuse.
+        "decisions/scan_text.py",
         # Capture-side, not egress: the opt-in frame recorder scrubs a raw ACP
         # frame as it WRITES it to a local file, so a credential never lands in
         # a recording the operator may later commit to the replay corpus. There
@@ -1095,7 +1106,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # dashboard/server.py composes).
         "dashboard/server_runtime/owner_notices.py",
         "dashboard/server_runtime/workflow_startup.py",
-        "dashboard/handlers/sessions.py",
         "dashboard/handlers/sessions_parts/history_reads.py",
         # Search all chats: the same redacted titles and excerpts on the same
         # dashboard history surface as history_reads.py.
@@ -1108,6 +1118,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "history_vectors_search.py",
         "dashboard/handlers/sessions_parts/summaries.py",
         "dashboard/handlers/sessions_parts/tool_policy.py",
+        "dashboard/handlers/sessions_parts/usage_refresh.py",
         "dashboard/handlers/sessions_parts/usage_scrape.py",
         # Roster last-message previews, and the drawer's reads of one crewmate: same
         # preview + redaction chain as handlers/sessions_parts/history_reads.py,
@@ -1538,6 +1549,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # ``_setup_cli_logging`` matches the drift-guard's redaction regex.
         # The CLI is not an egress boundary — it's an installer, not a sink.
         "cli_logging.py",
+        # Crash breadcrumbs: masks a crash record's text before it is written to
+        # crash.log, and the excepthook's traceback before it is printed to
+        # stderr, both on the host. Not an agent-output egress path: the support
+        # bundle (diagnostics.py), which carries crash.log off the host, is the
+        # registered sink.
+        "crash_guard.py",
         # Defensive scrub: hooks.py redacts a persisted last_error as it loads a
         # hook (ScriptHook.from_dict), and hook_runtime/script_hooks.py redacts a
         # hook's output before storing it in last_error (an internal model field).
@@ -1602,6 +1619,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # snapshot/injection sinks, which redact again; this is retained-input
         # hygiene, not an output boundary.
         "workflows/registry.py",
+        # Internal partition behind the registered "Diagnostics support bundle"
+        # sink (diagnostics.py): the bundle-only name rules ``_scrub_bundle`` runs.
+        # It asks the shared redaction only whether a value is an Identifier to
+        # keep, and emits nothing itself.
+        "diagnostics_bundle_names.py",
     }
 )
 

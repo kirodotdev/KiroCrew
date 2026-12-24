@@ -57,7 +57,6 @@
  1 dashboard/file_api/grep.py
  1 dashboard/handlers/agent_templates.py
  3 dashboard/handlers/updates_check.py
- 2 dashboard/handlers/updates_verdict.py
  1 dashboard/handlers/worktree.py
  1 dashboard/messaging_api/discord_settings.py
  1 dashboard/messaging_api/proactive_send.py

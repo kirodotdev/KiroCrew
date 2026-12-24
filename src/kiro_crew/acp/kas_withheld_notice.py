@@ -69,6 +69,22 @@ def withheld_credentials_notice(
     )
 
 
+def names_withheld_server(
+    withheld: WithheldOut,
+    *,
+    own_registry: bool = True,
+    from_file: Set[str] = frozenset(),
+) -> bool:
+    """Whether :func:`withheld_credentials_notice` names a server that does not run or
+    lost settings, not only ones KAS starts itself. Same arguments."""
+    held = {
+        name: entry
+        for name, entry in withheld.items()
+        if not (name in from_file and NOT_RUN_REGISTRY in entry[1])
+    }
+    return bool(withheld_credentials_notice(held, own_registry=own_registry))
+
+
 def _share_notice(withheld: WithheldOut) -> str:
     """The one line naming servers that turning on Share would fix, or ``""``."""
     from kiro_crew.agent import crew_owned_mcp_servers

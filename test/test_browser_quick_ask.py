@@ -93,6 +93,7 @@ class FakePage:
         self.inserts: list[tuple[int, str]] = []
         self.passed = False
         self.closed = False
+        self.view = [0, 0]
         self.region: list[float] | None = [100, 150, 500, 400]
         self._seq = 100
 
@@ -188,6 +189,8 @@ class FakePage:
                     return {"result": {"objectId": f"m:{node}"}}
                 # Else the top document's walker world, or a child session's: the
                 # refs the walker made there (the same map the tests fill in).
+            elif "visualViewport.pageLeft" in params["expression"]:
+                return {"result": {"value": self.view}}
             elif "contextId" in params:  # the sign-in takeover's region read
                 return {"result": {"value": {"region": self.region, "vw": 1280, "vh": 800}}}
             ref = re.search(r"get\('(e\d+)'\)", params["expression"])

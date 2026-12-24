@@ -842,7 +842,7 @@ def test_hidden_turn_language_reads_the_configured_dashboard_language(
     ("change", "outcome"),
     [
         ("turn", "skipped: the Bot is busy"),
-        ("queue", "skipped: the Bot is busy"),
+        ("queue", "skipped: the Bot's queued messages wait to run"),
         ("reopen", "skipped: the Bot's thread is not open"),
     ],
     ids=["a-turn-started", "a-message-queued", "the-thread-was-reopened"],

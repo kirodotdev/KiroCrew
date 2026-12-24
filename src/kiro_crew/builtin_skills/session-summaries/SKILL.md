@@ -67,15 +67,15 @@ old session stays unsummarized until it gets another turn or the person presses
 
 - **"Session summaries are off."** The feature is disabled; point at the
   Settings toggle above.
+- **"Incognito and temporary chats are not summarized."** The session's memory
+  mode; those never get a summary, whatever is sent.
 - **"No summary yet."** No pass has stored a summary for this session: it has
-  not reached the minimum user turns, it is an incognito or temporary session
-  (those never get one), its last turn did not end cleanly, or the pass produced
-  nothing usable. A brand-new or one-exchange session has no intent structure
-  worth extracting. Once the session is long enough the panel offers a
-  **Summarize** button that forces a pass on demand (not offered for incognito or
-  temporary sessions); it is refused while a turn is running
-  (`Cannot summarize while a turn is running`) or while another summary is being
-  written — both are wait-and-retry, not failures.
+  not reached the minimum user turns, its last turn did not end cleanly, or the
+  pass produced nothing usable. A brand-new or one-exchange session has no intent
+  structure worth extracting. Once the session is long enough the panel offers a
+  **Summarize** button that forces a pass on demand; it is refused while a turn
+  is running (`Cannot summarize while a turn is running`) or while another summary
+  is being written — both are wait-and-retry, not failures.
 - **It describes an older state.** The panel serves the last cached pass and
   marks it stale rather than blocking, so the newest turns may not be in it yet.
 - **It reads like a changelog.** Very large intents flatten into history. The fix is

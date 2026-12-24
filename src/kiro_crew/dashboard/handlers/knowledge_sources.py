@@ -66,7 +66,7 @@ from kiro_crew.knowledge.readers import FileReader
 from kiro_crew.knowledge.spend import source_spend
 from kiro_crew.knowledge.store import AUTO_REGISTRATION_RETIRED_PROP
 from kiro_crew.knowledge.url_fetch import url_fetch_refusal
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import as_written_refusal, is_sensitive_path
 
 if TYPE_CHECKING:
     # Type-only: importing the module at runtime would load boto3 at gateway
@@ -486,6 +486,14 @@ def _probe_local_uri(uri: str) -> _LocalUriProbe:
     resolved = Path(uri).resolve()
     canonical = str(resolved)
     if is_sensitive_path(canonical):
+        return _LocalUriProbe(canonical, True, False, False)
+    # The canonical path is what is stored and swept, so also judge the spelling as given. A
+    # folder that only holds a store is refused where the two differ: the sweep then reads the
+    # store under a path no rule names. Where they are one path, the sweep's check of each
+    # file refuses the store, and the folder is served as at the default place.
+    handed = os.path.abspath(uri)
+    moved = os.path.normcase(canonical) != os.path.normcase(handed)
+    if as_written_refusal(canonical, pre_resolved=True, handed=handed, contains=moved):
         return _LocalUriProbe(canonical, True, False, False)
     return _LocalUriProbe(canonical, False, resolved.is_file(), resolved.is_dir())
 

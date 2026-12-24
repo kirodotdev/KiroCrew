@@ -43,7 +43,15 @@ OpenCode and Pi read the project's `AGENTS.md` themselves from their working
 directory, so there the gateway leaves that file out. On Claude Code it leaves it
 out only when the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
 directly imports it (`@AGENTS.md`), and the session loads the project's memory files,
-which a project that owns its `.claude/settings.local.json` turns off. A hit is
+which a project that owns its `.claude/settings.local.json` turns off. A rule
+file that is directly in both `~/.kiro/steering` and `~/.claude/rules`, as the file
+itself or as one link to it, reaches a Claude Code chat once: Claude Code loads it, and
+the gateway leaves its copy out. When the gateway cannot be certain, the rule arrives
+twice. That is so for a rule in a subfolder, one reached through a linked folder
+(including `~/.claude/rules` as a link itself) or through two links, one that only your
+`CLAUDE.md` links to or imports, a hard link or a second file with the same text, a rule
+with `paths:`, settings with `claudeMdExcludes`, and while `CLAUDE_CONFIG_DIR` is set. A rule you link or edit while a chat runs
+can arrive twice until that chat's next session. A hit is
 admitted only when its resolved target stays under its entry's anchor, so a
 project steering link to a file outside the project is not read. An entry that
 cannot be globbed skips only itself.
@@ -137,7 +145,9 @@ receives it:
 
 - **Included in this chat**: Kiro Crew sends it.
 - **Loaded by the agent harness**: kiro-cli or KAS loads the file itself and
-  applies its own `inclusion` rules, so the list does not claim either way.
+  applies its own `inclusion` rules, so the list does not claim either way. On
+  Claude Code, a rule file that `~/.claude/rules` already brings to the running
+  chat reads the same.
 - **Not included**, with the reason, for example: the harness loads no global
   or project steering; it only loads files that always apply (Claude Code,
   Codex, OpenCode and Pi withhold `manual`, `auto` and `fileMatch` documents);
@@ -420,6 +430,12 @@ that raised no `PreToolUse`, such as one the agent ran without asking on KAS, ge
 the input a `PreToolUse` for it would have got. When the `PreToolUse` payload has no
 `tool_input`, the `PostToolUse` payload has none either. A call a KAS sub-agent makes
 carries it only when that call asked for permission.
+
+On `PostToolUse`, a skill load on KAS (`disclose_context`) that asked for permission
+also gets `tool_input.name`, the skill's name, beside the call's own `id`
+(`skill::<name>`), as the engine's own hooks are told, so a skill-usage hook written
+for `kiro-cli chat --agent-engine v3` reads it here too. A load the agent ran without
+asking keeps only its `id`: its `tool_call` frame does not name the tool.
 
 In a dashboard chat, Kiro Crew can send a prompt again, unchanged, when an
 attempt the prompt hooks already ran for did not finish the turn: it failed, was
@@ -791,7 +807,25 @@ writable). Every existing file in that folder becomes read-only in the sandbox, 
 file can be added to it, so link a folder that holds only hook scripts, not a whole
 repository or your project. A folder link to a folder that holds a hooks folder or Kiro
 Crew's data folder, such as your home, or to a shared folder such as `/tmp`, is logged
-and nothing in it is sealed. A hook file with a second hard link elsewhere stays writable through that other name,
+and nothing in it is sealed. A hook link that cannot load because a name on its way is
+not there (a deleted target, or a folder that no longer exists) is logged. On macOS
+the sandbox denies creating that name. On Linux the folder that would hold it becomes
+read-only in the sandbox until you fix or remove the link, so the name cannot be
+created there, unless that folder holds the hooks folder or Kiro Crew's data
+folder (such as your home), a folder the session works in (its project, starting folder,
+or a writable or visible folder it was given), a tool folder such as `~/.config`,
+`~/.cache`, `~/.local/share` or `~/.local/state`, or is a shared folder such as `/tmp`,
+or sits directly in a shared sticky folder that the caller owns neither. After the Linux
+sandbox builds its full mount plan, it also leaves the folder open when the sandbox or
+host has a mount at or below it, or when a writable sandbox mount sits above it. This
+includes private windows and accepted operator writable exceptions. If Kiro Crew cannot
+read the host mount table, it leaves every such
+folder open rather than risk stopping the sandbox from starting. Kiro Crew does not seal
+an open folder, so its own permissions and the other sandbox rules decide whether the name
+can be created. Kiro Crew only logs a warning naming the link, so fix or remove a broken
+hook link. A folder inside the project
+can still be sealed on Linux while a broken hook link points into it. A hook file with a
+second hard link elsewhere stays writable through that other name,
 and Kiro Crew logs a warning naming it; keep one name per hook file. The same holds
 for an agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents` that links to a file elsewhere.
 Agents still read the files. You edit them as before, outside a chat. A hook

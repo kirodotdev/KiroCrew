@@ -180,7 +180,7 @@ driver additionally revalidates after a rebase before its retry push. Local
 configuration that can invoke host-side helpers (including diff, filter, merge,
 editor, askpass, hook, fsmonitor, proxy, signing, attributes-file, and
 excludes-file helpers) is refused; trusted Git pins both external paths to Git's
-cross-platform `/dev/null` spelling, and content scans additionally clear `diff.external` and disable external diffs. If safety
+cross-platform `/dev/null` spelling, and every patch diff (content scans, the proposer's candidate capture, the PR watcher's export and durability check) passes `--no-ext-diff --no-textconv`, and content scans additionally clear `diff.external`. If safety
 changes after an agent/build step, the run stops before further Git, atomically
 moves the canonical clone into a private `.unsafe-*` incident directory, reports
 the retained path, and caps those incident copies at three per repository;

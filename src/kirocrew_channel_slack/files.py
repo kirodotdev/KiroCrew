@@ -33,6 +33,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import anyio
 from slack_sdk.web import WebClient
 
 #: Default cap on one upload or download, in bytes (env ``CHANNEL_FILE_MAX_BYTES``).
@@ -47,6 +48,10 @@ _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]")
 _CHUNK = 64 * 1024
 #: Wall-clock limit on one run of the file check.
 GATE_TIMEOUT_S = 120
+#: How long an upload waits for Slack to name the message it posted, and the gap
+#: between two asks.
+SHARE_WAIT_S = 5.0
+SHARE_POLL_S = 1.0
 _GATE_BASE_ENV = ("PATH", "HOME", "USERPROFILE", "LANG", "LC_ALL", "SYSTEMROOT", "TEMP", "TMP")
 
 
@@ -135,6 +140,47 @@ def gated_read(gate: dict[str, Any], bot: str, target: Path, max_bytes: int) -> 
     return Path(str(verdict["path"])), raw
 
 
+def share_ts(file: Any, conversation: str, thread_id: str) -> str | None:
+    """The id of the message that posted *file* in *conversation* (and *thread_id*).
+
+    ``shares`` is ``{"public" | "private": {conversation: [{ts, thread_ts?}]}}``. A new
+    file's first post there is the upload's own; a later one is a person's re-share.
+    """
+    shares = file.get("shares") if isinstance(file, dict) else None
+    found: list[str] = []
+    for by_conversation in shares.values() if isinstance(shares, dict) else []:
+        rows = by_conversation.get(conversation) if isinstance(by_conversation, dict) else None
+        for row in rows if isinstance(rows, list) else []:
+            ts = str(row.get("ts") or "") if isinstance(row, dict) else ""
+            # A top-level post with replies carries its own ts as thread_ts.
+            if ts and str(row.get("thread_ts") or ts) == (thread_id or ts):
+                found.append(ts)
+    return min(found, default=None)
+
+
+async def wait_share_ts(
+    client: WebClient, file_id: str, conversation: str, thread_id: str
+) -> str | None:
+    """Ask ``files.info`` for the upload's message id; ``None`` after ``SHARE_WAIT_S``.
+
+    Slack posts the message after ``files.completeUploadExternal`` has answered, so
+    ``shares`` comes late. The file is already up: a failure here only ends the wait.
+    *client* must not wait out a 429 itself: its thread would outlive this call.
+    """
+    with anyio.move_on_after(SHARE_WAIT_S):
+        while True:
+            try:
+                info = await anyio.to_thread.run_sync(
+                    lambda: client.files_info(file=file_id), abandon_on_cancel=True
+                )
+            except Exception:  # noqa: BLE001 - the id stays unknown, the upload stands
+                return None
+            if ts := share_ts(info.get("file"), conversation, thread_id):
+                return ts
+            await anyio.sleep(SHARE_POLL_S)
+    return None
+
+
 def upload(
     client: WebClient,
     gate: dict[str, Any],
@@ -164,6 +210,7 @@ def upload(
     f = r.get("file") or {}
     return {
         "file_id": f.get("id"),
+        "message_id": share_ts(f, conversation, thread_id),
         "name": f.get("name") or name,
         "size": len(data),
         "conversation": conversation,
