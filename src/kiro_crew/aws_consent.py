@@ -987,7 +987,9 @@ def audit_decision(service: str, *, outcome: str, detail: str = "", app: str = "
             app=app,
         )
     except Exception:  # pragma: no cover - audit must never break the gate
-        logger.debug("could not write the AWS consent audit event", exc_info=True)
+        # Warning, not debug: a dropped consent row (a refused write, a changed
+        # signature) must show in the log, though it never breaks the gate.
+        logger.warning("could not write the AWS consent audit event", exc_info=True)
 
 
 def target_is_well_formed(profile: str, region: str) -> bool:
