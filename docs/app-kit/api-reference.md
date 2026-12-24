@@ -340,7 +340,7 @@ it, not inside an `error` object.
 
 ### Connection calls
 
-Level 108. Your app can call tools on a Connection the person already has (Settings →
+Level 109. Your app can call tools on a Connection the person already has (Settings →
 Connections), with the sign-in Kiro Crew holds for it, without ever holding the token.
 Name each tool on each Connection in the manifest:
 
@@ -1606,7 +1606,9 @@ You may call it from several components. The page stays while any of them passes
 `useClaimChatLinks(claim)` lets your routed page show a chat itself when the person
 clicks a chat link (`/chat?sid=<key>`) in a hover card, for example in your own
 `ChatEmbed`, instead of the dashboard moving to `/chat`. It needs
-`APP_SDK_LEVEL >= 86` and no `permissions.api` entry of its own.
+`APP_SDK_LEVEL >= 86` and no `permissions.api` entry of its own. From level 108 it
+also gets a chat link clicked in a chat message's text, such as a reply in your
+`ChatPanel`.
 
 ```tsx
 import * as sdk from '@kirocrew/app-sdk'
@@ -1624,10 +1626,12 @@ const claiming = sdk.useClaimChatLinks?.((sessionKey) => {
 - It returns whether the claim is registered. It is only on the routed page while it is
   on screen: never on a side-panel tab, a startup module or a desktop window, and not
   while a kept page is hidden (`useKeepAlive`). It ends when the page unmounts.
-- Only a card's links reach it, and only links the dashboard would open in place as a
-  chat. A middle or modified click, which asks for a new tab, skips it. The click checks
-  that guard every card link still run first, so a card cannot call it without the
-  person's own click.
+- Only a card's links and, from level 108, a message's links reach it, and only links
+  the dashboard would open in place as a chat. A middle or modified click, which asks for
+  a new tab, skips it. The click checks that guard every card link still run first, so a
+  card cannot call it without the person's own click. In a message it is asked before
+  the chat's own session switcher, so a link to an open chat reaches it too; a link to a closed chat does not. A link
+  outside chat message text, such as one in a notification, never does.
 - Several components may call it. The newest registration is asked first; the first one
   that returns `true` takes the link.
 - Showing the chat still needs your declared chat paths, as for any `ChatEmbed`.
@@ -2603,7 +2607,22 @@ ctx.audit.record("publish", "denied", resources=doc_id, error="no edit access")
 ```
 
 `record(operation, outcome, *, resources="", error="")` **never raises** — an audit
-sink that is unwritable must not fail the user's publish.
+sink that is unwritable must not fail the user's publish. A failed write is logged
+at warning level.
+
+In a spawned backend that has a route to the gateway (the gateway is bound to the
+loopback address, and the app is enabled), the row is sent to the gateway, which signs
+it as `app:<your-app>`. The route decides where the row is written. Whether the backend
+can read the signing key is a separate question, which the sandbox mask decides: the
+spawn hides the key from the backend's sandbox, so with a sandbox in force the backend
+cannot read it. With the sandbox off, or on a host with no sandbox backend, the command
+runs unconfined and the key stays readable even though the rows go through the gateway.
+`operation` is normalized on the route path and the row is kept: every
+character outside letters, digits and `_ . -` becomes `_`, the result is clipped to 64
+characters, and an empty one is stored as `unnamed` (`Publish Doc` is stored as
+`Publish_Doc`). A backend with no route (a gateway bound to a specific interface, or an
+app not yet enabled) keeps the key readable and signs its own rows, as before, and logs
+a warning.
 
 `record_or_raise(operation, outcome, *, resources="", error="")` (level 17) is the
 fail-closed form, for an action that must not run unrecorded (an unattended agent
@@ -2652,17 +2671,34 @@ state what it did.
 **From a spawned backend.** A backend process does not run your hooks and never holds
 the log's signing key, so it asks the gateway to write the row:
 `POST /api/apps/<name>/_sel` with your app token (from `POST /api/apps/<name>/token`)
-and a JSON body of exactly `{"method": "log_api_access", "kwargs": {...}}`. `kwargs`
+and a JSON body of `{"method": "log_api_access", "kwargs": {...}}`, with an optional
+`"id"` (a 32-character lowercase hex row id, so a retried row is written once) and an
+optional `"relative": true`. `kwargs`
 takes `operation` and `outcome` (both required strings), and optionally `resources`
 and `error` (strings) and `critical` (a boolean); any other field, including
 `caller`, `source` or `session_key`, is a 400. The gateway writes the row as
-`app:<name>` with source `app`, and prefixes `operation` with `<name>.` when it does
-not already start with it. The route is in your own namespace, so it needs no
+`app:<name>` with source `app`. With `"relative": true` (the shipped Python client always
+sends it) the gateway always prefixes `operation` with `<name>.`, even when it already
+starts with the name: `docs.publish` from app `docs` is stored as `docs.docs.publish`, so
+it stays apart from `publish`. Without it an `operation` that already starts with `<name>.`
+is kept as it is (`docs.publish` is stored as `docs.publish`), and any other is prefixed.
+A longer `operation` than 200
+characters, counted as you send it and before the prefix is added, is refused with a
+`400`; the stored name is normalized (every character outside letters, digits and
+`_ . -` becomes `_`) and clipped to 64 characters before the prefix. The route is in your own namespace, so it needs no
 `permissions.api` entry, and a token for another app gets `403 app_token_required`.
 A success is `204` with no body. A refusal is a fixed `{"error", "code"}` that never
 echoes your body: `sel_invalid_body` (400, a wrong shape or an `operation` over 200
-characters), `sel_body_too_large` (413, over 16 KiB), `sel_rate_limited` (429, past
-50 rows a second with a burst of 200, per app) or `sel_write_failed` (500).
+characters, not counting the prefix), `sel_body_too_large` (413, over 16 KiB), `sel_rate_limited` (429, past
+50 rows a second with a burst of 200, per app), `sel_busy` (503 with `Retry-After: 1`, while 200 writes
+are still running across all apps; the shipped client retries it) or `sel_write_failed` (500).
+
+**While the gateway is starting.** The gateway spawns app backends before it serves HTTP, so a
+backend that audits during its first seconds finds the route not answering yet. The shipped
+client keeps retrying a queued row (once a second) for 60 seconds after it is built, instead
+of dropping it after two retries. A `critical` write is never retried that way: it raises at
+once and the action it guards is refused until the gateway serves. Do not make a critical
+audited call from a startup path that must succeed at boot.
 
 ### Background agents (`ctx.spawn`)
 

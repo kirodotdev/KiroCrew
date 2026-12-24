@@ -774,6 +774,8 @@ def newest_work_unit(slot_key: str, *, strict: bool = False) -> str:
     store root). Falls back to the unit that last recorded (the work-order file) when
     the store lists no unit for the slot; ``""`` when neither names a live unit.
     A lookup that fails reads as ``""`` too, unless *strict*, which raises instead.
+    It names a write destination, so it never reads the slot index's unconfirmed map
+    (``crew_log.store_units.destination_reads``).
     """
     if not slot_key:
         return ""
@@ -781,18 +783,20 @@ def newest_work_unit(slot_key: str, *, strict: bool = False) -> str:
         from kiro_crew.crew_log.projection_readers import newest_unit_in_succession
         from kiro_crew.crew_log.schema import KIND_SESSION
         from kiro_crew.crew_log.store import CrewLog
+        from kiro_crew.crew_log.store_units import destination_reads
 
-        unit = (
-            newest_unit_in_succession(slot_key, strict=True)
-            if strict
-            else newest_unit_in_succession(slot_key)
-        )
-        if unit:
-            return unit
-        order = _recorded_unit_order(slot_key, order_file=_WORK_UNIT_ORDER_FILE, strict=strict)
-        for unit in reversed(order):
-            if CrewLog.exists(KIND_SESSION, unit):
+        with destination_reads():
+            unit = (
+                newest_unit_in_succession(slot_key, strict=True)
+                if strict
+                else newest_unit_in_succession(slot_key)
+            )
+            if unit:
                 return unit
+            order = _recorded_unit_order(slot_key, order_file=_WORK_UNIT_ORDER_FILE, strict=strict)
+            for unit in reversed(order):
+                if CrewLog.exists(KIND_SESSION, unit):
+                    return unit
     except Exception as exc:
         if strict:
             raise
@@ -806,17 +810,26 @@ def work_crew_log_units(slot_key: str) -> tuple[str, ...]:
     A unit absent from the bounded order tail is placed by succession, after the
     recorded units before it, so the slot's newest unit folds last
     (:func:`_succession_placed_units`). Listing failures fail closed because this runs
-    on a loop-cycle read path.
+    on a loop-cycle read path, except under a held listing (``store.held_listing``):
+    there the failure raises, so a rebuild or carry stands down instead of folding the
+    slot as empty. A steer picks the unit it writes into from this list, so it never
+    reads the slot index's unconfirmed map (``crew_log.store_units.destination_reads``).
     """
     if not slot_key:
         return ()
+    from kiro_crew.crew_log.store_units import listing_held
+
     try:
         from kiro_crew.crew_log.store import session_units_for_slot
+        from kiro_crew.crew_log.store_units import destination_reads
 
-        units = session_units_for_slot(slot_key)
-        recorded = _recorded_unit_order(slot_key, order_file=_WORK_UNIT_ORDER_FILE)
-        return _succession_placed_units(slot_key, units, recorded)
+        with destination_reads():
+            units = session_units_for_slot(slot_key)
+            recorded = _recorded_unit_order(slot_key, order_file=_WORK_UNIT_ORDER_FILE)
+            return _succession_placed_units(slot_key, units, recorded)
     except Exception:
+        if listing_held():
+            raise
         logger.warning("work ledger: could not list this slot's crew logs", exc_info=True)
         return ()
 
@@ -837,10 +850,13 @@ def panel_crew_log_units(slot_key: str) -> tuple[str, ...]:
     recorded units before it, so the slot's newest unit folds last
     (:func:`_succession_placed_units`). Listing failures fail closed, which for the
     panel costs the history and not the panel: the file is the durable record and the
-    read falls back to it.
+    read falls back to it. Under a held listing the failure raises instead, as in
+    :func:`work_crew_log_units`.
     """
     if not slot_key:
         return ()
+    from kiro_crew.crew_log.store_units import listing_held
+
     try:
         from kiro_crew.crew_log.store import session_units_for_slot
 
@@ -848,6 +864,8 @@ def panel_crew_log_units(slot_key: str) -> tuple[str, ...]:
         recorded = _recorded_unit_order(slot_key, order_file=_PANEL_UNIT_ORDER_FILE)
         return _succession_placed_units(slot_key, units, recorded)
     except Exception:
+        if listing_held():
+            raise
         logger.warning("panel: could not list this slot's crew logs", exc_info=True)
         return ()
 
@@ -970,7 +988,9 @@ def _recorded_unit_order(
 
     Inside a decision's held listing (``store.held_listing``) only an absent file answers
     empty: any other failure to reach or read it raises instead, as the order would rest
-    on a read that failed.
+    on a read that failed. A file that does not decode (a ``ValueError``) raises as a
+    ``CrewLogError`` naming it, so the decision's caller answers it as unreadable
+    crew-log data.
     """
     try:
         path = _control_file(slot_key, order_file)
@@ -978,15 +998,23 @@ def _recorded_unit_order(
             text = fh.read(_MAX_ORDER_READ_BYTES)
     except FileNotFoundError:
         return ()
-    except (ValueError, OSError):
+    except (ValueError, OSError) as exc:
         if strict:
             raise
         # Function-local: the store's unit owner imports this package at its top.
         from kiro_crew.crew_log.store_units import listing_held
 
-        if listing_held():
-            raise
-        return ()
+        if not listing_held():
+            return ()
+        if isinstance(exc, ValueError):
+            from kiro_crew.crew_log.errors import CODE_BAD_DATA, CrewLogError
+
+            raise CrewLogError(
+                f"slot {slot_key!r}: its {order_file} file does not read as an order ({exc})",
+                code=CODE_BAD_DATA,
+                field=order_file,
+            ) from exc
+        raise
     seen: list[str] = []
     known: set[str] = set()
     for line in text.splitlines():

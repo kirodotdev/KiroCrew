@@ -1075,6 +1075,7 @@ class TestConsentDecisionsAreAudited:
             aws_consent.audit_decision("polly", outcome="denied", detail="x")
         logged = [r for r in caplog.records if r.name == aws_consent.logger.name]
         assert [r.getMessage() for r in logged] == ["could not write the AWS consent audit event"]
+        assert logged[0].levelno == logging.WARNING  # a dropped consent row must show
         assert str(logged[0].exc_info[1]) == "sel down"
 
 

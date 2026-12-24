@@ -5973,7 +5973,13 @@ status plus one `readiness:` label**.
   record for that lane and span. Otherwise the gate prints it under `notices`
   and does not block, so posting a corrected disposition clears it without
   deleting anything; its `target=` and `span=` still go through the claim
-  checks, because the ledger still reads it. One consequence to know: readiness has **no
+  checks, because the ledger still reads it. A record that claims several findings
+  blocks whatever head it names, because a writer stamps the prior head before
+  pushing; it moves to `notices` once the same writer has posted a later well-formed
+  one-finding record for the same lane and each span it claims, with at least as many
+  such records as it has finding-title bullets, since findings can share a span. A spanless record
+  with several finding-title bullets names no finding a later record could answer,
+  so it blocks until edited. One consequence to know: readiness has **no
   `issue_comment` trigger**, so correcting the offending comment fires nothing by
   itself. `pr-readiness-sweep.yml` mode 5 covers that — it treats a disposition
   record whose `updated_at` is newer than the verdict as evidence the verdict is

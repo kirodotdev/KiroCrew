@@ -906,11 +906,12 @@ refusal as best-effort work, so after the first refusal every later acquire in t
 same rebuild refuses at once (`one_spec_lock_wait`). A stuck holder therefore
 delays boot by one ceiling rather than one per site.
 
-Unlike the Windows branch, POSIX keeps polling on the event-loop thread instead
-of degrading to a single shot. A spin-sleep on the loop is bad, but refusing a
-contended on-loop acquire outright would deny callers that legitimately take the
-lock on the loop (`bridges._mcp_lock` during app enable). Bounding the wait does
-not change which caller wins it.
+That polling happens only off the event-loop thread. On the loop, POSIX does
+what Windows does: it makes one non-blocking attempt and refuses at once when the
+lock is held, because a poll-sleep there would freeze chat and heartbeat. Off the
+loop the two branches differ only in the poll interval: Windows polls every
+`_LOCK_POLL_SECS` (10ms), and POSIX backs off from 10ms to `_LOCK_POLL_MAX_SECS`
+(250ms). Bounding the wait does not change which caller wins it.
 
 Failing closed is what makes the failure *reportable*: the gateway boot path logs
 an install failure at ERROR, prints the repair command and verifies what landed
@@ -995,7 +996,11 @@ config as the cgroup path, but the Job object enforces only two of its keys:
 `max_address_space_mb`, `max_cpu_percent`, `max_cpu_seconds`, `max_open_files`,
 `max_total_memory_mb`,
 `max_total_processes`, `max_user_processes`, `scope_memory_high_pct` and `slice_reclaim_trigger_pct` — are accepted but inert on Windows, and the gateway
-logs one warning naming each one that is set. The memory limits are equivalent; the process limits are not one-for-one, because
+logs one warning naming each one that is set. The memory limits count different memory:
+`MemoryMax` charges resident pages, while `JobMemoryLimit` counts committed memory,
+so on Windows an allocation is refused once the tree's commitments pass
+`max_memory_mb`, even when little of it is in RAM. Size the key from commit charge
+(Task Manager's "Commit size" column), not working set. The process limits are not one-for-one, because
 `TasksMax` counts every thread while `ActiveProcessLimit` counts processes — the
 same number is therefore a looser bound here, though it still bounds a fork
 bomb. The memory default is derived from `GlobalMemoryStatusEx` rather than the
@@ -1396,9 +1401,10 @@ is `desktop-update.log` in the data home.
   defensive second signal. If it still finds nothing while the dashboard answers,
   locate the PID by hand with `netstat -ano | findstr :5476` and stop it with
   `taskkill /F /PID <pid>`.
-- **Interactive SSO login panels** — unavailable on Windows (they need
-  `pty`/`fork`/`termios`); they return a clear "not supported on Windows"
-  response instead of crashing. The web terminal itself works here on a
+- **Interactive SSO login panels** — not part of the open-source build on any
+  platform, so this is not a Windows limit: `/api/sso-login` answers
+  `{"error": "not available in OSS"}` unless an edition supplies its own
+  handler. The web terminal itself works here on a
   ConPTY shell; only its tab title, completions and the live cwd handed to chat are POSIX-only (see
   the per-feature table).
 

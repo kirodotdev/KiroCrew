@@ -643,6 +643,7 @@ concurrency or wake limit was hit).
 | 409 | `conflict_error` | `grant_request_already_resolved` | Owner tier only: the grant request named on `POST /v1/crew/owner/grant-requests/{request_id}/decision` was already answered |
 | 409 | `conflict_error` | `ambiguous_slug` | Owner tier only, proposed amendment, 2026-12-18: several Bots share the slug in the path of `/v1/crew/owner/bots/{slug}`; the `member` query parameter names the one meant |
 | 409 | `conflict_error` | `channel_paused`, `channel_closed` | Planned, proposed amendment, 2026-12-16: a Bot posted in a paused channel, or anyone posted or added a member in a closed one |
+| 409 | `conflict_error` | `artifact_conflict` | Proposed, 2026-12-23: on `PATCH /v1/crew/artifacts/{artifact_id}` with `expected_token`, the content changed since the read that gave the token. Nothing was written; read the artifact again |
 | 409 | `conflict_error` | `name_taken` | Proposed, 2026-12-16: on `POST /v1/crew/bot-messaging/channels`, a Kiro bot messaging channel of that name exists |
 | 410 | `resync_required_error` | `resync_required` | The event cursor is stale or untrustworthy; the body carries `oldest_seq` and `latest_seq` |
 | 413 | `invalid_request_error` | `payload_too_large` | Input too large |

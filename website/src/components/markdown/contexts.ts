@@ -224,6 +224,9 @@ export type SessionActions = {
    *  (see `sessionKeyFromShort`). Absent on surfaces that render markdown with no
    *  message identity, and there NO short name resolves — the full key still does. */
   writtenAtEpoch?: number
+  /** Chat message text: offer a plain click on a chat link to a routed app page's
+   *  `useClaimChatLinks` claim before the session switcher opens it. */
+  claimChatLinks?: boolean
 }
 export const SessionActionCtx = createContext<SessionActions>({})
 

@@ -669,6 +669,25 @@ loop turning; cancellation reaps; the fallback logs once) and
 inherited-descriptor closing match `Popen`'s; the scope is per task; the manifest
 fan-out opens it).
 
+## A thread's answer waits behind the calls it queued
+
+`await asyncio.to_thread(f)` and `await loop.run_in_executor(pool, f)` resume their
+caller after the calls `f`'s thread queued with `call_soon_threadsafe`, and after the
+first step of every task created before the await. Code relies on that: a give-up hook
+handed to the loop during `TaskStore.run` has run by the time the caller continues.
+CPython 3.13.12 and 3.14.3 dropped it as a side effect of gh-105836: when the thread
+has already ended by the time asyncio starts to watch it, the answer is set on the spot
+and the caller resumes first. Both loop classes `gateway_loop_factory()` uses therefore
+inherit `loop_thread_answers.QueuedThreadAnswers`, whose `run_in_executor` hands a
+finished answer over through the loop's queue. On an interpreter without the change
+the answer is never finished there, so nothing is added.
+
+It covers `run_in_executor` and what is built on it (`asyncio.to_thread`,
+`getaddrinfo`) on the gateway's loops. A direct `asyncio.wrap_future`, or a loop from
+`asyncio.run` in a short CLI command, keeps the interpreter's own order, so code there
+must not count on a queued call having run. `test/test_loop_thread_answers.py` pins
+the order on every Python with a pool whose threads always end first.
+
 ## The loop's thread pools never wait on a worker start
 
 CPython's `ThreadPoolExecutor.submit` holds `concurrent.futures.thread._global_shutdown_lock`,

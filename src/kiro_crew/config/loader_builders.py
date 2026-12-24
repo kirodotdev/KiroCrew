@@ -16,7 +16,6 @@ from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES, STORED_BACKEN
 from kiro_crew.agent_spec_pins import coerce_spec_pins
 from kiro_crew.config import sections as _sections
 from kiro_crew.config.loader_document import (
-    _raw_agent_section,
     _raw_stt_provider,
     unsandboxed_exec_platform_default,
 )
@@ -666,15 +665,15 @@ def _stored_agent_dict(agent: AgentConfig) -> dict:
     return d
 
 
-def _restore_stored_harness_fields(doc: dict) -> None:
-    """In place: set *doc*'s harness fields to the raw ``config.json`` values.
+def _restore_stored_harness_fields(doc: dict, stored: dict) -> None:
+    """In place: set *doc*'s harness fields to those of *stored*, the raw ``config.json``.
 
     A key the base file does not hold is removed, so a full-document write never
     invents a choice; a key it holds is written back verbatim, so a resolved
-    floor never replaces a stored pick. Read from disk for the same reason as
-    :func:`unsandboxed_exec_declared`.
+    floor never replaces a stored pick.
     """
-    stored_agent = _raw_agent_section(config_path()) or {}
+    stored_agent = stored.get("agent")
+    stored_agent = stored_agent if isinstance(stored_agent, dict) else {}
     agent_section = doc.get("agent")
     if not isinstance(agent_section, dict):
         if not any(key in stored_agent for key in _HARNESS_CHOICE_KEYS):

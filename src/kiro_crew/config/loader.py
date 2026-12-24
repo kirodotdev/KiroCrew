@@ -919,6 +919,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _ABSENT_AGENT_KEY,
         _RESOLVED_DEFAULT_AGENT_KEYS,
         _SIDECAR_AGENTS_REPAIRED,
+        _SIDECAR_BASE_READ,
         _SIDECAR_BASE_SHADOW,
         _SIDECAR_BASE_UNREADABLE,
         _SIDECAR_OVERLAY_KEYS,

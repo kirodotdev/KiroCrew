@@ -12,6 +12,8 @@ and WSL is reported by patching ``sandbox_probe.is_wsl``, the one probe the anch
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import json
 import logging
 import os
@@ -25,6 +27,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from wsl_windows_profile_helpers import _dev, _path_gate_defaults  # noqa: F401 - autouse
 
 from kiro_crew import (
     agent,
@@ -45,7 +48,9 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="WSL paths are POSIX")
 
 
-def _wsl_profile(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, wsl: bool = True) -> Path:
+def _wsl_profile(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, wsl: bool = True, ttl: float = 0.0
+) -> Path:
     """A users folder holding one profile, a link and a file; the host reads as WSL."""
     home = tmp_path / "home"
     home.mkdir()
@@ -60,14 +65,20 @@ def _wsl_profile(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, wsl: bool =
     monkeypatch.setattr(security_paths, "_WSL_WINDOWS_USERS", str(users), raising=False)
     # The host's own table is never read; a test that needs drives writes this file.
     monkeypatch.setattr(security_paths, "_MOUNTINFO", str(tmp_path / "mountinfo"), raising=False)
+    # Each decision lists again here, unless a test keeps each listing for *ttl*.
+    monkeypatch.setattr(security_paths, "_WSL_LISTING_TTL_SECS", ttl, raising=False)
     security._home_targets_cache.clear()
     return profile
 
 
-def _dev(path: Path) -> str:
-    """The ``MAJOR:MINOR`` a mount table records for the device *path* is on."""
-    st = os.stat(path)
-    return f"{os.major(st.st_dev)}:{os.minor(st.st_dev)}"
+def _mounted(tmp_path: Path, name: str = "d") -> Path:
+    """The users folder, holding a profile ``dev``, of a second drive the mount table names."""
+    drive = tmp_path / name
+    (drive / "Users" / "dev").mkdir(parents=True)
+    point = str(drive).replace(" ", "\\040")
+    row = f"73 62 {_dev(drive)} / {point} rw - drvfs D: rw,uid=1000\n"
+    (tmp_path / "mountinfo").write_text(row, encoding="utf-8")
+    return drive / "Users"
 
 
 def _fences(targets: set[str], users: Path) -> bool:
@@ -192,6 +203,7 @@ def test_the_probe_lists_folders_and_links_to_folders_on_wsl_only(
     # no profile, one through a missing name and ``..`` included.
     os.symlink(tmp_path / "gone", profile.parent / "broken")
     os.symlink(os.path.join(tmp_path, "gone", "..", "home"), profile.parent / "stale")
+    os.symlink(profile.parent / "desktop.ini", profile.parent / "shortcut")
     link = str(profile.parent / "All Users")
     # Each profile comes with the folder it resolves to.
     pair = (str(profile), str(profile))
@@ -240,6 +252,57 @@ def test_a_profile_link_is_resolved_once_and_pins_no_expiry(
         assert os.path.join(root, ".aws").casefold() in on
 
 
+def test_a_profile_link_repointed_while_the_set_is_fresh_is_refused_at_its_new_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = _wsl_profile(monkeypatch, tmp_path)
+    old, new = tmp_path / "D" / "alice", tmp_path / "E" / "alice"
+    old.mkdir(parents=True)
+    new.mkdir(parents=True)
+    link = profile.parent / "alice"
+    os.symlink(old, link)
+    # Every build gets the longest expiry, so only a changed key builds the sets again.
+    monkeypatch.setattr(security, "_HOME_TARGETS_TTL_COST_RATIO", 1_000_000.0)
+    assert security.sensitive_path_refusal(str(old / ".aws/credentials")) is not None
+    assert security.is_sensitive_write_path(str(old / ".aws/credentials")) is True
+    assert not any(
+        getattr(t, "resolution_differed", True) for _, t in security._home_targets_cache.values()
+    )
+    assert security.sensitive_path_refusal(str(new / ".aws/credentials")) is None
+    # The profile is moved again while both sets are fresh.
+    link.unlink()
+    os.symlink(new, link)
+    for leaf in (".aws/credentials", ".ssh/id_ed25519"):
+        assert security.sensitive_path_refusal(str(new / leaf)) is not None
+        assert security.is_sensitive_write_path(str(new / leaf)) is True
+
+
+def test_one_listing_answers_the_checks_right_after_it_and_a_later_check_lists_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A listing answers for the whole run here, as one does for a burst of checks.
+    profile = _wsl_profile(monkeypatch, tmp_path, ttl=FALLBACK_TIMEOUT_SECS)
+    listed = security_paths._profiles_under
+    calls: list[str] = []
+
+    def _counted(users: str, devs: frozenset[int] | None) -> tuple[tuple[str, str], ...]:
+        if users == str(profile.parent):  # not a listing another test left running
+            calls.append(users)
+        return listed(users, devs)
+
+    monkeypatch.setattr(security_paths, "_profiles_under", _counted, raising=False)
+    leaf = str(profile / ".aws" / "credentials")
+    for _ in range(20):
+        assert security.sensitive_path_refusal(leaf) is not None
+        assert security.is_sensitive_write_path(leaf) is True
+        assert security.is_sensitive_resolved_path(leaf) is True
+    assert len(calls) == 1
+    # Once that listing is older than its time, the next check lists the folder again.
+    monkeypatch.setattr(security_paths, "_WSL_LISTING_TTL_SECS", 0.0, raising=False)
+    assert security.sensitive_path_refusal(leaf) is not None
+    assert len(calls) == 2
+
+
 def test_a_users_folder_that_cannot_be_read_is_read_again_later(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -250,6 +313,223 @@ def test_a_users_folder_that_cannot_be_read_is_read_again_later(
     (later / "dev").mkdir(parents=True)
     dev = (str(later / "dev"), str(later / "dev"))
     assert security_paths._wsl_windows_profiles() == ((dev,), (), ())
+
+
+def test_a_listing_that_fails_after_a_good_one_keeps_the_profiles_it_listed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = _wsl_profile(monkeypatch, tmp_path)
+    leaf = str(profile / ".aws" / "credentials")
+    # One good listing; the helper keeps no listing past it, so each check below lists again.
+    assert security.sensitive_path_refusal(leaf) is not None
+
+    def _fails(users: str, devs: frozenset[int] | None) -> tuple[tuple[str, str], ...]:
+        raise OSError(errno.EIO, "Input/output error", users)
+
+    monkeypatch.setattr(security_paths, "_profiles_under", _fails, raising=False)
+    assert security.sensitive_path_refusal(leaf) is not None
+    assert security.is_sensitive_write_path(leaf) is True
+    assert security.is_sensitive_resolved_path(leaf) is True
+    # A folder with no earlier listing gives no profile when it fails.
+    other = str(tmp_path / "Other")
+    monkeypatch.setattr(security_paths, "_WSL_WINDOWS_USERS", other, raising=False)
+    assert security_paths._wsl_windows_profiles() == ((), (), ())
+
+
+def _failing_stat(monkeypatch: pytest.MonkeyPatch, junction: str) -> list[bool]:
+    """Make ``os.stat`` of *junction* raise ``EIO`` while the returned flag is set."""
+    failing = [True]
+    real_stat = os.stat
+
+    def _stat(
+        path: int | str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        *,
+        dir_fd: int | None = None,
+        follow_symlinks: bool = True,
+    ) -> os.stat_result:
+        if failing[0] and path == junction:
+            raise OSError(errno.EIO, "Input/output error", junction)
+        return real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(os, "stat", _stat)
+    return failing
+
+
+def test_a_junction_that_cannot_be_read_keeps_the_last_listing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = _wsl_profile(monkeypatch, tmp_path)
+    moved = tmp_path / "profiles" / "alice"
+    moved.mkdir(parents=True)
+    junction = str(profile.parent / "alice")
+    os.symlink(moved, junction)
+    sibling = profile.parent / "carl"
+    (tmp_path / "carl-before").mkdir()
+    os.symlink(tmp_path / "carl-before", sibling)
+    failing = _failing_stat(monkeypatch, junction)
+    # With no earlier listing, the other profiles still count.
+    assert security.sensitive_path_refusal(str(profile / ".aws/credentials")) is not None
+    failing[0] = False
+    leaf = str(moved / ".aws/credentials")
+    assert security.sensitive_path_refusal(leaf) is not None
+    # After a good listing, the junction failing again keeps what that listing had for it,
+    # and the others are listed again: a profile created, or a link repointed, since counts.
+    failing[0] = True
+    (profile.parent / "bob").mkdir()
+    repointed = tmp_path / "carl"
+    repointed.mkdir()
+    sibling.unlink()
+    os.symlink(repointed, sibling)
+    created = str(profile.parent / "bob/.aws/credentials")
+    for path in (leaf, created, str(repointed / ".aws/credentials")):
+        assert security.sensitive_path_refusal(path) is not None
+        assert security.is_sensitive_write_path(path) is True
+        assert security.is_sensitive_resolved_path(path) is True
+    # A link left dangling is no profile, and the listing still picks up a new one.
+    failing[0] = False
+    moved.rmdir()
+    dana = profile.parent / "dana"
+    dana.mkdir()
+    assert security.sensitive_path_refusal(str(dana / ".aws/credentials")) is not None
+    assert junction not in {link for link, _ in security_paths._wsl_windows_profiles()[0]}
+
+
+def test_a_junction_on_another_drive_that_cannot_be_read_keeps_that_drive_s_last_listing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _wsl_profile(monkeypatch, tmp_path)
+    users = _mounted(tmp_path)
+    moved = users.parent / "profiles" / "alice"
+    moved.mkdir(parents=True)
+    junction = str(users / "alice")
+    os.symlink(moved, junction)
+    key = (str(users), frozenset({os.stat(users).st_dev}))
+    paths = [os.path.join(os.path.realpath(moved), ".aws", "credentials")]
+    paths.append(os.path.join(junction, ".aws", "credentials"))
+    refusal = security.sensitive_path_refusal(paths[0])
+    assert refusal and not security.is_unverifiable_path_refusal(refusal)
+    security_paths._wsl_listing[key][0].result(FALLBACK_TIMEOUT_SECS)
+    _failing_stat(monkeypatch, junction)
+    # Each check takes the drive's newest finished listing, so two rounds reach one made
+    # while the junction fails; the listing each round started is joined before the next.
+    for _ in range(2):
+        security._home_targets_cache.clear()
+        for path in paths:
+            refusal = security.sensitive_path_refusal(path)
+            assert refusal and not security.is_unverifiable_path_refusal(refusal)
+            assert security.is_sensitive_write_path(path) is True
+        security_paths._wsl_listing[key][0].result(FALLBACK_TIMEOUT_SECS)
+    assert str(users).casefold() not in security_paths._wsl_fenced_folders()
+
+
+def test_an_entry_whose_type_cannot_be_read_fails_its_drive_s_listing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _wsl_profile(monkeypatch, tmp_path)
+    users = _mounted(tmp_path)
+    (users / "bad").mkdir()
+    real_scandir, bad = os.scandir, str(users / "bad")
+
+    def _eio(**_kwargs: bool) -> bool:
+        raise OSError(errno.EIO, "Input/output error", bad)
+
+    def _scandir(path: str = ".") -> object:
+        if path != str(users):
+            return real_scandir(path)
+        with real_scandir(path) as entries:  # DT_UNKNOWN, then an lstat that fails
+            fake = SimpleNamespace(path=bad, is_dir=_eio, is_symlink=_eio)
+            return contextlib.nullcontext([fake if e.path == bad else e for e in entries])
+
+    monkeypatch.setattr(os, "scandir", _scandir)
+    security_paths._wsl_windows_profiles()
+    assert str(users).casefold() in security_paths._wsl_fenced_folders()
+
+
+@pytest.mark.parametrize(
+    ("error", "both"), [(errno.EIO, False), (errno.ENOENT, False), (errno.EIO, True), (0, True)]
+)
+def test_a_junction_that_cannot_be_resolved_after_its_stat_keeps_its_spelling(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: int, both: bool
+) -> None:
+    # The link reached a folder, then the strict resolve failed (an I/O error, the link changed
+    # in between, or 0: a chain too deep to walk): with no earlier listing, its spelling as far
+    # as it resolves counts, or the link as written when even that cannot be read.
+    profile = _wsl_profile(monkeypatch, tmp_path)
+    moved = tmp_path / "profiles" / "alice"
+    moved.mkdir(parents=True)
+    junction = str(profile.parent / "alice")
+    os.symlink(moved, junction)
+    real_realpath = os.path.realpath
+
+    def _realpath(path: str, *, strict: bool = False) -> str:
+        if path == junction and (strict or both):
+            raise OSError(error, os.strerror(error), junction) if error else RecursionError(path)
+        return real_realpath(path, strict=strict)
+
+    monkeypatch.setattr(os.path, "realpath", _realpath)
+    leaf = os.path.join(junction if both else str(moved), ".aws", "credentials")
+    assert security.sensitive_path_refusal(leaf) is not None
+    assert security.is_sensitive_write_path(leaf) is True
+    assert security.is_sensitive_resolved_path(leaf) is True
+
+
+def test_a_listing_that_times_out_after_a_good_one_keeps_its_profiles(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = _wsl_profile(monkeypatch, tmp_path)
+    leaf = str(profile / ".aws" / "credentials")
+    assert security.sensitive_path_refusal(leaf) is not None
+
+    def _times_out(users: str, devs: frozenset[int] | None) -> tuple[tuple[str, str], ...]:
+        raise TimeoutError(errno.ETIMEDOUT, "Connection timed out", users)
+
+    monkeypatch.setattr(security_paths, "_profiles_under", _times_out, raising=False)
+    # Both gates answer with the last listing, and every other path is decided as usual.
+    assert security.is_sensitive_resolved_path(leaf) is True
+    assert security.sensitive_path_refusal(leaf) is not None
+    assert security.is_sensitive_write_path(leaf) is True
+    assert security.sensitive_path_refusal(str(profile / "Projects" / "a.txt")) is None
+
+
+def test_a_listing_that_times_out_answers_the_checks_after_it_without_listing_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = _wsl_profile(monkeypatch, tmp_path, ttl=FALLBACK_TIMEOUT_SECS)
+    calls: list[str] = []
+
+    def _times_out(users: str, devs: frozenset[int] | None) -> tuple[tuple[str, str], ...]:
+        if users == str(profile.parent):  # not a listing another test left running
+            calls.append(users)
+        raise TimeoutError(errno.ETIMEDOUT, "Connection timed out", users)
+
+    monkeypatch.setattr(security_paths, "_profiles_under", _times_out, raising=False)
+    path = str(tmp_path / "home" / "notes.txt")
+    for _ in range(3):
+        assert security.is_sensitive_resolved_path(path) is False
+        assert security.sensitive_path_refusal(path) is None
+    assert len(calls) == 1, "a listing that timed out answers the checks in its time"
+
+
+def test_a_missing_users_folder_is_listed_once_while_its_listing_is_fresh(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _wsl_profile(monkeypatch, tmp_path, ttl=FALLBACK_TIMEOUT_SECS)
+    missing = str(tmp_path / "Missing")
+    monkeypatch.setattr(security_paths, "_WSL_WINDOWS_USERS", missing, raising=False)
+    listed = security_paths._profiles_under
+    calls: list[str] = []
+
+    def _counted(users: str, devs: frozenset[int] | None) -> tuple[tuple[str, str], ...]:
+        if users == missing:
+            calls.append(users)
+        return listed(users, devs)
+
+    monkeypatch.setattr(security_paths, "_profiles_under", _counted, raising=False)
+    path = str(tmp_path / "home" / "notes.txt")
+    assert security.sensitive_path_refusal(path) is None
+    assert security.is_sensitive_resolved_path(path) is False
+    assert len(calls) == 1
+    assert security_paths._wsl_windows_profiles() == ((), (), ())
 
 
 def test_a_profile_created_after_a_build_is_refused_by_the_next_build(
@@ -263,6 +543,33 @@ def test_a_profile_created_after_a_build_is_refused_by_the_next_build(
     security._home_targets_cache.clear()
     assert security.sensitive_path_refusal(path) is not None
     assert security.is_sensitive_write_path(path) is True
+
+
+def test_a_link_made_below_a_profile_after_a_build_is_refused_by_the_next_build_and_pins_its_expiry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = _wsl_profile(monkeypatch, tmp_path)
+    (profile / ".aws").mkdir()
+    (profile / ".aws" / "credentials").write_text("", encoding="utf-8")
+    floor = list(paths_targets._SENSITIVE_HOME_DIRS)
+    before = paths_targets._home_dir_targets_uncached(floor)
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: False)
+    off = paths_targets._home_dir_targets_uncached(floor)
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
+    assert before.resolution_differed is off.resolution_differed
+    moved = tmp_path / "elsewhere" / "aws"
+    moved.parent.mkdir()
+    os.rename(profile / ".aws", moved)  # rename-ok: the test moves its own tmp folder
+    os.symlink(moved, profile / ".aws")
+    # Pins the accepted residual: the next build finds the link and holds the floor expiry.
+    after = paths_targets._home_dir_targets_uncached(floor)
+    assert after.resolution_differed is True
+    ttl = paths_targets._home_targets_ttl(1.0, resolution_differed=after.resolution_differed)
+    assert ttl == paths_targets._HOME_TARGETS_TTL_SECS
+    security._home_targets_cache.clear()
+    for path in (str(moved / "credentials"), str(profile / ".aws" / "credentials")):
+        assert security.sensitive_path_refusal(path) is not None
+        assert security.is_sensitive_write_path(path) is True
 
 
 def test_the_sets_only_gain_profile_leaves_and_off_wsl_the_folder_is_never_read(
@@ -321,7 +628,7 @@ def test_a_wedged_profile_listing_holds_one_thread_and_later_checks_refuse_at_on
     try:
         first = security.sensitive_path_refusal(path)
         assert first and security.is_unverifiable_path_refusal(first)
-        slot = security_paths._wsl_listing[(users, None)]
+        slot = security_paths._wsl_fixed[0]
         waited = slot[0].exception
         waits: list[float | None] = []
 
@@ -353,17 +660,84 @@ def test_a_wedged_profile_listing_holds_one_thread_and_later_checks_refuse_at_on
     assert len(calls) > 1
 
 
+def test_a_check_that_finds_a_listing_in_flight_waits_for_it_and_none_runs_beside_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = _wsl_profile(monkeypatch, tmp_path)
+    listed = security_paths._profiles_under
+    entered, gate = threading.Event(), threading.Event()
+    calls: list[tuple[tuple[str, str], ...]] = []
+
+    def _first_held(users: str, devs: frozenset[int] | None) -> tuple[tuple[str, str], ...]:
+        found = listed(users, devs)
+        if users == str(profile.parent):  # not a listing another test left running
+            calls.append(found)
+            if len(calls) == 1:
+                entered.set()
+                assert gate.wait(FALLBACK_TIMEOUT_SECS)
+        return found
+
+    monkeypatch.setattr(security_paths, "_profiles_under", _first_held, raising=False)
+    monkeypatch.setattr(security_paths, "_WSL_LISTING_LOST_SECS", FALLBACK_TIMEOUT_SECS)
+    leaf = str(profile / ".aws" / "credentials")
+    walked: list[bool] = []
+    # A worker-thread walk has no deadline, so it waits for its listing up to the rebuild budget.
+    walker = threading.Thread(
+        target=lambda: walked.append(security.is_sensitive_resolved_path(leaf))
+    )
+    try:
+        walker.start()
+        assert entered.wait(FALLBACK_TIMEOUT_SECS)
+        monkeypatch.setattr(
+            security_paths,
+            "_PATH_RESOLVE_REBUILD_TIMEOUT_SECS",
+            0.05,  # flake-ok: the held listing always outlasts it; nothing else waits on it
+        )
+        # A file-tool gate waits on the walk's listing, up to its listing hop's deadline.
+        bounded = security.sensitive_path_refusal(str(tmp_path / "home" / "notes.txt"))
+        assert len(calls) == 1, "no listing runs beside the one in flight"
+    finally:
+        gate.set()
+        if walker.ident is not None:
+            walker.join(FALLBACK_TIMEOUT_SECS)
+    assert not walker.is_alive()
+    assert bounded and security.is_unverifiable_path_refusal(bounded)
+    assert set(security_paths._wsl_listed[str(profile.parent)][2]) == set(calls[0])
+    assert walked == [True]
+
+
+def test_a_slow_drive_listing_waits_under_the_rebuild_budget_and_not_the_roots(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _wsl_profile(monkeypatch, tmp_path)
+    plain = str(tmp_path / "home" / "notes.txt")
+    assert security.sensitive_path_refusal(plain) is None  # the resolver child is started
+    users = _mounted(tmp_path)
+    anchored, held = security_paths._anchored_under, threading.Event()
+
+    def _slow(folder: str, devs: frozenset[int] | None) -> object:
+        if folder == str(users) and not held.is_set():
+            held.set()
+            threading.Event().wait(2.0)  # flake-ok: > the roots' 1.25 s; the listing's is lifted
+        return anchored(folder, devs)
+
+    monkeypatch.setattr(security_paths, "_anchored_under", _slow, raising=False)
+    monkeypatch.setattr(security_paths, "_PATH_RESOLVE_TIMEOUT_SECS", 0.5)  # flake-ok: roots in ms
+    monkeypatch.setattr(security_paths, "_PATH_RESOLVE_REBUILD_TIMEOUT_SECS", FALLBACK_TIMEOUT_SECS)
+    assert security.sensitive_path_refusal(plain) is None
+    refusal = security.sensitive_path_refusal(str(users / "dev" / ".aws" / "credentials"))
+    assert refusal and not security.is_unverifiable_path_refusal(refusal)
+    key = (str(users), frozenset({os.stat(users).st_dev}))
+    security_paths._wsl_listing[key][0].result(FALLBACK_TIMEOUT_SECS)
+
+
 def test_a_wedged_drive_listing_leaves_only_floor_entries_in_its_profiles_unverified(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     profile = _wsl_profile(monkeypatch, tmp_path)
-    drive = tmp_path / "d"
-    held = drive / "Users"
-    (held / "dev" / "Projects").mkdir(parents=True)
-    point = str(drive).replace(" ", "\\040")
-    (tmp_path / "mountinfo").write_text(
-        f"73 62 {_dev(drive)} / {point} rw - drvfs D: rw,uid=1000\n", encoding="utf-8"
-    )
+    held = _mounted(tmp_path)
+    drive = held.parent
+    (held / "dev" / "Projects").mkdir()
     listed = security_paths._profiles_under
     gate, again = threading.Event(), threading.Event()
     calls: list[str] = []
@@ -442,7 +816,8 @@ def test_a_wedged_drive_listing_leaves_only_floor_entries_in_its_profiles_unveri
         wait = job.exception
 
         def _spied(timeout: float | None = None) -> BaseException | None:
-            timeouts.append(timeout)
+            if call[1] == str(held):  # the drive's listing, not the fixed folder's
+                timeouts.append(timeout)
             return wait(timeout)
 
         monkeypatch.setattr(job, "exception", _spied)
@@ -640,7 +1015,11 @@ def test_a_remounted_drive_keeps_its_last_anchors_when_no_listing_thread_can_sta
     mountinfo.write_text(row + f"74 73 {other} / {point} rw - drvfs E: rw\n", encoding="utf-8")
     security._home_targets_cache.clear()
 
-    def _unstartable(*_call: object) -> Future[object]:
+    started = security_paths._started
+
+    def _unstartable(*call: object) -> Future[object]:
+        if call[1] != str(held):  # the fixed folder's listing, a job of its own too
+            return started(*call)
         raise RuntimeError("can't start new thread")
 
     monkeypatch.setattr(security_paths, "_started", _unstartable, raising=False)
@@ -795,13 +1174,8 @@ def test_a_drive_that_missed_once_is_listed_again_once_its_listing_returns(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _wsl_profile(monkeypatch, tmp_path)
-    drive = tmp_path / "d"
-    held = drive / "Users"
-    (held / "dev").mkdir(parents=True)
-    point = str(drive).replace(" ", "\\040")
-    (tmp_path / "mountinfo").write_text(
-        f"73 62 {_dev(drive)} / {point} rw - drvfs D: rw,uid=1000\n", encoding="utf-8"
-    )
+    held = _mounted(tmp_path)
+    drive = held.parent
     listed = security_paths._profiles_under
     gate = threading.Event()
     calls: list[str] = []
@@ -845,13 +1219,8 @@ def test_a_drive_that_missed_once_is_listed_again_once_its_listing_returns(
 def test_each_users_folder_is_listed_once_per_build(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    profile = _wsl_profile(monkeypatch, tmp_path)
-    drive = tmp_path / "d"
-    (drive / "Users" / "dev").mkdir(parents=True)
-    point = str(drive).replace(" ", "\\040")
-    (tmp_path / "mountinfo").write_text(
-        f"73 62 {_dev(drive)} / {point} rw - drvfs D: rw,uid=1000\n", encoding="utf-8"
-    )
+    profile = _wsl_profile(monkeypatch, tmp_path, ttl=FALLBACK_TIMEOUT_SECS)
+    drive = _mounted(tmp_path).parent
     listed = security_paths._profiles_under
     calls: list[str] = []
 
@@ -864,9 +1233,11 @@ def test_each_users_folder_is_listed_once_per_build(
     floor = security_paths._SENSITIVE_HOME_DIRS
     leaf = os.path.join(drive, "Users", "dev", ".aws").casefold()
     key = (str(drive / "Users"), frozenset({os.stat(drive).st_dev}))
-    # Both passes of a build anchor one listing, so a slow drive is waited for once a build.
+    # One listing serves the key and both passes of a build, so a slow drive is waited for once
+    # a build; the inline gate resolves the roots again under its lock, within that listing.
     for inline in (False, True):
         security._home_targets_cache.clear()
+        security_paths._wsl_listed.clear()  # each build lists each users folder afresh
         calls.clear()
         assert leaf in security_paths._home_dir_targets(floor, inline=inline)
         # A drive that answered is listed again without a wait, so its job is joined here.
@@ -1074,13 +1445,7 @@ def test_a_drive_stacked_over_another_at_one_point_gives_its_profiles(
 
 def _second_drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> Path:
     """A second drive in the mount table whose users folder a ``Users`` ACL denies listing."""
-    drive = tmp_path / name
-    held = drive / "Users"
-    (held / "dev").mkdir(parents=True)
-    point = str(drive).replace(" ", "\\040")
-    (tmp_path / "mountinfo").write_text(
-        f"73 62 {_dev(drive)} / {point} rw - drvfs D: rw,uid=1000\n", encoding="utf-8"
-    )
+    held = _mounted(tmp_path, name)
     listed = security_paths._profiles_under
 
     def _denied(users: str, devs: frozenset[int] | None) -> tuple[tuple[str, str], ...]:
