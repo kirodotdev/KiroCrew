@@ -1,7 +1,9 @@
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { shallowEqual } from 'react-redux'
 import { useAppSelector, useAppDispatch, type RootState } from '../../store'
-import { clearFocusToolCallId, crewItemsRows, isRefusedQuietEnd, mcpAppKey } from '../../store/chatSlice'
+import { clearFocusToolCallId, crewItemsRows, isRefusedQuietEnd, mcpAppKey, sseMcpAppRender } from '../../store/chatSlice'
+import { fetchRebuiltMcpApp, rebuildableAppSpool } from '../../lib/mcpAppRebuild'
+import { claimAppAutoOpen } from '../../hooks/usePanelTabs'
 import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
 import { useBackgroundTaskForToolCall } from './backgroundTasks/backgroundTasksData'
 import { MoveToBackgroundBtn, ToolJobLine, taskPillIcon } from './backgroundTasks/ToolJobState'
@@ -579,6 +581,45 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // Every store fact this row draws, in ONE subscription (selectToolRowView).
   const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, cronForkOffer, purpose, input, output, inputCut, outputCut, auto, ts, executionStartedAt, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
     useAppSelector(s => selectToolRowView(s, slot, message, toolCallId, label, crewItemsOverlay), sameToolRowView)
+
+  // Rebuild the app after a reload, a reopened chat or an unattended turn: the
+  // lead row names its spool record (`meta.mcp_app_ref`) and the payload is
+  // asked for once per mount. Once, not on every miss, because the store keeps a
+  // bounded number of payloads per slot and an evicted row asking again would
+  // evict another. shortcut: asks on mount, not when the row scrolls into view;
+  // switch to an IntersectionObserver if a chat with many app rows shows the cost.
+  const rebuildSpool = isFirstRowForCall && hadMcpApp ? rebuildableAppSpool(message) : ''
+  const rowMid = typeof message.meta?.mid === 'string' ? message.meta.mid : ''
+  const rowSubAgent = typeof message.meta?.sub_agent === 'string' ? message.meta.sub_agent : ''
+  const rebuildAsked = useRef(false)
+  const [rebuildAsking, setRebuildAsking] = useState(false)
+  useEffect(() => {
+    // A row that has held a payload (live or rebuilt) never asks: when the
+    // bounded cache later evicts it, the row shows the notice instead, so one
+    // eviction cannot start a chain of rebuilds that evict each other.
+    if (mcpApp) { rebuildAsked.current = true; return }
+    if (rebuildAsked.current || !rebuildSpool || !rowMid || !toolCallId || !waitSlotKey) return
+    rebuildAsked.current = true
+    setRebuildAsking(true)
+    // No cancel on unmount: the ask is made once per mount (StrictMode's
+    // remount included), so a dropped answer would leave the row waiting for
+    // good. The store write is harmless after an unmount.
+    void fetchRebuiltMcpApp(waitSlotKey, toolCallId, rebuildSpool, rowMid, rowSubAgent).then((payload) => {
+      if (payload) {
+        // A rebuilt app already ran: take its auto-open claim first, so the side
+        // panel build does not open (and focus) a tab for it the way it does for
+        // a live render. The row's own open control still reaches it.
+        claimAppAutoOpen(waitSlotKey, toolCallId)
+        dispatch(sseMcpAppRender(payload))
+      }
+      setRebuildAsking(false)
+    })
+  }, [mcpApp, rebuildSpool, rowMid, rowSubAgent, toolCallId, waitSlotKey, dispatch])
+  // The notice waits only while the ask is in flight, so it does not flash
+  // before the frame arrives. Once the ask has finished it shows whenever there
+  // is no payload: the ask failed, or the payload was later evicted from the
+  // bounded per-slot cache.
+  const rebuildPending = rebuildAsking
 
   const isRun = runMembers.length > 1
 
@@ -1564,7 +1605,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
            an unattended run) while the remedy is one: ask the agent again.
            Plain content rather than an ErrorNotice -- nothing failed, and this
            is the designed lifecycle. */
-        : hadMcpApp && isFirstRowForCall && (
+        : hadMcpApp && isFirstRowForCall && !rebuildPending && (
           <div className="mt-1.5 flex items-center gap-2 px-1.5 py-0.5 -ml-1.5 text-[12px] leading-5 text-muted">
             <AppWindow size={13} aria-hidden />
             {/* Name the app when the ROW knows which one it was -- `noticeServer`,

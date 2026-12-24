@@ -34,6 +34,7 @@ import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 import { isProjectHooksNotice } from './projectHooksNoticeMatch'
 import WakeTurnDivider from './backgroundTasks/WakeTurnDivider'
 import { CronForkHint, CronForkHintInFoldContext } from './CronForkHint'
+import { isRebuildableAppRow } from '../../lib/mcpAppRebuild'
 
 /**
  * Where a turn's live card goes: the live-browser card for its `browser` calls,
@@ -84,10 +85,14 @@ const isSubagentCompletionItem = (it: TurnItem) =>
 // tool calls like workflow_run / spawn_run cards: first-class, always visible.
 // ``appToolCallIds`` is the set of tool_call_ids with a live render payload
 // in chat.mcpApps for this slot (computed once per turn render).
+// A row whose app has no live payload but names its spool record
+// (`meta.mcp_app_ref`, written on the lead row) is one too: ToolCallLine
+// rebuilds the frame from POST /api/mcp-apps/rebuild after a reload, a
+// reopened chat or an unattended turn, and folded it would rebuild unseen.
 const isMcpAppItem = (it: TurnItem, appToolCallIds: ReadonlySet<string>) =>
   it.kind === 'single' && it.msg.role === 'tool' &&
-  typeof it.msg.meta?.tool_call_id === 'string' &&
-  appToolCallIds.has(it.msg.meta.tool_call_id)
+  (isRebuildableAppRow(it.msg) ||
+    (typeof it.msg.meta?.tool_call_id === 'string' && appToolCallIds.has(it.msg.meta.tool_call_id)))
 // An edit-tool row promoting an inline diff presentation (ToolCallLine
 // renders a DiffBlock card or summary chip below the pill). It stays out of
 // BOTH folds — a file change is a result, not a working step: the same class

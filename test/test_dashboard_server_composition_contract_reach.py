@@ -789,7 +789,7 @@ _DASHBOARD_BOOT = tuple("""
     _wire_status_delta_sink register_status_delta_sink _precompute_telemetry
     current_context
     _apply_builtin_adoptions
-    _register_mcp_routes _deferred _deferred setup_spawn_resume_routes _deferred
+    _register_mcp_routes _deferred _deferred _deferred setup_spawn_resume_routes _deferred
     _deferred _deferred _deferred _deferred _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
     _deferred_work_ledger _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
@@ -885,7 +885,7 @@ _API_BOOT = tuple("""
     warm_auth_singletons warm_sel_singleton _strict_internal_api_paths
     make_route_latency_middleware relay_ingress_middleware
     _mixed_internal_api_paths safe_context_call current_context token_auth_middleware
-    _insert_lts_gate _register_mcp_routes _deferred _deferred setup_spawn_resume_routes
+    _insert_lts_gate _register_mcp_routes _deferred _deferred _deferred setup_spawn_resume_routes
     _deferred _deferred _deferred _deferred _deferred
     _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
     _deferred_work_ledger _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
