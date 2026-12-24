@@ -138,7 +138,8 @@ async def test_staging_is_a_tracked_background_task_when_pinned(monkeypatch, tmp
     install_pins(monkeypatch, tmp_path / "pins.json", [pin_row("a" * 40, "b" * 64, "c" * 64)])
     started = asyncio.Event()
 
-    async def fake_stage():
+    async def fake_stage(*, bring_up):
+        assert callable(bring_up)
         started.set()
 
     monkeypatch.setattr(adoption, "stage_builtin_adoptions", fake_stage)

@@ -15,8 +15,11 @@ APPLY, per pin in name order, under the app's lifecycle lock:
 4. the swap (``manager.adopt_builtin_record``); on failure exactly what step 3 wrote
    is rolled back; on success the marker becomes ``adopted``.
 
-APPLY consumes only a ``staged`` ledger. STAGE never mutates a record; it also
-re-checks a pin blocked by a host-side refusal from its kept artifact, after the
+APPLY consumes only a ``staged`` ledger. It runs at boot, and, for a pin whose
+wheel copy is gone, also right after STAGE stages it (:func:`_apply_while_serving`):
+no copy runs meanwhile, so waiting for a boot only keeps the app missing, and a
+release that moves the pin to a new commit would discard the staged tree again.
+STAGE itself never mutates a record; it also re-checks a pin blocked by a host-side refusal from its kept artifact, after the
 listener serves, and marks it ``staged`` once the refusal has cleared. Its retry
 state is the data-home ledger, with a deterministic backoff (5 minutes, doubling,
 capped at 24 hours) on an injected clock. Every transition writes one SEL row and
@@ -38,6 +41,7 @@ from kiro_crew.apps.builtin_adoption_baseline import (
     GrantBaseline,
     no_copy_baseline,
     no_copy_limit_input,
+    wheel_copy_ships,
 )
 from kiro_crew.apps.builtin_adoption_checks import (
     NEVER_RETRIED_CODES,
@@ -60,7 +64,12 @@ from kiro_crew.apps.builtin_adoption_fetch import (
     staged_location,
 )
 from kiro_crew.apps.builtin_adoption_markers import AdoptionMarker, LegacyNav
-from kiro_crew.apps.builtin_adoption_pins import AdoptionPin, load_adoption_pins
+from kiro_crew.apps.builtin_adoption_pins import (
+    HOST_GRANTS_KEY,
+    AdoptionPin,
+    frozen_limit_input,
+    load_adoption_pins,
+)
 from kiro_crew.apps.builtin_adoption_state import (
     AdoptionLedger,
     GrantPlan,
@@ -259,9 +268,7 @@ async def _recheck_blocked(pin: AdoptionPin, ledger: AdoptionLedger) -> str:
                 return await _block(ledger, pin, refusal, staged.kind)
             await asyncio.to_thread(_set_ledger, ledger, "staged")
             audit(pin.name, pin.commit, "staged", path=staged.kind)
-            logger.info(
-                "Adoption of %s is no longer blocked; it applies at the next start", pin.name
-            )
+            logger.info("Adoption of %s is no longer blocked; it is ready to apply", pin.name)
             return "staged"
     ledger.staged = {}
     await asyncio.to_thread(_set_ledger, ledger, "pending")
@@ -318,14 +325,59 @@ def _seconds_until_next(now: datetime) -> float | None:
     return min(waits) if waits else None
 
 
+def _applies_while_serving(names: list[str]) -> frozenset[str]:
+    """The *names* whose staged swap need not wait for a boot. Blocking.
+
+    A wheel copy that ships has routes and open stores only a boot can release. With
+    the copy gone nothing of the app runs, so waiting only keeps it missing. A row with
+    frozen host grants still waits: the auth middleware reads their strict paths once,
+    after the boot's APPLY.
+    """
+    pins = load_adoption_pins()
+    return frozenset(
+        name
+        for name in names
+        if name in pins
+        and not wheel_copy_ships(name)
+        and frozen_limit_input(pins[name], HOST_GRANTS_KEY) is None
+    )
+
+
+async def _apply_while_serving(
+    names: list[str], bring_up: Callable[[str], Awaitable[None]]
+) -> None:
+    """APPLY the just-staged *names* that have no wheel copy, then start each one.
+
+    The same :func:`apply_all` as the boot, under the same lifecycle lock and checks,
+    plus the ``apps`` governance ceiling: the hook reconciler loads an enabled app's
+    hooks without asking it, so a name it denies is not swapped here. A name not
+    applied here keeps its ledger, so the next boot takes it; a swap that is committed
+    but whose start fails is kept, and the next boot starts the app.
+    """
+    ready = await asyncio.to_thread(_applies_while_serving, names)
+    if not ready:
+        return
+    for name, outcome in (await apply_all(only=ready, governed=True)).items():
+        if outcome != "applied":
+            continue
+        try:
+            await bring_up(name)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the swap is committed; the next boot starts it
+            logger.exception("Adopted %s could not be started; the next start does it", name)
+
+
 async def staging_loop(
     *,
     now: Callable[[], datetime] | None = None,
     sleep: Callable[[float], Awaitable[Any]] | None = None,
+    bring_up: Callable[[str], Awaitable[None]] | None = None,
 ) -> None:
     """Run :func:`staging_pass` until nothing is pending and no pin raised.
 
-    One pass always runs.
+    One pass always runs. With *bring_up*, each pass's newly staged pins whose wheel
+    copy is gone are applied at once and handed to it (:func:`_apply_while_serving`).
     """
     clock = now or _utcnow
     pause = sleep or asyncio.sleep
@@ -333,6 +385,9 @@ async def staging_loop(
         return
     while True:
         outcomes = await staging_pass(now=clock)
+        if bring_up is not None:
+            staged = [name for name, outcome in outcomes.items() if outcome == "staged"]
+            await _apply_while_serving(staged, bring_up)
         wait = await asyncio.to_thread(_seconds_until_next, clock())
         errored = "error" in outcomes.values()
         if wait is None:
@@ -694,8 +749,24 @@ async def _record_missing_nav(
         logger.warning("Could not record the legacy nav of %s", pin.name, exc_info=True)
 
 
-async def apply_all() -> dict[str, str]:
-    """APPLY every pin in name order: ``{name: outcome}``.
+def _activation_denied(name: str) -> str | None:
+    """The ``apps`` governance ceiling for *name*, failing closed. Blocking."""
+    from kiro_crew.apps.manager import _app_activation_denied
+
+    try:
+        return _app_activation_denied(name, fail_closed=True)
+    except Exception as exc:  # noqa: BLE001 - a check that cannot answer denies
+        return f"governance check raised: {type(exc).__name__}"
+
+
+async def apply_all(
+    *, only: frozenset[str] | None = None, governed: bool = False
+) -> dict[str, str]:
+    """APPLY every pin (or each one in *only*) in name order: ``{name: outcome}``.
+
+    With *governed*, a pin whose app the ``apps`` governance ceiling denies (or cannot
+    answer for) is ``governance_denied`` under its lifecycle lock, before any trust
+    write or swap, and its ledger is left as it was.
 
     A pin whose ``config.json`` write is refused because the file has a change made
     outside Kiro Crew pending review is ``waiting_for_review``: its ledger is left as
@@ -712,9 +783,13 @@ async def apply_all() -> dict[str, str]:
     pins, markers, navs = active
     outcomes: dict[str, str] = {}
     pending_leaves: set[str] = set()
-    for name in sorted(pins):
+    for name in sorted(name for name in pins if only is None or name in only):
         try:
             async with app_lifecycle_lock(name):
+                if governed and (denied := await asyncio.to_thread(_activation_denied, name)):
+                    logger.warning("Adoption of %s waits for the next start: %s", name, denied)
+                    outcomes[name] = "governance_denied"
+                    continue
                 outcomes[name] = await _apply_one(pins[name], markers.get(name))
                 if outcomes[name] == "skipped":
                     await _record_missing_nav(pins[name], markers.get(name), navs.get(name))

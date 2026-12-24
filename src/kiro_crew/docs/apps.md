@@ -223,9 +223,10 @@ windows, and Crew Companion's windows, are still drawn by the desktop app.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
 there is no built-in left to run, so the app is missing until the switch: Kiro
-Crew fetches the repository version on the first start and the app is back after
-the next restart. A machine that cannot reach GitHub keeps the data and stays
-without the app until it can fetch.
+Crew fetches the repository version in the background on the first start, switches to
+it once it is fetched, and the app comes back with no restart. Dev Fleet is the
+exception: it is back after the next restart. A machine that cannot reach GitHub
+keeps the data and stays without the app until it can fetch.
 
 ## From the command line
 
