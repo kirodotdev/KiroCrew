@@ -105,7 +105,8 @@ job's `script` spec spells the data home `~/.kiro/crew/crons/...`, so it stays u
 the cron store's 200-character cap however long the data home's path is.
 A template page or a released package has no list, so it leaves no job. Jobs are
 matched by their key and script. A job is a page's only when its whole key parses
-(`page_refresh.job_owner`, over `parse_managed_key`): a key that merely starts with
+(`page_refresh.job_owner`, over `parse_managed_key`, whose type grammar is the package's
+own, `dashboard_refresh.refresh_type_ok`, so `__` and credential-shaped types are not a page's): a key that merely starts with
 `dashboard-refresh:` (`dashboard-refresh:atlas:ci:nightly`) is another installer's
 job, which no sync, start-up sweep or Bot delete removes and which gets no page job's
 fire-time check, digest pin or Heartbeat start. Their stored `member_id` is the cron store's
@@ -152,7 +153,7 @@ credential redactor would rewrite is refused too, since types are served to the 
 readers and name its jobs; the state read scrubs each type as it does the label. The sync is
 idempotent; the scheduler's start runs it for every Bot (`sync_all`) and removes the
 jobs of a Bot that is gone (its binding file absent; a binding that does not resolve
-right now keeps its jobs, and a pinned page that cannot be read, or a record whose `package` pin is not well formed (`Instance.package_malformed`), changes no job; one Bot's failure is logged and the rest go on; a gone Bot's scripts folder with no job left is removed too), and deleting a Bot removes its jobs with its goal
+right now keeps its jobs, and a pinned page that cannot be read, or a record whose `package` pin is not well formed (`Instance.package_malformed`), or one behind a link (which the store reads as no record), changes no job; one Bot's failure is logged and the rest go on; a gone Bot's scripts folder with no job left is removed too), and deleting a Bot removes its jobs with its goal
 check-ins. A failed sync does not undo the apply: the reply's `refresh` names it.
 
 The jobs run on their schedule, on each Heartbeat (`run_page_refresh`; a Heartbeat whose

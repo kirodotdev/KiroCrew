@@ -69,16 +69,17 @@ def parse_managed_key(managed: Any) -> tuple[str, str] | None:
 
     The cron store is agent-writable, so a key is checked whole before a job counts as
     a page's: the prefix, then exactly one ``:``, a slug ``members.validate_slug``
-    accepts and a ``custom`` type name. Anything else is not a page job and is left
-    alone, so no part of a malformed key ever names a folder.
+    accepts and a type a package can declare (``refresh_type_ok``). Anything else is
+    not a page job and is left alone, so no part of a malformed key ever names a
+    folder.
     """
-    from kiro_crew.crew_log.projection_dashboard import custom_type_name_ok
+    from kiro_crew.artifact_store.dashboard_refresh import refresh_type_ok
     from kiro_crew.members import validate_slug
 
     if not isinstance(managed, str) or not managed.startswith(MANAGED_PREFIX):
         return None
     slug, sep, type_name = managed[len(MANAGED_PREFIX) :].partition(":")
-    if not sep or not custom_type_name_ok(type_name):
+    if not sep or not refresh_type_ok(type_name):
         return None
     try:
         validate_slug(slug)
@@ -384,6 +385,21 @@ def remove_scripts(slug: str) -> None:
             above.rmdir(slug)  # refused when something else was put there: left as is
 
 
+def _record_is_linked(slug: str) -> bool:
+    """Whether Bot *slug*'s page record is refused for a link on its way (which the
+    store reads as no record), rather than absent. Blocking IO."""
+    from kiro_crew.dashboard_templates import instance as instance_store
+    from kiro_crew.dashboard_templates.instance_read import LinkedLevel
+
+    try:
+        instance_store._read_file(slug, instance_store._RECORD_FILE)
+    except LinkedLevel:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def applied_package(slug: str) -> tuple[int, dict[str, Any] | None]:
     """``(instance version, package)`` of the page in force for Bot *slug*.
 
@@ -399,6 +415,10 @@ def applied_package(slug: str) -> tuple[int, dict[str, Any] | None]:
     except (instance_store.InstanceError, OSError) as exc:
         # A record that cannot be read (damaged, or not an object) decides nothing.
         raise PageUnreadable(f"{slug}'s page record cannot be read: {exc}") from None
+    if record.state == instance_store.STATE_EMPTY and _record_is_linked(slug):
+        # The store answers a linked record "never adopted", for the page's readers;
+        # here that would remove the jobs the owner turned on.
+        raise PageUnreadable(f"{slug}'s page record is behind a link")
     if record.state == instance_store.STATE_ERROR:
         # A record of another schema, or with no version, is damaged, not empty: it must
         # not read as "no package" and remove the jobs the owner turned on.

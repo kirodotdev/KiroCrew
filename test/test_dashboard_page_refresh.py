@@ -986,3 +986,42 @@ def test_a_heartbeat_does_not_start_a_foreign_key_under_the_prefix(monkeypatch) 
     )
     assert asyncio.run(page_refresh.run_page_refresh(crons, "ada-bot", "ada")) == 1
     assert crons.started == ["ours"]
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["dashboard-refresh:ada-bot:github__ci", "dashboard-refresh:ada-bot:api_key_" + "A" * 3],
+    ids=["app-separator", "plain-but-ok"],
+)
+def test_ownership_takes_only_types_a_package_can_declare(key) -> None:
+    from kiro_crew.artifact_store import dashboard_refresh
+
+    owned = page_refresh.parse_managed_key(key) is not None
+    declarable = dashboard_refresh.refresh_type_ok(key.rsplit(":", 1)[1])
+    assert owned == declarable
+    if "__" in key:
+        assert not owned  # another installer's key: never deleted, never trusted
+
+
+def test_a_linked_page_record_reads_as_unreadable_not_as_no_page(monkeypatch) -> None:
+    """The store answers a linked record "never adopted"; a sync must not read that as
+    "no refresh scripts" and remove the jobs the owner turned on."""
+    from kiro_crew.dashboard_templates import instance as instance_store
+    from kiro_crew.dashboard_templates.instance_read import LinkedLevel
+
+    def linked(*_a: Any) -> bytes:
+        raise LinkedLevel("no dashboard page here")
+
+    monkeypatch.setattr(instance_store, "_read_file", linked)
+    with pytest.raises(page_refresh.PageUnreadable):
+        page_refresh.applied_package("ada-bot")
+
+
+def test_a_bot_with_no_page_record_still_reads_as_no_page(monkeypatch) -> None:
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    def missing(*_a: Any) -> bytes:
+        raise FileNotFoundError("no record")
+
+    monkeypatch.setattr(instance_store, "_read_file", missing)
+    assert page_refresh.applied_package("ada-bot")[1] is None
