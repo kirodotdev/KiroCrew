@@ -1007,6 +1007,13 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # match its reference. A spawn only because Windows has no in-place exec;
         # the POSIX path is ``os.execvpe``. It must keep this process's stdio pipe.
         "kas_env_shim.py::_spawn_child",
+        # The managed-environment ProxyCommand's Windows branch, the same shape: ssh
+        # (started by the owner's own Connect) runs the proxy, which starts
+        # ``session-manager-plugin`` found by the core's AWS tool lookup, with the argv
+        # and env ``plugin_env_and_argv`` builds for the POSIX ``os.execvpe``. Nothing
+        # agent-supplied. A spawn only because Windows has no in-place exec; the plugin
+        # must keep ssh's stdio pipe.
+        "managed_env/mint_and_attach.py::_run_plugin_as_child",
         # The update seam's one read-only git chokepoint: `git config` (the
         # `updates.source` pin's remote, the repo-driver probe, and which remote a
         # branch tracks) and `git ls-remote --get-url`. Fixed list-argv (no
