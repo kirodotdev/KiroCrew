@@ -17,8 +17,8 @@ Discard checks only that version, so an edit that is not valid JSON, or a file t
 deleted (signature ``removed``), can always be discarded; Apply of a deleted file is
 ``409 pending_removed``.
 Both go through the leaf's own endorsing writer (``update_config_locked``, the
-denied-command saver, ``enable_state.save_state``), never a hand-rolled write, and are
-the only callers that pass ``resolving_pending=True``: every other save of a pending
+denied-command saver, ``enable_state.save_state``), never a hand-rolled write, and with
+``kirocrew config restore`` are the only callers that pass ``resolving_pending=True``: every other save of a pending
 file is refused (``loosening_provenance.refuse_save_if_pending``). Apply first runs
 the validation that leaf's normal save runs: the config publish
 floor (inside ``update_config_locked``), the denied-command routes' rules
@@ -451,6 +451,9 @@ def _settled(state: Any, pending: list[dict]) -> list[dict]:
 
 
 async def _sync(state: Any) -> None:
+    from kiro_crew.notifications import config_history_note
+
+    await config_history_note.publish(state)
     await _publish(state, _settled(state, await asyncio.to_thread(lp.pending_changes)))
 
 

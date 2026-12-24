@@ -686,6 +686,8 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # The self-update wheel staging directory, by the same rule: the engine first creates it
     # at an update, which can start while a sandbox is already running.
     _UPDATE_STAGING_LEAF,
+    # The kept ``config.json`` versions, by the same rule: the first save can come later.
+    "config-history",
     # The pending update approval, by the same rule: the first arm can come while a sandbox
     # is already running.
     "update-approval",

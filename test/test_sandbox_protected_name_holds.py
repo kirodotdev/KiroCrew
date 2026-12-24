@@ -471,6 +471,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/computer-use": "standard",
         "<crew>/computer-use-desktop": "standard",
         "<crew>/computer_use.json": "standard",
+        "<crew>/config-history": "standard",
         "<crew>/config-provenance": "standard",
         "<crew>/config.json": "standard",
         "<crew>/config.local.json": "standard",

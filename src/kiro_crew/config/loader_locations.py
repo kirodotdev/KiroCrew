@@ -492,7 +492,7 @@ def overlay_entry(*key_path: str) -> tuple[bool, object]:
         node: object = json.loads(
             retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
         )
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False, None
     for key in key_path[:-1]:
         if not isinstance(node, dict):
