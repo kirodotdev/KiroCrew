@@ -45,6 +45,8 @@ export default function MemoryDocCard({ docKey, store, title, info, rows, mono, 
     refetchOnMount: 'always',
     // As the Save below: the gateway is usually on loopback, whatever the browser says.
     networkMode: 'always',
+    // Only a read that failed is tried again on a reconnect: never under a draft or a Save.
+    refetchOnReconnect: query => (query.state.status === 'error' ? 'always' : false),
   })
   /** The user's in-progress body, or null when they have not typed since the last
    *  load. Null rather than "equal to the server copy" so a background refetch
