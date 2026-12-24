@@ -4190,7 +4190,9 @@ makes that match (`dashboard/computer_use_live_runs.py`), never the page:
 - **The record.** An ended run keeps its card and last picture when its row leaves the
   sub-agents list: "Dismiss done", or a reconnect replay that no longer names it. The store
   keeps those runs' names and times per chat (`drivenRuns`), which no list reads, until
-  neither a loaded row places the card nor a screenshot of it is kept (`useForgetGoneRuns`). As with a
+  neither a loaded row places the card nor a screenshot of it is kept (`useForgetGoneRuns`). The page keeps
+  the last screenshot of each run as it arrives, whether or not its chat is on screen, so a run
+  that ended meanwhile has its card when a person opens that chat. As with a
   chat's own card, a reload keeps no picture, and an ended run with none draws no card.
 - **The watch** goes through the chat: the card posts the chat's `session_key` and the run's
   id as `run`, and `live_session` answers only for the tab above, else 404 `unknown_run`.
