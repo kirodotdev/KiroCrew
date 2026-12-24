@@ -1,8 +1,8 @@
 """KAS chats that defer MCP tools behind the engine's own loader share by what they defer.
 
 KAS reads ``toolSearch`` once, at ``initialize``, so a process keeps one never-defer list
-for its life. 46 of 73 installed AIM agents defer this way and each chat of theirs founded
-an engine of its own. Two chats whose settings are the same bytes may share one: the key
+for its life. Most installed agents defer this way, and each chat of theirs founded an
+engine of its own. Two chats whose settings are the same bytes may share one: the key
 holds those settings, not the agent's name.
 """
 
@@ -35,9 +35,9 @@ class _Specs(_Gate):
     @pytest.fixture(autouse=True)
     def _world(self, _floor_monkeypatch, runtime_fabric_on, fresh_table):
         self.specs: dict[str, dict[str, Any]] = {
-            "gpu-a": self.spec(),
-            "gpu-same": {**self.spec(), "prompt": "another agent"},
-            "gpu-other": self.spec(tools=["read", "@srv", "@other/second"]),
+            "agent-a": self.spec(),
+            "agent-same": {**self.spec(), "prompt": "another agent"},
+            "agent-other": self.spec(tools=["read", "@srv", "@other/second"]),
             "loader": self.spec(tools=["tool_search", "@srv"]),
         }
         _floor_monkeypatch.setattr(
@@ -84,13 +84,13 @@ class _Specs(_Gate):
 
 class TestTheKey(_Specs):
     def test_it_holds_the_settings_and_no_agent(self):
-        assert self.surface("gpu-a") == self.surface("gpu-same") != ""
-        assert self.surface("gpu-a") != self.surface("gpu-other")
-        key = self.placement("gpu-a", 1).key
-        assert key == self.placement("gpu-same", 2).key != self.placement("gpu-other", 3).key
+        assert self.surface("agent-a") == self.surface("agent-same") != ""
+        assert self.surface("agent-a") != self.surface("agent-other")
+        key = self.placement("agent-a", 1).key
+        assert key == self.placement("agent-same", 2).key != self.placement("agent-other", 3).key
         assert key.agent == "" and "gpu" not in repr(key)
 
-    @pytest.mark.parametrize("agent", ["gpu-a", "gpu-other"])
+    @pytest.mark.parametrize("agent", ["agent-a", "agent-other"])
     def test_it_is_what_the_handshake_sends(self, monkeypatch, agent):
         monkeypatch.setattr(kas_secret_storage, "persistence_enabled", lambda: False)
         rt = AcpRuntime(acp_backend=ACP_BACKEND_KAS, founder_session_key=_CHAT.format(1))
@@ -101,26 +101,26 @@ class TestTheKey(_Specs):
         assert self.surface(agent) == share.surface_of(rt)
 
     def test_the_same_spec_reads_the_same_after_a_restart(self):
-        before = self.surface("gpu-a")
-        self.specs["gpu-a"] = dict(self.specs["gpu-a"])
-        assert self.surface("gpu-a", n=9) == before
+        before = self.surface("agent-a")
+        self.specs["agent-a"] = dict(self.specs["agent-a"])
+        assert self.surface("agent-a", n=9) == before
 
     def test_the_thresholds_are_part_of_it(self):
         other = ToolSearchSettings(True, 6, 50_000)
-        assert self.surface("gpu-a") != self.surface("gpu-a", settings=other)
+        assert self.surface("agent-a") != self.surface("agent-a", settings=other)
 
     @pytest.mark.parametrize("settings", [None, ToolSearchSettings(False, 5, 50_000)])
     def test_tool_search_off_has_none(self, settings):
-        assert self.surface("gpu-a", settings=settings) == ""
+        assert self.surface("agent-a", settings=settings) == ""
 
     def test_an_agent_that_does_not_defer_this_way_keeps_its_own_key(self, monkeypatch):
         assert self.surface("loader") == ""
-        assert share.deferral_surface(_ON, "gpu-a", "/work", "cron:job") == ""
+        assert share.deferral_surface(_ON, "agent-a", "/work", "cron:job") == ""
         assert share.deferral_surface(_ON, "missing", "/work", _CHAT.format(1)) == ""
         monkeypatch.setattr(kas_engine_loader, "_has_sub_agents", lambda spec: True)
-        assert self.surface("gpu-a") == ""
-        key = self.placement("gpu-a", 1).key
-        assert key.agent == "gpu-a" and key.spec_generation == "gen-gpu-a"
+        assert self.surface("agent-a") == ""
+        key = self.placement("agent-a", 1).key
+        assert key.agent == "agent-a" and key.spec_generation == "gen-agent-a"
 
 
 class TestPlacement(_Specs):
@@ -133,55 +133,55 @@ class TestPlacement(_Specs):
         return asyncio.run(go())
 
     def test_four_chats_of_one_agent_run_on_one_engine(self):
-        engine = self.engine("gpu-a")
-        assert self._place(["gpu-a"] * 4, engine) == [engine] * 4
+        engine = self.engine("agent-a")
+        assert self._place(["agent-a"] * 4, engine) == [engine] * 4
 
     def test_another_agent_with_the_same_list_joins_it(self):
-        engine = self.engine("gpu-a")
-        assert self._place(["gpu-a", "gpu-same"], engine) == [engine] * 2
+        engine = self.engine("agent-a")
+        assert self._place(["agent-a", "agent-same"], engine) == [engine] * 2
 
     def test_another_list_founds_another_engine(self):
-        first, second = self.engine("gpu-a"), self.engine("gpu-other", 7002)
-        assert self._place(["gpu-a", "gpu-other"], first, second) == [first, second]
+        first, second = self.engine("agent-a"), self.engine("agent-other", 7002)
+        assert self._place(["agent-a", "agent-other"], first, second) == [first, second]
 
     def test_an_edited_agent_founds_another_engine(self):
-        first = self.engine("gpu-a")
-        placed = self._place(["gpu-a"], first)
-        self.specs["gpu-a"] = self.specs["gpu-other"]
-        second = self.engine("gpu-a", 7002)
-        assert placed + self._place(["gpu-a"], second) == [first, second]
+        first = self.engine("agent-a")
+        placed = self._place(["agent-a"], first)
+        self.specs["agent-a"] = self.specs["agent-other"]
+        second = self.engine("agent-a", 7002)
+        assert placed + self._place(["agent-a"], second) == [first, second]
 
     def test_an_edit_during_the_placement_moves_it(self):
-        first, second = self.engine("gpu-a"), self.engine("gpu-other", 7002)
+        first, second = self.engine("agent-a"), self.engine("agent-other", 7002)
 
         async def go():
             spawn = spawner(first, second)
-            await self.placement("gpu-a", 1).place(spawn)
-            late = self.placement("gpu-a", 2)
-            self.specs["gpu-a"] = self.specs["gpu-other"]
+            await self.placement("agent-a", 1).place(spawn)
+            late = self.placement("agent-a", 2)
+            self.specs["agent-a"] = self.specs["agent-other"]
             return await late.place(spawn), late
 
         placed, late = asyncio.run(go())
         assert placed is second and late.key.spec_generation == share.surface_of(second)
 
-    @pytest.mark.parametrize("moved_to", ["gpu-other", "keeps-all"])
+    @pytest.mark.parametrize("moved_to", ["agent-other", "keeps-all"])
     def test_a_deferring_key_closes_an_engine_that_sent_anything_else(self, moved_to):
         """The spec moved between the key and the handshake, to another list or to no
         deferral at all: the founder keeps the engine, and no agent-less key joins it."""
-        first, second = self.engine("gpu-a"), self.engine("gpu-a", 7002)
-        if moved_to == "gpu-other":
-            first._tool_search_wire = self.engine("gpu-other")._tool_search_wire
+        first, second = self.engine("agent-a"), self.engine("agent-a", 7002)
+        if moved_to == "agent-other":
+            first._tool_search_wire = self.engine("agent-other")._tool_search_wire
         else:
             first.defers_mcp_tools = False
-        assert self._place(["gpu-a", "gpu-same"], first, second) == [first, second]
+        assert self._place(["agent-a", "agent-same"], first, second) == [first, second]
         assert first.chat_joinable is False and second.chat_joinable is True
 
     def test_a_key_of_its_own_agent_closes_an_engine_that_defers(self, monkeypatch):
         """The other way round: keyed by its spec, the engine came up deferring."""
-        first, second = self.engine("gpu-a"), self.engine("gpu-a", 7002)
+        first, second = self.engine("agent-a"), self.engine("agent-a", 7002)
         second.defers_mcp_tools = False
         monkeypatch.setattr(kas_engine_loader, "_has_sub_agents", lambda spec: True)
-        assert self._place(["gpu-a"] * 3, first, second) == [first, second, second]
+        assert self._place(["agent-a"] * 3, first, second) == [first, second, second]
         assert first.chat_joinable is False
 
 
@@ -243,17 +243,17 @@ class TestTheAdmission(_Specs):
         )
 
     def test_two_agents_with_one_list_get_one_key(self, monkeypatch, tmp_path):
-        first = self._resolved(monkeypatch, tmp_path, "gpu-a", 1)
-        second = self._resolved(monkeypatch, tmp_path, "gpu-same", 2)
-        other = self._resolved(monkeypatch, tmp_path, "gpu-other", 3)
+        first = self._resolved(monkeypatch, tmp_path, "agent-a", 1)
+        second = self._resolved(monkeypatch, tmp_path, "agent-same", 2)
+        other = self._resolved(monkeypatch, tmp_path, "agent-other", 3)
         assert first is not None and first.key == second.key != other.key
-        assert first.key.spec_generation == self.surface("gpu-a")
+        assert first.key.spec_generation == self.surface("agent-a")
 
     def test_the_confirmation_reads_the_same_value(self, monkeypatch, tmp_path):
-        placed = self._resolved(monkeypatch, tmp_path, "gpu-a", 1)
+        placed = self._resolved(monkeypatch, tmp_path, "agent-a", 1)
         assert placed._deferral_key() == placed.key.spec_generation
-        first, second = self.engine("gpu-a"), self.engine("gpu-other", 7002)
-        self.specs["gpu-a"] = self.specs["gpu-other"]
+        first, second = self.engine("agent-a"), self.engine("agent-other", 7002)
+        self.specs["agent-a"] = self.specs["agent-other"]
         assert asyncio.run(placed.place(spawner(first, second))) is second
 
     @pytest.mark.parametrize("opts_in", [{"includeMcpJson": True}, {"useLegacyMcpJson": True}])
@@ -262,17 +262,17 @@ class TestTheAdmission(_Specs):
     ):
         """It would defer, with the same list, and still gets no key: the engine runs one
         process of an ``mcp.json`` server for every chat on it."""
-        self.specs["gpu-native"] = {**self.spec(), **opts_in}
-        assert self.surface("gpu-native") == self.surface("gpu-a") != ""
-        assert self._resolved(monkeypatch, tmp_path, "gpu-native", 1) is None
+        self.specs["agent-native"] = {**self.spec(), **opts_in}
+        assert self.surface("agent-native") == self.surface("agent-a") != ""
+        assert self._resolved(monkeypatch, tmp_path, "agent-native", 1) is None
 
     def test_an_opt_in_during_the_placement_takes_an_engine_nobody_joins(
         self, monkeypatch, tmp_path
     ):
-        placed = self._resolved(monkeypatch, tmp_path, "gpu-a", 1)
-        other = self._resolved(monkeypatch, tmp_path, "gpu-same", 2)
-        self.specs["gpu-a"] = {**self.spec(), "includeMcpJson": True}
-        first, own, second = (self.engine("gpu-a", 7001 + n) for n in range(3))
+        placed = self._resolved(monkeypatch, tmp_path, "agent-a", 1)
+        other = self._resolved(monkeypatch, tmp_path, "agent-same", 2)
+        self.specs["agent-a"] = {**self.spec(), "includeMcpJson": True}
+        first, own, second = (self.engine("agent-a", 7001 + n) for n in range(3))
 
         async def go():
             spawn = spawner(first, own, second)
@@ -283,14 +283,14 @@ class TestTheAdmission(_Specs):
     @pytest.mark.parametrize(
         "roster",
         [
-            {"toolsSettings": {"subagent": {"availableAgents": ["gpu-same"]}}},
+            {"toolsSettings": {"subagent": {"availableAgents": ["agent-same"]}}},
             {"tools": ["read", "@srv", "@other/pick", "subagent"]},
-            {"tools": ["read", "@srv", "@other/pick", "subagent/gpu-same"]},
+            {"tools": ["read", "@srv", "@other/pick", "subagent/agent-same"]},
         ],
     )
     def test_an_agent_that_starts_sub_agents_keeps_its_own_key(self, monkeypatch, tmp_path, roster):
-        self.specs["gpu-lead"] = {**self.spec(), **roster}
-        assert self.surface("gpu-lead") == ""
-        placed = self._resolved(monkeypatch, tmp_path, "gpu-lead", 1)
-        assert placed is not None and placed.key.agent == "gpu-lead"
+        self.specs["agent-lead"] = {**self.spec(), **roster}
+        assert self.surface("agent-lead") == ""
+        placed = self._resolved(monkeypatch, tmp_path, "agent-lead", 1)
+        assert placed is not None and placed.key.agent == "agent-lead"
         assert not placed.key.spec_generation.startswith(share.SURFACE_PREFIX)
