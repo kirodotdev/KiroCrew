@@ -143,6 +143,7 @@ A script that copies only your own skills out of `~/.kiro/crew/skills/` (to a ba
 | `.builtin-skill-provenance` | a file in the skill's folder | a built-in skill (a hidden `.<name>.superseded` copy carries it too) |
 | `.kirocrew-managed` | a file in the skill's folder | a deploy skill Kiro Crew manages (`artifact-deploy`, `deploy-web`) |
 | `.app-skill-links.json` | one file in `~/.kiro/crew/skills/` | the app that owns each app-skill link |
+| `.app-skill-copy` | a file in the skill's folder | an app skill copied in because the data home's drive holds no links (FAT or exFAT on Linux); replaced at each start |
 | `app:` | a line in the frontmatter of a skill that also carries `.builtin-skill-provenance` | that built-in skill belongs to the named app |
 
 An app skill is a link (a junction on Windows) into the app's own folder, so it has no folder of its own to hold a marker. `.app-skill-links.json` lists each such link by its path under the skills folder, the `<app>/<skill>` link and the flat `<skill>` link alike, with the app that owns it:
@@ -152,6 +153,8 @@ An app skill is a link (a junction on Windows) into the app's own folder, so it 
 ```
 
 Kiro Crew rewrites it from the links on disk whenever it links or unlinks an app's skills, so a hand edit does not last.
+
+On a drive that cannot hold links, such as FAT or exFAT on Linux, an app's skill is copied to `<app>/<skill>` instead, with a `.app-skill-copy` file in it, and has no flat `<skill>` entry. `.app-skill-links.json` lists the copy too. Kiro Crew replaces the copy at every enable, update and start, so edit the skill in the app, not in the copy.
 
 ## Skill Sources and Priority
 

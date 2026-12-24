@@ -2107,6 +2107,25 @@ path inside the skills roots only. Each link is a
 symlink on POSIX and a **directory junction** on Windows, via
 `platform_compat.symlink_or_junction`.
 
+**A filesystem that holds no links gets a copy.** When the namespaced link is refused
+with `EPERM`, `ENOSYS`, `ENOTSUP` or `EOPNOTSUPP` (Linux answers `EPERM` on FAT and
+exFAT), `_copy_app_skill` copies the skill to `skills/<app>/<skill>` with an empty
+`.app-skill-copy` marker in it, and there is no flat entry, since the catalog would
+list a second copy as a second skill. The copy walks descriptors and never follows a
+link: it requires the open source folder to be inside the screened app root, and
+leaves out links, non-regular files and hard links whose bytes the installed
+RECORD does not list; a `SKILL.md` left out so fails the copy. It sets no
+mode or time beyond the owner's execute bit (FAT refuses a chmod it cannot express).
+Every registration (enable, update, each start) replaces it, so an edit made in the
+copy does not last, and the inject-on-trigger toggle refuses a skill inside one
+(`set_inject_on_trigger`; the Skills listing and the Skills budget report it as not
+owned, so the page offers no toggle, Edit or Delete for it). Deregistration and the reconcile sweep remove a marked copy,
+never an unmarked folder; `.app-skill-links.json` names its app; the catalog
+(`_is_user_authored`) and the Skills budget (`_origin`) count it as the app's. A copy
+that fails, including one with a folder the walk cannot read, is removed and
+reported as left out, and so is the copy of a declared skill whose source is gone
+or refused. Any other link error leaves the skill out, as before.
+
 The mechanism is load-bearing, not an implementation detail: a Windows symlink
 needs `SeCreateSymbolicLinkPrivilege`, which a standard (non-elevated,
 non-Developer-Mode) account does **not** hold. Raw `os.symlink` there raises

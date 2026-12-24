@@ -463,6 +463,9 @@ def set_inject_on_trigger(loader: SkillsLoader, name: str, inject: bool) -> bool
     for, so ownership is checked before the write, not left to the UI (which
     does gate on source, but the endpoint is reachable directly).
 
+    Also refuses an app skill copied in where the data home holds no links
+    (``.app-skill-copy``): every registration replaces that copy from the app.
+
     Returns False when the skill cannot be resolved, is not ours, or has no
     frontmatter block to edit — the caller surfaces that as a failed toggle
     rather than silently reporting success on a no-op. So does a write the loader would read
@@ -479,6 +482,14 @@ def set_inject_on_trigger(loader: SkillsLoader, name: str, inject: bool) -> bool
             logger.warning("Refusing to edit a skill outside %s: %s", owned_root, skill_file)
             return False
     except OSError:
+        return False
+    # Local import: the provenance module imports this one.
+    from kiro_crew.skills_builtin_provenance import in_app_skill_copy
+
+    if in_app_skill_copy(skill_file, loader._dir):
+        # An app skill copied in where the data home holds no links: the next
+        # registration replaces the copy, so the opt-out would be lost.
+        logger.warning("Refusing to edit an app skill copy: %s", skill_file)
         return False
     try:
         # Bytes, not read_text: a universal-newline read folds CRLF to LF, and
