@@ -353,6 +353,10 @@ export type Capabilities = {
          * Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).
          */
         chat_create?: boolean;
+        /**
+         * Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used. False to an app credential: only the machine owner changes a chat.
+         */
+        chat_edit?: boolean;
         client_tools?: boolean;
         /**
          * Whether POST /v1/files can be used (phase 2).
@@ -435,8 +439,9 @@ export type ChatSummary = {
      * The live slot's creation time, including for a hydrated legacy chat; null when that time is unavailable or invalid.
      */
     created_at: Timestamp | null;
+    crew?: ChatSummaryCrew;
     /**
-     * Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.
+     * Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, PATCH /v1/crew/chats/{chat_id}, GET /v1/crew/chats/{chat_id}/items, GET /v1/crew/chats/{chat_id}/stream, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.
      */
     id: string;
     /**
@@ -466,6 +471,20 @@ export type ChatSummary = {
      * Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet.
      */
     title: string | null;
+};
+
+/**
+ * Amendment, 2026-12-23, proposed: filled only for the machine owner in the answer of PATCH /v1/crew/chats/{chat_id}. No other route gives it, the chat list included.
+ */
+export type ChatSummaryCrew = {
+    /**
+     * True while a running turn still uses the language model it started with; `llm` starts with the next turn.
+     */
+    deferred: boolean;
+    /**
+     * The language model the chat is set to, as its agent engine names it; an empty string when the chat follows the default.
+     */
+    llm: string;
 };
 
 export type Comment = {
@@ -2333,6 +2352,20 @@ export type UpdateArtifactRequest = {
     description?: string;
     name?: string;
     tags?: Array<string>;
+};
+
+/**
+ * Amendment, 2026-12-23, proposed: exactly one field, the one thing to change.
+ */
+export type UpdateChatRequest = {
+    /**
+     * The language model, an id the chat's agent engine knows. An empty string follows the default.
+     */
+    llm?: string;
+    /**
+     * The chat's new name, 1 to 200 characters once the spaces around it are removed, with no control character. A longer one is refused, not cut.
+     */
+    title?: string;
 };
 
 export type UpdateConversationRequest = {
@@ -5048,6 +5081,82 @@ export type CreateChatResponses = {
 };
 
 export type CreateChatResponse = CreateChatResponses[keyof CreateChatResponses];
+
+export type UpdateChatData = {
+    body: UpdateChatRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the caller.
+         */
+        chat_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}';
+};
+
+export type UpdateChatErrors = {
+    /**
+     * 400: invalid_request, a body that does not hold exactly one of the fields, or a value the field does not take. model_unavailable or model_switch_refused, the chat's agent engine does not serve the language model or refused it.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 409: the chat cannot take the change now, and nothing was changed. turn_in_flight, slot_subagents_running or session_rebound: something runs in the chat, or changed it at the same time; send it again later. crewmate_harness_unavailable: the engine of the Bot's chat cannot run. chat_read_only: the chat has no saved file of its own to keep the change. It continues another transcript (a scheduled job's chat, the chat opened on a task's result) or only shows a saved run; or it was never saved, or it was deleted. A new chat that was never saved can be changed once a message in it is saved: send one first. A chat POST /v1/crew/chats made is saved from the start.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type, the Content-Type of the body is not JSON. Nothing was changed.
+     */
+    415: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type UpdateChatError = UpdateChatErrors[keyof UpdateChatErrors];
+
+export type UpdateChatResponses = {
+    /**
+     * The chat after the change, with `crew`: the language model it is set to, and whether that one waits for the running turn to end.
+     */
+    200: ChatSummary;
+};
+
+export type UpdateChatResponse = UpdateChatResponses[keyof UpdateChatResponses];
 
 export type ListChatItemsData = {
     body?: never;

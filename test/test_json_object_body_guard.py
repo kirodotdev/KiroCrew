@@ -168,6 +168,8 @@ _CAP_REASONS = {
 _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # Pre-existing capped sites -- the bounded read's live consumers.
     "chat_pins.py::api_chat_pins_create": ("<default>", _BOUNDED_BY_DEFAULT),
+    # One field: a title of at most 200 characters, or a language model's id.
+    "crew_api_chat_edit.py::_edit": ("BODY_MAX", _BOUNDED_SIZED_TO_BODY),
     # Every milestones POST body is an id, an action and a surface name.
     "milestones_api.py::_body": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # A checklist tick is one task id and one boolean, so the shared default
