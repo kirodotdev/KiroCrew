@@ -35,7 +35,7 @@ vi.mock('../api/client')
 const artifactsDefault = api.artifacts
 beforeEach(() => {
   vi.mocked(api).artifacts = artifactsDefault
-  vi.mocked(artifactsDefault).mockReset()
+  vi.mocked(api.artifacts).mockReset()
 })
 
 // The library browse layout this suite pins (root gallery, folder cards) ships
