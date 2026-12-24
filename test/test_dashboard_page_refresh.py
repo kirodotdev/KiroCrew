@@ -826,6 +826,19 @@ def test_a_job_deleted_before_its_turn_off_is_added_again_off(monkeypatch, tmp_p
     assert [j.enabled for j in store.jobs] == [False]
 
 
+def test_a_removal_schedule_already_made_is_not_counted(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+
+    async def already_gone(_job_id: str, **_kw: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(store, "remove_job_async", already_gone)
+    _applied(monkeypatch, tmp_path, 4, [])
+    assert asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))["removed"] == 0
+
+
 def test_an_approved_script_edited_in_place_does_not_run(monkeypatch, tmp_path) -> None:
     from kiro_crew import mcp_cron_vet
 

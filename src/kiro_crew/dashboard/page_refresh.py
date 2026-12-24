@@ -732,9 +732,10 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
                 kept.add(type_name)
                 counts["kept"] += 1
                 continue
-            await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
+            if await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE):
+                counts["removed"] += 1
+            # Its run is stopped either way: a job Schedule removed meanwhile may run.
             removed.append(job.id)
-            counts["removed"] += 1
     finally:
         # A run of a retired job is stopped, as a Schedule delete stops it, so the old
         # script never runs beside its replacement. In a `finally`: a removed job's id
