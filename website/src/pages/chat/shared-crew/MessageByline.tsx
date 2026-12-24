@@ -17,8 +17,11 @@
  *  always names the app, by its display name (`AppSenderByline`). */
 import { useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { ReactReduxContext } from 'react-redux'
-import { useQuery } from '@tanstack/react-query'
-import { api } from '../../../api/client'
+import { QueryClientContext, useQuery } from '@tanstack/react-query'
+import { api, type MemberRosterRow } from '../../../api/client'
+import { MEMBERS_ROSTER_QUERY_KEY } from '../../../api/membersQuery'
+import { crewDisplayName } from '../../../components/AgentSelector'
+import { memberSlugOfSlot } from '../../../hooks/unreadOnAttention'
 import { appDisplayName } from '../../../components/appstore/appManifest'
 import { appSender, bylineFor, bylineSelfId, messageAuthor, principalName } from '../../../api/sharedCrewUi'
 import { useSharedCrewMode, useSharedCrewViewer, useTeamAttributionState } from '../../../hooks/sharedCrew/useSharedCrew'
@@ -288,7 +291,7 @@ export function useUserRowSpeakers(
     const seed = content === undefined ? null : parseSessionSeed(content, meta ?? undefined)
     return { relay, seed, key: relay?.senderKey ?? seed?.sender ?? '' }
   }), [rows])
-  // The roles as one string, as `useSeedSender` reads one, so a store update
+  // The roles as one string, as `useSeedSenderRole` reads one, so a store update
   // re-renders the host only when a role this list names changes.
   const redux = useContext(ReactReduxContext)
   const roles = useSyncExternalStore(redux ? redux.store.subscribe : noSubscribe, () => {
@@ -296,6 +299,7 @@ export function useUserRowSpeakers(
     const slots = ((redux?.store.getState() as { dashboard?: { slots?: SeedRow[] } } | undefined)?.dashboard?.slots) ?? []
     return seeds.map(s => (s.key ? seedSender(slots, s.key, slotKey) : '')).join('\n')
   })
+  const botRoster = useCachedBotRoster(seeds.some(s => s.relay && memberSlugOfSlot(s.relay.senderKey) !== null))
   return useMemo(() => {
     const roleOf = roles.split('\n') as Array<SeedSender | ''>
     return rows.map(({ meta: m }, i) => {
@@ -303,7 +307,7 @@ export function useUserRowSpeakers(
       const app = appSender(meta)
       if (app) return { speaker: appNameIn(apps, app.name) || i18nT('sharedCrew.sent_by_an_app'), own: false }
       const { relay, seed, key } = seeds[i]
-      const seedFrom = key ? seedLabel(roleOf[i] ?? '') : ''
+      const seedFrom = seedFromLabel(key ? roleOf[i] ?? '' : '', relay ? botLabel(botSenderName(botRoster, relay.senderKey)) : '')
       const relayedFrom = (relay && sessions ? sessions.get(relay.senderKey) : undefined) || seedFrom
       if ((relay || seed) && relayedFrom) return { speaker: relayedFrom, own: false }
       const author = messageAuthor(meta)
@@ -311,7 +315,47 @@ export function useUserRowSpeakers(
       if (sender) return { speaker: principalName(sender) || i18nT('sharedCrew.unattributed'), own: false }
       return { speaker: i18nT('pages.chat.userMessage.speaker_heading'), own: true }
     })
-  }, [rows, seeds, roles, apps, team, reader, sessions])
+  }, [rows, seeds, roles, apps, team, reader, sessions, botRoster])
+}
+
+/** The Bot rows the Bots roster query already holds, read from the cache and
+ *  subscribed to it, never fetched here: a host without a query client, or with
+ *  no roster read yet, gets none. */
+function useCachedBotRoster(enabled: boolean): readonly MemberRosterRow[] | undefined {
+  const client = useContext(QueryClientContext)
+  const subscribe = useMemo(() => (client && enabled ? (cb: () => void) => client.getQueryCache().subscribe(cb) : noSubscribe), [client, enabled])
+  return useSyncExternalStore(subscribe, () => (client && enabled ? client.getQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY) : undefined))
+}
+
+/** The Bot a relay sender key (`member-<slug>`, or `member-<slug>.memory-<store>`)
+ *  names: its display name when the roster has that Bot, else the slug the key
+ *  carries. '' for a key that is not a Bot's own chat. */
+function botSenderName(roster: readonly MemberRosterRow[] | undefined, senderKey: string): string {
+  const slug = memberSlugOfSlot(senderKey)
+  if (!slug) return ''
+  const row = Array.isArray(roster) ? roster.find(r => r.slug === slug) : undefined
+  return row ? crewDisplayName(row) : slug
+}
+
+function botLabel(name: string): string {
+  return name ? i18nT('pages.chat.userMessage.seed_from_bot', { name }) : ''
+}
+
+/** The "From …" label for a message a Bot's own chat delivered, read from
+ *  `meta.relay` only (never the envelope line, which the sender's text can
+ *  spell), or '' when the relay sender is not a Bot. It is resolved apart from
+ *  the session roster, so it names the Bot without making its chat a link. */
+export function useRelayBotLabel(relaySenderKey: string | undefined): string {
+  const isBot = !!relaySenderKey && memberSlugOfSlot(relaySenderKey) !== null
+  const roster = useCachedBotRoster(isBot)
+  return isBot && relaySenderKey ? botLabel(botSenderName(roster, relaySenderKey)) : ''
+}
+
+/** The "From …" label for a delivered message: a sender in the receiver's crew
+ *  (`conductor`, `worker`) keeps its role label, and only a sender outside it
+ *  reads as the Bot its relay names (*relayBot*, '' when none). */
+export function seedFromLabel(role: SeedSender | '', relayBot: string): string {
+  return (role === 'conductor' || role === 'worker' ? '' : relayBot) || seedLabel(role)
 }
 
 function seedLabel(role: SeedSender | ''): string {
@@ -323,9 +367,9 @@ function seedLabel(role: SeedSender | ''): string {
 /**
  * Who a delivered message is from, by role (`seedSenderKey`), SUBSCRIBED to the
  * store when one is mounted, so a bubble drawn before the slots frame arrives is
- * relabelled when it does. Without a store the label is generic.
+ * relabelled when it does. Without a store the role is `session`.
  */
-export function useSeedSender(sender: string | undefined, slotKey: string | undefined): string {
+export function useSeedSenderRole(sender: string | undefined, slotKey: string | undefined): SeedSender | '' {
   const redux = useContext(ReactReduxContext)
   const subscribe = redux ? redux.store.subscribe : noSubscribe
   const role = useSyncExternalStore<SeedSender | ''>(subscribe, () => {
@@ -333,7 +377,7 @@ export function useSeedSender(sender: string | undefined, slotKey: string | unde
     const rows = ((redux?.store.getState() as { dashboard?: { slots?: SeedRow[] } } | undefined)?.dashboard?.slots) ?? []
     return seedSender(rows, sender, slotKey)
   })
-  return seedLabel(role)
+  return role
 }
 
 type DrawBubble = (other: boolean, held: boolean) => ReactNode

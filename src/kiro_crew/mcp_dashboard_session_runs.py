@@ -995,7 +995,10 @@ def _run_session_send(args: dict[str, Any], ctx: ToolContext) -> str:
             return lost_reply_error(
                 "send",
                 "message may still have been delivered",
-                "read the target with session_read_message",
+                # The lost reply does not say whether the target is a Bot's chat,
+                # which the sender cannot read.
+                "if you can read the target (a Bot cannot read another Bot's chat), "
+                "read it with session_read_message",
                 refused,
             )
         return f"Error: could not send to that session: {refused.error}"
@@ -1003,7 +1006,13 @@ def _run_session_send(args: dict[str, Any], ctx: ToolContext) -> str:
     target = resp.get("target", args["target"])
     caps = redact(_worker_capabilities_line(resp))
     if sent.resent_unprotected:
-        caps += f"\nWarning: {possible_double('the message may have been delivered twice')}. Check the target with session_read_message."
+        caps += f"\nWarning: {possible_double('the message may have been delivered twice')}."
+        if not resp.get("bot_dm"):
+            caps += " Check the target with session_read_message."
+    if resp.get("bot_dm"):
+        if sent.resent_unprotected:
+            caps += " You cannot check that Bot's chat, so do not send it again."
+        return _bot_dm_send_reply(resp, target) + caps
     if resp.get("steered"):
         return (
             f"\U0001f4e8 Steered `{target}` — your message went into the turn it "
@@ -1044,6 +1053,39 @@ def _run_session_send(args: dict[str, Any], ctx: ToolContext) -> str:
     return (
         f"\U0001f4e8 Queued for `{target}` — it is mid-turn, so your message runs "
         f"when the current turn ends.{queued_note} Poll with session_read_message." + caps
+    )
+
+
+def _bot_dm_send_reply(resp: dict[str, Any], target: str) -> str:
+    """A send into another Bot's chat: this reply is the sender's whole receipt.
+
+    The sender cannot read that chat or see its status, so the text points at
+    nothing but what this reply says.
+    """
+    if resp.get("steered"):
+        outcome = "went into the turn it is running"
+    elif resp.get("pending_steer"):
+        steer_id = str(resp.get("steer_id", ""))[:16]
+        outcome = (
+            f"is held as pending-steer (steer {steer_id}): the gateway injects it at that "
+            "turn's next tool-call boundary, or queues it if the turn ends first. Do not "
+            "re-send it"
+        )
+    elif resp.get("steer_state"):
+        # Not pending: the same steer is still on its way into the running turn.
+        outcome = (
+            "matches a steer you sent earlier that is still on its way into the turn it "
+            "is running. Nothing was sent again"
+        )
+    elif resp.get("started"):
+        outcome = "started a turn there"
+    else:
+        outcome = "is queued for that chat's next turn"
+    return (
+        f"\U0001f4e8 Sent to the Bot chat `{target}`: your message {outcome}. "  # emoji-ok: tool text, the glyph of its sibling replies
+        "This reply is your receipt for it: you cannot read that Bot's chat or check "
+        "its status, so do not call session_read_message or session_status for it. "
+        "That Bot answers, if it does, by sending to your chat."
     )
 
 

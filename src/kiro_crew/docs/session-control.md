@@ -210,6 +210,15 @@ is heading the wrong way, or the thing it is grinding on is already done.
 The message lands in the target's transcript tagged as sent by your session, so
 the person reading it can tell it from their own typing.
 
+**One Bot's chat to another's.** A Bot's own chat may `session_send` another
+Bot's own chat on the same crew when the receiving Bot's `dm_from` names the
+sender (`agents.<name>.dm_from`, a list of Bot names or ids the owner writes; empty
+by default, one-way) and `agent.session_control` is on. Pass `target` as `member-<id>`, the other Bot's id; `steer`
+works as above. Only a direct `session_send` is admitted: a `session_broadcast`
+does not reach the other Bot's chat, reading, stopping or closing it stays
+`not_creator`, and a Bot's workers cannot send there. Each delivered message is
+written to the security log with both Bots' chats and its steer id. Without the entry the send is refused `workspace_mismatch` as before.
+
 ### `work_dispatch`
 
 Dispatches one work item in one call, for a conductor whose agent mounts

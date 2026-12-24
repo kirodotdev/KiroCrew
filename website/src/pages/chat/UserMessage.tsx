@@ -1,6 +1,6 @@
 import { memo, useState, useRef, useEffect, useCallback, useMemo, type ReactNode, type RefObject } from 'react'
 import { parseSessionSeed } from '../../lib/crewSeed'
-import { MessageByline, OtherSenderBubble, SpeakerHeading, useSeedSender } from './shared-crew/MessageByline'
+import { MessageByline, OtherSenderBubble, SpeakerHeading, seedFromLabel, useRelayBotLabel, useSeedSenderRole } from './shared-crew/MessageByline'
 import { QueuedSendLabel } from './shared-crew/QueuedSendLabel'
 import { readRelay } from './sessionRelay'
 import { pasteBlocksOf, unseededUserText } from './userMessageText'
@@ -406,7 +406,8 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   const seed = parseSessionSeed(content, meta as Record<string, unknown> | undefined)
   const relay = readRelay(meta)
   const senderKey = relay?.senderKey ?? seed?.sender
-  const seedFrom = useSeedSender(senderKey, slotKey)
+  const seedRole = useSeedSenderRole(senderKey, slotKey)
+  const seedFrom = seedFromLabel(seedRole, useRelayBotLabel(relay?.senderKey))
   const senderTitle = relay && sessions && onSessionOpen ? sessions.get(relay.senderKey) : undefined
   const unseeded = unseededUserText(content, meta)
   const startEdit = useCallback(() => {

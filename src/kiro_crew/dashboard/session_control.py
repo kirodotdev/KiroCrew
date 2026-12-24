@@ -71,6 +71,7 @@ _OWNERS = (
     "kiro_crew.dashboard.session_control_parts.app_reach",
     "kiro_crew.dashboard.session_control_parts.code_channel_exemption",
     "kiro_crew.dashboard.session_control_parts.slack_owner_dm_clause",
+    "kiro_crew.dashboard.session_control_parts.bot_dm",
     "kiro_crew.dashboard.session_control_parts.target_authorization",
     "kiro_crew.dashboard.session_control_parts.turn_control",
     "kiro_crew.dashboard.session_control_parts.model_switch",
@@ -108,6 +109,17 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         app_admits_reach,
         app_reach_caller_refusal,
         prewarm_app_reach,
+    )
+    from kiro_crew.dashboard.session_control_parts.bot_dm import (  # noqa: F401
+        BOT_DM_OPERATION,
+        _entry_names,
+        _slugs_by_alias,
+        _thread_slug,
+        allowed_pair,
+        bot_dm_admits,
+        bot_dm_pair,
+        read_bot_dm_config,
+        resolve_bot_thread,
     )
     from kiro_crew.dashboard.session_control_parts.caller_access import (  # noqa: F401
         _SLACK,

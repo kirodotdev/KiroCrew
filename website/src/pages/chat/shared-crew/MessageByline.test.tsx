@@ -260,6 +260,16 @@ describe('useUserRowSpeaker', () => {
     expect(owned()).toEqual(['true', 'false', 'false', 'true'])
   })
 
+  it('keeps the crew role label for a Bot chat relaying into its own worker', () => {
+    const rows = [{ meta: { relay: { senderKey: 'member-alpha.memory-x', via: 'session_send' } } }]
+    function List() {
+      const said = useUserRowSpeakers(rows, 'chat-15')
+      return <>{said.map((s, i) => <span key={i} data-testid="spoken">{s.speaker}</span>)}</>
+    }
+    mount(<List />, [{ key: 'member-alpha.memory-x', crew_mode_root: true }, { key: 'chat-15', crew_root: 'member-alpha.memory-x' }])
+    expect(spoken()).toEqual(['From the main chat'])
+  })
+
   it('does not re-render a list when the slots change and no role it names does', () => {
     vi.mocked(api.sharedCrewCapabilities).mockReturnValue(new Promise(() => {}))
     let state = { dashboard: { slots: [{ key: 's1' }] as Array<Record<string, unknown>> } }

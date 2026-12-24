@@ -76,6 +76,9 @@ HANDLER_ADDED_KEYS = frozenset({"name", "scope", "owns_mate_file", "own_model"})
 WITHHELD_RECORD_FIELDS = frozenset(
     {
         "member_id",
+        # The Bots whose own chat may message this Bot's chat: an owner-written
+        # allow-list read only by the session-control gate, never by the roster.
+        "dm_from",
         # A crewmate's harness pin: read only by the owner, through
         # GET /api/agents/resolved-model, never on this roster.
         "acp_backend",
