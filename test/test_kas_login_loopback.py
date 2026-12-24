@@ -716,6 +716,8 @@ def test_bind_allowed_port_sets_the_platform_exclusivity_option(monkeypatch, pos
     exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", -5)
     monkeypatch.setattr(socket, "SO_EXCLUSIVEADDRUSE", exclusive, raising=False)
     monkeypatch.setattr(platform_compat, "IS_POSIX", posix)
+    # Only the IPv4 listener's options are pinned here; the [::1] hold sets its own.
+    monkeypatch.setattr(portal.ssm, "hold_loopback_port", lambda port: None)
     # Port 0: the OS picks the port at bind time, so no other listener can take it first.
     monkeypatch.setattr(portal, "CALLBACK_PORTS", (0,))
     options: list[int] = []
@@ -773,3 +775,65 @@ def test_a_sign_in_skips_a_port_another_reuseaddr_listener_holds(monkeypatch):
             sock.close()
     finally:
         held.close()
+
+
+def _ipv6_loopback() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+    except OSError:
+        return False
+    return True
+
+
+needs_ipv6 = pytest.mark.skipif(not _ipv6_loopback(), reason="no IPv6 loopback")
+
+
+def _v6_listener(port: int) -> socket.socket:
+    stranger = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    stranger.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    stranger.bind(("::1", port))
+    stranger.listen(1)
+    return stranger
+
+
+@needs_ipv6
+def test_a_sign_in_listener_keeps_a_stranger_off_ipv6_localhost(monkeypatch):
+    """The redirect says ``localhost``: ``[::1]`` at the port is held while the listener lives."""
+    monkeypatch.setattr(portal, "CALLBACK_PORTS", (0,))
+    sock, _port = portal.bind_allowed_port()
+    bound = sock.getsockname()[1]
+    try:
+        with pytest.raises(OSError):
+            _v6_listener(bound).close()
+    finally:
+        sock.close()
+    # Closing the listener releases the hold with it.
+    _v6_listener(bound).close()
+
+
+@needs_ipv6
+def test_a_sign_in_skips_a_port_whose_ipv6_localhost_is_taken(monkeypatch):
+    stranger = _v6_listener(0)
+    taken = stranger.getsockname()[1]
+    try:
+        monkeypatch.setattr(portal, "CALLBACK_PORTS", (taken, 0))
+        sock, port = portal.bind_allowed_port()
+        try:
+            assert port == 0
+            assert sock.getsockname()[1] != taken
+        finally:
+            sock.close()
+    finally:
+        stranger.close()
+
+
+def test_a_host_without_ipv6_loopback_still_signs_in(monkeypatch):
+    monkeypatch.setattr(portal.ssm, "hold_loopback_port", lambda port: None)
+    monkeypatch.setattr(portal, "CALLBACK_PORTS", (0,))
+    sock, port = portal.bind_allowed_port()
+    try:
+        assert port == 0
+        assert not _port_is_closed(sock.getsockname()[1])
+    finally:
+        sock.close()

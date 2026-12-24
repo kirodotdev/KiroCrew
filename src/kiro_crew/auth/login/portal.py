@@ -50,6 +50,7 @@ from kiro_crew.auth.login.endpoints import (
     social_service_url,
 )
 from kiro_crew.auth.store import KasToken, SocialProvider
+from kiro_crew.cloud import ssm
 from kiro_crew.http_proxy import resolve_proxy
 
 logger = logging.getLogger(__name__)
@@ -133,11 +134,29 @@ def generate_state(n: int = 10) -> str:
     return "".join(secrets.choice(alphabet) for _ in range(n))
 
 
+class _HeldListener(socket.socket):
+    """The IPv4 listener, holding ``[::1]`` at its port until it closes."""
+
+    _hold: socket.socket | None = None
+
+    def close(self) -> None:
+        hold, self._hold = self._hold, None
+        if hold is not None:
+            hold.close()
+        super().close()
+
+
 def bind_allowed_port() -> tuple[socket.socket, int]:
-    """Bind the first free Cognito-allowlisted loopback port (kiro-cli bind_allowed_port)."""
+    """Bind the first free Cognito-allowlisted loopback port (kiro-cli bind_allowed_port).
+
+    The redirect says ``localhost``, which a browser may try on ``[::1]`` first, so
+    ``[::1]`` at the same port is held (bound, never listening) for the listener's
+    life: a port whose ``[::1]`` is taken is skipped, and a host without IPv6
+    loopback holds nothing.
+    """
     last_err: OSError | None = None
     for port in CALLBACK_PORTS:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock = _HeldListener(socket.AF_INET, socket.SOCK_STREAM)
         if platform_compat.IS_POSIX:
             # Lets a restart rebind through TIME_WAIT; a live listener still refuses it.
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -148,6 +167,7 @@ def bind_allowed_port() -> tuple[socket.socket, int]:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         try:
             sock.bind(("127.0.0.1", port))
+            sock._hold = ssm.hold_loopback_port(sock.getsockname()[1])
             # Listen immediately: the browser can be redirected back before the
             # serving task has started, and a bound-but-not-listening socket
             # refuses that connection instead of queueing it in the backlog.
