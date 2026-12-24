@@ -1,0 +1,63 @@
+/**
+ * A reply's More menu in an embedded pane that went offline: the fork entries
+ * and Pin dim, say why, and refuse, as the row's Fork button does. A pin pressed
+ * while the browser reads offline is sent now and fails, so nothing is replayed
+ * by itself on reconnect.
+ */
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { act, fireEvent, renderHook, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
+import { createElement, type ReactNode } from 'react'
+import { renderWithProviders } from './helpers'
+import AssistantMessage from '../pages/chat/AssistantMessage'
+import { useChatPins } from '../hooks/useChatPins'
+import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
+
+vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => true) }))
+vi.mock('../components/MarkdownRenderer', () => ({
+  default: ({ content }: { content: string }) => <div>{content}</div>,
+}))
+vi.mock('../api/pins', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/pins')>()
+  return { PIN_PREVIEW_INPUT_MAX_CHARS: actual.PIN_PREVIEW_INPUT_MAX_CHARS, pinsApi: { list: vi.fn().mockResolvedValue({ pins: [] }), create: vi.fn(), remove: vi.fn() } }
+})
+import { pinsApi } from '../api/pins'
+
+afterEach(() => { onlineManager.setOnline(true) })
+
+describe('reply More menu offline', () => {
+  it('dims and refuses the fork entries and Pin', () => {
+    const onFork = vi.fn(); const onForkWithModel = vi.fn(); const onForkWithMemoryMode = vi.fn(); const onTogglePin = vi.fn()
+    const { store } = renderWithProviders(
+      <AssistantMessage content={'x'.repeat(80)} isStreaming={false} slotRunning={false} forkIndex={7} forkMessageId="row-42"
+        onFork={onFork} onForkWithModel={onForkWithModel} onForkWithMemoryMode={onForkWithMemoryMode} forkDirectionChoice
+        messageTs="2026-12-24T01:00:00Z" slotKey="s1" onTogglePin={onTogglePin} onQuoteMessage={() => {}} />,
+    )
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    fireEvent.pointerDown(screen.getByTitle('More actions'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    const ids = ['fork-from-here', 'fork-with-history', 'fork-with-model', 'fork-as-incognito', 'pin-menu-item']
+    for (const id of ids) {
+      const row = screen.getByTestId(id)
+      expect(row.getAttribute('aria-disabled')).toBe('true')
+      expect(row.hasAttribute('data-offline')).toBe(true)
+      fireEvent.click(row)
+    }
+    expect(onFork).not.toHaveBeenCalled()
+    expect(onForkWithModel).not.toHaveBeenCalled()
+    expect(onForkWithMemoryMode).not.toHaveBeenCalled()
+    expect(onTogglePin).not.toHaveBeenCalled()
+  })
+
+  it('sends a pin pressed while the browser reads offline, so it is never held for a replay', async () => {
+    ;(pinsApi.create as ReturnType<typeof vi.fn>).mockRejectedValue(new TypeError('Failed to fetch'))
+    onlineManager.setOnline(false)
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children)
+    const { result } = renderHook(() => useChatPins('s1'), { wrapper })
+    await act(async () => {
+      await result.current.pinMessage({ mid: 'm-1', message_ts: '2026-12-24T01:00:00Z', role: 'assistant', preview: 'p' }).catch(() => {})
+    })
+    expect(pinsApi.create).toHaveBeenCalledTimes(1)
+    expect(qc.getMutationCache().getAll().some(m => m.state.isPaused)).toBe(false)
+  })
+})
