@@ -117,13 +117,20 @@ class Fronted:
         )
 
 
-async def serve(settings: trusted_front.Settings | None, *, inner=(), policy: bool = False):
+async def serve(
+    settings: trusted_front.Settings | None,
+    *,
+    inner=(),
+    barriers: bool = False,
+    policy: bool = False,
+):
     """Yield a :class:`Fronted` whose trusted-front port runs under *settings*.
 
     ``None`` opens no trusted-front port and leaves the holder empty, as a gateway
     with the feature off does; ``front_port`` is then ``0``. *inner* holds layers a
-    test puts inside token auth. *policy* adds the dashboard chain's own response
-    header policy layer where that chain has it, just outside token auth.
+    test puts inside token auth. *barriers* adds the host canonicalization where the
+    dashboard chain has it. *policy* adds the dashboard chain's own response header
+    policy layer where that chain has it, just outside token auth.
     """
     ref = trusted_front.GateRef()
     strict = frozenset({STRICT})
@@ -149,6 +156,7 @@ async def serve(settings: trusted_front.Settings | None, *, inner=(), policy: bo
             entry_gate.entry_gate_middleware,
             trusted_front.trusted_front_middleware(strict_internal_paths=strict),
             _record,
+            *([server.build_host_canonical_redirect("localhost")] if barriers else []),
             *([header_policy_layer()] if policy else []),
             token_auth_middleware(
                 internal_paths=strict,
@@ -174,7 +182,6 @@ async def serve(settings: trusted_front.Settings | None, *, inner=(), policy: bo
             site = web.TCPSite(runner, "127.0.0.1", 0)
             await site.start()
             front_port = next(addr[1] for addr in runner.addresses if addr[1] != client.port)
-            ref.settings = settings
             ref.gate = trusted_front.TrustedFrontGate(port=front_port)
         served.append(Fronted(client, front_port, ref))
         yield served[0]

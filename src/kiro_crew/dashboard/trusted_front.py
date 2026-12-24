@@ -40,7 +40,7 @@ import ipaddress
 import logging
 import socket
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from aiohttp import web
@@ -56,6 +56,8 @@ from kiro_crew.dashboard.kiro_relay.limits import (
     remote_route_limit,
 )
 from kiro_crew.dashboard.origin import (
+    TRUSTED_FRONT_APP_KEY,
+    TRUSTED_FRONT_MODE_ENV,
     TRUSTED_FRONT_REQUEST_KEY,
     _canonical_host,
     _split_authority,
@@ -64,17 +66,13 @@ from kiro_crew.dashboard.origin import (
 
 logger = logging.getLogger(__name__)
 
-#: aiohttp app key holding the app's :class:`GateRef`.
-TRUSTED_FRONT_APP_KEY = "trusted_front"
-
-ENV_MODE = "KIROCREW_TRUSTED_FRONT_MODE"
+ENV_MODE = TRUSTED_FRONT_MODE_ENV
 ENV_PORT = "KIROCREW_TRUSTED_FRONT_PORT"
 ENV_BIND = "KIROCREW_TRUSTED_FRONT_BIND"
 
 MODE_OFF = "off"
 MODE_HEADER = "header"
-MODE_SIGNED = "signed"
-_MODES = frozenset({MODE_HEADER, MODE_SIGNED})
+_MODES = frozenset({MODE_HEADER})
 
 PORT_MIN, PORT_MAX = 1024, 65535
 
@@ -137,11 +135,10 @@ def _port(value: str) -> int:
     )
 
 
-def _bind(mode: str, value: str) -> str:
-    """The address *value* asks for, ``""`` for both loopback addresses.
+def _bind(value: str) -> str:
+    """The loopback address *value* asks for, ``""`` for both loopback addresses.
 
-    Only ``signed`` mode may bind an address that is not loopback, and only one the
-    ``bind_address`` policy permits; a refused address binds loopback.
+    The port binds loopback only: any other address stops the start.
     """
     text = value.strip()
     if not text:
@@ -150,29 +147,15 @@ def _bind(mode: str, value: str) -> str:
         address = ipaddress.ip_address(text)
     except ValueError:
         raise TrustedFrontError(f"{ENV_BIND} must be an IP address") from None
-    if address.is_loopback:
-        return str(address)
-    if mode != MODE_SIGNED:
-        raise TrustedFrontError(
-            f"{ENV_MODE}={mode} binds loopback only; {ENV_BIND} may name another address "
-            f"only with {ENV_MODE}={MODE_SIGNED}"
-        )
-    from kiro_crew.dashboard.urls import bind_permitted
-
-    if not bind_permitted(str(address), audit_tool="trusted_front_bind"):
-        logger.warning(
-            "%s=%s is not permitted by governance (bind_address); binding loopback",
-            ENV_BIND,
-            address,
-        )
-        return ""
+    if not address.is_loopback:
+        raise TrustedFrontError(f"the trusted front binds loopback only; {ENV_BIND} names {text}")
     return str(address)
 
 
 def load_settings(environ: Mapping[str, str]) -> Settings:
     """The settings *environ* asks for; off when no mode is named.
 
-    A wrong value narrows: the mode is one of the three values exactly as written,
+    A wrong value narrows: the mode is ``off`` or ``header`` exactly as written,
     any other value leaves the port off, and an LTS build ignores the mode. Raises
     :class:`TrustedFrontError` when a mode is named and the port or the bind address
     cannot be served.
@@ -181,9 +164,7 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
     if mode in ("", MODE_OFF):
         return Settings()
     if mode not in _MODES:
-        logger.warning(
-            "Ignoring %s: not one of off, header, signed; the trusted front stays off", ENV_MODE
-        )
+        logger.warning("Ignoring %s: not one of off, header; the trusted front stays off", ENV_MODE)
         return Settings()
     from kiro_crew.edition_locks import local_enable_locked
 
@@ -192,7 +173,7 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
     return Settings(
         mode=mode,
         port=_port(environ.get(ENV_PORT, "")),
-        bind=_bind(mode, environ.get(ENV_BIND, "")),
+        bind=_bind(environ.get(ENV_BIND, "")),
     )
 
 
@@ -257,7 +238,6 @@ class GateRef:
     """
 
     gate: TrustedFrontGate | None = None
-    settings: Settings = field(default_factory=Settings)
 
 
 async def start(
@@ -291,7 +271,6 @@ async def start(
             ipv6 = await _bind_ipv6_loopback(server._bind_once, settings.port)
             if ipv6 is not None:
                 socks.append(ipv6)
-        ref.settings = settings
         ref.gate = TrustedFrontGate(port=settings.port, bind=settings.bind)
         for sock in socks:
             site = web.SockSite(runner, sock)
@@ -315,13 +294,6 @@ async def start(
         " and ".join(str(s.getsockname()[0]) for s in socks),
     )
     return sites
-
-
-def bound_port(app: object) -> int:
-    """The trusted-front port bound for *app*, ``0`` when none is."""
-    ref = app.get(TRUSTED_FRONT_APP_KEY) if isinstance(app, web.Application) else None
-    gate = ref.gate if isinstance(ref, GateRef) else None
-    return gate.port if isinstance(gate, TrustedFrontGate) else 0
 
 
 def _refuse(request: web.Request, limit: RemoteLimit, *, status: int = 403) -> web.Response:

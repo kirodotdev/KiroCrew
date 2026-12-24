@@ -142,6 +142,14 @@ def is_entry_request(request: web.Request) -> bool:
 #: the tests that decide "this machine's own user" read it through
 #: :func:`is_trusted_front_request` as well.
 TRUSTED_FRONT_REQUEST_KEY = "auth_trusted_front"
+#: aiohttp app key holding the trusted-front port's gate holder
+#: (``dashboard/trusted_front.py``). Set only when a mode is configured, so its
+#: absence is how the chain knows the feature is off.
+TRUSTED_FRONT_APP_KEY = "trusted_front"
+#: The setting that names the trusted front's mode. The gateway's start reads it
+#: before it imports ``dashboard/trusted_front.py``: unset, empty or ``off`` loads
+#: nothing of the feature.
+TRUSTED_FRONT_MODE_ENV = "KIROCREW_TRUSTED_FRONT_MODE"
 
 
 def is_trusted_front_request(request: web.Request) -> bool:

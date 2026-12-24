@@ -1629,9 +1629,9 @@ them.
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `KIROCREW_TRUSTED_FRONT_MODE` | `off`, `header` or `signed`, written exactly so, in lower case with no spaces. Any other value is logged and read as `off`. An LTS build ignores it | unset (`off`) |
+| `KIROCREW_TRUSTED_FRONT_MODE` | `off` or `header`, written exactly so, in lower case with no spaces. Any other value is logged and read as `off`. An LTS build ignores it | unset (`off`) |
 | `KIROCREW_TRUSTED_FRONT_PORT` | The port the front connects to, 1024 to 65535. Required when a mode is set. It must differ from the gateway's own port, `dashboard.entry_port` and the SSM listener's port. A value that cannot be served stops the gateway's start and says why | unset |
-| `KIROCREW_TRUSTED_FRONT_BIND` | The one address the port binds. Unset binds `127.0.0.1` and `::1`. `header` mode takes a loopback address only; any other address stops the start. `signed` mode may name another address, when your organization's `bind_address` policy permits it. `KIROCREW_BIND` does not change this port | unset (loopback) |
+| `KIROCREW_TRUSTED_FRONT_BIND` | The one address the port binds, a loopback address. Unset binds `127.0.0.1` and `::1`. Any other address stops the start. `KIROCREW_BIND` does not change this port | unset (loopback) |
 
 The port serves nobody yet: every request on it is answered 403
 `trusted_front_refused`, and no dashboard token, cookie or local secret is read

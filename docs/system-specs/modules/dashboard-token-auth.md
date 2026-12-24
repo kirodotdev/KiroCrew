@@ -1338,7 +1338,7 @@ credential at 401 and leave a bearer's subject unchanged, and
 
 Some deployments run their own authenticating service in front of the gateway: an
 identity-aware reverse proxy, or a web backend that already holds the person's
-session. `KIROCREW_TRUSTED_FRONT_MODE` (`off`, `header` or `signed`; unset is `off`)
+session. `KIROCREW_TRUSTED_FRONT_MODE` (`off` or `header`; unset is `off`)
 and `KIROCREW_TRUSTED_FRONT_PORT` give that front a port of its own
 (`dashboard/trusted_front.py`). A request is a trusted-front request because of the
 socket it arrived on (`TrustedFrontGate.owns`: the port and an address the listener
@@ -1351,21 +1351,23 @@ key, Settings field or route sets them.
 
 | Variable | Rule |
 |---|---|
-| `KIROCREW_TRUSTED_FRONT_MODE` | `off`, `header` or `signed`, matched exactly as written: no trimming and no case folding. Any other value is logged and read as `off`. An LTS build ignores it (`edition_locks.UNKEYED_LOCKS["trusted_front"]`) |
+| `KIROCREW_TRUSTED_FRONT_MODE` | `off` or `header`, matched exactly as written: no trimming and no case folding. Any other value is logged and read as `off`. An LTS build ignores it (`edition_locks.UNKEYED_LOCKS["trusted_front"]`) |
 | `KIROCREW_TRUSTED_FRONT_PORT` | Required with a mode: a whole number from 1024 to 65535 that is not the gateway's own port, `dashboard.entry_port` or the SSM listener's port. Anything else stops the start (`TrustedFrontError`), before any app backend is spawned |
-| `KIROCREW_TRUSTED_FRONT_BIND` | The one address to bind. Unset binds both loopback addresses, as the entry port does. `header` mode accepts a loopback address only, and any other address stops the start. `signed` mode may name another address when the `bind_address` policy permits it (`urls.bind_permitted`); a refused address binds loopback. `KIROCREW_BIND` never widens this port |
+| `KIROCREW_TRUSTED_FRONT_BIND` | The one address to bind, a loopback address. Unset binds both loopback addresses, as the entry port does. Any other address stops the start. `KIROCREW_BIND` never widens this port |
 
 Listener. `trusted_front.start` binds the port right after the entry port, through
 the gateway's own `_bind_once`, and sets the gate before a site accepts a
 connection. A port that cannot be bound, or `[::1]:<port>` held by another process,
 stops the start and leaves no listener and no gate. The port opens in the regular
 and the headless `kirocrew gateway`; the API-only server (`--slack-only`) opens
-none. The listeners have no listener guard, so on Windows a failed accept closes
+none. With no mode set (the variable unset, empty or `off`) the start imports
+nothing of the feature, holds no gate and puts no layer in the chain. The listeners have no listener guard, so on Windows a failed accept closes
 the port until the gateway restarts.
 
 The layer. `trusted_front_middleware` sits just inside the entry gate, outer to the
-deny-audit boundary, the web origin routers and every barrier and auth layer. On
-the port it:
+deny-audit boundary, the web origin routers and every barrier and auth layer. It is
+in the chain only when the start put the port's gate holder on the app. On the port
+it:
 
 1. marks the request (`origin.TRUSTED_FRONT_REQUEST_KEY`, read through
    `origin.is_trusted_front_request`) and replaces `request.remote` with
@@ -1394,7 +1396,9 @@ reads none either: `_embed_parent_port` names no parent for a request with the
 mark, so a Crew token in its query or cookie adds no `frame-ancestors` origin
 (`server_runtime/security_headers.py`). The bypass paths (static
 files, the liveness probes, the SPA shell) are decided there too: a health check
-uses the gateway's own port.
+uses the gateway's own port. The host canonical redirect
+(`build_host_canonical_redirect`) never redirects a request with the mark, so a page
+load on the port is refused on the address the browser dialled.
 
 | Refused on the port | Status | `code` |
 |---|---|---|
