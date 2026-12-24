@@ -177,6 +177,8 @@ open(ready, "w").close()
 deadline = time.monotonic() + 60
 while not os.path.exists(go) and time.monotonic() < deadline:
     time.sleep(0.05)
+if not os.path.exists(go):
+    sys.exit("the parent never released the child")
 
 def attempt(path):
     try:
@@ -229,12 +231,13 @@ def test_a_session_started_before_an_update_cannot_write_its_trees(crew: Path) -
         finally:
             if child.poll() is None:
                 child.kill()
+                child.wait(timeout=default_timeout())
     finally:
         if cleanup:
             Path(cleanup).unlink(missing_ok=True)
     assert child.returncode == 0, out + err
     (line,) = [ln for ln in out.splitlines() if ln.startswith("REPORT ")]
     writes = json.loads(line[len("REPORT ") :])
-    assert writes[str(hook)] != "ok", writes
+    assert writes[str(hook)] in {"EACCES", "EPERM", "EROFS"}, writes
     assert hook.read_text(encoding="utf-8") == "print('approved')\n"
     assert writes[str(control)] == "ok", writes
