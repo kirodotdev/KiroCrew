@@ -376,12 +376,14 @@ class TurnBracket:
         )
         self._fresh_latest = False
 
-    async def take_cancelled_turn(self) -> str:
+    async def take_cancelled_turn(self, *, exclude_last_n: int = 0) -> str:
         """Read-and-clear ``prev_turn_cancelled``; return the restore to prepend, or ``""``.
 
         A Stop sets the flag because the backend drops the stopped turn from its own
         log. The restore re-sends that turn's request and partial reply from the
-        conversation log, which holds only earlier turns while this one is being built.
+        conversation log, read without its newest *exclude_last_n* rows: a channel
+        that wrote this turn's own user row first skips it, so the log holds only
+        earlier turns.
         ``is not True`` so a mock session's truthy attribute is not a Stop.
         """
         session = _live_session(self._sessions, self._session_key)
@@ -401,6 +403,7 @@ class TurnBracket:
             conversation_log,
             self._session_key,
             newest_request=True,
+            exclude_last_n=exclude_last_n,
         )
         return preamble if isinstance(preamble, str) else ""
 
