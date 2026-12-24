@@ -678,6 +678,9 @@ from conftest_resets_spawn_call_receipts import (  # noqa: E402,F401 -- bound fo
 from conftest_resets_stop_declines import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stop_declines_in_flight,
 )
+from conftest_resets_tags_revision import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_unsaved_tags_revision_epoch,
+)
 from conftest_resets_taskq import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_open_task_stores,
     _forget_taskq_journal_choices,
