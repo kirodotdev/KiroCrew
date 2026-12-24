@@ -160,7 +160,7 @@ class _StubConn:
         #: The chat engine's launch of a per-chat copy's front session
         #: (``per_chat_copy.PerChatLaunch``); ``None`` on every other connection.
         self.per_chat: Any = None
-        #: A per-chat copy's request id -> its calling session (``http_front``).
+        #: A per-chat copy's calls (``http_front_events.CopyCalls``).
         self.request_callers: Any = None
         #: Whether the target the daemon resolves for this connection passed the
         #: control-plane check before any spawn (``connection._attest_control_plane``):

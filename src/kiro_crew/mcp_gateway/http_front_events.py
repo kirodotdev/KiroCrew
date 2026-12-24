@@ -56,6 +56,31 @@ def frame_bytes(frame: Any) -> int:
     return known or len(json.dumps(frame, separators=(",", ":"), default=str))
 
 
+class CopyCalls(dict):  # type: ignore[type-arg]
+    """What a per-chat copy's front and the daemon behind it share of the copy's calls.
+
+    The mapping is the copy's request id -> the session that sent it, for audit rows. The
+    daemon also notes here each frame it answered itself because it never sent it on. That
+    is the one proof the call did not run: a server can write any text in an error, and
+    both answers reach the front on one connection.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._not_run: set[str] = set()
+
+    def note_not_run(self, req_id: Any) -> None:
+        """The daemon answers *req_id* itself and did not send it on. Before the answer."""
+        self._not_run.add(json.dumps(req_id, sort_keys=True))
+
+    def take_not_run(self, req_id: Any) -> bool:
+        """Whether the answer to *req_id* is the daemon's :meth:`note_not_run` one. Once."""
+        key = json.dumps(req_id, sort_keys=True)
+        noted = key in self._not_run
+        self._not_run.discard(key)
+        return noted
+
+
 #: The answer to a request under an id its session still waits on.
 ID_IN_FLIGHT = {"code": -32600, "message": "this request id is still in flight here"}
 #: The front's own answer to a call its client cancelled, never a server's: a reader tells

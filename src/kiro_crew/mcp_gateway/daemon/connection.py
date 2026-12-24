@@ -1220,6 +1220,8 @@ async def _handle_connection(
                     # gone, and it decides whether to send this again (``http_per_chat``).
                     from kiro_crew.mcp_gateway.http_per_chat import NOT_RUN_PREFIX
 
+                    if conn.request_callers is not None:
+                        conn.request_callers.note_not_run(msg.get("id"))
                     await _write_json_line(writer, _jsonrpc_error(msg, f"{NOT_RUN_PREFIX}{exc}"))
                     continue
                 if is_request and (not unsent or msg.get("method") == "ping"):

@@ -113,6 +113,7 @@ from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
 from kiro_crew.mcp_gateway.http_front_events import (
     CANCELLED,
     ID_IN_FLIGHT,
+    CopyCalls,
     EventQueue,
     OpenAsks,
     _not_delivered,
@@ -686,9 +687,8 @@ class _VirtualSession:
         #: Set by :meth:`close`: wakes this session's GET streams (:func:`_next_event`).
         self.ended = asyncio.Event()
         self.write_lock = asyncio.Lock()
-        #: A per-chat copy's request id -> the session that sent it (``http_per_chat``):
-        #: named on that call's audit rows; the call is still forwarded as the copy's.
-        self.request_callers: dict[str, CallerContext] = {}
+        #: A per-chat copy's calls (``http_per_chat``), shared with the daemon.
+        self.request_callers = CopyCalls()
         #: Its connection's name on the daemon (:meth:`_attach`).
         self.stub_uuid = ""
 

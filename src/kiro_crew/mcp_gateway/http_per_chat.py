@@ -110,7 +110,8 @@ _INTERNAL_ERROR = -32603
 _SERVER_LOST_PREFIXES = (_GONE_PREFIX, _REPLACED_PREFIX)
 
 #: The daemon's answer to a request it did not send on, because the copy's process had ended
-#: before it and was replaced (``daemon.connection``).
+#: before it and was replaced (``daemon.connection``). Words for a reader only: that the
+#: daemon wrote it is told by ``http_front_events.CopyCalls``.
 NOT_RUN_PREFIX = "backend replaced before this call, which was not run: "
 #: The daemon's answer to a call whose backend ended under it, once the next one runs.
 _RESTARTED_PREFIX = resource_holder._RESTARTED_PREFIX
@@ -210,6 +211,12 @@ def _unserved(msg: dict[str, Any], why: str) -> dict[str, Any]:
 def server_lost(reply: dict[str, Any]) -> bool:
     """Whether *reply* is the daemon's answer that the backend under the connection ended."""
     return "method" not in reply and _daemon_says(reply, *_SERVER_LOST_PREFIXES)
+
+
+def _not_run(virtual: Any, reply: dict[str, Any]) -> bool:
+    """Whether *reply* is the daemon's own, to a frame it did not send to the server."""
+    calls = getattr(virtual, "request_callers", None)
+    return calls is not None and calls.take_not_run(reply.get("id"))
 
 
 def _daemon_says(reply: dict[str, Any], *prefixes: str) -> bool:
@@ -665,7 +672,7 @@ class PerChatCopy:
         to a ping sent behind a closed session's cancels clears those calls; any other
         answer names a request nothing waits for and reaches no session.
         """
-        if _daemon_says(reply, NOT_RUN_PREFIX):
+        if _not_run(self.virtual, reply):
             self._note_state_lost()  # a notification found the copy's process ended
         elif server_lost(reply):
             self._note_state_lost()
@@ -968,9 +975,10 @@ class PerChatCopy:
             self.last_activity = time.monotonic()
         if reply.get("error") is not CANCELLED:  # else the server's own answer is to come
             self._subscribing.pop(inner, None)
-        if _daemon_says(reply, NOT_RUN_PREFIX, _RESTARTED_PREFIX, *_SERVER_LOST_PREFIXES):
+        not_run = _not_run(virtual, reply)
+        if not_run or _daemon_says(reply, _RESTARTED_PREFIX, *_SERVER_LOST_PREFIXES):
             self._note_state_lost()
-            if _daemon_says(reply, NOT_RUN_PREFIX):
+            if not_run:
                 if stateful and session.state_lost:
                     return self._state_lost_answer(session, msg)
                 if self.running and not resent:

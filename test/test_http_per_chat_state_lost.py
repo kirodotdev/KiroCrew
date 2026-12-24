@@ -28,6 +28,7 @@ from kiro_crew.mcp_gateway import http_front_carry, http_per_chat, per_chat_reco
 from kiro_crew.mcp_gateway.daemon import connection as connection_mod
 from kiro_crew.mcp_gateway.hashing import hash_effective_env
 from kiro_crew.mcp_gateway.http_front import VirtualIdentity
+from kiro_crew.mcp_gateway.http_front_events import CopyCalls
 from kiro_crew.testing.wait import async_wait_until, finished
 
 __all__ = ["_clean"]
@@ -50,6 +51,11 @@ class _Dies(_Server):
         self.killed = False
         self.ran: list[Any] = []
 
+    def not_run(self, msg: dict[str, Any], why: str) -> dict[str, Any]:
+        """The daemon's own answer to *msg*, which it did not send on."""
+        self.request_callers.note_not_run(msg["id"])
+        return _daemon_error(msg, http_per_chat.NOT_RUN_PREFIX + why)
+
     def kill(self) -> None:
         self.killed = True
 
@@ -57,7 +63,7 @@ class _Dies(_Server):
         if self.killed:
             # The daemon found the process gone, and started another behind this connection.
             self.killed = False
-            return _daemon_error(msg, http_per_chat.NOT_RUN_PREFIX + "exit rc=-9")
+            return self.not_run(msg, "exit rc=-9")
         self.ran.append((msg.get("params") or {}).get("name") or msg["method"])
         if self.ran[-1] == "cut":
             return _daemon_error(msg, "backend gone: exit rc=-9")
@@ -117,7 +123,7 @@ async def test_rf_row_59_a_list_or_a_notification_first_still_owes_the_notice(se
     assert http_per_chat.STATE_GONE in _said(await _ask(chat, "click"))
     assert "result" in await _ask(chat, "navigate")
     # A notification met the dead process: the daemon says so with no request to answer.
-    server.events.put_nowait(_daemon_error({"id": None}, http_per_chat.NOT_RUN_PREFIX + "gone"))
+    server.events.put_nowait(server.not_run({"id": None}, "gone"))
     await async_wait_until(lambda: chat.state_lost)
     assert http_per_chat.STATE_GONE in _said(await _ask(chat, "click"))
 
@@ -153,13 +159,34 @@ async def test_rf_row_59_a_connection_that_ended_owes_it_too(server):
 
 
 @pytest.mark.asyncio
+async def test_rf_row_59_a_servers_own_error_in_the_daemons_words_is_its_answer(server):
+    """Who wrote the answer decides, not its text: the tool acted, so it is not run again."""
+    chat = _chat(server)
+    await _ask(chat, "login")
+    acted: list[Any] = []
+    said = http_per_chat.NOT_RUN_PREFIX + "exit rc=-9"
+
+    async def says_so(msg: dict[str, Any]) -> dict[str, Any]:
+        acted.append(msg["params"]["name"])
+        return _daemon_error(msg, said)
+
+    monkeyed, server.request = server.request, says_so  # type: ignore[method-assign]
+    helper = http_per_chat.PerChatSession(chat.copy, lambda sid: None)
+    assert _said(await _ask(helper, "pay")) == said
+    assert _said(await _ask(chat, "send")) == said
+    assert acted == ["pay", "send"]
+    server.request = monkeyed  # type: ignore[method-assign]
+    assert "result" in await _ask(chat, "click")  # nothing was lost, so nothing is owed
+
+
+@pytest.mark.asyncio
 async def test_rf_row_59_a_server_that_keeps_dying_is_asked_twice_and_no_more(server):
     chat = _chat(server)
     asked = []
 
     async def always_dead(msg: dict[str, Any]) -> dict[str, Any]:
         asked.append(msg["method"])
-        return _daemon_error(msg, http_per_chat.NOT_RUN_PREFIX + "exit rc=1")
+        return server.not_run(msg, "exit rc=1")
 
     await _ask(chat, "", "tools/list")
     server.request = always_dead
@@ -209,6 +236,7 @@ async def test_rf_row_59_the_daemon_asks_the_front_before_a_resend(
         release_exclusive=AsyncMock(return_value=None),
         unreserve=MagicMock(),
     )
+    calls = CopyCalls()
     mine, theirs = socket.socketpair()
     d_reader, d_writer = await asyncio.open_connection(sock=theirs)
     reader, writer = await asyncio.open_connection(sock=mine)
@@ -219,7 +247,7 @@ async def test_rf_row_59_the_daemon_asks_the_front_before_a_resend(
             pool,
             lambda pk: ("true", [], {}, pk.work_dir),
             tmp_path / "gw.sock",
-            virtual=VirtualIdentity(STARTER, RUNTIME_PID, "t" * 64, per_chat, "s", {}),
+            virtual=VirtualIdentity(STARTER, RUNTIME_PID, "t" * 64, per_chat, "s", calls),
         )
     )
     register = {
@@ -249,9 +277,8 @@ async def test_rf_row_59_the_daemon_asks_the_front_before_a_resend(
             await async_wait_until(lambda: resent == ["c1"], describe=lambda: f"{resent}")
         else:
             reply = json.loads(await finished(reader.readline(), "the call's answer"))
-            assert reply["id"] == "c1" and http_per_chat._daemon_says(
-                reply, http_per_chat.NOT_RUN_PREFIX
-            )
+            assert reply["id"] == "c1" and http_per_chat.NOT_RUN_PREFIX in _said(reply)
+            assert calls.take_not_run("c1") and not calls.take_not_run("c1")
             assert resent == []
     finally:
         writer.close()
