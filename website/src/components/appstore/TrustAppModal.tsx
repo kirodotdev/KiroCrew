@@ -1252,6 +1252,9 @@ export default function TrustAppModal({
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.pods_lifecycle_desc')}
               </p>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pods_lifecycle_files')}
+              </p>
             </div>
           )}
           {/* Declared too: reads of a pull request and its checks under the owner's sign-in. */}

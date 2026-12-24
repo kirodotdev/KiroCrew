@@ -95,6 +95,30 @@ async def api_chat_tags(request: web.Request) -> web.Response:
     return web.json_response(rows)
 
 
+def _refuse_non_owner_session(request: web.Request, operation: str) -> web.Response | None:
+    """403 ``owner_only`` for a dashboard session that is neither the owner's nor a teammate's.
+
+    A messaging allow-list link mints a dashboard session with the owner's empty
+    app claim and another subject, so the app and member refusals admit it. The
+    synchronous twin of ``require_owner_for_dashboard_caller``, with the same audit
+    row and denial tail, since its callers are synchronous: only a claim of exactly
+    ``""`` is judged, so an app token and an internal caller pass untouched.
+    """
+    if request.get("app") != "" or is_owner_dashboard_request(request):
+        return None
+    try:
+        sel().log_api_access(
+            caller=str(request.get("user") or "unknown"),
+            operation=operation,
+            outcome="denied",
+            source="dashboard",
+            resources="non_owner_block",
+        )
+    except Exception:  # pragma: no cover - audit must never change the outcome
+        logger.debug("SEL audit for non-owner %s failed", operation, exc_info=True)
+    return _owner_denial_response(request)
+
+
 def _refuse_vocabulary_write(
     state: DashboardState, request: web.Request, operation: str
 ) -> web.Response | None:
@@ -121,7 +145,8 @@ def _refuse_vocabulary_write(
     ``chat_tag_column_*`` MCP tools rely on it.
 
     An agent in a session a channel can drive is refused too: the vocabulary
-    and the board are the person's sidebar.
+    and the board are the person's sidebar. So is a dashboard session that is
+    not the owner's (:func:`_refuse_non_owner_session`).
 
     Returns the refusal response, or ``None`` when the write may proceed.
     """
@@ -155,6 +180,9 @@ def _refuse_vocabulary_write(
         return web.json_response(
             {"error": "agents cannot write shared tags", "code": "app_forbidden"}, status=403
         )
+    refused = _refuse_non_owner_session(request, operation)
+    if refused is not None:
+        return refused
     # Imported here: chat_folders_records imports chat_tags, which imports this module.
     from kiro_crew.dashboard.chat_folders_records import refuse_channel_reachable_agent
 
@@ -695,6 +723,10 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
     vocabulary commit leaves only dangling tag ids on slots/boards, which
     are harmless and hidden on the next load (see ``split_tag_ids``).
     """
+    # Only the owner check: an app or a channel agent is served as before.
+    refused = _refuse_non_owner_session(request, "chat.tag_delete")
+    if refused is not None:
+        return refused
     state: DashboardState = request.app["state"]
     tid = request.match_info["id"]
     if not _tag_by_id(state, tid):

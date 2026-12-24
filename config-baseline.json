@@ -12222,6 +12222,7 @@
         "show_unread_dot": true,
         "expand_linked_items": false,
         "command_bar_enabled": true,
+        "focus_mode_default": false,
         "channels_enabled": false,
         "schedule_enabled": true,
         "bots_enabled": true,
@@ -13339,7 +13340,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Loop-stall Hard-exit Budget (secs)",
-      "help": "Seconds the gateway's event loop may go silent before it dumps all thread stacks and exits. Leave unset for the automatic default: 25 seconds for desktop/foreground launches and 90 seconds for a managed systemd/launchd service. An explicit value overrides both. Raise it on a host that does heavy subprocess work (long builds, test suites, many child reaps), which can wedge the loop briefly without being genuinely dead. Clamped to 10s..300s. The desktop app waits up to about five minutes before it restarts a silent gateway (about one minute on a Windows source install).",
+      "help": "Seconds the gateway's event loop may go silent before it dumps all thread stacks and exits. Leave unset for the automatic default: 25 seconds for desktop/foreground launches and 90 seconds for a managed systemd/launchd service, a pod, or a gateway whose own supervisor sets KIROCREW_SUPERVISED=1. An explicit value overrides the automatic choice. Raise it on a host that does heavy subprocess work (long builds, test suites, many child reaps), which can wedge the loop briefly without being genuinely dead. Clamped to 10s..300s. The desktop app waits up to about five minutes before it restarts a silent gateway (about one minute on a Windows source install).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null,
@@ -14215,6 +14216,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "dashboard.focus_mode_default",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Start in focus mode",
+      "help": "Open the dashboard in focus mode, with the top bar and nav rail hidden until you move the pointer to the window edge. The shortcut and the top bar button still turn it off until the next reload. This setting does not apply on a phone or a touch screen.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "dashboard.channels_enabled",

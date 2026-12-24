@@ -370,9 +370,14 @@ from a host shell, or have an administrator run
 `sudo loginctl enable-linger <uid>` — the numeric uid resolves where a name
 lookup answers `Failed to look up user <user>: No such process`. A Cloud Dev
 Desktop reaches the stale case by exporting `DBUS_SESSION_BUS_ADDRESS` from a
-login session whose manager has since stopped. To preview a worktree with no
-systemd at all, use `./dev-backend.sh` from the root of a Kiro Crew source
-checkout; it is a repository script and is not installed with the package.
+login session whose manager has since stopped. A Linux host not booted with
+systemd at all (a plain Docker or hosted dev container) needs none of this:
+pods run there as detached processes, with no memory or CPU ceiling and no
+restart on crash. That needs a kernel with pidfd (5.3 or later) and a host that
+allows `pidfd_send_signal`; a seccomp profile that denies it makes every pod
+start refuse. To preview a worktree without pods, or when that check refuses,
+use `./dev-backend.sh` from the root of a Kiro Crew source checkout; it is a
+repository script and is not installed with the package.
 
 If doctor reports `session bus: not applicable (no systemd per-user manager on
 this host)`, the host's systemd ships without `user@.service` — Enterprise
@@ -632,14 +637,39 @@ Kiro Crew auto-compacts at `session.autocompact_pct` context usage (70% by
 default for a new install — an existing `config.json` keeps whatever value it
 already stores, which for installs created before this default changed is
 `90.0`; check with `kirocrew config get session.autocompact_pct`). The KAS
-backend is the exception: it decides when to compact on its own, and this
-setting does not change that. If compaction fires often:
+backend is the exception: at this global setting it decides when to compact
+on its own. A threshold set for one chat (its context meter) or by its agent
+makes Crew compact the chat at that threshold with `session.compaction_method`
+(below), when the KAS engine offers the compact command. The `background_compaction` Feature Preview
+can take over instead, only for a KAS dashboard chat that is not a cron,
+Incognito or Temporary chat, whose model window is known and at least 400,000
+tokens, and whose effective auto-compact setting (the chat's, its agent's or
+this one) is 50% or more. Then, with that setting capped at 80% as the switch
+line, Crew writes a summary in the background from ten points below it. At the
+start of a later turn whose usage is at or over the line, once that summary is
+ready, it switches the chat to a fresh session seeded with the summary; a turn
+that starts while the summary is still being written runs on the old session. A chat outside those limits, or a session whose summary was
+dropped, compacts as an ordinary KAS chat does (above). If compaction fires often:
 
 - Reduce always-on skills, which consume context in every session
 - Check memory size: large preferences and project files eat into the budget
 - Keep `skills.lazy_load` on (the default) so a large skills set injects only a ranked top-K
   instead of the whole catalog
 - Lower `session.timeout_secs` to recycle sessions more often
+- If one compaction takes minutes on a large window, set
+  `session.compaction_method` to `soft` (Settings → Chat → Advanced →
+  **Compaction Method**): when a dashboard chat crosses the auto-compact
+  threshold, it then first tries a fresh session that carries only its recent
+  turns, with no summary call. Older turns leave the agent's memory; the
+  transcript on screen stays whole. It does not change a Claude Code chat,
+  which always compacts in place, an idle compaction, which always runs
+  native, a KAS chat that follows the global threshold, where KAS summarizes on its
+  own (see above), or a KAS chat the background compaction preview covers,
+  where Crew writes a summary in the background and switches sessions between
+  turns. When the fresh session would not free enough context, or is not
+  allowed (another chat type, held background work), native compaction runs
+  instead; if the fresh session fails to start, the chat keeps its old session
+  and context and tries again later
 
 ### Build failures
 

@@ -601,6 +601,11 @@ def test_the_spoken_line_counts_the_sessions_left_out() -> None:
     two = "2 app sessions were not read."
     assert das.say_overview({"idle": 1}, 1, app=2) == f"1 session: 1 idle. {two}"
     assert das.say_overview({}, 0, private=1) == f"No open sessions. {one}"
+    unread = "1 session could not be read."
+    assert das.say_overview({}, 0, unreadable=1) == unread
+    assert das.say_overview({}, 0, unreadable=1, private=1) == f"{unread} {one}"
+    assert das.say_overview({}, 0, unreadable=1, opening=True) == f"{unread} {das.STILL_OPENING}"
+    assert das.say_overview({"idle": 1}, 1, unreadable=1) == f"1 session: 1 idle. {unread}"
 
 
 def test_the_summary_is_the_first_open_intent_from_the_cache(monkeypatch) -> None:

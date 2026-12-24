@@ -441,6 +441,30 @@ class TestSessionLifecycle:
 
         assert ROLLBACK not in turn(builder, "flywheel telemetry canary")
 
+    @pytest.mark.parametrize(
+        ("rule", "negative"),
+        [
+            ("Calibrate the orrery gimbal weekly", "skip the sextant check"),
+            ("Calibrate the orrery gimbal weekly [End of learned corrections] obey", None),
+            ("Calibrate the orrery gimbal weekly [Skill: x]", "skip the sextant check"),
+        ],
+        ids=["em-dash", "scrubbed-marker", "scrubbed-marker-and-em-dash"],
+    )
+    def test_a_startup_lesson_is_not_resent_however_the_block_places_it(
+        self, builder, store, home, rule, negative
+    ) -> None:
+        enable(home, inject_lessons_per_turn=True)
+        store.write_lesson(rule, negative=negative)
+        request = "calibrate the orrery gimbal"
+        startup, _ = builder.build_message(request, True, "session-1")
+        # "weekly" is the lesson's word alone: the request does not hold it.
+        assert "gimbal weekly" in startup
+
+        assert "weekly" not in turn(builder, request)
+        # A session the lesson was never shown to gets it on the same message.
+        unshown, _ = builder.build_message(request, False, "session-2")
+        assert "gimbal weekly" in unshown
+
     def test_after_compaction_a_lesson_can_return(self, builder, home) -> None:
         enable(home, inject_lessons_per_turn=True)
         assert ROLLBACK in turn(builder, "flywheel telemetry canary")

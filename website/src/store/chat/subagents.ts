@@ -753,6 +753,9 @@ export const subagentReducers = {
       ? (state.slotActivity[safeKey(action.payload.slot)] ??= { toolLog: [], subagents: {} }).subagents
       : state.subagents
     const existing = subs[action.payload.id]
+    // A harness names an agent's later work by the id of its first, so a spawn on an
+    // ended card is a new run: it takes over the card's names, not its time or text.
+    const sameRun = existing && isActiveSubagent(existing) ? existing : undefined
     if (existing?.status === 'pending') {
       existing.status = 'running'
       existing.agent = action.payload.agent || existing.agent || 'kirocrew'
@@ -781,13 +784,13 @@ export const subagentReducers = {
       batchId: action.payload.batch_id || existing?.batchId || undefined,
       engine: action.payload.engine === true || existing?.engine || undefined,
       engineTurn: engineTurnOf(action.payload.engine_turn) || existing?.engineTurn,
-      status: 'running', streaming: existing?.streaming || '', lastTool: '', startedAt: existing?.startedAt || Date.now(), elapsed: 0,
-      ...(existing?.thinking ? { thinking: existing.thinking } : {}),
+      status: 'running', streaming: sameRun?.streaming || '', lastTool: '', startedAt: sameRun?.startedAt || Date.now(), elapsed: 0,
+      ...(sameRun?.thinking ? { thinking: sameRun.thinking } : {}),
       // Reusing an entry's start time inherits whether that time was ASSUMED.
       // Rebuilding the entry without this would silently promote an assumption
       // to an assertion, because a spawn frame carries no start time of its own
       // -- `Date.now()` is only genuine for an entry being created here.
-      startedAtAssumed: existing?.startedAt ? existing.startedAtAssumed : undefined,
+      startedAtAssumed: sameRun?.startedAt ? sameRun.startedAtAssumed : undefined,
       toolCount: 0, stalled: false,
     }
   },
@@ -1061,6 +1064,8 @@ export const subagentReducers = {
     // unresolved-parent agents. Fail closed: ownerless runs remain available
     // through the global spawn inventory, but never appear inside a chat.
     if (!d.slot || isUnsafeKey(d.slot) || isUnsafeKey(d.id)) return
+    // Held from before this subscription, and named by nothing since.
+    const unconfirmed = state.subagentReplayUnconfirmed?.[d.id] === true
     confirmReplayed(state, d.id)
     // One card per run, as in sseSubagentSpawn. The replay lists a run from
     // admission, before its approval: while that is outstanding the approval
@@ -1072,6 +1077,10 @@ export const subagentReducers = {
     const subs = d.slot !== state.activeSlot
       ? (state.slotActivity[safeKey(d.slot)] ??= { toolLog: [], subagents: {} }).subagents
       : state.subagents
+    const held = subs[d.id]
+    // An ended card from before the subscription is older than the replay that lists
+    // its id as running: the agent got new work while the socket was down.
+    if (unconfirmed && held && !isActiveSubagent(held) && !isSpawnApprovalRetired(held)) delete subs[d.id]
     const existing = subs[d.id]
     // Live events can interleave with replay because subscription starts before
     // snapshots are sent. Never let a stale running snapshot demote a terminal card.

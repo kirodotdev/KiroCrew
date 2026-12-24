@@ -493,20 +493,26 @@ def _flush_announced_child_text(self: AcpSessionHandle, child_sid: str) -> list[
 def flush_native_child_text(
     self: AcpSessionHandle, *, keep_working_claude: bool = False
 ) -> list[AcpEvent]:
-    """The text every announced child's redactor still holds, flushed as activity events.
+    """The text each announced child's redactor still holds, flushed as activity events.
 
     For a turn cut short (a Stop, a timeout, a provider error): the state frame
     that flushes a child's tail never arrives, and the cards close.
     ``native_cards._native_flush_cut_short`` calls this through the provider,
     as it calls ``AcpClient.flush_native_child_text`` for a Claude turn.
 
-    *keep_working_claude* keeps the redactor of a claude child still working: it
-    outlives a parent turn that ended normally, so a credential its text splits
-    across that boundary is still read whole. Its own end flushes it.
+    A claude child that still runs keeps its redactor: it outlives the parent turn,
+    however that ended, so a credential its text splits across that boundary is still
+    read whole. Its own end flushes it. *keep_working_claude* keeps that of one the
+    adapter grants no cancel for too, for a turn that ended normally.
     """
+    from kiro_crew.acp.client_native_children import running_native_children
+
+    running = running_native_children(self)
     out: list[AcpEvent] = []
     for child_sid in list(self._native_child_redactors):
-        if keep_working_claude and _is_working_claude_child(self, child_sid):
+        if child_sid in running or (
+            keep_working_claude and _is_working_claude_child(self, child_sid)
+        ):
             continue
         out.extend(self._flush_announced_child_text(child_sid))
     return out

@@ -158,8 +158,8 @@ def test_ending_a_session_closes_the_cards_its_background_work_kept_open(tmp_pat
 
     async def scenario(rt, chat_a, chat_b, stdout):
         provider_a, provider_b = _providers(rt, chat_a, chat_b)
-        raw_sdk_tasks.on_cards_lost(provider_a, lambda: closed.append("a"))
-        raw_sdk_tasks.on_cards_lost(provider_b, lambda: closed.append("b"))
+        raw_sdk_tasks.on_cards_lost(provider_a, lambda _held: closed.append("a"))
+        raw_sdk_tasks.on_cards_lost(provider_b, lambda _held: closed.append("b"))
         await _dashboard_turn(rt, provider_a, chat_a, stdout, _with(_workflow_runs("s-a")))
         await rt.terminate_session("s-a")
 

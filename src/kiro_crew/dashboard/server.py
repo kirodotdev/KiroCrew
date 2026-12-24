@@ -321,7 +321,11 @@ from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
     _close_entry_port,
     _entry_listener_probe,
     _listener_closed_before_arming,
+    _listener_lost,
+    _listener_restored,
     _live_sibling_port,
+    _login_host_lock,
+    _loopback_literal,
     _note_listener_sidecar,
     _reclose_entry_listeners,
     _reconcile_listener_publication,
@@ -329,6 +333,7 @@ from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
     _republish_listener_sidecar,
     _request_listener_lost_exit,
     _secondary_listener_given_up,
+    _sync_login_host,
     _withdraw_listener_sidecar,
     _write_instance_credentials,
     _write_secret_file,
@@ -790,9 +795,10 @@ async def start_dashboard(
     # Close shared admission before the first startup await, not just the UI pointer.
     if task_runner is not None:
         task_runner.defer_workflow_attachment()
-    # The generated service marker describes this launch, not every process the
-    # dashboard may later spawn. Snapshot it before starting app backends or
-    # child terminals, then use only that snapshot to choose the watchdog grace.
+    # The service and supervised markers describe this launch, not every
+    # process the dashboard may later spawn. Snapshot them before starting app
+    # backends or child terminals, then use only that snapshot to choose the
+    # watchdog grace.
     _launch_environment = consume_managed_service_launch_environment()
 
     # Auto-create consolidator if conversation_log available but no consolidator

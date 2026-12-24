@@ -3931,6 +3931,12 @@ inside a link too, replaced by a `[REDACTED: ...]` placeholder, whatever the own
 redaction setting, so an agent that repeats a secret it read hands your app the
 placeholder, never the value. Other text comes back as the model wrote it. A host that
 cannot run its redactor raises instead of returning the reply.
+The error a failed turn raises (`ctx.members.run` too) is a copy of the host's own: the
+same type, so your `except` clauses work, with the same placeholders in its message and
+text attributes; a dict, list, tuple or set is `None`, and another object is `None` as an
+attribute and its masked text in the message. It has no `__cause__` or `__context__`, and
+its traceback ends at the call; the
+gateway log has the full error (a cancelled call's at debug level).
 
 #### A bounded pool of tasks (`ctx.turns.pool`, level 38)
 

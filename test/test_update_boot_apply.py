@@ -608,7 +608,8 @@ def test_without_process_groups_the_apply_child_is_killed_without_an_interrupt()
 
 #: A stand-in apply child: an entry point that inherited ``ignore`` (the
 #: dispositions a gateway started with ``&`` passes on), released what an entry
-#: point releases, says it is ready, then waits to be stopped.
+#: point releases, says it is ready, then waits to be stopped. It waits in short
+#: sleeps: an interrupt that lands just before a sleep starts does not cut it short.
 _APPLY_CHILD = """
 import signal, sys, time
 for name in sys.argv[1].split(","):
@@ -617,7 +618,8 @@ for name in sys.argv[1].split(","):
 from kiro_crew.inherited_signal_ignores import release_inherited_ignores
 release_inherited_ignores()
 print("ready", flush=True)
-time.sleep(60)
+for _ in range(1200):
+    time.sleep(0.05)
 """
 
 

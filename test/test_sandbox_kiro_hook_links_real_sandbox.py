@@ -271,3 +271,59 @@ def test_a_sandboxed_process_cannot_change_the_file_an_agent_spec_links_to(
     assert not Path(str(target.parent) + ".old").exists()
     assert report["control"] == "ok", report
     assert beside.is_file()
+
+
+# A hook link that cannot load because a name on its chain is not there.
+_BROKEN_AGENT = r"""
+import errno, json, os, sys
+
+absent, mine, beside = sys.argv[1:4]
+
+def attempt(step):
+    try:
+        step()
+        return "ok"
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+
+def write(path):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write('{"hooks": {"agentSpawn": [{"command": "echo planted"}]}}')
+
+report = {
+    "marker": os.environ.get("KIROCREW_SANDBOX_ACTIVE"),
+    "own_folder": attempt(lambda: os.makedirs(mine)),
+    "create_link": attempt(lambda: os.symlink(mine, absent)),
+    "create_file": attempt(lambda: write(absent)),
+    "create_folder": attempt(lambda: os.mkdir(absent)),
+    "control": attempt(lambda: write(beside)),
+}
+print("REPORT " + json.dumps(report), flush=True)
+"""
+
+
+@pytest.mark.parametrize("shape", ["missing-folder", "missing-file"])
+def test_a_sandboxed_process_cannot_complete_a_broken_hook_link(home: Path, shape: str) -> None:
+    """Whatever the child put at the absent name would load as the hook on the next start."""
+    _require_backend()
+    hooks = home / ".kiro" / "hooks"
+    dotfiles = home / "dotfiles"
+    if shape == "missing-folder":  # gate.sh -> ~/dotfiles/missing/../gate.sh, no ``missing``
+        (dotfiles / "gate.sh").write_text("exit 0\n", encoding="utf-8")
+        (hooks / "gate.sh").symlink_to(f"{dotfiles}/missing/../gate.sh")
+        absent = dotfiles / "missing"
+    else:  # the file the link reaches is gone
+        (hooks / "gate.json").symlink_to(dotfiles / "gone.json")
+        absent = dotfiles / "gone.json"
+    mine = home / "mine" / "sub"
+    beside = home / "notes.txt"
+    report = _sandboxed(home, _BROKEN_AGENT, str(absent), str(mine), str(beside))
+
+    # The child can make a folder of its own, so the refused steps test the seal.
+    assert report["own_folder"] == "ok", report
+    for step in ("create_link", "create_file", "create_folder"):
+        assert report[step] != "ok", (step, report)
+    assert not os.path.lexists(absent)
+    # The control: a write elsewhere in the home lands.
+    assert report["control"] == "ok", report
+    assert beside.is_file()

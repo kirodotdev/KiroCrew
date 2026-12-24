@@ -1214,8 +1214,8 @@ async def _turn_record_outcome(turn: _ChatTurn) -> None:
             # replay guard a twin reads while the stamp is in flight -- and
             # leave the durable stamp to the tracked task started after the
             # lock handback and outcome record below: this phase and the ones
-            # before it in _run_chat's finally await nothing ahead of them,
-            # because a cancel landing in such an await would skip them. A
+            # before it in _run_chat's finally let no cancel out ahead of them
+            # (the stream's close holds its own), because it would skip them. A
             # later full save removes the hold with row proof.
             _pending_merge_stamp = _register_consumed_merge_contexts(
                 state, turn._drained_merge_contexts

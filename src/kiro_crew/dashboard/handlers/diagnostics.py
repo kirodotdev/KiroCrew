@@ -17,6 +17,7 @@ import asyncio
 import logging
 import urllib.parse
 from pathlib import Path
+from typing import IO
 
 from aiohttp import web
 
@@ -24,6 +25,7 @@ from kiro_crew import diagnostics
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.config.loader import config_dir
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+from kiro_crew.dashboard.opened_file_response import OpenedFileResponse, open_checked
 
 logger = logging.getLogger(__name__)
 
@@ -152,19 +154,23 @@ async def api_diagnostics_collect(request: web.Request) -> web.Response:
     return web.json_response(payload)
 
 
-def _servable_bundle_path(filename: str) -> Path | None:
-    """The bundle ``filename`` names, or ``None`` when it may not be served.
+def _servable_bundle_path(filename: str) -> tuple[Path, IO[bytes]] | None:
+    """The bundle ``filename`` names and the file opened for it, or ``None``.
 
-    Blocking: both ``resolve()`` calls and the ``is_file()`` stat touch the
-    filesystem, so :func:`api_diagnostics_download` runs this with
+    Blocking: both ``resolve()`` calls, the ``is_file()`` stat and the open touch
+    the filesystem, so :func:`api_diagnostics_download` runs this with
     ``asyncio.to_thread``. ``None`` covers a name that escapes the diagnostics
-    directory, a non-``.zip`` name and a name that is not a regular file.
+    directory, a non-``.zip`` name, a name that is not a regular file, and a name
+    that does not open as the file just checked (:func:`open_checked`): the
+    response sends the open file, so a link swapped in after the check is not
+    followed.
     """
     base = _diagnostics_dir().resolve()
     path = (base / filename).resolve()
     if not path.is_relative_to(base) or path.suffix != ".zip" or not path.is_file():
         return None
-    return path
+    fobj = open_checked(base / filename, path)
+    return None if fobj is None else (path, fobj)
 
 
 async def api_diagnostics_download(request: web.Request) -> web.StreamResponse:
@@ -178,9 +184,9 @@ async def api_diagnostics_download(request: web.Request) -> web.StreamResponse:
     if owner_denied is not None:
         return owner_denied
     filename = request.match_info["filename"]
-    path = await asyncio.to_thread(_servable_bundle_path, filename)
+    found = await asyncio.to_thread(_servable_bundle_path, filename)
 
-    if path is None:
+    if found is None:
         _sel().log_tool_invocation(
             session_key="api",
             source="api",
@@ -191,6 +197,7 @@ async def api_diagnostics_download(request: web.Request) -> web.StreamResponse:
         )
         return web.json_response({"error": "forbidden", "code": "forbidden"}, status=403)
 
+    path, fobj = found
     _sel().log_tool_invocation(
         session_key="api",
         source="api",
@@ -200,8 +207,8 @@ async def api_diagnostics_download(request: web.Request) -> web.StreamResponse:
         resources=path.name,
     )
     safe_name = urllib.parse.quote(path.name, safe="")
-    return web.FileResponse(
-        path,
+    return OpenedFileResponse(
+        fobj,
         headers={
             "Content-Type": "application/zip",
             "Content-Disposition": f"attachment; filename*=UTF-8''{safe_name}",

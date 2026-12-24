@@ -21,6 +21,7 @@ from remove_slot_for_history_key_helpers import (
 )
 
 from kiro_crew import session_ledger
+from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.handlers import sessions as sessions_module
 from kiro_crew.dashboard.handlers.sessions import (
     _capture_history_delete_claim,
@@ -28,6 +29,7 @@ from kiro_crew.dashboard.handlers.sessions import (
     _HistoryDeleteClaim,
     _resolve_history_delete_claim,
 )
+from kiro_crew.history import ConversationLog, transcript_stem
 
 
 class _LedgerExclusionError(RuntimeError):
@@ -472,25 +474,207 @@ class TestEveryCrewLogOfTheConversationGoes:
         assert not self._exists("acp-before-reset")
         assert not self._exists("acp-current")
 
-    @pytest.mark.asyncio
-    async def test_a_row_with_no_open_tab_takes_no_crew_log(self, monkeypatch):
-        """No tab proves which units were this row's, and its slot key may be reused.
+    @staticmethod
+    def _closed_tab_unit(
+        session_id: str, session_key: str, *, reason: str = "removed", slot: str = "chat-7"
+    ) -> None:
+        """A unit headed *slot* whose opening records *session_key*, closed."""
+        from kiro_crew import crew_log as lg
 
-        The other conversation's superseded unit names the same recycled key and is
-        absent from the session map, so a header match would take it. None is taken.
-        """
+        log = lg.CrewLog.create(
+            lg.KIND_SESSION, session_id, owner="default", agent="kirocrew", slot=slot
+        )
+        opened = {
+            "agent": "kirocrew",
+            "slot": slot,
+            "model": "",
+            "cwd": "",
+            "owner": "default",
+            "resumed": False,
+        }
+        if session_key:
+            opened["session_key"] = session_key
+        log.append("session/opened", opened, src="gateway")
+        log.append("session/closed", {"reason": reason}, src="gateway")
+        del log
+
+    @staticmethod
+    def _unlink(tmp_path, state, key: str) -> _HistoryDeleteClaim:
+        """The locked pre-unlink transaction both delete routes run, on a real transcript."""
+        log = ConversationLog(base_dir=tmp_path)
+        log.append(key, "user", "checked the demo")
+        claim = _capture_history_delete_claim(state, key)
+        deleted, claim = sessions_module._delete_history_session(log, key, claim)
+        assert deleted is True
+        return claim
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("row", ["dashboard:chat-7", "dashboard_chat-7"])
+    async def test_a_closed_tab_s_row_takes_every_unit_it_ran_under(
+        self, monkeypatch, tmp_path, row
+    ):
+        """Its close says ``removed``, which retention never collects, so the delete must."""
         _guard_work_ledger_cleanup(monkeypatch)
-        self._unit("acp-this-row", "chat-7")
-        self._unit("acp-other-superseded", "chat-7")
-        self._unit("acp-other-current", "chat-7", closed=False)
+        self._closed_tab_unit("acp-before-reset", "dashboard:chat-7", reason="reset")
+        self._closed_tab_unit("acp-this-row", "dashboard:chat-7")
         state = _make_state({})
 
-        await _remove_slot_for_history_key(state, "dashboard:chat-7")
-        await _remove_slot_for_history_key(state, "dashboard_chat-7")
+        claim = self._unlink(tmp_path, state, row)
+        await _remove_slot_for_history_key(state, row, delete_claim=claim)
 
-        assert self._exists("acp-other-superseded")
-        assert self._exists("acp-other-current")
+        assert not self._exists("acp-before-reset")
+        assert not self._exists("acp-this-row")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("session_key", "tab"),
+        [
+            ("cron:abcd1234", "cron-abcd1234"),
+            ("cron:abcd1234:0123abcd", "cron-abcd1234-0123abcd"),
+            ("cron:abcd1234:my_agent", "cron-abcd1234-my_agent"),
+            ("taskrunner:task-7c2e:chat:00ff00ff", "task-review-00ff00ff"),
+        ],
+    )
+    async def test_a_closed_tab_named_apart_from_its_row_takes_its_unit(
+        self, monkeypatch, tmp_path, session_key, tab
+    ):
+        """The header names the tab; the same tab name on another key's unit is kept."""
+        _guard_work_ledger_cleanup(monkeypatch)
+        self._closed_tab_unit("acp-this-row", session_key, slot=tab)
+        self._closed_tab_unit("acp-other", f"dashboard:{tab}", slot=tab)
+        state = _make_state({})
+        row = transcript_stem(session_key)
+
+        claim = self._unlink(tmp_path, state, row)
+        await _remove_slot_for_history_key(state, row, delete_claim=claim)
+
+        assert not self._exists("acp-this-row")
+        assert self._exists("acp-other")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("row", "other"),
+        [
+            ("dashboard:chat-7", "cron-dashboard-chat-7"),
+            ("cron_abcd1234", "cron-abcd1234"),
+            ("taskrunner_task-7c2e_chat_00ff00ff", "task-review-00ff00ff"),
+        ],
+    )
+    async def test_a_deleted_row_keeps_the_replays_of_a_chat_named_like_its_tab(
+        self, monkeypatch, tmp_path, row, other
+    ):
+        """A replay names only a slot key, so a derived tab name proves nothing about it."""
+        from kiro_crew.browser_harness import recording
+
+        _guard_work_ledger_cleanup(monkeypatch)
+        recorder = AsyncMock()
+        monkeypatch.setattr(recording, "get_recorder", lambda: recorder)
+        state = _make_state({})
+
+        claim = self._unlink(tmp_path, state, row)
+        await _remove_slot_for_history_key(state, row, delete_claim=claim)
+
+        removed = {call.args[0] for call in recorder.delete_session.await_args_list}
+        assert row.removeprefix("dashboard:") in removed
+        assert other not in removed
+
+    @pytest.mark.asyncio
+    async def test_a_closed_row_keeps_the_units_it_cannot_prove(self, monkeypatch, tmp_path):
+        """The recycled slot key is in every header here, so a header match takes them all.
+
+        Kept: a unit the tab ran for another conversation it was linked to, one whose
+        opening records no key, and one that starts on the row's own key after the unlink.
+        """
+        _guard_work_ledger_cleanup(monkeypatch)
+        self._closed_tab_unit("acp-this-row", "dashboard:chat-7")
+        self._closed_tab_unit("acp-linked", "slack:1785370133.085469")
+        self._closed_tab_unit("acp-keyless", "")
+        state = _make_state({})
+
+        claim = self._unlink(tmp_path, state, "dashboard:chat-7")
+        self._closed_tab_unit("acp-successor", "dashboard:chat-7", reason="reset")
+        await _remove_slot_for_history_key(state, "dashboard:chat-7", delete_claim=claim)
+
+        assert not self._exists("acp-this-row")
+        assert self._exists("acp-linked")
+        assert self._exists("acp-keyless")
+        assert self._exists("acp-successor")
+
+    @pytest.mark.asyncio
+    async def test_an_open_slot_that_could_not_be_read_keeps_the_row_s_units(
+        self, monkeypatch, tmp_path
+    ):
+        """An incomplete claim cannot say the row's tab is closed."""
+        _guard_work_ledger_cleanup(monkeypatch)
+        self._closed_tab_unit("acp-this-row", "dashboard:chat-7")
+        state = _make_state({})
+        claim = self._unlink(tmp_path, state, "dashboard:chat-7")
+
+        await _remove_slot_for_history_key(
+            state, "dashboard:chat-7", delete_claim=replace(claim, complete=False)
+        )
+
         assert self._exists("acp-this-row")
+
+    @pytest.mark.asyncio
+    async def test_a_channel_shaped_dashboard_row_keeps_the_channel_tab_s_units(
+        self, monkeypatch, tmp_path
+    ):
+        """An unbound channel tab opens under the row's key but writes the channel's file."""
+        _guard_work_ledger_cleanup(monkeypatch)
+        name = "slack_1785370133.085469"
+        tab = _make_slot(name)
+        tab.linked_session_key = ""
+        tab.channel_origin = True
+        row = effective_session_key(tab)
+        assert transcript_stem(slot_history_key(tab)) != transcript_stem(row)
+        self._closed_tab_unit("acp-channel", row, slot=name)
+        state = _make_state({})
+
+        claim = self._unlink(tmp_path, state, row)
+        await _remove_slot_for_history_key(state, row, delete_claim=claim)
+
+        assert self._exists("acp-channel")
+
+    def test_a_crew_log_writer_that_does_not_settle_refuses_the_delete(self, monkeypatch, tmp_path):
+        """A unit still queued would be missed, with no row left to delete again."""
+        from kiro_crew.crew_log import emit
+
+        monkeypatch.setattr(emit, "flush", lambda timeout=None: False)
+
+        with pytest.raises(session_ledger.LedgerExclusionError):
+            self._unlink(tmp_path, _make_state({}), "dashboard:chat-7")
+
+        assert ConversationLog(base_dir=tmp_path).has_log("dashboard:chat-7")
+
+    @pytest.mark.parametrize("unreadable", ["root", "opening"])
+    def test_a_crew_log_that_cannot_be_read_refuses_the_delete(
+        self, monkeypatch, tmp_path, unreadable
+    ):
+        """A failed read is not proof that the row has no logs."""
+        from kiro_crew.crew_log import store as crew_log_store
+        from kiro_crew.crew_log.schema import KIND_SESSION
+
+        def _boom(*_args):
+            raise OSError("I/O error")
+
+        if unreadable == "root":
+            root = crew_log_store.crew_log_root(KIND_SESSION)
+            root.parent.mkdir(parents=True, exist_ok=True)
+            root.write_text("not a directory", encoding="utf-8")
+        else:
+            self._closed_tab_unit("acp-this-row", "dashboard:chat-7")
+            monkeypatch.setattr(crew_log_store, "read_head", _boom)
+
+        with pytest.raises(session_ledger.LedgerExclusionError):
+            self._unlink(tmp_path, _make_state({}), "dashboard:chat-7")
+
+        assert ConversationLog(base_dir=tmp_path).has_log("dashboard:chat-7")
+
+    def test_a_crew_log_store_never_created_does_not_refuse_the_delete(self, tmp_path):
+        claim = self._unlink(tmp_path, _make_state({}), "dashboard:chat-7")
+
+        assert claim.closed_row_units == frozenset()
 
     @staticmethod
     def _remove(state, units, *, live=lambda: frozenset(), protected=frozenset()):

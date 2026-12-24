@@ -167,9 +167,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         apply_log_level_from_config,
     )
     from kiro_crew.dashboard.handlers.updates_verdict import _AUTO_EFFECT_TTL_SECS  # noqa: F401
-    from kiro_crew.dashboard.handlers.updates_verdict import _FIRST_INT_RE  # noqa: F401
-    from kiro_crew.dashboard.handlers.updates_verdict import _PEP440_RE  # noqa: F401
-    from kiro_crew.dashboard.handlers.updates_verdict import _PRE_RANKS  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import _auto_effect  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import _auto_effect_task  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import _capability_fields  # noqa: F401
@@ -178,11 +175,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_verdict import _display_version  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import _effective_min_version  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import _feed_requires_update  # noqa: F401
-    from kiro_crew.dashboard.handlers.updates_verdict import _is_newer  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import _set_update_info  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import _shape_effect  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import _update_info  # noqa: F401
-    from kiro_crew.dashboard.handlers.updates_verdict import _version_key  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import get_update_info  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import record_auto_update_effect  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import remediation_command  # noqa: F401
@@ -298,6 +293,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.pre_exec_stops import drain_queued_writes  # noqa: F401
     from kiro_crew.pre_exec_stops import restart_called_off  # noqa: F401
     from kiro_crew.pre_exec_stops import run_pre_exec_stops  # noqa: F401
+    from kiro_crew.release_channel import _FIRST_INT_RE  # noqa: F401
+    from kiro_crew.release_channel import _PEP440_RE  # noqa: F401
+    from kiro_crew.release_channel import _PRE_RANKS  # noqa: F401
+    from kiro_crew.release_channel import _is_newer  # noqa: F401
+    from kiro_crew.release_channel import _version_key  # noqa: F401
     from kiro_crew.restart_admission import REASON_PAUSE_HELD  # noqa: F401
     from kiro_crew.restart_admission import with_cron_claims  # noqa: F401
     from kiro_crew.restart_session_close import close_sessions_for_restart  # noqa: F401

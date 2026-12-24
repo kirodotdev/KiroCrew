@@ -220,6 +220,7 @@ def test_rule_inventory() -> None:
         "url.secret_param.api_key",
         "url.secret_param.apikey",
         "url.secret_param.private_token",
+        "url.secret_param.auth_token",
         "url.signature_param.sig",
         "url.signature_param.signature",
         "url.signature_param.x_amz_signature",

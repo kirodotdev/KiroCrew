@@ -666,6 +666,14 @@ class LLMProvider(ABC):
         return ""
 
     @property
+    def reported_effort(self) -> str | None:
+        """Reasoning effort confirmed by the harness, or None when unknown.
+
+        A configured level or a model-id suffix is not a runtime report.
+        """
+        return None
+
+    @property
     def prompts_written(self) -> int | None:
         """Prompts this provider's turns have written to the backend, or ``None``.
 
@@ -848,8 +856,9 @@ class LLMProvider(ABC):
         """Remove the last prompt, which got no answer, from the backend's history.
 
         For a caller about to re-send it, so the model does not read the failed
-        copy beside the new one. True only when the backend confirmed it. Default
-        False: the backend keeps the failed copy.
+        copy beside the new one. True only when the backend confirmed it. Raises
+        when the backend recorded the prompt and still holds it. Default False:
+        this provider knows of no recorded copy it could remove.
         """
         return False
 
