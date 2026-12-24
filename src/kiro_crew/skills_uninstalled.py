@@ -20,10 +20,9 @@ startup) and written atomically. A person may re-save it from an editor that
 leaves a UTF-8 byte-order mark, so one leading mark is dropped on read
 (``user_json``); the writer emits plain JSON.
 
-A delete rebuilds the record from that read, so an unreadable record would be
-replaced by the one name just deleted. Before that write the file is renamed to
-``.uninstalled-builtins.json.corrupt-<utc>`` beside it, so its names can still
-be recovered by hand. The skills it named are reinstalled by the next start.
+A delete rebuilds the record from that read. Before it writes, an unreadable
+record is renamed to ``.uninstalled-builtins.json.corrupt-<utc>`` beside it, so
+its names can be recovered by hand; the next start still reinstalls them.
 """
 
 from __future__ import annotations
@@ -94,10 +93,9 @@ def read_uninstalled(skills_dir: Path) -> frozenset[str]:
 def _set_aside_unreadable(path: Path) -> None:
     """Rename an unreadable record to a new ``.corrupt-<utc>`` name beside it.
 
-    A rename, not a copy: the bytes are never read, no link is followed, and the
-    file keeps its mode. The name is reserved first, so nothing in the folder is
-    replaced. Only a regular file that holds bytes is moved; a link, a directory
-    or an empty file is left for the write. An ``OSError`` reaches the caller.
+    A rename, not a copy: no byte is read, no link is followed, the mode stays, and
+    the reserved name replaces nothing. Only a regular file that holds bytes is
+    moved; a link, a directory or an empty file is left for the write.
     """
     from kiro_crew.sqlite_quarantine import reserve_quarantine_name  # rare path only
 
@@ -110,8 +108,10 @@ def _set_aside_unreadable(path: Path) -> None:
     target = reserve_quarantine_name(path)
     try:
         replace_with_retry(path, target)
-    except OSError:
+    except BaseException as exc:
         target.unlink(missing_ok=True)
+        if isinstance(exc, FileNotFoundError):
+            return  # another process moved the record first
         raise
     logger.warning("Kept the unreadable %s as %s before writing a new record", path, target)
 

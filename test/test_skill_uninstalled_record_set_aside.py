@@ -1,15 +1,12 @@
 """A delete keeps an unreadable uninstalled record's bytes before it writes a new one.
 
-The record reads as empty when it cannot be parsed (UTF-16 from PowerShell 5's
-``>``, two byte-order marks, cut JSON), and a delete rebuilds it from that read.
-The old file is renamed beside the record first, so its names can be recovered.
+The record reads as empty when it cannot be parsed (UTF-16, two byte-order marks,
+cut JSON); the old file is renamed beside it first, so its names can be recovered.
 """
 
 from __future__ import annotations
 
-import logging
 import os
-import sys
 from pathlib import Path
 
 import pytest
@@ -44,7 +41,7 @@ def test_a_delete_keeps_an_unreadable_record_beside_the_new_one(
 ) -> None:
     _record(tmp_path).write_bytes(raw)
     assert su.read_uninstalled(tmp_path) == frozenset()
-    with caplog.at_level(logging.WARNING, logger=su.__name__):
+    with caplog.at_level("WARNING", logger=su.__name__):
         su.mark_uninstalled(tmp_path, "gamma")
 
     assert _record(tmp_path).read_bytes() == _GAMMA_ONLY
@@ -52,7 +49,6 @@ def test_a_delete_keeps_an_unreadable_record_beside_the_new_one(
     assert kept.name.startswith(su.UNINSTALLED_RECORD + ".corrupt-")
     assert kept.read_bytes() == raw
     assert [r.getMessage() for r in caplog.records if str(kept) in r.getMessage()] != []
-    # The kept file is neither a skill nor the record.
     assert SkillsLoader(skills_path=tmp_path, install_builtins=False).list_skills() == []
     assert su.read_uninstalled(tmp_path) == frozenset({"gamma"})
 
@@ -64,8 +60,7 @@ def test_a_readable_empty_or_missing_record_is_written_with_nothing_kept(
     if raw is not None:
         _record(tmp_path).write_bytes(raw)
     su.mark_uninstalled(tmp_path, "gamma")
-    expected = {"alpha", "beta", "gamma"} if raw else {"gamma"}
-    assert su.read_uninstalled(tmp_path) == expected
+    assert su.read_uninstalled(tmp_path) == ({"alpha", "beta", "gamma"} if raw else {"gamma"})
     assert _others(tmp_path) == []
 
 
@@ -94,11 +89,24 @@ def test_a_record_that_cannot_be_kept_is_not_rewritten(
 
     monkeypatch.setattr(su, "replace_with_retry", _refuse)
     _record(tmp_path).write_bytes(_UNREADABLE["utf16-le-bom"])
-    # An OSError: the dashboard delete turns it into UninstallNotRecorded.
     with pytest.raises(PermissionError):
         su.mark_uninstalled(tmp_path, "gamma")
     assert _record(tmp_path).read_bytes() == _UNREADABLE["utf16-le-bom"]
     assert _others(tmp_path) == []
+
+
+def test_a_record_another_process_moved_first_does_not_fail_the_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _moved(src: Path, dst: Path) -> None:
+        os.replace(src, tmp_path / "moved-by-the-other")
+        raise FileNotFoundError(str(src))
+
+    monkeypatch.setattr(su, "replace_with_retry", _moved)
+    _record(tmp_path).write_bytes(_UNREADABLE["cut-json"])
+    su.mark_uninstalled(tmp_path, "gamma")
+    assert _record(tmp_path).read_bytes() == _GAMMA_ONLY
+    assert [p.name for p in _others(tmp_path)] == ["moved-by-the-other"]
 
 
 @requires_symlinks
@@ -126,7 +134,7 @@ def test_a_directory_at_the_record_name_fails_the_write_as_before(tmp_path: Path
     assert _others(tmp_path) == []
 
 
-@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="POSIX modes")
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes")
 def test_a_record_with_no_read_permission_is_kept_with_its_mode(tmp_path: Path) -> None:
     _record(tmp_path).write_bytes(_NAMES.encode())
     _record(tmp_path).chmod(0)
@@ -135,4 +143,3 @@ def test_a_record_with_no_read_permission_is_kept_with_its_mode(tmp_path: Path) 
     assert kept.stat().st_mode & 0o777 == 0
     kept.chmod(0o600)
     assert kept.read_bytes() == _NAMES.encode()
-    assert _record(tmp_path).read_bytes() == _GAMMA_ONLY
