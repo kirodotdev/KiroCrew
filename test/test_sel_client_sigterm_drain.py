@@ -55,6 +55,7 @@ def _run(tmp_path: Path, mode: str) -> tuple[int, bool]:
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=default_timeout(),
     )
     return done.returncode, sent.exists()

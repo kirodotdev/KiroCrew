@@ -131,6 +131,11 @@ async def _start_app_backends(app: web.Application, state: DashboardState) -> No
     app.on_startup.append(_hooks_startup)
 
     async def _hooks_shutdown(app_: web.Application) -> None:
+        # The gateway's stop runs this once BEFORE it closes the listener (below), so a
+        # routed backend's SIGTERM drain can still post its queued audit rows; the cleanup
+        # hook then finds it done.
+        if getattr(state, "_app_shutdown_done", False):
+            return
         # Stop the background pollers BEFORE the gateway hook shutdown sweep.
         # The reconciler and the dev-mode watcher can each LOAD/START app hooks
         # on a tick; if either is still live while on_gateway_shutdown() tears
@@ -160,7 +165,9 @@ async def _start_app_backends(app: web.Application, state: DashboardState) -> No
             await on_gateway_shutdown()
         except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
             logger.exception("Gateway hook shutdown sweep failed")
+        state._app_shutdown_done = True
 
+    state._app_shutdown_before_close = lambda: _hooks_shutdown(app)
     app.on_cleanup.append(_hooks_shutdown)
 
 

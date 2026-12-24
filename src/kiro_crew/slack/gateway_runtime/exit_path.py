@@ -468,7 +468,20 @@ async def _stop_services_and_sessions(
         # Close WS connections first so handlers exit promptly
         if self.dashboard_state:
             await self.dashboard_state.close_all_ws()
-        cleanup_tasks.append(self._dashboard_runner.cleanup())
+        dashboard_runner = self._dashboard_runner
+        app_stop = getattr(self.dashboard_state, "_app_shutdown_before_close", None)
+
+        async def _close_dashboard_after_app_stop() -> None:
+            # Backends stop first, while the audit route still answers: a routed backend's
+            # SIGTERM drain posts its queued rows there. A stop that does not finish in the
+            # bound (7 s of the 10 s graceful budget) is cancelled and the listener closes;
+            # the cleanup hook sweeps again.
+            if app_stop is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(app_stop(), timeout=7.0)
+            await dashboard_runner.cleanup()
+
+        cleanup_tasks.append(_close_dashboard_after_app_stop())
     if self._socket_client:
         cleanup_tasks.append(asyncio.wait_for(self._socket_client.close(), timeout=1.0))
     if getattr(self, "_slack_relay_door", None) is not None:
