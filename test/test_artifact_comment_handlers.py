@@ -884,9 +884,9 @@ class TestAppTokenCommentOnAFullArtifact:
     is written, as on the Crew API's comment route."""
 
     @pytest.fixture(autouse=True)
-    def small_cap(self, monkeypatch):
+    def small_cap(self, _floor_monkeypatch):
         # Through the facade, which reaches every module of the family that binds it.
-        monkeypatch.setattr(art_mod, "MAX_COMMENTS_PER_ARTIFACT", _CAP)
+        _floor_monkeypatch.setattr(art_mod, "MAX_COMMENTS_PER_ARTIFACT", _CAP)
 
     @staticmethod
     async def _owners(count: int) -> list[str]:
