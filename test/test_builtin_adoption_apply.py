@@ -29,7 +29,8 @@ from kiro_crew.apps import builtin_adoption as adoption
 from kiro_crew.apps import builtin_adoption_apply as apply_mod
 from kiro_crew.apps import manager, protected_app_state
 from kiro_crew.apps.builtin_adoption_state import read_adoption_markers, read_ledger
-from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME, ensure_update_staging_dir
+from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME
+from kiro_crew.apps.manager_tree import ensure_update_staging_dir
 from kiro_crew.config import loosening_provenance as lp
 from kiro_crew.config.loader import _invalidate_config_cache, config_local_path
 from kiro_crew.sandbox import SandboxUnavailableError

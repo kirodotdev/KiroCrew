@@ -32,7 +32,8 @@ from kiro_crew.apps import (
     manager_records,
     protected_app_state,
 )
-from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME, ensure_update_staging_dir
+from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME
+from kiro_crew.apps.manager_tree import ensure_update_staging_dir
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS

@@ -76,7 +76,7 @@ def _installed(root: Path, name: str) -> bool:
     )
 
     manifest = root / name / "app.json"
-    if manifest.is_file():
+    if _is_file(manifest):
         return True
     prefixes = [_update_tree_prefix(name, phase) for phase in UPDATE_TREE_PHASES]
     # The whole generated name, as ``_retired_trees`` matches it: a bare prefix would also
@@ -91,7 +91,16 @@ def _installed(root: Path, name: str) -> bool:
                 return True
     except FileNotFoundError:
         pass  # no staging folder yet: no update has run
-    return manifest.is_file()
+    return _is_file(manifest)
+
+
+def _is_file(path: Path) -> bool:
+    """``path.is_file()``, but a folder a shell made unreadable under ``apps/`` (which is
+    not sealed) is not an installed app, so it cannot make every spawn raise."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
 
 
 def guarded_app_names(leaves: Iterable[str]) -> frozenset[str]:
@@ -178,7 +187,7 @@ def app_tree_layer(
     entry, so a rule the plan refuses leaves the code sealed. An entry the plan refuses
     (``/``, or one holding a *protected_roots* stand-in root) withholds no exception.
     """
-    from kiro_crew.apps.manager_records import ensure_update_staging_dir
+    from kiro_crew.apps.manager_tree import ensure_update_staging_dir
 
     root = _apps_dir()
     # Every update's trees live here, so it is sealed whether or not an update is running:

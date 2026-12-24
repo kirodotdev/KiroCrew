@@ -1451,7 +1451,7 @@ def _namespace_plan(
             for path in kept + unhidden
             if path not in unguarded and not _inside_app_data(path, host.app_data_dirs)
         ]
-        + exception_guards
+        + [p for p in exception_guards if not _inside_app_data(p, host.app_data_dirs)]
         + ([os.path.join(home, ".ssh")] if hide_ssh else []),
         crew_literal_guards=tier_files,
         protected_roots=stand_in_roots(host.uid),
@@ -1818,7 +1818,7 @@ def _seatbelt_plan(
             for t in masked_targets
             if t not in host.moved_store_dirs and not _inside_app_data(t, host.app_data_dirs)
         ]
-        + exception_guards
+        + [p for p in exception_guards if not _inside_app_data(p, host.app_data_dirs)]
         + [path for path in caller_targets if path not in sealed_files]
         + runtime_parents
         + ([ssh_dir] if hide_ssh else []),

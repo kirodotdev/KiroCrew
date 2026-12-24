@@ -21,7 +21,7 @@ import pytest
 from app_manager_helpers import _make_app_source, app_home_fixture  # noqa: F401 - fixture
 
 from kiro_crew.apps import manager, manager_adopt
-from kiro_crew.apps.manager_records import ensure_update_staging_dir
+from kiro_crew.apps.manager_tree import ensure_update_staging_dir
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.ids import unallocatable_pids
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS

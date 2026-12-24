@@ -158,6 +158,38 @@ def test_a_retained_mask_inside_data_keeps_data_writable_and_its_target_masked(
 
 
 @BOTH
+def test_a_retained_read_only_dir_inside_data_keeps_the_rest_of_data_writable(
+    crew: Path, backend: str
+) -> None:
+    """A retained ``agentReadOnlyDirs`` leaf seals only itself, not the app's ``data/``."""
+    a = _app(crew, "alpha")
+    (a / "data" / "archive").mkdir()
+    (crew / "apps" / ".alpha-agent-readonly-dirs.json").write_text(
+        json.dumps({"name": "alpha", "agentReadOnlyDirs": ["archive"]}), encoding="utf-8"
+    )
+    plan = sandbox._spawn_plan(backend, "standard")
+    assert a.as_posix() in plan.operator_readonly
+    assert os.path.realpath(a / "data") in plan.operator_writable
+    assert plan.refusals == ()
+
+
+@BOTH
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 folder")
+def test_an_unreadable_folder_under_apps_does_not_fail_the_spawn(crew: Path, backend: str) -> None:
+    """``apps/`` itself is not sealed: a shell's mode-000 folder there is not an app."""
+    a = _app(crew, "alpha")
+    blocked = crew / "apps" / "zz"
+    blocked.mkdir()
+    blocked.chmod(0)
+    try:
+        plan = sandbox._spawn_plan(backend, "standard")
+    finally:
+        blocked.chmod(0o700)
+    assert a.as_posix() in plan.operator_readonly
+    assert blocked.as_posix() not in plan.operator_readonly
+
+
+@BOTH
 def test_an_app_without_a_real_data_folder_or_a_move_aside_name_is_not_sealed(
     crew: Path, backend: str
 ) -> None:
@@ -292,7 +324,7 @@ def test_a_file_at_the_staging_name_is_kept_and_fails_the_spawn_closed(
     crew: Path, backend: str
 ) -> None:
     """No session starts without the staging seal; the file is never deleted."""
-    from kiro_crew.apps.manager_records import ensure_update_staging_dir
+    from kiro_crew.apps.manager_tree import ensure_update_staging_dir
 
     _app(crew, "alpha")
     blocker = _stage(crew)

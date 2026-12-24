@@ -15,6 +15,7 @@ as ``kiro_crew.apps.manager.<name>``, and a patch there reaches this module too
 from __future__ import annotations
 
 import contextlib
+import errno
 import logging
 import os
 import re
@@ -31,9 +32,11 @@ from kiro_crew.apps.manager_records import (
     UPDATE_TREE_PHASES,
     _update_tree_prefix,
     app_dir,
+    apps_dir,
 )
 from kiro_crew.apps.manifest import RESERVED_APP_NAME_CODE, AppManifest, is_reserved_app_name
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.owner_only_files import ensure_directory
 from kiro_crew.platform_compat import is_link_or_junction
 
 if TYPE_CHECKING:
@@ -490,6 +493,19 @@ def _remove_any_shape(path: Path) -> None:
 # ---------------------------------------------------------------------------
 # The update's swap of an app directory's own root entries
 # ---------------------------------------------------------------------------
+
+
+def ensure_update_staging_dir() -> Path:
+    """The update staging folder, made (``0700``) when missing. A link at its
+    gateway-owned name is removed first (its target is untouched). Any other
+    non-directory there is left intact and refused with ``NotADirectoryError``."""
+    path = apps_dir() / UPDATE_STAGING_DIRNAME
+    if platform_compat.is_link_or_junction(path):
+        platform_compat.unlink_link_or_junction(path)
+    elif os.path.lexists(path) and not path.is_dir():
+        raise NotADirectoryError(errno.ENOTDIR, "update staging path is not a directory", str(path))
+    ensure_directory(path)
+    return path
 
 
 def _update_trees(name: str, stem: str) -> tuple[Path, Path, Path]:

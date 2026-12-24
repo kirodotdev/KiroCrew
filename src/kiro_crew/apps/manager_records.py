@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple, Sequence
 
-from kiro_crew import member_records, platform_compat
+from kiro_crew import member_records
 from kiro_crew.apps import (
     agent_readonly_dirs,
     credential_masks,
@@ -1453,19 +1453,6 @@ UPDATE_TREE_PHASES = ("new", "out", "old")
 #: read-only (``sandbox_app_seal``), so no shell, even one started before an update,
 #: can change what the update moves into an app or reads its manifest from.
 UPDATE_STAGING_DIRNAME = ".kirocrew-update"
-
-
-def ensure_update_staging_dir() -> Path:
-    """The update staging folder, made (``0700``) when missing. A link at its
-    gateway-owned name is removed first (its target is untouched). Any other
-    non-directory there is left intact and refused with ``NotADirectoryError``."""
-    path = apps_dir() / UPDATE_STAGING_DIRNAME
-    if platform_compat.is_link_or_junction(path):
-        platform_compat.unlink_link_or_junction(path)
-    elif os.path.lexists(path) and not path.is_dir():
-        raise NotADirectoryError(errno.ENOTDIR, "update staging path is not a directory", str(path))
-    ensure_directory(path)
-    return path
 
 
 def _update_tree_prefix(name: str, phase: str) -> str:
