@@ -346,10 +346,15 @@ async def test_browsing_does_not_hand_over_a_projects_body(monkeypatch, query, w
 ALL_LOAD: Any = SimpleNamespace(crew_loads=lambda _path: True, kas_loads=lambda _path: True)
 
 
+#: Crew's own server, which every agent Crew runs is given unless its author opts out.
+CORE: dict[str, Any] = {"mcpServers": {"kirocrew-core": {"command": "kirocrew"}}}
+
+
 def _kas_agent(name: str, spec: dict) -> None:
     agents = paths_mod.kiro_agents_dir()
     agents.mkdir(parents=True, exist_ok=True)
-    (agents / f"{name}.json").write_text(json.dumps({"name": name, "prompt": "p", **spec}))
+    spec = {"name": name, "prompt": "p", **CORE, **spec}
+    (agents / f"{name}.json").write_text(json.dumps(spec))
 
 
 def _in_catalog(monkeypatch, home, root=None) -> None:
@@ -527,7 +532,7 @@ def test_the_session_folder_decides_what_crew_reads(monkeypatch, kas_skill_home)
     (home.checkout / "marker").mkdir()  # only the runtime's folder has it
     reach = kas_skill_scope.session_reach(
         "kirocrew-worker",
-        {},
+        {"tools": ["*"], **CORE},
         agents_dir=paths_mod.kiro_agents_dir(),
         work_dir=home.checkout,
         session_dir=session,
@@ -558,7 +563,7 @@ async def test_a_skill_the_turn_leaves_out_stays_with_kas(
     _kas_agent("mapped", spec)
     reach = kas_skill_scope.session_reach(
         "mapped",
-        {"name": "mapped", **spec},
+        {"name": "mapped", **CORE, **spec},
         agents_dir=paths_mod.kiro_agents_dir(),
         work_dir=home.checkout,
         session_dir=home.checkout,
@@ -576,7 +581,7 @@ def test_kas_loses_a_skill_only_where_the_turn_finds_it(
     home = kas_skill_home
     _in_catalog(monkeypatch, home)
     home.skill("held", FLAG)
-    spec: dict[str, Any] = {"name": agent, "prompt": "p", "tools": ["*"]}
+    spec: dict[str, Any] = {"name": agent, "prompt": "p", "tools": ["*"], **CORE}
     if agent == "mapped":
         spec["resources"] = [f"skill://{home.skills}/*/SKILL.md"]
     if agent == "allows":
@@ -599,6 +604,43 @@ def test_kas_loses_a_skill_only_where_the_turn_finds_it(
 
     assert reach.crew_loads(str(home.skills / "held" / "SKILL.md")) is found
     assert found is (agent != "plain")
+
+
+def _deny(*match: str, **extra: list[str]) -> dict:
+    return {"rules": [{"capability": "mcp", "effect": "deny", "match": [*match], **extra}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("limits", "hidden"),
+    [
+        ({}, True),
+        ({"tools": ["read", "@kirocrew-core"]}, True),
+        ({"tools": ["read", "@kirocrew-core/skill_search"]}, True),
+        ({"tools": ["read", "@kirocrew-core/spawn_run"]}, False),
+        ({"tools": []}, False),
+        ({"excludedTools": ["@kirocrew-core"]}, False),
+        ({"excludedTools": ["@kirocrew-core/skill_search"]}, False),
+        ({"mcpServers": {"kirocrew-core": {"command": "x", "disabled": True}}}, False),
+        ({"permissions": _deny("kirocrew-core/skill_*")}, False),
+        ({"permissions": _deny("kirocrew-core/spawn_run")}, True),
+        ({"permissions": _deny()}, False),
+        ({"permissions": _deny("*/*", exclude=["kirocrew-core/*"])}, True),
+    ],
+)
+async def test_kas_keeps_a_skill_an_agent_has_no_tool_to_read(
+    monkeypatch, kas_skill_home, limits, hidden  # noqa: F811
+):
+    """Only a dashboard chat puts a ``$name`` body in the turn; elsewhere the tool reads it."""
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    home.skill("handoff", FLAG)
+    resources = [f"skill://{home.skills}/*/SKILL.md"]
+    _kas_agent("mapped", {"tools": ["*"], "resources": resources, **limits})
+
+    offered = kas_offers(home, await home.entry("mapped"))
+
+    assert ("handoff" not in offered) is hidden
 
 
 @pytest.mark.parametrize("mapped", ["summary", "handoff"])

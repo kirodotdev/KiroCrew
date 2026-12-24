@@ -2,7 +2,8 @@
 
 KAS loads its default trees by itself and does not read ``disable-model-invocation``
 (:func:`kiro_crew.frontmatter.user_only`), so without a rule it lists such a skill for
-the model to start. The user's ``$name`` still loads it: Crew puts that body in the turn.
+the model to start. The user's ``$name`` still loads it: Crew puts that body in the turn, or
+the model reads it with ``skill_search``.
 A skill Crew cannot load gets no rule, because nothing else could load it.
 """
 
@@ -26,6 +27,39 @@ def is_user_only(text: str) -> bool:
     from kiro_crew.skills_body_reads import _normalize_skill_text
 
     return user_only(parse_frontmatter(_normalize_skill_text(text), SKILL_LOADER))
+
+
+def _has_skill_search(spec: dict[str, Any]) -> bool:
+    """Whether a KAS session of *spec* has Crew's ``skill_search``, which reads a skill
+    by its key on every surface.
+
+    A dashboard chat also puts a ``$name`` skill's body in the turn. A terminal chat, a
+    channel, a scheduled job and a worker do not, so there the tool is the only way in.
+    """
+    from kiro_crew.acp.batch_guard import _rule_matches
+    from kiro_crew.acp.default_crew_servers import _registry_mode, opted_out
+    from kiro_crew.agent_discovery import skill_search_refusal
+    from kiro_crew.agent_sdk.mcp_refs import entry_grants
+
+    servers, tools = spec.get("mcpServers"), spec.get("tools")
+    if not isinstance(servers, dict) or "kirocrew-core" not in servers or _registry_mode():
+        return False
+    if skill_search_refusal(spec) is not None or opted_out(spec, "kirocrew-core"):
+        return False
+    permissions = spec.get("permissions")
+    rules = permissions.get("rules") if isinstance(permissions, dict) else None
+    for rule in rules if isinstance(rules, list) else ():
+        if not isinstance(rule, dict) or rule.get("effect") != "deny":
+            continue
+        if rule.get("capability") in ("mcp", "all") and _rule_matches(
+            rule, "kirocrew-core/skill_search", restrictive=True
+        ):
+            return False
+    granted = tools if isinstance(tools, list) else [tools]
+    return any(
+        isinstance(ref, str) and (ref == "*" or entry_grants(ref, "@kirocrew-core/skill_search"))
+        for ref in granted
+    )
 
 
 class SkillReach:
@@ -60,6 +94,8 @@ class SkillReach:
         from kiro_crew.build_reuse import reuse
         from kiro_crew.skill_runtime.served import readable_user_only_files
 
+        if self._agent and not _has_skill_search(self._spec):
+            return set()
         scope = None if self._scope is None else tuple(self._scope)
         spec = json.dumps(self._spec, sort_keys=True, default=str)
         return reuse(
