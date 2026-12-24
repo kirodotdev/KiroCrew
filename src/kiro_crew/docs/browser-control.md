@@ -102,9 +102,8 @@ A read can also return the page's HTML structure instead of its words
 (`read` with `format: "html"`): the tags of the top document, or of one
 element's subtree, with only a fixed set of attributes (ids, classes, roles,
 links, image sources). Every text between tags is shown as `…`, but a kept
-attribute keeps its words: an image's `alt` text, a field's `name`, an `id`
-or a `class` can still name a person or a caption (an attribute whose value holds
-`"`, `&`, `<`, `>` or a no-break space is dropped whole). Field values are left
+attribute can still carry words: an image's `alt` text, a field's `name`, an
+`id` or a `class` can name a person or a caption. Field values are left
 out, and `data-*`, `style` and `title` attributes, nested shadow roots and
 frames are left out too. An `http` or `https` link or image address keeps its
 scheme, host and path but loses its query and fragment; any other address,
