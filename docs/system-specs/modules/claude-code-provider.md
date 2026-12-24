@@ -2367,10 +2367,13 @@ dashboard turn. Neither notice below is visible output or reaches those readers.
   Claude can give an Agent that ended new work under the same id. Its card then opens again
   with its Stop, in the turn that drew it or a later one (`AgentCardRow`), and a late report
   on an Agent that ended draws no second card. A card's text opens and closes with it: one
-  opened again starts empty, and what the Agent's redactor still held goes on the card
-  before it closes, also when the session or the process goes (`on_cards_lost`). One the
+  opened again starts empty, with a new start time (`sseSubagentSpawn`; a page that was
+  offline then takes both from the replay, `sseSubagentSnapshot`), and what the Agent's
+  redactor still held goes on the card before it closes, also when the session or the
+  process goes (`on_cards_lost`). One the
   adapter lost track of (state `unknown`, its cancel withdrawn) never reports an end, so
-  neither its card nor a Stop waits for it.
+  neither its card nor a Stop waits for it: the card closes as interrupted at the turn's
+  end, or at once when the loss comes between turns.
 - **A background shell or Monitor task's end is one notice row.** A `local_bash` task
   the main thread ran in the background ends in an `EVENT_HARNESS_NOTICE` carrying a
   `TaskEndNotice`, redacted and bounded: `ℹ️ Background task completed: <task> — exit

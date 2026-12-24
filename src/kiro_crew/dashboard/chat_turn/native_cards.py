@@ -639,7 +639,8 @@ def _show_held_text(slot, sid: str, text: str) -> None:
 def _close_ended_agent(state, slot, row: dict, text: str) -> None:
     """Close the card of the background Agent *row*, whose end was read between turns.
 
-    *text* is what its redactor still held. An Agent whose card is not open is left to the
+    *text* is what its redactor still held. One whose row still works was lost by the
+    adapter: no end will come, so its card closes as interrupted. An Agent whose card is not open is left to the
     next turn, which reads the same end again.
     """
     sid = row["sessionId"]
@@ -647,6 +648,16 @@ def _close_ended_agent(state, slot, row: dict, text: str) -> None:
     if info is None or info.get("done"):
         return
     _show_held_text(slot, sid, text)
+    if row["status"]["type"] in NATIVE_CHILD_RUNNING_STATUSES:
+        info["kept_open"] = False
+        _native_subagent_close_all(
+            state,
+            slot,
+            {sid: info},
+            slot._native_subagent_output,
+            error=NATIVE_SUBAGENT_INTERRUPTED_ERROR,
+        )
+        return
     _native_subagent_sync(
         state, slot, [row], slot._native_subagent_tracker, slot._native_subagent_output
     )

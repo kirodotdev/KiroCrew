@@ -6,11 +6,12 @@
  *  - past SUBAGENT_THINKING_CAP only the newest SUBAGENT_THINKING_KEEP stay,
  *    behind the truncation marker;
  *  - the spawn and snapshot rebuilds keep it (no frame carries it);
+ *  - a spawn on an ended card is a new run, so it starts with none;
  *  - an unsafe key creates nothing.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { createTestStore } from './helpers'
-import { setActiveSlot, sseSubagentSpawn, sseSubagentSnapshot, sseSubagentBatchChunks, SUBAGENT_THINKING_CAP, SUBAGENT_THINKING_KEEP } from '../store/chatSlice'
+import { setActiveSlot, sseSubagentDone, sseSubagentSpawn, sseSubagentSnapshot, sseSubagentBatchChunks, SUBAGENT_THINKING_CAP, SUBAGENT_THINKING_KEEP } from '../store/chatSlice'
 import { streamFlush } from '../store/streamFlush'
 import { i18nT } from '../i18n/t'
 
@@ -70,6 +71,32 @@ describe('subagent thinking reducers', () => {
     const card = store.getState().chat.subagents[CARD]
     expect(card.thinking).toBe('kept')
     expect(card.streaming).toBe('out')
+  })
+
+  it('a spawn on an ended card starts its time and its reasoning anew', () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+    try {
+      const { store, slot } = spawned()
+      const spawn = () => store.dispatch(sseSubagentSpawn({ slot, id: CARD, task: 'solve the puzzle', agent: 'general-purpose' }))
+      store.dispatch(flush([{ id: CARD, slot, text: 'out', thinking: 'first run' }]))
+      vi.setSystemTime(1_060_000)
+      // The same live run, named again, keeps its start.
+      spawn()
+      expect(store.getState().chat.subagents[CARD].startedAt).toBe(1_000_000)
+      for (const end of [{}, { stopped: true }, { error: 'boom' }]) {
+        store.dispatch(sseSubagentDone({ slot, id: CARD, elapsed: 60, result: 'out', ...end }))
+        vi.setSystemTime(Date.now() + 40_000)
+        spawn()
+        expect(store.getState().chat.subagents[CARD]).toMatchObject({
+          status: 'running', startedAt: Date.now(), elapsed: 0, streaming: '', toolCount: 0, lastTool: '',
+        })
+        const { thinking, result, error, toolCalls, startedAtAssumed } = store.getState().chat.subagents[CARD]
+        expect([thinking, result, error, toolCalls, startedAtAssumed]).toEqual([undefined, undefined, undefined, undefined, undefined])
+        store.dispatch(flush([{ id: CARD, slot, text: '', thinking: 'next run' }]))
+      }
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('an unsafe key creates nothing', () => {

@@ -293,6 +293,21 @@ def _subagent_title_is_task(reader: Any) -> bool:
     )
 
 
+def note_cancel_grant(client: Any, child_sid: str, update: dict[str, Any]) -> None:
+    """Take in the cancel right a ``subagent_update`` on *child_sid* gives or withdraws.
+
+    ``capabilities`` is the child's whole grant: a report that names none keeps the last
+    one, and ``null`` (a child the adapter has lost track of) withdraws it.
+    """
+    if "capabilities" not in update:
+        return
+    granted = update["capabilities"]
+    if isinstance(granted, dict) and isinstance(granted.get("cancel"), dict):
+        client._native_child_cancellable.add(child_sid)
+    else:
+        client._native_child_cancellable.discard(child_sid)
+
+
 def _note_subagent_update(self: AcpClient, update: dict[str, Any]) -> list[AcpEvent]:
     """Merge one ``subagent_update`` into its row and return the roster.
 
@@ -316,14 +331,7 @@ def _note_subagent_update(self: AcpClient, update: dict[str, Any]) -> list[AcpEv
             "status": {"type": "working", "message": ""},
         },
     )
-    if "capabilities" in update:
-        # The child's whole grant: a report that names none keeps the last one, and
-        # ``null`` (a child the adapter has lost track of) withdraws it.
-        granted = update["capabilities"]
-        if isinstance(granted, dict) and isinstance(granted.get("cancel"), dict):
-            self._native_child_cancellable.add(child_sid)
-        else:
-            self._native_child_cancellable.discard(child_sid)
+    note_cancel_grant(self, child_sid, update)
     title, description = update.get("title"), update.get("description")
     if not _subagent_title_is_task(self):
         agent, task = title, description

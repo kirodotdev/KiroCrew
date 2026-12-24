@@ -500,8 +500,10 @@ def on_cards_lost(client: Any, callback: Callable[[list[AcpEvent]], None]) -> No
 
 
 def on_agent_end(client: Any, callback: Callable[[dict[str, Any], str], None]) -> None:
-    """Have *callback* run for each background Agent of *client* that ends while no turn
-    reads; nothing for a client of another backend, or another kind."""
+    """Have *callback* run for each background Agent of *client* that ends, or that the
+    adapter loses track of, while no turn reads (:func:`note_idle_agent_end`), with its
+    row and the text its redactor still held; a lost one's row reads ``working``. Nothing for a client of another backend, or another kind.
+    """
     state = getattr(client, "_raw_sdk", None)
     if (
         isinstance(state, RawSdkState)
@@ -511,12 +513,13 @@ def on_agent_end(client: Any, callback: Callable[[dict[str, Any], str], None]) -
 
 
 def note_idle_agent_end(reader: Any, msg: JsonRpcMessage) -> None:
-    """Act on a background Agent's end that *reader*, an ``AcpClient`` or an
-    ``AcpSessionHandle``, got between turns.
+    """Act on a background Agent's end, or its loss, that *reader*, an ``AcpClient`` or
+    an ``AcpSessionHandle``, got between turns.
 
     Such a frame starts no turn and waits for the next one, so without this the Agent's
-    card would read as running until a person writes. The next turn reads the frame
-    again, and so may this, to no effect.
+    card would read as running until a person writes. An Agent whose cancel right a frame
+    withdraws while it works is lost: no end follows, and a Stop can no longer name it. The
+    next turn reads the frame again, and so may this, to no effect.
     """
     state = getattr(reader, "_raw_sdk", None)
     params = msg.params if isinstance(msg.params, dict) else {}
@@ -531,9 +534,14 @@ def note_idle_agent_end(reader: Any, msg: JsonRpcMessage) -> None:
     child = update.get("sessionId")
     row = reader._native_child_rows.get(child) if isinstance(child, str) else None
     status = native_children._standard_state_status(update.get("state"))
-    if row is None or status is None or status["type"] == "working":
+    if row is None:
         return
-    row["status"] = status
+    could_stop = native_children.native_child_cancellable(reader, child)
+    native_children.note_cancel_grant(reader, child, update)
+    if status is not None and status["type"] != "working":
+        row["status"] = status
+    elif not could_stop or native_children.native_child_cancellable(reader, child):
+        return
     if state.on_agent_end is None:
         return
     redactor = reader._native_child_redactors.pop(child, None)

@@ -670,3 +670,94 @@ async def test_a_reopened_card_starts_with_no_text(second: str) -> None:
     assert results == ["first run", second or "(output in chat)"]
     assert turn._native_card_output_len.get(f"native:{A}", 0) == len(second)
     await _stop_restarted_reader(client)
+
+
+def _regranted(child: str, state: dict[str, Any] | None, grant: Any, sid: str = "s1") -> dict:
+    """A report on *child* with *state* and *grant*; ``...`` leaves the grant out."""
+    frame = _agent(child, state or RUNNING, sid)
+    update = frame["params"]["update"]
+    update.pop("capabilities", None)
+    if state is None:
+        del update["state"]
+    if grant is not ...:
+        update["capabilities"] = grant
+    return frame
+
+
+#: The reports that take the cancel right of a running Agent away, and those that do not.
+LOST_REPORTS = [({"state": "unknown"}, None), (RUNNING, None), (None, None), (None, {})]
+KEPT_REPORTS = [(RUNNING, {"cancel": {}}), (None, {"cancel": {}}), (RUNNING, ...), (None, ...)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopped_first", [False, True])
+@pytest.mark.parametrize(("state", "grant"), LOST_REPORTS)
+async def test_an_agent_lost_between_turns_closes_its_card(
+    state: dict[str, Any] | None, grant: Any, stopped_first: bool
+) -> None:
+    """It reports no end any more, so a card left open would never close, Stop or not."""
+    client, reader, dashboard, events = await _last_words_held()
+    turn = _whole_turn(dashboard, client)
+    await _draw_whole(turn, events)
+    _release(turn)
+    dashboard.state.sessions.get_provider.return_value = SimpleNamespace(client=client)
+    written = _written(client)
+    if stopped_first:
+        assert (await dashboard.stop(f"native:{A}"))[1] == STOPPING
+    _feed(reader, _regranted(A, state, grant))
+    await async_wait_until(lambda: ws.running_children(client) == {B})
+    assert _open(dashboard) == {f"native:{B}"}
+    _shows_the_last_words_and_no_secret(dashboard)
+    [done] = dashboard.frames("subagent_done")
+    assert done["error"] == NATIVE_SUBAGENT_INTERRUPTED_ERROR
+    assert await client.cancel_native_child(A) is False
+    assert written == [(METHOD_CANCEL, A)] * stopped_first
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("state", "grant"), KEPT_REPORTS)
+async def test_a_report_between_turns_that_leaves_the_cancel_right_closes_no_card(
+    state: dict[str, Any] | None, grant: Any
+) -> None:
+    client, reader, dashboard = await _message_ends_the_turn()
+    _end_turn(dashboard, "end_turn")
+    _feed(reader, _regranted(A, state, grant), _agent(B, FINISHED))
+    await async_wait_until(lambda: dashboard.frames("subagent_done"))
+    assert _open(dashboard) == {f"native:{A}"}
+    assert (await dashboard.stop(f"native:{A}"))[1] == STOPPING
+    await _stop_restarted_reader(client)
+
+
+def test_a_shared_sessions_agent_lost_between_turns_closes_its_card(
+    tmp_path, harness  # noqa: F811
+) -> None:
+    async def scenario(rt, chat, other, stdout) -> None:
+        stream = await _shared_agents_turn(chat, stdout)
+        ws.note_unrun(chat)
+        events = await await_until(stream, what="the agent-started turn")
+        dashboard = _Dashboard(chat)
+        dashboard.draw([event for event in events if event.kind == EVENT_SUBAGENT_LIST])
+        chat.watch_agent_turns(lambda: None)
+        _end_turn(dashboard, "end_turn")
+        _feed(stdout, _regranted(A, {"state": "unknown"}, None, "s-a"))
+        await async_wait_until(lambda: dashboard.frames("subagent_done"))
+        assert _open(dashboard) == {f"native:{B}"}
+        assert await chat.cancel_native_child(A) is False
+
+    _run(tmp_path, scenario)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shown", ["what it said", ""])
+async def test_a_stop_that_closes_the_card_alone_keeps_what_it_showed(shown: str) -> None:
+    client, _reader, dashboard = await _message_ends_the_turn()
+    client._native_child_cancellable.discard(A)
+    if shown:
+        dashboard.slot._native_subagent_output = {f"native:{A}": [shown]}
+    status, _body, _sel = await dashboard.stop(f"native:{A}")
+    [done] = dashboard.frames("subagent_done")
+    assert (status, done["stopped"], done["result"]) == (200, True, shown or "(cancelled)")
+    [card] = [card for card in dashboard.snapshots() if card["id"] == f"native:{A}"]
+    assert card["result"] == done["result"]
+    await _stop_restarted_reader(client)
