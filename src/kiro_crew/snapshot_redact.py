@@ -69,7 +69,8 @@ _DERIVED_INDEXES = frozenset({"memory_index.db"})
 # rest of the budget is for chained triggers; past it, the database is not settling.
 _MAX_SETTLE_PASSES = 10
 
-_PRODUCT_DATABASES = frozenset({"memory.db", "workspace/knowledge/knowledge.db"})
+_KNOWLEDGE_LIBRARY = "workspace/knowledge/knowledge.db"
+_PRODUCT_DATABASES = frozenset({"memory.db", _KNOWLEDGE_LIBRARY})
 
 
 def _named_store_role(rel: str) -> str:
@@ -932,11 +933,12 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
                 from kiro_crew import memory_verdicts
 
                 memory_verdicts.strip_key(conn)
-                # The knowledge library's cache counter and its table without row ids, both of
-                # which this pass would refuse the library for.
-                from kiro_crew.knowledge.store import prepare_copy_for_redaction
+                if rel == _KNOWLEDGE_LIBRARY:
+                    # Its cache counter and its table without row ids, both of which this
+                    # pass would refuse the library for.
+                    from kiro_crew.knowledge.store import make_staged_copy_rewritable
 
-                prepare_copy_for_redaction(conn)
+                    make_staged_copy_rewritable(conn)
                 conn.commit()
             _refuse_credential_in_schema(conn, rel)
             fts_tables, skip_tables = _fts_layout(conn)

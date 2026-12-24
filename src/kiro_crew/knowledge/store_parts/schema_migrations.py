@@ -104,7 +104,7 @@ def _init_schema(self: KnowledgeStore):
             -- audience listed. A row outlives its document, so the text stays
             -- hidden from readers that never could read the writer. The snapshot
             -- redactor cannot go through a table without row ids, so
-            -- prepare_copy_for_redaction gives this one row ids in the copy.
+            -- make_staged_copy_rewritable gives this one row ids in the copy.
             CREATE TABLE IF NOT EXISTS entity_text_writers (
                 entity_id TEXT NOT NULL,
                 audience TEXT NOT NULL,
@@ -455,7 +455,19 @@ def _ensure_vector_generation(self: KnowledgeStore) -> None:
         db.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {event} FOR EACH ROW {bump}")
 
 
-def prepare_copy_for_redaction(db: sqlite3.Connection) -> None:
+def _is_only_the_librarys(db: sqlite3.Connection, table: str, columns: list[str]) -> bool:
+    """Whether *table* has the library's *columns* and no index or trigger added to it."""
+    added = db.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type IN ('index', 'trigger') "
+        "AND tbl_name = ? AND sql IS NOT NULL",
+        (table,),
+    ).fetchone()
+    return not added and columns == [
+        row[0] for row in db.execute("SELECT name FROM pragma_table_info(?)", (table,))
+    ]
+
+
+def make_staged_copy_rewritable(db: sqlite3.Connection) -> None:
     """Make a staged copy of a library one the snapshot redactor can go through.
 
     The redactor rewrites rows by their row id with UPDATE. It refuses a database with a
@@ -467,22 +479,28 @@ def prepare_copy_for_redaction(db: sqlite3.Connection) -> None:
     * ``entity_text_writers`` becomes a table with row ids, from its own definition. Its
       columns, key and rows stay, so an opened copy hides an entity's text from the same
       readers.
+
+    A table with other columns, or with an index or trigger added to it, is left as it is,
+    so nothing goes missing unseen and the redactor refuses the library.
     """
-    for name in _VECTOR_GENERATION_TRIGGERS:
-        db.execute(f"DROP TRIGGER IF EXISTS {name}")
-    db.execute("DROP TABLE IF EXISTS vector_generation")
+    if _is_only_the_librarys(db, "vector_generation", ["id", "gen"]):
+        for name in _VECTOR_GENERATION_TRIGGERS:
+            db.execute(f"DROP TRIGGER IF EXISTS {name}")
+        db.execute("DROP TABLE vector_generation")
     found = db.execute(
         "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'entity_text_writers'"
     ).fetchone()
     with_row_ids = re.sub(r"\s*WITHOUT\s+ROWID\s*$", "", found[0]) if found else ""
     if not found or with_row_ids == found[0]:
         return
-    rows = [tuple(row) for row in db.execute("SELECT * FROM entity_text_writers")]
+    if not _is_only_the_librarys(db, "entity_text_writers", ["entity_id", "audience"]):
+        return
+    # Through a table in the copy itself, so the rows never pass through this process.
+    db.execute("CREATE TABLE staged_text_writers AS SELECT * FROM entity_text_writers")
     db.execute("DROP TABLE entity_text_writers")
     db.execute(with_row_ids)
-    if rows:
-        marks = ", ".join("?" * len(rows[0]))
-        db.executemany(f"INSERT INTO entity_text_writers VALUES ({marks})", rows)
+    db.execute("INSERT INTO entity_text_writers SELECT * FROM staged_text_writers")
+    db.execute("DROP TABLE staged_text_writers")
 
 
 def vector_generation(self: KnowledgeStore) -> int | None:

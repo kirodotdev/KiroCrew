@@ -255,6 +255,37 @@ class TestTheProductsOwnKnowledgeLibraryCanLeave:
         with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable):
             snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
 
+    @pytest.mark.parametrize("table", ["entity_text_writers", "vector_generation"])
+    @pytest.mark.parametrize(
+        "added",
+        [
+            "ALTER TABLE {table} ADD COLUMN mine",
+            "CREATE INDEX mine ON {table} ({column})",
+            "CREATE TABLE notes (n); CREATE TRIGGER mine AFTER UPDATE ON {table} "
+            "BEGIN DELETE FROM notes; END",
+        ],
+    )
+    def test_a_table_with_something_added_to_it_refuses(self, tmp_path, table, added):
+        column = "audience" if table == "entity_text_writers" else "gen"
+        self._staged(tmp_path, self.LIBRARY, script=added.format(table=table, column=column))
+        with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable):
+            snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+    def test_a_memory_store_keeps_its_own_table_of_that_name(self, tmp_path):
+        (tmp_path / "stage").mkdir()
+        db = tmp_path / "stage" / "memory.db"
+        conn = snap.sqlite3.connect(str(db))
+        conn.executescript(
+            "CREATE TABLE vector_generation (n); INSERT INTO vector_generation VALUES (7);"
+        )
+        conn.close()
+
+        snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+        conn = snap.sqlite3.connect(str(db))
+        assert conn.execute("SELECT n FROM vector_generation").fetchall() == [(7,)]
+        conn.close()
+
 
 class TestTheOptOut:
     def test_disabling_redaction_prepares_no_copy_so_the_original_is_sent(
