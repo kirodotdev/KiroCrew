@@ -8,7 +8,8 @@ rebuild, a withdrawal that arrives while the drain is recording, a transient rea
 a file another process holds open, a gateway restart (plain, with recording pinned off or
 on again by the environment, or with consent flipped and back while no gateway ran, and
 rows queued across it, or with the personal-app scan failing for a few refreshes after
-it), a store app's install record unreadable for a few refreshes, an app install and an app uninstall (a store app with a public
+it), a store app's install record unreadable for a few refreshes, the epoch file
+unwritable while a store app's name moves and back (and a restart after it), an app install and an app uninstall (a store app with a public
 name or a personal app), a store app turned to dev mode (private) and back, a flood of
 files past the queue cap, rows with a wide non-ASCII undeclared attribute, a same-consent
 rebuild between two holds of one file, and rows of many shapes. The real drain
@@ -71,6 +72,7 @@ from unittest.mock import patch
 
 import pytest
 
+from kiro_crew import atomic_write
 from kiro_crew.apps import telemetry_block as mt
 from kiro_crew.config.loader_locations import config_path
 from kiro_crew.config.paths import data_home
@@ -127,6 +129,7 @@ OPS = (
     ("record_unreadable", 3),
     ("uninstall_other", 3),
     ("personal_unreadable", 3),
+    ("epoch_unwritable", 3),
 )
 
 #: A transient read error, by the errno its OS reports. A Windows sharing violation (a
@@ -206,6 +209,7 @@ class _World:
         self.personal_unreadable: dict[str, int] = {}  # personal app -> the same
         self.lazy = False  # this process has built no recorder: its first metric call does
         self.holds = 0  # epoch holds taken for the file being counted
+        self.armed_epoch_writes = 0  # writes of the epoch file that fail (disk full)
 
     @property
     def recording(self) -> bool:
@@ -724,6 +728,29 @@ class _World:
             self.counted_once(bad, before, "row queued over an unreadable install record", app)
             self.unreadable.clear()
             op = "record_unreadable"
+        elif op == "epoch_unwritable":
+            # The epoch file cannot be written for a few writes while a store app's name
+            # moves and back, then (half the time) the gateway restarts, which reads the
+            # file as it was: a row the app wrote under a token it was told is counted once.
+            named = sorted(a for a in self.public if a in self.apps)
+            if not named:
+                return
+            moved = self.rng.choice(named)
+            before = set(self.rows)
+            self.armed_epoch_writes = self.rng.randint(2, 8)
+            self.dev_mode(moved, True)
+            self.drain_all()
+            self.dev_mode(moved, False)
+            self.drain_all()
+            self.write(moved)
+            op = "epoch_unwritable"
+            if self.rng.random() < 0.5:
+                self.restart()
+                op += ",restart"
+            if provider._recorder is None:
+                self.rebuild()
+            self.counted_once(moved, before, "row queued over an unwritable epoch file")
+            self.armed_epoch_writes = 0
         elif op == "shapes":
             self.noisy.add(app)
             for row in self.rows.values():
@@ -749,7 +776,7 @@ class _World:
         """Steady state at the end: no armed fault, a live recorder, a few passes."""
         self.armed_off = self.pending_off = self.armed_unlink = self.armed_rebuild = False
         self.armed_read = None
-        self.armed_scan = 0
+        self.armed_scan = self.armed_epoch_writes = 0
         self.unreadable.clear()
         self.personal_unreadable.clear()
         if provider._recorder is None:
@@ -833,6 +860,14 @@ def run_seed(seed: int, root: Path, spec) -> list[tuple[str, str]]:
         return real_event(*args, **kwargs)
 
     epoch_file = data_home() / app_consent.EPOCH_FILE
+    real_atomic_write = atomic_write.atomic_write
+
+    def write_file(path, *args, **kwargs):
+        if world.armed_epoch_writes and Path(path).name == app_consent.EPOCH_FILE:
+            world.armed_epoch_writes -= 1
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_atomic_write(path, *args, **kwargs)
+
     epoch_file.unlink(missing_ok=True)
     config_path().unlink(missing_ok=True)
     app_consent.reset_for_testing()
@@ -868,6 +903,7 @@ def run_seed(seed: int, root: Path, spec) -> list[tuple[str, str]]:
         patch.object(ae, "record_app_event", record_event),
         patch.object(ae, "_drain_file", drain_file),
         patch.object(app_consent, "held", held),
+        patch.object(atomic_write, "atomic_write", write_file),
         patch.object(ae, "ROWS_PER_HOLD", 1),
         patch.object(ae, "MAX_FILES_PER_PASS", MODEL_FILES_PER_PASS),
         patch.object(ae, "MAX_QUEUED_FILES", MODEL_QUEUED_FILES),

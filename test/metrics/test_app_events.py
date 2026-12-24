@@ -1418,6 +1418,38 @@ def test_an_apps_name_moves_are_kept_across_a_restart(tmp_path, spec, rec, monke
     assert app_consent._load() and app_consent.name_moves("app-a") == 2
 
 
+def test_a_move_the_epoch_file_does_not_hold_yet_tells_no_token(tmp_path, spec, rec, monkeypatch):
+    """While the epoch file cannot be written, an app whose name moves is told no token from
+    the count in memory and its rows wait; a restart then reads the file as it was, and the
+    row the app wrote under the token it was told counts once."""
+    import kiro_crew.atomic_write as aw
+
+    real = aw.atomic_write
+
+    def full(path, *args, **kwargs):
+        if Path(path).name == app_consent.EPOCH_FILE:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(path, *args, **kwargs)
+
+    _scan(monkeypatch, {"app-a": "1.0.0"})
+    ae.drain_app("app-a", tmp_path, spec)
+    told = _told(tmp_path)
+    monkeypatch.setattr(aw, "atomic_write", full)
+    _scan(monkeypatch, {})  # dev mode: private
+    _scan(monkeypatch, {"app-a": "1.0.0"})  # and back: two moves, neither written
+    assert app_consent.name_moves("app-a") == 2 and app_consent.written_moves("app-a") is None
+    _publish(tmp_path, _line("el.run_started"))
+    assert ae.drain_app("app-a", tmp_path, spec) == 0
+    assert _told(tmp_path) == told and len(_inbox(tmp_path)) == 1
+    app_consent.reset_for_testing()  # a restart: the file still says no move
+    monkeypatch.setattr(aw, "atomic_write", real)
+    app_consent.persist(owner=True)
+    with _live(rec, True):
+        _scan(monkeypatch, {"app-a": "1.0.0"})
+        assert ae.drain_app("app-a", tmp_path, spec) == 1
+    assert _told(tmp_path) == told and _inbox(tmp_path) == []
+
+
 def test_a_drain_waits_for_an_app_whose_record_did_not_read(tmp_path, spec, rec, monkeypatch):
     monkeypatch.setattr(fu, "_public_app_ids", {"experiment-loop": "0.47.0"})
     ae.drain_app("experiment-loop", tmp_path, spec)

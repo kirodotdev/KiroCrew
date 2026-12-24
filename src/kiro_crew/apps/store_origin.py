@@ -58,8 +58,8 @@ class PublicAppIds(dict[str, str]):
     ``names`` maps an app whose public id is not its own name to that id
     (``<namespace>.<name>``). It travels with the scan it came from, so a caller that
     labels from its own scan gets that scan's names too. ``unread`` names the apps whose
-    install record (or registry row) could not be read this scan: whether they have a
-    public id is unknown, not ``no``.
+    install record (or registry rows, or their registry's index) could not be read this
+    scan: whether they have a public id is unknown, not ``no``.
     """
 
     def __init__(
@@ -78,8 +78,9 @@ class _NamedRegistry:
     """A registry the build named: its app namespace and the rows its index lists."""
 
     namespace: str
-    #: ``(app name, clone target)`` of each row in the registry's cached index.
-    listed: "tuple[tuple[str, str], ...]"
+    #: ``(app name, clone target)`` of each row in the registry's cached index; ``None``
+    #: when the index is missing or did not read, so its apps' names are unknown.
+    listed: "tuple[tuple[str, str], ...] | None"
 
 
 def edition_names_apps() -> bool:
@@ -111,7 +112,9 @@ def _registry_namespaces() -> dict[str, _NamedRegistry]:
     served (``_effective_registries``): a name that an operator registry also
     claims is served by neither, so an app recorded from the operator's registry
     of that name is not named. Empty when the edition declares none or its rows
-    cannot be read: a failure here can only leave an app private, never name one.
+    cannot be read: a failure here can only leave an app private, never name one. A named
+    registry whose cached index is missing or does not read lists ``None``: its apps'
+    names are unknown (:func:`_index_unread`), not private.
     """
     from kiro_crew.apps import registry as reg_mod
     from kiro_crew.apps.registry_pipeline.caches import (
@@ -175,10 +178,14 @@ def _registry_namespaces() -> dict[str, _NamedRegistry]:
         cached = _read_external_registry_cache(
             _external_registry_cache_identity(reg), ignore_ttl=True
         )
-        listed = tuple(
-            (entry["name"], _entry_git_url(entry))
-            for entry in cached or ()
-            if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+        listed = (
+            None
+            if cached is None
+            else tuple(
+                (entry["name"], _entry_git_url(entry))
+                for entry in cached
+                if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+            )
         )
         out[key] = _NamedRegistry(namespace, listed)
     return out
@@ -203,10 +210,21 @@ def _namespaced_id(
     # ``personal`` is the personal apps' own namespace: a registry may not use it.
     if named.namespace.split(".", 1)[0] == PERSONAL_NAMESPACE:
         return None
-    if not any(name == app and _same_git_target(target, url) for name, target in named.listed):
+    if not any(
+        name == app and _same_git_target(target, url) for name, target in named.listed or ()
+    ):
         return None
     public = f"{named.namespace}.{app}"
     return public if PUBLIC_ID_RE.fullmatch(public) else None
+
+
+def _index_unread(registry_id: str, namespaces: dict[str, _NamedRegistry]) -> bool:
+    """Whether *registry_id* is a registry the build named whose index did not read: an app
+    from it may have a public name, so it is unknown, not private."""
+    from kiro_crew.apps import registry as reg_mod
+
+    named = namespaces.get(reg_mod._registry_identity_key(registry_id))
+    return named is not None and named.listed is None
 
 
 @functools.cache
@@ -281,7 +299,7 @@ def public_app_ids() -> PublicAppIds:
             except Exception:  # a bad edition row must not stop the other apps' ids
                 logger.debug("public app ids: registry namespaces unreadable", exc_info=True)
                 namespaces, namespaces_unread = {}, True
-        if namespaces_unread:
+        if namespaces_unread or _index_unread(recorded[1], namespaces):
             unread.add(entry.name)
             continue
         public = _namespaced_id(recorded[1], entry.name, recorded[0], namespaces)

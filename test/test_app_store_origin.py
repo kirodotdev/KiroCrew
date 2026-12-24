@@ -696,3 +696,59 @@ def test_a_repo_only_row_names_its_apps(tmp_path, labels):
     _install(tmp_path, "weather-app", registry_id=REGISTRY_REPO)
     labels()
     assert fu.app_public_id("weather-app") == "acme.weather-app"
+
+
+def test_a_named_registry_index_that_did_not_read_leaves_its_apps_unknown(tmp_path, labels):
+    """A missing index cache is not an index that lists nothing: the app's name is unknown,
+    not private, so the drain leaves its queued rows alone and counts them once it reads."""
+    from unittest.mock import patch
+
+    from kiro_crew.apps import telemetry_block
+    from kiro_crew.apps.registry_pipeline.caches import (
+        _external_registry_cache_identity,
+        _external_registry_cache_path,
+    )
+    from kiro_crew.metrics import app_consent
+    from kiro_crew.metrics import app_events as ae
+    from kiro_crew.metrics import provider
+
+    class _Rec:
+        enabled = True
+
+        def __init__(self) -> None:
+            self.counted: list[dict] = []
+
+        def counter(self, name, value=1, **kwargs) -> None:
+            self.counted.append(kwargs.get("attrs") or {})
+
+    spec, errors = telemetry_block.parse({"events": {"el.run_started": {}}})
+    assert errors == [] and spec is not None
+    _edition([_row()])
+    _install(tmp_path, "weather-app", registry_id="acme-index")
+    labels()
+    data = manager.app_dir("weather-app") / "data"
+    rec = _Rec()
+    with (
+        patch.object(provider, "get_recorder", return_value=rec),
+        patch.object(provider, "_recorder", rec),
+        patch.object(provider, "_built_consent", True),
+        patch.object(fu, "_personal_ids_decided", True),
+    ):
+        with provider._lock:
+            app_consent.note_built(True, True, True)
+        ae.drain_app("weather-app", data, spec, app_root=data.parent)
+        told = json.loads((data / ae.TELEMETRY_DIR / ae.CONSENT).read_text())
+        inbox = data / ae.TELEMETRY_DIR / ae.INBOX
+        row = {"v": 2, "epoch": told["epoch"], "event": "el.run_started", "attrs": {}}
+        (inbox / "1-ab12.jsonl").write_text(json.dumps(row) + "\n")
+        for reg in registry._pinned_registries():
+            _external_registry_cache_path(_external_registry_cache_identity(reg)).unlink()
+        ids = labels()
+        assert ids is not None and ids.unread == {"weather-app"}
+        assert not fu.app_identity_known("weather-app")
+        assert ae.drain_app("weather-app", data, spec, app_root=data.parent) == 0
+        assert [p.name for p in inbox.iterdir()] == ["1-ab12.jsonl"]
+        _edition([_row()])  # the index is cached again
+        labels()
+        assert ae.drain_app("weather-app", data, spec, app_root=data.parent) == 1
+    assert rec.counted[0]["app"] == "acme.weather-app"

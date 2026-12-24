@@ -11,7 +11,8 @@ event written under a consent that has since changed, however briefly, is never 
 
 **Persisted.** The epoch, its snapshot, the stale mark and the config write time it
 vouches for are kept in :data:`EPOCH_FILE` in the data home, written before an app is
-told the epoch and before anything is counted under it. A drain pass that finds the
+told the epoch and before anything is counted under it; so are each app's name moves
+(:func:`written_moves`). A drain pass that finds the
 epoch good vouches for it: the file says fresh, with the config files' write time once
 that write is :data:`CONFIG_SETTLED_SECS` old (the watcher and the consent worker have
 applied it by then). Until a pass of this process vouched, the file says stale. A
@@ -217,8 +218,22 @@ def name_moves(app: str) -> int:
         return _moves.get(app, 0)
 
 
-def name_moves_held(app: str) -> int:
-    """:func:`name_moves` for a caller inside :func:`held` (the lock is already taken)."""
+def written_moves(app: str) -> Optional[int]:
+    """*app*'s move count once :data:`EPOCH_FILE` holds its move count and last name as they
+    are now; ``None`` while that write is outstanding. A token told from a count not yet
+    written, or a row counted under it, would be void after a restart that reads the file as
+    it was, so neither happens until then."""
+    with _lock:
+        return written_moves_held(app)
+
+
+def written_moves_held(app: str) -> Optional[int]:
+    """:func:`written_moves` for a caller inside :func:`held` (the lock is already taken)."""
+    if _written is None:
+        return None
+    moves, named = _written[4]
+    if dict(moves).get(app, 0) != _moves.get(app, 0) or dict(named).get(app) != _named.get(app):
+        return None
     return _moves.get(app, 0)
 
 

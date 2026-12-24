@@ -34,8 +34,9 @@ name a reader could group its events under, so it is told ``recording: false`` a
 inbox is deleted unread. Each app is told its own token (:func:`_app_epoch`): the consent
 epoch bound to the app's exported name and to how often that name moved
 (``app_consent.publishing``, kept in the epoch file with the last names, so a move while no
-gateway ran is seen too). A move (dev mode and back, an uninstall, another registry, a new
-personal id) voids that app's queued lines alone, so nothing queued under one name is
+gateway ran is seen too; a token is told, and lines counted under it, only once that file
+holds the move, ``app_consent.written_moves``). A move (dev mode and back, an uninstall,
+another registry, a new personal id) voids that app's queued lines alone, so nothing queued under one name is
 counted under another and every other app keeps its own. An app whose install record did
 not read this scan keeps its last name and is left alone until a scan reads it. While personal ids are on and no read of the install records has
 succeeded since (a failed one too), a pass leaves an app with no name alone: it may be a
@@ -690,7 +691,7 @@ def _drain_file(
     while done < len(rows):
         with app_consent.held(epoch, generation) as current:
             # Names are published under the same lock, so the label cannot move inside it.
-            if not current or (_label(app), app_consent.name_moves_held(app)) != named:
+            if not current or (_label(app), app_consent.written_moves_held(app)) != named:
                 break
             for row in rows[done : done + ROWS_PER_HOLD]:
                 if row["epoch"] != token:
@@ -702,7 +703,11 @@ def _drain_file(
                     logger.debug("app telemetry row skipped", exc_info=True)
         done += ROWS_PER_HOLD
     if done < len(rows):
-        still = app_consent.may_count(epoch) and (_label(app), app_consent.name_moves(app)) == named
+        # While the app's move is not written yet, a restart may read its old count: keep.
+        written = app_consent.written_moves(app)
+        still = app_consent.may_count(epoch) and (
+            written is None or (_label(app), written) == named
+        )
         if not _put_back(inbox, name, taken, raws[done:], done == 0, still, run):
             run.dropped.update(cut)  # what the read cut is gone with the file as it was
         raise _Moved(recorded)
@@ -907,7 +912,12 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
 
     label = _label(app)
     assert label is not None
-    moves = app_consent.name_moves(app)
+    moves = app_consent.written_moves(app)
+    if moves is None:
+        # Its name moved and the epoch file does not say so yet: nothing is told or counted,
+        # and its files wait (bounded by the queue cap) until the write lands.
+        _published(inbox, run)
+        return 0
     _write_consent_quietly(telemetry, _app_epoch(state[1], label, moves))
     run.shapes = _SHAPES.setdefault(inbox.key, set())
     recorded = 0
