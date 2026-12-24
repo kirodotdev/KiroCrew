@@ -268,56 +268,60 @@ class TestTheProductsOwnKnowledgeLibraryCanLeave:
             "DROP TRIGGER vector_gen_items_upd; CREATE TRIGGER vector_gen_items_upd "
             "AFTER UPDATE ON items BEGIN UPDATE notes SET n = 'x'; END",
             "ALTER TABLE vector_generation ADD COLUMN mine",
+            "ALTER TABLE entity_text_writers ADD COLUMN mine",
+            "ALTER TABLE entity_text_writers ADD COLUMN mine AS (entity_id || audience)",
+            "CREATE INDEX mine ON entity_text_writers (entity_id || audience)",
+            "CREATE TRIGGER mine AFTER INSERT ON entity_text_writers BEGIN SELECT 1; END",
+            "CREATE TABLE mine (k TEXT PRIMARY KEY) WITHOUT ROWID",
         ],
     )
-    def test_a_trigger_or_counter_that_is_not_the_librarys_refuses(self, tmp_path, staged, changed):
+    def test_anything_the_library_did_not_make_there_refuses(self, tmp_path, staged, changed):
         staged(script=f"CREATE TABLE notes (n); {changed};")
         with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable):
             snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
 
     @pytest.mark.parametrize(
-        "added",
-        [
-            "ALTER TABLE entity_text_writers ADD COLUMN mine DEFAULT 'kept'",
-            "CREATE INDEX mine ON entity_text_writers (audience)",
-            "CREATE INDEX mine ON vector_generation (gen)",
-        ],
+        "value", [f"bot:{_TOKEN}", _TOKEN.encode(), b"plain bytes", "bot\x00one"]
     )
-    def test_what_was_added_to_a_table_leaves_with_it(self, tmp_path, staged, added):
-        db = staged(script=added)
-        schema = self._schema(db)
+    def test_a_writer_that_is_not_clean_text_refuses(self, tmp_path, library, staged, value):
+        store = library()
+        store.db.execute("INSERT INTO entity_text_writers VALUES ('e2', ?)", (value,))
+        store.db.commit()
+        staged()
+        with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable):
+            snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
 
-        snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+    def test_a_token_a_trigger_copies_into_the_writers_refuses(self, tmp_path, staged):
+        """The table is read again after the rows that feed it were rewritten."""
+        staged(
+            script="CREATE TRIGGER keep AFTER UPDATE OF content ON items BEGIN "
+            "INSERT INTO entity_text_writers VALUES ('e3', OLD.content); END;"
+        )
+        with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable):
+            snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
 
-        assert self._schema(db) == schema
-
-    @pytest.mark.parametrize(
-        "made, version",
-        [
-            ("CREATE TABLE mine (n)", 7),
-            ("CREATE VIRTUAL TABLE items_fts USING fts5(title)", 7),
-            ("CREATE VIRTUAL TABLE items_fts USING fts5(title)", 1),
-        ],
-        ids=["no-index", "another-index", "another-index-at-our-version"],
-    )
-    def test_a_file_the_library_did_not_make_keeps_its_version(self, tmp_path, made, version):
+    @pytest.mark.parametrize("version", [1, 7])
+    def test_another_index_of_that_name_keeps_its_version(self, tmp_path, version):
         db = tmp_path / "stage" / self.LIBRARY
         db.parent.mkdir(parents=True)
         with closing(snap.sqlite3.connect(str(db))) as conn:
-            conn.executescript(f"{made}; PRAGMA user_version = {version};")
+            conn.executescript(
+                "CREATE VIRTUAL TABLE items_fts USING fts5(title); "
+                f"PRAGMA user_version = {version};"
+            )
 
         snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
 
         with closing(snap.sqlite3.connect(str(db))) as conn:
             assert conn.execute("PRAGMA user_version").fetchone()[0] == version
 
-    def test_a_newer_index_version_is_kept(self, tmp_path, staged):
-        db = staged(script="PRAGMA user_version = 99;")
+    def test_the_index_of_a_newer_version_refuses_and_says_so(self, tmp_path, staged):
+        staged(script="PRAGMA user_version = 99;")
 
-        snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+        with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable) as refused:
+            snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
 
-        with closing(snap.sqlite3.connect(str(db))) as conn:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 99
+        assert "written by a newer Kiro Crew" in str(refused.value.details)
 
 
 class TestTheOptOut:

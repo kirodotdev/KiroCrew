@@ -32,6 +32,12 @@ _ITEMS_FTS_TABLE = """CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
                 title, content, tags, content=items, content_rowid=rowid
             )"""
 
+_ENTITY_TEXT_WRITERS_TABLE = """CREATE TABLE IF NOT EXISTS entity_text_writers (
+                entity_id TEXT NOT NULL,
+                audience TEXT NOT NULL,
+                PRIMARY KEY (entity_id, audience)
+            ) WITHOUT ROWID"""
+
 
 def _init_schema(self: KnowledgeStore):
     self.db.executescript(
@@ -108,11 +114,9 @@ def _init_schema(self: KnowledgeStore):
             -- shows that text to a bot or an app only when it may read every
             -- audience listed. A row outlives its document, so the text stays
             -- hidden from readers that never could read the writer.
-            CREATE TABLE IF NOT EXISTS entity_text_writers (
-                entity_id TEXT NOT NULL,
-                audience TEXT NOT NULL,
-                PRIMARY KEY (entity_id, audience)
-            ) WITHOUT ROWID;
+            """
+        + _ENTITY_TEXT_WRITERS_TABLE
+        + """;
 
             CREATE TRIGGER IF NOT EXISTS entity_text_writers_del AFTER DELETE ON entities
             FOR EACH ROW BEGIN
@@ -431,27 +435,52 @@ _VECTOR_GENERATION_TRIGGERS = tuple(
 )
 
 
-def mark_items_fts_rebuilt_from_rows(db: sqlite3.Connection) -> None:
+def _is_as_made(db: sqlite3.Connection, table: str, made: str) -> bool:
+    """Whether *table* is stored as the library makes it, with nothing else defined on it."""
+    return [" ".join(row[0].split()) for row in _defined_on(db, table)] == [_as_stored(made)]
+
+
+def _defined_on(db: sqlite3.Connection, table: str) -> list[tuple[str]]:
+    return db.execute(
+        "SELECT sql FROM sqlite_schema WHERE tbl_name = ? COLLATE NOCASE AND sql IS NOT NULL",
+        (table,),
+    ).fetchall()
+
+
+def _as_stored(made: str) -> str:
+    return " ".join(made.replace(" IF NOT EXISTS", "", 1).split())
+
+
+def own_counter_triggers(db: sqlite3.Connection) -> frozenset[str]:
+    """The stored text of the counter triggers, or none when their table is not the library's.
+
+    The snapshot redactor lets a trigger with this text fire: it only puts a new random
+    number into the one row of ``vector_generation``.
+    """
+    if not _is_as_made(db, "vector_generation", _VECTOR_GENERATION_TABLE):
+        return frozenset()
+    return frozenset(_as_stored(trigger) for trigger in _VECTOR_GENERATION_TRIGGERS)
+
+
+def has_own_text_writers(db: sqlite3.Connection) -> bool:
+    """Whether ``entity_text_writers`` is the library's own table without row ids."""
+    return _is_as_made(db, "entity_text_writers", _ENTITY_TEXT_WRITERS_TABLE)
+
+
+def mark_items_fts_rebuilt_from_rows(db: sqlite3.Connection) -> bool:
     """Say that SQLite's own ``'rebuild'`` filled the library's ``items_fts``.
 
     That indexes the rows as they are, without the CJK segmenter, which is the format of
-    version 0, so the next search indexes them again. Only for an index the library made
-    and at the version this build writes: any other file keeps its number.
+    version 0, so the next search indexes them again. Another index keeps its number. False
+    when the library's index has a version this build does not know, whose meaning a rebuild
+    would change unseen.
     """
-    stored = db.execute("SELECT sql FROM sqlite_schema WHERE name = 'items_fts'").fetchone()
-    version = db.execute("PRAGMA user_version").fetchone()[0]
-    made = _ITEMS_FTS_TABLE.replace(" IF NOT EXISTS", "", 1)
-    if stored and stored[0].split() == made.split() and version == FTS_INDEX_VERSION:
-        db.execute("PRAGMA user_version = 0")
-
-
-def vector_generation_definitions() -> tuple[str, frozenset[str]]:
-    """The counter table and its triggers as ``sqlite_schema`` stores them."""
-    table, *triggers = (
-        sql.replace(" IF NOT EXISTS", "", 1)
-        for sql in (_VECTOR_GENERATION_TABLE, *_VECTOR_GENERATION_TRIGGERS)
-    )
-    return table, frozenset(triggers)
+    if not _is_as_made(db, "items_fts", _ITEMS_FTS_TABLE):
+        return True
+    if db.execute("PRAGMA user_version").fetchone()[0] > FTS_INDEX_VERSION:
+        return False
+    db.execute("PRAGMA user_version = 0")
+    return True
 
 
 def _ensure_vector_generation(self: KnowledgeStore) -> None:

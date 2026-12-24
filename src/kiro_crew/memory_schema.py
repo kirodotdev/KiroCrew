@@ -238,9 +238,9 @@ CREATE TABLE IF NOT EXISTS memory_meta (
 #:   describes is worse than no column. (A ``GENERATED ALWAYS`` column would make
 #:   drift impossible, but it needs SQLite 3.31+ and this build documents no SQLite
 #:   floor and uses no generated column anywhere else.)
-#: * NOT ``WITHOUT ROWID``. ``snapshot_redact`` can read a rowid-less table but
-#:   not rewrite it, so one credential in it refuses the whole database's
-#:   outbound copy.
+#: * NOT ``WITHOUT ROWID``. A rowid-less table makes the whole database
+#:   unprovable to ``snapshot_redact``'s rowid-alias check, which DROPS the
+#:   product database rather than skipping one table.
 CREW_SCHEMA_SQL: Final = f"""
 CREATE TABLE IF NOT EXISTS memory_items (
     id               TEXT PRIMARY KEY,

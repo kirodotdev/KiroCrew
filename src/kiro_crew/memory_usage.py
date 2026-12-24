@@ -45,8 +45,8 @@ _SINK: ContextVar[Uses | None] = ContextVar("memory_usage_sink", default=None)
 #: Set inside :func:`untracked`: the reads there record no use on any store.
 _UNTRACKED: ContextVar[bool] = ContextVar("memory_usage_untracked", default=False)
 
-# A rowid table on purpose: ``snapshot_redact`` cannot rewrite a WITHOUT ROWID table,
-# so a credential in one refuses the whole outbound copy.
+# A rowid table on purpose: ``snapshot_redact`` cannot prove a WITHOUT ROWID table
+# clean and would drop the whole database from an outbound copy.
 _SCHEMA_SQL: Final = (
     "CREATE TABLE IF NOT EXISTS memory_usage ("
     "ident TEXT PRIMARY KEY, last_used_at TEXT NOT NULL, uses INTEGER NOT NULL)"

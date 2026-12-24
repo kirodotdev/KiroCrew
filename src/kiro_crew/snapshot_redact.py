@@ -31,6 +31,7 @@ from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from types import ModuleType
 from typing import Iterator
 
 from kiro_crew import memory_record_metadata
@@ -752,25 +753,10 @@ def _paged_rows(
         yield from page
 
 
-def _tables_without_row_ids(conn: "sqlite3.Connection") -> set[str]:
-    """The ``WITHOUT ROWID`` tables, or none from an SQLite that has no ``table_list``."""
-    return {row[1] for row in conn.execute("PRAGMA table_list") if row[0] == "main" and row[4]}
-
-
-def _refuse_read_only_columns_with_credentials(
-    conn: "sqlite3.Connection",
-    table: str,
-    columns: list[str],
-    rel: str,
-    *,
-    why: str,
-    plain_text_only: bool = False,
+def _refuse_generated_columns_with_credentials(
+    conn: "sqlite3.Connection", table: str, generated: list[str], rel: str
 ) -> None:
-    """Refuse the database when a column this pass cannot rewrite carries a credential.
-
-    Those are GENERATED columns, and every column of a ``WITHOUT ROWID`` table, whose rows
-    have no handle to update them by. Reading every value is still possible, so a table with
-    no hit is shown clean and stays as it is.
+    """Refuse the database when a GENERATED column's value carries a credential.
 
     Only when it actually does. A generated column is ordinary in most schemas, so refusing
     every table that has one would turn this hardening into an outage -- the same trade the
@@ -784,69 +770,63 @@ def _refuse_read_only_columns_with_credentials(
 
     BYTES are scanned, not skipped. sqlite stores plain UTF-8 text as a BLOB routinely, so an
     `isinstance(value, str)` filter would walk straight past a credential in a byte-valued
-    column. Unlike the row pass there is no text-shaped/structured split to make
-    here: that distinction exists to decide whether a value can be safely REWRITTEN, and
-    these columns are read-only, so every hit ends the same way -- refuse.
-
-    *plain_text_only* also refuses a text or byte value that is not plain text (UTF-8, no
-    NUL), hit or not, because such a value cannot be read for certain.
+    generated column. Unlike the row pass there is no text-shaped/structured split to make
+    here: that distinction exists to decide whether a value can be safely REWRITTEN, and a
+    generated column is read-only, so every hit ends the same way -- refuse.
     """
-    quoted = ", ".join(_quote_ident(c) for c in columns)
+    quoted = ", ".join(_quote_ident(c) for c in generated)
     try:
         cursor = conn.execute(f"SELECT {quoted} FROM {_quote_ident(table)}")
         for row in cursor:
             for value in row:
-                wide = False
                 if isinstance(value, (bytes, bytearray)):
                     text = bytes(value).decode("utf-8", errors="replace")
-                    wide = _carries_wide_encoded_credential(bytes(value))
                 elif isinstance(value, str):
                     text = value
                 else:
                     continue
                 if not text:
                     continue
-                if plain_text_only and not _is_text_shaped(
-                    value.encode("utf-8") if isinstance(value, str) else bytes(value)
-                ):
-                    raise _TableNotInspectable(
-                        f"{table}: {why}, and one of its values is not plain text, so it "
-                        "cannot be shown free of credentials"
-                    )
                 _scrubbed, hits = _scrub(text)
-                if hits or wide:
+                if hits:
                     raise _SchemaCarriesCredential(
-                        f"{rel}: table {table!r} has a column among "
-                        f"{', '.join(sorted(columns))} whose value carries a credential, and "
-                        f"{why}, so it cannot be rewritten in place -- refusing the upload "
-                        "rather than sending it. The local archive is unaffected."
+                        f"{rel}: table {table!r} has a GENERATED column among "
+                        f"{', '.join(sorted(generated))} whose value carries a credential. A "
+                        "generated column is derived and read-only, so it cannot be rewritten "
+                        "in place -- refusing the upload rather than sending it. The local "
+                        "archive is unaffected."
                     )
     except sqlite3.DatabaseError as e:
         # Unreadable is the same position as uninspectable elsewhere in this pass.
         raise _TableNotInspectable(f"{table}: {e}") from e
 
 
-def _library_counter_triggers(conn: "sqlite3.Connection", rel: str) -> frozenset[str]:
-    """The definitions of the knowledge library's own triggers that this pass may fire.
+def _knowledge_store_module() -> ModuleType:
+    """The store that made the knowledge library, which says what in it is its own."""
+    from kiro_crew.knowledge import store
 
-    They put a new random number into the one row of ``vector_generation``, which only says
-    that a search cache is stale, so no value a person stored is overwritten. Judged by the
-    whole definition, of the triggers and of the table they write: anything else is judged
-    like any other trigger.
+    return store
+
+
+def _refuse_unless_all_clean_text(
+    conn: "sqlite3.Connection", table: str, cols: list[str], rel: str
+) -> None:
+    """Refuse unless every value of *table*, which has no row ids, is text with no credential.
+
+    Its rows cannot be rewritten, only read. Any other type is refused unread.
     """
-    if rel != _KNOWLEDGE_LIBRARY:
-        return frozenset()
-    from kiro_crew.knowledge.store import vector_generation_definitions
-
-    table, triggers = vector_generation_definitions()
-    stored = conn.execute(
-        "SELECT sql FROM sqlite_schema WHERE name = 'vector_generation' COLLATE NOCASE"
-    ).fetchone()
-    return triggers if stored and stored[0] == table else frozenset()
+    quoted = ", ".join(_quote_ident(c) for c in cols)
+    for row in conn.execute(f"SELECT {quoted} FROM {_quote_ident(table)}"):
+        for value in row:
+            if not isinstance(value, str) or "\x00" in value or _scrub(value)[1]:
+                raise _TableNotInspectable(
+                    f"{rel}: table {table!r} has no row ids, so it cannot be rewritten, and "
+                    "one of its values is not clean text"
+                )
 
 
 def _refuse_update_triggers_that_destroy_rows(
-    conn: "sqlite3.Connection", rel: str, fts_names: set[str]
+    conn: "sqlite3.Connection", rel: str, fts_names: set[str], own: frozenset[str]
 ) -> None:
     """Refuse a database whose UPDATE triggers DELETE rows.
 
@@ -892,13 +872,15 @@ def _refuse_update_triggers_that_destroy_rows(
     maintenance is exactly such a trigger; refusing every body containing an `UPDATE` then
     fails the mirror-column case above. The trade is deliberate: cleaning a propagated value
     serves the operator, refusing to back up at all does not.
+
+    *own* holds the stored text of the knowledge library's own counter triggers, which
+    overwrite nothing a person stored. A trigger passes for it by its whole text.
     """
     suspects: list[str] = []
-    counter_triggers = _library_counter_triggers(conn, rel)
     for name, tbl_name, sql in conn.execute(
         "SELECT name, tbl_name, sql FROM sqlite_schema WHERE type='trigger'"
     ).fetchall():
-        if sql in counter_triggers:
+        if sql in own:
             continue
         body = (sql or "").lower()
         header, _, actions = body.partition("begin")
@@ -984,8 +966,15 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
                 conn.commit()
             _refuse_credential_in_schema(conn, rel)
             fts_tables, skip_tables = _fts_layout(conn)
+            library = _knowledge_store_module() if rel == _KNOWLEDGE_LIBRARY else None
             # BEFORE any UPDATE runs: a trigger's effects cannot be undone once fired.
-            _refuse_update_triggers_that_destroy_rows(conn, rel, set(fts_tables) | skip_tables)
+            _refuse_update_triggers_that_destroy_rows(
+                conn,
+                rel,
+                set(fts_tables) | skip_tables,
+                library.own_counter_triggers(conn) if library else frozenset(),
+            )
+            own_text_writers = library is not None and library.has_own_text_writers(conn)
             tables = [
                 r[0]
                 for r in conn.execute(
@@ -995,7 +984,6 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
                     "AND name NOT LIKE 'sqlite_%'"
                 ).fetchall()
             ]
-            read_only = _tables_without_row_ids(conn)
             hits = 0
             # Scanned to a FIXPOINT rather than once. An UPDATE fires this database's
             # triggers, and a trigger can copy the pre-update value somewhere the scan
@@ -1042,30 +1030,20 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
                         if len(r) > 6 and r[6] in (2, 3)
                     ]
                     if generated:
-                        _refuse_read_only_columns_with_credentials(
-                            conn, table, generated, rel, why="a GENERATED column is derived"
-                        )
+                        _refuse_generated_columns_with_credentials(conn, table, generated, rel)
                     if not cols:
                         # No enumerable columns means no way to read the table's values, which
                         # is the same position as a missing rowid: uninspectable, so refused.
                         raise _TableNotInspectable(f"{table}: no readable columns")
-                    if table in read_only:
+                    if own_text_writers and table == "entity_text_writers":
                         # In every pass, so a value a trigger writes here later is read too.
-                        _refuse_read_only_columns_with_credentials(
-                            conn,
-                            table,
-                            cols + generated,
-                            rel,
-                            why="the table has no row ids",
-                            plain_text_only=True,
-                        )
+                        _refuse_unless_all_clean_text(conn, table, cols, rel)
                         continue
                     quoted = ", ".join(_quote_ident(c) for c in cols)
-                    # The row id is the update handle. A table without one that was not
-                    # recognised above raises below — and a table this pass cannot inspect
-                    # cannot be shown free of credentials, so the DATABASE is dropped rather
-                    # than the table skipped. Skipping would upload the very rows the pass
-                    # exists to clean, which is
+                    # The row id is the update handle. A `WITHOUT ROWID` table has none and
+                    # raises below — and a table this pass cannot inspect cannot be shown free
+                    # of credentials, so the DATABASE is dropped rather than the table skipped.
+                    # Skipping would upload the very rows the pass exists to clean, which is
                     # the one outcome this module must never produce. A table that DECLARES a
                     # column named `rowid` is the quieter version of the same problem: the
                     # handle still resolves, just to the wrong thing, so the alias is chosen
@@ -1200,10 +1178,11 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
                     f"INSERT INTO {_quote_ident(virtual)}({_quote_ident(virtual)}) "
                     f"VALUES('rebuild')"
                 )
-            if rel == _KNOWLEDGE_LIBRARY and "items_fts" in fts_tables:
-                from kiro_crew.knowledge.store import mark_items_fts_rebuilt_from_rows
-
-                mark_items_fts_rebuilt_from_rows(conn)
+            if library and not library.mark_items_fts_rebuilt_from_rows(conn):
+                raise _TableNotInspectable(
+                    "the knowledge library was written by a newer Kiro Crew, whose search "
+                    "index this version does not know. Update Kiro Crew and try again"
+                )
             conn.commit()
             if hits:
                 report.replacements[rel] = report.replacements.get(rel, 0) + hits
