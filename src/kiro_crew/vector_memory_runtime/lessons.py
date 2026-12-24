@@ -35,7 +35,6 @@ from kiro_crew.config.memory_sections import (
 )
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE
 from kiro_crew.lesson_validation import (
-    _NON_WORD_TO_SPACE,
     LESSON_APPLIES_ON_TOPIC,
     LESSON_APPLIES_UNSTATED,
     LESSON_APPLIES_VALUES,
@@ -46,6 +45,7 @@ from kiro_crew.lesson_validation import (
     render_lesson_tier,
     render_withheld_tier,
     split_cjk_word,
+    split_words_keeping_marks,
     tighter_lesson_budget,
 )
 from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
@@ -571,15 +571,17 @@ def lesson_keywords(text: str) -> set[str]:
     if text.isascii():
         words = re.split(r"\W+", text)
     else:
-        # The shared table spaces an underscore, which ``\w`` keeps inside a word.
-        words = "_".join(part.translate(_NON_WORD_TO_SPACE) for part in text.split("_")).split()
+        words = split_words_keeping_marks(text)  # also what ``cjk_parts`` cuts a token with
     return {w for w in words if len(w) > 2 and w not in stop}
 
 
 def _lesson_words(text: str) -> set[str]:
-    """The ``\\w+`` words of *text*, plus the ``cjk_parts`` of those holding CJK text.
+    """The ``\\w+`` words of *text*, plus its ``cjk_parts``.
 
-    An unspaced CJK sentence is one ``\\w+`` word that no other text shares.
+    An unspaced CJK sentence is one ``\\w+`` word that no other text shares, and
+    ``\\w+`` cuts a Hindi word at its vowel signs and virama into runs of bare
+    consonants: ``cjk_parts`` adds the pieces and pairs of the first and the Hindi
+    word whole.
     """
     return set(re.findall(r"\w+", text)) | cjk_parts(text)
 
@@ -1487,7 +1489,9 @@ def turn_lessons(
     except a two-character dense-script word such as a two-syllable Hangul word
     (``text_scoring._is_selective_keyword``); a word holding CJK text adds its
     pieces under the same rule and every two-character pair (``split_cjk_word``),
-    as the lesson side does.
+    as the lesson side does. A word holding a combining mark is matched whole:
+    ``lesson_keywords`` keeps it whole here and ``cjk_parts`` adds it whole to a
+    lesson.
     Each remaining request word is matched once, through its stem. A lesson is
     admitted only when it shares at least ``_TURN_LESSON_TERMS`` distinct stems
     with the message, each found in at most ``_TURN_LESSON_RARITY`` of the stored
@@ -1798,9 +1802,10 @@ def _shared_lesson_stems(
         shared = tokens & query_words
         shared_by_row.append(shared)
         if parts:
-            # shortcut: a row with CJK parts still counts per call, because the
-            # memo's count holds only its ``\w+`` words; memoise the union if
-            # CJK-heavy stores show up in the ranking profile.
+            # shortcut: a row with parts (CJK text or a marked word) still counts
+            # per call, because the memo's count holds only its ``\w+`` words;
+            # memoise the union if stores in those scripts show up in the ranking
+            # profile.
             sizes.append(len(set(re.findall(r"\w+", normalized_text)) | parts))
         else:
             # No parts: ``tokens`` is the row tokenizer's own result, which carries

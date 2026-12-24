@@ -294,21 +294,36 @@ def split_cjk_word(word: str) -> tuple[list[str], set[str]]:
 
 
 def cjk_parts(text: str) -> set[str]:
-    """The ``split_cjk_word`` pieces and pairs of each ``\\w+`` word of *text* holding CJK.
+    """Parts of *text* that its ``\\w+`` words miss: CJK pieces and pairs, and marked words.
 
-    Empty for text with no CJK character. The vector store's lesson read paths add
-    these to the request and to every lesson; its dedup (``lesson_keywords``) does not.
+    A word holding CJK text gives its ``split_cjk_word`` pieces and pairs. A word that
+    holds a combining mark and a letter or digit (a Devanagari, Bengali or Tamil word,
+    whose vowel signs and virama are marks) gives itself: ``\\w+`` cuts it at those signs
+    and keeps runs of bare consonants. A run of marks alone is not a word and gives
+    nothing. Empty for text with neither. The lesson ranking
+    (``_shared_lesson_stems``) and the findings test (``any_lesson_overlap``) add these
+    to a lesson's words and ``_lesson_words`` adds them to a request's; the store's dedup
+    (``lesson_keywords``) keeps a marked word whole itself.
     """
     parts: set[str] = set()
     if text.isascii():
         return parts
-    for word in re.findall(r"\w+", text):
-        if word.isascii():  # no CJK, and no per-character scan
+    for token in text.split():
+        if token.isascii():  # no CJK, no mark, and no per-character scan
             continue
-        pieces, pairs = split_cjk_word(word)
-        if pieces != [word]:  # a word with no CJK text comes back whole
-            parts.update(pieces)
-            parts |= pairs
+        words = re.findall(r"\w+", token)
+        for word in words:
+            if word.isascii():
+                continue
+            pieces, pairs = split_cjk_word(word)
+            if pieces != [word]:  # a word with no CJK text comes back whole
+                parts.update(pieces)
+                parts |= pairs
+        marked = split_words_keeping_marks(token)
+        if marked != words:  # a token with no mark splits the same both ways
+            parts.update(
+                run for run in set(marked).difference(words) if any(c.isalnum() for c in run)
+            )
     return parts
 
 
@@ -344,6 +359,17 @@ class _NonWordToSpace(dict[int, int]):
 
 
 _NON_WORD_TO_SPACE = _NonWordToSpace()
+
+
+def split_words_keeping_marks(text: str) -> list[str]:
+    """The runs of letters, digits, underscores and marks of *text*, cut at every other character.
+
+    A run can be marks alone; the caller decides whether that counts as a word.
+    """
+    if "_" not in text:
+        return text.translate(_NON_WORD_TO_SPACE).split()
+    # The table spaces an underscore, which ``\w`` keeps inside a word: cut each part, rejoin on it.
+    return "_".join(part.translate(_NON_WORD_TO_SPACE) for part in text.split("_")).split()
 
 
 def _cjk_word_tokens(word: str) -> frozenset[str]:
