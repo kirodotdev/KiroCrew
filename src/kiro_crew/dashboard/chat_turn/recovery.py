@@ -238,9 +238,15 @@ async def _note_cycle_failure(
       ends.
 
     A spent usage limit (the ``usage_limit`` tag, read with ``getattr`` like the
-    others) is charged as ``spent_limit``: no cycle can pass it before it resets,
-    so the service charges the whole streak and the loop stands down before its
-    next cycle rather than after five failed ones.
+    others) whose reset is known (``usage_limit_pause.reset_known``, a reset that has
+    just passed included) is a wait,
+    not a fault, and is reported with ``known_reset``: the service still drops the
+    ledger the turn never read, but charges no streak, and the fire path holds the loop's wakes until the
+    reset (``limit_continue.holds_unattended_wake``), and the first wake after it
+    resumes the chat. One whose reset is unknown is charged as ``spent_limit``: no
+    cycle can pass it, and nothing says when one could, so the service charges the
+    whole streak and the loop stands down before its next cycle rather than after
+    five failed ones.
 
     Scoped to the fired loop by BOTH its id (``loop_id``) AND its config
     generation (``expected_generation``), captured at fire time, so neither a
@@ -271,6 +277,11 @@ async def _note_cycle_failure(
         # No fired loop identity (not a real self-wake fire): nothing to scope
         # the charge to, so there is nothing to record.
         return
+    from kiro_crew.usage_limit_pause import reset_known
+
+    # Not ``limit_reset_at``: the reset may pass while the turn is saved, and the
+    # cycle still met a wait, not a fault.
+    known_reset = reset_known(exc)
     try:
         from kiro_crew.autonudge import (
             get_instance as _autonudge_failed_get,  # circular: autonudge -> dashboard.chat -> chat_runner
@@ -283,6 +294,7 @@ async def _note_cycle_failure(
                 loop_id=loop_id,
                 expected_generation=expected_generation,
                 spent_limit=getattr(exc, "usage_limit", False) is True,
+                known_reset=known_reset,
             )
     except Exception:
         logger.debug("autonudge.notify_cycle_failed failed", exc_info=True)
@@ -394,12 +406,26 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     if getattr(exc, "usage_limit", False):
         # The turn ends on its limit row; background passes wait for the reset too
         # (the usage_limit_pause rule, a no-op while the reset is unknown).
-        from kiro_crew.usage_limit_pause import limit_reset_at, note_hold
+        from kiro_crew.usage_limit_pause import (
+            USAGE_ACCOUNT_META,
+            hold_account,
+            limit_reset_at,
+            note_hold,
+            reset_from_usage,
+        )
 
         reset_at = limit_reset_at(exc)
         if reset_at is not None:
             note_hold(reset_at)
-        return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc, reset_at)}
+        limit_meta: dict[str, object] = {
+            "kind": USAGE_LIMIT_KIND,
+            **_limit_reset_meta(exc, reset_at),
+        }
+        if reset_at is not None and reset_from_usage(exc):
+            # A reset read off the account's usage holds a wake only while the readings
+            # are for that account (``limit_continue.holds_unattended_wake``).
+            limit_meta[USAGE_ACCOUNT_META] = hold_account()
+        return limit_meta
     if getattr(exc, "image_dimension_wedge", False) is True:
         return {"kind": IMAGE_REPAIR_KIND}
     # A request the model service could not parse takes the overflow's card: the

@@ -745,7 +745,10 @@ each surface does what it did before.
 1. **The turn that met it ends once.** The main chat's turn ends on its
    `usage_limit` row (one card, which names the reset); no retry. The chat's
    "continue after the reset" stays the person's opt-in
-   (`dashboard/limit_continue.py`); this rule does not arm it.
+   (`dashboard/limit_continue.py`); this rule does not arm it. An AutoNudge loop's
+   wake starts no turn in that chat until the reset
+   (`limit_continue.holds_unattended_wake`), and its own cycle that met the limit is
+   not charged toward its stand-down, so the loop resumes the chat after the reset.
 2. **Crew's own sub-agents and TaskRunner steps wait.** The dependency adapter
    (`taskq/adapters/acp_provider.classify`) reads the limit as a retryable
    `quota_exhausted` signal on the one scope `provider:usage_limit`, with
