@@ -336,9 +336,9 @@ components:
         background:
           type: boolean
           default: false
-          description: Returns queued at once. A background run started by a delegated credential holds a 5-minute
-            lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with
-            reason grant_unverified.
+          description: Returns queued at once. A run started by a delegated credential, background or not, holds a
+            5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends
+            incomplete with reason grant_unverified.
         metadata:
           $ref: '#/components/schemas/Metadata'
         tools:
@@ -871,7 +871,9 @@ components:
       - grant_unverified
       - output_schema_mismatch
       description: 'Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn
-        ended without a result that matches its schema.'
+        ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the
+        user took away what the turn needs while it ran, with or without background; when the turn may no
+        longer be read, output is empty and an error keeps its code with a fixed message.'
     Response:
       type: object
       required:
@@ -984,7 +986,12 @@ components:
         tool item between it is one `message` item. A response keeps its reply alone, so `GET
         /v1/responses/{id}?stream=true` sends the reply''s events, and a `starting_after` past its last event,
         as a cursor taken after that jump is, gets the whole reply stream again from `response.created`, ending
-        with the terminal event: the client drops the text it gathered and rebuilds it.'
+        with the terminal event: the client drops the text it gathered and rebuilds it. Amendment, 2026-12-23,
+        proposed: an app''s access is judged before each write of its live stream and of the stream `GET
+        /v1/responses/{id}?stream=true` sends. One write holds the events that are ready, up to 64 KiB, or one
+        larger event alone, and waits for no more. When the access was taken away the rest is not sent: one
+        `error` event with the code and message of the app''s next request ends the stream. Access taken away
+        while a write is on its way lets at most that write out.'
       properties:
         type:
           enum:
@@ -4226,7 +4233,9 @@ components:
         rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs
         keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses
         answered as JSON whose caller''s connection drops is stopped and answered 500; it is not kept, and a retry
-        with the same key runs a new turn. Tool calls the stopped turn made are not undone.'
+        with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23,
+        proposed: (11) An app''s access is judged again once its request holds the key and before it runs: a
+        refusal runs nothing, keeps nothing and frees the key.'
       schema:
         type: string
         minLength: 1

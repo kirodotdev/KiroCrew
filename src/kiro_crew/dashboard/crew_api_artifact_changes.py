@@ -61,12 +61,10 @@ from kiro_crew.dashboard.crew_api_artifacts import (
     judged,
     served,
 )
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, route_refusal_now
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit, _page
 from kiro_crew.dashboard.crew_api_owner import owner_route
-from kiro_crew.dashboard.handlers.artifacts import (
-    _notify_artifact_update,
-)
+from kiro_crew.dashboard.handlers.artifacts import _notify_artifact_update
 
 logger = logging.getLogger(__name__)
 
@@ -232,6 +230,11 @@ async def _delete(request: web.Request) -> web.Response:
         async with AsyncExitStack() as guard:
             if slug_is_well_formed(artifact_id):
                 await guard.enter_async_context(publish_sync.publication_guard(artifact_id))
+            # A publish holds the guard for its whole upload, and the owner may take the
+            # app's access away meanwhile.
+            denied = await route_refusal_now(request, DELETE_KEY)
+            if denied is not None:
+                return denied
             version = await asyncio.to_thread(_delete_one, grant_id, artifact_id)
     except _NoSuchArtifact:
         return await _refused(request, op, 404, "not_found", "no such artifact")
