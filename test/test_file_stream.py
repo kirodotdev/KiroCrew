@@ -9,6 +9,7 @@ symlinks, size cap).
 
 from __future__ import annotations
 
+import asyncio
 import os
 from unittest.mock import MagicMock, patch
 
@@ -24,6 +25,7 @@ from kiro_crew.dashboard.handlers.files import (
     _resolve_project_relative,
     _sniff_media_type,
 )
+from kiro_crew.testing.wait import finished
 
 
 def _make_app() -> web.Application:
@@ -243,6 +245,45 @@ async def test_unsatisfiable_range_416_with_star_size(tmp_path, mock_sel):
             assert resp.status == 416
             assert resp.headers["Content-Range"] == f"bytes */{len(_MP4_BYTES)}"
             assert (await resp.json())["code"] == "bad_range"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("range_header", "status", "length"),
+    [(None, 200, len(_WEBM_BYTES)), ("bytes=0-0", 206, 1)],
+)
+async def test_head_sends_headers_without_a_body(tmp_path, mock_sel, range_header, status, length):
+    """HEAD answers with the GET headers and no body bytes.
+
+    aiohttp drops a HEAD body only for ``web.Response``; this route streams,
+    so any body it writes reaches the socket. A keep-alive client then reads
+    the file's bytes as the start of its next response. Two requests sent on
+    one raw connection show it: the bytes right after the HEAD headers must
+    be the second status line, not the file.
+    """
+    f = tmp_path / "clip.webm"
+    f.write_bytes(_WEBM_BYTES)
+    range_line = f"Range: {range_header}\r\n" if range_header else ""
+    head = (
+        f"HEAD /api/file-stream?path=clip.webm HTTP/1.1\r\nHost: t\r\n{range_line}\r\n"
+        "GET /api/file-stream?path=clip.webm HTTP/1.1\r\nHost: t\r\n"
+        "Range: bytes=0-3\r\nConnection: close\r\n\r\n"
+    ).encode()
+    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
+        async with TestClient(TestServer(_make_app())) as client:
+            reader, writer = await asyncio.open_connection(client.host, client.port)
+            try:
+                writer.write(head)
+                await writer.drain()
+                raw = await finished(reader.read(-1), "the HEAD then GET exchange")
+            finally:
+                writer.close()
+    head_headers, sep, rest = raw.partition(b"\r\n\r\n")
+    assert sep, raw
+    assert head_headers.startswith(f"HTTP/1.1 {status} ".encode())
+    assert f"Content-Length: {length}".encode() in head_headers
+    assert rest.startswith(b"HTTP/1.1 206 "), rest[:16]
+    assert rest.endswith(_WEBM_BYTES[:4])
 
 
 # --- endpoint: refusals ---

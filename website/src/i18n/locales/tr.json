@@ -34,6 +34,7 @@
       "subagents_still_running_or_queued": "Hâlâ çalışıyor veya kuyrukta: {{list}}.",
       "token_exchange_unreachable": "Ağ geçidine ulaşılamadığı için oturum açma URL'si denetlenmedi. Ağ geçidinin çalıştığından emin olun, ardından yeniden Enter tuşuna basın.",
       "token_not_accepted": "Bu oturum açma URL'si kabul edilmedi. kirocrew token komutunu yeniden çalıştırın ve yeni oturum açma URL'sini aşağıya yapıştırın.",
+      "not_a_sign_in_url": "Bu URL bir oturum açma bağlantısı değil, çünkü oturum açma belirteci içermiyor. Bunun yerine kirocrew token komutunun yazdırdığı oturum açma URL'sini yapıştırın.",
       "too_many_open_sessions_http_429_close_old": "Çok fazla oturum açık. Birkaç eski oturumu kapatın (Geçmiş bölümünde kalırlar ve istediğiniz zaman yeniden açılabilirler), ardından yeniden deneyin.",
       "unexpected_server_response": "Beklenmeyen sunucu yanıtı",
       "relay_rate_limited_http_429": "Lütfen biraz bekleyin: Kiro aktarıcısı bu ekibe gelen istekleri sınırlıyor (HTTP 429). Pano, aktarıcı izin verdiğinde yeniden dener.",

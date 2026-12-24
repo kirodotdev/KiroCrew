@@ -1196,7 +1196,7 @@ export default function SchedulePage() {
                       <code className="truncate min-w-0 text-[12px] text-muted">{j.script || j.command}</code>
                     </span>
                   : <CollapsibleMessage message={j.safeMessage} />}</TableCell>
-                <JobWhenCell job={j} pillInRow={isMobile}>{!isMobile && !(j.script || j.command) && <ScheduleHostSignInHeld job={j} onChanged={load} />}</JobWhenCell>
+                <JobWhenCell job={j} pillInRow={isMobile} onOpenLog={() => openDetail(j, 'logs')}>{!isMobile && !(j.script || j.command) && <ScheduleHostSignInHeld job={j} onChanged={load} />}</JobWhenCell>
                 {/* Run (Cancel while it runs, Resume once it paused itself after failing) plus the overflow menu, which holds Delete.
                     Anything wider than this is what pushed the column off
                     screen; see CronRowActions.

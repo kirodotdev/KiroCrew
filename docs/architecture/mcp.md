@@ -343,10 +343,12 @@ running interpreter's bin) and is not portable to another machine.
 
 **Which Node a bare `npx` reaches.** `env.augmented_path` lists every
 per-version manager dir (nvm, mise, asdf, fnm), newest first, and does not
-check that any of them loads. On Amazon Linux 2 the official Node 18+ builds
-need a newer glibc than the host has, so nvm's newest `node` fails, and an
-`npx` server, whose `#!/usr/bin/env node` resolves against the same PATH,
-never starts. Two dirs name a Node chosen for the host instead
+check that any of them loads. fnm's is looked for under `XDG_DATA_HOME` when that
+is one absolute dir, then under `~/.local/share` and fnm's other defaults. On
+Amazon Linux 2 the official Node 18+ builds need a newer glibc than the host
+has, so nvm's newest `node` fails, and an `npx` server, whose
+`#!/usr/bin/env node` resolves against the same PATH, never starts.
+Two dirs name a Node chosen for the host instead
 (`env_node_pins`). The operator's `KIROCREW_NODE_BIN_DIR` comes right after
 this install's own `kirocrew` dir, ahead of every guess and of the inherited
 PATH, even one that already lists it behind nvm's bin. The glibc-2.17 tree
