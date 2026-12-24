@@ -1273,6 +1273,17 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "redactors before it reaches the owner's browser.",
     ),
     (
+        "App backend audit rows",
+        "apps/sel_client.py",
+        "Every audit row a spawned app backend posts to the gateway's `_sel` route, "
+        "where the gateway signs it into the security log. Each text field (outcome, "
+        "resources, error and an event's metadata values) passes `_redact_and_clip` "
+        "before the row is queued or sent, so a credential cannot ride in the row and "
+        "the row stays under the route's body cap. That pass runs both scanners, "
+        "exfiltration URLs and credentials, in the client, and the gateway "
+        "redacts the row again when it signs it.",
+    ),
+    (
         "App Kiro call error bodies",
         "apps/kiro_calls.py",
         "The Kiro BFF's own error message, passed back to the app that made the call "

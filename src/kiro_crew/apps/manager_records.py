@@ -923,6 +923,10 @@ def _write_installed(
             # Same revoke-only rule for the app's worker auto-approve grants: one
             # minted while a disable was in flight ends once the record says so.
             revoke_worker_auto_approve(name)
+            # And what the gateway's audit route kept for it (limiter, retry ids).
+            from kiro_crew.apps.sel_routes import forget_app  # noqa: PLC0415
+
+            forget_app(name)
         # Pause-or-narrow only, for the same reason: never makes or resumes a grant.
         # Deferred: keeps the Crew API grant code off the facade's import path.
         from kiro_crew.apps import crew_api_grant  # noqa: PLC0415

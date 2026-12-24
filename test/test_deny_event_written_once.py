@@ -37,7 +37,7 @@ def audit_rows(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         def log(self, event: sel_mod.SecurityEvent) -> None:
             rows.append(event.event_type)
 
-    monkeypatch.setattr(security, "SecurityEventLog", _RecordingLog)
+    monkeypatch.setattr(deny_gate, "sel", lambda: _RecordingLog())
     return rows
 
 
@@ -69,6 +69,33 @@ def test_would_deny_grants_a_deny_exception_without_writing_it(
 
     assert security.is_denied(_S3_DOWNLOAD) is None
     assert set(audit_rows) == {"deny_exception"}
+
+
+def test_would_deny_refuses_an_exception_when_the_log_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mute writes nothing, but a writer known not to work must still refuse the grant."""
+    _floor_monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", False)  # POSIX reading
+    monkeypatch.setattr(
+        deny_gate, "sel", lambda: sel_mod._UnavailableSecurityEventLog(OSError("x"))
+    )
+    assert security.would_deny(_S3_DOWNLOAD) is not None
+
+
+def test_would_deny_refuses_an_exception_when_the_writer_may_not_sign(
+    monkeypatch: pytest.MonkeyPatch, _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process in an app backend's tree has a no-write log: the dry run refuses like the write."""
+    _floor_monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", False)  # POSIX reading
+
+    class _NoWriteLog:
+        _no_write = True
+
+        def log(self, event: object, **_kw: object) -> None:
+            raise AssertionError("nothing is written while would_deny decides")
+
+    monkeypatch.setattr(deny_gate, "sel", lambda: _NoWriteLog())
+    assert security.would_deny(_S3_DOWNLOAD) is not None
 
 
 def test_would_deny_unmutes_when_is_denied_raises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,7 +163,7 @@ async def test_a_refusal_an_unbuildable_log_forces_keeps_its_always_deny_label(
         def __init__(self) -> None:
             raise OSError("security log unavailable")
 
-    monkeypatch.setattr(security, "SecurityEventLog", _UnbuildableLog)
+    monkeypatch.setattr(deny_gate, "sel", lambda: _UnbuildableLog())
     event = LLMEvent(
         kind=EVENT_PERMISSION_REQUEST,
         title=_S3_DOWNLOAD,
