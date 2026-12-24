@@ -1106,9 +1106,12 @@ def test_a_worker_that_holds_only_a_note_was_never_seeded() -> None:
 )
 def test_a_workers_own_text_never_counts_as_tries(text: str) -> None:
     said = wr.worker_words(text)
-    assert text in said and wr.tries_spent(said, blocked=True) == 0
+    assert wr.tries_spent(said, blocked=True) == 0
+    assert said.replace("\u00a0", " ") == text
     assert wr.worker_words("wrote w1") == "wrote w1"
-    assert len(wr.worker_words(text + "x" * wl.MAX_SUMMARY_CHARS)) == wl.MAX_SUMMARY_CHARS
+    full = text.ljust(wl.MAX_SUMMARY_CHARS, "x")
+    kept = wr.worker_words(full)
+    assert kept.replace("\u00a0", " ") == full, "a summary at the limit lost its end"
 
 
 def test_a_stop_whose_tell_was_cancelled_is_not_answered_as_saved(monkeypatch) -> None:

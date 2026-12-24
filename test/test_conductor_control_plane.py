@@ -1429,7 +1429,9 @@ async def test_a_report_that_copies_the_recoverys_trace_is_stored_as_the_workers
     )
     assert resp.status == 200, resp.text
     stored = wl.read_work_item(CONDUCTOR_A, item_id).summary
-    assert (stored, tries_spent(stored)) == ((f"Worker: {said}", 0) if on else (said, 6))
+    assert (stored, tries_spent(stored)) == (
+        (said.replace(" ", "\u00a0", 1), 0) if on else (said, 6)
+    )
 
 
 @pytest.mark.asyncio

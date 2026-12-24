@@ -177,12 +177,12 @@ def tries_spent(summary: str, *, blocked: bool = False) -> int:
 
 def worker_words(summary: str) -> str:
     """A worker's own report text, never read as this recovery's: text that would count
-    as tries (:func:`tries_spent`), such as a trace the worker copied, gets a lead."""
-    from kiro_crew.work_ledger import MAX_SUMMARY_CHARS
-
+    as tries (:func:`tries_spent`), such as a trace the worker copied, is stored with its
+    first space as a no-break space. It reads the same and keeps its length, so a summary
+    at the store's limit loses nothing."""
     if not tries_spent(summary, blocked=True):
         return summary
-    return f"Worker: {summary}"[:MAX_SUMMARY_CHARS]
+    return summary.replace(" ", "\u00a0", 1)
 
 
 def backoff_secs(tries: int) -> float:
