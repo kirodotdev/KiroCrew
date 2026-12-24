@@ -59,6 +59,30 @@ def test_a_new_version_is_read_again_and_a_fixed_page_carries_no_note(page) -> N
     assert page_upgrade.note_for("ada-bot") == ("", 5)
 
 
+def test_the_noted_version_is_kept_on_disk_across_a_restart(page, tmp_path) -> None:
+    page_upgrade.mark_noted("ada-bot", 4)
+    assert (tmp_path / page_upgrade.BOOK_NAME).is_file()
+    # A restarted gateway starts with nothing in memory and reads the book from disk.
+    assert page_upgrade._read_book() == {"ada-bot": 4}
+    assert page_upgrade.note_for("ada-bot") == ("", 4)
+
+
+def test_a_count_field_is_never_told_to_bind_a_list(page) -> None:
+    page["package"] = {
+        "model": {
+            "types": {
+                "workerCount": {"type": "number", "source": {"agentic": True}},
+                "prCount": {"type": "number", "source": {"agentic": True}},
+            }
+        }
+    }
+    note, _version = page_upgrade.note_for("ada-bot")
+    assert 'workerCount (bind {"fold": "workers", "path": "total"})' in note
+    # The work fold has no count: the fold is named, and no list path is offered.
+    assert "prCount (bind a work path of its type; see dashboard_types)" in note
+    assert '"path": "items"' not in note
+
+
 def test_a_template_page_carries_no_note(page) -> None:
     page["package"] = None
     assert page_upgrade.note_for("ada-bot")[0] == ""

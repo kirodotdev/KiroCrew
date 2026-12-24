@@ -78,8 +78,11 @@ def _page_in_force(slug: str) -> tuple[int, dict[str, Any] | None]:
 
 
 def _fix_text(row: dict[str, str]) -> str:
-    if row["fix"] == "fold":
+    if row["fix"] == "fold" and row["path"]:
         return f'{row["field"]} (bind {{"fold": "{row["fold"]}", "path": "{row["path"]}"}})'
+    if row["fix"] == "fold":
+        # No path of that fold has the field's type: name the fold, never a wrong path.
+        return f'{row["field"]} (bind a {row["fold"]} path of its type; see dashboard_types)'
     return f"{row['field']} (add a refresh script)"
 
 
