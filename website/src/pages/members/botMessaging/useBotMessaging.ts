@@ -374,8 +374,15 @@ export const botMessagingView = {
   close() { setView({ open: null }) },
   setNewOpen(newOpen: boolean) { setView({ newOpen }) },
   setTranscript(bot: string | null) { setView({ transcript: bot, answer: false, ...(bot ? { ownChat: null } : {}) }) },
-  /** The reader's click put a draft in *bot*'s own chat: show that chat. */
-  showOwnChat(bot: string) { setView({ ownChat: bot, transcript: view.transcript === bot ? null : view.transcript }) },
+  /** The reader's click put a draft in *bot*'s own chat: show that chat, while
+   *  *bot*'s page is still the one shown (a late refusal of a Bot left behind
+   *  restores its draft and moves no view). *opening*: the same click opens
+   *  *bot*'s page (a team inbox answer). Whether it did. */
+  showOwnChat(bot: string, opening = false): boolean {
+    if (!opening && shownBot !== bot) return false
+    setView({ ownChat: bot, transcript: view.transcript === bot ? null : view.transcript })
+    return true
+  },
   /** Back to *bot*'s home channel; the chat keeps its draft. */
   backToMessages() { if (view.ownChat) setView({ ownChat: null }) },
   /** Open *bot*'s transcript at the card its turn waits on. */
@@ -387,17 +394,24 @@ export const botMessagingView = {
   openHome(bot: string) {
     if (!view.fallback.includes(bot)) return
     // Open shows the channel itself, never a transcript left selected earlier.
-    setView({ fallback: view.fallback.filter(b => b !== bot), ...(view.transcript === bot ? { transcript: null, answer: false } : {}) })
+    setView({ fallback: view.fallback.filter(b => b !== bot), ...(view.transcript === bot ? { transcript: null, answer: false } : {}), ...(view.ownChat === bot ? { ownChat: null } : {}) })
   },
   /** The page closed: the next visit opens each home channel as usual. */
-  endVisit() { if (view.fallback.length || view.ownChat) setView({ fallback: [], ownChat: null }) },
+  endVisit() {
+    shownBot = null
+    if (view.fallback.length || view.ownChat) setView({ fallback: [], ownChat: null })
+  },
 }
+
+// The Bot whose page is on screen now (`useOwnChatEndsOnBotSwitch`), or null.
+let shownBot: string | null = null
 
 /** A Bot's own chat shown for a draft is that Bot's view only: moving from it
  *  to another Bot goes back to messages. Arriving at a Bot is not a move away,
  *  so a team inbox answer that opens the Bot keeps its chat on screen. */
 export function useOwnChatEndsOnBotSwitch(slug: string | undefined): void {
   const prev = useRef(slug)
+  shownBot = slug ?? null
   useEffect(() => {
     if (prev.current && prev.current !== slug && view.ownChat === prev.current) botMessagingView.backToMessages()
     prev.current = slug

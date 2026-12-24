@@ -303,7 +303,7 @@ export default function TeamView({
       mergePaneDraft(slotKey, text, [])
       // With the Bot's home channel on, its page opens on the Bot's own chat,
       // where the draft is (it never goes to the shared channel).
-      botMessagingView.showOwnChat(row.slug)
+      botMessagingView.showOwnChat(row.slug, true)
     }
     onOpenMember(row)
   }

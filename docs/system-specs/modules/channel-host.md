@@ -537,7 +537,11 @@ longer its parent.
   reply, `crewDashboardStage.ts`, or a team inbox answer) shows that chat,
   editable, with "Back to messages" (`botMessagingView.ownChat`); the text stays
   in that chat, never in the channel's draft. Only that click switches the
-  view; moving to another Bot, or the Working transcript switch, ends it. The
+  view, and only while that Bot's page is still shown (a late refusal of a Bot
+  left behind restores its draft and moves nothing); moving to another Bot,
+  Open after a failed open, or the header's Working transcript switch (offered
+  there too) ends it. The stream's "New messages below" sits in its own row
+  above the composer, never over the rows. The
   read-only footer names the draft: "Unsent draft in radar's chat". The home composer's draft is kept
   per channel in the tab's sessionStorage, so a reload keeps it. The header's
   switch is the only Working transcript control (the owner's call in review); the

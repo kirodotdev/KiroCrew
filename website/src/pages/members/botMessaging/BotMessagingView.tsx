@@ -832,7 +832,7 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
             </div>
           ))}
         </div>
-        {below && (
+        {below && !home && (
           <Btn onClick={toBottom} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full shadow-md" data-testid="bot-messaging-new-below">
             {t('pages.botMessaging.new_below')}
           </Btn>
@@ -841,6 +841,14 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
       {home ? (
         // The Bot chat's composer column, centred under its messages.
         <div className="mx-auto w-full" style={{ maxWidth: 'var(--mc-input-width, 900px)' }} data-testid="bot-home-composer-column">
+          {/* In its own row above the composer, never over the newest row. */}
+          {below && (
+            <div className="flex justify-center pt-2">
+              <Btn onClick={toBottom} className="rounded-full shadow-md" data-testid="bot-messaging-new-below">
+                {t('pages.botMessaging.new_below')}
+              </Btn>
+            </div>
+          )}
           {home.aboveComposer}
           <Composer key={c.id} c={c} bot={bot} />
         </div>

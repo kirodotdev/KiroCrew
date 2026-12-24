@@ -21,7 +21,7 @@ import { PREVIEW_BOT_MESSAGING } from '../../../utils/previewFlags'
 import { KILLING_ESCAPE_MS } from '../../../hooks/useStopEscapeHatch'
 import { SOFT_STOP_DEBOUNCE_MS } from '../../chat/types'
 import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
-import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, useBotHomeStream } from './BotHomeStream'
+import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, transcriptSwitchShown, useBotHomeStream } from './BotHomeStream'
 import { botMessagingView, setBotMessagingDraft, useBotMessagingView, useOwnChatEndsOnBotSwitch } from './useBotMessaging'
 import { __resetPaneDraftsForTests, mergePaneDraft, readPaneDraft, writePaneDraft } from '../../../utils/chatPaneDrafts'
 
@@ -370,12 +370,72 @@ describe('Bot home stream', () => {
     expect(result.current).toMatchObject({ channel: 'home-momo', transcript: false })
   })
 
+  it('Open after a failed open shows the channel even when a click had shown the Bot\'s own chat', async () => {
+    vi.spyOn(botMessagingApi, 'openHome').mockRejectedValueOnce(new ApiError(503, 'starting', ''))
+    renderHook(() => useOwnChatEndsOnBotSwitch('momo'))
+    const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.error).not.toBeNull())
+    act(() => { botMessagingView.showOwnChat('momo') })
+    await act(async () => { result.current.retry() })
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    act(() => { botMessagingView.openHome('momo') })
+    expect(result.current).toMatchObject({ channel: 'home-momo', ownChat: false })
+  })
+
+  it('own chat, then the Working transcript, then off again: back to the channel, not the own chat', async () => {
+    const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.channel).toBe('home-momo'))
+    act(() => { botMessagingView.showOwnChat('momo', true) })
+    act(() => { botMessagingView.setTranscript('momo') })
+    act(() => { botMessagingView.setTranscript(null) })
+    expect(result.current).toMatchObject({ channel: 'home-momo', ownChat: false, transcript: false })
+  })
+
+  it('a refetch of the home channel keeps the own chat; leaving the page (or a reload) ends it', async () => {
+    const w = sharedWrap()
+    const { result } = renderHook(() => ({ home: useBotHomeStream('momo'), qc: useQueryClient() }), { wrapper: w })
+    await waitFor(() => expect(result.current.home.channel).toBe('home-momo'))
+    act(() => { botMessagingView.showOwnChat('momo', true) })
+    await act(async () => { await result.current.qc.refetchQueries() })
+    expect(result.current.home).toMatchObject({ channel: null, ownChat: true })
+    act(() => { botMessagingView.endVisit() })
+    expect(result.current.home).toMatchObject({ channel: 'home-momo', ownChat: false })
+  })
+
+  it('a click while the fallback chat stands in leaves the fallback as it is; Open then shows the channel', async () => {
+    vi.spyOn(botMessagingApi, 'openHome').mockRejectedValueOnce(new ApiError(503, 'starting', ''))
+    const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.error).not.toBeNull())
+    act(() => { botMessagingView.showOwnChat('momo', true) })
+    expect(result.current).toMatchObject({ channel: null, ownChat: false })
+    expect(result.current.error).not.toBeNull()
+  })
+
+  it('the header offers the Working transcript switch over the Bot\'s own chat too', () => {
+    expect(transcriptSwitchShown({ channel: null, ownChat: true })).toBe(true)
+    expect(transcriptSwitchShown({ channel: 'home-momo', ownChat: false })).toBe(true)
+    expect(transcriptSwitchShown({ channel: null, ownChat: false })).toBe(false)
+  })
+
+  it('puts New messages below in its own row above the composer, never over the rows', async () => {
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+    const pane = await screen.findByTestId('bot-messaging-messages')
+    await within(pane).findByText('Bump the version?')
+    // jsdom lays nothing out: make the pane read as scrolled up.
+    Object.defineProperty(pane, 'scrollHeight', { configurable: true, value: 1000 })
+    Object.defineProperty(pane, 'clientHeight', { configurable: true, value: 200 })
+    act(() => { fireEvent.scroll(pane) })
+    const pill = await screen.findByTestId('bot-messaging-new-below')
+    expect(screen.getByTestId('bot-home-composer-column')).toContainElement(pill)
+    expect(pane).not.toContainElement(pill)
+  })
+
   it('the reader\'s draft click shows the Bot\'s own chat; Back returns to the channel with both drafts kept', async () => {
     const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
     await waitFor(() => expect(result.current.channel).toBe('home-momo'))
     setBotMessagingDraft('home-momo', 'channel draft')
     writePaneDraft('member-momo', { text: 'private draft', files: [], pastes: [] })
-    act(() => { botMessagingView.showOwnChat('momo') })
+    act(() => { botMessagingView.showOwnChat('momo', true) })
     expect(result.current).toMatchObject({ channel: null, ownChat: true, transcript: false })
     act(() => { botMessagingView.backToMessages() })
     expect(result.current).toMatchObject({ channel: 'home-momo', ownChat: false })
@@ -391,7 +451,7 @@ describe('Bot home stream', () => {
   })
 
   it('moving to another Bot ends the own-chat view; arriving at one keeps it', () => {
-    act(() => { botMessagingView.showOwnChat('momo') })
+    act(() => { botMessagingView.showOwnChat('momo', true) })
     const page = renderHook(({ slug }) => { useOwnChatEndsOnBotSwitch(slug); return useBotMessagingView().ownChat }, { initialProps: { slug: undefined as string | undefined } })
     // Arriving at momo (a team inbox answer opens it): the view stays.
     page.rerender({ slug: 'momo' })
@@ -403,7 +463,7 @@ describe('Bot home stream', () => {
   it('the Working transcript switch takes the own chat\'s place', async () => {
     const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
     await waitFor(() => expect(result.current.channel).toBe('home-momo'))
-    act(() => { botMessagingView.showOwnChat('momo') })
+    act(() => { botMessagingView.showOwnChat('momo', true) })
     act(() => { botMessagingView.setTranscript('momo') })
     expect(result.current).toMatchObject({ channel: 'home-momo', ownChat: false, transcript: true })
   })

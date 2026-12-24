@@ -73,7 +73,7 @@ import { slotRowByKey } from '../../store/slotIndex'
 import { showsSubagentWork } from '../chat/sessionLane'
 import { CREW_GROUP_LABEL_KEY, isWakeOf } from '../../lib/crewWorkers'
 import { BotMessagingColumn } from './botMessaging/BotMessagingColumn'
-import { BotHomeOpenFailed, BotHomeStream, BotOwnChatBar, TranscriptReadOnlyBar, useBotHomeStream } from './botMessaging/BotHomeStream'
+import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, useBotHomeStream } from './botMessaging/BotHomeStream'
 import { botMessagingView, useOpenChannel, useOwnChatEndsOnBotSwitch } from './botMessaging/useBotMessaging'
 import { useMoveToBackgroundShortcut } from '../chat/backgroundTasks/moveAllToBackground'
 
@@ -922,7 +922,6 @@ export function MembersPageThreadColumn({
                 <div ref={betweenHeaderRef} className="flex flex-col">
                 {/* A failed home open (not a missing route): the Bot's own chat shows below, said here. */}
                 {(home.error || home.ready) && active && <BotHomeOpenFailed bot={active.slug} error={home.error} ready={home.ready} onRetry={home.retry} />}
-                {home.ownChat && <BotOwnChatBar />}
                 {/* The roster is folded into the switcher while a DM is open, so
                     every roster-only failure also needs a visible copy above the
                     thread. When the roster is pinned back on desktop its own copy

@@ -35,7 +35,7 @@ import { type MembersPageNavigation } from './useMembersPageNavigation'
 import { type MembersPageRosterSignals } from './useMembersPageRoster'
 import { BAR_STACK_FLOOR_REM, useBarStackCap } from './useBarStackCap'
 import { useBotMessagingSwitcherSlot } from './botMessaging/useBotMessaging'
-import { WorkingTranscriptMenuRow, WorkingTranscriptOpener, useBotHomeStream } from './botMessaging/BotHomeStream'
+import { OwnChatBackMenuRow, OwnChatBackOpener, WorkingTranscriptMenuRow, WorkingTranscriptOpener, transcriptSwitchShown, useBotHomeStream } from './botMessaging/BotHomeStream'
 
 interface MembersPageThreadHeaderProps {
   layout: MembersPageLayout
@@ -432,10 +432,10 @@ export function MembersPageThreadHeader({
         <BotLinkedChannels
           slotKey={confirmedSlot}
           inBar={headerInBar}
-          onOpenSearch={home.channel && !home.transcript ? undefined : onOpenSearch}
-          leadRow={home.channel ? <WorkingTranscriptMenuRow bot={active.slug} /> : null}
-          searchFallback={home.channel
-            ? <WorkingTranscriptOpener bot={active.slug} inBar={headerInBar} />
+          onOpenSearch={(home.channel && !home.transcript) || home.ownChat ? undefined : onOpenSearch}
+          leadRow={transcriptSwitchShown(home) ? <>{home.ownChat && <OwnChatBackMenuRow />}<WorkingTranscriptMenuRow bot={active.slug} /></> : null}
+          searchFallback={transcriptSwitchShown(home)
+            ? <>{home.ownChat && <OwnChatBackOpener inBar={headerInBar} />}<WorkingTranscriptOpener bot={active.slug} inBar={headerInBar} /></>
             : onOpenSearch && <SearchOpener inBar={headerInBar} onOpen={onOpenSearch} />}
         />
         {showOpener && <PanelOpener inBar={headerInBar} pressed={panelVisible} onToggle={togglePanel} />}

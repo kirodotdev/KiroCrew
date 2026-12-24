@@ -324,7 +324,7 @@ for (const theme of ['light', 'dark']) {
   const page = await newPage({ theme })
   await page.getByTestId('bot-home-stream').getByText('Bump the version and push.').waitFor()
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('capture:frame', { detail: { kind: 'dashboard-prompt', slot: 'member-radar', text: 'Summarize this week\'s open PRs' } })))
-  await page.getByTestId('bot-home-own-chat').waitFor()
+  await page.getByTestId('bot-home-own-chat-back').waitFor()
   const stream = await page.getByTestId('bot-home-stream').count()
   const box = page.getByTestId('member-thread-pane').locator('textarea').first()
   await box.waitFor()

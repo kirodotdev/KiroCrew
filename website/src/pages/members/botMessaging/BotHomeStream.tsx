@@ -11,7 +11,7 @@
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ScrollText } from 'lucide-react'
+import { MessagesSquare, ScrollText } from 'lucide-react'
 
 import { Btn } from '../../../components/ui'
 import Clickable from '../../../components/Clickable'
@@ -49,6 +49,13 @@ export function useBotHomeStream(bot: string): { channel: string | null; pending
   return { channel: home.id, pending: home.pending, transcript: !!home.id && transcript === bot, error: home.error, ready: false, ownChat: false, retry: home.retry }
 }
 
+/** Whether the page header offers the Working transcript switch: over the home
+ *  stream, and over the Bot's own chat shown for a draft (pressing it shows
+ *  that chat read only). */
+export function transcriptSwitchShown(home: { channel: string | null; ownChat: boolean }): boolean {
+  return !!home.channel || home.ownChat
+}
+
 /** The home channel could not be opened (not a missing route, for one the
  *  server is blocked by policy or not started yet): said above the Bot's own
  *  chat, which the page shows meanwhile, with a retry. Once it opens (*ready*),
@@ -78,20 +85,6 @@ export function BotHomeOpenFailed({ bot, error, ready, onRetry }: { bot: string;
       <HiddenWhileWaiting message={message}>
         <Btn onClick={onRetry} data-testid="bot-home-open-retry">{t('pages.botMessaging.retry')}</Btn>
       </HiddenWhileWaiting>
-    </div>
-  )
-}
-
-/** Above the Bot's own chat shown for a draft the reader's click put there:
- *  the way back to the home channel, whose own draft is untouched. */
-export function BotOwnChatBar() {
-  const { t } = useTranslation()
-  return (
-    <div className="flex items-center gap-2 px-4 pb-2" data-testid="bot-home-own-chat">
-      <Btn onClick={() => botMessagingView.backToMessages()} data-testid="bot-home-own-chat-back">
-        <ScrollText className="lucide-inline" aria-hidden="true" />
-        {t('pages.botMessaging.back_to_messages')}
-      </Btn>
     </div>
   )
 }
@@ -216,6 +209,36 @@ export function WorkingTranscriptMenuRow({ bot }: { bot: string }) {
     <DropdownMenuItem onSelect={() => botMessagingView.setTranscript(on ? null : bot)} data-testid="bot-home-transcript-menu-row">
       <ScrollText size={13} className="shrink-0 text-muted" aria-hidden="true" />
       <span className="flex-1">{t(on ? 'pages.botMessaging.back_to_messages' : 'pages.botMessaging.working_transcript')}</span>
+    </DropdownMenuItem>
+  )
+}
+
+/** In the header's top-right spot, beside the Working transcript switch, while
+ *  the Bot's own chat is shown for a draft: back to the home channel, whose
+ *  own draft is untouched (the chat keeps its draft). */
+export function OwnChatBackOpener({ inBar }: { inBar: boolean }) {
+  const { t } = useTranslation()
+  return (
+    <HeaderControl
+      inBar={inBar}
+      chipClassName="glass-hover flex items-center justify-center gap-1.5 h-8 min-w-8 px-2 sm:px-3 rounded-full shrink-0 text-[12.5px] text-text cursor-pointer"
+      barClassName="mc-touch-hit p-2 rounded-md shrink-0 text-text hover:text-text-strong hover:bg-bg-hover cursor-pointer bg-transparent border-none"
+      onClick={() => botMessagingView.backToMessages()}
+      data-testid="bot-home-own-chat-back"
+    >
+      <MessagesSquare size={inBar ? 18 : 14} aria-hidden="true" />
+      <span className={inBar ? 'sr-only' : 'sr-only sm:not-sr-only'}>{t('pages.botMessaging.back_to_messages')}</span>
+    </HeaderControl>
+  )
+}
+
+/** The same as a menu row, for a header that holds a linked channel's chip. */
+export function OwnChatBackMenuRow() {
+  const { t } = useTranslation()
+  return (
+    <DropdownMenuItem onSelect={() => botMessagingView.backToMessages()} data-testid="bot-home-own-chat-back-menu-row">
+      <MessagesSquare size={13} className="shrink-0 text-muted" aria-hidden="true" />
+      <span className="flex-1">{t('pages.botMessaging.back_to_messages')}</span>
     </DropdownMenuItem>
   )
 }

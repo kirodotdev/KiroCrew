@@ -12,6 +12,6 @@ import { botMessagingView } from './botMessaging/useBotMessaging'
 export function stageDashboardDraft(slot: string, bot: string, text: string, keep: boolean): void {
   if (keep) appendPaneDraftReply(slot, text)
   else suggestPaneDraft(slot, text)
-  botMessagingView.showOwnChat(bot)
-  revealComposer()
+  // Only for the Bot still on screen: a late refusal leaves its draft and moves nothing.
+  if (botMessagingView.showOwnChat(bot)) revealComposer()
 }
