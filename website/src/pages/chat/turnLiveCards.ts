@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 
 import { useAppDispatch, useAppSelector, type RootState } from '../../store'
 import { forgetDrivenRuns, isActiveSubagent } from '../../store/chatSlice'
-import { hasTurnPicture } from '../../hooks/useComputerUseFrame'
+import { hasTurnPicture, runTurnKey } from '../../hooks/useComputerUseFrame'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import type { ChatMessage, SubagentActivity } from '../../types'
 import type { DrivingRun } from '../../types/drivingRun'
@@ -70,6 +70,13 @@ const sameRun = (a: DrivingRun, b: DrivingRun) =>
 const sameRuns = (a: readonly DrivingRun[], b: readonly DrivingRun[]) =>
   a.length === b.length && a.every((run, i) => sameRun(run, b[i]))
 
+/** The runs of chat `slot` that left its list. An own key alone: a chat may have the name of
+ *  an Object method. */
+const dismissedRuns = (s: RootState, slot: string) => {
+  const all = s.chat.drivenRuns
+  return all && Object.hasOwn(all, slot) ? all[slot] : undefined
+}
+
 /** `useDrivingRuns` over a state in hand. */
 export function drivingRuns(s: RootState, slot: string | null | undefined): readonly DrivingRun[] {
   if (!slot) return NO_RUNS
@@ -80,7 +87,7 @@ export function drivingRuns(s: RootState, slot: string | null | undefined): read
   const runs = [
     ...Object.values(held).flatMap(a => drove(a, isActiveSubagent(a))),
     // Dismissed from the list, or no longer known to the gateway: ended, and still shown.
-    ...Object.values(s.chat.drivenRuns?.[slot] ?? {}).flatMap(a => (held[a.id]?.computerUse ? [] : drove(a, false))),
+    ...Object.values(dismissedRuns(s, slot) ?? {}).flatMap(a => (held[a.id]?.computerUse ? [] : drove(a, false))),
   ]
   return runs.length ? runs.sort((a, b) => a.started - b.started || a.since - b.since || (a.id < b.id ? -1 : 1)) : NO_RUNS
 }
@@ -98,7 +105,7 @@ export function useDrivingRuns(slot: string | null | undefined): readonly Drivin
  */
 export function useForgetGoneRuns(slot: string | null | undefined, runs: readonly DrivingRun[], rows: readonly ChatMessage[]): void {
   const dispatch = useAppDispatch()
-  const dismissed = useAppSelector(useCallback((s: RootState) => (slot ? s.chat.drivenRuns?.[slot] : undefined), [slot]))
+  const dismissed = useAppSelector(useCallback((s: RootState) => (slot ? dismissedRuns(s, slot) : undefined), [slot]))
   const newest = rows.at(-1)
   useEffect(() => {
     if (!slot || !dismissed) return
@@ -110,7 +117,7 @@ export function useForgetGoneRuns(slot: string | null | undefined, runs: readonl
 }
 
 /** What a sub-agent's card keeps its picture under. */
-export const runAnchor = (run: Pick<DrivingRun, 'id'>): string => `run:${run.id}`
+export const runAnchor = (run: Pick<DrivingRun, 'id'>): string => runTurnKey(run.id)
 
 const singles = (item: DisplayItem): ChatMessage[] =>
   item.kind === 'turn' ? item.items.flatMap(it => (it.kind === 'single' ? [it.msg] : [])) : item.kind === 'single' ? [item.msg] : []
