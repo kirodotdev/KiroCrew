@@ -1289,6 +1289,7 @@
         "pods_heading": "This app also reaches your pods",
         "pods_desc": "It reads a pod's API and writes its chats as you, so an agent drives them, YOLO included. API calls never see the pod's credential; opening one gives you a sign-in link. Only local pods running the checkout it names.",
         "pods_lifecycle_desc": "On a Linux host without systemd it can also start, restart and delete a pod for a checkout it names, list pods, and read their status and logs.",
+        "pods_lifecycle_files": "The pod runs the code in that checkout outside the sandbox, so that code can read and change your files.",
         "pull_requests_heading": "This app also reads your pull requests",
         "pull_requests_desc": "It can read any pull request your GitHub, GitLab or other code site sign-in can see, with its checks and review comments. It cannot change a pull request, never sees your sign-in, and every read is audited.",
         "hosts_heading": "This app also launches machines in your AWS account",
