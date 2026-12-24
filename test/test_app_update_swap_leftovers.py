@@ -254,6 +254,24 @@ def test_without_a_record_the_marker_stays_while_anything_is_set_aside(
     assert token.exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_without_a_record_a_staging_folder_that_cannot_be_inspected_keeps_the_marker(
+    app_home, tmp_path, dead
+):
+    """A staging folder read as empty must not let the sweep drop the recovery marker."""
+    _install(tmp_path)
+    dead.add(PID)
+    retired, token = _leftovers(PID)
+    staging = retired.parent
+    (manager.app_dir(NAME) / "installed.json").unlink()
+    elsewhere = tmp_path / "empty-staging"
+    elsewhere.mkdir()
+    manager._remove_any_shape(staging)
+    staging.symlink_to(elsewhere, target_is_directory=True)
+    assert manager.sweep_completed_swap_leftovers(NAME) is False
+    assert token.exists()
+
+
 def test_without_a_record_a_dead_marker_with_nothing_aside_goes(app_home, tmp_path, dead):
     """An uninstall after the kill: the marker alone would keep the name mid-update."""
     _install(tmp_path)

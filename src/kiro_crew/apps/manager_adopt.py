@@ -102,18 +102,26 @@ _LEFTOVER_STEM_RE = re.compile(r"(\d+)-[0-9a-f]{8}")
 
 
 def _retired_trees(
-    name: str, phases: tuple[str, ...] = UPDATE_TREE_PHASES, *, legacy: bool = False
+    name: str,
+    phases: tuple[str, ...] = UPDATE_TREE_PHASES,
+    *,
+    legacy: bool = False,
+    strict: bool = False,
 ) -> list[Path]:
     """*name*'s update sibling trees in *phases*: a phase prefix, then exactly a generated stem.
 
     A bare prefix match would also take another app's sidecars when that app's
     name is *name* plus ``-update-old-<digits>``. *legacy* looks beside the app
     directory instead, where a version before the sealed staging folder left them.
+    With *strict*, a folder that cannot be inspected (a link at the staging name, a
+    listing error other than absence) raises ``OSError`` instead of reading as empty.
     """
     parent = app_dir(name).parent
     if not legacy:
         parent = parent / UPDATE_STAGING_DIRNAME
         if is_link_or_junction(parent):
+            if strict:
+                raise OSError(f"{parent} is a link: not inspected")
             return []  # a link at the gateway's name is not ours to list or sweep
     prefixes = [_update_tree_prefix(name, phase) for phase in phases]
     try:
@@ -123,7 +131,11 @@ def _retired_trees(
             for prefix in prefixes
             if p.name.startswith(prefix) and _LEFTOVER_STEM_RE.fullmatch(p.name[len(prefix) :])
         )
+    except FileNotFoundError:
+        return []
     except OSError:
+        if strict:
+            raise
         return []
 
 
@@ -310,8 +322,8 @@ def _sweep_dead_leftovers(name: str) -> bool:
     if _read_installed(name) is None:
         set_aside = (dest.parent / f".{name}-data-tmp", dest.parent / f".{name}-secret-tmp")
         if (
-            _retired_trees(name, ("out", "old"))
-            or _retired_trees(name, ("out", "old"), legacy=True)
+            _retired_trees(name, ("out", "old"), strict=True)
+            or _retired_trees(name, ("out", "old"), legacy=True, strict=True)
             or any(map(os.path.lexists, set_aside))
         ):
             return False
