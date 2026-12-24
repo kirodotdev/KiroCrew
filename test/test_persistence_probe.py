@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import errno
 import os
+import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -40,6 +42,7 @@ class TestProbeFilePersistence:
             raise OSError(errno.ENOSYS, "Function not implemented")
 
         monkeypatch.setattr(platform_compat.tempfile, "mkstemp", _enosys)
+        monkeypatch.setattr("kiro_crew.atomic_write._mkstemp_by_name", _enosys)
         msg = probe_file_persistence(tmp_path)
         assert msg is not None
         assert "cannot create files in" in msg
@@ -83,6 +86,7 @@ class TestProbeFilePersistence:
             raise OSError(errno.EACCES, "Permission denied")
 
         monkeypatch.setattr(platform_compat.tempfile, "mkstemp", _eacces)
+        monkeypatch.setattr("kiro_crew.atomic_write._mkstemp_by_name", _eacces)
         msg = probe_file_persistence(tmp_path)
         assert msg is not None
         assert "cannot create files in" in msg
@@ -184,6 +188,57 @@ class TestProbeFilePersistence:
         assert probe_file_persistence(tmp_path) is None
         assert len(calls) == 1
         assert ".persistence-probe-" in calls[0][0]
+
+    def test_windows_refused_create_fails_after_one_attempt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew import atomic_write
+
+        tried: list[str] = []
+
+        class _OsRefusingOpen(types.ModuleType):
+            def __init__(self) -> None:
+                super().__init__("os")
+
+            def open(self, name: str, *args: object, **kwargs: object) -> int:
+                tried.append(name)
+                raise PermissionError(errno.EACCES, "Access is denied")
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(os, name)
+
+        def _no_mkstemp(*args: object, **kwargs: object) -> tuple[int, str]:
+            raise AssertionError("tempfile.mkstemp spins on a refused create on Windows")
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(platform_compat.tempfile, "mkstemp", _no_mkstemp)
+        monkeypatch.setattr(atomic_write, "os", _OsRefusingOpen())
+        msg = probe_file_persistence(tmp_path)
+        assert msg is not None
+        assert msg.startswith(f"cannot create files in {tmp_path}")
+        assert len(tried) == 1
+        assert list(tmp_path.iterdir()) == []
+
+    def test_windows_probe_file_keeps_its_prefix(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew import atomic_write
+
+        created: list[str] = []
+        real = atomic_write._mkstemp_by_name
+
+        def _spy(directory: str, prefix: str = "tmp") -> tuple[int, str]:
+            fd, name = real(directory, prefix=prefix)
+            created.append(name)
+            return fd, name
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(atomic_write, "_mkstemp_by_name", _spy)
+        assert probe_file_persistence(tmp_path) is None
+        assert len(created) == 1
+        assert Path(created[0]).parent == tmp_path
+        assert Path(created[0]).name.startswith(".persistence-probe-")
+        assert list(tmp_path.iterdir()) == []
 
     def test_uncreatable_directory_reports_create_step(self, tmp_path: Path) -> None:
         if os.name != "posix" or os.geteuid() == 0:

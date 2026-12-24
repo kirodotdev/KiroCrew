@@ -432,8 +432,8 @@ def _mkstemp_at(dir_fd: int) -> tuple[int, str]:
 _MKSTEMP_NAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
 
 
-def _mkstemp_by_name(directory: str) -> tuple[int, str]:
-    """``tempfile.mkstemp(dir=directory, suffix=".tmp")`` with a bounded retry.
+def _mkstemp_by_name(directory: str, prefix: str = "tmp") -> tuple[int, str]:
+    """``tempfile.mkstemp(dir=directory, prefix=prefix, suffix=".tmp")`` with a bounded retry.
 
     Windows only. CPython 3.12's mkstemp retries a ``PermissionError`` there
     whenever ``os.access(dir, os.W_OK)`` is true, up to ``os.TMP_MAX`` (2**31 - 1)
@@ -447,7 +447,7 @@ def _mkstemp_by_name(directory: str) -> tuple[int, str]:
     directory = os.path.abspath(directory)
     for _ in range(_PINNED_TMP_MAX_ATTEMPTS):
         token = "".join(secrets.choice(_MKSTEMP_NAME_CHARS) for _ in range(8))
-        name = os.path.join(directory, f"tmp{token}.tmp")
+        name = os.path.join(directory, f"{prefix}{token}.tmp")
         try:
             fd = os.open(name, flags, 0o600)
         except FileExistsError:
