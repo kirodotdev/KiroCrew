@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from unittest import mock
@@ -18,8 +19,10 @@ from kiro_crew.apps.builtins.auto_improvement.backend.clone_setup import (
 )
 from kiro_crew.platform_compat import rmtree_force
 
+_SEEDED_TEMPLATE: Path | None = None
 
-def _seeded_bare(tmp_path: Path) -> Path:
+
+def _build_seeded_bare(tmp_path: Path) -> Path:
     bare = tmp_path / "remote.git"
     subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, cwd=tmp_path)
     seed = tmp_path / "seed"
@@ -52,6 +55,28 @@ def _seeded_bare(tmp_path: Path) -> Path:
         check=True,
         cwd=tmp_path,
     )
+    return bare
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _seeded_template(tmp_path_factory: pytest.TempPathFactory):
+    """Build the seeded bare remote once per module and worker.
+
+    Seeding takes six git commands, and the clone and push each start more git processes
+    under them. With that per test, this file ran a few hundred git processes, and on a
+    Windows shard near its memory ceiling one of them would fail to start (0xC0000142,
+    0xC000012D) or hang (#58312). A file copy needs no new process.
+    """
+    global _SEEDED_TEMPLATE
+    _SEEDED_TEMPLATE = _build_seeded_bare(tmp_path_factory.mktemp("seeded-template"))
+    yield
+    _SEEDED_TEMPLATE = None
+
+
+def _seeded_bare(tmp_path: Path) -> Path:
+    assert _SEEDED_TEMPLATE is not None, "the module fixture did not build the template"
+    bare = tmp_path / "remote.git"
+    shutil.copytree(_SEEDED_TEMPLATE, bare)
     return bare
 
 
@@ -605,3 +630,20 @@ def test_a_local_branch_named_origin_main_does_not_rename_the_offered_branches(
     )
 
     assert clone_setup.list_clone_branches(clone) == (["origin/main", "main"], "")
+
+
+def test_seeding_a_remote_starts_no_git_process(tmp_path: Path) -> None:
+    """Each test copies the module's template; it does not rebuild it with git (#58312)."""
+    with (
+        mock.patch.object(subprocess, "run", side_effect=AssertionError("git run")),
+        mock.patch.object(subprocess, "Popen", side_effect=AssertionError("git started")),
+    ):
+        bare = _seeded_bare(tmp_path)
+
+    head = subprocess.run(
+        ["git", "--git-dir", str(bare), "rev-parse", "--verify", "refs/heads/main"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert head.stdout.strip()
