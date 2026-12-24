@@ -66,9 +66,9 @@ def read(conv_log: ConversationLog, key: str, *, chained: bool = True) -> Restor
 
     The two describe one state of the chat, whatever rotation runs meanwhile.
     """
-    files = tab_files(conv_log, key)
+    files, chain = tab_chain(conv_log, key)
+    keys = chain if chained else [key]
     reader = conv_log.read_messages_chained if chained else conv_log.read_messages
-    keys = (conv_log.chained_keys(key) if chained else None) or [key]
     if len(keys) == 1:
         rows, counts = with_archived(conv_log, keys, lambda: reader(key))
         if counts is not None:
@@ -109,15 +109,21 @@ def tab_files(conv_log: ConversationLog, key: str) -> TabFiles:
 
     One deleted before is ``False``: the rows read now never had its own.
     """
+    return tab_chain(conv_log, key)[0]
+
+
+def tab_chain(conv_log: ConversationLog, key: str) -> tuple[TabFiles, list[str]]:
+    """:func:`tab_files`, and the keys of the chain it read them from (never empty)."""
     # Watched before anything is read, so no delete from here on is missed.
     tab_id = str(conv_log.get_metadata(key).get("tab_id") or "")
     deletes = conv_log.watch_tab(tab_id) if tab_id else None
-    files = TabFiles(dict.fromkeys(conv_log.deleted_tab_files(key), False))
+    files = TabFiles(dict.fromkeys(set(deletes or ()), False))
     files.deletes = deletes
-    for one in conv_log.chained_keys(key) or [key]:
+    keys = conv_log.chained_keys(key) or [key]
+    for one in keys:
         if (created := _created_at(conv_log, one)) or conv_log._path(one).exists():
             files[one, created] = True
-    return files
+    return files, keys
 
 
 def _created_at(conv_log: ConversationLog, key: str) -> str:

@@ -138,8 +138,7 @@ def read_window_tail(conv_log: ConversationLog, key: str, window: int) -> Window
     how many archived rows come before it, or some come between its files' live rows.
     """
     try:
-        keys = conv_log.chained_keys(key) or [key]
-        files = restored_rows.tab_files(conv_log, key)
+        files, keys = restored_rows.tab_chain(conv_log, key)
         page, counts = restored_rows.with_archived(
             conv_log, keys, lambda: conv_log.read_messages_chained_page(key, limit=window)
         )
