@@ -718,11 +718,11 @@ async def _load_external_registries() -> list[dict[str, Any]]:
         from kiro_crew.apps.installed_app_tips import refresh_installed_tips
 
         # Two bounded batches per fresh registry, all run together so the
-        # listing waits at most the longer batch budget (plus its cancellation
-        # cleanup), however many registries were fresh: the owner-tier
+        # listing waits for the slower of them (the prewarm at most its listing
+        # wait), however many registries were fresh: the owner-tier
         # prewarm, and for an index-tier registry, which has no prewarm, the
         # branch tips of the apps installed from its versionless rows. Each
-        # returns at once for the other tier. Both finish before the caller
+        # returns at once for the other tier. The tips finish before the caller
         # resolves the rows, so a tip read here is what the row's ``version``
         # and ``update_status`` report. A failing batch is logged and never
         # fails the listing: the rows are already in hand.
