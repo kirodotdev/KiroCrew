@@ -319,7 +319,7 @@ class TestTheApplyAndRollbackRoutesOverHttp:
         _page_store(monkeypatch)
         order: list[str] = []
 
-        async def sync(_state, _slug, _crew):
+        async def sync(_state, _slug, _crew, **_kw):
             order.append("sync")
             return {}
 

@@ -1338,16 +1338,21 @@ def _dashboard_block(slug: str) -> str:
     return dashboard_agentic.turn_block(slug)
 
 
-async def _sync_refresh(state: Any, slug: str, crew_name: str) -> dict[str, Any]:
+async def _sync_refresh(
+    state: Any, slug: str, crew_name: str, *, held: bool = False
+) -> dict[str, Any]:
     """Make the page's refresh jobs match the version now in force; never raises.
 
     The page is already live when this runs, so a failure is said in the reply
-    (``{"error": ...}``) rather than undoing the apply.
+    (``{"error": ...}``) rather than undoing the apply. *held*: the caller holds
+    ``page_refresh.transition(slug)`` around its commit and this sync.
     """
     from kiro_crew.dashboard import page_refresh
 
     try:
-        return await page_refresh.sync(getattr(state, "crons", None), slug, crew_name, crew_name)
+        return await page_refresh.sync(
+            getattr(state, "crons", None), slug, crew_name, crew_name, held=held
+        )
     except Exception as exc:
         logger.warning("dashboard: %s's refresh jobs could not be synced", slug, exc_info=True)
         return {"error": f"the page is live, but its refresh scripts were not scheduled: {exc}"}
@@ -1392,20 +1397,24 @@ async def api_dashboard_apply(request: web.Request) -> web.Response:
             return instance_store.adopt(slug, template_id.strip(), session_id=session_id)
         return _apply_own_package(slug, crew_name, slot)
 
-    try:
-        record = await asyncio.to_thread(_apply)
-    except ArtifactValidationError as exc:
-        # The saved package fails the store's own gate, or its binding
-        # cannot be resolved to one package. The sentence names what to fix.
-        return web.json_response({"error": str(exc), "code": "invalid_package"}, status=400)
-    except Exception as exc:
-        return _instance_refusal(exc)
-    # Tell an open dashboard its page changed, the same one-key frame the agentic
-    # write broadcasts. The tab refetches the page; this carries the slug only.
-    state: DashboardState = request.app["state"]
-    # After the sync: an open tab refetches on the frame, and finds the new page's
-    # script files already written.
-    refresh = await _sync_refresh(state, slug, crew_name)
+    from kiro_crew.dashboard import page_refresh
+
+    # Commit and sync under one lock, so this reply counts this version's scripts.
+    async with page_refresh.transition(slug):
+        try:
+            record = await asyncio.to_thread(_apply)
+        except ArtifactValidationError as exc:
+            # The saved package fails the store's own gate, or its binding
+            # cannot be resolved to one package. The sentence names what to fix.
+            return web.json_response({"error": str(exc), "code": "invalid_package"}, status=400)
+        except Exception as exc:
+            return _instance_refusal(exc)
+        # Tell an open dashboard its page changed, the same one-key frame the agentic
+        # write broadcasts. The tab refetches the page; this carries the slug only.
+        state: DashboardState = request.app["state"]
+        # After the sync: an open tab refetches on the frame, and finds the new page's
+        # script files already written.
+        refresh = await _sync_refresh(state, slug, crew_name, held=True)
     _broadcast_changed(state, "dashboard_instance_changed", slug, crew_name, slot)
     return web.json_response(
         {
@@ -1450,14 +1459,18 @@ async def api_dashboard_rollback(request: web.Request) -> web.Response:
     def _rollback() -> Any:
         return instance_store.rollback(slug, to_version, session_id=_history_session(slot))
 
-    try:
-        record = await asyncio.to_thread(_rollback)
-    except Exception as exc:
-        return _instance_refusal(exc)
-    state: DashboardState = request.app["state"]
-    # After the sync: an open tab refetches on the frame, and finds the new page's
-    # script files already written.
-    refresh = await _sync_refresh(state, slug, crew_name)
+    from kiro_crew.dashboard import page_refresh
+
+    # Commit and sync under one lock, so this reply counts this version's scripts.
+    async with page_refresh.transition(slug):
+        try:
+            record = await asyncio.to_thread(_rollback)
+        except Exception as exc:
+            return _instance_refusal(exc)
+        state: DashboardState = request.app["state"]
+        # After the sync: an open tab refetches on the frame, and finds the new page's
+        # script files already written.
+        refresh = await _sync_refresh(state, slug, crew_name, held=True)
     _broadcast_changed(state, "dashboard_instance_changed", slug, crew_name, slot)
     return web.json_response(
         {

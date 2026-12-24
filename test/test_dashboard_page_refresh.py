@@ -765,6 +765,38 @@ def test_a_repaired_job_a_new_type_replaces_is_not_also_counted_as_waiting(
     assert counts.get("turned_off", 0) + counts["added"] == len(store.jobs) == 1
 
 
+def test_a_change_committed_inside_a_transition_waits_for_its_own_sync(
+    monkeypatch, tmp_path
+) -> None:
+    """An apply holds the Bot's lock across its commit and sync, so a rollback that
+    commits meanwhile is synced, and counted, under the rollback's own reply."""
+    store = _Store()
+    current = {"v": 3}
+    entries = {3: [], 4: [{"type": "ci", "every_min": 10, "script": _SRC}]}
+    monkeypatch.setattr(
+        page_refresh, "applied_refresh", lambda _slug: (current["v"], entries[current["v"]])
+    )
+    monkeypatch.setattr(
+        page_refresh, "scripts_dir", lambda slug: tmp_path / "crons" / "dashboard-refresh" / slug
+    )
+
+    async def apply() -> dict:
+        async with page_refresh.transition("ada-bot"):
+            await asyncio.sleep(0)  # the rollback below tries to commit here
+            return await page_refresh.sync(store, "ada-bot", "ada", held=True)
+
+    async def rollback() -> dict:
+        async with page_refresh.transition("ada-bot"):
+            current["v"] = 4
+            return await page_refresh.sync(store, "ada-bot", "ada", held=True)
+
+    async def both() -> list[dict]:
+        return list(await asyncio.gather(apply(), rollback()))
+
+    applied, rolled = asyncio.run(both())
+    assert applied["added"] == 0 and rolled["added"] == 1
+
+
 def test_an_apply_that_turns_a_swapped_job_off_says_it_waits(monkeypatch, tmp_path) -> None:
     from kiro_crew import mcp_panel
 

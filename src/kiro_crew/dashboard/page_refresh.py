@@ -658,13 +658,36 @@ def _names_a_bot(slug: str, member: str) -> bool:
     return True
 
 
-async def sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str, int]:
-    """:func:`_sync` under Bot *slug*'s lock. A page that names no Bot (a root session's
-    own page) has no refresh scripts, so there is nothing to reconcile."""
+def _lock(slug: str) -> asyncio.Lock:
+    locks = _SYNC_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    return locks.setdefault(slug, asyncio.Lock())
+
+
+@contextlib.asynccontextmanager
+async def transition(slug: str) -> Any:
+    """Hold Bot *slug*'s sync lock across a page change AND its ``sync(held=True)``, so
+    the reply's counts describe the version that caller committed: with the lock taken
+    only for the sync, a later change committed between the two would be installed,
+    and counted, under the earlier caller's reply.
+
+    shortcut: in-process only; a change committed by another process between the two
+    steps still lands in this reply. Upgrade if a second writer of pages appears.
+    """
+    async with _lock(slug):
+        yield
+
+
+async def sync(
+    crons: Any, slug: str, member: str, label: str = "", *, held: bool = False
+) -> dict[str, int]:
+    """:func:`_sync` under Bot *slug*'s lock (*held*: the caller holds it through
+    :func:`transition`). A page that names no Bot (a root session's own page) has no
+    refresh scripts, so there is nothing to reconcile."""
     if not _names_a_bot(slug, member):
         return {"kept": 0, "added": 0, "removed": 0}
-    locks = _SYNC_LOCKS.setdefault(asyncio.get_running_loop(), {})
-    async with locks.setdefault(slug, asyncio.Lock()):
+    if held:
+        return await _sync(crons, slug, member, label)
+    async with _lock(slug):
         return await _sync(crons, slug, member, label)
 
 
@@ -856,9 +879,8 @@ async def sync_all(crons: Any) -> None:
 async def _remove_stray(crons: Any, stray: dict[str, list[Any]]) -> None:
     """Remove the jobs and files of the Bots in *stray*, each under the lock `sync`
     takes and decided again there: a Bot made since the snapshot keeps its jobs."""
-    locks = _SYNC_LOCKS.setdefault(asyncio.get_running_loop(), {})
     for slug, slug_jobs in stray.items():
-        async with locks.setdefault(slug, asyncio.Lock()):
+        async with _lock(slug):
             claimed, _bots, sure = await asyncio.to_thread(_roster)
             if not sure or slug in claimed:
                 continue
