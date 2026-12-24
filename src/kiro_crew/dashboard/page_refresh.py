@@ -827,7 +827,7 @@ def _roster() -> tuple[set[str], dict[str, str], bool]:
     jobs are kept. *sure* is ``False`` when the roster cannot be read as a whole, may
     miss a crew, or reads empty: then nothing is pruned.
     """
-    from kiro_crew.dashboard.handlers.members_access import _member_name_is_addressable
+    from kiro_crew.dashboard.handlers.members import _member_name_is_addressable
     from kiro_crew.member_roster import roster_slugs
 
     roster = roster_slugs()
