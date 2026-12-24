@@ -65,7 +65,6 @@ from kiro_crew.security.credential_sources import CredentialEvidence
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
     from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
-    from kiro_crew.shared_crew.turn_sender import Senders
     from kiro_crew.subagent import SubagentDelivery
 
 logger = logging.getLogger("kiro_crew.dashboard.state")
@@ -1036,7 +1035,7 @@ def queue_append(
     directive_user_origin: bool = False,
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
-    directive_teammate_origin: Senders = (),
+    directive_teammate_origin: tuple[str, ...] = (),
     source_channels: tuple[str, ...] = (),
 ) -> str:
     return self._queue_repository.queue_append(
@@ -1068,7 +1067,7 @@ def queue_insert(
     directive_user_origin: bool = False,
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
-    directive_teammate_origin: Senders = (),
+    directive_teammate_origin: tuple[str, ...] = (),
     source_channels: tuple[str, ...] = (),
 ) -> str:
     return self._queue_repository.queue_insert(
@@ -1124,7 +1123,7 @@ def queue_edit_by_id(
     directive_user_origin: bool = False,
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
-    directive_teammate_origin: Senders = (),
+    directive_teammate_origin: tuple[str, ...] = (),
 ) -> bool:
     return self._queue_repository.queue_edit_by_id(
         self,

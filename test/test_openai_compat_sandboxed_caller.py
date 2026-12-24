@@ -19,7 +19,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app as _chat_app
 from chat_test_helpers import _make_state
-from teammate_caller import publish_relay_teammate
+from teammate_caller import RELAY_TEAMMATE, publish_relay_teammate
 
 from kiro_crew.dashboard import openai_compat
 from kiro_crew.dashboard import sandboxed_internal_caller as sic
@@ -167,7 +167,8 @@ async def test_a_teammates_request_carries_the_teammate_mark_into_their_session(
     seen, status, _ = await _complete(state, _app(state, mode="teammate"), {})
     assert status == 200
     assert seen["_directive_owner_origin"] is False
-    assert seen["_directive_teammate_origin"] is True
+    # Who sent it rides with the mark (``turn_sender.Senders``).
+    assert seen["_directive_teammate_origin"] == (f"kiro:{RELAY_TEAMMATE}",)
     assert opener_is_outside(SimpleNamespace(slot=slot, **seen)) is False
 
 
