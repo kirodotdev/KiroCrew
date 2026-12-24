@@ -18,7 +18,8 @@ by store into the ``portability_bot_*`` units, and this module runs them in orde
    ones that are free, on a destination that kept its own config, unless the locked
    write judges no Bot (``portability_bot_roster.merge_roster``), when it skips them all.
    A Replace keeps a live ``config.json`` unless the settings are picked, so one that
-   kept it runs the same step right after the replace (:func:`replace_roster_step`).
+   kept it over the archive's runs the same step right after the replace
+   (:func:`replace_roster_step`).
 4. :func:`prepare_bots` loads the destination config once, derives each imported
    Bot's DM-thread slot from it, and judges each Bot's binding with the rebuild's
    own ladder (``portability_bot_bindings.binding_ladder``);
@@ -120,24 +121,29 @@ class RosterStep:
     the whole config (a Replace that installed ``config.json``, or a Merge into an
     install that had none), and in a Replace whose archive holds no ``config.json``
     once the vetting ran: the archive carried none, or the vetting refused the file
-    and deleted it before the replace. This install's file then stays and no roster
-    step runs. Otherwise the step decided the roster Bot by Bot (:attr:`added`).
+    and deleted it before the replace. This install's ``config.json`` then stays as it
+    is, or absent when it has none, and no roster step runs. Otherwise the step decided
+    the roster Bot by Bot (:attr:`added`).
     ``kept`` names the archive Bots the step kept as already here (also in
     ``names``; none when its locked write judged no Bot); their roster part is
-    ``kept`` once :func:`prepare_bots` resolves them (else ``store_not_owned`` or
-    ``unreadable_record``). ``slugs`` holds the archive slug of
-    each skipped Bot. ``replaced`` says the step ran in a Replace that kept this
-    install's ``config.json`` (:func:`replace_roster_step`): the replace put the
-    archive's named stores in place of this install's, so :func:`prepare_bots` also
-    reports each Bot this install keeps whose store is not its own. ``way_out`` names
-    the Bots such a step skipped that a Replace with the settings picked brings
-    (:func:`_way_out`).
+    ``kept`` once :func:`prepare_bots` resolves them (else ``store_not_owned``,
+    ``store_not_carried`` or ``unreadable_record``). ``slugs`` holds the archive slug of
+    each skipped Bot. ``held`` names the archive Bots for whose name the step's scan
+    gave an answer (``RosterMerge.held``). It is empty when the step has no scan
+    result: no ``names`` are set, or every Bot was skipped ``config_rejected`` with
+    none judged (:func:`_rejected_step`). ``replaced`` says the step ran in a Replace
+    that kept this install's ``config.json`` (:func:`replace_roster_step`): when the
+    archive carries named stores, the replace put them in place of this install's, so
+    :func:`prepare_bots` also reports each Bot this install keeps whose store is not
+    its own. ``way_out`` names the Bots such a step skipped whose line names the way
+    out, a Replace with the settings picked (:func:`_way_out`).
     """
 
     names: list[str] | None = None
     skipped: list[PartOutcome] = field(default_factory=list)
     slugs: dict[str, str] = field(default_factory=dict)
     kept: list[str] = field(default_factory=list)
+    held: frozenset[str] = frozenset()
     replaced: bool = False
     way_out: frozenset[str] = frozenset()
 
@@ -148,10 +154,11 @@ class RosterStep:
         Then :func:`prepare_bots` sets ``PreparedBots.roster_status``, the roster status
         of a Bot no roster row names, to ``added``, not ``imported``; a kept Bot that
         :func:`portability_bot_roster.imported_bots` resolves has its own ``kept`` row,
-        one it cannot resolve a ``store_not_owned`` or ``unreadable_record`` one. It is set
-        in a Merge or a Replace that kept this install's ``config.json``, and in a Merge
-        whose archive config did not install (:func:`_rejected_step`: no name, every Bot
-        ``config_rejected``).
+        one it cannot resolve a ``store_not_owned``, ``store_not_carried`` or
+        ``unreadable_record`` one. It is set
+        in a Merge that kept this install's ``config.json``, in a Replace that kept it
+        over the archive's, and in a Merge whose archive config did not install
+        (:func:`_rejected_step`: no name, every Bot ``config_rejected``).
         """
         return self.names is not None
 
@@ -232,11 +239,12 @@ class PreparedBots:
     it; the import's template warning does not count those files as installed.
     ``moved_stores`` maps each Bot this install keeps whose store folder a Replace
     moved aside (:func:`_moved_stores`) to the place that folder is kept at
-    (:func:`_backup_place`). ``way_out`` names the archive Bots that a Replace with the
-    settings picked brings (``RosterStep.way_out``): those the roster step of a Replace
-    that kept this install's ``config.json`` skipped for a reason other than
-    ``config_rejected``, whose archive entry names the default store, no store, or a
-    store the replace installed. Their line says so.
+    (:func:`_backup_place`). ``way_out`` names the archive Bots whose line names the
+    way out, a Replace with the settings picked (``RosterStep.way_out``): those the
+    roster step of a Replace that kept this install's ``config.json`` skipped for a
+    reason other than ``config_rejected``, for whose name the step's scan gave no
+    answer, and whose archive entry names the default store, no store, or a store the
+    replace installed.
     """
 
     bots: list[ImportedBot] = field(default_factory=list)
@@ -394,8 +402,9 @@ def _moved_stores(mc: Path, config: Any, pre: PreImport) -> dict[str, str]:
     A Bot counts when the installed *config* still holds it as the same Bot on the
     store it was on before the import (``PreImport.destination``), that store had a
     folder then (``PreImport.stores_here``) and nothing is at its path now. No step
-    but a Replace takes a store folder away: it saves ``memory_stores/`` to a rollback
-    folder, clears it and refills it from the archive. A store with no folder before
+    but a Replace takes away a store folder that was here before the import: when the
+    archive carries named stores, it saves ``memory_stores/`` to a rollback folder,
+    clears it and refills it from the archive. A store with no folder before
     the import is not listed: a version-1 Bot's named store can have none, and nothing
     was moved. Empty when *config* was not read. Never raises.
     """
@@ -422,9 +431,10 @@ def _moved_stores(mc: Path, config: Any, pre: PreImport) -> dict[str, str]:
 def _backup_place(mc: Path, store: str) -> str:
     """Where a Replace kept store *store* aside, as a path relative to the data home.
 
-    The newest ``pre-restore-*`` folder under ``memory_stores/.member-backups/`` that
-    holds a folder of that name: ``snapshot._do_replace`` saves the named stores there
-    before it clears them. The backups folder itself when none is found. Never raises.
+    The last ``pre-restore-*`` folder by name under ``memory_stores/.member-backups/``
+    that holds a folder of that name: ``snapshot._do_replace`` saves the named stores
+    there before it clears them. That is the newest one unless ten or more rollback
+    folders share one second. The backups folder itself when none is found. Never raises.
     """
     from kiro_crew.memory_stores import MEMBER_BACKUPS_DIR_NAME, MEMORY_STORES_DIR_NAME
 
@@ -576,6 +586,9 @@ def merge_roster_step(
     ran before it and installed every archive store this install lacked, each Bot's
     private store included, so :func:`_withdraw_skipped_stores` then removes the ones
     whose Bot was not imported; each gets an ``items`` line saying it was not installed.
+    :func:`replace_roster_step` calls this too, with the stores the replace installed
+    as *stores_added*, and the private store of each Bot that step skipped goes back
+    out by the same rule.
     """
     from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 
@@ -651,14 +664,24 @@ def replace_roster_step(
 def _way_out(
     step: RosterStep, vetted_settings: Mapping[str, object], installed: frozenset[str]
 ) -> frozenset[str]:
-    """The Bots *step* skipped that a Replace with the settings picked brings.
+    """The Bots *step* skipped whose line names the way out, a Replace with the settings picked.
 
-    Such a Replace installs each archive entry as it stands. So a skipped Bot counts
-    when the step did not reject its entry (``config_rejected``), and the memory store
-    its archive entry names is the default one, or none, or one of *installed*, the
-    stores this replace installed. A Bot whose entry names any other store is left
-    out whatever reason the step skipped it for: this replace installed no folder for
-    that store, and one with the settings picked installs the same stores.
+    Such a Replace installs each archive entry as it stands. A skipped Bot counts when
+    all three of these hold. The step did not reject its entry (``config_rejected``).
+    The step's scan gave no answer for its name (``RosterStep.held``): installed as its
+    own agent, a Bot whose name a file holds runs on that file and its grants. The
+    memory store its archive entry names is the default one, or none, or one of
+    *installed*, the stores this replace installed. A Bot whose entry names any other
+    store is left out whatever reason the step skipped it for: this replace installed
+    no folder for that store, and one with the settings picked installs the same stores.
+
+    The scan asks for the Bot's own name and reads what is at that name, so the rule
+    is wrong at two edges. With no file at the name and an owner record that cannot be
+    read, the scan gives no answer and the Bot counts, though that Replace cannot write
+    its crewmate file (``not_written`` / ``write_failed``). An archive Bot that runs on
+    another agent's name (its ``kiro_agent`` is not its own name) is left out when a
+    file holds its own name here, though that Replace checks no file for it
+    (``not_needed``).
     """
     from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
 
@@ -670,7 +693,7 @@ def _way_out(
     for outcome in step.skipped:
         store = _private_store(archive.get(outcome.bot))
         carried = not store or store == DEFAULT_MEMORY_STORE or store in installed
-        if carried and outcome.reason != "config_rejected":
+        if carried and outcome.reason != "config_rejected" and outcome.bot not in step.held:
             names.add(outcome.bot)
     return frozenset(names)
 
@@ -684,7 +707,7 @@ def _private_store(entry: Any) -> str:
 def _withdraw_skipped_stores(
     archive: Mapping[str, Any], step: RosterStep, stores_added: frozenset[str]
 ) -> list[str]:
-    """Take back the private stores a Merge installed for archive Bots it did not import.
+    """Take back the private stores this import installed for archive Bots it did not import.
 
     A Bot the roster skips would otherwise leave its store here with no entry naming
     it, and the next import of the same archive would find that directory and skip the
@@ -766,6 +789,9 @@ def _roster_step(
     *teams_installed* says this import
     installed the archive's ``crew-teams`` document: ``merge_roster`` then releases
     no added name, so an added Bot is on each team that document lists its name on.
+    A Replace that kept this install's ``config.json`` over the archive's runs this
+    too (:func:`replace_roster_step`): the replace named the file in ``settings_kept``,
+    and *stores_added* are the stores it installed.
     """
     archive_config = archive_effective_config(vetted_settings)
     agents = _archive_agents(archive_config)
@@ -791,6 +817,7 @@ def _roster_step(
         skipped=list(merged.skipped),
         slugs=slugs,
         kept=list(merged.kept),
+        held=frozenset(merged.held),
     )
 
 
@@ -846,10 +873,12 @@ def prepare_bots(mc: Path, step: RosterStep | None, pre: PreImport | None = None
     """The imported Bots and their DM-thread slots, through ``imported_bots``.
 
     *step* is the roster step of a Merge, or of a Replace that kept this install's
-    ``config.json``, or ``None`` for any other Replace. That is one that installed the
-    archive's ``config.json``, and one whose archive holds no ``config.json`` once the
-    vetting ran (it carried none, or the vetting refused the file), which keeps this
-    install's file and runs no roster step. With ``None`` every agent of the installed
+    ``config.json`` over the archive's, or ``None`` for any other Replace. That is one
+    that installed the archive's ``config.json``, and one whose archive holds no
+    ``config.json`` once the vetting ran (it carried none, or the vetting refused the
+    file), which leaves this install's ``config.json`` as it is, or absent when it has
+    none, and runs no roster step. With ``None``
+    every agent of the installed
     config is imported. The installed config is loaded here, once, and kept on the
     result for every later step. When it cannot be read, the names are the step's, or
     when ``step.names`` is ``None`` the archive config's
@@ -892,9 +921,10 @@ def prepare_bots(mc: Path, step: RosterStep | None, pre: PreImport | None = None
         prepared.outcomes.extend(
             PartOutcome(name, "roster", "skipped", "unreadable_record") for name in names
         )
-    # A Replace that kept this install's config put the archive's named stores in place
-    # of this install's. A Bot this install keeps that the step did not import gets the
-    # row the reader's check gives it. It is no imported Bot and has no part.
+    # After a Replace that kept this install's config: when the archive carries named
+    # stores, the replace put them in place of this install's. A Bot this install keeps
+    # that the step did not import gets the row the reader's check gives it, when the
+    # check gives one. It is no imported Bot and has no part.
     others = [n for n in pre.destination if n not in names] if step.replaced else []
     if others:
         _resolved, rows = portability_bot_roster.imported_bots(mc, others, config=config)

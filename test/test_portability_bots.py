@@ -120,7 +120,10 @@ class Units:
             teams_installed=teams_installed,
         )
         return types.SimpleNamespace(
-            added=list(self.added), skipped=list(self.skipped), kept=list(self.kept)
+            added=list(self.added),
+            skipped=list(self.skipped),
+            kept=list(self.kept),
+            held=frozenset(),
         )
 
     def imported_bots(self, mc, names, *, config):

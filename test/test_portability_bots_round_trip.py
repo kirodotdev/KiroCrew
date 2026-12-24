@@ -986,8 +986,8 @@ async def test_a_crewmate_file_another_bot_left_is_reported_and_the_config_insta
     homes, tmp_path, mode
 ) -> None:
     # A38: the destination has no Atlas, but a crewmate file with grants at Atlas's
-    # name (another Bot's). The import installs the archive config as given (Replace,
-    # or a Merge into an install with no config.json) and reports the file as not
+    # name (another Bot's). The import installs the archive config as given (a Replace
+    # or a Merge, into an install with no config.json) and reports the file as not
     # written, held by another Bot, without rewriting it or the config.
     _atlas, _board, archive = await _source(homes, tmp_path)
     mc = homes.use("b")

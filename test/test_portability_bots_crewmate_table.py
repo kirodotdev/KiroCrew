@@ -221,8 +221,8 @@ def test_the_import_does_what_the_table_says(
     assert ("Ada" in config["agents"]) is (bot["roster"] != "skipped")
     refused = "bots" in (summary.get("refused_merges") or [])
     not_whole = bot["roster"] == "skipped" or bot["crewmate_file"] == "not_written"
-    # A Replace that keeps the settings clears the named stores, Nova's with them, so
-    # that import is partial whatever became of Ada.
+    # The archive carries named stores, so a Replace that keeps the settings clears
+    # Nova's store with the rest, and that import is partial whatever became of Ada.
     assert refused is (not_whole or landing == "new-kept")
     # Ada's own line is there exactly when Ada is not whole.
     own = [line for line in summary["items"] if line.startswith("bot Ada (not whole: ")]

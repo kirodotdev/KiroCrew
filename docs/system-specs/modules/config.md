@@ -2256,9 +2256,17 @@ summary are byte-identical to one built without the Bot work.
   named stores the replace installed. The step adds a free archive Bot, keeps the same
   Bot and names every other one with its reason. The `items` line of a Bot the step
   skipped adds that a Replace which also replaces the settings installs it. The line
-  leaves those words out for a Bot the step skipped with `config_rejected`, and for a
-  Bot whose archive entry names a memory store the replace did not install. A Replace
-  with the settings picked installs each archive entry as it stands, and it installs
+  leaves those words out for a Bot the step skipped with `config_rejected`, for a Bot
+  whose name the step's scan found held (`RosterStep.held`), and for a Bot whose
+  archive entry names a memory store the replace did not install. The scan is the one
+  the step runs for every archive name before the config lock. A name is held when the
+  scan answers `held_by_other_bot`, `foreign_owner` or `user_agent_named` for it (see
+  the next item), or fails. The step gives the scan's answer as the reason when no
+  roster check gave one first, so a Bot skipped with `name_taken` can have a held name
+  too. A Replace
+  with the settings picked installs each archive entry as it stands. A Bot it
+  installs as its own agent runs on a file that holds its name, with that file's
+  grants, and the Replace installs
   no folder for a store the archive does not carry. When the
   archive carries named stores, the replace clears `memory_stores/` and refills it from
   the archive, so a Bot this install keeps loses a store the archive does not carry.
@@ -2273,12 +2281,21 @@ summary are byte-identical to one built without the Bot work.
   the one row
   carries both reasons. That is the first crewmate's case on an install whose gateway
   has started. There `mate` is this install's own, so the step skips the archive's
-  `mate` with `name_taken`, as in a Merge, and a Replace with the settings picked is
-  the way to bring it. A Replace with the settings picked, and one on an install with
-  no `config.json`, installs the archive's config and imports every Bot of it. A
+  `mate` with `name_taken`, as in a Merge. A Replace with the settings picked brings
+  it, and the line says so when this install's `mate` file grants nothing. On a host
+  whose user-level Kiro MCP config names servers the default agent keeps, that file is
+  not minimal, so the name is held and the line names no way out. A Replace with the
+  settings picked, and one on an install with neither config file, installs the
+  archive's config and imports every Bot of it. On an install with `config.local.json`
+  and no `config.json`, a Replace without the pick installs the archive's
+  `config.json` and keeps this install's overlay. It imports every Bot of the
+  installed config, and a Bot that the archive's overlay alone declares is not
+  installed and gets no row. A
   Replace whose archive holds no `config.json` once the vetting ran (the archive
-  carried none, or the vetting refused the file) keeps this install's file and runs no
-  roster step. It adds no archive Bot and imports every Bot of this install's config.
+  carried none, or the vetting refused the file) leaves this install's `config.json`
+  as it is, or absent when it has none, and runs no roster step. It imports every Bot
+  of the config this install then has. It adds an archive Bot only when the archive's
+  `config.local.json` was installed and declares that Bot.
 - **Merge into an install that has `config.json`** keeps that config (see above), so
   the archive's Bots are added by `portability_bot_roster.merge_roster`, which runs
   AFTER the named-store merge and takes the set of stores that merge created here
@@ -2407,7 +2424,8 @@ summary are byte-identical to one built without the Bot work.
   is reported `crewmate_file` `not_written` / `held_by_other_bot`, with one `items`
   line saying so. When this import installed `config.json` (such a Replace, or a Merge
   into an
-  install with none), the imported Bots are every agent of that config;
+  install with none), the imported Bots are every agent of the installed config
+  (that file with the `config.local.json` now here over it);
   `portability_bots.merge_roster_step` takes `config_installed`, which `_merge_settings`
   reports only after the write landed, and a Merge that neither kept nor installed
   `config.json` imports no Bots. A Merge whose archive `config.json` failed to

@@ -2,7 +2,7 @@
 
 Two steps. :func:`merge_roster` runs in a Merge into an install that already has a
 ``config.json``, right after the named-store merge, and in a Replace that kept that
-file, right after the replace: it keeps each archive Bot that is
+file over the archive's, right after the replace: it keeps each archive Bot that is
 the same Bot as a destination entry (an install merging its own export), adds each
 archive Bot whose identity, private memory store and own workspace are all free here,
 and names every other one with the reason it was skipped (a write that judges no Bot
@@ -81,12 +81,20 @@ class RosterMerge:
     ``kept`` names each archive Bot that is the same Bot as a destination entry
     (:func:`same_bot`) when the mutation judged the Bots; its destination entry is left
     as it is. When it judged none (:func:`merge_roster`'s last paragraph), ``kept`` and
-    ``added`` are empty and every archive Bot has a skip row.
+    ``added`` are empty and every archive Bot has a skip row. ``held`` names each
+    archive Bot for whose name the up-front scan gave an answer
+    (``portability_bot_crewmates.crewmate_name_held``): a file the import did not write
+    holds that name, or the scan could not be made. It is the scan's result as it
+    stands, whatever became of the Bot, so it is set the same way when the mutation
+    judged no Bot, and it is empty when the archive names no Bot. A skip row carries
+    the scan's answer as its reason when no roster check gave a reason first, and
+    ``foreign_owner`` before any of them.
     """
 
     added: list[str] = field(default_factory=list)
     skipped: list[PartOutcome] = field(default_factory=list)
     kept: list[str] = field(default_factory=list)
+    held: frozenset[str] = frozenset()
 
 
 def _skip(name: str, reason: str) -> PartOutcome:
@@ -296,8 +304,8 @@ def _candidate_reason(
     ):
         return "member_id_taken"
     if store not in stores_added:
-        # A store the named-store merge did not create here: either one of this
-        # install's (kept), or the archive never carried it.
+        # A store this import did not put here: either one of this install's (kept),
+        # or the archive never carried it.
         return "store_taken" if os.path.lexists(stores_root / store) else "store_not_carried"
     if store in doc["memory_stores"] or any(
         isinstance(e, dict) and e.get("memory_store") == store for e in agents.values()
@@ -332,7 +340,9 @@ def merge_roster(
     write would run it: a Bot whose name has a crewmate file the owner record gives
     another data home is skipped first, with ``foreign_owner``, and one whose name
     has a user-level agent file or another crewmate file that is not this data
-    home's is skipped (``portability_bot_crewmates.crewmate_name_held``). Those
+    home's is skipped (``portability_bot_crewmates.crewmate_name_held``).
+    ``RosterMerge.held`` names every Bot that scan answered for, whatever became of
+    the Bot. Those
     scans run once per name, before the config lock is taken; every config condition
     is checked against the document as read under
     the config lock, so a concurrent create wins and the archive Bot is skipped. That
@@ -581,7 +591,12 @@ def merge_roster(
         _invalidate_config_cache()
     _settle_added(added, made)
     ordered = [skipped[n] for n in names if n in skipped]
-    return RosterMerge(added=list(added), skipped=ordered, kept=list(kept))
+    return RosterMerge(
+        added=list(added),
+        skipped=ordered,
+        kept=list(kept),
+        held=frozenset(name for name in names if held[name]),
+    )
 
 
 def _destination_pins() -> dict[str, str]:

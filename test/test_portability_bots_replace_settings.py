@@ -5,11 +5,13 @@ are reused), and the used first crewmate of ``test_portability_bots_first_crewma
 Replace keeps a live ``config.json`` unless the settings are picked. One
 that keeps the file decides the roster as a Merge does: a free archive Bot is added
 whole, a Bot of a taken name is named, and a Bot this install keeps whose store the
-replace took away is reported. One that installs the file imports every Bot of it.
-The last seven tests use the bare destination home of ``test_portability_bots`` and a
-stand-in for the replace: three for a version-1 Bot on a named store, three for an
+replace took away or swapped is reported. One that installs the file imports every
+Bot of it. Seven tests use the bare destination home of ``test_portability_bots`` and
+a stand-in for the replace: three for a version-1 Bot on a named store, three for an
 archive Bot whose line names no way out, and one for a version-1 archive Bot whose
-line names the way out.
+line names the way out. The last two test functions use the two data homes again,
+with the states of ``test_portability_bots_crewmate_table`` at an archive Bot's name:
+a file there that the import did not write leaves the way out unnamed.
 """
 
 from __future__ import annotations
@@ -21,8 +23,16 @@ from pathlib import Path
 import pytest
 import test_portability_bots
 import test_portability_bots_round_trip
-from portability_bot_helpers import boot_first_crewmate, chat_in_dm, create_bot
+from portability_bot_helpers import (
+    archive_members,
+    boot_first_crewmate,
+    chat_in_dm,
+    create_bot,
+    export_archive,
+    rewrite_archive,
+)
 from test_portability_bots import _manifest, _replace
+from test_portability_bots_crewmate_table import _put_state
 from test_portability_bots_first_crewmate import _assert_mate_usable, _mate_here, _used_mate
 from test_portability_bots_round_trip import (
     _assert_bot_usable,
@@ -98,6 +108,39 @@ async def test_a_replace_that_keeps_the_config_reports_a_kept_bot_whose_store_it
     [place] = [line for line in summary["items"] if line.startswith("bot Nova (memory store ")]
     assert place.startswith(f"bot Nova (memory store moved aside by this Replace: {BACKUPS}/pre-")
     assert place.endswith(f"/{nova.store})"), place
+
+
+def test_a_replace_that_keeps_the_config_reports_a_kept_bot_on_a_store_name_the_archive_carries(
+    homes, tmp_path
+) -> None:
+    # The archive carries a folder under the name of Nova's store, with another Bot's
+    # database in it. The replace swaps the folder, so one is there before and after and
+    # no store was moved aside. The reader's check on the Bots this install keeps finds
+    # that the store is not Nova's.
+    homes.use("a")
+    ada = create_bot("Ada")
+    archive = export_archive(tmp_path / "a.zip")
+    homes.use("b")
+    nova = create_bot("Nova")
+    theirs = f"{MEMORY_STORES_DIR_NAME}/{ada.store}/"
+    copied = {
+        f"{MEMORY_STORES_DIR_NAME}/{nova.store}/{rel.removeprefix(theirs)}": data
+        for rel, data in archive_members(archive).items()
+        if rel.startswith(theirs)
+    }
+    assert copied, "the archive carries the files of Ada's store"
+    shared = rewrite_archive(archive, tmp_path / "shared.zip", add=copied)
+
+    summary = apply_import_zip(shared, mode="replace")
+
+    assert "config.json" in summary["settings_kept"], summary
+    row = _row(summary, "Nova")
+    assert (row["roster"], row["reasons"]) == ("skipped", ["store_not_owned"]), row
+    assert row["in_roster"] is True, row
+    assert (memory_stores_root() / nova.store).is_dir()
+    assert "bot Nova (not whole: roster skipped: store_not_owned)" in summary["items"]
+    assert not [line for line in summary["items"] if line.startswith("bot Nova (memory store ")]
+    assert "bots" in summary["refused_merges"]
 
 
 @pytest.mark.asyncio
@@ -183,11 +226,12 @@ SAVED = "pre-restore-20260101T000000Z"
 
 @pytest.fixture
 def clearing_replace(monkeypatch):
-    """A `_do_replace` that moves every named store aside.
+    """A stand-in for `_do_replace` that moves every named store aside.
 
-    As a Replace does for an archive that carries named stores: ``memory_stores/`` is
-    saved to a rollback folder under ``.member-backups/`` and cleared. It keeps the
-    config, and installs the archive's when the settings are picked.
+    It moves each entry under ``memory_stores/`` whose name has no leading dot to the
+    rollback folder ``.member-backups/<SAVED>/`` and puts nothing in its place,
+    whatever the archive carries. It leaves this install's ``config.json`` as it is,
+    and writes the archive's over it when the settings are picked.
     """
 
     def _do_replace(snap, mc, components, *, allow_unpinned=False, include_settings=False):
@@ -379,3 +423,68 @@ def test_a_version_1_bot_on_no_store_of_its_own_gets_the_way_out_words(
         "bot Legacy (not whole: roster skipped: no_member_id; "
         "a Replace that also replaces the settings installs this Bot)"
     ) in summary["items"]
+
+
+# --------------------------------------------------------------------------- #
+# No way out is named for a Bot whose name a file holds
+# --------------------------------------------------------------------------- #
+
+
+def _ada_exported(homes, tmp_path) -> Path:
+    """Bot ``Ada`` on home ``a``, exported."""
+    homes.use("a")
+    create_bot("Ada")
+    return export_archive(tmp_path / "a.zip")
+
+
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [
+        ("grants_own", "held_by_other_bot"),
+        ("grants_foreign", "foreign_owner"),
+        ("user_agent", "user_agent_named"),
+    ],
+)
+def test_a_free_bot_whose_name_a_file_holds_gets_no_way_out_words(
+    homes, tmp_path, state, reason
+) -> None:
+    # Ada is free here but for a file at its name that the import did not write. A
+    # Replace that also replaces the settings installs Ada as its own agent, and Ada
+    # then runs on that file and its grants, so the line names no way out.
+    archive = _ada_exported(homes, tmp_path)
+    homes.use("b")
+    create_bot("Nova")
+    _put_state(state, homes, tmp_path)
+
+    summary = apply_import_zip(archive, mode="replace")
+
+    assert "config.json" in summary["settings_kept"], summary
+    row = _row(summary, "Ada")
+    assert (row["roster"], row["reasons"]) == ("skipped", [reason]), row
+    assert f"bot Ada (not whole: roster skipped: {reason})" in summary["items"]
+    assert not [line for line in summary["items"] if "also replaces the settings" in line]
+
+
+def test_a_bot_of_a_taken_name_whose_file_has_additions_gets_no_way_out_words(
+    homes, tmp_path
+) -> None:
+    # This install has another Ada, so the step answers name_taken and not what its
+    # scan found: the file at that name has additions. A Replace that also replaces the
+    # settings gives the archive's Ada that file and its grants, so the line names no
+    # way out. A taken name whose file grants nothing keeps the words (the first
+    # crewmate's test above).
+    archive = _ada_exported(homes, tmp_path)
+    homes.use("b")
+    create_bot("Ada")
+    _put_state("grants_own", homes, tmp_path)
+
+    summary = apply_import_zip(archive, mode="replace")
+
+    assert "config.json" in summary["settings_kept"], summary
+    row = _row(summary, "Ada")
+    assert row["part_reasons"]["roster"] == "name_taken", row
+    assert row["reasons"] == ["name_taken", "store_not_carried"], row
+    assert (
+        "bot Ada (not whole: roster skipped: name_taken; roster skipped: store_not_carried)"
+    ) in summary["items"]
+    assert not [line for line in summary["items"] if "also replaces the settings" in line]

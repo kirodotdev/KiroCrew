@@ -42,7 +42,13 @@ def homes(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Homes:
     return Homes(tmp_path / "homes", _floor_monkeypatch)
 
 
-def test_a_replace_never_installs_an_archives_members_tree(homes: Homes, tmp_path: Path) -> None:
+@pytest.mark.parametrize("include_settings", [False, True], ids=["kept", "picked"])
+def test_a_replace_never_installs_an_archives_members_tree(
+    homes: Homes, tmp_path: Path, include_settings: bool
+) -> None:
+    # Home b has Zed, so it has a config.json. With the settings kept, the roster step
+    # adds Atlas beside Zed. With the settings picked, the archive's config takes the
+    # place of this one. Zed's folder stays byte for byte in both.
     homes.use("a")
     atlas = create_bot("Atlas")
     apply_dashboard(atlas, ATLAS_PAGE)
@@ -72,8 +78,10 @@ def test_a_replace_never_installs_an_archives_members_tree(homes: Homes, tmp_pat
             f"members/{zed.slug}/briefing.md": b"forged for Zed\n",
         },
     )
-    summary = apply_import_zip(crafted, mode="replace")
+    summary = apply_import_zip(crafted, mode="replace", include_settings=include_settings)
 
+    kept = "config.json" in summary.get("settings_kept", [])
+    assert kept is not include_settings, summary
     after = tree_bytes(mc / "members")
     zed_before = {k: v for k, v in before.items() if k.startswith(f"{zed.slug}/")}
     assert {k: v for k, v in after.items() if k.startswith(f"{zed.slug}/")} == zed_before

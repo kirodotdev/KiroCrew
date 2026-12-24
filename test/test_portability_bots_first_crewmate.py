@@ -261,7 +261,8 @@ async def test_an_installs_own_used_first_crewmate_is_kept_and_reported(
     homes, tmp_path, mode
 ) -> None:
     # A45: a ``mate`` someone used here (its chat and binding) is another Bot of that
-    # name: Merge reports name_taken and Replace held_by_other_bot, as for any Bot,
+    # name: Merge reports name_taken and a Replace with the settings picked reports
+    # held_by_other_bot, as for any Bot,
     # and the destination mate's binding, chat and crewmate file are left byte-for-byte.
     _mate_a, _board, archive = await _used_mate(homes, tmp_path)
     mc = homes.use("b")

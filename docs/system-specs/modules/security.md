@@ -1848,9 +1848,13 @@ The archive is untrusted input, so each Bot store is either carried through a na
 allowlist or regenerated on the destination from `config.json`, which is itself
 vetted on the way in. Below, "a Merge" is a Merge into an install that keeps its own
 `config.json`. A Replace keeps a live `config.json` unless the settings are picked
-(`include_settings`). A Replace that keeps it decides the roster by the Merge's step
-with the same checks (`portability_bots.replace_roster_step`), so what this section
-says of a Merge's roster holds for it too. A Merge into an install with none installs
+(`include_settings`). A Replace that keeps it over the archive's decides the roster by
+the Merge's step with the same checks (`portability_bots.replace_roster_step`), so the
+roster checks this section states for a Merge hold for it too. The replace itself is
+not a Merge. When the archive carries named memory stores, it puts them in place of
+this install's. It also puts the archive's team list in place of this install's. An
+archive with no team list removes this install's, unless its manifest records that
+the list was skipped. A Merge into an install with no `config.json` installs
 the archive's `config.json`
 (a Bot its `config.local.json` adds or re-identifies is entered unfiltered, as the
 whole document is here; the result is vetted again)
@@ -1936,12 +1940,13 @@ Bot is imported and each is `config_rejected`. What the code does
   store, workspace and other fields). If the locked config write judges no Bot (three
   cases, which [config](config.md) lists), every archive Bot, a same Bot included, is
   skipped `write_failed` or `config_rejected` instead, and the import counts as
-  refused. Nothing of the
-  destination changes (no entry, store entry, workspace or
-  team membership); its member thread is withheld, and listed as orphaned (within
+  refused. For a Bot it skips, the roster merge changes nothing of the
+  destination (no entry, store entry or workspace) and writes no team membership. An
+  installed team list names Bots by name, so it can put a Bot this install keeps on a
+  team. The archive Bot's member thread is withheld, and listed as orphaned (within
   the list's 200-row cap) unless a transcript of its stem is already here. A Replace
-  installs
-  the archive config as given; an existing crewmate file at a Bot's name counts as
+  that installs the archive's `config.json` installs it as given; an existing crewmate
+  file at a Bot's name counts as
   its own only by the own-file rule below.
 - **One Bot never gets two packages.** The stores publish package, then record, then
   page, and move back what was published when the record's read-back fails. An
@@ -2009,7 +2014,8 @@ Bot is imported and each is `config_rejected`. What the code does
 - **An archive's stores go only to the Bot they were carried for.** The archive names
   a Bot's dashboard and briefing by slug alone (`bot-members/<slug>/`), and the Bots
   an import restores are not always the archive's: a Replace whose archive
-  `config.json` is refused keeps this install's config and its Bots. So before the mode
+  `config.json` is refused keeps this install's `config.json` and its Bots. So before
+  the mode
   branch `before_import` also records the archive's own Bots
   (`portability_bots._archive_roster`: the archive's `config.json` with its overlay
   merged over it, and none when that `config.json` was refused or is absent), and

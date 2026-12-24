@@ -41,8 +41,8 @@ def is_reserved_bot_name(name: object) -> bool:
     The first crewmate (``agent_files.ASSISTANT_MEMBER_NAME``, ``mate``) is an ordinary
     Bot here: the import has no rule of its own for it, so a Merge judges an archive
     ``mate`` as any other name, a Replace that keeps this install's ``config.json``
-    judges it the same way, and a Replace that installs the archive's config takes
-    that config as given.
+    over the archive's judges it the same way, and a Replace that installs the
+    archive's config takes that config as given.
     """
     from kiro_crew.agent_files import is_mate_service_agent
 

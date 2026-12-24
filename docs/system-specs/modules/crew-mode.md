@@ -7006,7 +7006,8 @@ install's `config.json` judges a Bot it would add by the same rule before it add
 `held_by_other_bot`) and does not add a Bot whose name is held; the scan runs for
 every archive name, but what it finds never stops the same Bot. A Replace keeps a live
 `config.json` unless the settings are picked (`include_settings`). A Replace that
-keeps it decides the roster by the Merge's step, with the same scan. A Replace that
+keeps it over the archive's decides the roster by the Merge's step, with the same scan.
+A Replace that
 installs the archive's `config.json` (the settings are picked, or this install has
 none) takes the archive config as given and rewrites nothing in it, and a Merge into an
 install with no `config.json` installs the archive's, with each Bot its
