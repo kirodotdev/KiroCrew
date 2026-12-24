@@ -5,6 +5,7 @@ import itertools
 import json
 import msvcrt
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -46,6 +47,11 @@ _PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009
 _TOKEN_ALL_ACCESS = 0xF01FF
 _HRESULT_ALREADY_EXISTS = 0x800700B7
 _MAX_COMMAND_LINE = 32767
+_DACL_SECURITY_INFORMATION = 0x00000004
+_SDDL_REVISION_1 = 1
+_STATUS_DLL_NOT_FOUND = 0xC0000135
+_APP_PACKAGE_TRUSTEES = ("AC", "S-1-15-2-", "S-1-15-3-")
+_DENY_TYPES = ("D", "OD", "XD")
 
 _names = itertools.count()
 
@@ -390,6 +396,74 @@ def start(kind, argv):
     return child
 
 
+def _dacl_sddl(path):
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    get = advapi32.GetFileSecurityW
+    get.restype = W.BOOL
+    get.argtypes = [W.LPCWSTR, W.DWORD, ctypes.c_void_p, W.DWORD, ctypes.POINTER(W.DWORD)]
+    convert = advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW
+    convert.restype = W.BOOL
+    convert.argtypes = [
+        ctypes.c_void_p,
+        W.DWORD,
+        W.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+    ]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    needed = W.DWORD()
+    get(str(path), _DACL_SECURITY_INFORMATION, None, 0, ctypes.byref(needed))
+    descriptor = ctypes.create_string_buffer(max(needed.value, 1))
+    if not get(str(path), _DACL_SECURITY_INFORMATION, descriptor, needed, ctypes.byref(needed)):
+        _fail(f"GetFileSecurityW({path})")
+    text = ctypes.c_void_p()
+    if not convert(
+        descriptor, _SDDL_REVISION_1, _DACL_SECURITY_INFORMATION, ctypes.byref(text), None
+    ):
+        _fail("ConvertSecurityDescriptorToStringSecurityDescriptorW")
+    try:
+        return ctypes.wstring_at(text.value)
+    finally:
+        kernel32.LocalFree(text)
+
+
+def grants_app_packages(sddl):
+    header = re.match(r"D:[A-Z]*", sddl)
+    if not header or "NO_ACCESS_CONTROL" in sddl:
+        return True
+    aces = re.findall(r"\(([^()]*)\)", sddl)
+    if sddl[header.end() :] != "".join(f"({ace})" for ace in aces):
+        return True
+    for ace in aces:
+        fields = ace.split(";")
+        if len(fields) != 6:
+            return True
+        if not fields[5].startswith(_APP_PACKAGE_TRUSTEES) or fields[0] in _DENY_TYPES:
+            continue
+        if "IO" not in [fields[1][i : i + 2] for i in range(0, len(fields[1]), 2)]:
+            return True
+    return False
+
+
+def interpreter_dll():
+    major, minor = sys.version_info[:2]
+    return Path(interpreter()).with_name(f"python{major}{minor}.dll")
+
+
+def appcontainer_verdict(code, lines, dll, sddl):
+    if code == 0:
+        return None
+    status = code and hex(code)
+    for line in lines:
+        if "DLL load failed while importing _ctypes" in line:
+            return f"an AppContainer child cannot import _ctypes (exit {status}): {line}"
+    if code == _STATUS_DLL_NOT_FOUND and not lines and sddl and not grants_app_packages(sddl):
+        return f"no ACE on {dll} can grant an AppContainer access (exit {status}): {sddl}"
+    raise RuntimeError(f"the AppContainer check failed (exit {status}): {lines} {dll}: {sddl}")
+
+
 @functools.cache
 def appcontainer_blocked():
     child = start("appcontainer", ["-I", "-S", "-B", "-c", "import _ctypes"])
@@ -398,13 +472,9 @@ def appcontainer_blocked():
         code = child.exit_code()
     finally:
         child.close()
-    if code == 0:
-        return None
-    status = code and hex(code)
-    for line in lines:
-        if "DLL load failed while importing _ctypes" in line:
-            return f"an AppContainer child cannot import _ctypes (exit {status}): {line}"
-    raise RuntimeError(f"the AppContainer check failed (exit {status}): {lines}")
+    dll = interpreter_dll()
+    sddl = _dacl_sddl(dll) if code == _STATUS_DLL_NOT_FOUND and dll.is_file() else None
+    return appcontainer_verdict(code, lines, dll, sddl)
 
 
 def _probe_argv(kind, command):

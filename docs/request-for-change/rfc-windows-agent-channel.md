@@ -839,7 +839,12 @@ helper. The other measurements and the real turns ran on its earlier revision
   (DLL) initialization routine failed.` There, as SYSTEM, adding the ACE
   `(A;;GA;;;AC)` to the window station `Service-0x0-3e7$` and to its `Default` desktop
   let the import work, and restoring their original DACLs broke it again. The
-  AppContainer cases skip on any `_ctypes` DLL load failure in the child. Tests 10 and
+  AppContainer cases skip on any `_ctypes` DLL load failure in the child. On the
+  `windows-latest` runner, with Python under `C:\hostedtoolcache`, the AppContainer
+  child exited `0xC0000135` (`STATUS_DLL_NOT_FOUND`) with no output. The cases also
+  skip when the child exits that way and the DACL of the interpreter's
+  `python3XY.dll` parses fully and holds no ACE that could grant an AppContainer
+  access (`AC`, a package SID or a capability SID). Tests 10 and
   11 skip for a SYSTEM caller: the helper's descriptor, like the one in 5.8, grants
   SYSTEM `GENERIC_ALL`, so a Low sibling whose user SID is `S-1-5-18` opens the hardened
   process. On the third host, with the SYSTEM ACE taken out of the helper's
