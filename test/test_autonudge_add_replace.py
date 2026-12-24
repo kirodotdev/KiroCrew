@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import pytest
 from autonudge_helpers import _enable  # noqa: F401
@@ -571,3 +572,18 @@ async def test_create_only_add_still_refuses_a_terminal_row_with_an_inflight_wak
 
     assert svc.get_by_slot("chat-1-123") is existing
     assert existing.monitor.wake_in_flight
+
+
+@pytest.mark.asyncio
+async def test_a_refused_add_is_not_logged_as_a_failure(svc, caplog):
+    """The caller gets the conflict as its answer, so the detached task's callback
+    adds no warning and no traceback for it."""
+    await svc.start()
+    await svc.add(slot_key="chat-1-77", message="first", idle_secs=60)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew"):
+        with pytest.raises(MonitorUpdateConflict, match="session already has an automation"):
+            await svc.add(
+                slot_key="chat-1-77", message="second", idle_secs=60, replace_existing=False
+            )
+    # The callback runs before the shield wakes the caller: it was added first.
+    assert not [r for r in caplog.records if "detached add() failed" in r.getMessage()]

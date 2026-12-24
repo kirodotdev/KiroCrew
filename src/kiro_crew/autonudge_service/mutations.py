@@ -168,8 +168,14 @@ async def add(
 
     def _finish(t: "asyncio.Task[NudgeLoop]") -> None:
         self._inflight_adds.discard(t)
-        if not t.cancelled() and t.exception() is not None:
-            logger.warning("AutoNudge: detached add() failed", exc_info=t.exception())
+        if t.cancelled():
+            return
+        exc = t.exception()
+        # A conflict refusal is the 409 this add's caller already surfaces, so it is
+        # an answer rather than a fault; every other exception keeps its warning.
+        if exc is None or isinstance(exc, MonitorUpdateConflict):
+            return
+        logger.warning("AutoNudge: detached add() failed", exc_info=exc)
 
     inner.add_done_callback(_finish)
     return await asyncio.shield(inner)
