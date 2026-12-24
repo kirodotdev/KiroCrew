@@ -184,9 +184,9 @@ def test_a_cut_that_lands_while_a_pass_reads_is_folded_again(monkeypatch, warm):
             landed.append(True)
             _resumed_past(tail + 1)
 
-    monkeypatch.setattr(CrewLog, "iter_from", _cut_after)
-    after = crew_log.fold_session(SESSION, _SEEN, since=before if warm else None)
-    monkeypatch.undo()
+    with monkeypatch.context() as scoped:
+        scoped.setattr(CrewLog, "iter_from", _cut_after)
+        after = crew_log.fold_session(SESSION, _SEEN, since=before if warm else None)
 
     assert landed, "the pass walked nothing, so no cut landed inside it"
     assert _values(after) == _cold()
