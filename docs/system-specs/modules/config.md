@@ -2072,6 +2072,20 @@ unzipped and compressed again with Finder imports like the original. Both rules
 are `portability._skipped_on_import`, which the size check, the manifest lookup
 and the extraction share.
 
+**Preview counts.** The preview's `contents.workspace_files`, `skill_count`,
+`plan_memory_files` and `session_count` are counted from the archive's members, never
+read from its manifest, so a hand-built or edited archive previews what it holds
+(`portability_vetting._count_import_members`). Each count applies the rule a Merge into
+an empty home writes by: `_skipped_on_import`, the memory scope of a memory bundle, the
+agent config Merge holds back from `workspace/`, `skills/auto/`, and the dashboard chats
+`_merge_sessions` accepts. An SQLite database's `-wal` or hot `-journal` in the memory
+trees, and the `-shm` of a WAL-mode one, is not counted either: the import's own
+database check folds and deletes it. The preview reads only STORED and DEFLATE members,
+whose output `zipfile` bounds; a chat in another codec, or one that cannot be read, is
+not counted and does not refuse the archive. A memory
+bundle carries `workspace_files` only, and `session_count` stays absent when the archive
+has no chat and its manifest claims none.
+
 The dashboard export (`portability.create_export_zip`) carries every document a
 Settings choice is persisted in: `config.json`, `config.local.json`,
 `ui-prefs.json` and `notification_settings.json`. The snapshot `config`
