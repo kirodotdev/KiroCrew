@@ -1998,7 +1998,8 @@ caller class:
   (`require_owner_dashboard_request`, 403 `owner_only`). An `X-Internal-Secret`
   loopback caller (the chat `workflow_*` MCP tools) keeps the controls that already
   govern it. `POST /api/spawn` and `POST /api/crons` gate the dashboard-user class
-  the same way.
+  the same way. `POST /api/workflows/author` does too, before it reads the body:
+  authoring is a model turn whose prompt carries the owner's saved workflow sources.
 - **A start the model asks for** (an `X-Internal-Secret` caller on the four launch
   routes: the `workflow_run` and `workflow_rerun_subtree` tools) is held to the
   sub-agent spawn ladder while the gateway's approval mode
