@@ -1165,7 +1165,7 @@ OFF_ALL_ADDED: dict[str, frozenset[str]] = {
             "turn_still_due",
         }
     ),
-    "kiro_crew.platform_compat": frozenset({"linux_process_environ"}),
+    "kiro_crew.platform_compat": frozenset({"leave_own_console", "linux_process_environ"}),
     "kiro_crew.runtime_ownership": frozenset({"table"}),
     "kiro_crew.sandbox": frozenset(
         {"background_scope_argv", "scope_parent_slice_name", "scope_slice_of"}

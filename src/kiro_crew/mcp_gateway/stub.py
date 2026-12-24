@@ -847,6 +847,11 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         from kiro_crew.mcp_gateway import stub_connect_fabric  # noqa: PLC0415 -- on only
 
         session = stub_connect_fabric.ConnectSession()
+        from kiro_crew.platform_compat import leave_own_console  # noqa: PLC0415 -- on only
+
+        # From here on the stub starts no program: a server it runs itself instead of
+        # bridging shares its console, and each of those starts is above.
+        leave_own_console()
     session.granted_tools = StubSession.read_granted_tools(args.granted_tools, server=args.server)
     session.drop_tool_annotations = StubSession.reads_drop_tool_annotations()
     peer_supports_ping = bool(

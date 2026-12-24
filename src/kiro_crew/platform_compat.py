@@ -961,6 +961,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         descendant_termination_handles,
         descendant_termination_handles_async,
         duplicate_asyncio_process_handle,
+        leave_own_console,
         open_kill_on_close_job,
         open_process_termination_handle,
         open_windows_tree_job,

@@ -320,7 +320,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.platform_compat_winproc": tuple("""
         _open_process_termination_handle open_process_termination_handle
-        duplicate_asyncio_process_handle _windows_lineage_matches_lifetimes
+        duplicate_asyncio_process_handle leave_own_console _windows_lineage_matches_lifetimes
         _windows_process_query_diagnostic _windows_descendant_failure_details
         _windows_process_query_creation _windows_foreign_descendant_pids _windows_is_older_orphan
         descendant_termination_handles close_process_handle descendant_termination_handles_async
