@@ -177,7 +177,9 @@ async def commit_step(run: Project, step: Task) -> str:
     is not the run's own worktree (see :func:`_git_runs_in_own_worktree`).
     A commit that raises sets ``step.uncommitted_work`` while the worktree
     holds changes. ``git add -A`` stages all that git does not ignore, so a
-    commit that succeeds, or finds nothing to commit, clears every mark.
+    successful add clears every mark; a recoverable per-file add error that
+    leaves an unindexable file behind keeps every existing mark and marks the
+    current step instead.
     One commit of a run runs at a time (:data:`_COMMIT_LOCKS`).
     """
     if not _git_runs_in_own_worktree(run):
@@ -186,29 +188,134 @@ async def commit_step(run: Project, step: Task) -> str:
         return await _commit_in_turn(run, step)
 
 
+class _GitCommandError(RuntimeError):
+    """A git command that exited non-zero, keeping its status and stderr."""
+
+    def __init__(self, message: str, *, returncode: int, stderr: str, command: str) -> None:
+        super().__init__(message)
+        self.returncode = returncode
+        self.stderr = stderr
+        self.command = command
+
+
+#: Stderr fragments git prints for ``git add --ignore-errors`` failures on
+#: individual files (reserved or trailing-dot names on NTFS). Any other add
+#: failure is fatal and must not commit an older staged index.
+_RECOVERABLE_ADD_ERROR_SIGNS = (
+    "short read while indexing",
+    "unable to index",
+)
+
+
+def _is_recoverable_add_error(exc: Exception) -> bool:
+    """True when *exc* is git's per-file add failure, not a fatal add abort.
+
+    ``git add --ignore-errors`` keeps going past an unindexable file and still
+    exits 1, while a fatal failure (a held ``index.lock``, a failed mandatory
+    clean filter) exits non-zero without writing the new index. Only the former
+    may commit the changes already staged.
+    """
+    if isinstance(exc, _GitCommandError):
+        if exc.returncode != 1:
+            return False
+        text = exc.stderr
+    else:
+        text = str(exc)
+    if any(line.lstrip().lower().startswith("fatal:") for line in text.splitlines()):
+        return False
+    lowered = text.lower()
+    return any(sign in lowered for sign in _RECOVERABLE_ADD_ERROR_SIGNS)
+
+
+def _disk_case_only_renames(work_dir: str, tracked: list[str]) -> list[tuple[str, str]]:
+    """Tracked paths whose exact spelling is gone but a case variant is on disk.
+
+    Reads real directory entry names: ``lstat`` accepts the tracked spelling on
+    a case-insensitive filesystem even after a case-only rename. Only tracked
+    paths are inspected, so an ignored untracked file is never consulted.
+    """
+    cache: dict[str, tuple[set[str], dict[str, list[str]]] | None] = {}
+
+    def _scan(directory: str) -> tuple[set[str], dict[str, list[str]]] | None:
+        if directory not in cache:
+            try:
+                with os.scandir(directory) as entries:
+                    names = [entry.name for entry in entries]
+            except OSError:
+                cache[directory] = None
+            else:
+                folded: dict[str, list[str]] = {}
+                for name in names:
+                    folded.setdefault(name.casefold(), []).append(name)
+                cache[directory] = (set(names), folded)
+        return cache[directory]
+
+    renames: list[tuple[str, str]] = []
+    for path in tracked:
+        parts = path.split("/")
+        current = work_dir
+        actual_parts: list[str] = []
+        renamed = False
+        for part in parts:
+            scanned = _scan(current)
+            if scanned is None:
+                renamed = False
+                break
+            names, folded = scanned
+            if part in names:
+                chosen = part
+            else:
+                matches = folded.get(part.casefold(), [])
+                if len(matches) != 1:
+                    renamed = False
+                    break
+                chosen = matches[0]
+                renamed = True
+            actual_parts.append(chosen)
+            current = os.path.join(current, chosen)
+        if renamed:
+            renames.append((path, "/".join(actual_parts)))
+    return renames
+
+
+async def _replace_case_only_renames(run: Project) -> None:
+    """Replace a tracked index entry with the case variant actually on disk.
+
+    The repository's own ``core.ignorecase`` stays in force for the bulk add:
+    forcing it false would keep the old tracked spelling (it still resolves on
+    NTFS/APFS) and also add the new one, leaving both paths in the commit.
+    """
+    listed = await _git(run.work_dir, "ls-files", "-z", errors="surrogateescape")
+    tracked = [name for name in listed.split("\0") if name]
+    if not tracked:
+        return
+    renames = await asyncio.to_thread(_disk_case_only_renames, run.work_dir, tracked)
+    for old, new in renames:
+        await _git_effect(run.work_dir, "rm", "--cached", "--", old)
+        await _git_effect(run.work_dir, "add", "--", new)
+
+
 async def _commit_in_turn(run: Project, step: Task) -> str:
     """Stage, commit and settle the marks, with the run's commit lock held."""
     step.commit_sha = ""
     add_error: RuntimeError | None = None
     try:
+        await _replace_case_only_renames(run)
         try:
-            # core.ignorecase=false stages a case-only rename on a case-insensitive
-            # filesystem (NTFS/APFS) instead of dropping it as unchanged.
-            # --ignore-errors lets one unindexable name (a reserved or trailing-dot
-            # name on NTFS) cost only that file, not every later step of the run.
-            await _git_effect(
-                run.work_dir,
-                "-c",
-                "core.ignorecase=false",
-                "add",
-                "-A",
-                "--ignore-errors",
-            )
+            # Keep the repository's own core.ignorecase: a forced false sees a
+            # case-only rename's old tracked path still present on NTFS/APFS and
+            # stages both spellings (and stages ignored case variants). --ignore-errors
+            # lets one unindexable name (a reserved or trailing-dot name on NTFS)
+            # cost only that file, not every later step of the run.
+            await _git_effect(run.work_dir, "add", "-A", "--ignore-errors")
         except RuntimeError as exc:
+            if not _is_recoverable_add_error(exc):
+                raise
             add_error = exc
         head_tree = (await _git(run.work_dir, "rev-parse", "HEAD^{tree}")).strip()
         idx_tree = (await _git(run.work_dir, "write-tree")).strip()
         if head_tree != idx_tree:
+            await _git_effect(run.work_dir, "commit", "-m", f"step {step.index}: {step.title}")
             if add_error is not None:
                 logger.warning(
                     "git add -A in %s failed but staged changes were committed; "
@@ -216,18 +323,19 @@ async def _commit_in_turn(run: Project, step: Task) -> str:
                     run.work_dir,
                     add_error,
                 )
-            await _git_effect(run.work_dir, "commit", "-m", f"step {step.index}: {step.title}")
         elif add_error is not None:
             raise add_error
     except Exception:
         step.uncommitted_work = await _worktree_has_changes(run)
         raise
-    for task in run.tasks:
-        task.uncommitted_work = False
-    if add_error is not None:
-        # The bad name is still in the worktree after the commit, so a passed step
-        # must keep its worktree rather than let finalize remove it.
-        step.uncommitted_work = await _worktree_has_changes(run)
+    if add_error is None or not await _worktree_has_changes(run):
+        for task in run.tasks:
+            task.uncommitted_work = False
+    else:
+        # The partial commit left the unindexable file behind: keep every earlier
+        # step's mark and add this step's, so a later partial commit cannot clear
+        # a passed step's protection from keeps_worktree.
+        step.uncommitted_work = True
     if head_tree == idx_tree:
         return ""
     sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
@@ -1243,7 +1351,12 @@ async def _git(work_dir: str, *args: str, errors: str = "strict", partial: bool 
         said = output.stderr.decode(errors="replace")
         if output.stderr_dropped:
             said += f"\n[{output.stderr_dropped} more bytes of stderr dropped]"
-        raise RuntimeError(f"{command} failed: {said}")
+        raise _GitCommandError(
+            f"{command} failed: {said}",
+            returncode=proc.returncode if proc.returncode is not None else 1,
+            stderr=said,
+            command=command,
+        )
     if output.stdout_dropped and not partial:
         raise RuntimeError(
             f"{command} wrote more than {git_coord_output.MAX_KEPT_BYTES} bytes to stdout "

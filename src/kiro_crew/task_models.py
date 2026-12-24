@@ -91,9 +91,11 @@ class Task:
     # before it asks ``on_approval(task)``: up to three runs execute at once
     # and their task indexes overlap, so a gate names its run from here.
     run_task_id: str = ""
-    # Set when the step's commit failed while the worktree held changes, and
-    # cleared by the run's next commit (git_coord.commit_step). A passed step
-    # that carries it keeps the run's worktree (git_coord.keeps_worktree).
+    # Set when the step's commit failed or a recoverable add error left an
+    # unindexable file in the worktree while it held changes, and cleared by a
+    # later successful add or confirmed clean worktree (git_coord.commit_step).
+    # A passed step that carries it keeps the run's worktree
+    # (git_coord.keeps_worktree).
     uncommitted_work: bool = False
     # The commit this step's latest attempt made (git_coord.commit_step), "" when it
     # made none. In memory only: the review and revert that read it follow the commit.
