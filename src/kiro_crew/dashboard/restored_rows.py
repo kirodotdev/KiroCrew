@@ -22,6 +22,7 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew.dashboard.state import durable_row_count
+from kiro_crew.history import TabFiles
 from kiro_crew.history_archive_text import (
     _discarded_segment,
     lost_segment_paths,
@@ -38,9 +39,6 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-#: Transcript files of a tab, by key and ``created_at``, and whether each was there.
-TabFiles = dict[tuple[str, str], bool]
-
 
 class RestoredRows(list[dict[str, Any]]):
     """Live rows, oldest first, of a chat with *archived* durable rows in its archive.
@@ -55,12 +53,12 @@ class RestoredRows(list[dict[str, Any]]):
         rows: list[dict[str, Any]],
         archived: int,
         contiguous: int = 0,
-        files: Mapping[tuple[str, str], bool] | None = None,
+        files: TabFiles | None = None,
     ) -> None:
         super().__init__(rows)
         self.archived = archived
         self.contiguous = contiguous
-        self.files = files or {}
+        self.files = TabFiles() if files is None else files
 
 
 def read(conv_log: ConversationLog, key: str, *, chained: bool = True) -> RestoredRows:
@@ -111,7 +109,11 @@ def tab_files(conv_log: ConversationLog, key: str) -> TabFiles:
 
     One deleted before is ``False``: the rows read now never had its own.
     """
-    files: TabFiles = dict.fromkeys(conv_log.deleted_tab_files(key), False)
+    # Watched before anything is read, so no delete from here on is missed.
+    tab_id = str(conv_log.get_metadata(key).get("tab_id") or "")
+    deletes = conv_log.watch_tab(tab_id) if tab_id else None
+    files = TabFiles(dict.fromkeys(conv_log.deleted_tab_files(key), False))
+    files.deletes = deletes
     for one in conv_log.chained_keys(key) or [key]:
         if (created := _created_at(conv_log, one)) or conv_log._path(one).exists():
             files[one, created] = True
@@ -122,13 +124,15 @@ def _created_at(conv_log: ConversationLog, key: str) -> str:
     return str(conv_log.get_metadata(key).get("created_at") or "")
 
 
-def note_files(slot: _ChatSlot, files: Mapping[tuple[str, str], bool]) -> None:
+def note_files(slot: _ChatSlot, files: TabFiles) -> None:
     """Add *files* to those *slot*'s rows came from or went to.
 
     One that was gone counts so only for the first load of the slot: later, it went while
     the tab was open.
     """
     noted = slot._disk_tab_files
+    if files.deletes is not None:
+        noted.deletes = files.deletes
     first = not noted
     for file, there in files.items():
         if there or first:
@@ -193,7 +197,7 @@ def _joined(
     parts: list[list[dict[str, Any]]],
     boundaries: list[bool],
     counts: list[int],
-    files: Mapping[tuple[str, str], bool],
+    files: TabFiles,
 ) -> RestoredRows:
     """The chain whose files hold *parts* live and *counts* archived rows, oldest file first."""
     rows: list[dict[str, Any]] = []

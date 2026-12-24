@@ -9,6 +9,7 @@ then names the same row, and the next turn takes no ordinal an earlier turn had.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 from collections.abc import Sequence
 from unittest.mock import MagicMock
@@ -976,8 +977,9 @@ async def test_a_file_that_joined_and_went_unread_may_have_held_the_request(
     state = _make_state(tmp_path)
     log = state.conversation_log
     _tab_of_files(log, "owner", files=2, at=0, drops=(0, 0))
-    # The process remembers a delete by folder, and pytest gives a folder out again.
-    joined = f"dashboard:chat-0-{8 if sender == 'card' else 9}"
+    # Pytest gives a folder out again, and the slot of the test before may still be in memory.
+    case = ["before the load", "after it", "both"].index(when) * 2 + (sender == "card")
+    joined = f"dashboard:chat-0-{4 + case}"
 
     def act(start: int = 700) -> None:
         rows = [_request(start, sender), *_tools(start + 1, 3)]
@@ -1030,3 +1032,52 @@ def test_a_file_the_index_still_lists_after_its_delete_is_not_noted(tmp_path, mo
     assert log.delete_session(key)
     monkeypatch.setattr(log, "chained_keys", lambda _key: keys)
     assert [one for (one, _), there in tab_files(log, _KEY).items() if there] == [_KEY]
+
+
+def test_a_delete_is_remembered_only_while_the_tab_is_open(tmp_path):
+    from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+
+    def join_and_delete() -> None:
+        _write_rows(log, _tools(700, 3), key="dashboard:chat-2", tab_id="tab")
+        assert log.delete_session("dashboard:chat-2")
+
+    _tab_of_files(log, "owner", files=1, at=0, drops=(0,))
+    tab = (str(log._dir), "tab")
+    join_and_delete()
+    assert tab not in log._deleted_tab_files
+
+    slot = _rehydrate_slot_from_history(state, "chat-1")
+    join_and_delete()
+    assert len(log._deleted_tab_files[tab]) == 1 == len(log.deleted_tab_files(_KEY))
+
+    slot._disk_tab_files = type(slot._disk_tab_files)()  # as when the slot goes
+    gc.collect()
+    assert tab not in log._deleted_tab_files
+
+
+@pytest.mark.parametrize("restore", ["open tab", "recent"])
+def test_a_tab_given_its_id_by_the_restore_is_watched_under_it(tmp_path, restore):
+    from kiro_crew.dashboard.chat_persistence import (
+        _rehydrate_slot_from_history,
+        restore_recent_sessions,
+    )
+    from kiro_crew.dashboard.restored_rows import file_gone
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    _write_rows(log, [_request(0, "owner"), *_tools(1, 3)])
+    if restore == "open tab":
+        slot = _rehydrate_slot_from_history(state, "chat-1")
+    else:
+        restore_recent_sessions(state, window_minutes=9999)
+        slot = state.get_slot("chat-1")
+    assert slot._tab_id and not file_gone(log, _KEY, slot._disk_tab_files)
+
+    joined = "dashboard:chat-2"
+    _write_rows(log, _tools(700, 3), key=joined, tab_id=slot._tab_id)
+    assert log.delete_session(joined)
+    log.update_metadata(_KEY, {"tab_id": slot._tab_id})
+    assert file_gone(log, _KEY, slot._disk_tab_files)

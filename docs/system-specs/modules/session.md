@@ -88,7 +88,8 @@ the tab was deleted while the tab was open, even one written again since: it may
 the request. The slot notes each file its rows were read from or saved to, with the
 file's `created_at` (`_disk_tab_files`, `restored_rows.note_files`), so a rotation or
 an append is no loss. A file that joined the tab later and went unread is known from the
-delete itself (`ConversationLog.deleted_tab_files`). No request is taken
+delete itself (`ConversationLog.deleted_tab_files`), which is noted only while a slot of
+the tab is open (`watch_tab`). No request is taken
 from beyond such a gap: a window does not reach over one either
 (`restored_rows.archive_gap`), and a short segment gives out none of its rows. The slot
 row carries the guard's answer as `has_conversation`, which

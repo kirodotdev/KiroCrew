@@ -866,7 +866,8 @@ def retain_segments(base_dir: Path, key: str, paths: Sequence[Path]) -> None:
 
     For a save's rotation that leaves out the rows these segments already hold:
     they must then outlive archive retention, as the segment the save cuts does.
-    The header is rewritten (synced), so the file's mtime is now and a sweep
+    The headers are on disk, by name too, when this returns: the caller then removes
+    the live copy. The header is rewritten, so the file's mtime is now and a sweep
     that listed it earlier does not find it due when it checks again under
     the chat's lock; later sweeps read the mark. The record keeps each
     rewritten segment's row count under its new size and mtime. The caller
@@ -897,6 +898,9 @@ def retain_segments(base_dir: Path, key: str, paths: Sequence[Path]) -> None:
             moved[path.name] = [*after, *entry[2:4]]
     if moved:
         _save_record(record, head, {**known, **moved})
+    if paths:
+        # Also when all were marked before: that call may have failed at this step.
+        fsync_dir(record.parent.parent)
 
 
 def _newest_segment_start(

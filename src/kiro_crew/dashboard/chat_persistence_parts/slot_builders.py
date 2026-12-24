@@ -620,6 +620,8 @@ def _rehydrate_slot_from_history(
         else:
             messages = _restored_rows.read(state.conversation_log, history_key)
         if applied.minted_tab_id is not None:
+            # The rows were read under no tab id, so the read watched no tab.
+            slot._disk_tab_files.deletes = state.conversation_log.watch_tab(applied.minted_tab_id)
             # Persist the freshly-minted tab_id AFTER the transcript read, never
             # before: on Windows the backfill's os.replace makes a concurrent open()
             # of the same file fail (PermissionError), the on-loop read cannot wait
@@ -1158,6 +1160,7 @@ def _apply_recent_session(
         applied = _metadata_codec.apply(state, slot, meta, purpose)
         slot._disk_older_generation = _write_guards.rotation_generation(meta)
         if applied.minted_tab_id is not None:
+            slot._disk_tab_files.deletes = conv_log.watch_tab(applied.minted_tab_id)
             # restore_recent_sessions runs during on_startup (event loop live) — keep
             # the _locked flock/os.close off the loop via the off-loop backfill
             # helper. Dispatched AFTER the transcript read (the caller prefetches

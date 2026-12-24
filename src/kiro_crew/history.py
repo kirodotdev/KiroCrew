@@ -345,6 +345,22 @@ _METADATA_READ_ATTEMPTS = METADATA_READ_ATTEMPTS
 _METADATA_READ_RETRY_SECS = METADATA_READ_RETRY_SECS
 
 
+class TabDeletes(set[tuple[str, str]]):
+    """The key and ``created_at`` of each file of one tab this process deleted.
+
+    ``ConversationLog`` holds it weakly: it lives as long as a reader of the tab does.
+    """
+
+
+class TabFiles(dict[tuple[str, str], bool]):
+    """Transcript files of a tab, by key and ``created_at``, and whether each was there.
+
+    *deletes* keeps the tab's deletes noted for as long as the slot that holds this is open.
+    """
+
+    deletes: TabDeletes | None = None
+
+
 class ConversationLog:
     """Append-only JSONL conversation store with provenance and rotation."""
 
@@ -382,8 +398,10 @@ class ConversationLog:
     # backstop for those.
     _deletes_in_flight: dict[str, int] = {}
     _deletes_in_flight_guard = threading.Lock()
-    #: (folder, tab id) -> the key and ``created_at`` of each file of the tab this process deleted.
-    _deleted_tab_files: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    #: By folder and tab id, for the tabs that are open (:meth:`watch_tab`).
+    _deleted_tab_files: weakref.WeakValueDictionary[tuple[str, str], TabDeletes] = (
+        weakref.WeakValueDictionary()
+    )
 
     # Count of flock RELEASES per lock_key, bumped under ``_flock_guard``. Part of
     # the unlocked-fill publish witness (:meth:`_flock_hold_witness`): "held" at
@@ -923,22 +941,33 @@ class ConversationLog:
     def deleted_tab_files(self, key: str) -> set[tuple[str, str]]:
         """The key and ``created_at`` of each deleted file of the tab *key*'s own file names.
 
-        Those deleted by this process, a delete now under way included.
+        Those deleted by this process while a reader watched the tab, a delete now under
+        way included.
         """
         tab = (str(self._dir), str(self.get_metadata(key).get("tab_id") or ""))
         with type(self)._deletes_in_flight_guard:
             return set(self._deleted_tab_files.get(tab, ()))
 
+    def watch_tab(self, tab_id: str) -> TabDeletes:
+        """Have the deletes of tab *tab_id*'s files noted while the caller keeps the result."""
+        tab = (str(self._dir), tab_id)
+        with type(self)._deletes_in_flight_guard:
+            deletes = self._deleted_tab_files.get(tab)
+            if deletes is None:
+                deletes = self._deleted_tab_files[tab] = TabDeletes()
+            return deletes
+
     def _note_tab_delete(self, key: str, *, undo: bool = False) -> None:
-        """Remember that *key*'s file goes, before any of it does. *undo*: it stayed."""
+        """Note for an open tab that *key*'s file goes, before any of it does. *undo*: it stayed."""
         head = self.get_metadata(key)
         if not head.get("tab_id"):
             return
         tab = (str(self._dir), str(head["tab_id"]))
         file = (_index_key_for_stem(self._path(key).stem), str(head.get("created_at") or ""))
         with type(self)._deletes_in_flight_guard:
-            files = self._deleted_tab_files.setdefault(tab, set())
-            (files.discard if undo else files.add)(file)
+            files = self._deleted_tab_files.get(tab)
+            if files is not None:
+                (files.discard if undo else files.add)(file)
 
     def _rebuild_tab_id_index(self) -> None:
         self._read_projection._rebuild_tab_id_index()

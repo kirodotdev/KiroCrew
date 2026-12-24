@@ -49,7 +49,12 @@ from kiro_crew.dashboard.state_parts.transcript_rows import (
     parse_cls_meta,
 )
 from kiro_crew.dashboard.system_notices import is_system_notice
-from kiro_crew.history import latest_transcript_ts, mint_row_mid, monotonic_transcript_ts
+from kiro_crew.history import (
+    TabFiles,
+    latest_transcript_ts,
+    mint_row_mid,
+    monotonic_transcript_ts,
+)
 from kiro_crew.option_marker_scan import option_labels
 from kiro_crew.shared_crew.attribution import with_request_author
 from kiro_crew.shared_crew.participants import note_author
@@ -264,7 +269,7 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     self._disk_older_chained_rows = 0
     # The transcript files the window's rows were read from or saved to, by key and
     # ``created_at`` (``restored_rows.note_files``). One that is gone took rows along.
-    self._disk_tab_files = {}
+    self._disk_tab_files = TabFiles()
     # Odd while a save's worker thread re-bases the count and its generation, and
     # bumped twice by each re-base: a reader on the loop that sees it odd or moved
     # read a torn pair (``chat_api.resume_live``).

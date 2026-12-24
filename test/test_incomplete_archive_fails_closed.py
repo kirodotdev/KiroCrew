@@ -594,3 +594,23 @@ def test_a_delete_that_stopped_before_the_record_is_finished(tmp_path, monkeypat
         folder, aside.stat().st_mtime + archive.STAGED_ARCHIVE_GRACE_SECONDS
     )
     assert not aside.exists() and record.exists() is merged
+
+
+def test_a_segment_is_retained_only_once_its_new_header_is_on_disk(tmp_path, monkeypatch):
+    """The caller removes the live copy next, so a sync that fails must reach it each time."""
+    from kiro_crew import history_archive_text as archive
+    from kiro_crew.history_files import _archive_lines, _retained
+
+    segment = _archive_lines("chat-1", ['{"role": "user", "content": "old"}\n'], "rotate", tmp_path)
+
+    def failed(folder, **_kwargs):
+        assert folder == segment.parent
+        raise OSError("not synced")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(archive, "fsync_dir", failed)
+        for _ in range(2):
+            with pytest.raises(OSError, match="not synced"):
+                archive.retain_segments(tmp_path, "chat-1", [segment])
+            assert _retained(segment)
+    archive.retain_segments(tmp_path, "chat-1", [segment])

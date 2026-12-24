@@ -18,11 +18,11 @@ from __future__ import annotations
 
 import mmap
 import re
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from kiro_crew.dashboard import restored_rows
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES
+from kiro_crew.history import TabFiles
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -53,7 +53,7 @@ class WindowTail(NamedTuple):
     total: int
     older_durable: int
     archived: int = 0
-    files: Mapping[tuple[str, str], bool] = {}
+    files: TabFiles = TabFiles()
 
 
 def _may_hold_transient_rows(conv_log: ConversationLog, key: str) -> bool:

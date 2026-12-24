@@ -32,6 +32,7 @@ from kiro_crew.dashboard.state_parts.slot_session import (
     NEW_SESSION_TITLE,
     VALID_MEMORY_MODES,
 )
+from kiro_crew.history import TabFiles
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.security.credential_sources import CredentialEvidence
 
@@ -926,7 +927,7 @@ class _ChatSlot:
     _disk_older_durable_count: int
     _disk_older_rotated_rows: int
     _disk_older_chained_rows: int
-    _disk_tab_files: dict[tuple[str, str], bool]
+    _disk_tab_files: TabFiles
     _disk_older_rebases: int
     _rotation_owed: bool
     _disk_window_len: int
