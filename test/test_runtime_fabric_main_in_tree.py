@@ -69,6 +69,7 @@ def seed(tmp_path: Path) -> SimpleNamespace:
     repo = tmp_path / "seed"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "uploadpack.allowFilter", "true")
     c0 = _commit(repo, "src/kiro_crew/m.py", _module(1, 1), "c0")
     _git(repo, "checkout", "-q", "-b", "pr")
     p1 = _commit(repo, gm.ROWS_FILE, "module\tfunction\n", "p1: rows")
@@ -95,6 +96,15 @@ def seed(tmp_path: Path) -> SimpleNamespace:
         return dest
 
     return SimpleNamespace(clone=clone, c0=c0, c1=c1, c2=c2, p1=p1, p2=p2)
+
+
+def test_a_blobless_clone_names_no_main_whose_files_it_lacks(seed) -> None:
+    """CI's ``filter: blob:none`` checkout holds every commit and tree, and the files of
+    HEAD alone: a check that reads main's file skips there and is judged in a full clone."""
+    blobless = seed.clone("merged", None, "--filter=blob:none", "--no-checkout")
+    held, why = gm.main_in_tree(blobless, seed.c0)
+    assert held is None and f"main {seed.c1[:11]}: 1 of its files" in why
+    assert gm.files_missing(seed.clone("merged"), seed.c1) is None
 
 
 def test_main_in_tree_is_the_merge_base_once_main_is_merged_past_the_pin(seed) -> None:

@@ -72,6 +72,8 @@ def _need_main() -> None:
         pytest.skip(why)
     if not gs.main_present(DATA.MAIN_BASE, REPO):
         pytest.skip(gs.main_missing(DATA.MAIN_BASE))
+    if (why := g._gm.files_missing(REPO, DATA.MAIN_BASE)) is not None:
+        pytest.skip(why)
 
 
 def _main_here() -> str:

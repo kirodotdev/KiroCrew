@@ -76,6 +76,8 @@ def test_a_long_seam_is_printed_the_way_black_splits_it() -> None:
 def _need_main_base() -> None:
     if g._gm._commit(REPO, DATA.MAIN_BASE) is None:
         pytest.skip(f"MAIN_BASE {DATA.MAIN_BASE} is not in this clone")
+    if (why := g._gm.files_missing(REPO, DATA.MAIN_BASE)) is not None:
+        pytest.skip(why)
 
 
 def _g4(key: tuple[str, str], held: dict, root: Path = REPO) -> list:

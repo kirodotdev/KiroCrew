@@ -82,6 +82,33 @@ def _holds_rows(repo: Path, rev: str) -> bool:
     return listed.returncode == 0 and ROWS_FILE in listed.stdout.split("\0")
 
 
+def files_missing(repo: Path, rev: str) -> str | None:
+    """Why *rev*'s files cannot be read, when this is a partial clone (CI's
+    ``filter: blob:none`` checkout) that lacks a blob of its tree; else None, so an object
+    a complete clone cannot read stays red where it is read."""
+    promisor = _git(repo, "config", "--get-regexp", r"^(remote\..*\.promisor|extensions\.partial)")
+    if promisor.returncode:
+        return None
+    listed = _git(repo, "ls-tree", "-r", "-z", rev, "--", "src", "test")
+    blobs = {line.split()[2] for line in listed.stdout.split("\0") if " blob " in line}
+    held = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "--batch-check"],
+        input="\n".join(sorted(blobs)) + "\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        timeout=60,
+        check=False,
+    )
+    if listed.returncode or held.returncode:
+        raise RuntimeError(f"{rev}'s files cannot be listed: {listed.stderr}{held.stderr}")
+    lacking = sum(line.endswith(" missing") for line in held.stdout.splitlines())
+    if not lacking:
+        return None
+    return f"main {rev[:11]}: {lacking} of its files are not in this blobless clone"
+
+
 def _commit(repo: Path, rev: str) -> str | None:
     """*rev*'s full sha when this clone holds that commit, else None."""
     found = _git(repo, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
@@ -165,8 +192,16 @@ def _merged_main(repo: Path, since: str | None) -> tuple[str, str] | None:
 
 
 def main_in_tree(repo: Path, pinned: str = "") -> tuple[str | None, str]:
-    """The main commit the tree at HEAD holds and how it was found, or None and why. In
-    order, with no fetch:
+    """The main commit the tree at HEAD holds and how it was found, or None and why: it
+    cannot be named (:func:`_named_main`), or its files are not here to be read
+    (:func:`files_missing`)."""
+    held, why = _named_main(repo, pinned)
+    missing = files_missing(repo, held) if held is not None else None
+    return (held, why) if missing is None else (None, missing)
+
+
+def _named_main(repo: Path, pinned: str) -> tuple[str | None, str]:
+    """:func:`main_in_tree`'s commit. In order, with no fetch:
 
     1. :func:`_merge_parent`: HEAD's first parent, main without this PR. GitHub's merge
        into a main that holds the rows file is main with this PR landed: None.
