@@ -64,10 +64,10 @@ def test_a_bad_summary_is_refused(summary: dict[str, Any], says: str):
 # ── when a model runs ──
 
 
-async def _sent(slug, summary, slot, names, digest):
+async def _sent(slug, summary, slot, digest):
     """What the real call does before the prompt goes out: the session's check, then
     which books the floor, then the memory-only send gate after the permit."""
-    await page_summaries._confirm_still_wanted(slug, summary, slot, names, digest)
+    await page_summaries._confirm_still_wanted(slug, summary, slot, digest)
     page_summaries._send_gate(slot)
 
 
@@ -88,9 +88,9 @@ def wired(monkeypatch, tmp_path):
 
     monkeypatch.setattr(crew_log_emit, "enabled", lambda: True)
 
-    async def summarize(_state, summary, inputs, slot, slug="", names=frozenset(), digest=""):
+    async def summarize(_state, summary, inputs, slot, slug="", digest=""):
         # As the real call does: the pre-send check books the floor, then the prompt.
-        await _sent(slug, summary, slot, names, digest)
+        await _sent(slug, summary, slot, digest)
         world["calls"].append(inputs)
         return f"CI is {inputs['ci']['state']}."
 
@@ -182,9 +182,9 @@ def test_a_new_prompt_over_the_same_data_is_a_new_summary(wired, monkeypatch) ->
 
 
 def test_a_failed_attempt_waits_out_the_floor(wired, monkeypatch) -> None:
-    async def fails(_state, summary, inputs, slot, slug, names, digest):
+    async def fails(_state, summary, inputs, slot, slug, digest):
         # The prompt goes out (its pre-send check books the floor), then the call fails.
-        await _sent(slug, summary, slot, names, digest)
+        await _sent(slug, summary, slot, digest)
         wired["calls"].append(inputs)
         return ""
 
@@ -275,13 +275,14 @@ def test_an_over_budget_note_starts_no_cooldown(wired) -> None:
     assert _tick() == 1 and len(wired["calls"]) == 1  # not held by the note
 
 
-def test_the_book_holds_only_the_applied_summaries_and_live_bots(wired, monkeypatch) -> None:
+def test_a_bots_delete_drops_its_book_rows(wired, monkeypatch) -> None:
     _tick()
     renamed = {**SUMMARY, "name": "ci_status"}
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [renamed])
     wired["clock"].advance(3600)
     _tick()
-    assert set(page_summaries._read_book()["ada-bot"]) == {"ci_status"}
+    # A renamed summary's old row stays (hashes and times only) until the Bot goes.
+    assert set(page_summaries._read_book()["ada-bot"]) == {SUMMARY["name"], "ci_status"}
     page_summaries.forget("ada-bot")
     assert "ada-bot" not in page_summaries._read_book()
 
@@ -290,8 +291,8 @@ def test_a_result_for_a_definition_replaced_during_the_call_is_dropped(wired, mo
     applied = [[SUMMARY]]
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: applied[0])
 
-    async def summarize(_state, summary, inputs, slot, slug, names, digest):
-        await _sent(slug, summary, slot, names, digest)  # sent
+    async def summarize(_state, summary, inputs, slot, slug, digest):
+        await _sent(slug, summary, slot, digest)  # sent
         wired["calls"].append(inputs)
         applied[0] = [{**SUMMARY, "prompt": "Say it shorter."}]  # a new page lands meanwhile
         return "stale answer"
@@ -554,10 +555,10 @@ def test_a_prompt_refused_before_it_is_sent_books_no_floor(wired, monkeypatch) -
     paused = [False]
     monkeypatch.setattr(crew_pause, "root_paused", lambda _slot: paused[0])
 
-    async def refused(_state, summary, _inputs, slot, slug, names, digest):
+    async def refused(_state, summary, _inputs, slot, slug, digest):
         paused[0] = True  # the owner pauses while the session is had
         try:
-            await _sent(slug, summary, slot, names, digest)
+            await _sent(slug, summary, slot, digest)
         except page_summaries._NotSent:
             return ""
         raise AssertionError("the prompt went out for a paused Bot")
@@ -583,10 +584,10 @@ def test_a_newer_source_record_stops_the_prompt_and_runs_at_once(wired, monkeypa
     """A refresh that lands while the session is had makes the prompt's data old: it is
     not sent, books no floor, and the next tick summarizes the newer record."""
 
-    async def superseded(_state, summary, _inputs, slot, slug, names, digest):
+    async def superseded(_state, summary, _inputs, slot, slug, digest):
         wired["latest"]["ci"] = {"data": {"state": "red"}}  # a refresh lands meanwhile
         try:
-            await _sent(slug, summary, slot, names, digest)
+            await _sent(slug, summary, slot, digest)
         except page_summaries._NotSent:
             return ""
         raise AssertionError("the prompt went out over superseded data")
@@ -679,10 +680,10 @@ def test_a_record_of_another_type_does_not_stop_a_due_summary(wired, monkeypatch
     """A Bot-wide tick (another type's record, a Heartbeat) during the session wait
     leaves this summary's own data current, so its prompt still goes out."""
 
-    async def summarize(_state, summary, inputs, slot, slug, names, digest):
+    async def summarize(_state, summary, inputs, slot, slug, digest):
         page_summaries._AGAIN.add(slug)  # another type's record lands meanwhile
         wired["latest"]["tickets"] = {"data": {"open": 3}}
-        await _sent(slug, summary, slot, names, digest)
+        await _sent(slug, summary, slot, digest)
         wired["calls"].append(inputs)
         return "CI is green."
 

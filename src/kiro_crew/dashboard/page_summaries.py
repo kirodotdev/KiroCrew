@@ -278,7 +278,6 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
         summaries = await asyncio.to_thread(applied_summaries, slug)
         if not summaries or not slot:
             return 0
-        names = frozenset(str(summary["name"]) for summary in summaries)
         latest = await asyncio.to_thread(latest_records, slot)
         try:
             book = await asyncio.to_thread(_read_book_strict)
@@ -320,14 +319,14 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
                     return ran
                 if summary not in await asyncio.to_thread(applied_summaries, slug):
                     continue
-                text = await _summarize(state, summary, inputs, slot, slug, names, digest)
+                text = await _summarize(state, summary, inputs, slot, slug, digest)
             if not text:
                 continue
             if not await asyncio.to_thread(
                 _record_if_current, slot, slug, member, summary, text, digest
             ):
                 continue
-            await asyncio.to_thread(_mark, slug, summary["name"], digest, time.time(), names)
+            await asyncio.to_thread(_mark, slug, summary["name"], digest, time.time())
             ran += 1
         return ran
     except Exception:
@@ -355,23 +354,23 @@ def _book_locked() -> contextlib.AbstractContextManager[None]:
     return book_locked(_book_path(), _BOOK_LOCK)
 
 
-def _rows(book: dict[str, Any], slug: str, names: frozenset[str]) -> dict[str, Any]:
-    """Bot *slug*'s rows in *book*, holding only the applied summaries' *names*: a
-    renamed or removed summary leaves the book, so it holds at most four rows a Bot."""
+def _rows(book: dict[str, Any], slug: str) -> dict[str, Any]:
+    """Bot *slug*'s rows in *book*. A renamed or removed summary's row stays: it holds
+    a hash and times only, and the Bot's delete drops them all (:func:`forget`)."""
     rows = book.get(slug)
-    rows = {k: v for k, v in rows.items() if k in names} if isinstance(rows, dict) else {}
-    book[slug] = rows
+    if not isinstance(rows, dict):
+        rows = book[slug] = {}
     return rows
 
 
-def _mark(slug: str, name: str, digest: str, at: float, names: frozenset[str]) -> None:
+def _mark(slug: str, name: str, digest: str, at: float) -> None:
     """Record that *name*'s inputs *digest* were summarized at *at*, from a strict read.
 
     Hashes and times only: the book is a file under the data home, so text kept in it
     could reach the page as the gateway's own summary."""
     with _book_locked():
         book = _read_book_strict()
-        rows = _rows(book, slug, names)
+        rows = _rows(book, slug)
         prior = rows.get(name)
         row: dict[str, Any] = {"hash": digest, "at": at}
         # The floor's clock moves only on a model call (_mark_attempt): a write-back
@@ -382,11 +381,11 @@ def _mark(slug: str, name: str, digest: str, at: float, names: frozenset[str]) -
         _write_book(book)
 
 
-def _mark_attempt(slug: str, name: str, at: float, names: frozenset[str]) -> None:
+def _mark_attempt(slug: str, name: str, at: float) -> None:
     """Record that *name* was attempted at *at*, keeping its last summarized hash."""
     with _book_locked():
         book = _read_book_strict()
-        row = _rows(book, slug, names).setdefault(name, {})
+        row = _rows(book, slug).setdefault(name, {})
         row["tried"] = at
         _write_book(book)
 
@@ -428,7 +427,6 @@ async def _confirm_still_wanted(
     slug: str,
     summary: dict[str, Any],
     slot: str,
-    names: frozenset[str] = frozenset(),
     digest: str = "",
 ) -> float:
     """``run_bg_oneliner``'s ``confirm_session``: :func:`_still_wanted` once the session
@@ -447,7 +445,7 @@ async def _confirm_still_wanted(
     if not slug:
         return 0.0
     at = time.time()
-    await asyncio.to_thread(_mark_attempt, slug, summary["name"], at, names)
+    await asyncio.to_thread(_mark_attempt, slug, summary["name"], at)
     return at
 
 
@@ -482,7 +480,6 @@ async def _summarize(
     inputs: dict[str, Any],
     slot: str,
     slug: str = "",
-    names: frozenset[str] = frozenset(),
     digest: str = "",
 ) -> str:
     from kiro_crew.config.loader import KiroCrewConfig
@@ -496,7 +493,7 @@ async def _summarize(
     booked = {"at": 0.0, "sent": False}
 
     async def confirm(_session: Any) -> None:
-        booked["at"] = await _confirm_still_wanted(slug, summary, slot, names, digest)
+        booked["at"] = await _confirm_still_wanted(slug, summary, slot, digest)
 
     def gate() -> None:
         _send_gate(slot)
