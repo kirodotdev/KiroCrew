@@ -995,7 +995,11 @@ config as the cgroup path, but the Job object enforces only two of its keys:
 `max_address_space_mb`, `max_cpu_percent`, `max_cpu_seconds`, `max_open_files`,
 `max_total_memory_mb`,
 `max_total_processes`, `max_user_processes`, `scope_memory_high_pct` and `slice_reclaim_trigger_pct` — are accepted but inert on Windows, and the gateway
-logs one warning naming each one that is set. The memory limits are equivalent; the process limits are not one-for-one, because
+logs one warning naming each one that is set. The memory limits count different memory:
+`MemoryMax` charges resident pages, while `JobMemoryLimit` counts committed memory,
+so on Windows an allocation is refused once the tree's commitments pass
+`max_memory_mb`, even when little of it is in RAM. Size the key from commit charge
+(Task Manager's "Commit size" column), not working set. The process limits are not one-for-one, because
 `TasksMax` counts every thread while `ActiveProcessLimit` counts processes — the
 same number is therefore a looser bound here, though it still bounds a fork
 bomb. The memory default is derived from `GlobalMemoryStatusEx` rather than the

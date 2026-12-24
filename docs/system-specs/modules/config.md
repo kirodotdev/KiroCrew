@@ -5189,7 +5189,9 @@ read by more than one enforcement mechanism, and `0` means
 
 On Windows a fourth mechanism applies: a Job object attached to each agent spawn
 (`sandbox.apply_windows_resource_ceiling`) enforces only `max_processes`
-(`ActiveProcessLimit`) and `max_memory_mb` (`JobMemoryLimit`). The other keys
+(`ActiveProcessLimit`) and `max_memory_mb` (`JobMemoryLimit`, which counts
+committed memory rather than resident, so the same value refuses a process that
+commits more than it touches sooner than `MemoryMax` would). The other keys
 (`cpu_weight`, `max_address_space_mb`, `max_cpu_percent`, `max_cpu_seconds`,
 `max_open_files`, `max_total_memory_mb`, `max_total_processes`,
 `max_user_processes`, `scope_memory_high_pct`, `slice_reclaim_trigger_pct`) are
