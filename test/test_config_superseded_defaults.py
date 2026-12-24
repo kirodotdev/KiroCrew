@@ -816,9 +816,10 @@ def test_the_ack_file_lives_outside_config_json(tmp_path, monkeypatch):
     document would be dropped by the same materialization this module reports on."""
     _point_home(tmp_path, monkeypatch)
     _write_config(tmp_path, {"session": {"autocompact_pct": 90.0}})
+    cfg = KiroCrewConfig.load()  # first: a Windows load records an ack of its own
     SD.write_acked_superseded({"session.autocompact_pct": 90.0})
 
-    KiroCrewConfig().save()
+    cfg.save()
 
     assert SD.acked_superseded() == {"session.autocompact_pct": 90.0}
     assert "acked_superseded" not in json.dumps(_on_disk(tmp_path))

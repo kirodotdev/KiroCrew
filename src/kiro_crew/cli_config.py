@@ -28,6 +28,7 @@ from kiro_crew.cli_config_values import (
     _wide_encoding_reason,
 )
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
+from kiro_crew.config.bot_loss import bot_loss_refusal, holdings
 from kiro_crew.config.loader import (
     ConfigReadError,
     ConfigWriteRefused,
@@ -425,6 +426,10 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 # "unchanged" against what is in force now: the base with this
                 # overlay over it. An overlay entry with no ``dir`` keeps the base dir.
                 if not use_local:
+                    # Before the choices below are recorded: a refused file makes none.
+                    loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
+                    if refusal := bot_loss_refusal(holdings(cur), data):
+                        raise ConfigWriteRefused(refusal)
                     _refuse_missing_workspace_dirs(data, cur)
                 else:
                     try:
@@ -733,9 +738,11 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         p = config_path()
         # A dangling link is a config.json that cannot be read, not a fresh install.
         if not p.exists() and not p.is_symlink():
-            cfg = KiroCrewConfig()
-            cfg.save()
-            print(f"👻 Created default config: {p}")
+            try:
+                KiroCrewConfig().save()
+                print(f"👻 Created default config: {p}")
+            except ConfigWriteRefused:
+                pass  # another process wrote the file first: the editor opens that one
         sel().log_api_access(
             caller="cli",
             operation="config_edit",
@@ -882,7 +889,9 @@ def _edit_config_endorsed(editor: str) -> None:
             return data
 
         try:
-            update_config_locked(config_path(), mutate=_mutate, on_corrupt="reset")
+            update_config_locked(
+                config_path(), mutate=_mutate, on_corrupt="reset", allow_bot_loss=True
+            )
         except (ConfigReadError, ConfigWriteRefused) as e:
             print(f"❌ {e}{kept}", file=sys.stderr)
             sys.exit(1)

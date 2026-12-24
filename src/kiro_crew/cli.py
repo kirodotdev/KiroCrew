@@ -497,6 +497,11 @@ def main() -> None:
     sandbox_launch_mark.note()
     os.environ.pop("KIROCREW_SANDBOX_ACTIVE", None)
     os.environ.pop("KIROCREW_SANDBOX_LEVEL", None)
+    # This entrypoint is never the app backend that owns the audit client, so a CLI child
+    # of a backend must not claim it (``apps/sel_client.py``, ``_owns_client``): it keeps the
+    # real writer. An id that is no process id makes the claim someone else's; a claim a
+    # backend already made stays. Not imported from there: that module claims on import.
+    os.environ.setdefault("KIROCREW_SEL_CLIENT_PID", "0")
 
     # Validate KIROCREW_PORT early — fail fast before anything else loads.
     # Range as well as type: an in-range check that lives only in the binder
@@ -726,6 +731,21 @@ def main() -> None:
         from kiro_crew.executors import size_path_resolver_for_gateway
 
         size_path_resolver_for_gateway()
+
+    # A gateway restarted from inside an app backend (the Dev Fleet detached restart
+    # passes no environment) inherits that backend's identity. With the per-app secret
+    # set, ``sel()`` returns the backend's route client, so the gateway would post its
+    # own security rows to its own route. Only the gateway command drops them: an app
+    # backend runs other commands through this entry point and keeps its own.
+    if args.command == "gateway":
+        for _backend_var in (
+            "KIROCREW_SPAWNED",
+            "KIROCREW_APP_NAME",
+            "KIROCREW_GATEWAY_ORIGIN",
+            "KIROCREW_PROXY_SECRET",
+            "KIROCREW_SEL_ROUTE",
+        ):
+            os.environ.pop(_backend_var, None)
 
     # The mcp-* stdio servers run one per agent session, so a gateway hosts
     # dozens. If any import reaches numpy, OpenBLAS/OpenMP start one spinning

@@ -572,7 +572,7 @@ class TestCliRestoreAcceptsAByteOrderMarkTheReaderAccepts:
         _setup_fake_kirocrew(src)
         monkeypatch.setenv("KIROCREW_HOME", str(src))
         if body is None:
-            KiroCrewConfig().save()
+            KiroCrewConfig.load().save()
             KiroCrewConfig.load()  # lands the one-time migrations a fresh document gets
             body = (src / name).read_text(encoding="utf-8")
         saved = b"\xef\xbb\xbf" + body.encode("utf-8")

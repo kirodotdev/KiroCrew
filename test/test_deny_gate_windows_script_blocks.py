@@ -16,7 +16,7 @@ from denied_commands_security_helpers import _own_address_probe_stays_local  # n
 import kiro_crew.sel as sel_mod
 from kiro_crew import security
 from kiro_crew.log_redaction import install_log_redaction, uninstall_log_redaction
-from kiro_crew.security import deny_gate_windows, diagnostics, redact_and_truncate
+from kiro_crew.security import deny_gate, deny_gate_windows, diagnostics, redact_and_truncate
 from kiro_crew.security.deny_waiver import deny_reason_key
 
 # Built by concatenation so this file never carries a denied command line itself.
@@ -127,7 +127,7 @@ def audit_rows(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, object, 
                 (event.event_type, event.operation, meta.get("read_as"), meta.get("command"))
             )
 
-    monkeypatch.setattr(security, "SecurityEventLog", _RecordingLog)
+    monkeypatch.setattr(deny_gate, "sel", lambda: _RecordingLog())
     return rows
 
 
@@ -218,7 +218,7 @@ def test_the_audit_rows_of_a_reading_carry_no_text_from_it(
         def log(self, event: sel_mod.SecurityEvent, **_kwargs: object) -> None:
             rows.append(dict(event.metadata))
 
-    monkeypatch.setattr(security, "SecurityEventLog", _RecordingLog)
+    monkeypatch.setattr(deny_gate, "sel", lambda: _RecordingLog())
     verdict = security.is_denied(command, denied_regexes=owner_rule, waived=waived)
     assert (verdict is None) == waive
     assert rows and all(row.get("read_as") == "script_block_view" for row in rows)
@@ -238,7 +238,7 @@ def test_the_warnings_of_a_failed_audit_carry_no_text_from_the_reading(
         def __init__(self) -> None:
             raise OSError("no security event log")
 
-    monkeypatch.setattr(security, "SecurityEventLog", _FailingLog)
+    monkeypatch.setattr(deny_gate, "sel", lambda: _FailingLog())
     install_log_redaction([])
     try:
         with caplog.at_level(logging.WARNING, logger=security.logger.name):

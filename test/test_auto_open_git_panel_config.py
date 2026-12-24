@@ -42,7 +42,7 @@ def test_auto_open_git_panel_default_false():
 
 
 def test_auto_open_git_panel_save_load(cfg_file):
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.dashboard.auto_open_git_panel = True
     cfg.save()
 
