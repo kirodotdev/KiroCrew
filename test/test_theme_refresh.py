@@ -1159,7 +1159,9 @@ class TestCrashWhileTheRecordIsSetAside:
         assert _record_file(themes_dir).read_text("utf-8") == "not json"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("tamper", ["pack-edited", "pack-gone", "link-in-pack", "bad-digest"])
+    @pytest.mark.parametrize(
+        "tamper", ["pack-edited", "pack-gone", "link-in-pack", "dir-link-in-pack", "bad-digest"]
+    )
     async def test_a_leftover_that_does_not_match_the_pack_is_discarded(
         self,
         themes_dir: Path,
@@ -1188,6 +1190,18 @@ class TestCrashWhileTheRecordIsSetAside:
                 theme_sources.snapshot_digest(pack)
                 == json.loads(_prior_file(themes_dir).read_text("utf-8"))["content_sha256"]
             )
+        elif tamper == "dir-link-in-pack":
+            # A directory link adds no file to the digest, so only the walk's
+            # screen refuses it.
+            (tmp_path / "elsewhere").mkdir()
+            try:
+                os.symlink(tmp_path / "elsewhere", pack / "assets", target_is_directory=True)
+            except (OSError, NotImplementedError):
+                pytest.skip("symlinks are not available here")
+            assert (
+                theme_sources.snapshot_digest(pack)
+                == json.loads(_prior_file(themes_dir).read_text("utf-8"))["content_sha256"]
+            )
         else:
             prior = json.loads(_prior_file(themes_dir).read_text("utf-8"))
             prior["content_sha256"] = None
@@ -1202,6 +1216,29 @@ class TestCrashWhileTheRecordIsSetAside:
             assert status == 200 and _installed_row(body["themes"])["refreshable"] is False
             assert not _record_file(themes_dir).exists()
         assert not _prior_file(themes_dir).exists()
+
+    def test_a_link_the_screen_does_not_see_is_still_not_read_through(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A link planted after the walk's screen (replayed by a screen that sees no
+        link) meets the no-link read of each file, so the digest is refused."""
+        before = _crash_mid_promotion(themes_dir, tmp_path, monkeypatch, "before-landing")
+        pack = themes_dir / "lcars"
+        outside = tmp_path / "outside-variables.json"
+        shutil.copyfile(pack / "variables.json", outside)
+        (pack / "variables.json").unlink()
+        try:
+            os.symlink(outside, pack / "variables.json")
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+        assert theme_sources.snapshot_digest(pack) == json.loads(before)["content_sha256"]
+        with monkeypatch.context() as m:
+            m.setattr(th, "is_link_or_junction", lambda p: False)
+            # The walk's own screen sees a regular file where the link is.
+            m.setattr(th, "stat", SimpleNamespace(S_ISDIR=stat.S_ISDIR, S_ISREG=lambda mode: True))
+            assert th._pack_digest_for_recovery(pack) is None
+            assert th._read_record_recovering("lcars") is None
+        assert not _record_file(themes_dir).exists() and not _prior_file(themes_dir).exists()
 
     def test_a_read_while_a_promotion_holds_the_lock_leaves_the_file_to_it(
         self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

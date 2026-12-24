@@ -77,13 +77,18 @@ def sources_dir() -> Path:
     return _themes_dir() / SOURCES_DIR_NAME
 
 
-def snapshot_digest(root: Path) -> str:
+def snapshot_digest(root: Path, read: Callable[[str], bytes] | None = None) -> str:
     """SHA-256 over a pack snapshot: every file's relative path and bytes, sorted.
 
     Run on the private staging snapshot, which the installer built and nothing
     else writes, so the digest describes exactly the bytes being promoted. Lets
     a refresh of a local or zip pack (no commit id) still say "unchanged".
+
+    *read* replaces the plain read of each file, for a caller digesting a tree
+    that is not its own private snapshot (crash recovery reads the installed
+    pack with a no-link reader that raises ``OSError`` on refusal).
     """
+    read_file = read if read is not None else (lambda full: Path(full).read_bytes())
     entries: list[tuple[str, str]] = []
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames.sort()
@@ -92,7 +97,7 @@ def snapshot_digest(root: Path) -> str:
             entries.append((Path(os.path.relpath(full, root)).as_posix(), full))
     digest = hashlib.sha256()
     for rel, full in sorted(entries):
-        data = Path(full).read_bytes()
+        data = read_file(full)
         encoded = rel.encode("utf-8")
         digest.update(len(encoded).to_bytes(4, "big"))
         digest.update(encoded)

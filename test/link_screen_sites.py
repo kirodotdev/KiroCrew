@@ -191,6 +191,7 @@ DECLARED_SITES = frozenset(
         ("dashboard/handlers/terminal.py", "_resolve_fence_shells"),
         ("dashboard/handlers/themes.py", "_copy_installed_theme"),
         ("dashboard/handlers/themes.py", "_list_themes_sync"),
+        ("dashboard/handlers/themes.py", "_pack_digest_for_recovery"),
         ("dashboard/handlers/themes.py", "_resolve_local_source"),
         ("dashboard/side_readonly_spec.py", "_is_published_readonly_spec"),
         ("dashboard/theme_validate.py", "_check_theme_dir"),

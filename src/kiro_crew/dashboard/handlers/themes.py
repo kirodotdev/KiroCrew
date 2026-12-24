@@ -592,8 +592,21 @@ def _pack_digest_for_recovery(root: Path) -> str | None:
     Only for crash recovery of a set-aside source record. ``None`` when there is
     no real directory, or any entry in it is a link, a junction or not a regular
     file: an install never promotes one, so such a pack is not the one a record
-    describes, and nothing is read through a link.
+    describes. That screen refuses every link it sees and continues only when
+    there is none; it does not vet a link target. A link planted after it is
+    still never read through: each file is read with
+    ``safe_read_file_bytes_nolink``, which refuses a link at the leaf and checks
+    that the opened descriptor lies inside the pack, and a refusal reads as
+    ``None`` (the set-aside record is then discarded, never restored).
     """
+    real_root = os.path.realpath(root)
+
+    def _read(full: str) -> bytes:
+        data = safe_read_file_bytes_nolink(full, within_root=real_root)
+        if data is None:
+            raise OSError(f"refused to read {full!r} for a record recovery")
+        return data
+
     try:
         if is_link_or_junction(root) or not root.is_dir():
             return None
@@ -605,8 +618,8 @@ def _pack_digest_for_recovery(root: Path) -> str | None:
                     stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)
                 ):
                     return None
-        return theme_sources.snapshot_digest(root)
-    except OSError:
+        return theme_sources.snapshot_digest(root, read=_read)
+    except (OSError, FileTooLargeError, ValueError):
         return None
 
 
