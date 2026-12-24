@@ -1684,8 +1684,11 @@ imported Bot the checks run in this order:
    `BindingClaims.may_be_unread`, gets no new binding (`unreadable_record`; see
    [security](security.md)). Just before writing, `rebuild_bindings` re-checks that no
    binding file appeared for the slug; one that appeared is `kept` when it names the
-   Bot, else `binding_exists_unusable`, and is never overwritten. After the write
-   `read_dm_binding_for_slot(slot_key)` must name the Bot.
+   Bot, else `binding_exists_unusable`, and is never overwritten. The write creates
+   the file only where no entry is at its path (`write_dm_binding` with
+   `only_if_absent`), so a binding that another writer, such as a thread open,
+   publishes after that check stays byte for byte and is judged the same way. After
+   the write `read_dm_binding_for_slot(slot_key)` must name the Bot.
 
 A failed check writes nothing, the binding part's status is `not_rebuilt`, and the
 reason lands in the Bot's `summary.bots` row (see

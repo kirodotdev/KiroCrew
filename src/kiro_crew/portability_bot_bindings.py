@@ -427,8 +427,17 @@ def _rebuild_one(
         return present
     try:
         written = members_mod.write_dm_binding(
-            bot.slug, member=bot.name, slot_key=bot.slot_key, memory_store=generation
+            bot.slug,
+            member=bot.name,
+            slot_key=bot.slot_key,
+            memory_store=generation,
+            only_if_absent=True,
         )
+    except FileExistsError:
+        # Another writer (a thread open) published a binding after the check above.
+        # The write replaces nothing, so that binding stands byte for byte and is
+        # judged as any binding already there.
+        return _binding_since(bot) or PartOutcome(bot.name, _PART, "not_rebuilt", "write_failed")
     except (OSError, ValueError):
         logger.warning("binding for Bot %r could not be written", bot.name, exc_info=True)
         return PartOutcome(bot.name, _PART, "not_rebuilt", "write_failed")

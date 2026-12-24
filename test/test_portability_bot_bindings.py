@@ -787,3 +787,135 @@ def test_a_binding_here_still_decides_a_reused_verdict_whose_thread_did_not_land
         config_dir(), [ATLAS], {}, frozenset(), config=config, verdicts={"Atlas": judged}
     )
     assert (outcome.status, outcome.reason) == ("kept", "")
+
+
+def _open_record(*, slot_key: str = SLOT, memory_store: str = STORE) -> bytes:
+    """The bytes a thread open publishes for Atlas at *slot_key*, with an old ``created_ts``."""
+    record = members.write_dm_binding(
+        "atlas", member="Atlas", slot_key=slot_key, memory_store=memory_store
+    )
+    dm_binding_path("atlas").unlink()
+    record["created_ts"] = "2020-01-01T00:00:00Z"
+    return json.dumps(record, ensure_ascii=False).encode("utf-8")
+
+
+def _publish_after_the_check(monkeypatch, record: bytes) -> list[str]:
+    """Plant *record* at the binding path right after the rebuild's own check.
+
+    The other writer is data: the first call of ``_binding_since`` answers as the real
+    one does and then writes the file a thread open would have published by then.
+    """
+    real = bindings._binding_since
+    calls: list[str] = []
+
+    def checked_then_published(bot: ImportedBot):
+        answer = real(bot)
+        calls.append(bot.name)
+        if len(calls) == 1:
+            dm_binding_path(bot.slug).write_bytes(record)
+        return answer
+
+    monkeypatch.setattr(bindings, "_binding_since", checked_then_published)
+    return calls
+
+
+def test_a_binding_published_after_the_check_is_kept_not_replaced(monkeypatch):
+    # The import creates a binding only where no entry is: one that another writer
+    # published between the rebuild's check and its write is judged as any binding
+    # already there, and its bytes (its created_ts too) stay as they are.
+    _write_config()
+    record = _open_record()
+    calls = _publish_after_the_check(monkeypatch, record)
+    outcome = _rebuild()
+    assert calls[:1] == ["Atlas"]
+    assert dm_binding_path("atlas").read_bytes() == record
+    assert (outcome.status, outcome.reason) == ("kept", "")
+
+
+def test_an_unusable_binding_published_after_the_check_is_left_as_it_is(monkeypatch):
+    # The same race with a record of another store generation: it does not read back
+    # for this slot, so it is reported and never replaced.
+    _write_config()
+    record = _open_record(slot_key="member-atlas", memory_store="")
+    _publish_after_the_check(monkeypatch, record)
+    outcome = _rebuild()
+    assert dm_binding_path("atlas").read_bytes() == record
+    assert (outcome.status, outcome.reason) == ("not_rebuilt", "binding_exists_unusable")
+
+
+def test_write_dm_binding_only_if_absent_writes_once_and_never_replaces_a_file():
+    _write_config()
+    path = dm_binding_path("atlas")
+    written = members.write_dm_binding(
+        "atlas", member="Atlas", slot_key=SLOT, memory_store=STORE, only_if_absent=True
+    )
+    assert json.loads(path.read_bytes()) == written
+    binding = read_dm_binding_for_slot(SLOT)
+    assert binding is not None
+    keys = ("member_id", "member", "slug", "slot_key", "memory_store")
+    assert {key: binding[key] for key in keys} == {key: written[key] for key in keys}
+    before = path.read_bytes()
+    with pytest.raises(FileExistsError):
+        members.write_dm_binding(
+            "atlas", member="Atlas", slot_key=SLOT, memory_store=STORE, only_if_absent=True
+        )
+    assert path.read_bytes() == before
+
+
+def test_write_dm_binding_only_if_absent_never_follows_or_replaces_a_dangling_link(
+    tmp_path, monkeypatch
+):
+    # A link that stands at the binding's name before the call never reaches the write:
+    # dm_binding_path resolves the name and refuses one that leaves the records folder.
+    # So the link is planted after that check, once the record is staged, where the
+    # no-replace publish is what answers.
+    from kiro_crew import mate_config
+
+    _write_config()
+    path = dm_binding_path("atlas")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "nowhere.json"
+    _symlink_or_skip(target, tmp_path / "probe.json")
+    real_stage = mate_config._stage_spec
+
+    def stage_then_link(staged_for: Path, text: str) -> str:
+        staged = real_stage(staged_for, text)
+        os.symlink(target, path)
+        return staged
+
+    monkeypatch.setattr(mate_config, "_stage_spec", stage_then_link)
+    with pytest.raises(FileExistsError):
+        members.write_dm_binding(
+            "atlas", member="Atlas", slot_key=SLOT, memory_store=STORE, only_if_absent=True
+        )
+    assert os.path.islink(path) and os.readlink(path) == str(target)
+    assert not os.path.lexists(target)
+    assert not [name for name in os.listdir(path.parent) if name.endswith(".tmp")]
+
+
+def test_write_dm_binding_without_the_keyword_still_replaces():
+    # The dashboard's rebind needs the replace: only the import asks for no-replace.
+    _write_config()
+    path = dm_binding_path("atlas")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{"member": "Someone", "slot_key": "member-atlas", "slug": "atlas"}')
+    written = members.write_dm_binding("atlas", member="Atlas", slot_key=SLOT, memory_store=STORE)
+    assert json.loads(path.read_bytes()) == written
+
+
+def test_write_dm_binding_only_if_absent_never_follows_a_link_inside_the_folder():
+    # dm_binding_path resolves the name, so a link at it to another name in the same
+    # folder passes the containment check. The no-replace write works on the entry
+    # itself: the link is refused, never followed.
+    _write_config()
+    path = dm_binding_path("atlas")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    other = path.parent / "ghost.json"
+    _symlink_or_skip(other, path)
+    with pytest.raises(FileExistsError):
+        members.write_dm_binding(
+            "atlas", member="Atlas", slot_key=SLOT, memory_store=STORE, only_if_absent=True
+        )
+    assert os.path.islink(path) and os.readlink(path) == str(other)
+    assert not os.path.lexists(other)
+    assert not [name for name in os.listdir(path.parent) if name.endswith(".tmp")]

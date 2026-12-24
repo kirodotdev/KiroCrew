@@ -1767,6 +1767,8 @@ Bot is imported and each is `config_rejected`. What the code does
   gets no rebuilt binding (`not_rebuilt` / `unreadable_record`). The import reports the
   count (`bot_binding_claims_unread` and one report line). A forged binding therefore cannot point a Bot's thread
   at another member's store. One ladder (`portability_bot_bindings.binding_ladder`) decides the binding.
+  The import creates a binding only where no entry is at its path and never replaces
+  one (`write_dm_binding` with `only_if_absent`).
 - **Page snapshots (`crew-panels/`) are regenerated, never carried.** The page in force
   is rebuilt from the carried artifact only when its digest matches the pin and it is
   bound to that Bot, through the same writer a live apply uses

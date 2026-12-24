@@ -97,6 +97,7 @@ REQUIRED_IDENTIFIERS: dict[str, tuple[str, ...]] = {
         "held_by_other_bot",
         "owned_slugs",
         "_destination_reserved_slugs",
+        "only_if_absent",
     ),
     "security.md": (
         "archive_binding_disagrees",
