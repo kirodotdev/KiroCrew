@@ -436,14 +436,54 @@ describe('Bot home stream', () => {
     act(() => { store.dispatch(sseSlots([] as never)) })
   })
 
-  it('shows once a turn this page watched ends after the post', async () => {
-    const view = render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+  const WORKING = { kind: 'working', label: 'Working' }
+  const slots = (rows: { key: string; running: boolean }[]) => act(() => {
+    store.dispatch(sseSlots(rows.map(r => ({ key: r.key, title: 'momo', messages: 2, running: r.running, mode: 'member' })) as never))
+  })
+  const stream = (slotKey: string, activity: { kind: string; label: string }) => <BotHomeStream bot="momo" slotKey={slotKey} channelId="home-momo" topInset={0} activity={activity} />
+
+  it('another session of the Bot ending is no turn in its chat: no line', async () => {
+    slots([{ key: 'member-momo', running: false }])
+    const view = render(stream('member-momo', WORKING), { wrapper: wrap })
+    await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bump the version?')
+    view.rerender(stream('member-momo', IDLE))
+    await act(async () => {})
+    expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
+    act(() => { store.dispatch(sseSlots([] as never)) })
+  })
+
+  it('its own chat ending while another session still runs: the line waits until all is idle', async () => {
+    slots([{ key: 'member-momo', running: true }])
+    const view = render(stream('member-momo', WORKING), { wrapper: wrap })
+    await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bump the version?')
+    slots([{ key: 'member-momo', running: false }])
+    view.rerender(stream('member-momo', WORKING))
+    expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
+    view.rerender(stream('member-momo', IDLE))
+    expect(await screen.findByTestId('bot-home-unanswered')).toHaveTextContent(UNANSWERED)
+    act(() => { store.dispatch(sseSlots([] as never)) })
+  })
+
+  it('a post made mid-turn: the line shows once that turn ends', async () => {
+    slots([{ key: 'member-momo', running: true }])
+    const view = render(stream('member-momo', IDLE), { wrapper: wrap })
     await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bump the version?')
     expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
-    view.rerender(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={{ kind: 'working', label: 'Working' }} />)
-    expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
-    view.rerender(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />)
+    slots([{ key: 'member-momo', running: false }])
+    view.rerender(stream('member-momo', IDLE))
     expect(await screen.findByTestId('bot-home-unanswered')).toHaveTextContent(UNANSWERED)
+    act(() => { store.dispatch(sseSlots([] as never)) })
+  })
+
+  it('switching to another Bot\'s page while one runs carries no ended turn over', async () => {
+    slots([{ key: 'member-momo', running: true }, { key: 'member-other', running: false }])
+    const view = render(stream('member-momo', IDLE), { wrapper: wrap })
+    await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bump the version?')
+    // The same stream now shows another Bot's chat, which never ran.
+    view.rerender(stream('member-other', IDLE))
+    await act(async () => {})
+    expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
+    act(() => { store.dispatch(sseSlots([] as never)) })
   })
 
   it('an answer to a different question in the Bot\'s own chat never changes the line\'s words or where it leads', async () => {

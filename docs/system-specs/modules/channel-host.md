@@ -502,7 +502,8 @@ longer its parent.
   id of the post that started it, so the stream cannot pair the two, and the Bot
   is not bound to post in the channel. When the newest post is a person's, the
   Bot is idle and a turn of the Bot has finished since the post (its chat's
-  `last_agent_ts` is later, or the page saw a turn end), one quiet line under it
+  `last_agent_ts` is later, or the page saw that chat end a turn; another session
+  ending is no turn there), one quiet line under it
   (`BotHomeUnanswered.tsx`) says "radar hasn't replied here. See the working
   transcript."; its link opens the transcript at its end. The stream's top fades
   under the page header as the Bot chat's does (`EdgeFade`).

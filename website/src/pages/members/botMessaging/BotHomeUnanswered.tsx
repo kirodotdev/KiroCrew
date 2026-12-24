@@ -37,18 +37,24 @@ export function BotHomeUnanswered({ msgs, bot, slotKey, idle }: {
   const { me, name } = useBotMessagingUsers()
   const post = unansweredPost(msgs, bot)
   const slot = useAppSelector(s => (slotKey ? slotRowByKey(s.dashboard.slots, slotKey) : undefined))
-  const busy = !idle || !!slot?.running
-  // A turn of the Bot finished since the post: its chat spoke after it, or
-  // this page saw a turn end while the post was the newest.
+  const running = !!slot?.running
+  // Anything the Bot runs (another session too) hides the line while it runs.
+  const busy = !idle || running
+  // A turn of the Bot's OWN chat finished since the post: that chat spoke after
+  // it, or this page saw that chat go from running to idle while the post was
+  // the newest. Another session ending is no turn in the working transcript.
   const spokeAfter = !!post && Date.parse(slot?.last_agent_ts ?? '') > post.ts
-  const [endedAfter, setEndedAfter] = useState<number | null>(null)
-  const wasBusy = useRef(busy)
+  const [endedAfter, setEndedAfter] = useState<{ slot: string; post: number } | null>(null)
+  // Keyed by the chat it was read for, so another Bot's running turn never carries over.
+  const wasRunning = useRef<{ slot: string; running: boolean }>({ slot: slotKey, running })
   const postId = post?.id ?? null
   useEffect(() => {
-    if (wasBusy.current && !busy && postId !== null) setEndedAfter(postId)
-    wasBusy.current = busy
-  }, [busy, postId])
-  if (!post || busy || !(spokeAfter || endedAfter === post.id)) return null
+    const prev = wasRunning.current
+    if (prev.slot === slotKey && prev.running && !running && postId !== null) setEndedAfter({ slot: slotKey, post: postId })
+    wasRunning.current = { slot: slotKey, running }
+  }, [slotKey, running, postId])
+  const ended = endedAfter?.slot === slotKey && endedAfter.post === post?.id
+  if (!post || busy || !(spokeAfter || ended)) return null
   return (
     <div className={`flex pt-1 pb-2 text-[12.5px] text-muted ${post.by === me ? 'justify-end text-right' : ''}`} data-testid="bot-home-unanswered">
       <span className="min-w-0">

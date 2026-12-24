@@ -143,7 +143,9 @@ export function ReadOnlyApprovalCard({ slotKey, approvalMode }: { slotKey: strin
       <AnimatePresence key={`approval-card:${slotKey}`}>
         {pendingApproval && approvalId && (
           <ApprovalCardMotion key="approval-card" reduced={reduceMotion} requestKey={approval.approvalKey}>
-            <ToolApprovalCard approval={approval} activeSlot={slotKey} approvalMode={approvalMode} />
+            {/* No approvalMode: its hint opens the composer's mode picker,
+                which a read-only pane does not draw. */}
+            <ToolApprovalCard approval={approval} activeSlot={slotKey} />
           </ApprovalCardMotion>
         )}
       </AnimatePresence>

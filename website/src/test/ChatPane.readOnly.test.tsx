@@ -97,6 +97,7 @@ import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { COMPOSE_SEND_EVENT, type ComposeSendDetail } from '../components/chat/GrillCard'
 import { writePaneDraft } from '../utils/chatPaneDrafts'
+import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../components/ApprovalModePicker'
 import { formatToken } from '../utils/pasteTokens'
 
 let SLOT = 'member-radar-ro-0'
@@ -219,6 +220,14 @@ describe('ChatPane readOnly', () => {
     fireEvent.click(view.getByRole('button', { name: 'Allow once' }))
     await waitFor(() => expect(writes.some(w => w === 'approveChatSlot' || w === 'decideApproval')).toBe(true))
     expect(writes).not.toContain('sendChat')
+  })
+
+  it('draws no approval-mode hint on a pending approval: no picker opens from here, and the hint stays unused', async () => {
+    localStorage.removeItem(APPROVAL_MODE_ADJUSTED_LS_KEY)
+    const view = renderPane([...ERRORED, PERMISSION], { readOnly: true })
+    expect(await view.findByTestId('approval-title')).toBeInTheDocument()
+    expect(view.queryByTestId('approval-mode-hint')).toBeNull()
+    expect(localStorage.getItem(APPROVAL_MODE_ADJUSTED_LS_KEY)).toBeNull()
   })
 
   it('keeps the question card, and its answer resolves the wait with no chat message', async () => {
