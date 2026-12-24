@@ -198,7 +198,7 @@ function conductorClosePrompt(reasons: CloseBusyReason[], workers: number | null
 
 /** The name of the person who started `slotKey` when that is not the viewer,
  *  or `null`: no verified viewer, no human creator, or the viewer's own chat. */
-function otherStarter(state: RootState, slotKey: string, viewerIds: readonly string[]): string | null {
+export function otherStarter(state: RootState, slotKey: string, viewerIds: readonly string[]): string | null {
   if (viewerIds.length === 0) return null
   const creator = state.dashboard.slots.find(s => s.key === slotKey)?.attribution?.creator
   if (!creator || isUnknownPrincipal(creator) || creator.kind !== 'human' || viewerIds.includes(creator.id)) return null
