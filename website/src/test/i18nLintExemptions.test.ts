@@ -236,6 +236,19 @@ describe('diagnostic log sentinels are exempt', () => {
   })
 })
 
+describe('stray protocol tag openers are exempt', () => {
+  it('stays quiet on the two markers strayTagRanges is given', async () => {
+    // Real site: markdownSourceHeadingParser.ts, which strips stray
+    // `<mcwidget>` / `<tool_use>` tags before reading headings.
+    expect(await lint(`export const probe = ['<mcwidget', '<tool_use']`)).toEqual([])
+  })
+
+  it('still reports other text that opens with an angle bracket', async () => {
+    const messages = await lint(`export const probe = ['<tool_use and more', '<Save']`)
+    expect(messages).toHaveLength(2)
+  })
+})
+
 describe('Tailwind arbitrary-variant clusters are exempt', () => {
   it('stays quiet on the touch-target override clusters', async () => {
     // Real site: HOVER_NONE_ACTIONS_ROW_CLS / HOVER_NONE_ACTION_BTN_CLS in

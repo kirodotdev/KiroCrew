@@ -2196,6 +2196,7 @@
     },
     "markdownToc": {
       "contents": "Contents",
+      "current_section": "Current section",
       "table_of_contents": "Table of contents"
     },
     "matesDock": {
