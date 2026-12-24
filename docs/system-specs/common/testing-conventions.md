@@ -3973,10 +3973,12 @@ _SCENARIOS = {"a delivery error": _Scenario(delivery_error=RuntimeError("deliver
 _SCENARIOS = {"a delivery error": _Scenario(delivery_error=lambda: RuntimeError("delivery failed"))}
 ```
 
-The rootdir conftest backs this up: when a worker leaves a test module,
-`release_module_tracebacks` (`test/conftest_floor_restores.py`) drops every traceback
-that module's globals reach, so a table like that holds its frames only while its own
-tests run. Measured: `test_cron_agent_arm_parity.py`'s `_SCENARIOS` kept 45,499 mocks
+The rootdir conftest backs this up for the common shapes: `release_module_tracebacks`
+(`test/conftest_floor_restores.py`) drops the tracebacks of exceptions in an item's own
+parameters after its teardown, and in the module's plain containers, exception chains and
+instances of the module's own classes when the worker leaves the module. It does not look
+inside mocks, closures or a helper module's classes, so a `side_effect` exception or a row
+class imported from a helper still keeps its frames: build those inside the test. Measured: `test_cron_agent_arm_parity.py`'s `_SCENARIOS` kept 45,499 mocks
 and 529 MiB alive after its 46 tests (`-n0`, tracemalloc after `gc.collect()`);
 SHARD5_NUMBERS.
 

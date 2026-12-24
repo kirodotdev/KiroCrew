@@ -39,10 +39,9 @@ def _forget_unadmitted_turns():
     """End each test with no turn left in ``turn_gate._UNADMITTED_RUNNING``.
 
     A turn running outside admitted work registers its task there and removes it in a
-    ``finally``. A test whose event loop closes with that task still pending never runs
-    the ``finally``, so the entry, its task and the task's context (the chat slot, its
-    mocks) stayed alive for the rest of the worker: 1,319,024 mock attributes and
-    317 MiB after ``test_recovery_l1_chat_runner.py`` in one process.
+    ``finally``. A test whose event loop closes with that task still pending never runs the
+    ``finally``, so without this the entry, its task and the task's context (the chat slot
+    and its mocks) would stay alive for the rest of the worker.
     """
     yield
     module = sys.modules.get("kiro_crew.shared_crew.turn_gate")

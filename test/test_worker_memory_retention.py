@@ -499,3 +499,25 @@ class TestAModuleLevelExceptionDropsItsTracebackWhenTheModuleIsDone:
         )
 
         assert (dropped, error.__traceback__) == (1, None)
+
+    def test_a_chained_exception_in_a_table_drops_both_tracebacks(self, root_conftest) -> None:
+        cause = _raised(KeyError("the first failure"))
+        try:
+            raise RuntimeError("the second failure") from cause
+        except RuntimeError as caught:
+            chained = caught
+        item = types.SimpleNamespace(module=self._module(_TABLE=[chained]))
+
+        root_conftest.release_module_tracebacks(item, None)
+
+        assert (chained.__traceback__, cause.__traceback__) == (None, None)
+
+    def test_a_row_of_a_class_from_another_module_is_not_entered(self, root_conftest) -> None:
+        """The walk stays inside the module's own tables, which keeps it cheap."""
+        error = _raised(RuntimeError("held by a helper's row"))
+        row = types.SimpleNamespace(error=error)
+        item = types.SimpleNamespace(module=self._module(_TABLE={"row": row}))
+
+        dropped = root_conftest.release_module_tracebacks(item, None)
+
+        assert (dropped, error.__traceback__ is not None) == (0, True)

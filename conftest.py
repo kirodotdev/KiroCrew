@@ -1166,7 +1166,10 @@ def pytest_runtest_teardown(item, nextitem):
     )
     _restore_session_cwd()
     yield
-    release_module_tracebacks(item, nextitem)
+    try:
+        release_module_tracebacks(item, nextitem)
+    except Exception as exc:  # noqa: BLE001 - a memory aid must not skip the checks below
+        warnings.warn(f"[traceback release] failed: {exc!r}", stacklevel=1)
     _forget_crew_log_slot_index()
     _publish_runner_timeout(None)
     try:
