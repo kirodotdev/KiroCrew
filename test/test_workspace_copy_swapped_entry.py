@@ -25,7 +25,6 @@ from dashboard_owner_helpers import NoConfiguredOwner
 from conftest import requires_symlinks
 from kiro_crew import cli_commands  # noqa: F401
 from kiro_crew.cli import main
-from kiro_crew.cli_commands_workspace import _workspace_copy_function
 from kiro_crew.config.loader import KiroCrewConfig, WorkspaceConfig
 from kiro_crew.dashboard.handlers import api_workspaces_create
 
@@ -233,9 +232,9 @@ class TestCopiesThatWorkedStillWork:
         assert list((home / "workspace-copied").iterdir()) == []
 
     def test_without_a_pinned_walk_the_copy_is_copy2(self, tmp_path: Path) -> None:
-        with unittest.mock.patch(
-            "kiro_crew.pinned_fs.supports_pinned_walk", return_value=False
-        ):
+        from kiro_crew.cli_commands_workspace import _workspace_copy_function
+
+        with unittest.mock.patch("kiro_crew.pinned_fs.supports_pinned_walk", return_value=False):
             assert _workspace_copy_function(tmp_path, lambda _p: False, []) is shutil.copy2
 
 
@@ -268,6 +267,8 @@ def _entry_facts(root: Path) -> dict[str, tuple]:
 
 @requires_symlinks
 def test_the_copied_tree_is_the_tree_copy2_made(tmp_path: Path) -> None:
+    from kiro_crew.cli_commands_workspace import _workspace_copy_function
+
     src = tmp_path / "src"
     (src / "deep" / "er").mkdir(parents=True)
     (src / "empty").mkdir()
@@ -291,7 +292,9 @@ def test_the_copied_tree_is_the_tree_copy2_made(tmp_path: Path) -> None:
         pass  # no user xattrs on this filesystem or platform
     for index, path in enumerate(sorted(src.rglob("*"))):
         if not path.is_symlink():
-            os.utime(path, ns=(1_600_000_000_123_456_789 + index, 1_500_000_000_987_654_321 + index))
+            os.utime(
+                path, ns=(1_600_000_000_123_456_789 + index, 1_500_000_000_987_654_321 + index)
+            )
 
     refused: list[str] = []
     shutil.copytree(src, tmp_path / "by-copy2", symlinks=True)
