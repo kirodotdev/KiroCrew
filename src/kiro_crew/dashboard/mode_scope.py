@@ -970,12 +970,31 @@ async def _reach_one(state: DashboardState, mode: str, chat: tuple[Any, int]) ->
 
 
 async def _end_yolo_not_back(state: DashboardState) -> None:
-    """End the own YOLO of each chat the restore has yet to build, as the press ends
-    every open chat's: the chat never runs under it once it is back."""
+    """End the own YOLO of each chat the restore has yet to build that the press reaches
+    once it is back, as it ends an open chat's (:func:`all_chats_plan`): the chat never
+    runs under it then. Read from what is saved for the chat: one mirrored to a Slack
+    thread, or one a crewmate's Profile sets, keeps its grant, as a Slack channel's
+    grant and a chat this restore does not bring back do."""
+    from kiro_crew.dashboard.chat_trust_restart import profile_modes_of
+    from kiro_crew.dashboard.state_parts.slot_directory import _is_genuine_slack_link
+
+    def _slack_linked(session: str) -> bool:
+        return bool(state.sessions) and _is_genuine_slack_link(
+            *state.sessions.get_slack_link(session)
+        )
+
     here = {_session_of(slot) for slot in list(state._slots.values())}
+    owed = [
+        grant
+        for grant in chat_yolo.grants()
+        if grant.session not in here
+        and grant.slot in state.restoring_open_slot_keys
+        and not _slack_linked(grant.session)
+    ]
+    crewmates = await asyncio.to_thread(profile_modes_of, [(g.slot, g.session) for g in owed])
     saved = chat_yolo.Saved()
-    for grant in chat_yolo.grants():
-        if grant.session not in here:
+    for grant in owed:
+        if grant.slot not in crewmates:
             await asyncio.to_thread(chat_yolo.end, grant.session, reason="all_chats", saved=saved)
     if not saved.ok:
         from kiro_crew import kept_grants

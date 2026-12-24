@@ -1112,19 +1112,25 @@ def _profile_modes(slots: list[Any]) -> dict[str, str]:
     A chat no crewmate owns is absent. MAY BLOCK (the config, each session's
     record, a policy install): call it off the event loop. Never raises.
     """
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+
+    return profile_modes_of([(slot.key, slot_history_key(slot)) for slot in slots])
+
+
+def profile_modes_of(chats: list[tuple[str, str]]) -> dict[str, str]:
+    """:func:`_profile_modes` for chats named by (slot key, history key), built or not."""
     modes: dict[str, str] = {}
     try:
         from kiro_crew.approval_mode_policy import clamp_session_mode, ensure_resolved
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.config.sections import MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
-        from kiro_crew.dashboard.chat_utils import slot_history_key
         from kiro_crew.dashboard.crewmate_approval import crewmate_name_for
         from kiro_crew.execution_context import read_session_execution
 
         config = KiroCrewConfig.load()
-        for slot in slots:
+        for key, history_key in chats:
             try:
-                execution = read_session_execution(slot_history_key(slot))
+                execution = read_session_execution(history_key)
                 name = crewmate_name_for(config, execution)
             except Exception:  # noqa: BLE001 - an unreadable record is no crewmate's
                 continue
@@ -1134,7 +1140,7 @@ def _profile_modes(slots: list[Any]) -> dict[str, str]:
                 # A final policy answer before the clamp, as the seed waits for one.
                 ensure_resolved()
             mode = getattr(config.agents.get(name), "approval_mode", "") or ""
-            modes[slot.key] = clamp_session_mode(mode or MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE)
+            modes[key] = clamp_session_mode(mode or MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE)
     except Exception:
         logger.debug("Could not read the crewmate Profile modes of restored chats", exc_info=True)
     return modes

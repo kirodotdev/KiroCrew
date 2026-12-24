@@ -267,6 +267,40 @@ async def test_a_press_ends_the_own_yolo_of_a_chat_that_is_not_back(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("late", ["plain", "crewmate", "slack_thread"])
+async def test_a_press_ends_only_the_yolo_it_would_end_in_an_open_chat(
+    boot, press, monkeypatch, late
+) -> None:
+    session = _history_key_for(LATE)
+    grants = [
+        chat_yolo.ChatGrant(session, LATE, 0.0, 0.0),
+        chat_yolo.ChatGrant(chat_yolo.slack_channel_key("C1"), "slack:C1", 0.0, 0.0),
+        chat_yolo.ChatGrant(_history_key_for("chat-9-closed"), "chat-9-closed", 0.0, 0.0),
+    ]
+    ended: list[str] = []
+    monkeypatch.setattr(chat_yolo, "grants", lambda: grants)
+    monkeypatch.setattr(chat_yolo, "end", lambda key, **_k: ended.append(key))
+    crewmate = SimpleNamespace(name="crewmate")
+    monkeypatch.setattr(
+        "kiro_crew.execution_context.read_session_execution",
+        lambda key: crewmate if late == "crewmate" and key == session else None,
+    )
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.crewmate_approval.crewmate_name_for",
+        lambda _config, execution: "mate" if execution is crewmate else "",
+    )
+    async with boot({}) as run:
+        link = ("1.2", "C1") if late == "slack_thread" else (None, None)
+        run.state.sessions.get_slack_link = lambda key: link if key == session else (None, None)
+        await press(run.state, "normal")
+        # As in an open chat: All chats leaves a crewmate's and a Slack thread's grant,
+        # and never ends a Slack channel's or a closed chat's.
+        assert [key for key in ended if key != _history_key_for(EARLY)] == (
+            [session] if late == "plain" else []
+        )
+
+
+@pytest.mark.asyncio
 async def test_a_press_the_disk_refuses_leaves_a_late_chat_its_kept_mode(
     boot, press, monkeypatch
 ) -> None:
