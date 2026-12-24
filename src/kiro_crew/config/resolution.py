@@ -90,6 +90,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "decisions",
         "browser",
         "files",
+        "app_hosts",
         "knowledge",
         "heartbeat",
         "monitoring",
