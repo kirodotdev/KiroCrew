@@ -390,6 +390,10 @@ class Snapshot:
     read_at: str = ""
     #: Signatures of clusters the model declined (:func:`cluster_signature`).
     declined: frozenset[str] = frozenset()
+    #: Rows whose only open proposal is ``legacy_tier``: they may still join a merge.
+    tier_held: frozenset[str] = frozenset()
+    #: Of those, the ones this run already put in a merge: no later batch frees them.
+    tier_merged: set[str] = field(default_factory=set)
 
     @property
     def read_ids(self) -> set[str]:
@@ -536,6 +540,8 @@ def find_candidates(
     this run) and grows with each candidate, so a row lands in at most one.
     """
     proposals: list[Proposal] = []
+    held = (snap.tier_held - snap.tier_merged) & claimed
+    claimed -= held
     in_batch = {r.key for r in batch}
     rows = {r.key: r for r in snap.pool}
     items = [i for i in (_item(r, snap.dim, snap.space) for r in snap.pool) if i is not None]
@@ -584,6 +590,8 @@ def find_candidates(
         if best is not None:
             pairs.append(Pair(rows[best[1].key], rows[item.key], best[0]))
             claimed.update({item.key, best[1].key})
+    snap.tier_merged |= held & claimed
+    claimed |= held
 
     for row in batch:
         if row.key in claimed or row.is_lesson or row.protected:
@@ -1201,6 +1209,9 @@ def persist(
             # A rolled-off proposal's rows stay claimed for this run: this run's
             # candidates were found without them, so nothing here can cite them.
             claimed = proposed_keys(listed)
+            from kiro_crew.memory_dream_tier import MERGE_KINDS, tier_held
+
+            held = set(tier_held(listed))
             live = _live_rows(db, (k for p in candidates for k in p.keys))
             sizes = [len(json.dumps(e)) for e in listed]
             # ``json.dumps`` of a list is its entries joined by ", " inside "[]",
@@ -1208,7 +1219,8 @@ def persist(
             body = sum(sizes) + 2 * len(sizes)
             head = 0
             for index, proposal in enumerate(candidates):
-                reason = gate(proposal, read=read, live=live, claimed=claimed)
+                blocked = claimed - held if proposal.kind in MERGE_KINDS else claimed
+                reason = gate(proposal, read=read, live=live, claimed=blocked)
                 if reason is not None:
                     receipt.refuse(proposal, reason)
                     if (
@@ -1247,6 +1259,7 @@ def persist(
                 added.append(entry)
                 body += one + 2
                 claimed.update(proposal.keys)
+                held.difference_update(proposal.keys)
                 receipt.proposed[proposal.kind] = receipt.proposed.get(proposal.kind, 0) + 1
             if added or head or len(listed) != len(before):
                 _kind_log._upsert(db, PROPOSALS_KEY, json.dumps(listed[head:] + added), stamp)
@@ -1397,7 +1410,10 @@ async def run_store(
                 )
             else:
                 # No merge: each row of the pair is still judged on its own tier.
-                candidates.extend(_tier_proposals((pair.keep, pair.other), snap))
+                from kiro_crew.memory_dream_tier import tier_proposals
+
+                snap.tier_merged.difference_update((pair.keep.key, pair.other.key))
+                candidates.extend(tier_proposals((pair.keep, pair.other), snap))
         if interrupted is not None:
             receipt.stopped, completed = interrupted, False
             break
@@ -1576,21 +1592,6 @@ async def _ask_model(
     return text
 
 
-def _tier_proposals(rows: Iterable[Row], snap: Snapshot) -> list[Proposal]:
-    """A ``legacy_tier`` proposal for each of *rows* in the rule tier.
-
-    Called for an uncertain pair that produced no merge: :func:`find_candidates`
-    held both rows for the pair, so their tier was not judged there. Pair rows are
-    leaders of the servable pool and never protected.
-    """
-    out = []
-    for row in rows:
-        item = _item(row, snap.dim, snap.space)
-        if item is not None and item.tier == TIER_RULE and not row.protected:
-            out.append(Proposal(KIND_TIER, [row.key], [row.key]))
-    return out
-
-
 def _start_state(
     store: "VectorMemoryStore",
     now: Callable[[], datetime],
@@ -1610,6 +1611,9 @@ def _start_state(
         snap = read_snapshot(store, cursor, ROWS_PER_RUN)
         snap.read_at = read_at
         snap.declined = frozenset(_declined_of(read_state(store.db)))
+        from kiro_crew.memory_dream_tier import tier_held
+
+        snap.tier_held = tier_held(listed)
         return cursor, proposed_keys(listed), snap
 
 
