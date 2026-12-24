@@ -350,12 +350,15 @@ class TestList:
         """
         from kiro_crew import artifacts
 
-        monkeypatch.setattr(
-            artifacts, "_now_iso", lambda: "2026-01-01T00:00:00.000001+00:00"
-        )
         # Created out of slug order, so passing cannot be an accident of insertion.
         for name in ("bravo", "alpha", "charlie"):
             store.create(name=name, content=name)
+        # A create never ties an earlier ``created_at``, so the tie is made by edits.
+        monkeypatch.setattr(
+            artifacts, "_now_iso", lambda: "2027-01-01T00:00:00.000001+00:00"
+        )
+        for name in ("bravo", "alpha", "charlie"):
+            store.update(name, content=name + "!")
 
         assert [a.slug for a in store.list()] == ["charlie", "bravo", "alpha"]
 

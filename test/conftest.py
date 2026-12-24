@@ -431,6 +431,7 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
     _forget_host_exec_grant_cards,
     _forget_parsed_app_declarations,
 )
+from conftest_resets_artifacts import _forget_artifact_creation_marks  # noqa: E402,F401
 from conftest_resets_aws_vend import _fresh_aws_vend_state  # noqa: E402,F401
 from conftest_resets_bot_chat import _fresh_bot_chat_app_tools_state  # noqa: E402,F401
 from conftest_resets_bot_messaging import _forget_running_bot_messaging  # noqa: E402,F401

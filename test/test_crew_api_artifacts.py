@@ -557,7 +557,7 @@ def test_a_backward_clock_step_never_stamps_a_create_behind_an_earlier_one(
     now = "2026-01-01T00:00:00.000005+00:00"
     monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
     lib.create(name="before", content="a")
-    monkeypatch.setattr(artifacts_writes, "_created_high_water", {}, raising=False)
+    artifacts_writes._created_high_water.clear()
     now = "1999-01-01T00:00:00.000000+00:00"
     first = lib.create(name="stepped", content="b")
     second = lib.create_image(name="pic", image_bytes=b"GIF89a", mime="image/gif")
@@ -566,6 +566,53 @@ def test_a_backward_clock_step_never_stamps_a_create_behind_an_earlier_one(
     assert second.created_at == "2026-01-01T00:00:00.000007+00:00"
     now = "2026-01-01T00:00:01.000000+00:00"
     assert lib.create(name="after", content="c").created_at == now
+    # A tie would sort a lower slug behind a cursor on the earlier row, too.
+    assert lib.create(name="again", content="d").created_at == "2026-01-01T00:00:01.000001+00:00"
+
+
+def test_a_record_the_first_scan_could_not_read_is_scanned_again(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A record held open on the first create's scan may be the newest, so that scan
+    sets no mark and the next create reads the records again."""
+    lib = ArtifactStore(tmp_path / "artifacts")
+    now = "2026-01-01T00:00:00.000005+00:00"
+    monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
+    lib.create(name="newest", content="a")
+    from kiro_crew import artifacts_writes
+
+    artifacts_writes._created_high_water.clear()
+    real_read = lib._read_meta_file
+
+    def held(path: Path) -> Any:
+        raise PermissionError(13, "held open", str(path))
+
+    monkeypatch.setattr(lib, "_read_meta_file", held)
+    now = "1999-01-01T00:00:00.000000+00:00"
+    lib.create(name="blind", content="b")
+    monkeypatch.setattr(lib, "_read_meta_file", real_read)
+
+    assert lib.create(name="seen", content="c").created_at == "2026-01-01T00:00:00.000006+00:00"
+
+
+def test_a_create_that_failed_to_write_moves_no_mark(tmp_path: Path, monkeypatch) -> None:
+    """Only a written record moves the mark, so a failed create stamped by a clock set
+    ahead does not push the next create's stamp past the corrected clock."""
+    lib = ArtifactStore(tmp_path / "artifacts")
+    now = "2026-01-01T00:00:00.000000+00:00"
+    monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
+    lib.create(name="first", content="a")
+
+    def disk_full(*_args: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(lib, "_write_image_artifact", disk_full)
+    now = "2099-01-01T00:00:00.000000+00:00"
+    with pytest.raises(OSError):
+        lib.create_image(name="pic", image_bytes=b"GIF89a", mime="image/gif")
+    now = "2026-01-01T00:00:01.000000+00:00"
+
+    assert lib.create(name="retry", content="b").created_at == now
 
 
 @pytest.mark.asyncio

@@ -66,12 +66,16 @@ if TYPE_CHECKING:
 #: capture keyed on that name sees this code's records.
 logger = logging.getLogger("kiro_crew.artifacts")
 
-#: The newest ``created_at`` each artifact root has stamped, keyed by the resolved
-#: root as the store lock is, and read and written only under that lock. Seeded
-#: from the records on disk the first time a root creates in this process.
+#: The newest ``created_at`` each artifact root holds, keyed by the resolved root as
+#: the store lock is, and read and written only under that lock. Seeded from the
+#: records on disk the first time a root creates in this process, and moved on only
+#: once a create's record is written.
 #: shortcut: one process's view; a create by another process on the same root
 #: is not seen until this one restarts. Upgrade to a stored mark if one appears.
 _created_high_water: dict[str, datetime] = {}
+
+#: The mark of a root whose records carry no stamp: every clock reading is after it.
+_NO_STAMP = datetime.min.replace(tzinfo=timezone.utc)
 
 
 def _instant(stamp: str) -> datetime | None:
@@ -83,41 +87,60 @@ def _instant(stamp: str) -> datetime | None:
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
-def _newest_created_at(store: ArtifactStore) -> datetime | None:
-    """The newest ``created_at`` among *store*'s records. Caller holds its lock."""
-    newest: datetime | None = None
+def _mark_key(store: ArtifactStore) -> str:
+    return str(store._root.resolve(strict=False))
+
+
+def _newest_created_at(store: ArtifactStore) -> tuple[datetime, bool]:
+    """The newest ``created_at`` among *store*'s records, and whether every record
+    was read. Caller holds its lock."""
+    newest, complete = _NO_STAMP, True
     for meta_path in store._iter_meta_paths():
         try:
-            when = _instant(store._read_meta_file(meta_path).created_at)
-        except Exception:  # an unreadable record has no stamp to keep ahead of
+            art = store._read_meta_file(meta_path)
+        except OSError:  # held open or unreadable for now: it may be the newest
+            complete = False
             continue
-        if when is not None and (newest is None or when > newest):
+        except Exception:  # a malformed record has no stamp to keep ahead of
+            continue
+        when = _instant(art.created_at)
+        if when is not None and when > newest:
             newest = when
-    return newest
+    return newest, complete
 
 
 def _creation_stamp(store: ArtifactStore) -> str:
-    """The ``created_at`` of a new artifact: the clock, kept ahead of every earlier one.
+    """The ``created_at`` of a new artifact: the clock, kept after every earlier one.
 
-    The lists sort by ``created_at`` and page after an id, so a stamp earlier than a
+    The lists sort by ``created_at`` and page after an id, so a stamp at or before a
     row a caller already holds would land behind its cursor and never be returned.
-    When the clock reads earlier than the newest stamp (a backward step),
-    the new one is that stamp plus one microsecond. A tie keeps the clock's reading:
-    the slug orders it, as before. Caller holds *store*'s lock.
+    When the clock does not read later than the newest stamp (a tie, or a backward
+    step), the new one is that stamp plus one microsecond. Caller holds *store*'s
+    lock, and calls :func:`_note_created` once the record is written.
     """
     now = _now_iso()
-    key = str(store._root.resolve(strict=False))
+    key = _mark_key(store)
     mark = _created_high_water.get(key)
     if mark is None:
-        mark = _newest_created_at(store)
+        mark, complete = _newest_created_at(store)
+        if complete:
+            _created_high_water[key] = mark
     when = _instant(now)
-    if when is None or mark is None or when >= mark:
-        if when is not None:
-            _created_high_water[key] = when
+    if when is None or when > mark:
         return now
-    stepped = mark + timedelta(microseconds=1)
-    _created_high_water[key] = stepped
-    return stepped.isoformat(timespec="microseconds")
+    return (mark + timedelta(microseconds=1)).isoformat(timespec="microseconds")
+
+
+def _note_created(store: ArtifactStore, stamp: str) -> None:
+    """Make *stamp*, the ``created_at`` of a record now on disk, its root's newest.
+
+    A root whose first scan missed a record keeps no mark, so its next create scans
+    again. Caller holds *store*'s lock.
+    """
+    key = _mark_key(store)
+    mark, when = _created_high_water.get(key), _instant(stamp)
+    if mark is not None and when is not None and when > mark:
+        _created_high_water[key] = when
 
 
 def _checked_fields(
@@ -307,6 +330,7 @@ def create(
         )
         art.events_backfilled = True
         self._write_artifact(art, content)
+        _note_created(self, now)
         if self._is_live_pointer(art):
             art.content_token = None
         logger.info("artifact created: slug=%s name=%s kind=%s", slug, name, kind)
@@ -428,6 +452,7 @@ def create_image(
             except Exception:  # pragma: no cover — cleanup is best-effort
                 logger.warning("could not clean up partial image artifact %s", slug)
             raise
+        _note_created(self, now)
         logger.info(
             "image artifact created: slug=%s name=%s mime=%s bytes=%d",
             slug,
