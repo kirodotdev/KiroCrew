@@ -985,6 +985,11 @@ def _extra_path_templates() -> tuple[str, ...]:
 _SYSTEM_BIN_DIRS = frozenset(
     os.path.normcase(os.path.normpath(d)) for d in ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 )
+# Used when a PATH has none of those: adds NixOS's system profile. Not used
+# otherwise, because nix-darwin lists that profile ahead of /usr/local/bin.
+_NIXOS_SYSTEM_BIN_DIRS = frozenset(
+    os.path.normcase(os.path.normpath(d)) for d in platform_compat._TRUSTED_SYSTEM_BIN_DIRS
+)
 
 
 def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
@@ -1021,8 +1026,9 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     :func:`mcp_search_path` and the section comment near ``_registered_path_dirs``.
 
     POSIX only: a well-known dir that ``base_path`` already lists ahead of its
-    system dirs (``/usr/bin``, ``/bin``, ``/usr/sbin``, ``/sbin``) is an ANCHOR
-    and keeps the user's position (a Nix devshell's tool dirs stay first). Other
+    system dirs (``/usr/bin``, ``/bin``, ``/usr/sbin``, ``/sbin``; on a PATH with
+    none of them, NixOS's ``/run/current-system/sw/bin``) is an ANCHOR and
+    keeps the user's position (a Nix devshell's tool dirs stay first). Other
     extras keep their rank: those before the first anchor are prepended, later
     ones go right after the right-most higher-ranked anchor. A dir behind a
     system dir is not an anchor, so a
@@ -1065,10 +1071,13 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     # No anchors on Windows: System32 comes first there and _SYSTEM_BIN_DIRS never
     # matches, so anchoring would push every extra behind System32.
     entries = env_node_pins.without_dirs(base_path.split(os.pathsep) if base_path else [], lead)
+    normed = [os.path.normcase(os.path.normpath(p)) if p else "" for p in entries]
+    system_dirs = (
+        _NIXOS_SYSTEM_BIN_DIRS if _SYSTEM_BIN_DIRS.isdisjoint(normed) else _SYSTEM_BIN_DIRS
+    )
     anchors: dict[str, int] = {}
-    for i, p in enumerate(entries if not platform_compat.IS_WINDOWS else ()):
-        n = os.path.normcase(os.path.normpath(p)) if p else ""
-        if n in _SYSTEM_BIN_DIRS:
+    for i, n in enumerate(normed if not platform_compat.IS_WINDOWS else ()):
+        if n in system_dirs:
             break
         if n:
             anchors.setdefault(n, i)
