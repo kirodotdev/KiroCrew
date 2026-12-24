@@ -640,8 +640,14 @@ Revoking an invite deletes it at Tailscale, which ends the share, takes every
 login the person came in under (current, recorded at each accept, and named by the
 daemon since start) out of the set, the seed and the config mirror, refuses them
 live on the serve path, and closes their open dashboard sockets and any forwarded
-socket nobody could name (`routes_invites.close_revoked_sockets`). Crew stops no
-work itself. Revoking and `tailscale_invites.sync` commit one at a time
+socket nobody could name (`routes_invites.close_revoked_sockets`). Each withdrawn
+login's principal also goes into the removal set (`access_set.mark_removed`; an SSM
+revoke adds the invite's principal), so that person's queued or parked turns do not
+start; the accept of a new invite takes them out again (`clear_removed`). The set
+lives in this process and is keyed by login, never by the stable user id: a person
+Tailscale still lets reach the direct listener keeps that access and has their turns
+refused until the next start, and a node a carried-over `tag:` admits is never in it. Crew cancels no turn that is
+already running. Revoking and `tailscale_invites.sync` commit one at a time
 (`_commit_lock`): `sync` reads the invite state again under the lock, and an invite
 Crew made that was revoked after the list was read admits nobody. Create, revoke and
 `sync` read the connection (`_api`) under that lock too, so the read never overlaps

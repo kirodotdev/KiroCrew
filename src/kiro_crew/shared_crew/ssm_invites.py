@@ -21,7 +21,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.owner_only_files import mkdirs_owner_only
@@ -98,7 +98,7 @@ def warm() -> None:
         _invites()
 
 
-def _write(rows: dict[str, dict[str, Any]]) -> None:
+def _write(rows: dict[str, dict[str, Any]], replaced: Callable[[], None] | None = None) -> None:
     """Publish *rows* and serve them; returns once the file and its folder entry are on disk."""
     global _cache
     mkdirs_owner_only(root())
@@ -106,6 +106,12 @@ def _write(rows: dict[str, dict[str, Any]]) -> None:
     atomic_write(root() / STATE_FILE, payload, restrict_to_owner=True, fsync=True)
     # The file at the name holds *rows* now, so the copy follows it before the folder sync.
     _cache = rows
+    if replaced is not None:
+        # Before the folder sync, so it has run when that sync fails.
+        try:
+            replaced()
+        except Exception:
+            logger.warning("ssm invites: the callback after a write failed", exc_info=True)
     fsync_dir(root())
 
 
@@ -141,14 +147,18 @@ def create(alias: object) -> tuple[str, str]:
     return invite_id, f"{invite_id}.{secret}"
 
 
-def revoke(invite_id: str) -> bool:
-    """Delete an invite. ``False`` when there was none."""
+def revoke(invite_id: str, on_gone: Callable[[], None] | None = None) -> bool:
+    """Delete an invite. ``False`` when there was none.
+
+    *on_gone* runs under this store's lock once the file no longer holds the invite;
+    it must not call back into this module, and one that raises is only logged.
+    """
     with _LOCK:
         rows = dict(_invites())
         if invite_id not in rows:
             return False
         del rows[invite_id]
-        _write(rows)
+        _write(rows, on_gone)
     return True
 
 

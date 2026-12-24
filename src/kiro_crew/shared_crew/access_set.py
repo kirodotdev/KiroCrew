@@ -26,7 +26,7 @@ import json
 import logging
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.dashboard import tailnet_live_allowlist
@@ -55,8 +55,9 @@ class _Unreadable(Exception):
 _LOCK = threading.RLock()
 _STATE: Optional[dict[str, Any]] = None
 _OWNER: dict[str, str] = {"login": "", "user_id": ""}
-#: Principals whose work must not start. Nothing in this build removes a person
-#: (Tailscale does), so it stays empty; admission and the turn gate read it.
+#: Principals whose work must not start: the people a revoke withdrew since
+#: this process started (:func:`mark_removed`), until a new invite brings them
+#: back (:func:`clear_removed`). Admission and the turn gate read it.
 _REMOVED: set[str] = set()
 
 #: Seams the tests replace.
@@ -347,7 +348,24 @@ def acknowledge_first_share(actor: str) -> None:
 def principal_removed(principal_id: str) -> bool:
     """Whether work charged to *principal_id* must not start: its person was removed."""
     with _LOCK:
-        return bool(principal_id) and principal_id in _REMOVED
+        if not principal_id or principal_id not in _REMOVED:
+            return False
+        owner_login, owner_id = _OWNER["login"], _OWNER["user_id"]
+    # The owner is never removed, even when this machine learned who they are
+    # only after a revoke withdrew one of their logins.
+    return principal_id not in principal_ids_for(owner_login, frozenset({owner_id} - {""}))
+
+
+def mark_removed(principal_ids: Iterable[str]) -> None:
+    """Record that a revoke withdrew these principals: their queued or parked work must not start."""
+    with _LOCK:
+        _REMOVED.update(pid for pid in principal_ids if pid)
+
+
+def clear_removed(principal_ids: Iterable[str]) -> None:
+    """Forget a removal: these principals were admitted again by a new invite."""
+    with _LOCK:
+        _REMOVED.difference_update(principal_ids)
 
 
 def principal_ids_for(login: str, user_ids: frozenset[str]) -> frozenset[str]:
@@ -396,9 +414,11 @@ def reset_for_tests() -> None:
 __all__ = [
     "AccessError",
     "acknowledge_first_share",
+    "clear_removed",
     "drop_from_seed",
     "install",
     "install_placeholder",
+    "mark_removed",
     "owner_login",
     "principal_ids_for",
     "principal_removed",

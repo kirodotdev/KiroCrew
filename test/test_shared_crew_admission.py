@@ -286,6 +286,36 @@ async def test_request_size_and_storage_limits(tmp_path, clock):
 
 
 @pytest.mark.asyncio
+async def test_a_removed_persons_queued_work_never_starts_and_another_persons_does(tmp_path, clock):
+    from kiro_crew.shared_crew import access_set
+
+    store = _open(tmp_path / "t.db", clock)
+    try:
+        svc = _service(store, clock, principal_concurrency=1)
+        running = await _admit(svc, session="a")
+        queued = await _admit(svc, session="b")
+        other = await _admit(svc, who=B, session="c")
+        assert running.admitted and queued.queued and other.admitted
+        first, second, theirs = _Gate(), _Gate(), _Gate()
+        runner = asyncio.ensure_future(running.run(first.body()))
+        waiter = asyncio.ensure_future(queued.run(second.body()))
+        await _bounded(first.started.wait())
+        access_set.mark_removed({A})
+        # The turn that is already running is left to finish.
+        first.release.set()
+        assert await _bounded(runner) == "done"
+        with pytest.raises(ag.AdmissionEnded) as ended:
+            await _bounded(waiter)
+        assert ended.value.work.reason is ReasonCode.GRANT_REVOKED
+        assert second.runs == 0
+        theirs.release.set()
+        assert await _bounded(other.run(theirs.body())) == "done"
+    finally:
+        access_set.reset_for_tests()
+        store.tasks.close()
+
+
+@pytest.mark.asyncio
 async def test_revalidation_refusal_cancels_before_start(tmp_path, clock):
     store = _open(tmp_path / "t.db", clock)
     svc = _service(store, clock)

@@ -17,7 +17,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.shared_crew import access_set, ssm, ssm_invites
-from kiro_crew.shared_crew.identity import PROVIDER_SSM
+from kiro_crew.shared_crew.identity import PROVIDER_SSM, ssm_principal
 from kiro_crew.shared_crew.preview import preview_only
 from kiro_crew.shared_crew.routes_invites import WS_ACTOR_KEY, _actor, _error, _json, _owner_refusal
 
@@ -168,6 +168,11 @@ async def close_revoked_sockets(app: web.Application, invite_id: str) -> int:
     return closed
 
 
+def _mark_removed(invite_id: str) -> None:
+    """Their queued or parked work must not start. An invite id is never reused, so none clears it."""
+    access_set.mark_removed({ssm_principal(invite_id).id})
+
+
 @preview_only
 @governed
 async def api_revoke(request: web.Request) -> web.Response:
@@ -175,7 +180,9 @@ async def api_revoke(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     invite_id = request.match_info["invite_id"]
-    removed = await asyncio.to_thread(ssm_invites.revoke, invite_id)
+    # Marked under the store's lock, the moment the file no longer holds the invite.
+    mark = functools.partial(_mark_removed, invite_id)
+    removed = await asyncio.to_thread(ssm_invites.revoke, invite_id, mark)
     if not removed:
         return _error(404, "not_found")
     await asyncio.to_thread(_audit, "revoke", "ok", _actor(request), invite_id)

@@ -45,6 +45,30 @@ def test_removal_reaches_every_login_the_daemon_named_for_the_person() -> None:
     assert access_set.principal_ids_for("", frozenset()) == frozenset()
 
 
+def test_a_marked_principal_is_removed_until_it_is_cleared() -> None:
+    ann, bob = _pid("ann@example.com"), _pid("bob@example.com")
+    access_set.mark_removed({ann, ""})
+    assert access_set.principal_removed(ann) is True
+    assert access_set.principal_removed(bob) is False
+    assert access_set.principal_removed("") is False
+    access_set.clear_removed({bob})
+    assert access_set.principal_removed(ann) is True
+    access_set.clear_removed({ann})
+    assert access_set.principal_removed(ann) is False
+
+
+def test_the_owner_is_never_removed_even_when_learned_after_the_revoke() -> None:
+    """A revoke that ran before this machine knew its owner withdrew one of the owner's logins."""
+    old, now = _pid("old.name@example.com"), _pid("owner@example.com")
+    access_set.mark_removed({old, now, _pid("ann@example.com")})
+    assert access_set.principal_removed(now) is True
+    tailnet_live_allowlist.note_login("11", "old.name@example.com")
+    access_set.set_owner("Owner@Example.com", "11")
+    assert access_set.principal_removed(now) is False
+    assert access_set.principal_removed(old) is False
+    assert access_set.principal_removed(_pid("ann@example.com")) is True
+
+
 def test_the_login_record_is_bounded_per_person() -> None:
     for n in range(20):
         tailnet_live_allowlist.note_login("31", f"u{n}@example.com")
