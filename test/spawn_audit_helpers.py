@@ -1203,6 +1203,25 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # the first instruction. It IS the product, not an agent subprocess; the
         # agent-facing spawns inside it go through the normal chokepoints.
         "pod/windows.py::supervise_gateway",
+        # The detached backend's twin of `systemctl --user start`: the pod's own
+        # checkout `kirocrew pod _run <name>` (the command the systemd drop-in runs),
+        # in its own session with a login-only environment. Argv is the venv binary of
+        # the checkout the pod CLI pinned plus a validate_name-checked name, run from
+        # the operator's `pod up` or, on a host whose pods are detached, from an app's
+        # `ctx.pods.cli` `up`/`restart` (`apps/pods_cli.py`): the gateway's own pod CLI
+        # child, behind the pods grant's `detachedLifecycle` approval, a fixed grammar,
+        # a checkout pinned under the pod's lock and a venv it never builds. Never from
+        # an agent turn's shell; `pod up` refuses inside the sandbox, which the pod would
+        # otherwise inherit.
+        "pod/detached.py::_spawn",
+        # ctx.pods.cli on a host whose pods are detached processes: the gateway's own
+        # `python -m kiro_crew pod <args>`, never a path an app names, for the fixed
+        # grammar pods_cli.admission admits (no --provision, --seed, --approval or
+        # --crons), behind the permissions.pods grant, with every credential and the
+        # sandbox markers dropped from its environment. It runs outside the sandbox
+        # because a sandboxed CLI can neither start a detached pod outside it nor read
+        # a pod's identity across the sandbox's user namespace.
+        "apps/pods_cli.py::_spawn_cli",
         "sandbox_probe.py::_probe_sandbox_exec",
         "sandbox_argv.py::_ssh_supports_accept_new",
         # The aggregate slice-ceiling apply: `systemctl --user set-property

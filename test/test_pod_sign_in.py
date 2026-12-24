@@ -567,6 +567,43 @@ class TestBoot:
         c, _env = self._boot(tmp_path, monkeypatch, {"HOST_HOME": str(home)})
         assert pod_sign_in.applied_mode(c.home_dir("x")) == "host"
 
+    @pytest.mark.parametrize("mode", ["api_key", "host", "none"])
+    def test_a_detached_boot_applies_each_mode_and_the_key_stays_off_argv(
+        self, tmp_path, monkeypatch, mode
+    ) -> None:
+        from kiro_crew.pod import detached
+
+        home = _host_home(tmp_path)
+        monkeypatch.setenv(CRED_POD_KIRO_API_KEY, _KEY)
+        run_id = "r" * 32
+        monkeypatch.setenv(detached.RUN_ID_ENV, run_id)
+        attached: list[dict[str, str]] = []
+        # The real one points this process's stdout and stderr at gateway.log.
+        monkeypatch.setattr(detached, "attach_gateway_output", lambda h, e: attached.append(e))
+        sign_in = {"api_key": {}, "host": {"SIGN_IN": "host"}, "none": {"SIGN_IN": "none"}}[mode]
+        monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(tmp_path / "env"))
+        monkeypatch.setenv("KIROCREW_POD_ROOT", str(tmp_path / "pods"))
+        c = PodConfig.load()
+        rt.pin_checkout(c, "x", _ready_worktree(tmp_path, "x"))
+        rt.write_env_file(c, "x", {"HOST_HOME": str(home), **sign_in})
+        monkeypatch.setattr(rt, "derive_port", lambda cfg, n: 7811)
+        execs: list[tuple[list[str], dict[str, str]]] = []
+        monkeypatch.setattr(os, "execve", lambda path, argv, e: execs.append((list(argv), e)))
+        rt.boot(c, "x")
+        assert len(execs) == 1, "boot did not exec exactly once"
+        argv, env = execs[0]
+        assert attached and attached[0] is env
+        assert pod_sign_in.applied_mode(c.home_dir("x")) == mode
+        assert argv[1] == "gateway" and all(_KEY not in arg for arg in argv)
+        if mode == "api_key":
+            assert env["KIRO_API_KEY"] == _KEY
+        if mode == "none":
+            assert "KIRO_API_KEY" not in env
+        # What `pod up` hands the detached boot carries neither key, whatever its shell held.
+        child = detached.child_env(c, run_id)
+        assert "KIRO_API_KEY" not in child and CRED_POD_KIRO_API_KEY not in child
+        assert child[detached.RUN_ID_ENV] == run_id
+
 
 class TestAppliedMode:
     """What ``pod status --json`` and ``pod ls --json`` report as ``sign_in``."""

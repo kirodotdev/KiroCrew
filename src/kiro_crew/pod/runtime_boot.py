@@ -22,7 +22,7 @@ from pathlib import Path
 from kiro_crew import pinned_fs, pod_host_sign_in
 from kiro_crew.inherited_signal_ignores import kept_across_exec
 from kiro_crew.owner_only_files import mkdirs_owner_only
-from kiro_crew.pod import env_overrides, launchd
+from kiro_crew.pod import detached, env_overrides, launchd
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import runtime, runtime_attestation, runtime_home, runtime_ports
 from kiro_crew.pod import sign_in as pod_sign_in
@@ -783,6 +783,10 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
             pod_env,
             gateway_pid_record=runtime_attestation._pod_pid_record_path(cfg, name, port),
         )
+    if os.environ.get(detached.RUN_ID_ENV):
+        # Started by the detached backend: the gateway keeps the run id, and its own
+        # log rotation bounds what it writes from here on.
+        detached.attach_gateway_output(home_dir, pod_env)
     try:
         with kept_across_exec():
             os.execve(str(bin_path), [str(bin_path), *argv], pod_env)

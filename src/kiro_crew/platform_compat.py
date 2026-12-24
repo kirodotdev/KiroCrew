@@ -422,6 +422,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         pin_windows_process_tree,
         run_killing_tree_on_timeout,
         run_stopping_own_tree_on_timeout,
+        signal_pid_pinned,
         start_in_tree_job,
         stdlib_run_killing_tree_on_timeout,
         terminate_and_reap,
