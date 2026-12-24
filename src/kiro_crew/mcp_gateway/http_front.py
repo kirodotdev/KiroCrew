@@ -807,24 +807,25 @@ class _VirtualSession:
                 if "method" not in msg and "id" in msg:
                     waiter = self.waiters.pop(self.names.came(msg), None)
                     lost = _server_lost(msg)
-                    # Whoever waits for this answer, a lost server's questions are void.
-                    if lost and self.per_chat is None and self._queue(_void(self.asked.lost())):
-                        await self._room()
-                    if waiter is not None and not waiter.done():
-                        waiter.set_result(msg)
-                        if self.per_chat is None or not lost:
-                            continue
-                        # A per-chat copy's relay reads it too, behind every frame
-                        # the lost server sent first (``http_per_chat._answered``).
-                    elif self.per_chat is None:
-                        # Late: its call was cancelled (:meth:`send`) or its caller hung
-                        # up. A per-chat copy's relay drops its own (``_answered``).
-                        logger.debug(
-                            "http_front: %r answered %r, which no call awaits; dropped",
-                            self.server,
-                            msg.get("id"),
-                        )
+                    awaited = waiter is not None and not waiter.done()
+                    if awaited:
+                        waiter.set_result(msg)  # before any wait: a close cancels the pump there
+                    if self.per_chat is None:
+                        if not awaited:
+                            # Late: its call was cancelled (:meth:`send`) or hung up.
+                            logger.debug(
+                                "http_front: %r answered %r, which no call awaits; dropped",
+                                self.server,
+                                msg.get("id"),
+                            )
+                        # Whoever waited for it, a lost server's questions are void.
+                        if lost and self._queue(_void(self.asked.lost())):
+                            await self._room()
                         continue
+                    if awaited and not lost:
+                        continue
+                    # A per-chat copy's relay drops its own late answers, and reads a loss
+                    # behind every frame the server sent first (``http_per_chat._answered``).
                 if self._queue([sized(m, len(line)) for m in self._as_asked(msg)]):
                     await self._room()
         finally:

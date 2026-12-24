@@ -165,6 +165,35 @@ async def test_a_lost_servers_question_is_void_though_its_call_hung_up() -> None
 
 
 @pytest.mark.asyncio
+async def test_a_close_while_the_pump_waits_for_room_keeps_a_lost_servers_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The questions' end pushed one out of a full queue, so the pump waits for the daemon."""
+    session, reader, wire = _virtual()
+    call = asyncio.ensure_future(session.request(_call(7)))
+    await _sent_call(wire)
+    queue, waits = session._queue, asyncio.Event()
+
+    def full(frames: list[dict[str, Any]]) -> bool:
+        queue(frames)
+        return True
+
+    async def never_read() -> None:
+        waits.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(session, "_queue", full)
+    monkeypatch.setattr(session, "_room", never_read)
+    prefix = http_per_chat._SERVER_LOST_PREFIXES[0]
+    gone = {"code": http_per_chat._DAEMON_ERROR_CODE, "message": f"{prefix}: exit 1"}
+    _feed(reader, {"jsonrpc": "2.0", "id": 7, "error": gone})
+    await await_until(waits, what="the pump's wait for room")
+    session.close()
+
+    assert (await await_until(call, what="the lost call"))["error"] == gone
+
+
+@pytest.mark.asyncio
 async def test_an_answer_a_call_awaits_still_reaches_that_call() -> None:
     session, reader, wire = _virtual()
     call = asyncio.ensure_future(session.request(_call(7)))
