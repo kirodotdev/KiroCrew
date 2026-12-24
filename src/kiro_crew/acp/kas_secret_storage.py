@@ -244,8 +244,7 @@ def _client_id(value: str) -> str:
     """The ``client_id`` of a registration, or the whole value when it carries none.
 
     Only to find the registration of a consent link, which carries nothing else.
-    Two registrations are the same only when the whole value
-    is: a server may answer a new one with an old id and a new secret.
+    Whether two registrations are one client is :func:`_same_client`.
     """
     try:
         doc = json.loads(value)
@@ -253,6 +252,27 @@ def _client_id(value: str) -> str:
         return value
     found = doc.get("client_id") if isinstance(doc, dict) else None
     return found if isinstance(found, str) and found else value
+
+
+def _same_client(one: str | None, other: str | None) -> bool:
+    """Whether two registrations are one client to its server: one id, one secret.
+
+    Never the whole value: the engine stores a registration it has just read once
+    more, with a new ``created_at``. The secret counts because a server may answer
+    a new registration with an old id and a new secret.
+    """
+    if one is None or other is None or one == other:
+        return one == other
+    return _client_id(one) == _client_id(other) and _client_secret(one) == _client_secret(other)
+
+
+def _client_secret(value: str) -> object:
+    """The ``client_secret`` of a registration, ``None`` when it carries none."""
+    try:
+        doc = json.loads(value)
+    except (ValueError, RecursionError):
+        return None
+    return doc.get("client_secret") if isinstance(doc, dict) else None
 
 
 #: Client registrations no sign-in has used yet, shared by the engines of this
@@ -358,7 +378,7 @@ class _SavedEntries:
     def same_client(self, name: str, value: str) -> bool | None:
         """Whether *name* holds *value*'s client; ``None`` when it cannot be told."""
         client = self.client(name)
-        return None if client is None else client == value
+        return None if client is None else _same_client(client, value)
 
     def has_its_tokens(self, names: _SignInNames) -> bool:
         """Whether tokens are saved beside ``names.client``.
@@ -371,7 +391,7 @@ class _SavedEntries:
             return names.tokens in self
         if names.other_client not in self:
             return True
-        return self.client(names.client) == self.client(names.other_client)
+        return _same_client(self.client(names.client), self.client(names.other_client))
 
     def served(self, names: _SignInNames) -> str | None:
         """The client a read of ``names.client`` is given: one its tokens are saved with."""
@@ -386,7 +406,7 @@ class _SavedEntries:
         if names.tokens in self:
             beside = self.client_beside(names)
             return beside is not None and self.same_client(beside, value) is True
-        return value in (self.served(names), self.served(names.other))
+        return any(_same_client(value, self.served(n)) for n in (names, names.other))
 
     def client_beside(self, names: _SignInNames) -> str | None:
         """The name of the client saved beside ``names.tokens``: the inverse."""
@@ -770,22 +790,26 @@ class SecretStorageServer:
             if _client_id(value) in ids and (names := _sign_in_names(name)) is not None:
                 self._shown[name] = value
                 for entry in (names.client, names.other_client):
-                    if _SHARED_CLIENTS.get(self._shared_at(entry)) == value:
+                    if _same_client(_SHARED_CLIENTS.get(self._shared_at(entry)), value):
                         del _SHARED_CLIENTS[self._shared_at(entry)]
                     for engine in _ENGINES:
                         if engine._shared_at(entry) == self._shared_at(entry):
-                            if engine._held.get(entry) == value:
+                            if _same_client(engine._held.get(entry), value):
                                 engine._linked.add(entry)
 
     def _shared_at(self, name: str) -> tuple[str, str]:
         return (self._shared_root, name)
 
     def _hold(self, name: str, value: str) -> None:
-        if self._held.get(name) != value:
+        if not _same_client(self._held.get(name), value):
             self._linked.discard(name)
         self._held[name] = self._used[name] = value
         # An engine that uses a client again has not given it up.
-        self._given_up.discard((name, value))
+        self._given_up -= self._gave_up(name, value)
+
+    def _gave_up(self, name: str, value: str) -> set[tuple[str, str]]:
+        """The entries of ``_given_up`` that are *value*'s client under *name*."""
+        return {(n, v) for n, v in self._given_up if n == name and _same_client(v, value)}
 
     def _log_read(self, key: str, outcome: str, client_key_outcome: str) -> None:
         subject = _log_subject(key)
@@ -958,8 +982,8 @@ class SecretStorageServer:
         if self._over_seen_only and (None if found is None else found[1]) != self._seen.get(key):
             return None  # another process's (write_over_seen_only)
         shown = self._shown.get(key)
-        if found is not None and (key, found[0]) not in self._given_up:
-            if shown is None or shown == found[0]:
+        if found is not None and not self._gave_up(key, found[0]):
+            if shown is None or _same_client(shown, found[0]):
                 value, self._seen[key] = found
                 self._hold(key, value)
                 return str(value)
@@ -1003,7 +1027,7 @@ class SecretStorageServer:
             self._seen.update(revisions)
             return
         self._seen.setdefault(key, None)
-        linked = any(name in self._linked and self._held.get(name) == value for name in both)
+        linked = any(n in self._linked and _same_client(self._held.get(n), value) for n in both)
         # Held and shown in a link: stored again, not registered again, so it may
         # be the one that link was refused for.
         if key not in self._shown and not linked:
@@ -1143,7 +1167,7 @@ class SecretStorageServer:
         held = self._held.pop(key, None)
         self._shown.pop(key, None)
         # A delete before any read is a reset, so the shared one goes unseen too.
-        if not touched or _SHARED_CLIENTS.get(self._shared_at(key)) == held:
+        if not touched or _same_client(_SHARED_CLIENTS.get(self._shared_at(key)), held):
             _SHARED_CLIENTS.pop(self._shared_at(key), None)
         self._seen[key] = None
 
