@@ -68,7 +68,7 @@ keeps its last 4 MiB from the first line there that starts an entry, skipping on
 comes right after a line ending with `:`, `=` or `=>` (blank lines aside), the line the
 cut fell in included, or right after a cut line whose end cannot be told, such as one that
 holds only blanks, since a value may start there. When the cut falls inside a private key,
-the rest of that key goes too, if its last line comes within 64,000 characters after the
+the rest of that key goes too, if its last line starts within 64,000 characters after the
 cut; otherwise lines of the key can remain, so look for them before you share. Lines before
 and between keys that close to the cut go with them. A file with no line that starts an
 entry, such as a crash dump, keeps only the line that says it was cut. The logs on disk are

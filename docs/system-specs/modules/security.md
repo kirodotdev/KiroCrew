@@ -7685,9 +7685,10 @@ line dropped after it that is not blank, ends with a separator, or the cut line'
 be told (it holds only blanks, or what may be the rest of an escape, a `=>` or a character
 the cut split), a value may start on the next record (`diagnostics_bundle_names.opens_value`),
 so that record is dropped as well. A private key is found by its BEGIN line, so when the trim
-drops the cut line or a line with a BEGIN, every line up to the last END line of any kind within
-64,000 characters goes too, and again from there (`diagnostics_bundle_names.dropped_with_a_key`,
-with the shared rule's PEM and PGP rows). It does not ask which END is whose, since keys can be
+drops the cut line or a line with a BEGIN, every line up to the last END line of any kind that
+starts within 64,000 characters goes too, and again from there
+(`diagnostics_bundle_names.dropped_with_a_key`, with the shared rule's PEM and PGP rows). A line
+that starts in that distance is read whole, however long it is. It does not ask which END is whose, since keys can be
 logged into each other. When a BEGIN among those lines has no later END of its own kind there,
 the window starts at that BEGIN, and the scrub replaces what follows. Not covered: a key whose
 BEGIN line the cut took and with no END line in reach. The cost is the ordinary lines before and

@@ -886,6 +886,36 @@ def test_bundle_cut_log_drops_a_key_whose_end_line_goes_on():
     assert not left and clean.endswith(_NEXT)
 
 
+@pytest.mark.parametrize("ends", [True, False], ids=["ended", "never ended"])
+@pytest.mark.parametrize("before", ["", "x\n02:09:49 INFO x: -----END RSA PRIVATE KEY----- "])
+def test_bundle_cut_log_finds_a_key_that_begins_far_into_a_dropped_line(before, ends):
+    """A dropped line is read to its end: the cut line, and one a cut key ends on."""
+    log, body = _key_log("PRIVATE KEY", True, "loaded")
+    lines = log[log.index("-----BEGIN") :]
+    if not ends:
+        lines = lines[: lines.index("02:09:57")]
+    left, clean = _kept_key_lines(before + "field " * 20_000 + lines, body)
+    assert not left
+    assert clean.endswith(_NEXT) or not ends
+
+
+def test_bundle_cut_log_finds_an_end_line_behind_a_long_field():
+    """The reach picks the lines, not how much of one is read."""
+    log, body = _key_log("PRIVATE KEY", True, "loaded")
+    log = log.replace("-----END", "field " * 20_000 + "-----END")
+    left, clean = _kept_key_lines(log[log.index(body[1]) :], body)
+    assert not left and clean.endswith(_NEXT)
+
+
+def test_bundle_cut_log_drops_two_keys_far_into_a_dropped_line():
+    """Two open keys of one kind and one END line there: the other key's END line still counts."""
+    log, body = _key_log("PRIVATE KEY", True, "loaded")
+    lines = log[log.index("-----BEGIN") :]
+    begin, end = ("-----%s PRIVATE KEY----- " % word for word in ("BEGIN", "END"))
+    left, clean = _kept_key_lines("field " * 20_000 + begin + begin + end + lines, body)
+    assert not left and clean.endswith(_NEXT)
+
+
 _KEY_KINDS = ("PRIVATE KEY", "RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK")
 
 

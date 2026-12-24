@@ -407,19 +407,23 @@ def dropped_with_a_key(lines: Iterable[str]) -> tuple[int, tuple[int, int] | Non
     The shared rule finds a key by its BEGIN line, so the rest of a key whose BEGIN line is
     dropped would stay. Which END line is that key's cannot be told, since keys can be logged
     into each other, so the first *count* lines go, up to and with the last END line of any
-    kind in reach (:func:`_key_markers`) of the start or of the END line before it. When a
-    BEGIN among them has no later END of its own kind there, the first such one is *begin*,
-    its line and column: the window starts at it, and the shared rule replaces what follows
-    up to that key's END, or to the end of the text. The cost is the ordinary lines before
-    and between keys. Each line is read once.
+    kind in reach (:func:`_key_markers`) of the start or of the END line before it. The reach
+    says which lines are read, never how much of one: a line that starts in it is read whole,
+    since every marker on a dropped line goes with it. When a BEGIN among them has no later
+    END of its own kind there, the first such one is *begin*, its line and column: the window
+    starts at it, and the shared rule replaces what follows up to that key's END, or to the
+    end of the text. The cost is the ordinary lines before and between keys. Each line is
+    read once.
     """
     markers, reach = _key_markers()
     count = 1
     since = 0
     opened: dict[str, tuple[int, int]] = {}  # each kind's first BEGIN with no END after it
     for i, line in enumerate(lines):
+        if since >= reach:
+            break
         ended = False
-        for m in markers.finditer(line[: reach - since]):
+        for m in markers.finditer(line):
             kind = m[0].split(" ", 1)[1]
             if m["begin"]:
                 opened.setdefault(kind, (i, m.start()))
@@ -429,8 +433,6 @@ def dropped_with_a_key(lines: Iterable[str]) -> tuple[int, tuple[int, int] | Non
         if ended:
             count = i + 1
         since = 0 if ended else since + len(line)
-        if since >= reach:
-            break
     return count, min((at for at in opened.values() if at[0] < count), default=None)
 
 
