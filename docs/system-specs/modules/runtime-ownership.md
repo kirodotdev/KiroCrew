@@ -464,20 +464,34 @@ handed back to the engine, and `all` otherwise. No fact names a person. Every jo
 (`metrics.chat_runtime_share.FABRIC_REFUSAL_REASONS`); `test_fabric_session_verdict.py`
 reads the codes from the source, so a code missing there fails.
 
-**Chats that defer their MCP tools share by the settings they send**
+**Chats whose agent names no `tool_search` share by the settings their engine is sent**
 (`acp/kas_deferral_share_fabric.py`). KAS reads `toolSearch` once per process: a second
-`initialize` and a session's own settings change nothing (run on 0.66.179). A chat whose
-spec names no `tool_search` and defers behind the engine's own loader
-(`acp/kas_engine_loader.py`) sends its own never-defer list there, so its engine takes the
-chats that would have sent the same bytes and no other. The key's agent field is empty for
-such a chat and its spec field holds a digest of those settings, thresholds and list, read
-before the placement and again after it by the handshake's own functions. So two agents with
-one list share an engine, and an agent whose list an edit changes starts on another. Each
-chat passes every row of the deferral gate itself. An engine sent anything but its
-founder's key, because the spec moved in between, is published closed to joins. The list
-decides only which granted tools are described up front: each session's catalogue holds its
-own agent's tools. A sub-agent or a workflow step still takes no place on such an engine.
-Pinned by `test_kas_deferral_share.py`.
+`initialize` and a session's own settings change nothing (run on 0.66.179). Its never-defer
+list decides only which granted tools are described up front; a session's catalogue holds
+its own agent's tools whatever the list says. So one engine serves several such agents when
+its list *fits* each: it holds every tool the agent's own engine would be sent, and no other
+tool the agent reaches. Reach is the spec's `tools` read by the engine's own matcher, never
+a server's name, and takes in every agent the spec's sub-agent tool may start there. An
+agent file that cannot be read, or a `*`, reaches everything, so only its own list fits.
+
+- **Groups.** The user's installed agents are split by that rule into groups whose joined
+  list fits every member (`groups`), in a fixed order that names no agent. An agent that
+  fits nobody keeps its own list. Agents that defer behind the engine's loader
+  (`acp/kas_engine_loader.py`) and agents whose tools are all up front are never in one
+  group: an engine that defers hosts no sub-agent. The groups are made again when a
+  starting agent's own list or reach is not the one they were made from.
+- **The key.** Its agent field is empty and its spec field holds the settings the engine is
+  sent. A start takes its group's list when an engine has it, then a running engine's list
+  that fits, then its group's list for a new engine. An agent that is installed, edited or
+  removed makes another joined list, and engines on the earlier one serve on.
+- **Checked where it is used.** The fit is asked on the spec as it stands before the
+  placement, after it, and at the handshake. A founder whose spec moved in between sends its
+  own list. An engine sent anything but its key, in either direction, is closed to joins.
+- **Children.** A sub-agent or workflow step rides its chat's engine only when the list
+  shows it no tool up front that neither its own engine nor its chat's own would
+  (`child_outgrows`); a deferring engine still takes none.
+
+Pinned by `test_kas_deferral_share.py` and `test_kas_deferral_groups.py`.
 
 **An engine that starts MCP servers itself.** Crew scopes the servers it sends per chat
 (`acp/kas_mcp_session_scope.py`). A server KAS starts from an `mcp.json` file, or from
