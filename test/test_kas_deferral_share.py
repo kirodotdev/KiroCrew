@@ -33,19 +33,19 @@ _CHAT = "dashboard:chat-{}-1790000000"
 
 class _Specs(_Gate):
     @pytest.fixture(autouse=True)
-    def _world(self, monkeypatch, runtime_fabric_on, fresh_table):
+    def _world(self, _floor_monkeypatch, runtime_fabric_on, fresh_table):
         self.specs: dict[str, dict[str, Any]] = {
             "gpu-a": self.spec(),
             "gpu-same": {**self.spec(), "prompt": "another agent"},
             "gpu-other": self.spec(tools=["read", "@srv", "@other/second"]),
             "loader": self.spec(tools=["tool_search", "@srv"]),
         }
-        monkeypatch.setattr(
+        _floor_monkeypatch.setattr(
             kas_harness,
             "resolve_projected_spec",
             lambda agents_dir, agent, work_dir, **_: (self.specs[agent], agents_dir),
         )
-        monkeypatch.setattr(
+        _floor_monkeypatch.setattr(
             chat_runtime_sharing_fabric, "_bundle_engine_version", lambda: "0.66.179-node22.23.4"
         )
 

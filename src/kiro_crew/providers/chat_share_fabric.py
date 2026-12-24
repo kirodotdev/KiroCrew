@@ -894,11 +894,11 @@ def _log_why_not_joined(key: ChatRuntimeKey, session_key: str, runtime: object) 
 def _deferral_key(provider: AcpProvider, work_dir: str | Path, agent: str, session_key: str) -> str:
     """What a KAS chat of *agent* that defers its MCP tools keys in place of its spec: the
     Tool Search settings its engine is sent. ``""`` for every other chat. Blocking."""
-    if provider._client.backend != ACP_BACKEND_KAS:
-        return ""
-    return kas_deferral_share_fabric.deferral_surface(
-        provider._tool_search_settings(), agent, work_dir, session_key
-    )
+    if provider._client.backend == ACP_BACKEND_KAS:
+        return kas_deferral_share_fabric.deferral_surface(
+            provider._tool_search_settings(), agent, work_dir, session_key
+        )
+    return ""
 
 
 async def _read_facts(
