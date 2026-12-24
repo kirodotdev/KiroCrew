@@ -44,8 +44,10 @@ _STARTF_USESTDHANDLES = 0x00000100
 _HANDLE_FLAG_INHERIT = 0x00000001
 _PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
 _PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009
+_PROC_THREAD_ATTRIBUTE_JOB_LIST = 0x0002000D
 _TOKEN_ALL_ACCESS = 0xF01FF
 _HRESULT_ALREADY_EXISTS = 0x800700B7
+_PROFILE_NAME_ATTEMPTS = 16
 _MAX_COMMAND_LINE = 32767
 _DACL_SECURITY_INFORMATION = 0x00000004
 _SDDL_REVISION_1 = 1
@@ -175,11 +177,12 @@ def _token_for(advapi32, kernel32, kind):
 
 @contextlib.contextmanager
 def _app_container(advapi32, userenv):
-    name = f"kirocrew.test.{os.getpid()}.{next(_names)}"
     sid = ctypes.c_void_p()
-    status = userenv.CreateAppContainerProfile(name, name, name, None, 0, ctypes.byref(sid))
-    if status & 0xFFFFFFFF == _HRESULT_ALREADY_EXISTS:
-        status = userenv.DeriveAppContainerSidFromAppContainerName(name, ctypes.byref(sid))
+    for _ in range(_PROFILE_NAME_ATTEMPTS):
+        name = f"kirocrew.test.{os.getpid()}.{next(_names)}"
+        status = userenv.CreateAppContainerProfile(name, name, name, None, 0, ctypes.byref(sid))
+        if status & 0xFFFFFFFF != _HRESULT_ALREADY_EXISTS:
+            break
     if status:
         raise OSError(status & 0xFFFFFFFF, "CreateAppContainerProfile failed")
     in_flight = None
@@ -254,6 +257,20 @@ class Child:
         self._kernel32.CloseHandle(self.process)
 
 
+def _kill_on_close_job(kernel32):
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        _fail("CreateJobObjectW")
+    limits = launcher._job_limits()
+    if not kernel32.SetInformationJobObject(
+        job, launcher._JOB_EXTENDED_LIMIT_INFORMATION, ctypes.byref(limits), ctypes.sizeof(limits)
+    ):
+        error = ctypes.get_last_error()
+        kernel32.CloseHandle(job)
+        raise OSError(error, "SetInformationJobObject failed")
+    return job
+
+
 def start(kind, argv):
     if kind not in KINDS:
         raise ValueError(kind)
@@ -276,10 +293,16 @@ def start(kind, argv):
         kernel32.CloseHandle(read_end)
         kernel32.CloseHandle(write_end)
         raise
+    try:
+        job = _kill_on_close_job(kernel32)
+    except BaseException:
+        kernel32.CloseHandle(write_end)
+        reader.close()
+        raise
     info = _ProcessInformation()
     try:
         with contextlib.ExitStack() as stack:
-            count = 2 if kind == "appcontainer" else 1
+            count = 3 if kind == "appcontainer" else 2
             size = ctypes.c_size_t(0)
             kernel32.InitializeProcThreadAttributeList(None, count, 0, ctypes.byref(size))
             attribute_list = ctypes.create_string_buffer(size.value)
@@ -295,6 +318,17 @@ def start(kind, argv):
                 _PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
                 inherited,
                 ctypes.sizeof(inherited),
+                None,
+                None,
+            ):
+                _fail("UpdateProcThreadAttribute")
+            jobs = (W.HANDLE * 1)(job)
+            if not kernel32.UpdateProcThreadAttribute(
+                attribute_list,
+                0,
+                _PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                jobs,
+                ctypes.sizeof(jobs),
                 None,
                 None,
             ):
@@ -367,19 +401,11 @@ def start(kind, argv):
             kernel32.WaitForSingleObject(info.hProcess, 5000)
             kernel32.CloseHandle(info.hThread)
             kernel32.CloseHandle(info.hProcess)
+        kernel32.CloseHandle(job)
         kernel32.CloseHandle(write_end)
         reader.close()
         raise
     kernel32.CloseHandle(write_end)
-    try:
-        job = launcher.hold_harness_tree(kernel32, info.hProcess)
-    except BaseException:
-        kernel32.TerminateProcess(info.hProcess, 1)
-        kernel32.WaitForSingleObject(info.hProcess, 5000)
-        kernel32.CloseHandle(info.hThread)
-        kernel32.CloseHandle(info.hProcess)
-        reader.close()
-        raise
     try:
         child = Child(kernel32, info.hProcess, info.hThread, info.dwProcessId, job, reader)
     except BaseException:

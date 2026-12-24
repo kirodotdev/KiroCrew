@@ -1,5 +1,7 @@
+import itertools
 import os
 import secrets
+import types
 
 import pytest
 
@@ -10,6 +12,7 @@ import _winapi  # noqa: E402
 import windows_integrity_child as wic  # noqa: E402
 import windows_integrity_probe as ops  # noqa: E402
 
+from kiro_crew import sandbox_windows_launcher as launcher  # noqa: E402
 from kiro_crew.mcp_gateway import transport  # noqa: E402
 
 pytestmark = pytest.mark.timeout(180)
@@ -119,6 +122,117 @@ def test_a_silent_dll_not_found_skips_only_when_app_packages_cannot_read_the_dll
     ):
         with pytest.raises(RuntimeError, match="the AppContainer check failed"):
             wic.appcontainer_verdict(code, lines, dll, sddl)
+
+
+class _Recorder:
+    def __init__(self, returns, calls=None):
+        self.calls = [] if calls is None else calls
+        self._returns = returns
+
+    def __getattr__(self, name):
+        def call(*args):
+            self.calls.append((name, args))
+            result = self._returns.get(name, 1)
+            return result(*args) if callable(result) else result
+
+        return call
+
+    def names(self):
+        return [name for name, _ in self.calls]
+
+
+def _deleted_profiles(userenv):
+    return [args[0] for name, args in userenv.calls if name == "DeleteAppContainerProfile"]
+
+
+def test_an_app_container_name_already_taken_is_left_alone(monkeypatch):
+    monkeypatch.setattr(wic, "_names", itertools.count())
+    taken = f"kirocrew.test.{os.getpid()}.0"
+    userenv = _Recorder(
+        {
+            "CreateAppContainerProfile": lambda name, *_: (
+                wic._HRESULT_ALREADY_EXISTS - (1 << 32) if name == taken else 0
+            ),
+            "DeriveAppContainerSidFromAppContainerName": 0,
+            "DeleteAppContainerProfile": 0,
+        }
+    )
+
+    with wic._app_container(_Recorder({}), userenv):
+        pass
+
+    assert "DeriveAppContainerSidFromAppContainerName" not in userenv.names()
+    assert _deleted_profiles(userenv) == [f"kirocrew.test.{os.getpid()}.1"]
+
+
+def test_no_free_app_container_name_deletes_nothing(monkeypatch):
+    monkeypatch.setattr(wic, "_names", itertools.count())
+    userenv = _Recorder(
+        {
+            "CreateAppContainerProfile": wic._HRESULT_ALREADY_EXISTS - (1 << 32),
+            "DeriveAppContainerSidFromAppContainerName": 0,
+            "DeleteAppContainerProfile": 0,
+        }
+    )
+
+    with pytest.raises(OSError):
+        with wic._app_container(_Recorder({}), userenv):
+            pass
+
+    assert userenv.names() == ["CreateAppContainerProfile"] * wic._PROFILE_NAME_ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    ("kind", "creator", "attributes"),
+    [
+        ("caller", "CreateProcessW", 2),
+        ("low", "CreateProcessAsUserW", 2),
+        ("appcontainer", "CreateProcessW", 3),
+    ],
+)
+def test_a_child_is_in_its_kill_on_close_job_from_creation(monkeypatch, kind, creator, attributes):
+    read_fd, write_fd = os.pipe()
+    os.close(write_fd)
+    calls = []
+    kernel32 = _Recorder({"CreateJobObjectW": 77, "WaitForSingleObject": 0}, calls)
+    advapi32 = _Recorder({}, calls)
+    userenv = _Recorder({"CreateAppContainerProfile": 0, "DeleteAppContainerProfile": 0}, calls)
+    monkeypatch.setattr(wic, "_win", lambda: (advapi32, kernel32, userenv))
+    monkeypatch.setattr(wic, "_token_for", lambda *args: calls.append(("_token_for", args)) or 55)
+    monkeypatch.setattr(
+        wic, "msvcrt", types.SimpleNamespace(open_osfhandle=lambda handle, flags: read_fd)
+    )
+
+    child = wic.start(kind, ["-c", "pass"])
+    try:
+        child.output(5.0)
+    finally:
+        child.close()
+
+    names = kernel32.names()
+    created_at = names.index(creator)
+    assert [name for name in names if name.startswith("CreateProcess")] == [creator]
+    assert names.index("CreateJobObjectW") < names.index("SetInformationJobObject") < created_at
+    assert "AssignProcessToJobObject" not in names
+    job_sets = [args for name, args in calls if name == "SetInformationJobObject"]
+    assert len(job_sets) == 1
+    assert job_sets[0][:2] == (77, launcher._JOB_EXTENDED_LIMIT_INFORMATION)
+    limits = job_sets[0][2]._obj.BasicLimitInformation.LimitFlags
+    assert limits == launcher._JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    sizes = [args[1] for name, args in calls if name == "InitializeProcThreadAttributeList"]
+    assert sizes == [attributes, attributes]
+    job_lists = [
+        (at, args[3][0])
+        for at, (name, args) in enumerate(calls)
+        if name == "UpdateProcThreadAttribute" and args[2] == 0x0002000D
+    ]
+    assert [job for _, job in job_lists] == [77]
+    assert job_lists[0][0] < created_at
+    if creator == "CreateProcessAsUserW":
+        assert calls[created_at][1][0] == 55
+        assert ("CloseHandle", (55,)) in calls
+    else:
+        assert "_token_for" not in names
 
 
 @pytest.mark.parametrize("kind", wic.KINDS)
