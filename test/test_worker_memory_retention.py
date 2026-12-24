@@ -429,3 +429,95 @@ class TestCollectionCostPerItem:
         assert root_conftest._ITEMS_AT_COLLECTION == (
             selected + root_conftest._DESELECTED_AT_COLLECTION
         )
+
+
+def _raised(error: BaseException) -> BaseException:
+    """*error*, with the traceback a test that raised it would leave on it."""
+    try:
+        raise error
+    except BaseException as caught:  # noqa: BLE001 - any exception a table may hold
+        return caught
+
+
+class TestAModuleLevelExceptionDropsItsTracebackWhenTheModuleIsDone:
+    """A raised exception kept in a module global holds the frames of its last raise.
+
+    pytest keeps every test module for the session, so without the floor those frames,
+    and the test state in them, live for the rest of the worker.
+    """
+
+    @staticmethod
+    def _module(**names: object) -> types.ModuleType:
+        module = types.ModuleType("test_table_of_errors")
+        vars(module).update(names)
+        return module
+
+    def test_leaving_the_module_drops_every_traceback_its_globals_reach(
+        self, root_conftest
+    ) -> None:
+        nested = _raised(RuntimeError("nested in a table"))
+        direct = _raised(ValueError("a module constant"))
+        row_type = type("_Scenario", (), {"__module__": "test_table_of_errors"})
+        row = row_type()
+        row.claims = [None, nested]
+        module = self._module(_TABLE={"row": (row, "expected")}, ERROR=direct)
+        item = types.SimpleNamespace(module=module)
+        other = types.SimpleNamespace(module=self._module())
+
+        dropped = root_conftest.release_module_tracebacks(item, other)
+
+        assert (dropped, nested.__traceback__, direct.__traceback__) == (2, None, None)
+
+    def test_the_last_item_of_the_run_releases_its_module_too(self, root_conftest) -> None:
+        error = _raised(RuntimeError("last test of the worker"))
+        item = types.SimpleNamespace(module=self._module(ERROR=error))
+
+        root_conftest.release_module_tracebacks(item, None)
+
+        assert error.__traceback__ is None
+
+    def test_a_next_item_in_the_same_module_keeps_the_traceback(self, root_conftest) -> None:
+        error = _raised(RuntimeError("the module is still running"))
+        module = self._module(ERROR=error)
+        item = types.SimpleNamespace(module=module)
+        same_module = types.SimpleNamespace(module=module)
+
+        dropped = root_conftest.release_module_tracebacks(item, same_module)
+
+        assert (dropped, error.__traceback__ is not None) == (0, True)
+
+    def test_an_items_own_parameter_is_released_after_its_teardown(self, root_conftest) -> None:
+        """pytest keeps every item's ``callspec`` for the session, with its values."""
+        error = _raised(OSError("a parametrize value"))
+        module = self._module()
+        item = types.SimpleNamespace(
+            module=module, callspec=types.SimpleNamespace(params={"error": error})
+        )
+
+        dropped = root_conftest.release_module_tracebacks(
+            item, types.SimpleNamespace(module=module)
+        )
+
+        assert (dropped, error.__traceback__) == (1, None)
+
+    def test_a_chained_exception_in_a_table_drops_both_tracebacks(self, root_conftest) -> None:
+        cause = _raised(KeyError("the first failure"))
+        try:
+            raise RuntimeError("the second failure") from cause
+        except RuntimeError as caught:
+            chained = caught
+        item = types.SimpleNamespace(module=self._module(_TABLE=[chained]))
+
+        root_conftest.release_module_tracebacks(item, None)
+
+        assert (chained.__traceback__, cause.__traceback__) == (None, None)
+
+    def test_a_row_of_a_class_from_another_module_is_not_entered(self, root_conftest) -> None:
+        """The walk stays inside the module's own tables, which keeps it cheap."""
+        error = _raised(RuntimeError("held by a helper's row"))
+        row = types.SimpleNamespace(error=error)
+        item = types.SimpleNamespace(module=self._module(_TABLE={"row": row}))
+
+        dropped = root_conftest.release_module_tracebacks(item, None)
+
+        assert (dropped, error.__traceback__ is not None) == (0, True)

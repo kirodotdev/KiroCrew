@@ -189,6 +189,30 @@ class TestRevealInFileManager:
             assert platform_compat.reveal_in_file_manager("/w/x.md") is True
         assert popen.call_args.args[0] == ["/usr/bin/xdg-open", "/w"]
 
+    def test_nixos_uses_the_absolute_xdg_open_in_its_system_profile(self) -> None:
+        # NixOS keeps only `env` in /usr/bin; xdg-open lives in the root-owned
+        # system profile the trusted directories already list.
+        nixos = "/run/current-system/sw/bin/xdg-open"
+        with patch("sys.platform", "linux"), \
+             patch.object(platform_compat, "IS_WINDOWS", False), \
+             patch("os.path.isfile", side_effect=lambda p: p == nixos), \
+             patch("subprocess.Popen") as popen:
+            assert platform_compat.desktop_launcher_available() is True
+            assert platform_compat.reveal_in_file_manager("/w/x.md") is True
+            assert popen.call_args.args[0] == [nixos, "/w"]
+            assert platform_compat.open_with_default_app("kirocrew://") is True
+            assert popen.call_args.args[0] == [nixos, "kirocrew://"]
+
+    def test_usr_bin_xdg_open_wins_over_the_nixos_profile(self) -> None:
+        # The order the trusted directories list them in.
+        launchers = {"/usr/bin/xdg-open", "/run/current-system/sw/bin/xdg-open"}
+        with patch("sys.platform", "linux"), \
+             patch.object(platform_compat, "IS_WINDOWS", False), \
+             patch("os.path.isfile", side_effect=lambda p: p in launchers), \
+             patch("subprocess.Popen") as popen:
+            assert platform_compat.open_with_default_app("/w/x.md") is True
+        assert popen.call_args.args[0] == ["/usr/bin/xdg-open", "/w/x.md"]
+
     def test_windows_uses_an_absolute_explorer(self) -> None:
         # Forward slashes on purpose: this test also runs on Linux, where
         # `os.path` is posixpath and a backslash is an ordinary character, so
@@ -313,7 +337,11 @@ class TestRevealInFileManager:
              patch.object(platform_compat, "IS_WINDOWS", windows), \
              patch("os.path.isfile", return_value=present) as isfile:
             assert platform_compat.desktop_launcher_available() is present
-        isfile.assert_called_once_with(expected_bin)
+        expected = [expected_bin]
+        if platform == "linux" and not present:
+            # Then the NixOS system profile, the other place the spawn looks.
+            expected.append("/run/current-system/sw/bin/xdg-open")
+        assert [c.args[0] for c in isfile.call_args_list] == expected
 
     @pytest.mark.parametrize("session", [0, None], ids=["session-0", "unreadable"])
     def test_windows_needs_a_desktop_session_as_well_as_explorer(
