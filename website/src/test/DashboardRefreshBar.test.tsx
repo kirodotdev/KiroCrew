@@ -208,6 +208,20 @@ describe('DashboardRefreshBar', () => {
     expect(screen.getByTestId('dashboard-refresh-button')).not.toBeDisabled()
   })
 
+  it('a press whose scripts started but whose state read failed holds the button and reads again', async () => {
+    const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0 })
+    vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(
+      new ApiError(503, 'refresh_state_unreadable', JSON.stringify({ error: 'x', code: 'refresh_state_unreadable', started: 1 })),
+    )
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    fireEvent.click(await screen.findByTestId('dashboard-refresh-button'))
+    // The scripts ran: no "couldn't run" notice, the button waits out the gateway's
+    // hold, and the ages are read again.
+    await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled())
+    await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(1))
+    expect(screen.queryByTestId('dashboard-refresh-press-failed')).toBeNull()
+  })
+
   it('a failed read is an error notice, not an empty bar', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockRejectedValue(new ApiError(500, 'boom', '{}'))
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)

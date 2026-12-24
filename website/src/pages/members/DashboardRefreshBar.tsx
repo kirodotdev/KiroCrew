@@ -93,7 +93,15 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
       window.setTimeout(() => { void queryClient.invalidateQueries({ queryKey: key }) }, 5000)
     },
     onError: (err) => {
-      if (apiErrorCode(err) === 'refresh_too_soon') void queryClient.invalidateQueries({ queryKey: key })
+      const code = apiErrorCode(err)
+      if (code === 'refresh_state_unreadable') {
+        // The scripts started; only the read after them failed. The press is spent,
+        // so the button waits out the gateway's hold, and the state read's own
+        // notice says when the ages cannot be read.
+        setWaitUntil(Date.now() + 30_000)
+        setNow(Date.now())
+      }
+      if (code === 'refresh_too_soon' || code === 'refresh_state_unreadable') void queryClient.invalidateQueries({ queryKey: key })
     },
   })
   const pressCode = press.isError ? apiErrorCode(press.error) : ''
@@ -167,7 +175,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           testId="dashboard-refresh-script-failed"
         />
       ))}
-      {press.isError && pressCode !== 'refresh_too_soon' && (
+      {press.isError && pressCode !== 'refresh_too_soon' && pressCode !== 'refresh_state_unreadable' && (
         <ErrorNotice
           variant="inline"
           message={pressCode === 'refresh_not_started'
