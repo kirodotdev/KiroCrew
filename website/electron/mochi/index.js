@@ -956,6 +956,9 @@ async function reconcileMochi() {
   // built-in pet may stay on screen beside it, whatever instance it shows.
   if (state === "hosted" || (state === "disabled" && hostDisabledMeansTeardown(shownInstanceId, shownStillUsable))) {
     closePetWindow();
+    // The crop window loads from the shown crew and holds a capture grant for
+    // its origin; it must not outlive the pet it was opened for.
+    require("./snipWindow").closeSnipWindow();
     // Nothing is shown now, so say so. Leaving the remote's id here would let a
     // later non-answer read as "keep the remote pet" and open one for a host
     // that has Mochi switched off.
@@ -1007,6 +1010,9 @@ async function reconcileMochi() {
     if (switched) {
       glog(`mochi instance: target changed — rebuilding Mochi's windows at ${target.baseUrl}`);
       closePetWindow();
+      // A crop window opened for the old crew still loads its page and holds a
+      // capture grant for its origin. Close it with the pet.
+      require("./snipWindow").closeSnipWindow();
       // Destroy, don't hide: a hidden panel is still a live window that the next
       // open would simply show() — still rendering the OLD instance's chat slot.
       // This variant remembers it was open, so it comes back on the new instance.
