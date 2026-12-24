@@ -253,13 +253,14 @@ Block = tuple[list[int], int, list[str], bool]
 
 def _joins(text: str, chain: list[tuple[int, str]], start: int, run: str) -> bool:
     """Whether *run*, at *start*, is the next line of *chain*: one line break after a
-    full-width line, and no wider than it."""
+    full-width line, and no wider than it; a narrower one is a whole line (not ``Word:``)."""
     last_start, last = chain[-1]
-    end = last_start + len(last)
+    end, after = last_start + len(last), start + len(run)
     return (
         len(last) == len(chain[0][1]) >= len(run)
         and start - end <= 2
         and text[end:start] in _LINE_BREAKS
+        and (len(run) == len(last) or text[after : after + 1] in ("", "=", "\r", "\n"))
     )
 
 
@@ -394,10 +395,14 @@ def _read_blocks(
 
     for starts, end, lines, is_open in blocks:
         width = len(lines[0])
-        if len(lines) > 1 and len(lines[1]) == width and not may_mask(lines[0]):
-            # A line as wide as the wrap right above a block (a divider) is no part of it.
-            if may_mask(lines[1]):
-                starts, lines = starts[1:], lines[1:]
+        if len(lines) > 1 and not may_mask(lines[0]):
+            # Lines above a block that are not text (a divider, digests) are no part of it:
+            # it is read from its first text line that the next full line, if any, follows
+            # as text. One text line alone in binary (a URL in a certificate) starts none.
+            full = len(lines) - (len(lines[-1]) < width)
+            texts = [may_mask(x) for x in lines[:full]]
+            k = next((k for k in range(1, full) if texts[k] and texts[k + 1 : k + 2] != [False]), 0)
+            starts, lines = starts[k:], lines[k:]
         stop = end
         while pad and stop < n and stop - end < 2 and text[stop] == "=":
             stop += 1

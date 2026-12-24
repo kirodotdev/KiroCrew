@@ -962,6 +962,8 @@ def _wrapped_secret_cases(T: str) -> list[tuple[str, str, str, list[str]]]:
             ("b64_latin1_tail", "$ cmd", wrapped(latin, 76), "$ next"),
             ("b64_over_ok", "$ cmd", wrapped(exact, 76), "OK\n$ next"),
             ("b64_under_equal_divider", "-" * 76, wrapped(b64, 76), "$ next"),
+            ("b64_under_digests", "\n".join([synth(64, HEX, 81)] * 2), wrapped(b64, 64), "$"),
+            ("b64_over_a_label", "$ cmd", wrapped(exact, 76), "ConnectionFailed: retrying\n"),
             ("b64_over_a_word", "$ cmd", wrapped(exact, 76), "BuildFinishedSuccessfully\n"),
             ("b64_under_divider", "-" * 80, wrapped(b64, 76), "-" * 80),
             ("b64_under_path", "$ base64 /" + "d/" * 42 + "k", wrapped(b64, 76), "$ next"),
