@@ -310,13 +310,13 @@ def _judge_turn(
             service.note_failure(work_id, detail)
 
 
-def _note_not_started(slot: Any, reason: ReasonCode | None) -> None:
+def _note_not_started(slot: Any, reason: ReasonCode | None) -> str:
+    note = "⚠ " + capacity_note(reason or ReasonCode.CREW_ACTIVE_LIMIT)
     try:
-        slot.append(
-            "error", "⚠ " + capacity_note(reason or ReasonCode.CREW_ACTIVE_LIMIT), _ERROR_CLS
-        )
+        slot.append("error", note, _ERROR_CLS)
     except Exception:  # noqa: BLE001 -- the note is best effort
         logger.debug("shared crew: could not note an unstarted turn", exc_info=True)
+    return note
 
 
 def note_admission_ended(slot: Any, admission: _gate.Admission) -> None:
@@ -408,8 +408,13 @@ async def gate_turn(
         if not nested:
             _judge_turn(slot, admitted, start_total, stop_reason)
         return
+    from kiro_crew.dashboard import turn_credit_cap
     from kiro_crew.dashboard.chat_slack import slot_is_live
     from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    def _refused(reason: ReasonCode | None) -> None:
+        # A capped request whose own turn never runs answers with why.
+        turn_credit_cap.note_not_started(slot, kwargs, _note_not_started(slot, reason))
 
     budget = turn_budget(kwargs, initiator)
     text = message if isinstance(message, str) else ""
@@ -428,20 +433,20 @@ async def gate_turn(
 
         if access_set.principal_removed(budget):
             # Removed while this turn waited (a queued follow-up being drained).
-            _note_not_started(slot, ReasonCode.ACCESS_REMOVED)
+            _refused(ReasonCode.ACCESS_REMOVED)
             return
         with _running_unadmitted(slot.key, budget):
             await run()
         return
     if admission.rejected:
-        _note_not_started(slot, admission.reason)
+        _refused(admission.reason)
         return
 
     def _ended() -> None:
         work = admission.work
         reason = work.reason if work is not None else None
         if reason is not ReasonCode.CANCELLED_BY_USER:
-            _note_not_started(slot, reason)
+            _refused(reason)
         state.push_slots_update()
 
     async def _judged() -> None:
