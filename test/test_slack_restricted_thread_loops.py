@@ -21,6 +21,8 @@ from kiro_crew import (
     session_directive,
 )
 from kiro_crew.acp.client import AcpError
+from kiro_crew.acp.transport_errors import AcpPromptBusy
+from kiro_crew.acp.types import STOP_REASON_TOOL_STALL
 from kiro_crew.autonudge import AutoNudgeService
 from kiro_crew.autonudge_authz import LOOP_HOSTING_REFUSED_ERROR as REFUSED
 from kiro_crew.dashboard.handlers import autonudge as handlers
@@ -371,6 +373,57 @@ async def test_a_mode_landing_inside_the_driver_is_refused_at_the_handoff(monkey
     result = await orch._fire_slack_nudge(_loop(THREAD), "[Monitor wake]")
     assert result is (MonitorDispatchResult.BUSY if held else MonitorDispatchResult.UNAVAILABLE)
     assert answers == ([True, False] if at == "authorize" else [True])
+
+
+MONITOR_WAKE = "[Monitor wake]"
+STALL = "verdict=unknown; idle_secs=301; silence_timer=builtin: no frame for this call in 301s"
+CUTS = [
+    (None, "first", False, 0),
+    (None, "busy", False, 0),
+    (None, "continuation", False, 1),
+    (MONITOR_WAKE, "first", MonitorDispatchResult.UNAVAILABLE, 0),
+    (MONITOR_WAKE, "continuation", MonitorDispatchResult.DISPATCHED, 1),
+]
+
+
+@pytest.mark.parametrize(("wake", "case", "answer", "rows"), CUTS)
+@pytest.mark.asyncio
+async def test_a_gate_refusal_is_settled_by_whether_a_prompt_ran(
+    monkeypatch, wake, case, answer, rows
+):
+    """The real collector and driver: a first prompt, a prompt-busy retry, a continuation."""
+    orch, _calls = _wake(monkeypatch)
+    monkeypatch.setattr(gw, "stream_and_collect", llm_helpers.stream_and_collect)
+    monkeypatch.setattr(llm_helpers, "_PROMPT_BUSY_DELAY", 0)
+    monkeypatch.setattr(gw, "build_tool_gate", lambda *_a, **_kw: None)
+    usage_row, saved = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(gw, "_persist_turn_row", usage_row)
+    monkeypatch.setattr(gw, "save_conversation_turn_off_loop", saved)
+    orch.conv_log = MagicMock()
+    claim = AsyncMock(return_value=True)
+    hook = MonitorCompletionHook("loop-1", "fp", AsyncMock(), authorization_callback=claim)
+    orch._monitor_completion_hook = lambda loop: hook if wake else None
+    sent = []
+
+    class _Client:
+        async def cancel(self):
+            return None
+
+        async def stream(self, message, *, prompt_gate, **_kw):
+            if case == "first" or sent:
+                privacy_mode.mark_temporary(THREAD)  # lands before this write
+            prompt_gate()
+            sent.append(message)
+            if case == "busy":
+                raise AcpPromptBusy("prompt already in progress")
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="partial")
+            yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_TOOL_STALL, text=STALL)
+
+    orch.sessions.get_or_create = AsyncMock(return_value=(_Client(), True, False))
+    assert await orch._fire_slack_nudge(_loop(THREAD), wake) is answer
+    assert len(sent) == (0 if case == "first" else 1) and usage_row.await_count == rows
+    orch.slack.post_message.assert_not_awaited()
+    saved.assert_not_awaited()
 
 
 @BOTH_MODES

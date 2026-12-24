@@ -231,6 +231,13 @@ async def _fire_slack_inner_nudge(
         if privacy_mode.is_restricted(key):
             raise _ThreadPrivate
 
+    _prompt_ran = False
+
+    def _saw_event(_event: object = None) -> None:
+        # A provider event: a prompt of this wake was written and the engine answered it.
+        nonlocal _prompt_ran
+        _prompt_ran = True
+
     async def _refusal(*, restore: bool = True) -> MonitorDispatchResult | None:
         """How to answer a wake in a Temporary or Incognito thread, or None; SEL-recorded.
 
@@ -385,6 +392,12 @@ async def _fire_slack_inner_nudge(
             )
             from kiro_crew.channel_spec_hooks import SessionSpecGate
 
+            _observe_directives = directive_event_observer(_directives)
+
+            async def _on_event(event: LLMEvent) -> None:
+                _saw_event()
+                await _observe_directives(event)
+
             response = await asyncio.wait_for(
                 stream_and_collect(
                     client,
@@ -403,7 +416,7 @@ async def _fire_slack_inner_nudge(
                     unattended=True,
                     on_complete=_capture_raw_completion,
                     undelivered_watch_key=key,
-                    on_event=directive_event_observer(_directives),
+                    on_event=_on_event,
                     # The spec PreToolUse hooks of the agent the live session runs, asked first.
                     spec_hooks=SessionSpecGate(client, key),
                 ),
@@ -472,6 +485,7 @@ async def _fire_slack_inner_nudge(
                 ),
                 closing_gate=lambda: sessions.begin_turn(key),
                 prompt_gate=_prompt_gate,
+                event_tap=_saw_event,
                 undelivered_watch_key=key,
                 # Each session's own decline bucket and audit identity, as at the
                 # other channel constructors.
@@ -535,11 +549,14 @@ async def _fire_slack_inner_nudge(
                 hook=_completion_hook,
             )
         raise
-    except _ThreadPrivate:
-        # The mode landed before the prompt was written: nothing was sent, nothing is posted.
-        refused = await _refusal(restore=False)
-        return _delivery_result(wake_message, refused or MonitorDispatchResult.BUSY)
-    except asyncio.TimeoutError:
+    except (_ThreadPrivate, asyncio.TimeoutError) as cut:
+        if isinstance(cut, _ThreadPrivate):
+            refused = await _refusal(restore=False)
+            if not _prompt_ran:
+                # No prompt of this wake ran: nothing was sent, nothing is posted.
+                return _delivery_result(wake_message, refused or MonitorDispatchResult.BUSY)
+            # The mode landed mid-turn and a later prompt was refused. What ran is
+            # settled below as a timed-out turn is: the reply is dropped, the spend kept.
         # ── Timeout spend is REAL spend. ──
         # A timed-out nudge turn would otherwise fall through to the generic
         # handler below and write no row at all, silently dropping whatever
@@ -549,12 +566,13 @@ async def _fire_slack_inner_nudge(
         # No new schema field: the record has never carried a
         # success/failure outcome for ANY surface, so a timeout row is no
         # less honest than any other row.
-        logger.warning(
-            "AutoNudge: slack nudge turn timed out after %ss for %s (loop %s)",
-            _NUDGE_TURN_TIMEOUT,
-            key,
-            loop.id,
-        )
+        else:
+            logger.warning(
+                "AutoNudge: slack nudge turn timed out after %ss for %s (loop %s)",
+                _NUDGE_TURN_TIMEOUT,
+                key,
+                loop.id,
+            )
         _open_bookkeeping()
         _turn_usage = provider_last_turn_usage(client)
         if _raw_dispositions:
