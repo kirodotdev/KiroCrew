@@ -15979,6 +15979,7 @@
         "scope_hint_no_project": "O escopo de workspace precisa de um projeto. Abra um chat, escolha uma pasta com o botão de projeto ao lado do campo de mensagem e reabra esta caixa de diálogo.",
         "scope_hint_project_conflict": "Seus chats abertos estão em projetos diferentes, portanto nenhum projeto único se aplica. Feche um deles ou aponte-o para outro projeto e reabra esta caixa de diálogo.",
         "conflict_while_editing": "Este arquivo pertence a um projeto que não está mais ativo, então ele não pode ser salvo aqui. Copie suas alterações para um lugar seguro antes de fechar o editor.",
+        "content_conflict_hint": "Este arquivo de steering foi alterado no disco depois que você começou a editar, então salvar sobrescreveria essas alterações. Copie o que quiser manter, depois feche o editor e clique em \"Editar\" novamente para carregar a versão mais recente.",
         "conflict_list_refreshed": "O projeto ativo mudou, então esta lista foi atualizada."
       },
       "tokenDailyChart": {

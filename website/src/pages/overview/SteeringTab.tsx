@@ -255,6 +255,8 @@ function declarationErrorText(code: string | undefined): string | null {
       return i18nT('pages.overview.steeringTab.declaration_changes_other_field')
     case 'steering_unknown_inclusion':
       return i18nT('pages.overview.steeringTab.inclusion_unknown_rejected')
+    case 'content_conflict':
+      return i18nT('pages.overview.steeringTab.content_conflict_hint')
     default:
       return null
   }
@@ -411,6 +413,10 @@ export default function SteeringTab() {
    *  which is why the editor is not simply torn down on a project change:
    *  discarding what the user typed is its own kind of loss. */
   const [draftProjectKey, setDraftProjectKey] = useState<string | undefined>(undefined)
+  /** The seeding read's `hash`, the save's edit base: a file changed since is not overwritten. */
+  const [draftBase, setDraftBase] = useState<string | undefined>(undefined)
+  // The row Edit opened: a refetch that drops it (the file moved after a 409) keeps the draft on screen.
+  const [editRow, setEditRow] = useState<SteeringFile | null>(null)
   // The declaration being edited, captured when the draft loads. Held apart
   // from `draft` because the server owns the front-matter rewrite: sending the
   // mode as its own field is what keeps the editor from having to splice YAML
@@ -474,7 +480,7 @@ export default function SteeringTab() {
    *  project when the chat slot has been re-pointed since the list was drawn. */
   const projectKey = data?.project_key
 
-  const { data: detail, error: detailError } = useQuery({
+  const { data: detail, error: detailError, isFetching: detailFetching } = useQuery({
     // projectKey is part of the identity, not decoration: `workspace/api.md`
     // names a DIFFERENT file in a different project, so a key without it serves
     // project A's cached body as project B's file.
@@ -511,10 +517,11 @@ export default function SteeringTab() {
       content: string
       declaration?: { inclusion?: string; file_match_pattern?: string }
     }) =>
-      api.updateSteering(key, content, slotKey, draftProjectKey ?? projectKey, declaration),
+      api.updateSteering(key, content, slotKey, draftProjectKey ?? projectKey, declaration, draftBase),
     onSuccess: (
       res: {
         content?: string
+        hash?: string
         inclusion?: string
         inclusion_declared?: string
         file_match_pattern?: string
@@ -529,7 +536,9 @@ export default function SteeringTab() {
       if (typeof res?.content === 'string') {
         queryClient.setQueryData(
           ['steering-file', vars.key, slotKey, draftProjectKey ?? projectKey],
-          (old: unknown) => (old && typeof old === 'object' ? { ...old, content: res.content } : old),
+          (old: unknown) => (old && typeof old === 'object'
+            ? { ...old, content: res.content, ...(typeof res.hash === 'string' ? { hash: res.hash } : {}) }
+            : old),
         )
       }
       // Same reasoning for the LIST row: Edit re-seeds its draft mode from
@@ -560,6 +569,14 @@ export default function SteeringTab() {
       }
       queryClient.invalidateQueries({ queryKey: ['steering'] })
       queryClient.invalidateQueries({ queryKey: ['steering-file'] })
+    },
+    // Refused, nothing written: the draft stays, and the read and list row are
+    // refetched so Edit again seeds text, mode and base from the file as it is now.
+    onError: (e: unknown) => {
+      if (parseErrorCode((e as { body?: unknown } | null)?.body as string | undefined) === 'content_conflict') {
+        queryClient.invalidateQueries({ queryKey: ['steering'] })
+        queryClient.invalidateQueries({ queryKey: ['steering-file'] })
+      }
     },
   })
 
@@ -618,7 +635,7 @@ export default function SteeringTab() {
     return files.filter(f => (f.key + ' ' + (f.description || '')).toLowerCase().includes(q))
   }, [files, filter])
 
-  const selected = useMemo(() => files.find(f => f.key === selectedKey) ?? null, [files, selectedKey])
+  const selected = useMemo(() => files.find(f => f.key === selectedKey) ?? (editing && editRow?.key === selectedKey ? editRow : null), [files, selectedKey, editing, editRow])
 
   /** Linked entries are read-only: the backend never resolves their key for
    *  write, so offering Edit/Save or Delete would only manufacture a 404.
@@ -908,7 +925,7 @@ export default function SteeringTab() {
           ))}</div>
           <div className="flex-1 rounded-md animate-pulse" style={{ background: 'var(--border)', opacity: 0.3 }} />
         </div>
-      ) : files.length === 0 ? (
+      ) : files.length === 0 && !selected ? (
         <EmptyState
           icon={<Compass className="lucide-inline" />}
           title={i18nT('pages.overview.steeringTab.no_steering_files_yet')}
@@ -966,9 +983,10 @@ export default function SteeringTab() {
                         * controls' absence does not read as a rendering bug; the
                         * title says why, naming the target file to edit instead. */}
                       <Btn
-                        disabled={detail === undefined || selectedReadOnly}
+                        // After a refused save, Edit waits for both refetches so it never seeds the rejected read again.
+                        disabled={detail === undefined || selectedReadOnly || (mutErrorCode === 'content_conflict' && (detailFetching || isFetching))}
                         title={selectedReadOnly ? readOnlyReason(selected) : undefined}
-                        onClick={() => { draftSeedRef.current = detail?.content ?? ''; setDraft(detail?.content ?? ''); setDraftProjectKey(projectKey); setDraftMode(unrecognizedMode(selected) ? '' : (selected.inclusion || 'always')); setDraftPattern(selected.file_match_pattern || ''); /* An unrecognised declaration resolves to `always`, so seeding either
+                        onClick={() => { if (mutErrorCode === 'content_conflict' && mutError === updateFile.error) updateFile.reset(); draftSeedRef.current = detail?.content ?? ''; setDraft(detail?.content ?? ''); setDraftBase(detail?.hash); setEditRow(selected); setDraftProjectKey(projectKey); setDraftMode(unrecognizedMode(selected) ? '' : (selected.inclusion || 'always')); setDraftPattern(selected.file_match_pattern || ''); /* An unrecognised declaration resolves to `always`, so seeding either
    side from it is wrong, and the two failures are opposite. Seeding the
    BASE from it makes picking `always` a no-op, leaving the warning chip
    in place — a silent retry loop on the very failure this tab ends.

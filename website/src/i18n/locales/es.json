@@ -15979,6 +15979,7 @@
         "scope_hint_no_project": "El ámbito de espacio de trabajo necesita un proyecto. Abre un chat, elige una carpeta con el botón de proyecto junto al editor de mensajes y vuelve a abrir este diálogo.",
         "scope_hint_project_conflict": "Tus chats abiertos están en proyectos distintos, así que no se aplica ningún proyecto único. Cierra uno o reasígnalo a otro proyecto y vuelve a abrir este diálogo.",
         "conflict_while_editing": "Este archivo pertenece a un proyecto que ya no está activo, así que no se puede guardar aquí. Copia tus cambios en un lugar seguro antes de cerrar el editor.",
+        "content_conflict_hint": "Este archivo de guía cambió en el disco después de que empezaste a editarlo, así que guardar sobrescribiría esos cambios. Copia lo que quieras conservar, luego cierra el editor y presiona \"Editar\" de nuevo para cargar la versión más reciente.",
         "conflict_list_refreshed": "El proyecto activo cambió, así que esta lista se actualizó."
       },
       "tokenDailyChart": {

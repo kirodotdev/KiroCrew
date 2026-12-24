@@ -39,6 +39,7 @@ import os
 import re
 import stat
 import string
+import threading
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -123,6 +124,16 @@ STEERING_WRITABLE_FIELDS: tuple[tuple[str, str], ...] = (
 # on a workspace write so a re-pointed chat slot cannot redirect it. A header
 # rather than a body field because DELETE carries no body.
 STEERING_PROJECT_HEADER = "X-Steering-Project"
+
+#: Holds an update's ``base_hash`` compare and its write together: two dashboard saves cannot
+#: both pass one base. An outside writer takes no lock; its gap is between read and replace.
+_STEERING_WRITE_LOCK = threading.Lock()
+
+
+def _content_hash(text: str) -> str:
+    """The edit base a GET hands out for *text* and a PUT presents as ``base_hash``."""
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
 
 # ``O_NOFOLLOW`` does not exist on Windows — ``getattr`` keeps the flag optional
 # so a write there raises no AttributeError. Where the flag is absent the write
@@ -1010,7 +1021,28 @@ def _create_file_blocking(target: Path, content: str) -> tuple[str | None, str]:
     return None, display
 
 
-def _update_file_blocking(target: Path, content: str) -> str | None:
+def _base_matches(target: Path, root: Path, base_hash: str, src_fd: int | None) -> bool | None:
+    """True when *target* still holds the editor's base; None when the GET would refuse it.
+
+    Read as the GET reads (in *root*), closed before the write (Windows); a name that does not
+    lead to *src_fd*, the inode the write replaces, is a change."""
+    try:
+        data = safe_read_file_bytes_nolink(
+            _share_as_drive(str(target)), within_root=str(root), max_bytes=STEERING_FILE_MAX_BYTES
+        )
+        moved = src_fd is not None and not os.path.samestat(os.fstat(src_fd), target.lstat())
+    except FileTooLargeError:
+        return False
+    except OSError:
+        return None
+    if data is None:
+        return None
+    return not moved and _content_hash(data.decode("utf-8-sig", errors="replace")) == base_hash
+
+
+def _update_file_blocking(
+    target: Path, content: str, base: tuple[Path, str] | None = None
+) -> str | None:
     """Overwrite *target* with *content* atomically; return an error token or None.
 
     The write goes through ``atomic_write()`` (unique temp file in the same
@@ -1023,7 +1055,15 @@ def _update_file_blocking(target: Path, content: str) -> str | None:
     it cannot follow a symlink raced into place after the check below — and no
     truncate happens at all, which is why this needs no descriptor-identity
     check of its own.
+
+    With *base* (root, ``base_hash``), a file changed since that read is kept (``"conflict"``).
     """
+    with _STEERING_WRITE_LOCK:
+        return _update_file_locked(target, content, base)
+
+
+def _update_file_locked(target: Path, content: str, base: tuple[Path, str] | None) -> str | None:
+    """The body of :func:`_update_file_blocking`, run under its lock."""
     try:
         pre = target.lstat()
     except OSError:
@@ -1089,6 +1129,8 @@ def _update_file_blocking(target: Path, content: str) -> str | None:
         mode = stat.S_IMODE(os.fstat(src_fd).st_mode) if src_fd is not None else (
             stat.S_IMODE(pre.st_mode)
         )
+        if base is not None and (matched := _base_matches(target, *base, src_fd)) is not True:
+            return "notfound" if matched is None else "conflict"
         atomic_write(
             target,
             content,
@@ -1558,6 +1600,7 @@ async def api_steering_detail(request: web.Request) -> web.Response:
             {
                 "key": key,
                 "content": content,
+                "hash": _content_hash(content),
                 "path": display,
                 "source": key.split("/", 1)[0],
             }
@@ -1645,12 +1688,29 @@ async def api_steering_detail(request: web.Request) -> web.Response:
             },
             status=413,
         )
+    # Optional edit base, as in the skill editor: a save presenting the GET's ``hash`` is
+    # refused (409) when the file changed since. A save without one writes as before.
+    base_hash = body.get("base_hash")
+    if "base_hash" in body and (
+        not isinstance(base_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", base_hash)
+    ):
+        return web.json_response(
+            {"error": "malformed base_hash", "code": "base_hash_required"}, status=400
+        )
     target = await _offload(_resolve_blocking, key, project_dir, False)
     if target is None:
         return _not_found()
-    err = await _offload(_update_file_blocking, target, content)
+    root = next((p for s, p in steering_roots(project_dir) if s == key.split("/", 1)[0]), None)
+    if base_hash is not None and root is None:
+        return _not_found()
+    base = None if base_hash is None or root is None else (root, base_hash)
+    err = await _offload(_update_file_blocking, target, content, base)
     if err == "notfound":
         return _not_found()
+    if err == "conflict":
+        return web.json_response(
+            {"error": "file changed since it was read", "code": "content_conflict"}, status=409
+        )
     if err is not None:
         return web.json_response({"error": "write failed", "code": "write_failed"}, status=500)
     _sel().log_api_access(
@@ -1670,6 +1730,8 @@ async def api_steering_detail(request: web.Request) -> web.Response:
         {
             "ok": True,
             "content": content,
+            # Of the text the next GET serves: its utf-8-sig decode drops one leading BOM.
+            "hash": _content_hash(content.removeprefix("\ufeff")),
             "inclusion": _INCLUSION_CANONICAL.get(declared.lower(), STEERING_INCLUSION_DEFAULT),
             "inclusion_declared": declared[:_STEERING_META_MAX_CHARS],
             "file_match_pattern": fields.get("fileMatchPattern", "").strip()[

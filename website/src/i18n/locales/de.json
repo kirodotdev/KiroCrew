@@ -15583,6 +15583,7 @@
         "scope_hint_no_project": "Für den Workspace-Bereich ist ein Projekt erforderlich. Öffne einen Chat, wähle mit der Projekt-Schaltfläche neben dem Eingabefeld einen Ordner aus und öffne diesen Dialog erneut.",
         "scope_hint_project_conflict": "Deine offenen Chats verwenden unterschiedliche Projekte, daher gilt kein einzelnes Projekt. Schließe einen davon oder richte ihn auf ein anderes Projekt aus und öffne diesen Dialog erneut.",
         "conflict_while_editing": "Diese Datei gehört zu einem Projekt, das nicht mehr aktiv ist, und kann hier nicht gespeichert werden. Sichere deine Änderungen an einem anderen Ort, bevor du den Editor schließt.",
+        "content_conflict_hint": "Diese Steering-Datei wurde auf dem Datenträger geändert, nachdem du mit dem Bearbeiten begonnen hast, daher würde das Speichern diese Änderungen überschreiben. Kopiere alles, was du behalten möchtest, schließe dann den Editor und klicke erneut auf „Bearbeiten“, um die neueste Version zu laden.",
         "conflict_list_refreshed": "Das aktive Projekt hat sich geändert, daher wurde diese Liste neu geladen."
       },
       "tokenDailyChart": {

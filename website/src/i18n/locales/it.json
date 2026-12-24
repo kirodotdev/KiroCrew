@@ -15979,6 +15979,7 @@
         "scope_hint_no_project": "L’ambito workspace richiede un progetto. Apri una chat, scegli una cartella con il pulsante del progetto accanto al campo di scrittura, poi riapri questa finestra di dialogo.",
         "scope_hint_project_conflict": "Le tue chat aperte usano progetti diversi, quindi non si applica un unico progetto. Chiudine una o riassegnala a un altro progetto, poi riapri questa finestra di dialogo.",
         "conflict_while_editing": "Questo file appartiene a un progetto che non è più attivo, quindi non può essere salvato qui. Copia le tue modifiche in un posto sicuro prima di chiudere l’editor.",
+        "content_conflict_hint": "Questo file di steering è cambiato sul disco dopo che hai iniziato a modificarlo, quindi salvare sovrascriverebbe quelle modifiche. Copia ciò che vuoi conservare, poi chiudi l’editor e premi di nuovo «Modifica» per caricare la versione più recente.",
         "conflict_list_refreshed": "Il progetto attivo è cambiato, quindi questo elenco è stato aggiornato."
       },
       "tokenDailyChart": {

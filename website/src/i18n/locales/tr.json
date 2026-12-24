@@ -17363,6 +17363,7 @@
         "cloud_truncated": "Kiro bu listede görünenden daha fazla dosya eşitler.",
         "conflict_list_refreshed": "Etkin proje değişti, bu nedenle bu liste yenilendi.",
         "conflict_while_editing": "Bu dosya artık etkin olmayan bir projeye ait, bu nedenle burada kaydedilemez. Düzenleyiciyi kapatmadan önce değişikliklerinizi güvenli bir yere kopyalayın.",
+        "content_conflict_hint": "Bu yönlendirme dosyası, düzenlemeye başladıktan sonra diskte değişti; kaydederseniz bu değişikliklerin üzerine yazılır. Saklamak istediğiniz her şeyi kopyalayın, ardından düzenleyiciyi kapatın ve en son sürümü yüklemek için “Düzenle” düğmesine yeniden basın.",
         "content": "İçerik",
         "create": "Oluştur",
         "declaration_too_long": "Bu değer, belgenin ön bilgi bölümü için çok uzun.",
