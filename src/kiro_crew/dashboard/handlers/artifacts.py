@@ -347,4 +347,5 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.security import is_sensitive_path  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401
+    from kiro_crew.security.redaction import _wrapped_b64_runs  # noqa: F401
     from kiro_crew.validation import infer_use_case  # noqa: F401
