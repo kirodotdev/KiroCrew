@@ -306,7 +306,9 @@ floor:
 - **Only the owner's own yes counts.** kiro-cli's workspace trust does not, and
   neither does the folder's KAS hooks `on`.
 - **One digest per repository**, on purpose: a repository whose branches carry two
-  versions of the script asks again when the version changes.
+  versions of the script asks again when the version changes, so an approval never
+  covers bytes older than the last one given. Open question 5 asks
+  whether a small set per repository is better.
 - **Turn off** drops the repository's entry. An unreadable store fails closed.
 - **Cap.** 1000 repositories, as `_MAX_FOLDERS`; a full record refuses a new
   approval rather than drop an old one.
@@ -398,6 +400,12 @@ under the data home, which nothing reads after that.
    what the `standard` tier lets it read.
 4. Limits, one place: timeout 300 s (cap 1800 s), manifest 4 KiB, script 64 KiB, log
    1 MiB, 2 setups at once, 30-day retention. Default: as stated.
+5. Should the record keep a small set of approved digests per repository (say the
+   last 4), so two long-lived branches with different scripts do not ask again on
+   every switch? Default: no, one digest. A set keeps old approved bytes runnable
+   after the owner approved newer ones, which is more than one yes said. It also
+   weakens section 6: a reused branch could go back to an older approved,
+   agent-written script with no Review notice.
 
 ## 12. PR plan
 
