@@ -64,12 +64,16 @@ def wide_bom_reason(raw: bytes) -> str | None:
     UTF-16/UTF-32 mark is named, and so is UTF-16 saved without one
     (:func:`_unmarked_utf16`).
     """
+    family = wide_encoding(raw)
+    return None if family is None else f"it is saved as {family}; re-save it as UTF-8"
+
+
+def wide_encoding(raw: bytes) -> str | None:
+    """``"UTF-16"`` or ``"UTF-32"`` when *raw* is the text :func:`wide_bom_reason` names, else ``None``."""
     for bom, family in _WIDE_BOMS:
         if raw.startswith(bom):
-            return f"it is saved as {family}; re-save it as UTF-8"
-    if _unmarked_utf16(raw):
-        return "it is saved as UTF-16; re-save it as UTF-8"
-    return None
+            return family
+    return "UTF-16" if _unmarked_utf16(raw) else None
 
 
 def _unmarked_utf16(raw: bytes) -> bool:
