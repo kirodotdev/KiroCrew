@@ -4928,6 +4928,23 @@ that has no conforming shape. The diagnostics line does not measure what the
 model read or how much context it used, and no reading of it changes the
 verdict.
 
+A discovery pass can end its turn early on a short line with no tool call, such
+as an announced next step. The action reports `success`, the answer has no
+candidates and no marker, and without a second call the lane fails with
+nothing to fix (#57980). Both lanes run `Check that discovery finished` after discovery.
+When the transcript's last `result` is a `success` whose text lacks this head's
+marker, the step resumes the same session once (`--resume <session id>`) with a
+short prompt that asks the model to finish the pass and write its whole
+candidate list again, ending with the marker. The resume uses the same model,
+tools, read-path denials and turn budget as discovery, and it gets its own
+fresh credential assume (and, on the fork lane, the credential-file scrub)
+like every other model call. A pass that stopped at `--max-turns` is not
+resumed: that stays its own outcome. The session id is accepted only as a
+whole-string UUID, so no model text reaches `claude_args`. The capture step and
+the turn-budget detector then read the resumed transcript, and the capture
+still fails closed when the resumed answer has no marker either. Pinned by
+`test_ai_review_workflows_opus.py::TestOpusDiscoveryResumesOnceWhenItEndsEarly`.
+
 A lane's summary comment is **one slot shared by every run on the PR**, and it
 is upserted in place. The comments API has no `If-Match`, so a write to that
 slot is last-writer-wins, and it exposes no edit history, so the loss is
