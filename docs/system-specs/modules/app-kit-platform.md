@@ -3864,10 +3864,10 @@ the one-time import first, so the import's lock is the only lock needed.
   re-registration is not validated). Connection
   tools are the ones the page can approve now
   (`connection_call_grants.connection_calls_waiting`): one approved under an older
-  sign-in waits again, one whose Connection has no readable sign-in does not. What an install or a first
-  registration leaves waiting rings nothing. The approval on this page, a site
-  change on it, the disable route and the uninstall route remove the note once
-  nothing waits, and a disabled app gets none
+  sign-in waits again, one whose Connection has no readable sign-in does not. What
+  an install or a first registration leaves waiting rings nothing. The approval on
+  this page, a site change on it, the disable route, the uninstall route and a
+  Connection's Disconnect (`settle`) remove the note once nothing waits, and a disabled app gets none
   ([app-notifications](app-notifications.md)).
 - **Failure direction is closed.** An install without the file whose old
   manifest is unreadable gives an empty previous set on update; a stored set

@@ -1267,10 +1267,15 @@ def update_app(
         # Deferred: it reaches crew_oauth, which the MCP listing path must not load.
         from kiro_crew.apps.connection_call_grants import only_unconnected  # noqa: PLC0415
 
+        connect_first = False
+        try:
+            connect_first = only_unconnected(name, manifest, grant_widening)
+        except Exception:  # noqa: BLE001 - the update is already installed
+            logger.warning("Could not read which Connections are connected", exc_info=True)
         asks = (
             "this version adds tools of a Connection that is not connected; they stay off "
             "until you connect it in Settings → Connections and approve them on the app page"
-            if only_unconnected(name, manifest, grant_widening)
+            if connect_first
             else "this version requests new permissions, which stay off until you "
             "approve them on the app page"
         )

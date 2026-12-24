@@ -22,7 +22,8 @@ stored note once nothing waits (the app not installed, disabled, or nothing left
 to approve) and otherwise keeps it as it is. They are the enable route's approval
 (``grantsConsent``, an approval whose ``setup.onEnable`` rolls the app back
 included), the disable and uninstall routes, and the owner's site change on the
-app's page (``POST /api/apps/{name}/browser-sites``). An app disabled another way
+app's page (``POST /api/apps/{name}/browser-sites``). A Disconnect of a Connection does
+the same for every app with a note (:func:`settle`). An app disabled another way
 keeps its note until the next call for it.
 
 Which entries wait is the backend's own held-back computation, the one an update
@@ -179,6 +180,18 @@ async def publish(state: Any, name: str, before: dict[str, list[str]] | None = N
             "could not update the permissions-waiting note of app %r", name, exc_info=True
         )
         return False
+
+
+async def settle(state: Any) -> None:
+    """Remove each stored note whose app has nothing left to approve. ON the loop; total.
+
+    For a change that is not one app's own: a Disconnect ends the approval that a
+    waiting Connection tool offered. It never rings.
+    """
+    prefix = _key("")
+    keys = [str(n.get("key") or "") for n in getattr(state, "_notification_log", ())]
+    for key in dict.fromkeys(k for k in keys if k.startswith(prefix)):
+        await publish(state, key[len(prefix) :])
 
 
 async def _publish(state: Any, name: str, before: dict[str, list[str]] | None) -> bool:

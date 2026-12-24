@@ -101,7 +101,7 @@ from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noq
 
 #: ``AppContext`` attributes above seam level 1, with the level that publishes each
 #: (app-kit-platform.md §30, §32a, §32b, §36, §40, §44, §48, §49, §50, §51, §53, §54,
-#: §55). An app reads them as ``ctx.<seam>`` or feature-detects them with
+#: §55, §61). An app reads them as ``ctx.<seam>`` or feature-detects them with
 #: ``getattr(<context>, "<seam>", None)``.
 _CONTEXT_SEAMS = {
     "turns": 2,
@@ -139,6 +139,7 @@ _CONTEXT_SEAMS = {
     "pods": 79,
     "source": 97,
     "hosts": 105,
+    "connection_call": 106,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
@@ -401,6 +402,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json permissions.pullRequests"] = 97
     if permissions.get("hosts") is True:
         uses["app.json permissions.hosts"] = 105
+    if permissions.get("connectionCalls"):
+        uses["app.json permissions.connectionCalls"] = 106
     if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
         entries = {str(e) for e in permissions["hostData"]}
         exports = any(e.startswith("export.") for e in entries)

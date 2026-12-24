@@ -731,6 +731,19 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ({"permissions": {"hosts": True}}, {}, {"app.json permissions.hosts": 105}),
         ({"permissions": {"hosts": "true"}}, {}, {}),
         (
+            {"permissions": {"connectionCalls": {"atlassian": ["getJiraIssue"]}}},
+            {},
+            {"app.json permissions.connectionCalls": 106},
+        ),
+        ({"permissions": {"connectionCalls": {}}}, {}, {}),
+        (
+            {},
+            {
+                "backend/_host.py": "async def f(ctx):\n    return await ctx.connection_call('atlassian', 'getJiraIssue', {})\n"
+            },
+            {"ctx.connection_call": 106},
+        ),
+        (
             {},
             {
                 "backend/_host.py": "async def f(ctx, url):\n    return await ctx.source.pull_request(url)\n"

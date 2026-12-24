@@ -341,3 +341,27 @@ async def test_an_update_that_adds_a_tool_rings_only_when_the_owner_can_approve_
     assert result.ok
     assert "stay off until you approve them on the app page" in result.message
     assert await permissions_waiting_note.publish(state, JIRA, before=before) is True
+
+    # A note stays while the owner can approve, and goes with the sign-in.
+    await permissions_waiting_note.settle(state)
+    assert len(state._notification_log) == 1
+    held[SLUG] = None
+    await permissions_waiting_note.settle(state)
+    assert state._notification_log == []
+
+
+def test_an_installed_update_is_reported_when_the_sign_in_read_fails(
+    tmp_path, app_home, held, monkeypatch
+):
+    from kiro_crew.apps import connection_call_grants as grants
+
+    assert install_app(_jira_source(tmp_path, "v1", [READ])).ok
+    assert enable_app(JIRA).ok
+
+    def _boom(*_args):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(grants, "only_unconnected", _boom)
+    result = update_app(_jira_source(tmp_path, "v2", [READ, WRITE], "1.1.0"))
+    assert result.ok
+    assert "stay off until you approve them on the app page" in result.message
