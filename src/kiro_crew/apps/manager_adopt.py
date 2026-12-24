@@ -287,7 +287,9 @@ def sweep_completed_swap_leftovers(name: str) -> bool:
 def _sweep_dead_leftovers(name: str) -> bool:
     """The removal half of :func:`sweep_completed_swap_leftovers`; raises ``OSError``."""
     dest = app_dir(name)
-    retired = _retired_trees(name)
+    # A pre-upgrade tree beside the app is removed under the same checks; it is
+    # never restored (see recover_interrupted_adoption), only deleted.
+    retired = _retired_trees(name) + _retired_trees(name, legacy=True)
     if is_link_or_junction(dest):
         return False
     if _read_installed(name) is None:

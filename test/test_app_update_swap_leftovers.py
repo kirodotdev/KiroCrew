@@ -212,6 +212,18 @@ def test_a_pre_upgrade_tree_beside_the_app_keeps_the_marker_and_is_not_restored(
     assert not (dest / "installed.json").exists(), "a tree from a writable place is not trusted"
 
 
+def test_a_pre_upgrade_tree_beside_a_live_record_is_swept(app_home, tmp_path, dead):
+    """A kill after the record was written, before the staging folder existed."""
+    _install(tmp_path)
+    dead.add(PID)
+    staged, token = _leftovers(PID)
+    legacy = manager.apps_dir() / staged.name
+    staged.rename(legacy)
+    assert manager.sweep_completed_swap_leftovers(NAME) is True
+    assert not legacy.exists() and not token.exists()
+    assert manager._read_installed(NAME).version == "0.9.0"
+
+
 @pytest.mark.parametrize("aside", ["data-tmp", "secret-tmp"])
 def test_without_a_record_the_marker_stays_while_anything_is_set_aside(
     app_home, tmp_path, dead, aside
