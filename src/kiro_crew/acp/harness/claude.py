@@ -1368,7 +1368,7 @@ class ClaudeHarness(MembershipHarness):
         # carry it: the session's own model row shows which model it runs.
         logger.warning(
             "claude shared session: session/new named a substitute model; "
-            "adopting it and retrying once"
+            "adopting it and retrying"
         )
         state._model = model
         state._adopted_substitute_model = model

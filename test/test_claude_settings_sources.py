@@ -15,8 +15,8 @@ import pytest
 
 from conftest import requires_symlinks
 from kiro_crew.acp.claude_settings_sources import (
-    family_entry_covers,
     claude_config_dir,
+    family_entry_covers,
     listed_model_ids,
     other_sources_define_available_models,
     read_claude_settings_bytes,
