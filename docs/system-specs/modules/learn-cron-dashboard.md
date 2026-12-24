@@ -4976,6 +4976,21 @@ chunk-entry leak: without it, `_flush_segment`'s trailing-run walk stops at the
 mid-run steer user message and the pre-steer `chunk` entries stay in
 `slot.messages` for the life of the process.
 
+**Backend — segment cut where the turn takes the steer in.** The model can go on
+with the old answer after the first cut, so that text and the answer to the steer
+would share one segment. When the backend's echo settles a pending steer,
+`_on_steer_consumed` sets `turn._steer_break_owed`, and the next text chunk
+(`_on_text_chunk`) first cuts the open segment with `_notice_segment_cut`, so the
+answer is a row of its own and a credential split across the steer is still
+redacted whole. A backend control notice, or text held after a quiet end and
+replayed at the echo, leaves the cut owed. An open construct (a code fence, a
+widget) is not cut. Old text still in the alternation-placeholder hold is replayed
+before the cut; while the new text continues the placeholder, the hold goes on and
+the cut stays owed. `_steer_break_owed` counts the held chunks from before the
+steer, so the replay (`_settle_echo_hold`) keeps the later ones with the answer.
+The cut waits for the next text because the echo can arrive before the steer's row
+is written.
+
 **Backend — segment cut before a stuck-turn notice.** The turn also publishes
 `slot._notice_segment_cut` (`turn_reply_seams._notice_segment_cut`, same
 lifecycle). The stuck-turn notice (`session_events._on_stuck_turn`) calls it
