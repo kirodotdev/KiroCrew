@@ -384,8 +384,8 @@ There is one more store-level kind, `image`, and you cannot create it with
 these tools: raster artifacts are registered by the backend when your finalized
 message embeds `![alt](/absolute/path.png)`. So to keep a generated diagram,
 chart or screenshot, embed it that way rather than passing `kind="image"` —
-which the tool does not offer and which would store your text under an image
-label.
+which every save (the tool, `POST /api/artifacts`, `kirocrew artifact save`)
+refuses.
 
 ## Theme safety (widget / html kinds)
 

@@ -1131,7 +1131,8 @@ def _hold_back_executables(
     vet is dropped), and a script hook is restored disabled. Message-only crons and
     skill-only hooks run nothing and stay on. Returns the names, for
     :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``unrunnable`` /
-    ``hooks``, plus ``kept_crons``: the names a merge's destination already has.
+    ``hooks``, plus ``kept_crons``: the names a merge's destination already has, and
+    ``unloadable``: a line for each job taken out because the scheduler cannot load it.
     """
     # Imported here: the portability family imports this module at load time.
     from kiro_crew import portability
@@ -1145,12 +1146,17 @@ def _hold_back_executables(
         "unrunnable": [],
         "hooks": [],
         "kept_crons": [],
+        "unloadable": [],
     }
     if _want(components, "crons"):
         # The restore judges the store's shape itself (merge skips an unusable one,
         # replace validates it), so only the per-job rules apply here, not the shape drops.
+        # A merge into an existing store leaves out and names an unloadable job itself.
+        installs_whole = mode == "replace" or not (mc / CRONS_HOME_FILE).is_file()
         held["dropped"], held["paused"], held["unrunnable"] = _sanitize_imported_crons(
-            snap / CRONS_HOME_FILE, drop_malformed=False
+            snap / CRONS_HOME_FILE,
+            drop_malformed=False,
+            unloadable=held["unloadable"] if installs_whole else None,
         )
         if mode == "merge":
             # A merge skips a bundle job whose name the home already has, so those
@@ -1194,6 +1200,8 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
         installed = _cron_names(mc / CRONS_HOME_FILE) - set(held["kept_crons"])
         for key in ("paused", "unrunnable"):
             held[key] = [name for name in held[key] if name in installed]
+    for line in held["unloadable"]:
+        print(f"⚠️  {line}")
     if held["dropped"]:
         print(
             "⚠️  Not restored: these cron jobs have a command that fails the check "

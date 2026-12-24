@@ -1,0 +1,4 @@
++22
+_WRITE_PROTECTED_HOME_PATHS in paths_lists.py gains the five sandbox read-only
+authorization leaves (with a comment naming why each is listed), so the
+file-edit write gate refuses every leaf the sandbox already mounts read-only.

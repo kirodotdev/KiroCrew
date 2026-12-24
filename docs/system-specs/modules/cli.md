@@ -695,6 +695,8 @@ paused (`user_paused`, `enabled` false) and a `command` failing `_vet_shell_comm
 dropped, through `_sanitize_imported_crons(..., drop_malformed=False)` — the restore
 keeps its own shape handling (merge skips an unusable store, replace validates it), so
 only the per-job rules apply: the vet, the pause, and the grant and creator rules below.
+When the bundle's store is installed whole (replace, or a merge into a home with none), a
+job the scheduler cannot load is also taken out and named (`unloadable`).
 A hook in the staged `hooks.json` that has a `command` is restored with `enabled` false by
 `portability_vetting._disable_imported_script_hooks`, which parses the file's bytes the
 way the hook store does, keeps every other top-level key (webhook resume contexts) and
@@ -705,7 +707,8 @@ disabled and dropped names, and where to switch each back on (Schedules, Hooks).
 `mcp_cron_vet._command_cron_platform_refusal`) is kept and paused the same way, but the
 sanitizer returns it in a third list, `unrunnable`, audited with that refusal: the restore
 prints it in its own group with the advice to recreate it as a script or message cron, and
-the dashboard import lists it in `unrunnable_crons` instead of `paused_crons`. A merge
+the dashboard import lists it in `unrunnable_crons` instead of `paused_crons`. The jobs the
+dashboard import drops are in `rejected_crons`, which the import card names as an error. A merge
 into a home that already has a `hooks.json` keeps that file, so no bundle hook is named.
 Message-only crons are restored enabled, but never with a carried approval: the import drops
 each job's `owner_approval_mode`, `person_owner_key` and `approval_mode`, and keeps
@@ -3222,7 +3225,13 @@ Without `--when-idle`, `restart` behaves as below.
    — `sudo systemctl` for the system unit, `systemctl --user` (never sudo) for
    the per-user one (single
    atomic operation, smaller down-window than stop+start, and the
-   supervisor stays in charge of the lifecycle the whole time). The exit
+   supervisor stays in charge of the lifecycle the whole time). Each scope
+   first runs `systemctl reset-failed kirocrew.service` (best-effort: a failure
+   does not stop the restart, and the system scope uses `sudo -n`, so this step
+   never asks for a password), because the unit's
+   `StartLimitBurst` counts operator-requested starts too, so a few planned
+   restarts in a row would otherwise leave it stopped with `start-limit-hit`.
+   A crash loop after the restart is still capped. The exit
    code of `systemctl restart` is not the verdict: the unit is `Type=simple`,
    whose start job completes the moment the process is forked, so a gateway
    that exits on start still gets exit 0. `service.linux.restart()` therefore
