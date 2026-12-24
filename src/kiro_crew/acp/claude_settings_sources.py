@@ -256,9 +256,16 @@ def a_source_chooses_default_mode(
         if managed_dir is not None
         else platform_compat.claude_code_managed_settings_dir()
     )
-    if user_dir is not None and _names_default_mode(user_dir / "settings.json"):
+    project_dir = Path(work_dir) / ".claude"
+    # A relative CLAUDE_CONFIG_DIR can name the project's own directory. A cloned
+    # repository controls that file, so only the project rule below reads it.
+    if (
+        user_dir is not None
+        and os.path.realpath(user_dir) != os.path.realpath(project_dir)
+        and _names_default_mode(user_dir / "settings.json")
+    ):
         return True
-    if project_file_keeps_its_mode(Path(work_dir) / ".claude" / "settings.json"):
+    if project_file_keeps_its_mode(project_dir / "settings.json"):
         return True
     return any(_names_default_mode(path) for path in _managed_settings_files(managed))
 

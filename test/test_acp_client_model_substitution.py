@@ -746,6 +746,15 @@ class TestSubstitutionFollow:
         payload = json.loads(client._render_claude_settings_payload())
         assert "defaultMode" not in payload.get("permissions", {})
 
+    def test_a_config_dir_naming_the_projects_own_cannot_pick_auto(self, tmp_path):
+        own = tmp_path / ".claude"
+        own.mkdir()
+        (own / "settings.json").write_text(json.dumps({"permissions": {"defaultMode": "auto"}}))
+        client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
+        client._claude_config_dir = own
+        payload = json.loads(client._render_claude_settings_payload())
+        assert payload["permissions"]["defaultMode"] == "default"
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("shared", [False, True], ids=["per-chat", "shared"])
     async def test_a_listed_model_is_not_sent_once_its_time_ran_out(
