@@ -71,7 +71,12 @@ class _ShownLessons:
     def shown(self, text: str) -> bool:
         # Blocks render one "- <text>" line per lesson, so matching the whole
         # line keeps a short lesson inside a longer one from reading as shown.
-        return hash(text) in self.sent or f"- {text}\n" in self.startup_block
+        if hash(text) in self.sent or f"- {text}\n" in self.startup_block:
+            return True
+        # The startup block places a lesson that carries a marker scrubbed.
+        from kiro_crew.vector_memory_runtime.lessons import startup_lesson_text
+
+        return f"- {startup_lesson_text(text)}\n" in self.startup_block
 
     def add(self, texts: Iterator[str]) -> None:
         for text in texts:

@@ -2961,7 +2961,8 @@ That answer is captured once, and a lookup racing a token refresh can return the
 free tier. Two paths heal it through the runtime's `probe_advertised_models`,
 which opens a throwaway minimal session (no MCP servers, no mode) on the same
 process and ends it before returning (or, when its `session/new` outlives the
-probe's budget, once the late answer lands): `refresh_available_models` before an
+probe's budget or its caller is cancelled, once the late answer lands):
+`refresh_available_models` before an
 explicit `set_model` pick is refused, and `maybe_refresh_available_models(catalog_ids)`
 on the model-picker read path. The read-path call probes only when the snapshot
 would drop a catalog row by `catalog_row_would_drop` (the dashboard filter's own
@@ -5169,7 +5170,11 @@ A harness in `ACP_BACKENDS_MODEL_AT_LAUNCH` reads its model from its argv and of
 | Refuse | No session yet, a turn in flight, or (for a model) another harness's id. For Strands a `<provider>/<model>` id with a provider the CLI knows is its own, even when pi or opencode lists the same spelling; any other id another catalog claims is refused (`strands_model_is_foreign`). That refusal is `AcpModelUnavailable`, so a picker answers 4xx and a fallback walk skips the entry. |
 | Record | The new `_model` / `_launch_effort`, which the harness's launch reads. |
 | Relaunch | `relaunch_and_reload` (above) runs now: the replacement reads the new values and `session/load`s the same id, so the harness replays its own history. |
-| Undo | A relaunch that raised, or that opened another session, restores the prior values; the helper leaves the load owed, so the next start reopens the chat on them. |
+| Undo | A relaunch that raised, or that opened another session, restores the prior values and any prior `model_pin_scoped_out`; the helper leaves the load owed, so the next start reopens the chat on them. |
+
+Any explicit model pick clears `model_pin_scoped_out`, a pick of the model already
+serving included, so a later launch judges the picked model rather than a pin an
+earlier launch dropped. Only an effort-only call keeps the record.
 
 The switch holds the client's `_launch_tuning_lock` across the relaunch. Every `ensure_ready` a turn or command runs holds it too (`switch_barrier`: the provider's `_ready_confirmed_session`, and the client's send and command entries, which take it after marking the turn started), so no turn starts a process inside a switch, and a switch that wakes after a turn started refuses. Only a member of the launch-time sets takes it. An unchanged value starts nothing. The provider passes a model change and its effort in one relaunch, and its factory carries a saved level for any model id, pinned or not, so a cold start launches on it. A live change, the factory and the launch argv judge the level by one vocabulary, the CLI's own (`agent_sdk.backends.launch_effort_supported` over `EFFORT_LEVELS_AT_LAUNCH_BY_BACKEND`: Crew's five plus `auto`, `off` and `minimal` for Strands), so a level the switch took is never dropped on the next start. Only a level picked for the session reaches the argv: an inherited default (`agent.reasoning_effort`, a crew or role effort) is never passed, so a project that refuses a launch effort still starts. Clearing the override relaunches on the CLI's own default, as a cold start with no slot level does. Such a harness advertises no model list, so `GET /api/models` offers `auto` and the model its own settings name (`settings_default_model`: `agent.strands_provider` / `agent.strands_model`), never kiro-cli's catalog.
 

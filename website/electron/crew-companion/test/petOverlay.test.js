@@ -1371,10 +1371,8 @@ test("a slot-less approval is refused when the window shows a foreign origin", (
   const stub = stubElectron();
   try {
     const { index } = loadModules();
-    // `getDashboardWindow` is `focusedDashboardWindow()`, which returns the
-    // focused window whenever it merely HAS an `_mcView` -- it never checks what
-    // that view is showing. So a focused secondary window on another origin does
-    // reach here.
+    // `getDashboardWindow` falls back to the main window whatever that shows, so
+    // a window on another origin does reach here.
     const win = fakeDashboard({ url: "https://example.invalid/other" });
     index.initCrewCompanion({
       backendUrl: "http://127.0.0.1:9",

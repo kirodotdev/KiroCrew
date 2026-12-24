@@ -877,7 +877,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   after you said only its name, or after a reply of its that ended on a question
   has played to its end. Anything else is either taken or ignored by the decision
   model, and only if you turned on **Also send what Kiro Crew hears on the
-  desktop** for **Voice: speech meant for Kiro Crew**, on the Decisions card under
+  desktop so the decision model can tell whether it was meant for it** for **Voice: speech meant for Kiro Crew**, on the Decisions card under
   Settings > Developer > Feature Previews. If you say something else to it while the
   decision model is still judging earlier words, the earlier words are held for
   **Send** instead of going after what you said since. Without that switch, only the speech
@@ -922,11 +922,33 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   place of **Retry** and opens the page that downloads it. You can also just type.
   With Computer Use or **Streaming** off, the microphone records one request at a
   time.
+- **Your sessions.** Ask the panel about your Kiro Crew sessions, such as "report on
+  all my sessions", or to take you to one, such as "take me to the session that was
+  fixing the login page". The agent reads the sessions your sidebar lists, with the
+  titles the sidebar shows (a session with no title yet stays untitled), and answers
+  in its usual reply, which it reads aloud when replies are read aloud. It finds a
+  session from words of its title, its summary, its folder or tags, or what was said
+  in it, and then brings the Kiro Crew window forward on it, as a click in the sidebar
+  does. A page there with unsaved work asks you before it leaves. It can also open a page of Kiro Crew, such as a Settings page. It only reads
+  and opens: it sends nothing to a session and changes no setting. In the Normal
+  approval mode each of these asks you first; in Reads only the opening does. While you have the
+  run paused or stopped, it can still read but not open. A report says what each session
+  is doing with the states of the sidebar's board lanes (running, waiting for you, idle)
+  and names one cut off as interrupted; one that waits for you to pick a choice is
+  waiting for you. It
+  leaves out app sessions, incognito or temporary chats and a crew member's private
+  sessions, and reads a saved summary only while `session_summary.enabled` is on. It says how many it
+  left out, never their titles. A closed
+  chat is not in the report; the agent looks for it in your chat history, as in any
+  chat, and cannot open it for you. With
+  `session.semantic_search` on, it also finds a session by what it was about. The
+  panel itself looks the same: no list is added to it.
 - **Its steps.** Each step it took is listed with a check once it did what it asked.
   A step whose approval was denied, that Kiro Crew refused, or that failed has a cross
   instead, read out as Not done. When you pause or stop the run, its last step says
   Paused or Stopped, so you can tell where it halted. The list keeps the newest step
-  in view; scroll up and it stays where you put it until you scroll back down.
+  in view; scroll up and it stays where you put it until you scroll back down. A
+  finished reply opens at its first line.
 - **What it sees.** By default the agent reads the app's on-screen text only, through
   the accessibility layer: no screenshot is taken and none reaches a live view.
   Screenshots are a separate switch, off by default, that only you can turn on; an

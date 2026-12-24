@@ -196,6 +196,8 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "(`credential_cut`); a scanner that "
         "fails yields the empty string rather than the input, and the gate's own "
         "scan still refuses the whole request for a spelling this pass missed. "
+        "Text that quotes JSON is scanned again at every level of escaping, and a run "
+        "escaped deeper than the bound is left out. "
         "Nothing else about the "
         "turn is sent -- private reasoning is excluded at the read.",
     ),
@@ -218,6 +220,8 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "(`credential_cut`); a scanner that "
         "fails yields the empty string rather than the input, and the gate's own "
         "scan still refuses the whole request for a spelling this pass missed. "
+        "A tool input is JSON text, so each field is scanned again at every level of escaping, and "
+        "a run escaped deeper than the bound is left out. "
         "Routed through `platform.context.redact_via_context` rather than the bare "
         "baseline pass, so a loaded companion's own credential and cookie spellings "
         "apply: this state is a whole transcript, and a baseline-only scrub would "
@@ -245,7 +249,8 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "for the gate's scan (`credential_cut`); "
         "a scanner that fails yields the empty string rather than the input, "
         "and the gate's own scan still refuses the whole request for a spelling this "
-        "pass missed.",
+        "pass missed. Text that quotes JSON is scanned again at every level of escaping, "
+        "and a run escaped deeper than the bound is left out.",
     ),
     (
         "Member capability editor responses",
@@ -1125,6 +1130,16 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "value, never text written in the chat.",
     ),
     (
+        "Crew API chat change",
+        "dashboard/crew_api_chat_edit.py",
+        "The answer of PATCH /v1/crew/chats/{chat_id}, to the machine owner alone: the "
+        "chat list's row, redacted there, and the name of the chat's language model, which "
+        "passes the exfiltration-URL scanner, then the platform's active credential policy. "
+        "A refusal gives "
+        "the dashboard switch's own message. The audit row and the log hold the changed "
+        "field's name, never its value.",
+    ),
+    (
         "Crew API chat items",
         "dashboard/crew_api_chat_items.py",
         "The text of each message item served by GET /v1/crew/chats/{chat_id}/items to "
@@ -1476,5 +1491,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "policy (`redact_via_context`) as one text, read with lines above the asked "
         "window so a key is seen whole; a key the read cut is withheld, and a "
         "redaction that fails shows nothing.",
+    ),
+    (
+        "The desktop agent's session reads",
+        "dashboard/desktop_agent_sessions.py",
+        "The person's session titles, cached summaries, folders and tags, and the "
+        "session search snippets, served by the `/api/desktop-agent-sessions` routes "
+        "to the desktop agent's own chat. Session text a model reads, so it can carry "
+        "a credential a tool printed: every string passes the credential and "
+        "exfiltration-URL redactors (`search_shown_text.installed_text`) "
+        "before it is put on one line, and again before it is cut.",
     ),
 )

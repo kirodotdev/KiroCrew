@@ -17,9 +17,11 @@ import sys
 import time
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
 from kiro_crew.pod import launchd as _pod_launchd
+from kiro_crew.service import running_gateway
 from kiro_crew.service.common import (
     LAUNCHD_LABEL,
     kirocrew_bin,
@@ -468,6 +470,24 @@ def _bootout(*, wait: bool) -> bool:
     return False
 
 
+def _agent_runs(pid: int) -> bool:
+    """Whether *pid*, or the launcher that spawned it, is the loaded agent's process.
+
+    Asked of launchd whether or not the plist is there, as :func:`install` boots
+    out a job without one. Also True when launchd gives no clear answer, so that
+    an install is refused only for a gateway known to be outside the agent.
+    """
+    for domain in _legacy_domains():
+        res = _launchctl("print", f"{domain}/{LAUNCHD_LABEL}")
+        if res.returncode == 0:
+            job = _launchctl_print_value(res.stdout or "", "pid")
+            if job in (str(pid), str(platform_compat.get_ppid(pid))):
+                return True
+        elif not (_pod_launchd._service_absent(res) or _domain_unavailable(res)):
+            return True
+    return False
+
+
 def install(*, headless: bool = False) -> None:
     """Write the plist and bootstrap the agent into ``gui/<uid>``.
 
@@ -485,8 +505,12 @@ def install(*, headless: bool = False) -> None:
     override that a legacy ``unload -w`` wrote.
 
     Raises :class:`ServiceInstallError` with a readable message if ``launchctl
-    bootstrap`` fails; the CLI prints it.
+    bootstrap`` fails, and before anything is written when a gateway launchd does
+    not run already serves the data home; the CLI prints it.
     """
+    refusal = running_gateway.refusal(str(Path.home()), _agent_runs)
+    if refusal is not None:
+        raise ServiceInstallError(refusal)
     PLIST_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     # Write the launcher BEFORE loading: a loaded agent whose Program does not

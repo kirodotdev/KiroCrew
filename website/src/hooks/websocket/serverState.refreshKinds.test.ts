@@ -76,6 +76,41 @@ describe('invalidateRefreshQueries', () => {
     expect(refetched(fetches)).toEqual([])
   })
 
+  it.each([
+    ['alone', ['decisions'], ['kirocrewConfig']],
+    ['beside a wide kind', ['decisions', 'agents'], KEYS.map(k => k.join('/')).sort()],
+  ])('re-reads the three answers behind the Decisions card for a decisions frame %s', async (_label, kinds, others) => {
+    const fetches = await observeAll()
+    const reads = { decisionsConsent: 0, decisionsProvider: 0 }
+    for (const key of ['decisionsConsent', 'decisionsProvider'] as const) {
+      unsubscribe.push(new QueryObserver(qc, { queryKey: [key], queryFn: async () => ({ n: ++reads[key] }) }).subscribe(() => {}))
+    }
+    await settle()
+    Object.assign(reads, { decisionsConsent: 0, decisionsProvider: 0 })
+    invalidateRefreshQueries(qc, kinds)
+    await settle()
+    expect(reads).toEqual({ decisionsConsent: 1, decisionsProvider: 1 })
+    expect(refetched(fetches)).toEqual(others)
+    // Each records an audit row per read, so the end of a turn leaves them alone.
+    invalidateRefreshQueries(qc, ['turn_end'])
+    await settle()
+    expect(reads).toEqual({ decisionsConsent: 1, decisionsProvider: 1 })
+  })
+
+  it.each(['decisionsConsent', 'kirocrewConfig'])('re-reads the first %s answer when a decisions frame overtook it', async key => {
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    let release = (_value: { enabled: boolean }) => {}
+    const read = vi.fn()
+      .mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+      .mockResolvedValue({ enabled: false })
+    unsubscribe.push(new QueryObserver(qc, { queryKey: [key], queryFn: read }).subscribe(() => {}))
+    // The first read left before the other client's change, and lands after the frame.
+    invalidateRefreshQueries(qc, ['decisions'])
+    release({ enabled: true })
+    await vi.waitFor(() => expect(qc.getQueryData([key])).toEqual({ enabled: false }))
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
   it('marks the voice config stale after a reconnect, which missed any voice frame', () => {
     qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
     qc.setQueryData(['voiceConfig'], { autoSpeak: true })

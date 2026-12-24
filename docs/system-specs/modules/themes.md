@@ -344,7 +344,7 @@ Registered by `dashboard/routes/themes.py` (`register`), except `GET /api/theme/
 | `POST` | `/api/themes/install` | Install from local dir or GitHub (overwrite on re-install) |
 | `POST` | `/api/themes/install-zip` | Install from an uploaded `.zip` body (overwrite on re-install) |
 | `DELETE` | `/api/themes/{slug}` | Remove an installed theme |
-| `GET` | `/api/themes` | List custom + installed themes (the frontend adds built-ins) |
+| `GET` | `/api/themes` | List official, custom and installed themes (the frontend adds built-ins) |
 | `GET` | `/api/themes/{slug}` | Theme detail + resolved `level` |
 | `GET` | `/api/theme/{slug}/assets/{path}` | Serve a pack asset (nosniff + content-type allowlist, validator + 304) |
 | `GET` | `/api/theme/{slug}/overlay/{id}` | Serve overlay HTML (locked CSP, validator + 304) |
@@ -690,10 +690,27 @@ Contribute a theme ONE way. A pack is the right vehicle when it needs a persona
 cannot carry one); registration is the right vehicle when the theme needs
 structural CSS beyond the variable set.
 
+## Official Packs
+
+Two packs ship in the code package, under `src/kiro_crew/official_themes/<slug>/`:
+**Kiro Christmas** (`kiro-christmas`) and **Kiro New Year** (`kiro-new-year`).
+`_OFFICIAL_THEME_SLUGS` names them, and a request can reach no other directory
+there. They use the same read routes, checks and CSP as an installed pack.
+
+- `GET /api/themes` lists them first, with `official: true`. The picker offers them,
+  and the list with **Edit** and **Delete** leaves them out.
+- They are read-only: `DELETE` answers `400` `theme_official_read_only`, and the
+  editor cannot create a theme under their slug (`409`).
+- A pack or theme the person already has under the same slug wins, and the official
+  one is not listed. Deleting theirs brings the official one back.
+- Their files may be hard links, because an installer such as uv makes them. The
+  asset read accepts one, for these packs only, when its bytes match the digest in the
+  installed package's RECORD (`skills_discovery._recorded_bytes_match`).
+- An official pack carries no persona and no sound.
+
 ## Sample / Test Packs
 
-No theme-bearing packs ship in the code package (wheel/sdist/frozen). Sample
-and test packs live **outside the repo**; the full-L2 install/validate/persona
+Sample and test packs never ship in the code package (wheel/sdist/frozen). They live **outside the repo**; the full-L2 install/validate/persona
 regression is exercised entirely from fixtures built in a temp directory (see
 `test/test_theme_install.py::TestFullL2Fixture`), so nothing shippable carries
 a persona or third-party-derived branding.

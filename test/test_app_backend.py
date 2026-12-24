@@ -1376,8 +1376,13 @@ class TestShellEntryDetection:
         f = self._write(tmp_path, "server.py", "#!/usr/bin/env bash\n")
         assert _is_shell_entry(f) is False
 
-    def test_extensionless_non_executable_is_not_shell(self, tmp_path):
+    def test_extensionless_non_executable_bash_shebang_is_shell(self, tmp_path):
         f = self._write(tmp_path, "launcher", "#!/bin/bash\n", executable=False)
+        assert _is_shell_entry(f) is True
+
+    @pytest.mark.parametrize("content", ["#!/usr/bin/env python3\n", "print('hi')\n"])
+    def test_extensionless_non_executable_python_is_not_shell(self, tmp_path, content):
+        f = self._write(tmp_path, "launcher", content, executable=False)
         assert _is_shell_entry(f) is False
 
     def test_extensionless_no_shebang_is_not_shell(self, tmp_path):
@@ -1473,6 +1478,20 @@ class TestShellDispatch:
         )
         assert cmd[:2] == ["/usr/bin/env", "bash"]
         assert cmd[2].endswith("run.sh")
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="shell launchers are POSIX-only")
+    def test_non_executable_extensionless_launcher_honors_shebang(
+            self, tmp_path, app_env, monkeypatch):
+        # Auto-detect must reach the same fallback for a bare `bin/<name>`
+        # launcher, never the Python branch.
+        cmd = self._dispatch_cmd(
+            tmp_path, monkeypatch, "bare-launcher", "bin/serve",
+            "#!/usr/bin/env bash\nset -euo pipefail\necho hi\n",
+            executable=False,
+        )
+        assert cmd[:2] == ["/usr/bin/env", "bash"]
+        assert len(cmd) == 3
+        assert cmd[2].endswith("bin/serve")
 
     def test_shell_backend_refused_on_non_posix(self, tmp_path, app_env,
                                                 monkeypatch):

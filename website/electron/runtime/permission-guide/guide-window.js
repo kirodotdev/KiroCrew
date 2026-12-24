@@ -227,6 +227,8 @@ function createGuideWindow({
     /** Whether `webContents` is the open guide's own document. */
     isGuideContents: (webContents) => alive() && Boolean(webContents) && webContents === win.webContents,
     isOpen: () => alive(),
+    /** Where the open guide is now, or null. */
+    bounds: () => (alive() ? win.getBounds() : null),
   };
 }
 

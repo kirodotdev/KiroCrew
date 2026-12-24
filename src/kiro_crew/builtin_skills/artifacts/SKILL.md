@@ -231,6 +231,9 @@ The user says "iterate on artifact <slug> — change X". Flow:
 3. `artifact_update(slug, content=new_html)` → version bumps to vN+1
 4. Re-emit the same widget body in chat (so the user sees the result inline)
 
+A `content: masked` line in the reply means stop after step 1: saving that copy
+writes placeholders over the hidden values. Tell the user.
+
 ### Companion chat sessions
 
 Some sessions are **artifact-bound companions**: the user opened them from an

@@ -1181,6 +1181,9 @@ class TestRedactionSinkRegistry:
             "redact_tree",
             "redact_and_truncate",
             "redact_via_context",
+            # search_shown_text.installed_text: redact() and, with an edition installed,
+            # its context policy over the same text.
+            "redact_installed(",
             # Delegates to redact_via_context, plus containment for a miscomposed host.
             "redact_log_via_context",
             # The transcript write boundary: the composed policy for a user row, else

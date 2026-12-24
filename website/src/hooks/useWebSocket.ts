@@ -88,6 +88,7 @@ import { createReconnectSnapshotWait, runFirstConnect, runReconnectCatchUp, type
 import { browserLiveStore } from './useBrowserLive'
 import { computerUseLiveStore } from './useComputerUseLive'
 import { DESKTOP_AGENT_STATE_FRAME, handleDesktopAgentStateFrame } from './websocket/desktopAgentState'
+import { DESKTOP_AGENT_OPEN_FRAME, handleDesktopAgentOpenFrame } from './websocket/desktopAgentOpen'
 import { applySharedCrewFrame, onSharedCrewSocketOpen, setSharedCrewSender } from './sharedCrew/sharedCrewSocket'
 import { autoBatched, batchedUnlessAnyOpen, batchedUnlessOpen } from '../lib/streamBatch'
 import { ackRead } from '../lib/readOutbox'
@@ -115,6 +116,7 @@ export { identityOf, askIdsOf, reconcileQuestions, staleAskIds, useComposerCards
 export { resolvedSince } from './websocket/retiredIds'
 export { UPDATE_RESTART_LATCH_KEY, UPDATE_RESTART_LATCH_TTL_MS, consumeUpdateRestartLatch, handleUpdateProgress } from './websocket/bundleReload'
 export { emitSlotFocused, endSplitPaneFocus } from './websocket/attention'
+export { handleDesktopAgentOpenFrame, listenDesktopAgentOpen, type DesktopAgentOpenRequest } from './websocket/desktopAgentOpen'
 // The revision ledger is module state, so it has one home and is reached through
 // this facade like every other owner binding.
 // The crew-log panel's cache key and frame applier, reached through this facade
@@ -1311,6 +1313,10 @@ export function useWebSocket() {
           case DESKTOP_AGENT_STATE_FRAME:
             // The desktop agent's run and slot (owner sockets only).
             handleDesktopAgentStateFrame(queryClient, data)
+            break
+          case DESKTOP_AGENT_OPEN_FRAME:
+            // A session or place for the desktop agent's panel to bring up.
+            handleDesktopAgentOpenFrame(data)
             break
           case 'browser_live':
             // The live-browser card's state (owner sockets only). The store
