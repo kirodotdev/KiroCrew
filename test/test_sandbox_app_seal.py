@@ -274,11 +274,14 @@ def test_mid_update_a_guard_counts_only_from_a_manifest_in_the_staging_folder(
 def test_a_file_at_the_staging_name_is_kept_not_deleted(crew: Path, backend: str) -> None:
     """Spawns still plan and seal the apps; an update refuses instead of deleting it."""
     a = _app(crew, "alpha")
+    left = crew / "apps" / "gone"  # a keep-data uninstall: no app.json, so trees are listed
+    (left / "data").mkdir(parents=True)
     blocker = _stage(crew)
     blocker.write_text("keep me", encoding="utf-8")
     plan = sandbox._spawn_plan(backend, "standard")
     assert blocker.read_text(encoding="utf-8") == "keep me"
     assert a.as_posix() in plan.operator_readonly
+    assert left.as_posix() not in plan.operator_readonly
     from kiro_crew.apps.manager_records import ensure_update_staging_dir
 
     with pytest.raises(NotADirectoryError):

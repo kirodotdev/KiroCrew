@@ -89,8 +89,8 @@ def _installed(root: Path, name: str) -> bool:
                 for p in prefixes
             ):
                 return True
-    except FileNotFoundError:
-        pass  # no staging folder yet: no update has run
+    except (FileNotFoundError, NotADirectoryError):
+        pass  # no staging folder (none yet, or a kept file at its name): no update runs
     return manifest.is_file()
 
 
