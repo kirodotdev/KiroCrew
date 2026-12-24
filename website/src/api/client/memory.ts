@@ -343,9 +343,22 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
         source_store: sourceStore, store, action_id: actionId, epoch,
         ...('items' in what ? { items: what.items } : { selection: sentSelection(what.selection) }),
       }).then(j) as Promise<MemoryCopyJobReply>,
-    /** Every copy a memory sent, in every bot's memory that holds one, finished ones too. */
-    memoryCopyJobsOutgoing: (store: string) =>
-      fetch('/api/memory/copy-jobs/outgoing?' + new URLSearchParams({ store })).then(j) as Promise<{ store: string; targets: { store: string; jobs: MemoryCopyJob[]; error?: string; name?: string; epoch?: string }[] }>,
+    /** Every copy a memory sent, in every bot's memory that holds one, finished ones too.
+     *  The server answers a page of stores at a time; this reads each page in turn by its
+     *  `cursor`, so the caller gets every target in one list. */
+    memoryCopyJobsOutgoing: async (store: string) => {
+      type Page = { store: string; targets: { store: string; jobs: MemoryCopyJob[]; error?: string; name?: string; epoch?: string }[]; cursor?: string | null }
+      const read = (cursor?: string) => fetch('/api/memory/copy-jobs/outgoing?' + new URLSearchParams({ store, ...(cursor ? { cursor } : {}) })).then(j) as Promise<Page>
+      const first = await read()
+      if (!first.cursor) return first
+      const targets = [...first.targets]
+      for (let cursor: string | null | undefined = first.cursor; cursor;) {
+        const page = await read(cursor)
+        targets.push(...page.targets)
+        cursor = page.cursor && page.cursor > cursor ? page.cursor : null
+      }
+      return { store: first.store, targets }
+    },
     /** Undo the job's unchanged copies, stopping it first while it copies; named by the run the
      *  page showed, so `stale` means an Undo already began. */
     memoryCopyJobUndo: (job: MemoryCopyJob) =>

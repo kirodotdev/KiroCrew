@@ -423,7 +423,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Code channels (Slack)",
     "labelKey": "pages.settings.slackPanel.slackCode.code_channels",
     "labelSuffix": "Slack",
-    "description": "On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name. Your Slack app gets 6 permissions for this. Off: nothing changes, and you can remove the permissions in Slack later. Slack is rolling code channels out gradually, so your workspace may not have them yet.",
+    "description": "On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name. Your Slack app gets 7 permissions for this. Off: nothing changes, and you can remove the permissions in Slack later. Slack is rolling code channels out gradually, so your workspace may not have them yet.",
     "tab": "channels",
     "type": "toggle",
     "occurrence": 1,
@@ -3262,6 +3262,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.three-starter-cards-on-a-new-chat",
+    "label": "Three starter cards on a new chat",
+    "labelKey": "pages.developer.featurePreviewsTab.first_run_cards",
+    "hint": "A click on a card sends its text at once.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.visual-refresh",
     "label": "Visual refresh",
     "labelKey": "pages.developer.featurePreviewsTab.visual_refresh",
@@ -3786,6 +3798,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "settingId": "display.show-tray-icon"
+  },
+  {
+    "id": "general.start-in-focus-mode",
+    "label": "Start in Focus Mode",
+    "labelKey": "pages.settings.displayPanel.focus_mode_default",
+    "hint": "Hides the top bar and nav rail until the pointer reaches the window edge. The top bar's Focus mode button brings them back until the next reload. Applies from the next load. Not on a phone or touch screen.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "dashboard.focus_mode_default"
   },
   {
     "id": "general.touch-screen-layout",

@@ -1011,7 +1011,7 @@ then starts in its default directory, and the provider carries a
 changed, so each fresh start of that chat falls back again; the dashboard shows the
 notice, translated, at most once per chat per gateway run (an in-memory flag on the
 slot, `_hidden_scratch_notice_shown`), and the turn describes the folder the session
-runs in (`chat_turn.turn_spec_hooks._fallback_turn_project`).
+runs in (`chat_turn.turn_project_fallback._fallback_turn_project`).
 With `agent.sandbox` off after the governance floor nothing is hidden and the cwd is
 kept, unless the `agent.harness_sandbox` floor of the backend the provider factory selects
 for that session raises its tier (a floored harness starts sandboxed, so the cwd is judged masked);
@@ -1651,7 +1651,7 @@ takes the result still runs the stamp check, since a session can register after 
 sweep's scan. Cancelling the acquire that started the shared check does not cancel
 it, since it runs in its own task. An acquire that arrives
 after the check finished retries an incomplete sweep, as each dashboard chat turn
-does: that retry is what retires a busy holdout once it goes idle. An unattended acquire normally retries it at most once a minute
+does, except that on a proven switch between two real accounts a sweep held open only by sessions it flagged completes (`settle_flagged`), so nothing is retried for them; a flagged session is replaced at its own next claim. An unattended acquire normally retries it at most once a minute
 (`_PENDING_SWEEP_RETRY_SECS`), because each retry drains every cold-start permit and
 empties the warm pool again, and a holdout can keep the sweep pending for hours.
 Inside that minute, an acquire that finds no check in flight may take the result of
@@ -1827,8 +1827,13 @@ exists to keep. A release whose pin no longer matches pops nothing, returns
 `False`, and leaves the replacement to the post-condition.
 A channel member holds its lease for the channel's life (`lifecycle_lease`), so
 the sweep always reads it as busy. One stamped with the live account takes the
-same spare; one on another account is flagged and keeps the sweep incomplete.
-An incomplete sweep records what it is waiting on (`identity_sweep_waiting_on`:
+same spare; one on another account is flagged. A flagged session is refused at its next
+claim and replaced on the live account. The turn gate passes `settle_flagged` with
+`spare_children` (a proven switch between two real accounts), and then a sweep whose
+only holdouts are flagged sessions completes: the pending fingerprint clears and the
+gate logs the names at INFO. A busy holder whose own stamp lost a credential component
+is not counted as flagged, and after a sign-out or a dropped credential source the
+flagged session keeps the sweep incomplete. An incomplete sweep records what it is waiting on (`identity_sweep_waiting_on`:
 session keys tagged `busy` or `channel member`, or the runtime that stayed up),
 and the turn gate logs it at WARNING so an operator can find the holdout.
 
@@ -1868,7 +1873,8 @@ points. The probe is
 side-effect-free (not the teardown `snapshot_teardown_children`, which arms the
 delivery gate, clears follow-ups and cancels follow-up watchers).
 
-**Cost of an incomplete deferral.** A deferred parent keeps the sweep incomplete
+**Cost of an incomplete deferral.** Without `settle_flagged` (a sign-out, a dropped
+credential source, a priority switch) a deferred parent keeps the sweep incomplete
 (it is recorded `<key> (subagents)` and the pending fingerprint is NOT cleared),
 so the gate re-runs `retire_kiro_identity_sessions` at the next dashboard chat turn,
 and at the next acquire the manager checks once a minute has passed since the last
@@ -5928,7 +5934,11 @@ requeue, RPC unwind, hard stop) end or replace the owner, which the cancel
 rechecks. When the timer fires and any joined steer is still registered, it
 claims the turn's single cancel and runs the same exact-owner
 `cancel_owned_turn` below, with every recheck. A consumed steer, a changed owner,
-session or Stop generation, or a claimed cancel ends it with no cancel. The
+session or Stop generation, or a claimed cancel ends it with no cancel, and so
+does a client whose `steer_reaches_next_step` is True (a claude steer queued as a
+`session/prompt`, `acp/claude_queued_steer.py`): the model reads that steer at its
+next step without the running tool being cut, so a cancel would only throw the
+turn's work away. The
 unconsumed steer stays registered, so the cancelled turn's teardown requeues it
 once through `_requeue_unconsumed_steers` as protected priority on its existing
 row; a turn that ends during the grace requeues it the same way. The turn-end
@@ -7373,7 +7383,14 @@ a trust root on its own; publication therefore also writes a
   draining one included while it is alive) whose `key` is display text, and a
   subagent runtime is frequently the runtime a session is
   already served by, so counting those rows would record two tenants for a pid
-  hosting one session. The section is size-bounded, so a runtime with many
+  hosting one session. A session row whose runtime pid no longer names its
+  process carries `pid` None, since the kernel may already have given that
+  number to another process: a runtime that recorded `_spawn_start_token` keeps
+  its pid while `platform_compat.get_process_start_id` reads that token (an
+  in-process read) and loses it when the read returns another one; an
+  unreadable token is no verdict, so it, like a runtime without a token, falls
+  to the handle: the pid goes once the exit status is set or the handle is
+  dropped. A dead transport over a process that still runs keeps it. The section is size-bounded, so a runtime with many
   sessions records the true count while dropping members — a short membership
   is INCOMPLETE, never a closed set.
   Readers ask two different questions of it and must not share an answer:
@@ -8276,6 +8293,13 @@ adds evidence to a running slot and is the sole source only when no state
 objects are reachable; it never overrides a structured wait. A signature that
 follows the `ACP error frame in slot` label (`session_health.RAW_FRAME_LOG_LABEL`)
 is provider text echoed into the raw-frame record, so it is not read as a stall.
+
+A retry counter reads `recovering` only while the last progress is younger than
+`STALL_AFTER_SECS`; after that the turn is judged like any other, so a retried
+turn that goes silent is `stalled`. A scheduled retry wait (`slot_ladder.retry_wait`,
+around the retry backoff sleeps, a throttle's included) is not silence: the window
+starts when the wait ends. A row the gateway writes to say a turn is silent (the
+first-event wait and stuck-turn notices) is not progress either.
 
 Payload: `{generated_at, stalled{slot: {reason, since_ts, evidence, age_secs}},
 slots{slot: {classification, evidence, age_secs, since_ts, source, native_children?}},

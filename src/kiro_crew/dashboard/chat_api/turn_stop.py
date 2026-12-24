@@ -1155,7 +1155,7 @@ async def stop_slot_turn_for_person(
     report hold when the stop did not take; an app's Stop holds neither.
     *cron_cancel_of*, awaited between the two holds, decides ``cron_cancel``.
     """
-    from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold
+    from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold, terminal_run_wake
 
     if person:
         mate_thread_wakes.hold_after_stop(state, slot)
@@ -1165,18 +1165,24 @@ async def stop_slot_turn_for_person(
     # the tab's next turn. Set with no await before the stop, so the stopped turn's
     # own end starts none either.
     held = stop_report_hold.hold(state, slot) if person else None
+    # So do the terminal commands the person ran: their ends start no turn.
+    runs_held = terminal_run_wake.hold(state, slot) if person else []
     before_stop = (slot._stop_generation, slot._stop_state)
     try:
         answer = await stop_slot_turn(state, slot, **stop_kwargs)
     except BaseException:
         # Raised before the stop moved the slot's stop state, which it does before
         # any await: nothing was stopped, so nothing is held. After that it stays.
-        if held is not None and (slot._stop_generation, slot._stop_state) == before_stop:
-            stop_report_hold.undo(slot, held)
+        if (slot._stop_generation, slot._stop_state) == before_stop:
+            if held is not None:
+                stop_report_hold.undo(slot, held)
+            terminal_run_wake.undo(runs_held)
         raise
-    if held is not None and answer.get("compacting"):
+    if answer.get("compacting"):
         # The compaction declined the stop, with no await, and the turn goes on.
-        stop_report_hold.undo(slot, held)
+        if held is not None:
+            stop_report_hold.undo(slot, held)
+        terminal_run_wake.undo(runs_held)
     if held is not None and len(slot._queue) < len(held):
         # An open dashboard still shows the reports the Stop set aside as queued.
         state.push_slots_update()

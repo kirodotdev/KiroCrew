@@ -603,9 +603,11 @@ case also writes a `mode_change:claude_auto` SEL record with outcome
 `kept_inherited_mode`, so the operator can see that the requested mode was not applied.
 A session whose current mode is not reported is retained with a warning because Crew
 cannot safely replace an unconfirmed mode. A Side Chat session, a zero-tool
-spec and a session that leaves a foreign `settings.local.json` out ("A project-owned
-settings file" below: it keeps the mode the pin left it in, and its chat says why; a
-settled `auto` it reaches anyway stops it, below) are never moved. Nor is a session whose foreign
+spec and a session that leaves a foreign `settings.local.json` out, other than
+another Crew session's seed whose file-ask builds succeeded and whose own file asks
+were all sent ("A project-owned settings file" below: it keeps the mode the pin left it
+in, and its chat says why; a settled `auto` it reaches anyway stops it, below) are never
+moved. Nor is a session whose foreign
 `settings.local.json` Crew could not leave out (a project file that sets `hooks` or
 `sandbox` or cannot be examined, or an adapter below the floor): that file loads, so
 Crew does not govern the session's permissions (`_permission_surface_governed`) and
@@ -745,8 +747,9 @@ session in a mode it may not hold stops the captured process immediately instead
 waiting for `ensure_ready` (`_claude_settled_report_needs_a_stop`): `acceptEdits` or
 `bypassPermissions`, which the session never requested, or `auto` while
 `_claude_auto_withdrawn` is set, the session left a foreign `settings.local.json` out
-(`_claude_session_excludes_local`: that path cannot keep `auto`, and its unasked calls get
-no SEL row), or `_claude_auto_permitted` answers no (as it does while a ceiling that
+and does not keep `auto` beside another Crew session's seed ("A project-owned settings file" below)
+(`_session_excludes_local_settings`: that path
+cannot keep `auto`, and its unasked calls get no SEL row), or `_claude_auto_permitted` answers no (as it does while a ceiling that
 narrows the scope is still being installed). The reader awaits that stop
 before it can consume the next frame, so an agent-started turn cannot dispatch a tool in
 such a mode; the stop starts no second stdout reader and uses the same interrupted-call
@@ -1590,12 +1593,30 @@ inherited"), which this path does not widen. The exclusion is never taken below
 `default`, `auto` or `bypassPermissions`, so neither case reaches the pin. A requested
 `auto` (or `bypassPermissions`) does take it: this path cannot keep that mode, so the
 pin moves the session to `default` like any other approving starting mode, and the
-session keeps Crew's tools in the asking mode instead of losing them all.
+session keeps Crew's tools in the asking mode instead of losing them all. One case keeps
+`auto`: when the file's bytes are the ones Crew's durable record names, it is another open
+Crew session's seed (`_foreign_settings_is_crew_seed`; its agent's `disabledTools` differ,
+say), and `session/set_mode` needs no file. `_claude_exclusion_keeps_auto` records it
+as the session's envelope is built, so a later re-seed (a model switch, say) does not change it,
+no notice is set, and after the pin the session is treated as one off this path: moved to
+`auto` under the same ceiling, allowed to hold it, and given a row for each unasked call.
+It keeps `auto` only when both file-ask builds succeeded and that envelope carries every
+file ask of the session's own (`_own_claude_file_asks`); one that only repeats another
+under the home's second spelling (`_claude_respelled_asks`) may be missing. This session
+has no file that carries them, so when a build fails or rules are left out to fit the
+command line (above), `auto` would approve an edit of a protected file with no rule
+sending it to Crew: the session holds its pinned mode instead, and
+`_CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE` says why in the chat. That session stays held,
+with the same notice, after the other chat closes (`_claude_exclusion_asks_left_out`),
+because its own request does not change. A chat alone in its folder still starts when a
+rule build fails, as before.
+A project's own file, or a seed anyone edited before that (Claude Code saving a choice in it
+included), still holds `default`.
 Every establishment path (`session/new`, a successful `session/load`, and the
 `session/new` of a fresh conversation on the live adapter, below) calls the pin, and
 after the startup model `_apply_claude_requested_mode`, which moves only a session that
-requested `auto` (above) and never one on this path: an excluded session keeps the mode the pin left
-it in, and its unasked calls get no `auto_approved` row. A settled report that puts it in
+requested `auto` (above) and, on this path, only that case: any other excluded session
+keeps the mode the pin left it in, and its unasked calls get no `auto_approved` row. A settled report that puts it in
 `auto` anyway, after its plan is approved with the adapter's "use auto mode" option, stops
 its process before the reader takes another frame (`_claude_settled_report_needs_a_stop`,
 above), so the session does not go on running classifier approvals that get no row.
@@ -1634,7 +1655,7 @@ The array stays withheld when the session asked for a permission mode other than
 `default`, `auto` or `bypassPermissions`, since the pin sets only `default` (a request
 for `default` itself is what the pin sets, so it keeps the array; a request for
 `auto` or `bypassPermissions` is one the pin moves to `default`, so it keeps the array
-and runs in `default`), when a project file's deny rules cannot be read
+and runs in `default`, or in `auto` beside another Crew session's seed), when a project file's deny rules cannot be read
 (above), when the adapter is below the `settingSources` floor or reports no version,
 and when the path is a link (below). The floor is decided before the array exists: the
 claude adapter's launch reads the installed version (`_claude_adapter_installed_version`)
@@ -1995,14 +2016,13 @@ child's own `StreamRedactor` before the turn yields them, so a credential split
 across two chunks is still caught. The tail a redactor holds back is flushed into
 one more activity event just before the roster that reports the child done or
 failed, so the card's text is whole when the card closes. A turn cut short gets no
-such roster, and Claude Code stops its subagents at an interrupt, so nothing would
-complete that text: every held tail goes on its card before the cards close
-(`AcpClient.flush_native_child_text`). The client yields it just before a Stop's
-`cancelled` completion and a compaction-failed one, because the dashboard closes
-every card on a completion; the dashboard's release flushes a turn that gets no
-completion (a cancelled task, a timeout, a provider error;
-`native_cards._native_flush_cut_short`). Any other completion keeps the tail held,
-because a background child keeps running into the next turn. A child tool's title is redacted whole. The roster's display strings are cut to `NATIVE_CHILD_LABEL_CAP`
+such roster for a child that no longer runs, so its held tail goes on its card before
+the card closes (`AcpClient.flush_native_child_text`). The client yields it just before
+a Stop's `cancelled` completion and a compaction-failed one; the dashboard's release
+flushes a turn that gets no completion (a cancelled task, a timeout, a provider error;
+`native_cards._native_flush_cut_short`). A child that still runs
+(`client_native_children.running_native_children`) keeps its tail held whatever ended
+the turn, because it goes on past it with its card open. A child tool's title is redacted whole. The roster's display strings are cut to `NATIVE_CHILD_LABEL_CAP`
 for storage and redacted whole by the cards, so the cut drops a token it would
 split rather than leave part of a credential the card's redactor does not
 recognize. `client_native_children` itself calls no redactor.
@@ -2078,8 +2098,11 @@ audited `rejected_on_stop`, a question answered `cancel`). A permission is rejec
 that call alone (`rejected_once`), so the turn's next request, another child's
 included, still reaches the person. The parent's own cards stay waiting.
 
+Between turns the slot holds no client, so the route asks the chat's live session's
+(`native_child_stop._session_client`): a background Agent's card is still open then.
+
 Every other case keeps the card-only Stop (the card closes as `stopped`, the child runs
-on): no running turn, no grant, an ended child, a failed write, another harness, and a
+on): no live session, no grant, an ended child, a failed write, another harness, and a
 Claude Code Workflow agent's card (`native:<task_id>:<agent>`), which has no session or
 per-agent cancel (the parent's `session/cancel` stops every background Workflow).
 Contract tests: `test_claude_native_child_stop.py`.
@@ -2374,6 +2397,27 @@ dashboard turn. Neither notice below is visible output or reaches those readers.
   (`_carried_background_native`), so the roster that reports its end updates it. It is
   never closed for staleness and never counts as an open native crew for the
   auto-approve rung or as a child the turn waits on.
+- **A background Agent's card does too, a Stop included.** Claude Code goes on with such
+  an Agent after any end of the turn, so its card keeps its Stop and its text until the
+  Agent reports its end (`raw_sdk_tasks.running_agent_ids`), or the session is lost. An
+  end that comes between turns starts none, so the idle reader hands it to the dashboard
+  (`raw_sdk_tasks.note_idle_agent_end`, `native_cards._close_ended_agent`); with
+  `agent.agent_started_turns` off nothing reads then, and the next turn closes the card.
+  The idle reader needs the turn's own read to be over, so `_run_chat` closes its event
+  stream at every turn's end (`agent_started._close_event_stream`): one left suspended
+  holds the client's read, and with it the next message and a Stop. On the shared runtime
+  an Agent's row lives on the session's handle, so the session's end
+  (`AcpSessionHandle.destroy`) and the process's (`_note_queued_frame`) end it there.
+  Claude can give an Agent that ended new work under the same id. Its card then opens again
+  with its Stop, in the turn that drew it or a later one (`AgentCardRow`), and a late report
+  on an Agent that ended draws no second card. A card's text opens and closes with it: one
+  opened again starts empty, with a new start time (`sseSubagentSpawn`; a page that was
+  offline then takes both from the replay, `sseSubagentSnapshot`), and what the Agent's
+  redactor still held goes on the card before it closes, also when the session or the
+  process goes (`on_cards_lost`). One the
+  adapter lost track of (state `unknown`, its cancel withdrawn) never reports an end, so
+  neither its card nor a Stop waits for it: the card closes as interrupted at the turn's
+  end, or at once when the loss comes between turns.
 - **A background shell or Monitor task's end is one notice row.** A `local_bash` task
   the main thread ran in the background ends in an `EVENT_HARNESS_NOTICE` carrying a
   `TaskEndNotice`, redacted and bounded: `ℹ️ Background task completed: <task> — exit
@@ -2506,7 +2550,23 @@ just before the Stop, Claude gets that long to wake. With no report of the Workf
 cancel's grace window runs out and the Stop resets the session, as for any agent that does
 not answer. A cancel the shared runtime's watchdog sends on its own is no Stop here.
 
-Tests: `test/test_claude_workflow_steer.py`, `test/test_dashboard_workflow_steer.py`.
+**Background Agents** (the Agent tool's own) follow the same two rules in a turn Claude Code
+started. Their calls name the Agent call that made them, so they need no proof. While one
+runs, a person's refused message ends the turn and the Agents go on. Claude Code keeps such
+an Agent running when the session is cancelled, so a Stop also sends `session/cancel` for
+each Agent that still runs (`stop_children`), and the turn ends as `cancelled` once
+each one, and each that ended earlier in the turn, reported its end. An Agent that begins to
+run after the Stop is stopped and waited for as well (`stop_late_children`): a new one, or
+one that had ended and got new work under the same id. An Agent
+whose process or session was replaced counts as ended (`raw_sdk_tasks.forget_tasks`). The cancel that
+follows a provider error, and one the shared runtime sends for a stalled tool or a session
+being closed (`recovery=True`), is no Stop and sends none of these. Once the last Agent ended,
+Claude is about to answer their results, so a message waits for that. A Stop in a turn a
+prompt started leaves them running: that turn's prompt is answered, and each card has its
+own Stop.
+
+Tests: `test/test_claude_workflow_steer.py`, `test/test_dashboard_workflow_steer.py`,
+`test/test_claude_background_agent_stop.py`, `test/test_claude_background_agent_cards.py`.
 
 ### Images Claude reads
 
@@ -2556,7 +2616,7 @@ writes no user row, its assistant rows carry `meta.origin = {"kind": "agent"}`, 
 records crew-log actor `agent`, and it ends through the normal end-of-turn path,
 so the unread badge and turn sound fire. A message sent while it runs queues
 behind it: the turn is responsive-protected, so a send never cancels it. When only a
-Workflow's agents work in it, the turn ends for the message (see *A message sent while a
+Workflow's agents or background Agents work in it, the turn ends for the message (see *A message sent while a
 Workflow's agents work*). It is
 spawned under `independent_turn`, so Shared Crew admits it on its own rather than
 as the finished turn's work. A Stop pressed while it is still being prepared finds

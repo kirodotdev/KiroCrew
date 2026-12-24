@@ -696,8 +696,10 @@ def _normalize_operand(token: str) -> str:
     passes ``<verb>`` and starts a new command, so stripping only from the END leaves the
     operand unrecognisable while the shell still runs it.
     """
-    token = _resolve_param_defaults(token.strip(_SHELL_WRAPPER_CHARS))
-    token = _EMPTY_SUBST_RE.sub("", token)
+    # an empty substitution goes first, so the strip cannot take its parens (``restart$()``)
+    while (bare := _EMPTY_SUBST_RE.sub("", token)) != token:
+        token = bare
+    token = _EMPTY_SUBST_RE.sub("", _resolve_param_defaults(token.strip(_SHELL_WRAPPER_CHARS)))
     token = _debracket(_strip_redirect(token).strip(_SHELL_WRAPPER_CHARS))
     return _CONTROL_OPERATOR_RE.split(token, 1)[0].strip(_SHELL_WRAPPER_CHARS)
 
@@ -1757,10 +1759,27 @@ def _shell_payload_walk_uncached(
             tokens = _self_tokens(source)
         if not tokens:
             continue
-        signature = (source, tuple(tokens))
-        if emit and signature not in appended:
-            appended.add(signature)
-            out.append((source, tokens))
+        # bash replaces a substitution by its output and expands brace groups before
+        # the program sees its words, so those argvs are frames of this source too (they add)
+        views = [tokens]
+        # shortcut: a source of 64 KiB or more skips these views, to keep the walk linear there
+        if emit and not reset and any(c in source for c in "{`(") and len(source) < 65536:
+            from .shell_commands import brace_expanded, substitutions_read_out
+
+            try:
+                texts = [source]
+                if (read_out := substitutions_read_out(source)) != source:
+                    texts.append(read_out)
+                    views.append(_self_tokens(read_out))
+                views += [
+                    braced for text in texts if (braced := brace_expanded(text, _self_tokens))
+                ]
+            except Exception:  # incl. RecursionError: these views only add refusals
+                pass
+        for view in views:
+            if emit and (signature := (source, tuple(view))) not in appended:
+                appended.add(signature)
+                out.append((source, view))
         # Every substitution body is itself a command line -- command substitution
         # (``$( )``, backticks) and PROCESS substitution (``<( )``, ``>( )``) alike, since
         # bash runs the inner command in all of them.  Walking them here means the

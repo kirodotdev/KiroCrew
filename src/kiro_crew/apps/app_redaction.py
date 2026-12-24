@@ -4,13 +4,32 @@ An app is never the owner alone, so what an app seam returns to it as text it di
 write itself (a ``gh`` command's output, an agent turn's reply, a pull request it reads
 through ``ctx.source``) runs through the active credential policy in full, whatever the
 owner's redaction setting. One pass, so every such seam masks the same way;
-:func:`redacted_value_for_app` walks a structure with it.
+:func:`redacted_value_for_app` walks a structure with it, and :func:`masks_errors` puts the
+error a failed agent turn raises through it.
 """
 
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+import contextvars
+import logging
+from collections.abc import Awaitable, Callable, Coroutine
+from contextlib import suppress
+from enum import Enum
+from functools import wraps
+from pathlib import PurePath
+from types import GetSetDescriptorType, MemberDescriptorType
+from typing import Any, ParamSpec, TypeVar
+
+logger = logging.getLogger(__name__)
+
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+#: The message of an error whose own text could not be masked.
+_TEXT_WITHHELD = "The agent turn failed. The gateway log has the details."
+#: The log line of an error whose own text and traceback could not be formatted.
+_UNLOGGED = "An app's agent turn failed, and its error could not be logged"
 
 
 def redacted_for_app(text: str) -> str:
@@ -69,3 +88,307 @@ async def redacted_value_for_app_off_loop(value: Any) -> Any:
     loop awaits this rather than walking it there.
     """
     return await asyncio.to_thread(redacted_value_for_app, value)
+
+
+def masks_errors(turn: Callable[_P, Awaitable[_T]]) -> Callable[_P, Coroutine[Any, Any, _T]]:
+    """*turn*, an app's door to an agent turn, raising the app a clean error when it fails.
+
+    The app gets a new exception of the same type (:func:`_clean_error`), with no cause,
+    context or traceback of the original: each frame of a traceback holds its locals, the
+    text the model had written among them. The original goes to the gateway log alone.
+    """
+
+    @wraps(turn)
+    async def _run(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        try:
+            return await turn(*args, **kwargs)
+        except (Exception, asyncio.CancelledError) as error:
+            cleaning = _start_cleaning(error)
+        # Outside the ``except``: an error raised in it, a cancel of this await included,
+        # would carry the original as its context.
+        clean = await cleaning
+        try:
+            raise clean
+        finally:
+            # Raised in an app's own ``except``, it would carry the error the app handles.
+            clean.__context__ = None
+            # The frame this traceback holds would hold the error in turn.
+            del clean, cleaning
+
+    return _run
+
+
+def _start_cleaning(error: BaseException) -> asyncio.Future[BaseException]:
+    """Start :func:`_logged_and_cleaned` on *error* in a worker thread. Never raises.
+
+    The log formats the whole traceback, so it runs off the event loop as well.
+    """
+    loop = asyncio.get_running_loop()
+    context = contextvars.copy_context()
+    try:
+        return loop.run_in_executor(None, context.run, _logged_and_cleaned, error)
+    except Exception:  # noqa: BLE001 - no worker thread is left: the gateway is stopping
+        done: asyncio.Future[BaseException] = loop.create_future()
+        done.set_result(_withheld(error))
+        return done
+
+
+def _withheld(error: BaseException) -> BaseException:
+    """*error* with no text, for the event loop: nothing formatted or scanned. Never raises.
+
+    A traceback and the masking pass both read text of any length, so with no worker thread
+    to run them the log names the type alone and the app gets :func:`_textless_copy`.
+    """
+    with suppress(Exception):
+        logger.warning("%s: %s", _UNLOGGED, type(error).__name__)
+    try:
+        return _textless_copy(error)
+    except Exception:  # noqa: BLE001 - the copy with nothing of the error is left
+        return _rebuilt(error, (_TEXT_WITHHELD,), {})
+
+
+def _logged_and_cleaned(error: BaseException) -> BaseException:
+    """Log *error*, then :func:`_clean_error` it. Blocking, never raises."""
+    level = logging.DEBUG if isinstance(error, asyncio.CancelledError) else logging.WARNING
+    _log_error(level, "An app's agent turn failed", error)
+    return _clean_error(error)
+
+
+def _log_error(level: int, message: str, error: BaseException) -> None:
+    """Log *message* with *error* and its traceback, or alone when they cannot be formatted.
+
+    Never raises: an error of the logging would reach the app with *error* behind it.
+    """
+    try:
+        logger.log(level, message, exc_info=error)
+    except Exception:  # noqa: BLE001 - the turn's own error goes on
+        with suppress(Exception):
+            logger.log(level, _UNLOGGED)
+
+
+def _clean_error(error: BaseException) -> BaseException:
+    """A new exception of *error*'s type with its text masked. Blocking, never raises.
+
+    Its message (``args``) and attributes keep their plain values, every string through
+    :func:`redacted_for_app`; a path becomes its text, bytes come back empty, a dict, list,
+    tuple or set is ``None``, and another object is ``None`` as an attribute and its masked
+    text in ``args``: masking keys and values apart would miss a secret that only its key
+    names. When a step of that fails, ``args`` is a fixed message and the copy has no other text; a type that prints its own fields prints them empty or as
+    ``None``.
+    """
+    for copy in (_masked_copy, _textless_copy):
+        try:
+            return copy(error)
+        except Exception as failed:  # noqa: BLE001 - the next copy holds less of the error
+            _log_error(logging.WARNING, "Could not mask the error of an app's agent turn", failed)
+    return _rebuilt(error, (_TEXT_WITHHELD,), {})
+
+
+#: The attributes a copy carries, and the only ones: what the gateway's own errors set
+#: (``acp.transport_errors``, ``acp.install_removed``, ``AcpRuntimeError.rpc_error``,
+#: ``AppMemberRefused.code``) and the fields of the built-in errors an app can meet. A name
+#: not here is never set, so neither is a private one or a dunder (``__notes__``: the
+#: original's notes stay behind, and the app's ``add_note`` starts a list of its own).
+#: Every public name an error of ``acp`` or ``apps`` sets is here or in :data:`_NOT_CARRIED`;
+#: ``test_every_public_error_attribute_is_carried_or_left_with_a_reason`` scans for them.
+_CARRIED = frozenset(
+    {
+        # AcpError and its subclasses.
+        "transient",
+        "code",
+        "user_worded",
+        "rejected_model",
+        "advertised",
+        "unentitled",
+        "sign_in_needed",
+        "auth_required",
+        "kiro_cli_sign_in",
+        "usage_limit",
+        "usage_limit_reset_at",
+        "kiro_usage_limit",
+        "structural_terminal",
+        "context_overflow",
+        "malformed_request",
+        "session_start_failed",
+        "startup_process_exit",
+        "kiro_cli_missing",
+        "image_format_unsupported",
+        "image_dimension_wedge",
+        "connection_failure",
+        "throttle",
+        "server_error",
+        "user_rate_limit",
+        "model_unavailable",
+        "credential_reload",
+        "session_unknown",
+        "harness_failure_text",
+        "auth_error_code",
+        "raw_detail",
+        "kas_gateway_error",
+        "partial_output",
+        "prompt",
+        "response_so_far",
+        "ambiguous_delivery",
+        "model_id",
+        "backend",
+        "rpc_error",
+        "executable",
+        "restart_available",
+        "mcp_readiness_timeout",
+        "scope_start_refused",
+        "session_start_died",
+        "agent",
+        "agent_id",
+        "mode_id",
+        "unreadable",
+        "binary",
+        "label",
+        "view",
+        # The App Kit's own errors.
+        "declined",
+        "detail",
+        "key",
+        "limit",
+        "message",
+        "retry_after",
+        "status",
+        "step",
+        "ts",
+        # OSError, UnicodeError, ImportError, AttributeError and NameError.
+        "errno",
+        "strerror",
+        "filename",
+        "filename2",
+        "winerror",
+        "encoding",
+        "object",
+        "start",
+        "end",
+        "reason",
+        "name",
+        "path",
+        "obj",
+    }
+)
+
+#: Public names an error of ``acp`` or ``apps`` sets that a copy leaves behind, each with
+#: why. A copy holds no object, list or dict, so most would read ``None`` there anyway.
+_NOT_CARRIED = {
+    "req_id": "the transport's own request number, of use only to the session code",
+    "queued_behind": "the transport's pending requests, caught inside the session code",
+    "adopted_future": "the transport's pending request, caught inside the session code",
+    "late_answer": "the transport's late reply, caught inside the session code",
+    "collector": "session-start state, caught inside the session code",
+    "start_sample": "session-start state, caught inside the session code",
+    "launch_snapshots": "the MCP launch state, caught inside the session code",
+    "prereg_clients": "the MCP launch state, caught inside the session code",
+    "refusal": "an error object: its text is already in args",
+    "upstream": "a dict of the upstream body: its message is already in args",
+    "cmd": "a child's command line, a list: args names the failure",
+    "stdout": "a child's output, bytes: args names the failure",
+    "stderr": "a child's output, bytes: args names the failure",
+    "completed": "the AWS CLI hardening steps already done, a tuple: a copy would hold None",
+    "aside": "a checkout path the app registry keeps: args names the failure",
+    "kirocrew_spawn_blocked_binary": "a mark the session code turns into AcpSpawnBlocked.binary",
+}
+
+
+def _masked_copy(error: BaseException) -> BaseException:
+    args = tuple(_masked(arg, other=str) for arg in error.args)
+    fields = {}
+    for name, value, slot in _carried(error):
+        if not slot or isinstance(value, (str, bytes, int, float, PurePath)):
+            fields[name] = _masked(value)
+    return _rebuilt(error, args, fields)
+
+
+def _textless_copy(error: BaseException) -> BaseException:
+    bare = {}
+    for name, value, slot in _carried(error):
+        if _is_constant(value) and not (slot and value is None):
+            bare[name] = value
+        elif not slot:
+            bare[name] = "" if isinstance(value, str) else None
+        # A slot with text stays unset, never ``None``: ``str()`` of a
+        # ``UnicodeDecodeError`` reads its ``object`` as bytes without looking at the type.
+    return _rebuilt(error, (_TEXT_WITHHELD,), bare)
+
+
+def _carried(error: BaseException) -> list[tuple[str, Any, bool]]:
+    """The :data:`_CARRIED` values *error* holds: ``(name, value, is_slot)``.
+
+    A slot is a C field (``OSError.errno``), read even when unset; another name is read
+    from ``__dict__`` alone, so a property, computed from fields the copy does not carry,
+    is never copied. A slot holding another object or ``None`` is left out as
+    :func:`_masked_copy` words it: ``AttributeError.obj`` is whatever the gateway held.
+    """
+    found: list[tuple[str, Any, bool]] = []
+    own = vars(error) if hasattr(error, "__dict__") else {}
+    for name in sorted(_CARRIED):
+        slot = isinstance(_defined(error, name), _SLOTS)
+        # A type's own ``__getattr__`` can raise anything for a slot that was never set.
+        with suppress(Exception):
+            if slot:
+                found.append((name, getattr(error, name), True))
+            elif name in own:
+                found.append((name, own[name], False))
+    return found
+
+
+_SLOTS = (GetSetDescriptorType, MemberDescriptorType)
+
+
+def _defined(error: BaseException, name: str) -> Any:
+    """What *error*'s type defines as *name* (a slot, a property, a constant), or ``None``."""
+    return next((vars(k)[name] for k in type(error).__mro__ if name in vars(k)), None)
+
+
+def _is_constant(value: Any) -> bool:
+    return value is None or isinstance(value, (bool, int, float, Enum))
+
+
+def _masked(value: Any, other: Callable[[Any], str] | None = None) -> Any:
+    """*value* masked: text through the pass, a container ``None``, another object as *other* words it."""
+    if _is_constant(value):
+        return value
+    if isinstance(value, (str, PurePath)):
+        return redacted_for_app(str(value))
+    if isinstance(value, bytes):
+        return b""
+    if isinstance(value, (dict, list, tuple, set, frozenset)):
+        return None
+    return redacted_for_app(other(value)) if other is not None else None
+
+
+def _rebuilt(error: BaseException, args: tuple[Any, ...], fields: dict[str, Any]) -> BaseException:
+    """An exception of *error*'s type holding *args* and *fields*, its ``__init__`` not run.
+
+    A type that cannot be made or printed this way gives its nearest base that can.
+    """
+    for kind in type(error).__mro__:
+        if not issubclass(kind, BaseException):
+            continue
+        try:
+            clean = kind.__new__(kind)
+            clean.args = args
+            for name, value in fields.items():
+                setattr(clean, name, value)
+            str(clean), repr(clean)
+            _readable(clean)
+        except Exception:  # noqa: BLE001 - the next base is tried
+            continue
+        return clean
+    return Exception(*args)
+
+
+def _readable(clean: BaseException) -> None:
+    """Raise when a :data:`_CARRIED` name *clean*'s type computes (a property) raises.
+
+    A property computed from a field the copy does not carry can raise anything there.
+    Missing (``AttributeError``) is not raising: the copy just does not carry it.
+    """
+    for name in _CARRIED:
+        kind = _defined(clean, name)
+        if kind is not None and not isinstance(kind, _SLOTS):
+            with suppress(AttributeError):
+                getattr(clean, name)

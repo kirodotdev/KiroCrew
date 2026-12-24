@@ -1,7 +1,8 @@
-"""What a ``background: true`` turn of ``POST /v1/responses`` needs past its request.
+"""What a turn of ``POST /v1/responses`` needs beside its request.
 
-``crew_api_responses`` runs the turn. This module holds the two things that outlive
-the request which started it:
+``crew_api_responses`` runs the turn. This module holds two things: the first for every
+turn a local grant started, the second for a ``background: true`` turn, which outlives
+the request that started it:
 
 - the lease of a turn a local grant started (:func:`hold_lease`): every
   :data:`LEASE_SECS` the turn's grant is asked again whether it works and still gives
@@ -27,7 +28,9 @@ from __future__ import annotations
 import asyncio
 import collections
 import logging
+import time
 from collections.abc import Callable
+from functools import partial
 from typing import Any, Final
 
 from aiohttp import web
@@ -40,11 +43,16 @@ from kiro_crew.dashboard.crew_api_response_records import GRANT_UNVERIFIED, STOP
 
 logger = logging.getLogger(__name__)
 
-#: How long a grant's background turn runs before it is judged again. The
+#: How long a grant's turn runs before it is judged again. The
 #: base RFC's lease (``components.yaml``, ``background``).
 LEASE_SECS: float = 300.0
-#: The live record's key of the ``GrantTurn`` a grant's background turn runs under,
-#: ``None`` for every other turn.
+#: While an update of an installed App swaps its files, its grant reads as holding no
+#: scope though nothing was taken away. How often that is asked again before it is
+#: believed, and the pause between: numbers we chose, not measured.
+UNSETTLED_TRIES: int = 20
+UNSETTLED_PAUSE_SECS: float = 0.25
+#: The live record's key of the ``GrantTurn`` a grant's ``POST /v1/responses`` turn runs
+#: under, ``None`` for the owner's.
 LEASED: Final = "crew_api_leased"
 #: The live record's mark of a turn stopped because its grant would not start it now.
 LEASE_LOST: Final = "crew_api_lease_lost"
@@ -155,14 +163,49 @@ def _queue_write(stream: str, write: Callable[..., None], *args: Any) -> None:
     future.add_done_callback(lambda _future: turn_ended(stream))
 
 
-def _may_continue(turn: GrantTurn) -> bool:
-    """Whether *turn*'s grant would be given it now. Blocks; a record that cannot be
-    read is a grant that cannot be verified."""
+def _may_continue(turn: GrantTurn) -> bool | None:
+    """Whether *turn*'s grant would be given it now; ``None`` while that cannot be told
+    (:func:`_approval_settled`). Blocks; a record that cannot be read is a grant that
+    cannot be verified."""
     try:
-        return crew_api_grant_turn.may_continue(turn)
+        return told_once_settled(lambda: crew_api_grant_turn.may_continue(turn), turn.grant_id)
     except Exception as exc:  # noqa: BLE001 - unverified is the answer, not a crash
         logger.warning("Crew API lease: the grant record is unreadable (%s)", type(exc).__name__)
         return False
+
+
+def told_once_settled(holds: Callable[[], bool], grant_id: str) -> bool | None:
+    """What *holds* says of grant *grant_id* now; ``None`` while that cannot be told
+    (:func:`_approval_settled`). A no is asked again once the approval is settled: the
+    first may have been read while an update of the App was still swapping its files.
+    Blocks."""
+    if holds():
+        return True
+    return holds() if _approval_settled(grant_id) else None
+
+
+async def holds_once_settled(ask: Callable[[], bool | None]) -> bool:
+    """*ask*, run off the loop and asked again while it answers ``None``: an update of the
+    grant's App reads as nothing approved while it runs, and takes nothing away. ``False``
+    once it is still ``None`` after :data:`UNSETTLED_TRIES`."""
+    told = await asyncio.to_thread(ask)
+    for _ in range(UNSETTLED_TRIES):
+        if told is not None:
+            break
+        await asyncio.sleep(UNSETTLED_PAUSE_SECS)
+        told = await asyncio.to_thread(ask)
+    return bool(told)
+
+
+def held_once_settled(ask: Callable[[], bool | None]) -> bool:
+    """:func:`holds_once_settled` for a caller already off the loop. Blocks."""
+    told = ask()
+    for _ in range(UNSETTLED_TRIES):
+        if told is not None:
+            break
+        time.sleep(UNSETTLED_PAUSE_SECS)
+        told = ask()
+    return bool(told)
 
 
 async def stop_unverified(
@@ -187,7 +230,7 @@ async def _lease(state: Any, store: Any, turn: GrantTurn, entry: dict[str, Any])
     # Asked first at once: a scope or folder taken away between the turn's admission and its
     # live record is one no sweep saw. Asked until the turn ends, which cancels this.
     while True:
-        if not await asyncio.to_thread(_may_continue, turn):
+        if not await holds_once_settled(lambda: _may_continue(turn)):
             stopping = asyncio.ensure_future(stop_unverified(state, store, turn.grant_id, [entry]))
             _hold(stopping)
             # The end of the turn must not cut the stop's own cleanup short.
@@ -211,7 +254,7 @@ def _approval_settled(grant_id: str) -> bool:
 async def stop_withdrawn(
     state: Any, store: Any, live: list[dict[str, Any]], request: web.Request | None = None
 ) -> int:
-    """Stop the background turns in *live* whose grant works but would not start them
+    """Stop the ``POST /v1/responses`` turns in *live* whose grant works but would not start them
     now, because the owner took away the Bot, a scope or the folder it works in, or
     deleted the Bot. A turn already being stopped keeps that end. When the grant record or the Bot roster
     cannot be read nothing is stopped here, and neither is a turn whose App's approval
@@ -223,14 +266,11 @@ async def stop_withdrawn(
 
     def withdrawn() -> list[dict[str, Any]]:
         may_continue = crew_api_grant_turn.may_continue
-        # Asked again once the approval is settled: the first no may have been read
-        # while an update of the App was still swapping its files.
         return [
             entry
             for entry in leased
-            if not may_continue(entry[LEASED])
-            and _approval_settled(entry[LEASED].grant_id)
-            and not may_continue(entry[LEASED])
+            if told_once_settled(partial(may_continue, entry[LEASED]), entry[LEASED].grant_id)
+            is False
         ]
 
     try:
@@ -249,7 +289,7 @@ async def stop_withdrawn(
 def hold_lease(
     state: Any, store: Any, turn: GrantTurn, entry: dict[str, Any]
 ) -> "asyncio.Task[None]":
-    """Start the lease of a grant's background turn *turn*, whose live record is
+    """Start the lease of a grant's turn *turn*, whose live record is
     *entry*. The caller cancels the task when the turn ends."""
     task = asyncio.ensure_future(_lease(state, store, turn, entry))
     _hold(task)
@@ -261,6 +301,24 @@ def ended_unverified(kept: dict[str, Any]) -> None:
     that reached its own end before the stop did keeps it."""
     if kept["status"] == "cancelled":
         kept.update(status="incomplete", incomplete_details={"reason": GRANT_UNVERIFIED})
+
+
+#: The error message of a failed turn for a caller that may not read the turn.
+_WITHHELD_ERROR: Final = "the turn failed; its message is not shown to this caller"
+
+
+def withheld(response: dict[str, Any]) -> dict[str, Any]:
+    """*response*, the answer of a call that did its work, for a caller that may not
+    read the turn now: its id and end without the turn's output or the text of its error,
+    whose code stays. A turn that completed reads as unverified, so its empty output is not
+    taken as its whole reply. Every other field is the caller's own request, a count or a
+    fixed word."""
+    shown = {**response, "output": []}
+    if shown["error"] is not None:
+        shown["error"] = {**shown["error"], "message": _WITHHELD_ERROR}
+    if shown["status"] == "completed":
+        shown.update(status="incomplete", incomplete_details={"reason": GRANT_UNVERIFIED})
+    return shown
 
 
 def _write_end(stream: str, conversation_id: str | None, response_id: str, status: str) -> None:

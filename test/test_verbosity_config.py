@@ -718,13 +718,13 @@ class TestVerbosityRoundTrip:
         assert field.metadata["enum"] == ["default", "concise", "answer_only"]
 
     def test_answer_only_round_trips(self, cfg_file):
-        cfg = KiroCrewConfig()
+        cfg = KiroCrewConfig.load()
         cfg.dashboard.verbosity = "answer_only"
         cfg.save()
         assert KiroCrewConfig.load().dashboard.verbosity == "answer_only"
 
     def test_save_load(self, cfg_file):
-        cfg = KiroCrewConfig()
+        cfg = KiroCrewConfig.load()
         cfg.dashboard.verbosity = "concise"
         cfg.save()
         assert json.loads(cfg_file.read_text())["dashboard"]["verbosity"] == "concise"

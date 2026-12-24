@@ -193,6 +193,11 @@ rules are load-bearing. `UNKNOWN` is never permission. And `REVIEW` is a closure
 request read out of the item's prose, which the conductor confirms itself,
 because prose never closes an item.
 
+`CLOSE` needs a merged pull request that claims to close the item, landed on the
+base, and merged after the item's last `reopened` timeline event. A fix that
+merged before the reopen decides nothing, so the item falls through to the
+remaining checks.
+
 Check 6, `forge_claim`, enforces the cross-operator lock live: it reads the
 item's `claimed` / `in-progress` label and its assignees. Either one is a claim,
 and the claim is foreign unless every assignee is the authenticated login; a

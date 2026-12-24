@@ -3236,7 +3236,13 @@ archived instead of being permanently deleted:
 - **Retention**: configurable via `session.archive_retention_days` (default 30
   days; `-1` or `null` disables cleanup so the user manages deletion manually).
   `_cleanup_old_archives()` reads the value from config when called with no
-  explicit `retention_days`, and is rate-limited to once per hour. Session
+  explicit `retention_days`, and is rate-limited to once per hour. While
+  `config.json` or `config.local.json` does not read or parse (a link whose target
+  is gone included), or the load raises, the
+  value reads as `-1` (`config.unparsed.read_as_defaults`): the defaults' 30
+  may stand in for an owner's `-1`, so no expired segment and no crew log is
+  deleted (a deleted chat's staged segments still go), and the first sweep after
+  the file is fixed catches up. Session
   search reads the `rotate` segments, and every search cache is keyed on the
   live file, which retention does not touch, so the sweep deletes segments
   through `history_archive_text.remove_expired_segments`, one chat at a time
@@ -3858,7 +3864,8 @@ spent allowance, such as Kiro's overage limit) or `throttle` (a rate limit),
 environment backoff (`_CONSOLIDATION_BACKOFF_BASE_SECS` doubling, capped at
 `_CONSOLIDATION_BACKOFF_MAX_SECS`, 24 h) and keeps its attempt count, so a quota
 outage of any length abandons nothing; the span is retried once the limit lifts.
-Every other billed failure still counts.
+Every other billed failure still counts, a reply cut at `max_tokens` or
+`max_turn_requests` included: it is a failed attempt, never a parsed answer.
 
 **An abandoned span is announced.** When a failed attempt reaches
 `_CONSOLIDATION_MAX_ATTEMPTS`, the abandon path logs a WARNING, marks the

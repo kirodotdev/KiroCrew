@@ -70,6 +70,7 @@ __all__ = sorted(name for name in set(globals()) | set(_EXPORTS) if not name.sta
 if TYPE_CHECKING:  # every owner-defined name this module forwards, for type checkers
     from kiro_crew.dashboard.handlers.artifacts_parts.artifact_comments import (  # noqa: F401
         _comment_identity,
+        _comments_full,
         _redact_anchor_context,
         api_artifact_comments,
         api_artifact_delete_comment,
@@ -273,6 +274,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.artifact_store.dashboard_package import DASHBOARD_KIND  # noqa: F401
     from kiro_crew.artifact_store.images import IMAGE_NEEDS_PICTURE  # noqa: F401
     from kiro_crew.artifact_store.model import CommentParentNotFoundError  # noqa: F401
+    from kiro_crew.artifact_store.model import CommentsFullError  # noqa: F401
     from kiro_crew.artifact_store_pool import artifact_store_executor  # noqa: F401
     from kiro_crew.artifacts import EXPECT_ABSENT  # noqa: F401
     from kiro_crew.artifacts import MAX_AUTO_WIDGET_ARTIFACTS  # noqa: F401

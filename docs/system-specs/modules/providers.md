@@ -1699,8 +1699,8 @@ its partial answer in place (its pause event read `aborted`, with no tombstone).
 `checkpoint_revert` tombstones in such logs follow `error` turns that never
 answered: Crew rewinds that one prompt before it re-sends
 (`discard_unanswered_prompt`), and everything before it stays. So on a harness
-whose `SessionCapabilities.keeps_history_on_unanswered_failure` is set (KAS and
-kiro-cli), a turn that fails before any model output (no text, no tool call: a
+whose `SessionCapabilities.keeps_history_on_unanswered_failure` is set (KAS,
+kiro-cli and Claude Code), a turn that fails before any model output (no text, no tool call: a
 throttle, a dropped connection, an exception) leaves the earlier acknowledgments
 standing, and its own candidates unacknowledged; a turn that failed after output
 still voids every receipt. Every other harness voids every receipt on any failed
@@ -1717,7 +1717,10 @@ evidence (claude-agent-acp 0.113.0 with Claude Code 2.1.331, and 2.1.323): after
 turn cancelled before the model answered, while it streamed, or while a tool ran,
 the next model request still carried every earlier turn and the cancelled prompt,
 followed by Claude Code's `[Request interrupted by user]` line, or
-`[Request interrupted by user for tool use]` when a tool ran.
+`[Request interrupted by user for tool use]` when a tool ran. A failed request behaves
+the same way: a Bot chat whose credentials expired kept every failed prompt, and
+re-sending the member essentials after each of 115 failures grew its history past
+5 million tokens.
 
 A delivery holds one envelope per slot, each with its own acknowledgment. A turn
 that carries member essentials binds those (`ESSENTIALS_SLOT`, the default). Any
@@ -2098,6 +2101,7 @@ harness can get wrong:
 | `context_usage_pct`, `context_usage_unknown`, `context_window_tokens`, `context_used_tokens` | The context meter. `context_usage_unknown` is what distinguishes "0%" from "not measured". |
 | `session_id`, `cleanup_session`, `cwd` | Session identity and cleanup routing; a wrong `cwd` persists the wrong workspace on resume. |
 | `served_model`, `available_models` | The model actually served, which can differ from the id Crew stored. |
+| `reported_effort` | A bounded effort name from the harness effort option's `currentValue`, or `None` when it reports none. Requested levels, model-id suffixes and a reported `default` are not evidence of an applied level. ACP reads the backend-specific option; the base provider returns `None`. |
 | `maybe_refresh_available_models(catalog_ids)` | Revalidate the advertised snapshot before the model picker narrows the catalog with it. The default returns the current snapshot unchanged; ACP kiro sessions re-probe a suspect snapshot that would hide a row and raise `EntitlementRevalidating` on a deadline miss. `AcpProvider` forwards only when it wraps an `LLMProvider` (the shared-runtime path); on the dedicated `AcpClient` transport it re-probes itself through `AcpClient.refresh_available_models` when a catalog row would drop, rate-limited by `_picker_probe_at` and bounded by the read deadline (raising `EntitlementRevalidating` on a miss). See [model-selection](../common/model-selection.md). |
 | `steer` / `supports_steer` / `last_steer_monotonic` | The steer extension. Non-implementers answer `-32601`, so `supports_steer` must be honest. |
 | `supports_refusal_steer` | Whether a deny notice steered mid-turn reaches the refused turn's model; gates deny-notice steers. Narrower than `supports_steer`. Default `False`. |
@@ -2344,6 +2348,12 @@ owner of its responsibility:
 | `turn_results` | parsing JSON out of model text, and saving a turn to history off the event loop |
 | `turn_stream` | `stream_and_collect` and `stream_and_collect_json` |
 | `background_turns` | `run_bg_oneliner` and `background_turn` |
+
+A turn that ends at `timeout` or `stale_recover` raises in both collectors. One cut at a
+limit (`max_tokens`, `max_turn_requests`) returns its text from `stream_and_collect` and
+`run_bg_oneliner`, and raises the same non-transient `AcpTimeoutError` from
+`stream_and_collect_json` and from `run_bg_oneliner(limits_fail=True)`: a record nested in
+a cut JSON object would otherwise parse as the answer.
 
 While the memory posture is critical, `background_turns` skips helper work:
 `run_bg_oneliner` at `BACKGROUND` start priority and every `background_turn` raise

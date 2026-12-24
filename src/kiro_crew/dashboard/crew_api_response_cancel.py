@@ -19,6 +19,9 @@ What this route serves:
   cancel-acknowledgement budget (``agent.soft_stop_budget_secs``, 10 seconds unless
   set). A turn not kept by then answers ``in_progress``: the stop was sent, and the
   caller reads the turn again.
+* The app's credential is judged again after that wait. One that may not make
+  this call is still told how the turn ended, without the turn's output
+  (``crew_api_response_background.withheld``): the turn is stopped.
 * An id that names no kept or running turn is ``404 not_found``. A turn that is
   not kept (its request or its reply is too large) is one of those, running or
   not.
@@ -51,7 +54,7 @@ from kiro_crew.dashboard.chat_handlers import (
 )
 from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.crew_api_approvals import stop_turn_refusing_its_approvals
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, route_refusal_now
 from kiro_crew.dashboard.crew_api_conversations import caller_of, refused
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _find, _missing, _unreadable, _Unreadable
@@ -108,6 +111,8 @@ async def _cancel(request: web.Request) -> web.Response:
         return _unreadable(request)
     if built is None:
         return _missing(request)
+    if await route_refusal_now(request, ("POST", CANCEL_PATH), expired_ok=True) is not None:
+        built = backgrounds.withheld(built)
     return web.json_response(built)
 
 
@@ -209,7 +214,7 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
     not say which grant ended, so each running turn's grant is asked for again
     (``LocalAuthorization._working_grant``). An installed grant must also be active,
     its App admitted now, and keep a scope the owner approves (:func:`_withdrawn`).
-    Local grants keep the ``works_now`` check unchanged. A background turn whose grant
+    Local grants keep the ``works_now`` check unchanged. A ``POST /v1/responses`` turn whose grant
     works but would not start it now, because the owner took away its Bot, a scope or
     its work folder, is stopped too (``crew_api_response_background.stop_withdrawn``).
     Returns how many turns were running under an ended grant. Background app updates

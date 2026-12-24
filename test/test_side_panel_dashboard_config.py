@@ -35,7 +35,7 @@ def test_defaults_off(field):
 
 @pytest.mark.parametrize("field", FIELDS)
 def test_save_load_round_trip(cfg_file, field):
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     setattr(cfg.dashboard, field, True)
     cfg.save()
 

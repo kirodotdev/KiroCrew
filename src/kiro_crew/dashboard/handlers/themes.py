@@ -40,6 +40,8 @@ from aiohttp import web
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.dashboard.conditional_get import conditional_response, weak_content_etag
 from kiro_crew.dashboard.theme_validate import (
+    _OFFICIAL_THEME_SLUGS,
+    _OFFICIAL_THEMES_DIR,
     _THEME_ASSET_CSP,
     _THEME_ASSET_CT,
     _THEME_CLONE_TIMEOUT_SEC,
@@ -60,6 +62,7 @@ from kiro_crew.dashboard.theme_validate import (
     _strip_to_allowed_vars,
     _theme_asset_descriptor,
     _theme_identity_source,
+    _theme_pack_dir,
     _theme_slug_ascii_part,
     _themes_dir,
     _validate_theme_data,
@@ -90,6 +93,7 @@ from kiro_crew.security import (
     is_sensitive_canonical_path,
     redact_and_truncate,
 )
+from kiro_crew.skills_discovery import _recorded_bytes_match
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.user_json import loads_user_json
 
@@ -128,7 +132,11 @@ def _created_key(theme: dict[str, Any]) -> str:
 
 
 def _list_themes_sync() -> list[dict[str, Any]]:
-    """Blocking enumeration of custom + installed themes (run off-loop)."""
+    """Blocking enumeration of official, custom and installed themes (run off-loop).
+
+    Official packs come first. One the person has their own theme for, under the
+    same slug, is left out, since the slug then names theirs.
+    """
     themes_path = _themes_dir()
     result: list[dict[str, Any]] = []
     if themes_path.is_dir():
@@ -172,7 +180,24 @@ def _list_themes_sync() -> list[dict[str, Any]]:
             )
     # Sort by created_at (oldest first), falling back to name
     result.sort(key=_created_key)
-    return result
+    own_slugs = {row["slug"] for row in result}
+    official: list[dict[str, Any]] = []
+    for slug in _OFFICIAL_THEME_SLUGS:
+        m = _read_listed_theme(_OFFICIAL_THEMES_DIR / slug / _THEME_MANIFEST_NAME, slug)
+        if slug in own_slugs or not isinstance(m, dict):
+            continue
+        official.append(
+            {
+                "slug": slug,
+                "name": m.get("name", slug),
+                "emoji": m.get("emoji", _THEME_DEFAULT_EMOJI),
+                "created_at": "",
+                "source": "installed",
+                "level": m.get("level", 0),
+                "official": True,
+            }
+        )
+    return official + result
 
 
 async def _theme_write_refusal(request: web.Request, operation: str) -> web.Response | None:
@@ -242,7 +267,11 @@ async def api_themes_create(request: web.Request) -> web.Response:
     def _create_locked() -> bool:
         with _theme_install_lock(slug):
             themes_path.mkdir(parents=True, exist_ok=True)
-            if target.exists() or _installed_theme_dir(slug).exists():
+            if (
+                target.exists()
+                or _installed_theme_dir(slug).exists()
+                or slug in _OFFICIAL_THEME_SLUGS
+            ):
                 return False
             _atomic_write_theme_json(
                 target, json.dumps(theme_data, indent=2) + "\n"
@@ -489,8 +518,16 @@ def _read_theme_bytes_nolink(slug: str, target: Path) -> bytes | None:
     safe = _safe_theme_slug(slug)
     if safe is None:  # invalid slug — fail closed (route responds 404)
         return None
-    base = _installed_theme_dir(safe)
-    return safe_read_file_bytes_nolink(str(target), within_root=str(base))
+    base = _theme_pack_dir(safe)
+    # An installer such as uv hard-links package files, and the read refuses a hard
+    # link. An official pack's file is admitted when its bytes are the ones the
+    # installed package recorded.
+    official = base.parent == _OFFICIAL_THEMES_DIR
+    return safe_read_file_bytes_nolink(
+        str(target),
+        within_root=str(base),
+        admit_hardlinked=_recorded_bytes_match if official else None,
+    )
 
 
 def _path_is_at_or_under(path: Path, ancestor: Path) -> bool:
@@ -987,6 +1024,7 @@ async def api_theme_detail(request: web.Request) -> web.Response:
 
     target = _themes_dir() / f"{safe_slug}.json"
     dir_target = _installed_theme_dir(safe_slug)
+    reading = request.method in ("GET", "HEAD")
 
     # One stat pass for the whole handler: ``exists()``/``is_dir()`` are
     # SMB-backed on a UNC data home and can block for as long as the network
@@ -995,11 +1033,12 @@ async def api_theme_detail(request: web.Request) -> web.Response:
     # ride a single executor hop because every method branch consumes the
     # pair as one logical check; the DELETE-dir branch re-checks under the
     # per-slug install lock off-loop.
-    def _stat_targets() -> tuple[bool, bool]:
-        return target.exists(), dir_target.is_dir()
+    def _stat_targets() -> tuple[bool, bool, Path]:
+        pack = _theme_pack_dir(safe_slug) if reading else dir_target
+        return target.exists(), pack.is_dir(), pack
 
     loop = asyncio.get_running_loop()
-    target_exists, dir_is_dir = await loop.run_in_executor(
+    target_exists, dir_is_dir, dir_target = await loop.run_in_executor(
         discovery_executor(), _stat_targets
     )
 
@@ -1038,6 +1077,14 @@ async def api_theme_detail(request: web.Request) -> web.Response:
                     status=500,
                 )
             return web.json_response({"ok": True})
+        if safe_slug in _OFFICIAL_THEME_SLUGS:
+            return web.json_response(
+                {
+                    "error": "this theme comes with Kiro Crew and cannot be deleted",
+                    "code": "theme_official_read_only",
+                },
+                status=400,
+            )
         return web.json_response({"error": "not found"}, status=404)
 
     if request.method == "PUT":

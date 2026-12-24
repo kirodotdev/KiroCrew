@@ -1038,6 +1038,10 @@ async def api_session_agent_stream(request: web.Request) -> web.StreamResponse:
     polls = 20 * 60 // poll_secs
     try:
         for poll in range(polls):
+            # aiohttp does not cancel a handler whose client left, and a quiet poll
+            # writes nothing that could fail, so stop once the connection is gone.
+            if request.transport is None or request.transport.is_closing():
+                break
             chunk = await asyncio.to_thread(tail.read_new)
             # Check if the subagent is done.
             state: DashboardState = request.app["state"]
