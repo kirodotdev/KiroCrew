@@ -19,10 +19,12 @@ from typing import Any
 
 
 def is_user_only(text: str) -> bool:
-    """:func:`kiro_crew.frontmatter.user_only` of a skill file's *text*, BOM or not."""
+    """:func:`kiro_crew.frontmatter.user_only` of a skill file's *text*, read as Crew's catalog
+    reads it: with or without a BOM, and with any line ending."""
     from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter, user_only
+    from kiro_crew.skills_body_reads import _normalize_skill_text
 
-    return user_only(parse_frontmatter(text.removeprefix("\ufeff"), SKILL_LOADER))
+    return user_only(parse_frontmatter(_normalize_skill_text(text), SKILL_LOADER))
 
 
 def _screened(pattern: Path, above: tuple[str, ...] = ()) -> Iterator[tuple[str, str]]:

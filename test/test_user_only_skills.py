@@ -581,6 +581,16 @@ def test_a_full_key_is_not_answered_with_a_skill_that_only_ends_in_it(tmp_path):
     assert found("team/handoff") == found("night-shift") == ["team/handoff"]
 
 
+def test_a_name_that_holds_the_word_skill_is_read_as_typed_first(tmp_path):
+    _create_skill(tmp_path / "skills", "market/sb-1", HELD.format("Skill Builder", FLAG))
+    _create_skill(tmp_path / "skills", "builder", HELD.format("builder", ""))
+    both = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
+
+    found = both.search_skills_report("Skill Builder", limit=1).matches
+
+    assert [r["key"] for r in found] == ["market/sb-1"]
+
+
 @pytest.mark.parametrize(("over", "delivered"), [(0, True), (1, False)])
 def test_a_last_line_of_exactly_one_page_is_delivered(tmp_path, over, delivered):
     page = skills_body_reads.kas_read_capacity("held", skills_body_reads.SKILL_READ_CAPACITY)
@@ -601,15 +611,19 @@ def test_either_of_two_identical_copies_is_found_by_its_key(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_byte_order_mark_does_not_hide_the_field_from_the_repair(
-    monkeypatch, kas_skill_home  # noqa: F811
+@pytest.mark.parametrize(
+    ("mark", "ending"), [(b"\xef\xbb\xbf", b"\n"), (b"", b"\r"), (b"", b"\r\n")]
+)
+async def test_no_encoding_detail_hides_the_field_from_the_repair(
+    monkeypatch, kas_skill_home, mark, ending  # noqa: F811
 ):
     home = kas_skill_home
     _in_catalog(monkeypatch, home)
     home.skill("open")
     home.skill("Held Too", FLAG)
     path = home.skills / "Held Too" / "SKILL.md"
-    path.write_text("\ufeff" + path.read_text(encoding="utf-8"), encoding="utf-8")
+    lines = path.read_text(encoding="utf-8").encode("utf-8").split(b"\n")
+    path.write_bytes(mark + ending.join(lines))
     _kas_agent("mapped", {"tools": ["*"], "resources": [f"skill://{home.skills}/*/SKILL.md"]})
 
     assert kas_offers(home, await home.entry("mapped")) == {"open"}

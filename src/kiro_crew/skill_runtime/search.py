@@ -163,17 +163,20 @@ def _rows_a_search_may_return(query: str, rows: list[dict]) -> list[dict]:
     "skill" aside). A full key names that one skill, as in :func:`resolve_dollar_skills`.
     """
     asked = [word.lstrip("$").casefold() for word in query.split()]
-    # As typed too: a skill's own name may hold the word.
-    spelled = {" ".join(asked), " ".join(w for w in asked if w != "skill")}
-    by_key = any(str(row["key"]).casefold() in spelled for row in rows)
+    # As typed first: a skill's own name may hold the word.
+    for spelled in (" ".join(asked), " ".join(word for word in asked if word != "skill")):
+        for names in (_full_key, _own_names):
+            if any(spelled in names(row) for row in rows):
+                return [r for r in rows if not r.get("user_only") or spelled in names(r)]
+    return [row for row in rows if not row.get("user_only")]
 
-    def named(row: dict) -> bool:
-        key = str(row["key"]).casefold()
-        if by_key:
-            return key in spelled
-        return not spelled.isdisjoint((str(row["name"]).casefold(), key.rsplit("/", 1)[-1]))
 
-    return [row for row in rows if not row.get("user_only") or named(row)]
+def _full_key(row: dict) -> tuple[str, ...]:
+    return (str(row["key"]).casefold(),)
+
+
+def _own_names(row: dict) -> tuple[str, ...]:
+    return (str(row["name"]).casefold(), str(row["key"]).casefold().rsplit("/", 1)[-1])
 
 
 def _exact_read_while_building(
