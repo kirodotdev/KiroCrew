@@ -70,6 +70,7 @@ from kiro_crew.env import (
     _validated_bin_dir,
     append_mcp_path_dirs,
     describe_search_path,
+    fit_child_path,
     mise_data_dir,
     mise_data_dirs,
 )
@@ -1676,8 +1677,12 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # from a non-login shell). Read from the snapshot the config load above just
     # refreshed, and never persisted: see ``env.append_mcp_path_dirs``. Off-loop:
     # validating a ``~user`` entry expands it through a directory-service lookup.
-    env["PATH"] = await host._to_thread_guarding_sandbox(
-        append_mcp_path_dirs, tools.augmented_path(env.get("PATH", ""))
+    inherited = env.get("PATH", "")
+    env["PATH"] = fit_child_path(
+        await host._to_thread_guarding_sandbox(
+            append_mcp_path_dirs, tools.augmented_path(inherited)
+        ),
+        inherited,
     )
     env = await request.env_before_scrub(env, spawned_binary)
     # Whether the child would have had an agent socket before the scrub, read

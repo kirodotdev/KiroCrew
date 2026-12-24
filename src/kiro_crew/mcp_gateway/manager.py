@@ -35,6 +35,7 @@ from kiro_crew.code_fingerprint import code_fingerprint, warm_code_fingerprint
 from kiro_crew.config.paths import config_dir
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.env import (
+    fit_child_path,
     hand_registered_path_dirs,
     mcp_runtime_path,
     pinned_gateway_spec_path,
@@ -940,14 +941,13 @@ class GatewayManager:
         # inherited daemon PATH, not a spec-authored PATH; treating it as the
         # latter would move system entries ahead of managed launcher dirs.
         #
-        # Off the loop, like the other blocking calls in this method: on a cold
-        # cache ``mcp_runtime_path`` calls ``augmented_path``, which globs every
-        # version-manager root for Node bin dirs (``_node_all_bin_dirs``, whose
-        # own docstring calls repeating that glob a GIL-contention risk).
-        # Measured 5ms warm-cache against 35 such dirs, but it is filesystem work
-        # with no ceiling on a slow or remote home, and this method already
-        # offloads a single chmod.
-        env["PATH"] = await asyncio.to_thread(mcp_runtime_path, env.get("PATH", ""))
+        # Off the loop, like the other blocking calls in this method (it offloads even a
+        # single chmod): on a cold cache ``mcp_runtime_path`` calls ``augmented_path``, which
+        # globs every version-manager root for Node bin dirs (``_node_all_bin_dirs``, whose
+        # own docstring calls repeating that glob a GIL-contention risk). Measured 5ms
+        # warm-cache against 35 such dirs, but no ceiling on a slow or remote home.
+        kept = env.get("PATH", "")
+        env["PATH"] = fit_child_path(await asyncio.to_thread(mcp_runtime_path, kept), kept)
         # The agent socket this gateway was started with, for the shared backends
         # the operator named in ssh_auth_sock_consent.json: added after the scrub,
         # under a name the scrub matches, and only with a grant, so without one the

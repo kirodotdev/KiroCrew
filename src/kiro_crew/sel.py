@@ -438,6 +438,7 @@ class SecurityEventLog:
             try:
                 self._flush_with_retry(batch)
             except Exception:
+                self._drop_streak = True
                 logger.warning("SEL writer batch failed for %d events", len(batch), exc_info=True)
             finally:
                 self._decr_pending(len(batch))
@@ -449,7 +450,6 @@ class SecurityEventLog:
         for attempt in range(_WRITE_RETRIES + 1):
             exc = self._flush_batch(batch)
             if exc is None:
-                self._drop_streak = False
                 return
             permanent = isinstance(exc, _MaybeWritten) or exc.errno in _PERMANENT_WRITE_ERRNOS
             if permanent or attempt == _WRITE_RETRIES:
@@ -629,6 +629,8 @@ class SecurityEventLog:
                             if before is None or self._probe_live() != before:
                                 return _MaybeWritten(errno.EIO, str(exc))
                             return exc
+                    # Cleared here so that every route that lands an event ends the streak.
+                    self._drop_streak = False
                     callback = self._forward_callback
         except OSError as exc:
             # The chain lock itself was unavailable: held by another writer while
@@ -853,6 +855,7 @@ class SecurityEventLog:
             # losing one event is survivable, freezing every session's turn
             # and the liveness heartbeat is not (no-blocking-call-on-event-loop).
             # Critical writes never take this branch; they fail closed above.
+            self._drop_streak = True  # until an event lands, this one's direct write included
             if _on_event_loop():
                 logger.warning(
                     "SEL writer enqueue failed on the event loop; "

@@ -627,9 +627,9 @@ class KasGovernanceOffError(AcpRuntimeError):
 def _governance_off_message() -> str:
     return (
         "This chat could not start: Kiro could not read your organization's MCP "
-        "settings for the sign-in on this machine, so the tools this chat needs were "
-        "turned off. If sending again fails the same way, sign out of Kiro and sign in "
-        "again, or ask your organization's admin to check its MCP settings."
+        "settings, so the tools this chat needs were turned off. Check that this "
+        "machine is online and that your Kiro sign-in or API key still works, then send "
+        "again. If it still fails, ask your organization's admin to check its MCP settings."
     )
 
 
