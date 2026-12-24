@@ -161,6 +161,9 @@ class LocalController:
         #: True once this process ran the local Off (:meth:`off`) since it last
         #: read the switch on; cleared then, so the next Off runs it again.
         self._off_fenced = False
+        #: True while an Off this process ran is unsaved (its revoke write
+        #: failed): reconcile retries it and starts no grant until it saves.
+        self._off_owed = False
 
     # -- status -------------------------------------------------------------------
     def status(self) -> list[dict[str, Any]]:
@@ -169,6 +172,8 @@ class LocalController:
             row = grant.public()
             if not grant.active:
                 row["state"] = "revoked"
+            elif self._off_owed:
+                row["state"] = "turned off (not yet saved)"
             elif self._elsewhere:
                 row["state"] = ELSEWHERE_STATE
             elif grant.grant_id in self._unsaved:
@@ -231,6 +236,11 @@ class LocalController:
             # remote its forget; the preview being off is no reason to drop it.
             await self._drain_due_forgets()
             return
+        if self._off_owed:
+            # The switch is on again, but an Off seen here was never saved.
+            async with self._off_reconcile_lock:
+                if self._off_owed:
+                    await self.off()
         self._off_fenced = False
         if self._lock is not None and not await asyncio.to_thread(self._lock.acquire):
             # The other host of this computer's controller runs its connectors.
@@ -313,8 +323,16 @@ class LocalController:
         native dialog still open or an SSH enrollment still running, in this
         process or another, writes no grant. The remote revokes run in the
         background after the stop.
+
+        A failed write still stops every connector, and leaves the Off owed.
         """
-        ended = await asyncio.to_thread(self.store.revoke_all)
+        try:
+            ended = await asyncio.to_thread(self.store.revoke_all)
+        except BaseException:
+            self._off_owed = True
+            await self.stop_all()
+            raise
+        self._off_owed = False
         # Any Off moved the generation; a reconcile reading the same Off need not again.
         self._off_fenced = True
         await self.stop_all()
