@@ -146,8 +146,8 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
     own deadline, so neither a wedged disk nor a saturated default pool can hold the
     exec or exit, and repeating it is a no-op. Called after any pre-exec stops its
     caller runs, since a stop can still write, and before the SEL and ``gateway.log``
-    tails, which a caller ending in ``os._exit`` drains itself, the ``gateway.log`` tail
-    last. *occasion* is as in :func:`run_pre_exec_stops`. Before a restart it first lets a
+    tails, which each caller drains itself, the ``gateway.log`` tail last.
+    *occasion* is as in :func:`run_pre_exec_stops`. Before a restart it first lets a
     Connection's sign-in renewal reach its vault write and admits no other until
     :func:`restart_called_off`; the exit path waits for that itself, inside its shutdown
     budget.

@@ -52,6 +52,7 @@ from kiro_crew.security import (  # noqa: F401 - pinned by test_updates_handlers
     redact_credentials,
     redact_exfiltration_urls,
 )
+from kiro_crew.sel import flush_audit_queue_before_hard_exit
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.updates")
 
@@ -179,7 +180,8 @@ async def _restart_gateway(
     Takes the same pause, drain and fence the gateway's own scheduler takes
     (``restart_admission.admit_restart``) before it touches a session, and
     refuses while work is in flight: a refused restart returns ``False`` with
-    admission reopened and the reason on the update progress stream. ``force``
+    admission reopened and the reason on the update progress stream and in
+    ``state._gateway_restart_refusal``, which only a restart writes. ``force``
     skips only that judgement, for a restart the person confirmed explicitly.
     ``admission_held`` says the caller already took that admission (a committed
     ``restart --when-idle`` answer): it is not asked for again, and it is
@@ -209,19 +211,24 @@ async def _restart_gateway(
     admitted = admission_held
     committed = False
     held_app_updates: Any = None
+    state._gateway_restart_refusal = None
+
+    def refuse(detail: str) -> bool:
+        state._gateway_restart_refusal = detail
+        state.push_update_progress("error", detail)
+        return False
+
     try:
         # Read with no await since the claim and hold above, which the lease grant and
         # the cutover read: the callers that skip the route's own check meet it here.
         overlap = restart_pending.refusal()
         if overlap is not None:
             logger.info("Gateway restart refused: %s", overlap[0])
-            state.push_update_progress("error", overlap[1])
-            return False
+            return refuse(overlap[1])
         state.push_update_progress("restarting", "Restarting server…")
         launcher, exe, refusal = await _resolve_restart_target(resolver)
         if refusal is not None:
-            state.push_update_progress("error", refusal[1])
-            return False
+            return refuse(refusal[1])
         # Unwired only where no orchestrator runs (a bare dashboard state), which
         # has no channel work to cut.
         admit = getattr(state, "_restart_admission", None)
@@ -233,8 +240,7 @@ async def _restart_gateway(
             # stand-in's auto-attribute is not an answer.
             if getattr(admission, "admitted", None) is False:
                 logger.info("Gateway restart refused: %s", admission.reason)
-                state.push_update_progress("error", admission.detail())
-                return False
+                return refuse(admission.detail())
             admitted = getattr(admission, "admitted", None) is True
         # The exec below skips the gateway shutdown's app-update drain. An
         # unattended app update between stopping its app and putting it back
@@ -250,8 +256,7 @@ async def _restart_gateway(
             held_app_updates = app_updates
             if not await app_updates.settle_for_restart(UPDATE_INSTALLER_STOP_SECS):
                 logger.info("Gateway restart refused: an app update is still applying")
-                state.push_update_progress("error", app_updates.RESTART_REFUSED_DETAIL)
-                return False
+                return refuse(app_updates.RESTART_REFUSED_DETAIL)
         # circular import: kiro_crew.dashboard.chat imports from
         # kiro_crew.dashboard.handlers (which re-exports the updates facade), so this
         # must stay inline to avoid an import cycle at module load.
@@ -368,6 +373,10 @@ async def _restart_gateway(
         except Exception:
             logger.debug("Breadcrumb flush before restart failed", exc_info=True)
         await asyncio.sleep(0.5)
+        # The audit events still queued die with the image too. Last but for the
+        # gateway.log tail, which carries the line a failed audit write logs.
+        step("draining the audit queue")
+        await flush_audit_queue_before_hard_exit()
         step("exec")
         # Same point of no return as the orchestrator path: the refusal above
         # removed the reachable failures, but only the kernel can refuse the
@@ -396,6 +405,9 @@ async def _restart_gateway(
             await crash_dump_store.unmark_clean_exit()
             await exit_after_failed_restart_exec(launcher or exe)
         return True
+    except Exception:
+        state._gateway_restart_refusal = "Restart failed — check logs"
+        raise
     finally:
         if admitted and not committed:
             # Refused or cancelled before the point of no return: the gateway
