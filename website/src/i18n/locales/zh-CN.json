@@ -17965,6 +17965,7 @@
         "list_label": "版本",
         "load_failed": "无法加载更新日志。",
         "loading": "正在加载更新日志…",
+        "row_date_line_fix": "{{date}} · {{line}} 的修复版本 · 较新版本为 {{newer}}",
         "row_no_notes": "未撰写更新日志",
         "stale_note": "此列表来自你的构建版本（{{version}}），可能不包含更新的条目。",
         "unavailable": "此构建版本没有可用的更新日志。",

@@ -20132,6 +20132,7 @@
         "newer_title": "Sizinkinden yeni",
         "read_all_notes": "Tüm notları oku",
         "releases_title": "Sürümler",
+        "row_date_line_fix": "{{date}} · {{line}} için düzeltme · {{newer}} daha yeni",
         "row_no_notes": "Not yazılmadı",
         "section_label": "Sürüm notları",
         "show_more_one": "{{count}} tane daha göster",

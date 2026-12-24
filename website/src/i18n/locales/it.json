@@ -18887,6 +18887,7 @@
         "list_label": "Versioni",
         "load_failed": "Non è stato possibile caricare le note di rilascio.",
         "loading": "Caricamento delle release...",
+        "row_date_line_fix": "{{date}} · correzione per la {{line}} · la {{newer}} è più recente",
         "row_no_notes": "Nessuna nota scritta",
         "stale_note": "Questo elenco proviene dalla tua build ({{version}}) e potrebbe non includere voci più recenti.",
         "unavailable": "In questa build non sono disponibili note di rilascio.",

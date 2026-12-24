@@ -8802,6 +8802,7 @@
         "list_label": "Versions",
         "load_failed": "Could not load the release notes.",
         "loading": "Loading releases…",
+        "row_date_line_fix": "{{date}} · fix for {{line}} · {{newer}} is newer",
         "row_no_notes": "No notes written",
         "stale_note": "This list comes from your build ({{version}}) and may not include newer entries.",
         "unavailable": "No release notes are available in this build.",

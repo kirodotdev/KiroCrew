@@ -18887,6 +18887,7 @@
         "list_label": "Versions",
         "load_failed": "Impossible de charger les notes de version.",
         "loading": "Chargement des versions…",
+        "row_date_line_fix": "{{date}} · correctif pour la {{line}} · la {{newer}} est plus récente",
         "row_no_notes": "Aucune note rédigée",
         "stale_note": "Cette liste provient de ton build ({{version}}) et peut ne pas inclure les entrées plus récentes.",
         "unavailable": "Aucune note de version n'est disponible dans ce build.",

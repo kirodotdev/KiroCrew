@@ -18887,6 +18887,7 @@
         "list_label": "Versiones",
         "load_failed": "No se pudieron cargar las notas de la versión.",
         "loading": "Cargando las versiones…",
+        "row_date_line_fix": "{{date}} · corrección para la {{line}} · la {{newer}} es más reciente",
         "row_no_notes": "Sin notas escritas",
         "stale_note": "Esta lista proviene de tu compilación ({{version}}) y puede que no incluya entradas más recientes.",
         "unavailable": "No hay notas de la versión disponibles en esta compilación.",

@@ -18426,6 +18426,7 @@
         "list_label": "Versionen",
         "load_failed": "Die Versionshinweise konnten nicht geladen werden.",
         "loading": "Releases werden geladen…",
+        "row_date_line_fix": "{{date}} · Fehlerbehebung für {{line}} · {{newer}} ist neuer",
         "row_no_notes": "Keine Hinweise vorhanden",
         "stale_note": "Diese Liste stammt aus deinem Build ({{version}}) und enthält möglicherweise keine neueren Einträge.",
         "unavailable": "In diesem Build sind keine Versionshinweise verfügbar.",
