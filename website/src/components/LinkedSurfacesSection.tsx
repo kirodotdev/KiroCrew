@@ -327,6 +327,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
   const conductorElsewhere = async (
     label: string,
     targetKind: 'owner-dm' | 'slack-named' | 'mirror',
+    ownerDmLabel = '',
   ): Promise<{ reason: string; errorKey?: string }> => {
     let freshLinks: SessionLink[] = []
     try {
@@ -352,8 +353,8 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       // A named channel is not made eligible by removing another audience:
       // only a new owner-DM anchor is. Point at the Direct Message row rather
       // than the channel that cannot be linked.
-      const ownerDm = 'Slack · Direct Message'
-      if (origin) {
+      const ownerDm = ownerDmLabel
+      if (origin && ownerDm) {
         return {
           reason: i18nT('components.linkedSurfacesSection.conductor_origin_no_unlink', {
             label: origin.label || channelBrandLabel(origin.channel),
@@ -362,7 +363,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
           errorKey: origin.channel,
         }
       }
-      if (existing) {
+      if (existing && ownerDm) {
         return {
           reason: i18nT('components.linkedSurfacesSection.conductor_unlink_first', {
             label: existing.label || channelBrandLabel(existing.channel),
@@ -464,9 +465,13 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       let reason = failure(e)
       let failureKey = offerKey(target)
       if (code === 'conductor_already_mirrored') {
+        const ownerDmLabel = targets?.find(
+          t => t.channel_type === 'slack' && t.target_id === 'dm',
+        )?.label ?? ''
         const elsewhere = await conductorElsewhere(
           label,
           target.target_id === 'dm' ? 'owner-dm' : 'slack-named',
+          ownerDmLabel,
         )
         reason = elsewhere.reason
         // The refreshed row is keyed by channel. Keep the refusal on that row

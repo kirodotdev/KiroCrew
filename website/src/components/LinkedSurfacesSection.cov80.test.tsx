@@ -654,6 +654,7 @@ describe('LinkedSurfacesSection', () => {
       )
       channelTargets.mockResolvedValue([
         target({ channel_type: 'slack', target_id: 'C-dm', label: 'zzq-slack-dm' }),
+        target({ channel_type: 'slack', target_id: 'dm', label: 'zzq-owner-dm' }),
       ] as never)
       chatSlots.mockResolvedValue([{
         key: SLOT,
@@ -668,7 +669,7 @@ describe('LinkedSurfacesSection', () => {
           label: 'zzq-slack-dm',
           reason: L('conductor_origin_no_unlink', {
             label: 'zzq-origin-dm',
-            target: 'Slack · Direct Message',
+            target: 'zzq-owner-dm',
           }),
         })}`,
       ]))
@@ -677,7 +678,7 @@ describe('LinkedSurfacesSection', () => {
         label: 'zzq-slack-dm',
         reason: L('conductor_origin_no_unlink', {
           label: 'zzq-origin-dm',
-          target: 'Slack · Direct Message',
+          target: 'zzq-owner-dm',
         }),
       }))
       expect(slotOf(store).slack_linked).toBeUndefined()
