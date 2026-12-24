@@ -54,8 +54,12 @@ export const FIELD_LABELS: Record<string, () => string> = {
   hook_block_message: () => i18nT('components.changeCards.field_hook_block_message'),
 }
 
-/** The import rows whose text the crewmate reads every turn: shown whole, line breaks kept. */
-const FULL_TEXT_FIELDS: ReadonlySet<string> = new Set(['rules', 'description', 'import_crons'])
+/** A capabilities card's prompt row: the worker reads this text every turn, so
+ *  the text it replaces sits on its own lines above the new text. */
+const PROMPT_TEXT_FIELD = 'capability_text'
+
+/** The rows whose text a crewmate or its worker reads every turn: shown whole, line breaks kept. */
+const FULL_TEXT_FIELDS: ReadonlySet<string> = new Set(['rules', 'description', 'import_crons', PROMPT_TEXT_FIELD])
 
 /** A workflow card's script: code, shown whole in a scrolling block. */
 const CODE_FIELDS: ReadonlySet<string> = new Set(['workflow_source'])
@@ -450,6 +454,7 @@ export function isAddChange(c: CardChange): boolean {
 
 function ChangeRow({ c }: { c: CardChange }) {
   const showBefore = !isAddChange(c)
+  const fullText = !!c.field && FULL_TEXT_FIELDS.has(c.field) ? ' whitespace-pre-wrap' : ''
   const author = useCardAuthor()
   // The Does row is the proposing bot's own words, so it is labelled as theirs.
   const label = c.field === 'hook_does'
@@ -479,11 +484,11 @@ function ChangeRow({ c }: { c: CardChange }) {
       ) : (c.before !== undefined || c.after !== undefined) && (
         <>
           <span className="inline-flex max-w-full flex-wrap items-baseline gap-x-1.5" data-testid="change-card-value">
-            {showBefore && <span className="text-muted [overflow-wrap:anywhere]">{changeValue(c, c.before)}</span>}
+            {showBefore && <span className={`text-muted [overflow-wrap:anywhere]${fullText}${c.field === PROMPT_TEXT_FIELD ? ' mb-2 w-full' : ''}`}>{changeValue(c, c.before)}</span>}
             {showBefore && <span aria-hidden="true" className="text-muted">→</span>}
             {showBefore && <span className="sr-only">{i18nT('components.changeCards.becomes')}</span>}
             {c.after !== undefined && (
-              <span className={`font-medium [overflow-wrap:anywhere]${c.field && FULL_TEXT_FIELDS.has(c.field) ? ' whitespace-pre-wrap' : ''}`}>
+              <span className={`font-medium [overflow-wrap:anywhere]${fullText}`}>
                 {changeValue(c, c.after)}
               </span>
             )}

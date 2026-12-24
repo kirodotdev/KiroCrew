@@ -226,11 +226,19 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
     # ``risk`` is re-derived rather than compared: a build that reclassifies a
     # setting would otherwise drop every authentic card on it, with its history
     # and Undo, and the record then carries the risk this build derives.
-    if any(
-        not _same(fields[k], rec.get(k))
+    differs = [
+        k
         for k in _DERIVED_KEYS
-        if k != "risk" and (k != "widen" or "widen" in rec)
-    ):
+        if k != "risk" and (k != "widen" or "widen" in rec) and not _same(fields[k], rec.get(k))
+    ]
+    # A capabilities card stored before its rows showed the prompt and model
+    # text has the rows that build made from these same inputs, and nothing
+    # else differs: it keeps its history and Undo, and carries the rows this
+    # build derives, so a card still waiting shows the text before Apply.
+    if differs == ["changes"] and kind == catalog.KIND_CREWMATE_CAPABILITIES:
+        if _same(catalog.legacy_capability_changes(params, context), rec.get("changes")):
+            differs = []
+    if differs:
         return None
     # A goal card stored before its Heartbeat checkbox has ["long_term"] and a
     # snapshot with no ``heartbeat``, so it rebuilds to its own plan and keeps

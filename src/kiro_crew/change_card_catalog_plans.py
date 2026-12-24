@@ -352,6 +352,172 @@ def _launched_servers(draft: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]
     return out
 
 
+#: Bytes of a stored card record a preview cannot count: the reason (500
+#: characters, up to twelve bytes each as JSON), the chat and session keys, and
+#: the record's own ids, times and status fields. A prompt or model row is shown
+#: in what is left of the record (``change_cards_records.CARD_RECORD_MAX``).
+_RECORD_RESERVE = 8 * 1024
+#: ``field`` of a row that shows prompt text: the card draws it with its line
+#: breaks kept. A model name is one line and carries none.
+CAPABILITY_TEXT_FIELD = "capability_text"
+
+
+def _row_cost(row: dict[str, Any]) -> int:
+    """The bytes *row* adds to a stored card record: its JSON and the list separator."""
+    return len(json.dumps(row, default=str)) + 2
+
+
+def _scalar_sets(draft: dict[str, Any], impact: list[dict[str, Any]]) -> dict[str, str]:
+    """The ``prompt`` and ``model`` text a capabilities draft writes, by section.
+
+    Only a ``set`` the impact lists as added or changed: a value that does not
+    move, a ``remove`` and an ``inherit`` write no text this card can quote.
+    """
+    moved = {i.get("section") for i in impact if i.get("change") != "removed"}
+    sets: dict[str, str] = {}
+    for op in draft.get("operations") or []:
+        section, value = op.get("section"), op.get("value")
+        if (
+            section in ("prompt", "model")
+            and op.get("id") == section
+            and op.get("action") == "set"
+            and isinstance(value, str)
+            and section in moved
+        ):
+            sets.setdefault(section, value)
+    return sets
+
+
+def _fitting_value_row(
+    section: str, old: str, show_old: bool, new: str, allowed: int
+) -> dict[str, Any] | None:
+    """The fullest row for the text *section* is set to that costs at most *allowed* bytes.
+
+    In order: the old and the new text; the new text alone; the start of the new
+    text; no text. Whatever is left out is said in the row's label, one short
+    sentence per text, so a row never reads as the whole text when it is not.
+    ``None`` when not even that fits.
+    """
+    text = {"field": CAPABILITY_TEXT_FIELD} if section == "prompt" else {}
+    if old and show_old:
+        row: dict[str, Any] = {"label": section, **text, "before": old, "after": new}
+        if _row_cost(row) <= allowed:
+            return row
+    size = f" ({len(old)} characters)" if show_old else ""
+    notes = [f"Current {section}{size} not shown."] if old else []
+
+    def shown(count: int) -> dict[str, Any]:
+        said = list(notes)
+        if count < len(new):
+            cut = f"New {section} cut after {count} of {len(new)} characters"
+            said.append(f"{cut}; the rest is not shown.")
+        label = f"{section}. {' '.join(said)}" if said else section
+        return {"label": label, **text, "after": new[:count]}
+
+    if _row_cost(shown(len(new))) <= allowed:
+        return shown(len(new))
+    low, high = 0, len(new) - 1
+    while low < high:
+        mid = (low + high + 1) // 2
+        if _row_cost(shown(mid)) <= allowed:
+            low = mid
+        else:
+            high = mid - 1
+    if low > 0:
+        # Between words where a gap is near, so the text does not stop mid-word.
+        near = max(0, low - 80)
+        gap = max(new.rfind(" ", near, low), new.rfind("\n", near, low))
+        row = shown(gap if gap > 0 else low)
+        # A cut can end on text the redactors read as a credential: show none of it.
+        if not guide_catalog.needs_redaction(row["after"]):
+            return row
+    # No room for a sentence: the whole new text beside the old one's length,
+    # when it is that short, else the new text's own length and no text.
+    was = f" (was {len(old)} characters)" if old and show_old else ""
+    row = {"label": f"{section}{was}", "after": new}
+    if _row_cost(row) > allowed and new:
+        row = {"label": f"new {section} not shown: {len(new)} characters"}
+    return row if _row_cost(row) <= allowed else None
+
+
+def _scalar_value_rows(
+    sets: dict[str, str], snapshot: dict[str, Any], impact: list[dict[str, Any]], room: int
+) -> list[dict[str, Any]]:
+    """One row per ``prompt`` or ``model`` in *sets*, with the text Apply writes.
+
+    *room* is the bytes of the card record left for these rows. A row that does
+    not fit shows less (:func:`_fitting_value_row`), down to the row every such
+    card already carried, so no card is refused for showing its text. The
+    shorter text is fitted first: a long prompt does not push a model name off.
+    A current value the redactors would change, or the capability view already
+    masked, is left off and said to be: the proposal did not write it.
+    """
+    current = {
+        r.get("section"): r.get("value")
+        for r in snapshot.get("rows") or []
+        if isinstance(r, dict) and r.get("section") == r.get("id")
+    }
+    plain = {
+        section: _impact_rows([i for i in impact if i.get("section") == section])[0]
+        for section in sets
+    }
+    spare = max(0, room - sum(_row_cost(row) for row in plain.values()))
+    rows: dict[str, dict[str, Any]] = {}
+    for section in sorted(sets, key=lambda s: len(sets[s]) + len(str(current.get(s) or ""))):
+        before = current.get(section)
+        old = before if isinstance(before, str) else ""
+        floor = _row_cost(plain[section])
+        row = _fitting_value_row(
+            section,
+            old,
+            # The capability view hands over a value it masked as this marker.
+            old != "[REDACTED]" and not guide_catalog.needs_redaction(old),
+            _display(sets[section]),
+            floor + spare,
+        )
+        rows[section] = row or plain[section]
+        spare -= max(0, _row_cost(rows[section]) - floor)
+    return [rows[section] for section in sets]
+
+
+def _capability_rows(
+    p: dict[str, Any],
+    gateway: set[str],
+    impact: list[dict[str, Any]],
+    listed: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], bool]:
+    """A capabilities card's section, launch-line and origin rows, and whether it names additions.
+
+    *listed* is the part of *impact* shown as section rows. Named additions read
+    as one plain line each; the raw rows then stay on the card behind its Details.
+    """
+    rows = _impact_rows(listed)
+    for server, spec in _launched_servers(p["draft"]):
+        # A server this card defines runs its launch line in the member's
+        # next session: shown in full, and marked as running code.
+        rows += _server_spec_rows(server, spec)
+    origins = p.get("origins") or {}
+    rows += _mate_catalog.origin_rows(p["draft"], origins, gateway, impact, _display)
+    summary = _mate_catalog.addition_summary(p["draft"], origins, gateway, impact, _display)
+    if summary:
+        # An approval row that widens stays in the main view: a grant (a
+        # whole server's included) is never hidden behind Details.
+        rows = summary + [
+            row if _widening_row(row, impact) else {**row, "detail": True} for row in rows
+        ]
+    return rows, bool(summary)
+
+
+def legacy_capability_changes(p: dict[str, Any], context: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rows a capabilities card carried before it showed prompt and model text.
+
+    Every section as a row of ids, the prompt and the model among them. A card
+    stored with exactly these rows is still a valid record (``rebuild_record``).
+    """
+    impact = context.get("impact") or []
+    return _capability_rows(p, set(context.get("gateway") or ()), impact, impact)[0]
+
+
 def _crewmate_put_body(fields: dict[str, Any], expected: dict[str, Any]) -> dict[str, Any]:
     """The crewmate update route's body for ``fields``, armed against a newer permission.
 
@@ -816,25 +982,13 @@ def build_preview(
             out["title"] = f"Change what “{label}”’s worker can use"
         else:
             out["title"] = f"Change tools for “{label}”"
-        out["changes"] = _impact_rows(impact)
+        # A prompt or model this card sets is shown as its text, not as a row id.
+        sets = _scalar_sets(p["draft"], impact)
         launched = _launched_servers(p["draft"])
-        for server, spec in launched:
-            # A server this card defines runs its launch line in the member's
-            # next session: shown in full, and marked as running code.
-            out["changes"] += _server_spec_rows(server, spec)
-        origins = p.get("origins") or {}
         gateway = set(context.get("gateway") or ())
-        out["changes"] += _mate_catalog.origin_rows(p["draft"], origins, gateway, impact, _display)
-        # Named additions read as one plain line each; the raw rows (sections,
-        # launch lines, origins) stay on the card behind its Details.
-        summary = _mate_catalog.addition_summary(p["draft"], origins, gateway, impact, _display)
-        if summary:
-            # An approval row that widens stays in the main view: a grant (a
-            # whole server's included) is never hidden behind Details.
-            out["changes"] = summary + [
-                row if _widening_row(row, impact) else {**row, "detail": True}
-                for row in out["changes"]
-            ]
+        out["changes"], named = _capability_rows(
+            p, gateway, impact, [i for i in impact if i.get("section") not in sets]
+        )
         out["scope"] = {"members": [label], "count": 1, "only_this_member": True}
         # An auto-approval this draft grants widens what the member runs without
         # asking, and a launch line runs third-party code. Both can be true at
@@ -849,7 +1003,7 @@ def build_preview(
         # Named additions that are all servers this gateway already runs bring
         # no new outside code, so only the third-party warning goes. An approval
         # the draft widens keeps its acknowledgement, whatever the server.
-        known_code = bool(summary) and _mate_catalog.only_gateway_servers(p["draft"], gateway)
+        known_code = named and _mate_catalog.only_gateway_servers(p["draft"], gateway)
         if known_code:
             launched = []
         out["widen"] = approval_expanded
@@ -860,6 +1014,14 @@ def build_preview(
         elif all(i.get("change") == "removed" for i in impact):
             out["risk"] = RISK_TIGHTEN
         out["apply"] = _capability_plan(p["member"], revision, p["draft"])
+        if sets:
+            from kiro_crew.dashboard.change_cards_records import CARD_RECORD_MAX
+
+            # The text Apply writes is read before it is approved: first on the
+            # card, never behind Details, and sized to what the record has left.
+            kept = {"params": p, "before": snapshot, "context": context, **out}
+            room = CARD_RECORD_MAX - _RECORD_RESERVE - len(json.dumps(kept, default=str))
+            out["changes"] = _scalar_value_rows(sets, snapshot, impact, room) + out["changes"]
     elif kind == KIND_TEMPLATE_UPDATE:
         if not snapshot.get("exists"):
             raise _fail("not_found", f"no template named '{p['template']}'")
