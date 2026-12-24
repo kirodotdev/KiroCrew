@@ -91,8 +91,6 @@ def test_tree_edge_cache_follows_the_newest_nonempty_segment():
 
 
 def test_a_rolled_units_page_reads_and_listing_row_skip_its_earlier_segments(monkeypatch):
-    from kiro_crew.crew_log import store_handle
-
     monkeypatch.setattr(checkpoint, "MIN_ADVANCE_ENTRIES", 1)
     handle = _log("s-rolled")
     _opened(handle)
@@ -103,14 +101,14 @@ def test_a_rolled_units_page_reads_and_listing_row_skip_its_earlier_segments(mon
     read._listed_row("s-rolled", with_type_counts=False)  # leaves a savepoint
 
     decoded: list[str] = []
-    framer = store_handle._iter_entries_located
+    framer = store._iter_entries_located
 
     def spy(path, *args, **kwargs):
         for item in framer(path, *args, **kwargs):
             decoded.append(path.name)
             yield item
 
-    monkeypatch.setattr(store_handle, "_iter_entries_located", spy)
+    monkeypatch.setattr(store, "_iter_entries_located", spy)
     last = handle.last_seq
     reads = {
         "get": lambda: handle.get(last - 2),
@@ -173,17 +171,15 @@ def test_a_missing_middle_segment_is_refused_by_the_tail_and_seeked_reads(monkey
 
 
 def test_a_prefiltered_walk_of_a_rolled_unit_still_decodes_only_matches(monkeypatch):
-    from kiro_crew.crew_log import store_handle
-
     handle = _rolled(monkeypatch)
     decoded: list[str] = []
-    framer = store_handle._iter_entries_located
+    framer = store._iter_entries_located
 
     def spy(path, *args, **kwargs):
         for item in framer(path, *args, **kwargs):
             decoded.append(item[0].type)
             yield item
 
-    monkeypatch.setattr(store_handle, "_iter_entries_located", spy)
+    monkeypatch.setattr(store, "_iter_entries_located", spy)
     found = list(handle.iter_from(1, strict_seq=False, contains=b'"turn/started"'))
     assert found and set(decoded) == {"turn/started"} and len(decoded) < handle.last_seq

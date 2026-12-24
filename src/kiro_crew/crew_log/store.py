@@ -71,7 +71,7 @@ from kiro_crew.crew_log.store_cuts import (  # noqa: F401
     _write_cuts,
     read_cuts,
 )
-from kiro_crew.crew_log.store_handle import CrewLog, _readable_segments  # noqa: F401
+from kiro_crew.crew_log.store_handle import CrewLog, _check_gap, _readable_segments  # noqa: F401
 from kiro_crew.crew_log.store_paths import (  # noqa: F401
     _LOCK_FILE,
     _ROOT_DIR,
