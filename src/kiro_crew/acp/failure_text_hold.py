@@ -173,7 +173,8 @@ async def hold_read_receipts(
     what is held here. One that was read is passed on that second time too, for
     :func:`hold_failure_text` to do the same.
 
-    A dropped receipt's steer counts as a waiting message (``workflow_steer.note_unrun``).
+    A dropped receipt's steer counts as a waiting message (``workflow_steer.note_unrun``),
+    and so does one still held when the reader is cancelled or closed.
 
     Claude's output is an event :func:`_is_claudes_own` names, or a tool call
     ``ClaudeSteerRuns`` counts as Claude's own. Any other event lets the text out and
@@ -189,12 +190,13 @@ async def hold_read_receipts(
                 receipt = event.kind == EVENT_STEER_CONSUMED and bool(event.message_id)
                 read = runs.verdict(event) if receipt else None
                 if read is not None:
-                    for earlier in held:
+                    while held:
+                        earlier = held.pop(0)
                         if runs.verdict(earlier) is False:
                             workflow_steer.note_unrun(reader)
                         else:
                             yield earlier
-                    held, text_out = [], False
+                    text_out = False
                     if read:
                         yield event
                     continue
@@ -218,20 +220,26 @@ async def hold_read_receipts(
                 ):
                     held.append(event)
                     continue
-                released, held, text_out = held, [], False
-                for earlier in released:
-                    yield earlier
+                while held:
+                    yield held.pop(0)
+                text_out = False
                 if receipt:
                     held.append(event)
                     seen = runs.own_output
                     continue
                 yield event
         except Exception:
-            for earlier in held:
+            while held:
+                earlier = held.pop(0)
                 if earlier.kind != EVENT_STEER_CONSUMED or runs.verdict(earlier):
                     yield earlier
                 else:
                     workflow_steer.note_unrun(reader)
             raise
-    for earlier in held:
-        yield earlier
+        else:
+            while held:
+                yield held.pop(0)
+        finally:
+            # Left only when the reader was cancelled or closed: the caller queues the steer.
+            if any(earlier.kind == EVENT_STEER_CONSUMED for earlier in held):
+                workflow_steer.note_unrun(reader)

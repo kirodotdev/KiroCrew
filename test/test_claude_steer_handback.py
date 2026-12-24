@@ -282,6 +282,28 @@ async def test_a_failed_requests_text_does_not_hide_the_tool_before_it(tmp_path:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sender", ["person", "peer"])
+async def test_a_steer_whose_receipt_is_held_at_a_cancel_waits(tmp_path: Any, sender: str):
+    """Only the first text behind the hand-off was read: a turn that a Workflow's agents
+    start next has to end for the queued message."""
+    async with _Tasks() as spawned:
+        chat = _Chat(tmp_path)
+        turn = await _start(chat.client, spawned)
+        await chat.steer(sender, "first")
+        chat.wire.answer(PROMPT_ID)
+        chat.wire.put(_text("On it", "msg-1"))
+        await _read_all(chat.wire)
+        turn.task.cancel()
+        await asyncio.wait([turn.task], timeout=default_timeout())
+        assert turn.task.cancelled()
+        assert chat.client._raw_sdk.agent_calls.steer.asked_at is not None
+        chat.tear_down(turn)
+        assert turn.consumed() == []
+        assert chat.queued() == ([("first", True)] if sender == "person" else [])
+        assert len(chat.notices()) == (sender == "peer")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["person", "peer"])
 @pytest.mark.parametrize("own_end", ["error", "refusal", "max_turn_requests"])
 async def test_a_tool_called_while_a_failed_turn_reads_its_steers_is_not_missed(
     tmp_path: Any, own_end: str, sender: str
