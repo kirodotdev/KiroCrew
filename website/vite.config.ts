@@ -31,6 +31,7 @@ import { atomicPublishPlugin } from './scripts/publish-dist.mjs'
 import { firstLoadGroups } from './scripts/lib/firstLoadGroup.mjs'
 import { uiAutoStampPlugin } from './scripts/lib/ui-auto-stamp.mjs'
 import { lucideDeepImportsPlugin } from './scripts/lib/lucideDeepImports.mjs'
+import { workerNoDomEntriesDevPlugin, workerNoDomEntriesPlugin } from './scripts/lib/workerNoDomEntries.mjs'
 import { enCatalogSplitPlugin } from './scripts/lib/enCatalogSplit.mjs'
 import { CONTEXT_SINGLETON_DEDUPE } from './vite.shared'
 import { REACT_COMPILER_OPTIONS, reactCompilerIdFilter } from './react-compiler.config.mjs'
@@ -815,10 +816,12 @@ export default defineConfig({
       root: fileURLToPath(new URL('.', import.meta.url)),
       disabled: Boolean(process.env.KIROCREW_EDITION_DIR) && process.env.KIROCREW_ALLOW_EDITION === '1',
     }),
-    cosmosRoundedMarksPlugin(), cosmosGraphActivityPlugin(), tokenProxyPlugin(), appImportMapPlugin(), stripHtmlCommentsPlugin(), opaqueOriginShimAssetPlugin(fileURLToPath(new URL('./src/lib/opaqueOriginShim.ts', import.meta.url))), vendorRuntimePlugin(), excalidrawFontsPlugin(), swVersionPlugin(), buildIdPlugin(), editionExtensionPlugin(), editionLanguagesPlugin(), tailwindcss(), compileHintsPlugin(), bundleReportPlugin(), appWindowUrls(), precompressPlugin(), atomicPublishPlugin()],
+    cosmosRoundedMarksPlugin(), cosmosGraphActivityPlugin(), tokenProxyPlugin(), appImportMapPlugin(), stripHtmlCommentsPlugin(), opaqueOriginShimAssetPlugin(fileURLToPath(new URL('./src/lib/opaqueOriginShim.ts', import.meta.url))), vendorRuntimePlugin(), excalidrawFontsPlugin(), swVersionPlugin(), buildIdPlugin(), editionExtensionPlugin(), editionLanguagesPlugin(), workerNoDomEntriesDevPlugin({ root: __dirname }), tailwindcss(), compileHintsPlugin(), bundleReportPlugin(), appWindowUrls(), precompressPlugin(), atomicPublishPlugin()],
   // Worker bundles do not inherit `plugins`; the hljs worker needs the edition
-  // languages module (see editionLanguagesPlugin).
-  worker: { plugins: () => [editionLanguagesPlugin()] },
+  // languages module (see editionLanguagesPlugin), and every worker needs the
+  // DOM-free package entries (a worker has no `document`; see
+  // scripts/lib/workerNoDomEntries.mjs).
+  worker: { plugins: () => [editionLanguagesPlugin(), workerNoDomEntriesPlugin({ root: __dirname })] },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
