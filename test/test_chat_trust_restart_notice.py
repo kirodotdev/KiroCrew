@@ -902,20 +902,30 @@ def _two_trusted() -> dict:
 @pytest.fixture
 def slow_removal(monkeypatch: pytest.MonkeyPatch):
     """The first removal of the chats record waits for ``go``, as on a stalled disk."""
-    held = SimpleNamespace(begun=threading.Event(), go=threading.Event(), thread=None)
+    held = SimpleNamespace(
+        begun=threading.Event(), go=threading.Event(), done=threading.Event(), thread=None
+    )
     real = kept_grants.remove_record
 
     def _remove(name, *args, **kwargs):
-        if name == kept_grants.CHATS_RECORD and held.thread is None:
-            held.thread = threading.current_thread()
-            held.begun.set()
+        if name != kept_grants.CHATS_RECORD or held.thread is not None:
+            return real(name, *args, **kwargs)
+        held.thread = threading.current_thread()
+        held.begun.set()
+        try:
             if held.thread is not threading.main_thread():
                 assert held.go.wait(30)
-        return real(name, *args, **kwargs)
+            return real(name, *args, **kwargs)
+        finally:
+            held.done.set()
 
     monkeypatch.setattr(kept_grants, "remove_record", _remove)
     yield held
     held.go.set()
+    # A removal still held when the test failed resolves the data home when it runs: it
+    # must end here, before this home is undone, or it removes the next test's record.
+    if held.begun.is_set():
+        assert held.done.wait(30), "the held removal never ended"
 
 
 class TestARemovalThatIsSlowOrFails:
