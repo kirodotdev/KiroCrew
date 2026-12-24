@@ -76,8 +76,9 @@ def held_listing() -> "Iterator[dict[str, tuple[str, ...]]]":
     (``omit_disproved``): no reader lists it under any slot, so no decision held here can
     rest on it, and one such stray must not refuse every slot's hand-over and carry for
     as long as it exists. A child whose header could not be read is still refused. Every
-    holder only decides whether a write or a carry goes ahead; nothing it lists is removed
-    on its word (retention reads its own listing, ``retention_joins``).
+    holder only decides whether a write, a carry or a chat's delete goes ahead; nothing it
+    lists is removed on its word (retention, ``retention_joins``, and the delete's removal,
+    ``slot_teardown``, each read a listing of their own).
     """
     token = _HELD_LISTING.set(None)
     try:
