@@ -1206,6 +1206,24 @@ def test_an_apps_saved_transcript_after_a_rotation_returns_every_row(tmp_path, m
     assert len(rows) == 500
 
 
+def test_a_retried_send_finds_its_message_after_a_rotation(tmp_path, monkeypatch):
+    """The Crew API answers a retry from the saved chat, whose rows a rotation may archive."""
+    from types import SimpleNamespace
+
+    import kiro_crew.history as history
+    from kiro_crew.dashboard import crew_api_chat_send
+
+    sent, never_sent = f"msg_{1:032x}", f"msg_{2:032x}"
+    first = json.dumps({"role": "user", "content": "hi", "meta": {"sendId": sent}}) + "\n"
+    log, path = _transcript(tmp_path, {"created_at": "x"}, [first, *_rows(500)])
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, "chat") > 0
+    assert sent not in path.read_text(encoding="utf-8")
+    state = SimpleNamespace(conversation_log=log)
+    assert crew_api_chat_send._in_file(state, "chat", sent)
+    assert not crew_api_chat_send._in_file(state, "chat", never_sent)
+
+
 def test_a_resume_of_a_chained_chat_does_not_trust_one_members_generation():
     """The archive count comes from the first member, so a later member's generation is no proof."""
     from kiro_crew.dashboard import archived_prefix
