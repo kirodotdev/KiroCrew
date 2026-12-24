@@ -556,8 +556,8 @@ def test_a_usable_send_id_rides_the_user_row_as_sent(runner):
 
 @pytest.mark.parametrize(
     "send_id",
-    ["bad/id", "", "x" * 129, 7, github_classic(seed=161)],
-    ids=["shape", "empty", "too-long", "not-text", "credential"],
+    ["bad/id", "", "x" * 129, 7, github_classic(seed=161), "msg_" + "0" * 32],
+    ids=["shape", "empty", "too-long", "not-text", "credential", "crew-api"],
 )
 def test_an_unusable_send_id_is_dropped_by_the_dashboards_own_check(runner, send_id):
     """Persisted and pushed unredacted, so it is kept as sent or not at all."""
@@ -585,12 +585,15 @@ def test_a_queued_message_drops_an_unusable_send_id_too(monkeypatch):
         busy = asyncio.get_running_loop().create_future()
         slot.task = busy  # type: ignore[assignment]
         assert _sdk().send(state, slot, "later", meta={"sendId": secret}) is None
+        crew_api = {"sendId": "msg_" + "0" * 32, "sendIds": ["msg_" + "1" * 32]}
+        assert _sdk().send(state, slot, "later", meta=crew_api) is None
         busy.cancel()
 
     _run(_go())
-    ((message, meta, _origin),) = slot.queued
-    assert message == "later" and "sendId" not in meta
-    assert all(secret not in str(value) for value in meta.values())
+    assert [message for message, _meta, _origin in slot.queued] == ["later", "later"]
+    for _message, meta, _origin in slot.queued:
+        assert "sendId" not in meta and not meta.get("sendIds")
+        assert all(secret not in str(value) for value in meta.values())
 
 
 def test_a_restored_note_hold_is_delivered_above_the_user_row(runner, monkeypatch):

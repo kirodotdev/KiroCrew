@@ -11459,6 +11459,7 @@
       "sessionSummary": {
         "empty_body": "El resumen se escribe cuando termina un turno. Envía un mensaje para obtener uno de esta sesión.",
         "empty_generate_body": "Esta sesión aún no se ha resumido.",
+        "empty_private": "Los chats de incógnito y temporales no se resumen.",
         "empty_title": "Aún no hay resumen",
         "empty_too_few": "Envía un par de mensajes primero — aquí no hay suficiente para resumir.",
         "failed": "Inténtalo de nuevo o recarga la página si sigue fallando.",
@@ -18454,6 +18455,9 @@
         "command_bar": "Usar la Command Bar",
         "command_bar_desc": "Cmd+K o Ctrl+K abre la Command Bar para ir a una app, un ajuste o una sesión. Desactivado, abre la paleta de búsqueda.",
         "command_bar_save_failed": "No se pudo guardar el ajuste de la Command Bar.",
+        "focus_mode_default": "Empezar en modo de concentración",
+        "focus_mode_default_desc": "Oculta la barra superior y la barra de navegación hasta que el puntero llega al borde de la ventana. El botón Modo de concentración de la barra superior las recupera hasta la siguiente recarga. Se aplica desde la próxima carga. No en un teléfono ni en una pantalla táctil.",
+        "focus_mode_default_save_failed": "No se pudo guardar el ajuste Empezar en modo de concentración.",
         "task_runner": "Mostrar Task Runner",
         "task_runner_hint": "Desactivado oculta Task Runner y detiene las nuevas ejecuciones. Se conservan los planes, las ejecuciones pasadas y las que están en curso.",
         "task_runner_save_failed": "No se pudo guardar el ajuste de Task Runner. Inténtalo de nuevo.",

@@ -12096,6 +12096,7 @@
       "sessionSummary": {
         "empty_body": "Özet, bir tur bittiğinde yazılır. Bu oturumun özetini almak için bir mesaj gönderin.",
         "empty_generate_body": "Bu oturum henüz özetlenmedi.",
+        "empty_private": "Gizli ve geçici sohbetler özetlenmez.",
         "empty_title": "Henüz özet yok",
         "empty_too_few": "Önce birkaç mesaj gönderin — burada özetlenecek kadar içerik yok.",
         "failed": "Yeniden deneyin; sorun sürerse sayfayı yeniden yükleyin.",
@@ -19481,6 +19482,9 @@
         "command_bar": "Komut Çubuğu'nu kullan",
         "command_bar_desc": "Cmd+K veya Ctrl+K, bir uygulamaya, ayara veya oturuma atlamak için Komut Çubuğu'nu açar. Kapalıyken arama paletini açar.",
         "command_bar_save_failed": "Komut Çubuğu ayarı kaydedilemedi.",
+        "focus_mode_default": "Odak modunda başlat",
+        "focus_mode_default_desc": "İşaretçi pencerenin kenarına gelene kadar üst çubuğu ve gezinme rayını gizler. Üst çubuktaki Odak modu düğmesi, bir sonraki yeniden yüklemeye kadar onları geri getirir. Bir sonraki yüklemeden itibaren geçerlidir. Telefonda veya dokunmatik ekranda geçerli değildir.",
+        "focus_mode_default_save_failed": "Odak modunda başlat ayarı kaydedilemedi.",
         "config_load_failed": "Kayıtlı görünüm ayarları yüklenemedi. Yüklenene kadar kabuk, son oturumlar ve komut tamamlama ayarları kullanılamaz.",
         "content_text_size_tip": "Görünüm menüsündeki İçerik Metin Boyutu; sayfalardaki, panellerdeki ve Ayarlar'daki metni ölçeklendirir. Menüler ve araç çubukları etkilenmez. Mesaj metni Sohbet ayarlarındaki Mesaj Yazı Tipi Boyutu'na, terminal ise kendi ayarına uyar.",
         "contrast": "Karşıtlık",

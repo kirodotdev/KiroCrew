@@ -28,6 +28,7 @@ from kiro_crew.dashboard.recovery_replays import (
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
 from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 from kiro_crew.dashboard.state import row_mid
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.hooks import HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.metrics.feature_usage import record_approval_mode_turn, record_context_composition
@@ -993,7 +994,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # cancelled. Synchronous, beside the stop gate, before the stream
     # registers the turn. Stops are already covered by _stop_pressed above.
     if _is_refusal_retry_turn and (
-        bool(getattr(slot, "_pending_steers", None)) or _has_user_queued_followup(slot)
+        bool(person_pending_steers(slot)) or _has_user_queued_followup(slot)
     ):
         replays_of(slot).disarm(ReplayFamily.CONTENT_FILTER)
         slot.append(
@@ -1190,7 +1191,13 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     from kiro_crew.dashboard import crew_api_chat_list_events, crew_api_chat_stream
 
     # The live turn stream's record first, so a reader told of the start finds it.
-    crew_api_chat_stream.open_turn(turn.state, slot, _crew_log_turn_no, _turn_start_mid or "")
+    crew_api_chat_stream.open_turn(
+        turn.state,
+        slot,
+        _crew_log_turn_no,
+        _turn_start_mid or "",
+        crew_api_chat_stream.sent_ids(turn),
+    )
     crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
     # And the chat's own stream's ``turn.started``, when a caller opened it.
     from kiro_crew.dashboard import crew_api_chat_events

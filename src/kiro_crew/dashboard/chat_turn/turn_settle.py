@@ -39,6 +39,7 @@ from kiro_crew.dashboard.chat_utils import (
     tool_calls_are_read_only_preparation,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.llm_helpers import provider_active_model
 from kiro_crew.messaging.empty_turn_copy import EMPTY_TURN_NOTICE, EMPTY_TURN_NOTICE_AFTER_WORK
 from kiro_crew.security import redact
@@ -332,7 +333,7 @@ def _settle_provider_budget_banner(turn: _ChatTurn) -> None:
         and not _should_suppress_requeue(slot)
         and not _stop_pressed(turn)
         and not _has_user_queued_followup(slot)
-        and not getattr(slot, "_pending_steers", None)
+        and not person_pending_steers(slot)
         and not slot._posttoken_retry_used
     )
     if _can_recover_budget_banner:
@@ -691,7 +692,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         # channel surface is seen here too.
         stop_generation_unchanged=not _stop_pressed(turn),
         queue_empty=not _has_user_queued_followup(slot),
-        no_pending_steers=(not getattr(slot, "_pending_steers", None)),
+        no_pending_steers=not person_pending_steers(slot),
     ):
         slot._compaction_continue_retries += 1
         logger.info(
@@ -852,7 +853,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
             and not _should_suppress_requeue(slot)
             and not _stop_pressed(turn)
             and not _has_user_queued_followup(slot)
-            and not getattr(slot, "_pending_steers", None)
+            and not person_pending_steers(slot)
             and _keeps_its_conversation(turn)
             and _empty_auto_continue_enabled()
         ):
