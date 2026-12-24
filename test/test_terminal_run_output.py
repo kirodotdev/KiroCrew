@@ -1061,8 +1061,9 @@ def test_closing_a_tab_keeps_whether_its_prompt_was_back(monkeypatch, front):
 
     proc = SimpleNamespace(pid=1, returncode=None, wait=ended)
     sess = terminal_session._TerminalSession(
-        session_id="t1", master_fd=-1
-    )  # wokeignore:rule=master
+        session_id="t1",
+        master_fd=-1,  # wokeignore:rule=master
+    )
     sess.proc, sess.run_output_accepted, sess.run_editor_reading = proc, True, True
     monkeypatch.setattr(terminal_session, "shell_in_front", lambda _sess: front)
     monkeypatch.setattr(terminal_lifecycle.platform_compat, "kill_process_tree_async", ended)
