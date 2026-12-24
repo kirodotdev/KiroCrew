@@ -3153,6 +3153,8 @@
       "composer_action_footer": "{{app}} は下書きを見られません。テキストはそのまま挿入され、送信するかどうかはあなたが決めます。",
       "appSpotLabel": "{{app}} のコントロール",
       "approval_status_approved": "承認済み",
+      "approval_status_allowed_once": "1 回のみ許可済み",
+      "receipt_asks_again": "次回も {{productName}} が確認します",
       "approval_status_rejected": "却下済み",
       "approval_kind_shell": "シェルコマンド",
       "approval_kind_mcp": "MCP ツール · {{server}}",

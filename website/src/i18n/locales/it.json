@@ -3277,6 +3277,8 @@
       "composer_action_footer": "{{app}} non vede la tua bozza. Il suo testo viene inserito così com'è e sei tu a decidere se inviarlo.",
       "appSpotLabel": "Controlli di {{app}}",
       "approval_status_approved": "Approvato",
+      "approval_status_allowed_once": "Consentito una volta",
+      "receipt_asks_again": "{{productName}} chiederà di nuovo la prossima volta",
       "approval_status_rejected": "Rifiutato",
       "approval_kind_shell": "Comando shell",
       "approval_kind_mcp": "Strumento MCP · {{server}}",

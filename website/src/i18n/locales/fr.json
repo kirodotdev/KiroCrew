@@ -3277,6 +3277,8 @@
       "composer_action_footer": "{{app}} ne voit pas ton brouillon. Son texte est inséré tel quel, et c'est toi qui choisis de l'envoyer.",
       "appSpotLabel": "Commandes de {{app}}",
       "approval_status_approved": "Approuvé",
+      "approval_status_allowed_once": "Autorisé une fois",
+      "receipt_asks_again": "{{productName}} redemandera la prochaine fois",
       "approval_status_rejected": "Refusé",
       "approval_kind_shell": "Commande shell",
       "approval_kind_mcp": "Outil MCP · {{server}}",

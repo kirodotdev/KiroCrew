@@ -16,7 +16,7 @@ import { safeSetItem } from '../../utils/safeStorage'
 import { showInvisible } from '../../utils/invisibleText'
 import { approvalBtnClass, approvalPrimaryBtnClass, type useToolApproval } from './approval'
 import { RaisedBy } from './TypingLockBanner'
-import { Glass } from '../Glass'
+import { ComposerNotice } from './ComposerNotice'
 import { Btn } from '../ui'
 import { AskedBySubagent, ApprovalSpawnReason, ApprovalSubagentTask } from './ApprovalSubagent'
 import { SoftConfirmActions, SoftConfirmWarning } from './SoftConfirmCard'
@@ -27,18 +27,20 @@ import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../../pages/chat/composerDockMe
    receipt that replaces it once a decision made here lands. `useToolApproval`
    (./approval) owns the state and the decision; this file only draws it. */
 
-type ApprovalState = 'waiting' | 'approved' | 'rejected'
+type ApprovalState = 'waiting' | 'approved' | 'allowed_once' | 'rejected'
 
 const STATUS_LABEL_KEY: Record<ApprovalState, string> = {
   // The same words, for the same state, as the transcript's own tool row.
   waiting: 'pages.chat.toolDetails.waiting_for_approval',
   approved: 'components.chatInput.approval_status_approved',
+  allowed_once: 'components.chatInput.approval_status_allowed_once',
   rejected: 'components.chatInput.approval_status_rejected',
 }
 
 const STATUS_CLASS: Record<ApprovalState, string> = {
   waiting: 'bg-[color-mix(in_srgb,var(--warn)_22%,transparent)] text-warn-text',
   approved: 'bg-ok-subtle text-ok-text',
+  allowed_once: 'bg-ok-subtle text-ok-text',
   rejected: 'bg-[color-mix(in_srgb,var(--text)_10%,transparent)] text-muted',
 }
 
@@ -121,18 +123,17 @@ export function ApprovalStatusPill({ state, layoutId }: { state: ApprovalState; 
 /** What a decision made in this tab did: the verdict as the card's own pill,
  *  then one line on what was granted and when it ends. */
 /** `request`: the answered request's key, so the receipt's pill shares a
- *  layout id with that request's card pill and no other. */
-export function ApprovalReceipt({ kind, slot, request, children }: { kind: 'granted' | 'rejected'; slot: string | null; request: string; children: ReactNode }) {
+ *  layout id with that request's card pill and no other. After Allow once the
+ *  pill already says what was done, so the line says only what comes next. */
+export function ApprovalReceipt({ kind, slot, request, children }: { kind: 'granted' | 'allowed_once' | 'rejected'; slot: string | null; request: string; children: ReactNode }) {
   const reduced = useReducedMotion()
   return (
-    // On a thick pane of its own, as every notice row above the composer is:
-    // the composer's pane it sits in is the thin step, so a bare row lets the
-    // transcript show through.
-    <motion.div {...settleMotion(reduced)} role="status" data-testid="approval-receipt" className="m-1.5">
-      <Glass variant="chip" thickness="thick" radius={8} className="flex items-center gap-2 flex-wrap px-4 py-2">
-        <ApprovalStatusPill state={kind === 'granted' ? 'approved' : 'rejected'} layoutId={approvalPillLayoutId(slot, request)} />
-        <span className={`min-w-0 text-muted text-[13px] ${COMMAND_WRAP}`}>{children}</span>
-      </Glass>
+    <motion.div {...settleMotion(reduced)} role="status" data-testid="approval-receipt">
+      <ComposerNotice className="flex-wrap">
+        <ApprovalStatusPill state={kind === 'granted' ? 'approved' : kind} layoutId={approvalPillLayoutId(slot, request)} />
+        {/* At least 9rem wide: narrower, it wraps under the pill. */}
+        <span className={`min-w-[9rem] flex-1 ${COMMAND_WRAP}`}>{kind === 'allowed_once' ? i18nT('components.chatInput.receipt_asks_again') : children}</span>
+      </ComposerNotice>
     </motion.div>
   )
 }

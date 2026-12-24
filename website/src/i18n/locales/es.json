@@ -3277,6 +3277,8 @@
       "composer_action_footer": "{{app}} no puede ver tu borrador. Su texto se inserta tal cual y tú decides si lo envías.",
       "appSpotLabel": "Controles de {{app}}",
       "approval_status_approved": "Aprobado",
+      "approval_status_allowed_once": "Permitido una vez",
+      "receipt_asks_again": "{{productName}} volverá a preguntar la próxima vez",
       "approval_status_rejected": "Rechazado",
       "approval_kind_shell": "Comando de shell",
       "approval_kind_mcp": "Herramienta MCP · {{server}}",

@@ -248,8 +248,9 @@ no focus event (Safari need not focus a tapped button) and on a retap of a
 still-focused anchor after a scroll. That hint survives the replay's trailing
 mouseleave and closes on blur, Escape, an anchor-moving scroll or a
 capture-phase pointerdown outside its anchor; a held outcome keeps its hold.
-Only the read-only Conductor mode bolt (`CrewModeMarks`) uses it, and it changes
-nothing for `openOnTap` consumers.
+The read-only Conductor mode bolt (`CrewModeMarks`) and the approval receipt's
+command (`TruncatedText` with the same prop) use it, and it changes nothing for
+`openOnTap` consumers.
 
 ### UI copy: show, don't describe
 

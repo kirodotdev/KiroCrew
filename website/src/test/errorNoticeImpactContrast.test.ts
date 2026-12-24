@@ -61,7 +61,8 @@ const PAIRS: Array<{ part: string; fg: (t: string) => Rgb; on: Fill[]; min: numb
   { part: 'blocking title, icon, link', fg: (t) => token(t, 'danger-ink'), on: ['danger'], min: MIN_TEXT, was: today },
   { part: 'blocking body', fg: (t) => token(t, 'danger-body'), on: ['danger'], min: MIN_TEXT, was: today },
   { part: 'nested blocking title, icon, link', fg: (t) => token(t, 'danger-ink-nested'), on: ['warn'], min: MIN_TEXT, was: today },
-  { part: 'nested blocking body', fg: (t) => token(t, 'danger-body-nested'), on: ['warn'], min: MIN_TEXT, was: today },
+  // On the bare surface too: the composer's error rows (ChatInput) paint it on --card.
+  { part: 'nested blocking body', fg: (t) => token(t, 'danger-body-nested'), on: ['warn', 'surface'], min: MIN_TEXT, was: today },
   { part: 'partial body', fg: (t) => tokenRgb(t, '--text-strong'), on: ['warn'], min: MIN_TEXT, was: today },
   { part: 'minor body', fg: (t) => tokenRgb(t, '--muted'), on: ['surface'], min: MIN_TEXT, was: today },
   {

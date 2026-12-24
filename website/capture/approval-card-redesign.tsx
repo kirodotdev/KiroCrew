@@ -9,6 +9,8 @@
  *   none  — an unattended (cron) request: Trust holds its slot, disabled
  *   override — a command a deny rule refuses: the rule-override card
  *   ghost — the transcript row out of view: the card's "Show in chat" chip
+ *   receipts — no request: two receipts, which the app fades after 8 seconds,
+ *              held still in a composer pane, over a composer with its plan hint
  *
  * WHY ISOLATED: the pending-approval state only exists inside a live chat
  * session with an agent parked on an approval. This mounts the REAL ChatInput
@@ -23,11 +25,16 @@
  */
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { Trans } from 'react-i18next'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
 import ChatInput from '../src/components/ChatInput'
+import { Glass } from '../src/components/Glass'
+import { COMPOSER_NOTICE_GAP, COMPOSER_RADIUS } from '../src/components/composerRadius'
+import { ReceiptCommand } from '../src/components/chat-input/commandFamily'
+import { ApprovalReceipt } from '../src/components/chat-input/ToolApprovalCard'
 import { initI18n } from '../src/i18n/all'
 import { store } from '../src/store'
 import { setActiveSlot, sseChatMessage } from '../src/store/chatSlice'
@@ -179,7 +186,7 @@ const seed = SCENES[scene] ?? SCENES.shell
 // The same shape the gateway's WS frames produce: an unresolved permission
 // message on the active slot.
 store.dispatch(setActiveSlot('capture-slot'))
-store.dispatch(sseChatMessage({
+if (scene !== 'receipts') store.dispatch(sseChatMessage({
   slot: 'capture-slot',
   role: 'permission',
   content: seed.content,
@@ -231,13 +238,32 @@ function Harness() {
   )
 }
 
+function Receipts() {
+  return (
+    <div className="relative flex h-screen flex-col justify-end bg-bg pb-3 text-text">
+      <p className="absolute inset-x-8 bottom-6 m-0 text-[15px] leading-6">{'Placeholder transcript text passing under the dock. '.repeat(40)}</p>
+      <div className="relative mx-auto w-full max-w-[900px] px-4">
+        <Glass radius={COMPOSER_RADIUS} className="glass-shadow" style={{ ['--composer-notice-radius' as string]: `${COMPOSER_RADIUS - COMPOSER_NOTICE_GAP}px` }}>
+          <ApprovalReceipt kind="allowed_once" slot="capture" request="once">{null}</ApprovalReceipt>
+          <ApprovalReceipt kind="granted" slot="capture" request="trust">
+            <Trans i18nKey="components.chatInput.receipt_trusted_command_session" components={{ mono: <span><ReceiptCommand command={SHELL} /></span> }} />
+          </ApprovalReceipt>
+        </Glass>
+      </div>
+      <div className="relative">
+        <ChatInput value="Placeholder draft" onChange={() => {}} onSend={() => {}} connected prefillHint />
+      </div>
+    </div>
+  )
+}
+
 // ?lang=de draws the card in another catalog (the 320px check runs each language).
 initI18n(params.get('lang') || 'en')
 createRoot(document.getElementById('root')!).render(
   <Provider store={store}>
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <Harness />
+        {scene === 'receipts' ? <Receipts /> : <Harness />}
       </MemoryRouter>
     </QueryClientProvider>
   </Provider>,

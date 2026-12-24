@@ -3277,6 +3277,8 @@
       "composer_action_footer": "{{app}} não vê seu rascunho. O texto dele entra como está, e você decide se envia.",
       "appSpotLabel": "Controles de {{app}}",
       "approval_status_approved": "Aprovado",
+      "approval_status_allowed_once": "Permitido uma vez",
+      "receipt_asks_again": "{{productName}} vai perguntar de novo na próxima vez",
       "approval_status_rejected": "Rejeitado",
       "approval_kind_shell": "Comando de shell",
       "approval_kind_mcp": "Ferramenta MCP · {{server}}",

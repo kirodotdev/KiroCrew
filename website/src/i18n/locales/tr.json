@@ -3524,6 +3524,8 @@
       "voice_input": "Sesli giriş",
       "voice_input_with_key": "Sesli giriş ({{name}})",
       "approval_status_approved": "Onaylandı",
+      "approval_status_allowed_once": "Bir kez izin verildi",
+      "receipt_asks_again": "{{productName}} bir dahaki sefere yeniden sorar",
       "approval_status_rejected": "Reddedildi",
       "approval_kind_shell": "Kabuk komutu",
       "approval_kind_mcp": "MCP aracı · {{server}}",

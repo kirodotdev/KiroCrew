@@ -96,7 +96,8 @@ default stays polarity-fixed, and every other glass token stays pack-proof),
 side-line / in-pane-divider hairline, and the half-pixel dark sliver outside each
 lit band (none has a focus form: a pane looks the same whether or not a control
 inside it has focus) that
-the Liquid Glass surfaces (the composer dock and everything in it, the mobile
+the Liquid Glass surfaces (the composer dock and what it holds, except the solid
+notice rows inside the composer's pane, `chat-input/ComposerNotice.tsx`; the mobile
 Settings search capsule, the session list's and the crew roster's search field,
 the top bar's search trigger, readout capsule and Request a Feature pill)
 lay over their blurred backdrop (the pane draws no ring:

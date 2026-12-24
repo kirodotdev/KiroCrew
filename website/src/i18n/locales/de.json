@@ -3215,6 +3215,8 @@
       "composer_action_footer": "{{app}} kann deinen Entwurf nicht sehen. Sein Text wird wörtlich eingefügt, und du entscheidest, ob du ihn sendest.",
       "appSpotLabel": "Steuerelemente von {{app}}",
       "approval_status_approved": "Genehmigt",
+      "approval_status_allowed_once": "Einmal erlaubt",
+      "receipt_asks_again": "{{productName}} fragt beim nächsten Mal wieder",
       "approval_status_rejected": "Abgelehnt",
       "approval_kind_shell": "Shell-Befehl",
       "approval_kind_mcp": "MCP-Werkzeug · {{server}}",

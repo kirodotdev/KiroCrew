@@ -3215,6 +3215,8 @@
       "composer_action_footer": "{{app}} তোমার খসড়া দেখতে পায় না। এর লেখা যেমন আছে তেমনই যোগ হয়, আর পাঠাবে কিনা তুমি ঠিক করো।",
       "appSpotLabel": "{{app}}-এর কন্ট্রোল",
       "approval_status_approved": "অনুমোদিত",
+      "approval_status_allowed_once": "একবার অনুমতি দেওয়া হয়েছে",
+      "receipt_asks_again": "পরের বার {{productName}} আবার জিজ্ঞাসা করবে",
       "approval_status_rejected": "প্রত্যাখ্যাত",
       "approval_kind_shell": "শেল কমান্ড",
       "approval_kind_mcp": "MCP টুল · {{server}}",

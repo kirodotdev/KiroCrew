@@ -1639,6 +1639,8 @@
       "composer_action_would_resolve": "{{app}}'s text starts with /, ! or @, or holds a $skill, a file or an image, so it would run instead of being sent as text. It was not inserted.",
       "composer_action_footer": "{{app}} can't see your draft. Its text goes in as written, and you choose to send it.",
       "approval_status_approved": "Approved",
+      "approval_status_allowed_once": "Allowed once",
+      "receipt_asks_again": "{{productName}} asks again next time",
       "approval_status_rejected": "Rejected",
       "approval_kind_shell": "Shell command",
       "approval_kind_mcp": "MCP tool · {{server}}",

@@ -3153,6 +3153,8 @@
       "composer_action_footer": "{{app}} 看不到你的草稿。它的文字按原样插入，是否发送由你决定。",
       "appSpotLabel": "{{app}} 控件",
       "approval_status_approved": "已批准",
+      "approval_status_allowed_once": "已允许一次",
+      "receipt_asks_again": "下次 {{productName}} 仍会询问",
       "approval_status_rejected": "已拒绝",
       "approval_kind_shell": "Shell 命令",
       "approval_kind_mcp": "MCP 工具 · {{server}}",

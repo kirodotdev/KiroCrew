@@ -61,6 +61,15 @@ describe('ChatInput inlineToolbarWhileFits: the one-row shape', () => {
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
   })
 
+  it.each([['one row', 'ship it', 23], ['two rows', 'first\nsecond', 16]])('rounds a notice row to the composer radius minus the gap in the %s shape', (_shape, value, radius) => {
+    renderWithProviders(<ChatInput value={value} onChange={vi.fn()} onSend={vi.fn()} inlineToolbarWhileFits prefillHint />)
+    const dock = screen.getByTestId('composer-dock')
+    expect(dock.style.borderRadius).toBe(`${radius}px`)
+    expect(dock.style.getPropertyValue('--composer-notice-radius')).toBe(`${radius - 6}px`)
+    // m-1.5 is that 6px gap.
+    expect(dock.querySelector('[data-composer-notice]')).toHaveClass('m-1.5', 'rounded-[var(--composer-notice-radius)]')
+  })
+
   it('opens to two rows on a newline: a second line never fits one row, whatever the width', () => {
     renderWithProviders(<ChatInput value={'first\nsecond'} onChange={vi.fn()} onSend={vi.fn()} inlineToolbarWhileFits />)
     expect(inline()).toBe(false)

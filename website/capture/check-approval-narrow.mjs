@@ -36,15 +36,18 @@ const sweep = root => {
   const r = root.getBoundingClientRect()
   const bad = []
   for (const el of root.querySelectorAll('*')) {
-    // A glass pane's own layers (the receipt sits on one) are decoration,
-    // sized past the pane and clipped by it on purpose; they hold no text.
+    // A glass pane's own layers are decoration, sized past the pane and
+    // clipped by it on purpose; they hold no text.
     if (el.closest('[data-liquid-glass-layer]')) continue
     const s = getComputedStyle(el)
     if (s.display === 'none' || s.visibility === 'hidden') continue
     const b = el.getBoundingClientRect()
     if (b.width === 0 || b.height === 0) continue
     const scrolls = ['auto', 'scroll'].includes(s.overflowX)
-    const clipped = !scrolls && el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && s.overflowX !== 'visible'
+    // The receipt's one-line command is cut with an ellipsis on purpose, while
+    // its title holds the whole. It must still stay inside the row, as all else.
+    const cutOnPurpose = s.textOverflow === 'ellipsis' && el.matches('[data-testid="approval-receipt"] code[title]:not([title=""]) > [tabindex="0"]')
+    const clipped = !scrolls && !cutOnPurpose && el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && s.overflowX !== 'visible'
     const past = b.right > r.right + 1 || b.left < r.left - 1
     if (clipped || past) bad.push({ tag: el.tagName, cls: String(el.className).slice(0, 80), text: (el.textContent || '').slice(0, 40), clipped, past, w: Math.round(b.width), right: Math.round(b.right), rootRight: Math.round(r.right) })
   }

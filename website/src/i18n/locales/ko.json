@@ -3153,6 +3153,8 @@
       "composer_action_footer": "{{app}}은(는) 초안을 볼 수 없습니다. 텍스트는 그대로 들어가며, 보낼지는 직접 정합니다.",
       "appSpotLabel": "{{app}} 컨트롤",
       "approval_status_approved": "승인됨",
+      "approval_status_allowed_once": "한 번 허용됨",
+      "receipt_asks_again": "다음에는 {{productName}}이(가) 다시 확인합니다",
       "approval_status_rejected": "거부됨",
       "approval_kind_shell": "셸 명령",
       "approval_kind_mcp": "MCP 도구 · {{server}}",

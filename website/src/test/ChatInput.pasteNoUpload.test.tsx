@@ -25,6 +25,9 @@ describe('ChatInput paste with no upload route', () => {
     expect(screen.queryByTestId('paste-files-refused')).toBeNull()
     fireEvent.paste(screen.getByRole('textbox'), { clipboardData: imageClipboard() })
     expect(screen.getByTestId('paste-files-refused')).toHaveTextContent("Files can't be attached in this chat, so the pasted file was not added.")
+    // One solid row: the notice draws no box of its own inside it.
+    expect(screen.getByTestId('paste-files-refused').parentElement).toHaveClass('bg-card')
+    expect(screen.getByTestId('paste-files-refused').className).not.toMatch(/\bborder\b|\bbg-/)
   })
 
   it("points a crew session's paste at the crew's own dashboard, and the notice can be dismissed", () => {

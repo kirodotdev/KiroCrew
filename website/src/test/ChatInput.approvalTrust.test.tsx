@@ -104,7 +104,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
       )
     })
     expect(api.resolveApproval).not.toHaveBeenCalled()
-    const chip = await screen.findByText('ls /tmp', { selector: '[role="status"] span' })
+    const chip = await screen.findByText('ls /tmp', { selector: '[role="status"] code > span' })
     // A landed grant wears the Approved pill, never the warning lock of a refusal.
     const notice = chip.closest('[role="status"]')!
     expect(notice.textContent).toMatch(/^ApprovedTrusted ls \/tmp until .+, then it asks again$/)
@@ -122,12 +122,39 @@ describe('ChatInput approval Trust menu and receipts', () => {
     openTrust()
     chooseDuration('1 hour')
     clickTrustRow('This exact command')
-    const chip = await screen.findByText(cmd, { selector: '[role="status"] span' })
+    const chip = await screen.findByText(cmd, { selector: '[role="status"] code > span' })
     expect(chip.closest('[role="status"]')!.textContent).toMatch(/^ApprovedTrusted echo “hi” until .+, then it asks again$/)
-    // The plain pane: a grant is not a warning, so no warn tint.
-    const pane = screen.getByTestId('approval-receipt').firstElementChild!
-    expect(pane.className).toMatch(/\bglass-thick\b/)
-    expect(pane.className).not.toMatch(/glass-(warn|danger|accent)/)
+    // A solid row, never a second glass pane inside the composer's: muted text
+    // on --card is measured in every palette by mutedTextContrast.test.ts.
+    const row = screen.getByTestId('approval-receipt').firstElementChild!
+    expect(row).toHaveClass('bg-card', 'text-muted')
+    expect(row.className).not.toMatch(/glass/)
+  })
+
+  it('names a long command on one line of inline code, with the whole of it in its title, on keyboard focus and on a tap', async () => {
+    // Two spaces inside the quotes: the bubble must not collapse them.
+    const cmd = `ls 'April  report.csv' ${'/workspace/project/a-long-folder-name'.repeat(5)}/file.txt`
+    const state = stateWithApproval()
+    Object.assign(state.chat!.messages[1].meta!, { tool_input: JSON.stringify({ command: cmd }), full_command: cmd })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    openTrust()
+    clickTrustRow('This exact command')
+    const code = (await screen.findByTestId('approval-receipt')).querySelector('code')!
+    const line = code.querySelector<HTMLElement>('[tabindex="0"]')!
+    expect(line).toHaveTextContent(/^ls .+….+file\.txt$/)
+    expect(line).toHaveClass('truncate')
+    expect(code).toHaveAttribute('title', cmd)
+    // Inline code, not a chip: no fill or border of its own.
+    expect(code).toHaveClass('font-mono')
+    expect(`${code.className} ${line.className}`).not.toMatch(/\bbg-|\bborder\b/)
+    act(() => line.focus())
+    expect(screen.getByRole('tooltip').textContent).toContain(cmd)
+    expect(screen.getByRole('tooltip')).toHaveClass('whitespace-pre-wrap')
+    act(() => line.blur())
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.pointerDown(line, { pointerType: 'touch' })
+    fireEvent.pointerUp(line, { pointerType: 'touch' })
+    expect(screen.getByRole('tooltip').textContent).toContain(cmd)
   })
 
   it('Trust dropdown timed family row names the family it trusted', async () => {
@@ -223,7 +250,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
   it('Allow once and both rejections each leave a receipt under their own verdict', async () => {
     const first = renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
     fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
-    expect(await screen.findByTestId('approval-receipt')).toHaveTextContent('ApprovedAllowed once — Kiro Crew asks again next time')
+    expect(await screen.findByTestId('approval-receipt')).toHaveTextContent(/^Allowed onceKiro Crew asks again next time$/)
     first.unmount()
     const second = renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
     rejectVia('Reject once')
@@ -450,15 +477,15 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(chip.className.split(/\s+/)).toContain('font-medium')
   })
 
-  it('wraps a grant receipt that names a long family or command', async () => {
+  it('wraps a grant receipt that names a long family', async () => {
     const shell = stateWithApproval()
     Object.assign(shell.chat!.messages[1].meta!, { full_command: '/work/bin/repository_automation_and_release_management --help', base_command: '/work/bin/repository_automation_and_release_management' })
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(shell) })
     openTrust()
     fireEvent.click(screen.getByTestId('trust-base-scope').closest('[role="menuitem"]')!)
     const receipt = await screen.findByTestId('approval-receipt')
-    // The line sits on the receipt's thick pane, after the verdict's pill.
-    expect(receipt.querySelector(':scope > .glass-thick > span:last-child')!.className).toContain(COMMAND_WRAP)
+    // The line sits on the receipt's row, after the verdict's pill.
+    expect(receipt.querySelector(':scope > [data-composer-notice] > span:last-child')!.className).toContain(COMMAND_WRAP)
     expect(receipt.querySelector('.font-mono')!.className).toContain(COMMAND_WRAP)
   })
 
@@ -622,7 +649,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     await act(async () => { result.current.handleApprovalAction('trust') })
     expect(api.approveChatSlot).not.toHaveBeenCalled()
     expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ origin: 'coordinator', id: 'ap-123' }), 'approve', expect.stringMatching(/^r_/))
-    await waitFor(() => expect(result.current.approvalNoticeKind).toBe('granted'))
+    await waitFor(() => expect(result.current.approvalNoticeKind).toBe('allowed_once'))
     renderWithProviders(<>{result.current.approvalNotice}</>)
     expect(document.body.textContent).toContain('Allowed once')
     expect(document.body.textContent).not.toContain('Trusted')

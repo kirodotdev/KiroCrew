@@ -17,6 +17,7 @@ export default function StatusNotice({
   className = '',
   testId,
   footer,
+  nested = false,
 }: {
   /** Human notice text. Falsy renders nothing. */
   message?: string | null
@@ -26,6 +27,8 @@ export default function StatusNotice({
   testId?: string
   /** Controls under the message, as on `ErrorNotice` (a button per item it names). */
   footer?: ReactNode
+  /** The host already frames the notice, so it draws no box of its own. */
+  nested?: boolean
 }) {
   if (!message) return null
   const dismissName = i18nT('components.errorNotice.dismiss')
@@ -36,8 +39,8 @@ export default function StatusNotice({
       role="status"
       data-testid={testId}
       data-tone={tone}
-      className={`rounded-lg border px-3 py-2 flex items-start gap-2 text-[13px] text-text ${
-        tone === 'warn' ? 'border-warn/30 bg-warn/10' : 'border-border bg-card'
+      className={`flex items-start gap-2 text-[13px] text-text ${
+        nested ? 'min-w-0 flex-1' : `rounded-lg border px-3 py-2 ${tone === 'warn' ? 'border-warn/30 bg-warn/10' : 'border-border bg-card'}`
       } ${className}`}
     >
       <Icon size={14} className={`mt-[2px] shrink-0 ${tone === 'warn' ? 'text-warn' : 'text-muted'}`} aria-hidden="true" />

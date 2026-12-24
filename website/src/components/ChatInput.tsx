@@ -57,7 +57,8 @@ import { i18nT } from '../i18n/t'
 import { uiLocation } from '../uiLocations/uiLocation'
 import SessionRefStrip from './SessionRefStrip'
 import { Glass } from './Glass'
-import { COMPOSER_RADIUS } from './composerRadius'
+import { COMPOSER_NOTICE_GAP, COMPOSER_RADIUS } from './composerRadius'
+import { ComposerNotice } from './chat-input/ComposerNotice'
 import type { ChatInputProps } from './chat-input/props'
 import { LexicalComposerInput, ComposerLoadBoundary, useComposerEngine } from './chat-input/engine'
 import { SessionAutomationPopover, SessionEnvironmentChip } from './chat-input/lazyChips'
@@ -875,6 +876,7 @@ function ChatInput({
   const inlineToolbar = inlineToolbarWhileFits && textFitsOneRow && !pendingFiles.length && !pendingDirs.length && !hasQuote && !hasSessionRefs && !inBoxStatusStrip && manualHeight === null &&
     !terminal.active && !voiceHoldMode && !showDictation && !lexicalLoadFailed
   inlineRef.current = inlineToolbar
+  const composerRadius = inlineToolbar ? COMPOSER_ONE_ROW_RADIUS : COMPOSER_RADIUS
   const reduceMotion = useReducedMotion()
   // The box's height (`inlineToolbarWhileFits` only), measured off the inner
   // box, which keeps its natural height; the sizer around it takes that number
@@ -1084,7 +1086,8 @@ function ChatInput({
         // (44px of text line inside a 1px border), and 16px otherwise. The rim
         // is sized from the TWO-row height in both shapes, or the lit edge
         // would thin to half its width every time the draft is cleared.
-        radius={inlineToolbar ? COMPOSER_ONE_ROW_RADIUS : COMPOSER_RADIUS}
+        radius={composerRadius}
+        style={{ ['--composer-notice-radius' as string]: `${composerRadius - COMPOSER_NOTICE_GAP}px` }}
         rimSize={inlineToolbarWhileFits ? COMPOSER_RIM_FROM_PX : undefined}
         data-testid="composer-dock"
         {...GUIDE_KEEP_CLEAR}
@@ -1106,76 +1109,75 @@ function ChatInput({
           slot: a receipt never shows or fades over another session's composer,
           it goes at once in the render that moves the composer. */}
       <AnimatePresence key={`approval-receipt:${activeSlot ?? ''}`} initial={false}>
-        {approvalNotice && approvalReceiptSlot === activeSlot && (approvalNoticeKind === 'granted' || approvalNoticeKind === 'rejected') && (
+        {approvalNotice && approvalReceiptSlot === activeSlot && (approvalNoticeKind === 'granted' || approvalNoticeKind === 'allowed_once' || approvalNoticeKind === 'rejected') && (
           <ApprovalReceipt key="approval-receipt" kind={approvalNoticeKind} slot={approvalReceiptSlot} request={approvalReceiptKey}>{approvalNotice}</ApprovalReceipt>
         )}
       </AnimatePresence>
 
-      {/* Each notice row is a thick pane of its own: the composer's pane they
-          sit in is the thin step, so a bare or tinted row let the transcript
-          show through. The 6px margin keeps each pane's 8px corner inside the
-          composer's rounded one, in both its shapes (16px and 23px). */}
       {optimizeError && (
-        <Glass variant="chip" thickness="thick" radius={8} className="m-1.5 flex px-3 py-1.5">
+        <ComposerNotice>
           {/* No hand-off: the composer draft below (the prompt that was restored) is unsaved. */}
+          {/* The body ink on every error row here: some dark palettes' full red
+              reads under 4.5:1 on the row's card fill. */}
           <ErrorNotice
             variant="inline"
+            messageClassName="text-danger-body-nested"
             testId="optimize-error"
             message={optimizeError}
             onDismiss={() => setOptimizeError('')}
           />
-        </Glass>
+        </ComposerNotice>
       )}
       {!onUploadFiles && pasteRefusedSlot === slotId && (
-        <Glass variant="chip" thickness="thick" radius={8} className="m-1.5">
+        <ComposerNotice>
           <StatusNotice
+            nested
             testId="paste-files-refused"
             message={i18nT(sessionOnPeer ? 'components.chatInput.paste_files_refused_on_crew' : 'components.chatInput.paste_files_refused')}
             onDismiss={() => setPasteRefusedSlot(undefined)}
           />
-        </Glass>
+        </ComposerNotice>
       )}
       {optimizeBusy && (
-        <Glass variant="chip" thickness="thick" radius={8} role="status" data-testid="optimize-busy" className="m-1.5 px-4 py-2 text-muted text-[13px]">{optimizeBusy}</Glass>
+        <ComposerNotice role="status" data-testid="optimize-busy">{optimizeBusy}</ComposerNotice>
       )}
       {typeof approvalNotice === 'string' && approvalNotice && approvalNoticeKind === 'error' && (
-        <Glass variant="chip" thickness="thick" radius={8} className="glass-danger m-1.5 px-3 pb-2.5">
+        <ComposerNotice>
           {/* No hand-off: the composer draft below is unsaved. */}
           <ErrorNotice
-            nested
+            variant="inline"
+            messageClassName="text-danger-body-nested"
             testId="approval-decision-error"
             message={approvalNotice}
             onDismiss={() => setApprovalNotice(null)}
           />
-        </Glass>
+        </ComposerNotice>
       )}
       {approvalNotice && (approvalNoticeKind === 'status' || approvalNoticeKind === 'settled') && (
-        <Glass variant="chip" thickness="thick" radius={8}
-          role="status"
-          className="glass-warn flex items-center gap-2 px-4 py-2 m-1.5"
-        >
-          {approvalNoticeKind === 'settled' ? <CheckCircle size={12} className="text-ok shrink-0" /> : <Lock size={12} className="text-warn shrink-0" />}
-          <span className="text-muted text-[13px]">{approvalNotice}</span>
-        </Glass>
+        <ComposerNotice role="status" className="items-center">
+          {approvalNoticeKind === 'settled' ? <CheckCircle size={13} className="text-ok shrink-0" /> : <Lock size={13} className="text-warn shrink-0" />}
+          <span className="min-w-0">{approvalNotice}</span>
+        </ComposerNotice>
       )}
       {spawnApprovals.spawnLivenessError && (
-        <Glass variant="chip" thickness="thick" radius={8} className="glass-danger m-1.5 px-3 pb-2.5">
+        <ComposerNotice>
           {/* No hand-off: the composer draft below is unsaved. Under the
               refusal, never over it: a failed liveness read after a gone
               verdict is a second fact, not a replacement for the first. */}
           <ErrorNotice
-            nested
+            variant="inline"
+            messageClassName="text-danger-body-nested"
             testId="spawn-liveness-error"
             message={spawnApprovals.spawnLivenessError}
             onDismiss={spawnApprovals.dismissSpawnLivenessError}
           />
-        </Glass>
+        </ComposerNotice>
       )}
 
       {!showGhost && prefillHint && (
-        <Glass variant="chip" thickness="thick" radius={8} className="glass-accent flex items-center gap-2 px-4 py-2 m-1.5">
-          <span className="text-accent text-[13px]"><ClipboardList className="lucide-inline" /> {i18nT('components.chatInput.plan_pre_filled_add_context_then_send')}</span>
-        </Glass>
+        <ComposerNotice>
+          <span className="min-w-0"><ClipboardList className="lucide-inline text-accent" /> {i18nT('components.chatInput.plan_pre_filled_add_context_then_send')}</span>
+        </ComposerNotice>
       )}
 
       <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple className="sr-only" onFiles={onUploadFiles} />
