@@ -80,17 +80,31 @@ def _defines_refresh(source: str) -> bool:
 
 
 def _top_level_names(node: ast.stmt) -> set[str]:
-    """The module-level names *node* binds: a ``def``, a class, an assignment, an import."""
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return {node.name}
-    if isinstance(node, (ast.Import, ast.ImportFrom)):
-        return {(a.asname or a.name).split(".")[0] for a in node.names}
-    targets: list[ast.expr] = []
-    if isinstance(node, ast.Assign):
-        targets = list(node.targets)
-    elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
-        targets = [node.target]
-    return {n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)}
+    """The module-level names *node* binds: a ``def`` or class, an import, and any name
+    stored at module scope (an assignment, a loop or ``with`` target, a walrus).
+
+    Only a bare name in Store context counts, so ``refresh.__doc__ = ...`` or a subscript
+    keyed by ``refresh`` rebinds nothing. A nested ``def``, class, lambda or comprehension
+    has its own scope and is not entered.
+    """
+    names: set[str] = set()
+    stack: list[ast.AST] = [node]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(cur.name)
+            # Decorators and defaults run at module scope; the body does not.
+            stack.extend(getattr(cur, "decorator_list", []))
+            continue
+        if isinstance(cur, (ast.Import, ast.ImportFrom)):
+            names.update((a.asname or a.name).split(".")[0] for a in cur.names)
+            continue
+        if isinstance(cur, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
+        if isinstance(cur, ast.Name) and isinstance(cur.ctx, ast.Store):
+            names.add(cur.id)
+        stack.extend(ast.iter_child_nodes(cur))
+    return names
 
 
 def _yields(func: ast.FunctionDef) -> bool:

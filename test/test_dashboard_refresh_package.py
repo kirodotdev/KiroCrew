@@ -145,11 +145,32 @@ def test_a_utf8_coding_line_is_accepted(head: str):
         "def refresh(ctx):\n    pass\nrefresh = print\n",
         "def refresh(ctx):\n    pass\nfrom os import system as refresh\n",
         "def refresh(ctx):\n    pass\nclass refresh:\n    pass\n",
+        "def refresh(ctx):\n    pass\nrefresh, other = print, 1\n",
+        "def refresh(ctx):\n    pass\nfor refresh in [print]:\n    pass\n",
+        "def refresh(ctx):\n    pass\nwith open('x') as refresh:\n    pass\n",
+        "def refresh(ctx):\n    pass\n(refresh := print)\n",
+        "def refresh(ctx):\n    pass\nimport os.path as refresh\n",
     ],
 )
 def test_a_script_that_binds_refresh_more_than_once_is_refused(script: str):
     with pytest.raises(ArtifactValidationError, match="def refresh"):
         _canon([{"type": "ci", "every_min": 10, "script": script}])
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "refresh.__doc__ = 'Poll CI'\n",
+        "refresh.x = 1\n",
+        "LAST = {}\nLAST[refresh] = 1\n",
+    ],
+)
+def test_setting_an_attribute_or_key_on_refresh_still_saves(tail: str):
+    script = SCRIPT + tail
+    assert (
+        _canon([{"type": "ci", "every_min": 10, "script": script}])["refresh"][0]["script"]
+        == script
+    )
 
 
 def test_two_entries_for_one_type_and_too_many_entries_are_refused():
