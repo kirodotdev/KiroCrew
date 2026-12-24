@@ -10,7 +10,8 @@ on another engine, because the engine it left takes no start any more. So the ti
   (:func:`settled_quiet`): a turn's memory is gone in half a minute, and an engine in use
   all the time would never be read quiet;
 * moves every chat that is not working in one pass, not one a tick (:func:`idle_first`,
-  :func:`moves_on`). The last one's reset ends the engine;
+  :func:`moves_on`). A chat whose background job runs goes when the job is done. The last
+  one's reset ends the engine;
 * looks again every minute until the engine is gone (:func:`drain_pass`), so a chat that
   was mid-turn leaves at the first look between two turns.
 
@@ -26,6 +27,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.metrics.chat_runtime_share import record_reclaimed
 from kiro_crew.runtime_ownership import table
+from kiro_crew.session_cleanup import HARNESS_BACKGROUND_WORK_HARD_CEILING_FACTOR
 
 if TYPE_CHECKING:
     from kiro_crew.session_cleanup import SessionCleanup, SessionEntry
@@ -43,7 +45,15 @@ def note_reading(cleanup: SessionCleanup, pid: int, rss: int, limit: int) -> Non
     if rss <= limit:
         over.pop(pid, None)
         return
-    over.setdefault(pid, cleanup._deps.monotonic())
+    if pid not in over:
+        # The ceiling counts the chats, so it falls with each one moved while the heap
+        # stays: what a job may keep is judged by the ceiling the engine had when full.
+        job_bound = (
+            limit * HARNESS_BACKGROUND_WORK_HARD_CEILING_FACTOR
+            if table().leases_on_pid(pid) > 1
+            else 0
+        )
+        over[pid] = (cleanup._deps.monotonic(), job_bound)
     if table().close_to_joins(pid):
         record_reclaimed("rss")
 
@@ -58,22 +68,37 @@ def settled_quiet(cleanup: SessionCleanup, pid: int, rss: int, quiet: float, now
     from kiro_crew.session_cleanup_spare import rss_limit_for
 
     rss_limit_for(cleanup, pid, rss)
-    since = cleanup.state.rss_over.get(pid, now)
+    since = cleanup.state.rss_over.get(pid, (now, 0))[0]
     return math.inf if since < now and table().leases_on_pid(pid) > 1 else quiet
 
 
-def _working(cleanup: SessionCleanup, key: str) -> bool:
-    """Whether *key*'s chat has a background job or workflow running (the idle holds)."""
+def _working(cleanup: SessionCleanup, key: str) -> bool | None:
+    """Whether *key*'s chat has a background job or workflow running (the idle holds);
+    ``None`` when that cannot be read."""
     try:
         return key in cleanup._deps.idle_held_keys()
     except Exception:
         cleanup._deps.logger.debug("RSS drain: idle holds unreadable", exc_info=True)
-        return True
+        return None
+
+
+def _job_ends_first(cleanup: SessionCleanup, victim: Victim) -> bool:
+    """Whether *victim*'s chat stays on its closed engine until its job is done.
+
+    For a shared engine up to twice the ceiling (the hard factor) it was first read
+    over. Past that, and for a chat that had its engine to itself, the tick's own rules
+    decide, as on main: one job stops, or the chat goes with it.
+    """
+    key, pid, rss = victim[0], victim[1], victim[2]
+    _since, job_bound = cleanup.state.rss_over.get(pid, (0.0, 0))
+    return rss <= job_bound and _working(cleanup, key) is True
 
 
 def idle_first(cleanup: SessionCleanup, victims: list[Victim]) -> list[Victim]:
-    """*victims* with the working chats last, so none loses a job while an idle one can go."""
-    return sorted(victims, key=lambda victim: _working(cleanup, victim[0]))
+    """The *victims* this pass may move: not one whose job ends first, and the working ones
+    after the idle ones."""
+    movable = [victim for victim in victims if not _job_ends_first(cleanup, victim)]
+    return sorted(movable, key=lambda victim: _working(cleanup, victim[0]) is not False)
 
 
 def moves_on(cleanup: SessionCleanup, key: str, pid: int, began: float) -> bool:
@@ -81,7 +106,7 @@ def moves_on(cleanup: SessionCleanup, key: str, pid: int, began: float) -> bool:
     return (
         pid in cleanup.state.rss_over
         and cleanup._deps.monotonic() - began < DRAIN_PASS_SECS
-        and not _working(cleanup, key)
+        and _working(cleanup, key) is False
     )
 
 

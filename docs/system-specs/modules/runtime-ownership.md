@@ -123,8 +123,11 @@ comes back to it (but for an unconfirmed close, below) and only its exit returns
   next tick and one of an engine with a single or only busy chats included
   (`note_reading`).
 - A pass resets every idle chat that passes the tick's guards, and the last one's reset
-  ends the engine. Chats with a background job or workflow running (the idle holds) are
-  judged last and only when no idle chat of that engine was moved in the pass. A pass
+  ends the engine. A chat with a background job or workflow running (the idle holds) stays
+  until that ends, while the engine is at most twice the ceiling it was first read over:
+  the ceiling falls with each chat moved and the heap does not, so by the current ceiling
+  the last chat's job was stopped for memory the others had used. Past that size, and for a
+  chat that had its engine to itself, the rules of the switched-off tick apply. A pass
   starts no further such reset after `DRAIN_PASS_SECS` (120 s).
 - A shared engine over its ceiling at two readings in a row is judged although a chat on it
   was just used (`settled_quiet`).

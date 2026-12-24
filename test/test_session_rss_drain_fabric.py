@@ -212,12 +212,35 @@ async def test_a_chat_with_a_running_job_keeps_it_while_idle_chats_move(runtime_
     await host.start()
     host.jobs = {host.keys[0]}
     await host.look()
+    # The heap stays as it was and the ceiling is now one chat's: the job still ends first.
+    assert host.rss > 2 * CEILING
+    for _ in range(3):
+        await host.look()
     assert host.moved == host.keys[1:]
-    assert host.relieved == []
-    # Nothing idle is left: the tick's own rule for a job applies, one job a tick.
-    host.rss = 2 * CEILING
+    assert host.relieved == [] and host.engine.alive
+    host.jobs = set()
     await host.look()
-    assert host.moved == host.keys[1:]
+    assert sorted(host.moved) == sorted(host.keys)
+    assert host.engine.alive is False
+
+
+@pytest.mark.asyncio
+async def test_a_job_does_not_keep_an_engine_that_grows_past_twice_its_ceiling(runtime_fabric_on):
+    host = _Host(4)
+    await host.start()
+    host.jobs = {host.keys[0]}
+    await host.look()
+    host.rss = 2 * 4 * CEILING + 1
+    await host.look()
+    assert host.relieved == [host.keys[0]]
+
+
+@pytest.mark.asyncio
+async def test_a_job_of_a_chat_alone_on_its_engine_is_judged_as_on_main(runtime_fabric_on):
+    host = _Host(1)
+    await host.start()
+    host.jobs = {host.keys[0]}
+    await host.look()
     assert host.relieved == [host.keys[0]]
 
 
@@ -277,7 +300,7 @@ async def test_an_engine_not_being_emptied_gets_no_extra_look(runtime_fabric_on,
 
     host = _Host(2)
     await host.start()
-    host.cleanup.state.rss_over[PID] = 0.0
+    host.cleanup.state.rss_over[PID] = (0.0, 0)
     host.cleanup.state.rss_footprints[PID] = footprint
     host.manager._rss_threshold_check = AsyncMock()  # type: ignore[method-assign]
     host.cleanup._rss_threshold_check = AsyncMock()  # type: ignore[method-assign]
@@ -304,7 +327,7 @@ async def test_the_loop_looks_again_at_each_wake_between_two_ticks(fabric_off_an
     """A 300 s interval wakes every 60 s: four extra looks before the tick, none off."""
     host = _Host(2)
     await host.start(busy=2)
-    host.cleanup.state.rss_over[PID] = 0.0
+    host.cleanup.state.rss_over[PID] = (0.0, 0)
     looks: list[float] = []
 
     async def look() -> None:

@@ -207,9 +207,10 @@ class CleanupState:
     hibernated: dict[str, Hibernated] = field(default_factory=dict)
     # Runtime pid -> the tree the watchdog found it at (``session_rss_rebound``).
     rss_footprints: dict[int, RssFootprint] = field(default_factory=dict)
-    #: Engine pid -> when it was first read over its ceiling, while it still is
+    #: Engine pid -> when it was first read over its ceiling, and the size past which its
+    #: chats' jobs no longer keep them, while it still is over
     #: (``session_rss_drain_fabric``; empty with the runtime fabric off).
-    rss_over: dict[int, float] = field(default_factory=dict)
+    rss_over: dict[int, tuple[float, int]] = field(default_factory=dict)
     # Busy session key -> leftover pids last reported this turn (session_cleanup_leftovers).
     leftover_noticed: dict[str, frozenset[int]] = field(default_factory=dict)
     # When the agent-scope reap hook last failed loudly. A failure there stops
@@ -689,7 +690,7 @@ class SessionCleanup:
         if runtime_fabric_on():
             from kiro_crew.session_rss_drain_fabric import idle_first, moves_on  # noqa: PLC0415
 
-            victims = idle_first(self, victims)
+            victims = idle_first(self, victims)  # and none whose job is to end first
         recycled_pids: set[int] = set()
         for key, pid, rss, limit, session, rebounds in victims:
             if pid in recycled_pids and not (runtime_fabric_on() and moves_on(self, key, pid, now)):
