@@ -469,7 +469,8 @@ class TestCallSites:
 
         assert result["ok"] is True
         assert result["refreshed"] == ["official", "second"]
-        assert fetched == ["official", "second"]
+        # The fetches run side by side, so only the set of them is fixed.
+        assert sorted(fetched) == ["official", "second"]
         # Each registry row's manifest file, installed-copy cache and failed-fetch
         # marker were expired BEFORE either prewarm ran.
         assert len(expired) == 6, expired

@@ -3688,7 +3688,8 @@ pins the contract.
     host still has `systemctl` on PATH, which is all `current_platform()`
     reads, but no system manager could ever start the unit, so the refusal
     writes nothing and points at `kirocrew gateway` under the host's own
-    supervisor or boot script.
+    supervisor or boot script, with `KIROCREW_SUPERVISED=1` for the managed
+    loop-stall budget.
     Privilege is resolved per call: already-root (euid 0) skips `sudo`
     entirely — required on minimal container / `root`-login images that
     ship no `sudo` binary — and a non-root caller with no `sudo` fails
