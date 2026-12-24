@@ -225,6 +225,7 @@ from kiro_crew.crew_log.store_units import (  # noqa: F401
     _SLOT_INDEX_BUILD,
     _SLOT_INDEX_LISTED,
     _SLOT_INDEX_TRUST,
+    ListedUnitUnreadable,
     _any_now_provable,
     _header_disproved,
     _held_for,
