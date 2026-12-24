@@ -17,6 +17,9 @@ import test_crew_api_app_credential as kit
 import test_crew_api_artifacts as f1
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from test_shared_crew_teammate_owner_access import TEAMMATES, _publish
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
@@ -25,6 +28,7 @@ from kiro_crew.artifact_store.model import ArtifactPublication
 from kiro_crew.dashboard import crew_api_artifact_changes as changes
 from kiro_crew.dashboard import crew_api_artifacts as arts
 from kiro_crew.dashboard import crew_api_auth, route_access
+from kiro_crew.dashboard.crew_api_errors import contract_error
 from kiro_crew.dashboard.crew_api_scopes import ROUTES
 
 audit, clock, store, library = kit.audit, kit.clock, kit.store, f1.library
@@ -550,6 +554,27 @@ async def test_a_delete_waits_for_a_publish_in_flight_and_then_is_409(
         library.store.set_publication(made, ArtifactPublication(artifact_id="p", view_url="u"))
     status, body = await asyncio.wait_for(deleting, timeout=30)
     assert (status, body["error"]["code"]) == (409, "artifact_published")
+    assert made in _stored(library)
+
+
+@pytest.mark.asyncio
+async def test_a_delete_that_waited_for_a_publish_is_judged_again(
+    library, store, clock, monkeypatch
+) -> None:
+    """The owner took the scope away while the delete waited: nothing is deleted."""
+    tokens = kit._grant(store, clock, scope=BOTH)
+    made = await _made_by(store, tokens)
+    asked = []
+
+    async def _taken(_request, key):
+        asked.append((key, publish_sync._publish_lock_users.get(made, 0)))
+        return contract_error(403, "insufficient_scope", "gone", "req_1")
+
+    monkeypatch.setattr(changes, "route_refusal_now", _taken)
+    status, body = await _delete(_app_call("DELETE", made, store, tokens))
+    assert (status, body["error"]["code"]) == (403, "insufficient_scope")
+    # Asked once, while this delete held the guard.
+    assert asked == [(changes.DELETE_KEY, 1)]
     assert made in _stored(library)
 
 

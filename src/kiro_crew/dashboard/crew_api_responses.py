@@ -78,6 +78,7 @@ from kiro_crew.dashboard import crew_api_chat_stream, crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard import crew_api_response_background as backgrounds
 from kiro_crew.dashboard import crew_api_structured_output as structured
+from kiro_crew.dashboard import crew_api_turn_withdrawal as withdrawal
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_handlers import (  # noqa: F401
@@ -1039,23 +1040,21 @@ async def _respond(request: web.Request) -> web.StreamResponse:
     # Judged for every turn: no turn is allowed by what an earlier one was.
     if credential is not None:
         try:
-            # Off the loop: it reads the Bot roster and the grant record.
-            grant = await asyncio.to_thread(
-                crew_api_grant_turn.admit_response, credential, parsed.model
-            )
+            grant = await withdrawal.admitted(request, credential, parsed.model)
         except crew_api_grant_turn.TurnRefused as refused:
             raise Refusal(refused.status, refused.code, refused.message) from None
     elif parsed.model not in {row["id"] for row in await usable_models_off_loop()}:
         raise Refusal(404, "model_not_found", "no agent or Bot has that name")
     # After the checks above, so they answer a retry as they answer any request. An
     # app's keys are its grant's (``crew_api_idempotency._caller``).
-    return await idempotency.run_once(
+    answer = await idempotency.run_once(
         request,
         body,
         lambda: (_background if parsed.background else _respond_parsed)(request, parsed, grant),
         result=idempotency.TURN,
         replay=replay_turn,
     )
+    return answer if parsed.background else await withdrawal.judged(request, answer)
 
 
 async def _respond_parsed(
@@ -1098,8 +1097,10 @@ async def _respond_parsed(
             # Judged before the continuation renews the conversation's retention: a
             # turn refused here keeps nothing alive.
             workspace = await asyncio.to_thread(
-                _workspace_of, request, conversations, conversation_id, caller
+                _workspace_of, request, conversations, conversation_id, caller, grant
             )
+            if grant is not None:
+                grant = withdrawal.judged_as(request, replace(grant, workspace=workspace))
             prompt = await asyncio.to_thread(
                 _continued, parsed, conversation_id, conversations, store, caller
             )
@@ -1222,6 +1223,7 @@ def _workspace_of(
     conversations: ConversationStore,
     conversation_id: str,
     caller: Caller,
+    grant: GrantTurn | None,
 ) -> session_mounts.SessionWorkspace | None:
     """The workspace *conversation_id*'s turns run in, judged again against the caller's
     grant as it is now; ``None`` for a conversation with none. Blocking.
@@ -1233,6 +1235,8 @@ def _workspace_of(
     if record is None or WORKSPACE_FIELD not in record:
         return None
     workspace = session_mounts.from_record(record[WORKSPACE_FIELD])
+    if grant is not None:  # What is wrong with the folder is told only while it is given.
+        withdrawal.judged_as(request, replace(grant, workspace=workspace))
     try:
         credential = request.get(CREDENTIAL_KEY)
         return still_granted(
@@ -1282,8 +1286,6 @@ async def _run(
     bound_key = session_key_for(slot_key, "") if workspace is not None else ""
     if workspace is not None:
         session_mounts.bind(bound_key, workspace)
-        if grant is not None:
-            grant = replace(grant, workspace=workspace)
     try:
         if grant is None:
             slot = state.get_or_create_slot(ClearedName(slot_key))
@@ -1313,7 +1315,7 @@ async def _run(
     ended_as: str | None = None
     #: Whether ``_keep`` ran: a turn's record is settled, and its end written, once.
     kept_once = False
-    #: A grant's background turn's lease, while it runs.
+    #: A grant's turn's lease, while it runs.
     lease: asyncio.Task[None] | None = None
     try:
         refusal = await _engine_refusal(request, state, slot)
@@ -1448,7 +1450,7 @@ async def _run(
                     "slot": slot,
                     "ended": asyncio.get_running_loop().create_future(),
                     "stream": None,
-                    backgrounds.LEASED: grant if request.get(_STARTED) is not None else None,
+                    backgrounds.LEASED: grant,
                 }
                 # Readable from here, so a retry that finds it running can be told it.
                 idempotency.note_result(request, response_id, stream=parsed.stream)
@@ -1457,16 +1459,15 @@ async def _run(
                 if items is not None:
                     store.live[response_id]["stream"] = stream_of_turn
                 await asyncio.shield(stream_of_turn.started())
-            if parsed.stream:
-                return await _stream(
-                    request, state, slot, task, answering, _keep, stream_of_turn, result
-                )
             background: asyncio.Future[dict[str, Any]] | None = request.get(_STARTED)
             if background is not None:
                 # Readable from here (``store.live``), so its id reads the turn at once.
                 background.set_result(answering.response("queued"))
-                if grant is not None:
-                    lease = backgrounds.hold_lease(state, store, grant, store.live[response_id])
+            hold, lease = withdrawal.hold_turn(request, state, store, grant, response_id)
+            if parsed.stream:
+                return await _stream(
+                    request, state, slot, task, answering, _keep, stream_of_turn, result, hold
+                )
             final = await _answer_turn(
                 # No caller waits on a background turn: there is no reader to lose.
                 None if background is not None else request,
@@ -1478,9 +1479,8 @@ async def _run(
                 stream_of_turn,
                 result,
             )
-            if (store.live.get(response_id) or {}).get(backgrounds.LEASE_LOST):
-                backgrounds.ended_unverified(answering.kept)
-                backgrounds.ended_unverified(final)
+            if hold is not None:
+                hold.mark(answering.kept, final)
             # The record keeps the reply alone: the tool items are the live answer's.
             await _keep(dict(answering.kept), None)
             return web.json_response(final)

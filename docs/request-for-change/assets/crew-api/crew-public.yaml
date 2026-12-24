@@ -594,7 +594,10 @@ paths:
         (see GET /v1/responses/{response_id}) cannot be named, running or not; cancelling it is 404 not_found.
         (4) A turn answered as JSON gives its id only when it ends; the id of a running turn comes from the first
         event of a streamed answer, or from turn.started on its conversation''s event stream. (5) Idempotency-Key
-        is accepted and not read; a repeated call answers as the first did. (6) The request body is not read.'
+        is accepted and not read; a repeated call answers as the first did. (6) The request body is not read.
+        Amendment, 2026-12-23, proposed: (7) An app that may not make this call any more when the cancel answers
+        gets 200 with the turn''s id and status and an empty output. A completed turn then reads incomplete with
+        reason grant_unverified, and an error keeps its code with a fixed message.'
   /v1/responses/{response_id}/input_items:
     get:
       operationId: get_v1_responses_response_id_input_items
@@ -1676,7 +1679,9 @@ paths:
         or the grant''s, served to a local app credential whose token holds conversations:read. While a conversation''s stream or a grant''s
         instance stream is open, a credential that loses a scope that gave it these events is sent no more of them: a wait is answered
         403 insufficient_scope, and an SSE stream ends with no frame. The next request is judged by the scopes
-        left. Amendments, 2026-11-27,
+        left. An SSE stream is judged before each write, which holds the events that are ready, up to 64 KiB, or one
+        larger event alone (amendment, 2026-12-23, proposed): access taken away while a write is on its way lets at
+        most that write out. Amendments, 2026-11-27,
         accepted by a maintainer on 2026-12-02, except item (4), which stays proposed: (1) A conversation''s
         `seq` counts the events the gateway wrote for that conversation, from 1, whichever engine session each turn ran on. (2) A conversation''s events are
         kept as long as the conversation, less the oldest ones a full stream drops (5), and deleted with it; a
@@ -2143,6 +2148,8 @@ paths:
             application/json:
               schema:
                 $ref: ./components.yaml#/components/schemas/BotList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
         '401':
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
@@ -2167,7 +2174,10 @@ paths:
         and Public projects only the fields of the Bot schema)
       x-crew-coverage: done
       description: 'A delegated credential lists only the grant''s Bot range (bots.mode is selected, app_created
-        or all); an empty range is an empty list. Only the roster and status: no private chat, briefing or rules.'
+        or all); an empty range is an empty list. Only the roster and status: no private chat, briefing or rules.
+        Amendment, 2026-12-23, proposed: an `after` that is not an id of the caller''s list is 400 invalid_request,
+        the same answer for a Bot taken away, one that never existed and one the caller was not given; the client
+        reads the list again from the first page.'
       x-crew-stability: preview
     post:
       operationId: post_v1_crew_bots
@@ -4621,7 +4631,10 @@ paths:
         before use, and a body that cannot be parsed, nests too deep or holds a lone surrogate is 400
         invalid_request, never a 5xx. (7) After the body is read the credential is judged again as a fresh
         request would be (pause, expiry, App off, preview off, scope, entitlement, grant kind and App), and the
-        answer is what that fresh request gets. (8) Idempotency-Key is not read.'
+        answer is what that fresh request gets. (8) Idempotency-Key is not read. (9) (amendment, 2026-12-23,
+        proposed) An App whose credential does not hold once gh ended, or that may not run this command then
+        (its manifest, the owner''s enable and approval), gets 200 with the exit code, stdout and stderr
+        empty and truncated true.'
       requestBody:
         required: true
         content:
@@ -5299,7 +5312,10 @@ paths:
         without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (3) An
         app's run reads and writes no memory, regardless of the grant's memory setting; it is not kept
         across a gateway restart, and its id then answers 404. (4) A run starts at once or is refused, so queued is never served. (5) When the grant is
-        revoked or paused, its running runs are cancelled. (6) Idempotency-Key is honoured. (7) The grant
+        revoked or paused, its running runs are cancelled. When the app loses the right to start a run
+        while this one starts (amendment, 2026-12-23, proposed), the run is cancelled and the answer is still 202,
+        with the run as it reads then and error null; a retry with the same Idempotency-Key gets that answer and starts no
+        second run. (6) Idempotency-Key is honoured. (7) The grant
         quota is not served yet. (8) An owner starting a saved task-plan workflow while Task Runner is off
         receives 409 app_disabled with the service's refusal message.
       requestBody:
