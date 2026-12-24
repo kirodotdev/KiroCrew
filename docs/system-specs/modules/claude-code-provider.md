@@ -2366,7 +2366,9 @@ dashboard turn. Neither notice below is visible output or reaches those readers.
   (`AcpSessionHandle.destroy`) and the process's (`_note_queued_frame`) end it there.
   Claude can give an Agent that ended new work under the same id. Its card then opens again
   with its Stop, in the turn that drew it or a later one (`AgentCardRow`), and a late report
-  on an Agent that ended draws no second card. One the
+  on an Agent that ended draws no second card. A card's text opens and closes with it: one
+  opened again starts empty, and what the Agent's redactor still held goes on the card
+  before it closes, also when the session or the process goes (`on_cards_lost`). One the
   adapter lost track of (state `unknown`, its cancel withdrawn) never reports an end, so
   neither its card nor a Stop waits for it.
 - **A background shell or Monitor task's end is one notice row.** A `local_bash` task

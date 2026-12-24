@@ -32,6 +32,7 @@ from test_claude_native_child_stop import STOPPING, _Dashboard
 from test_claude_shared_runtime import harness  # noqa: F401  (fixture, by name)
 from test_claude_shared_surfaces import _run
 
+from kiro_crew.acp import raw_sdk_tasks
 from kiro_crew.acp import workflow_steer as ws
 from kiro_crew.acp.client_native_children import roster_row
 from kiro_crew.acp.types import (
@@ -49,9 +50,13 @@ from kiro_crew.dashboard.chat_turn.native_cards import (
     _native_flush_cut_short,
     _native_subagent_close_all,
     _native_subagent_sync,
+    _on_subagent_activity,
+    _on_subagent_list,
     _open_native_output,
     _retain_terminal_native,
 )
+from kiro_crew.security import redact
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 __all__ = ["_short_quiet"]  # the autouse fixture, by name
@@ -377,4 +382,218 @@ async def test_a_lost_sessions_agent_shows_the_text_it_still_held(lost: bool) ->
     _native_flush_cut_short(turn)
     output = "".join(turn._native_card_output.get(f"native:{A}", []))
     assert output.endswith("report-final.md") is lost
+    await _stop_restarted_reader(client)
+
+
+SECRET = github_classic()
+#: What an Agent says last: the pieces split the secret, and the last words stay held.
+LAST_PIECES = ("Saved the key " + SECRET[:18], SECRET[18:] + " in /tmp/out/report-final.md")
+
+
+def _says(child: str, text: str, sid: str = "s1") -> dict[str, Any]:
+    """A chunk of *child*'s own text, which names the child as its session."""
+    frame = _agent(child, RUNNING, sid)
+    chunk = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+    return {**frame, "params": {"sessionId": child, "update": chunk}}
+
+
+def _whole_turn(dashboard: _Dashboard, client: Any, **ending: Any) -> Any:
+    """The dashboard turn that draws the cards with their text."""
+    slot = dashboard.slot
+    return SimpleNamespace(
+        state=dashboard.state,
+        slot=slot,
+        client=client,
+        _native_tracker=slot._native_subagent_tracker,
+        _native_card_output=slot._native_subagent_output,
+        _native_card_output_len={},
+        _native_tc_card={},
+        _native_child_tc=set(),
+        _native_result_seen=set(),
+        _engine_dispatch_tasks={},
+        _engine_children=False,
+        _turn_native_activity=False,
+        **{
+            "_saw_terminal_event": True,
+            "_stop_reason": "end_turn",
+            "needs_session_reset": False,
+            "needs_conversation_discard": False,
+            **ending,
+        },
+    )
+
+
+async def _draw_whole(turn: Any, events: list[AcpEvent]) -> None:
+    for event in events:
+        if event.kind == EVENT_SUBAGENT_LIST:
+            await _on_subagent_list(turn, event)
+        elif event.kind == EVENT_SUBAGENT_ACTIVITY:
+            await _on_subagent_activity(turn, event)
+
+
+def _release(turn: Any) -> None:
+    """The cards' part of a turn's landing and release (``turn_entry._turn_release_handles``)."""
+    dashboard_slot = turn.slot
+    if turn._saw_terminal_event:
+        _keep_background_open(turn, turn._stop_reason)
+        _native_subagent_close_all(
+            turn.state, dashboard_slot, turn._native_tracker, turn._native_card_output
+        )
+    _native_flush_cut_short(turn)
+    _keep_background_open_at_release(turn)
+    _native_subagent_close_all(
+        turn.state,
+        dashboard_slot,
+        turn._native_tracker,
+        turn._native_card_output,
+        error=NATIVE_SUBAGENT_INTERRUPTED_ERROR,
+    )
+    dashboard_slot._native_subagent_tracker = _retain_terminal_native(turn._native_tracker)
+    dashboard_slot._native_subagent_output = _open_native_output(dashboard_slot)
+
+
+def _shows_the_last_words_and_no_secret(dashboard: _Dashboard) -> None:
+    [done] = [d for d in dashboard.frames("subagent_done") if d["id"] == f"native:{A}"]
+    assert done["result"].startswith("Saved the key ")
+    assert done["result"].endswith("report-final.md")
+    assert redact(SECRET) != SECRET
+    # Neither the card's end nor what it streamed holds a part of the secret.
+    shown = "".join(d["text"] for d in dashboard.frames("subagent_chunk")) + done["result"]
+    assert SECRET[4:18] not in shown and SECRET[18:] not in shown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", [FINISHED, STOPPED])
+async def test_an_agent_that_ends_in_a_turn_shows_its_last_words(ends: dict[str, Any]) -> None:
+    client, reader, _sent = _steering_client()
+    stream = await _agents_turn(client, reader)
+    _feed(reader, *(_says(A, piece) for piece in LAST_PIECES), _agent(A, ends))
+    await async_wait_until(lambda: ws.running_children(client) == {B})
+    assert await client.steer("change course") is False
+    events = await await_until(stream, what="the agent-started turn")
+    dashboard = _Dashboard(client)
+    await _draw_whole(_whole_turn(dashboard, client), events)
+    _shows_the_last_words_and_no_secret(dashboard)
+    await _stop_restarted_reader(client)
+
+
+async def _last_words_held() -> tuple[Any, asyncio.StreamReader, _Dashboard, list[AcpEvent]]:
+    """A turn that ended for a message while an Agent's last words were held."""
+    client, reader, _sent = _steering_client()
+    stream = await _agents_turn(client, reader)
+    _feed(reader, *(_says(A, piece) for piece in LAST_PIECES))
+    await async_wait_until(lambda: A in client._native_child_redactors)
+    assert await client.steer("change course") is False
+    events = await await_until(stream, what="the agent-started turn")
+    return client, reader, _Dashboard(client), events
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["its own end", "its process", "a new session's start"])
+async def test_an_agent_that_ends_between_turns_shows_its_last_words(ends: str) -> None:
+    client, reader, dashboard, events = await _last_words_held()
+    turn = _whole_turn(dashboard, client)
+    await _draw_whole(turn, events)
+    _release(turn)
+    assert _open(dashboard) == CARDS
+    if ends == "its own end":
+        _feed(reader, _agent(A, FINISHED))
+        await async_wait_until(lambda: dashboard.frames("subagent_done"))
+    elif ends == "its process":
+        client._reset_state()
+    else:
+        raw_sdk_tasks.forget_tasks(client)
+    _shows_the_last_words_and_no_secret(dashboard)
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stop_reason", ["", "cancelled", "cancel_unacked", "timeout", "tool_stall", "end_turn"]
+)
+async def test_an_agent_that_goes_with_its_turns_session_shows_its_last_words(
+    stop_reason: str,
+) -> None:
+    client, _reader, dashboard, events = await _last_words_held()
+    turn = _whole_turn(
+        dashboard,
+        client,
+        _stop_reason=stop_reason,
+        _saw_terminal_event=bool(stop_reason),
+        needs_session_reset=True,
+    )
+    await _draw_whole(turn, events)
+    _release(turn)
+    assert _open(dashboard) == set()
+    _shows_the_last_words_and_no_secret(dashboard)
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_a_process_that_ends_in_a_later_turn_shows_the_last_words() -> None:
+    """An earlier turn's watch closes the cards then, in the running turn's own tracker, and
+    text held for a card that turn drew itself is kept for its close."""
+    client, _reader, dashboard, events = await _last_words_held()
+    turn = _whole_turn(dashboard, client)
+    await _draw_whole(turn, events)
+    _release(turn)
+    dashboard.slot._native_subagent_tracker = _carried_background_native(
+        dashboard.slot._native_subagent_tracker
+    )
+    later = _whole_turn(dashboard, client, _stop_reason="", _saw_terminal_event=False)
+    later.needs_session_reset = True
+    later._native_tracker[A]["background"] = False
+    client._reset_state()
+    _release(later)
+    assert _open(dashboard) == set()
+    _shows_the_last_words_and_no_secret(dashboard)
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.parametrize("ended", ["its process, between turns", "its session"])
+def test_a_shared_sessions_agent_shows_its_last_words(
+    ended: str, tmp_path, harness  # noqa: F811
+) -> None:
+    async def scenario(rt, chat, other, stdout) -> None:
+        stream = await _shared_agents_turn(chat, stdout)
+        ws.note_unrun(chat)
+        events = await await_until(stream, what="the agent-started turn")
+        for piece in LAST_PIECES:
+            events += chat._child_text_activity(A, piece)
+        dashboard = _Dashboard(chat)
+        turn = _whole_turn(dashboard, chat)
+        await _draw_whole(turn, events)
+        chat.watch_agent_turns(lambda: None)
+        _release(turn)
+        assert _open(dashboard) == CARDS
+        if ended == "its session":
+            rt._send_and_await = AsyncMock(return_value={})
+            await chat.destroy()
+        else:
+            rt._mark_dead("process exited")
+        assert _open(dashboard) == set()
+        _shows_the_last_words_and_no_secret(dashboard)
+
+    _run(tmp_path, scenario)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second", ["second run", ""])
+async def test_a_reopened_card_starts_with_no_text(second: str) -> None:
+    """An Agent that gets new work in the turn it ended in shows that work alone."""
+    client, reader, _sent = _steering_client()
+    stream = await _agents_turn(client, reader)
+    _feed(reader, _says(A, "first run"), _agent(A, FINISHED), _works_again(A))
+    if second:
+        _feed(reader, _says(A, second))
+    _feed(reader, _agent(A, FINISHED))
+    await async_wait_until(lambda: ws.running_children(client) == {B})
+    assert await client.steer("change course") is False
+    events = await await_until(stream, what="the agent-started turn")
+    dashboard = _Dashboard(client)
+    turn = _whole_turn(dashboard, client)
+    await _draw_whole(turn, events)
+    results = [d["result"] for d in dashboard.frames("subagent_done")]
+    assert results == ["first run", second or "(output in chat)"]
+    assert turn._native_card_output_len.get(f"native:{A}", 0) == len(second)
     await _stop_restarted_reader(client)

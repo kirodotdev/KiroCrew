@@ -478,16 +478,23 @@ def track_turn(client: Any) -> TurnWorkflows:
     return state.turn_workflows
 
 
-def on_cards_lost(client: Any, callback: Callable[[], None]) -> None:
+def on_cards_lost(client: Any, callback: Callable[[list[AcpEvent]], None]) -> None:
     """Have *callback* run once if *client* loses the Workflow runs it knows now, its
     session replaced or its process ended (:func:`forget_tasks`); nothing for a client
-    of another backend, or another kind."""
+    of another backend, or another kind. *callback* gets the text the redactors of
+    *client*'s children still held, as activity events. *client* is asked for it here,
+    because a shared session ends through its harness state, which holds none."""
     state = getattr(client, "_raw_sdk", None)
     if (
         isinstance(state, RawSdkState)
         and getattr(client, "backend", None) in ACP_BACKENDS_RAW_SDK_TASKS
     ):
-        state.on_lost = callback
+
+        def lost() -> None:
+            end_running_agents(client)
+            callback(client.flush_native_child_text())
+
+        state.on_lost = lost
 
 
 def on_agent_end(client: Any, callback: Callable[[dict[str, Any], str], None]) -> None:

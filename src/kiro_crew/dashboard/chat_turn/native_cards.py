@@ -234,7 +234,9 @@ def _native_card_feed(card_output, card_id: str) -> str:
     return feed
 
 
-def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> None:
+def _native_subagent_sync(
+    state, slot, subagents, tracker, card_output=None, card_output_len=None
+) -> None:
     """Reconcile per-subagent Activity cards from a kiro-cli
     ``_kiro.dev/subagent/list_update`` notification.
 
@@ -273,8 +275,12 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
         smsg = str(status.get("message") or "")
         if isinstance(sub, AgentCardRow):
             if sub.works_now and tracker.get(sid, {}).get("done"):
-                # Claude gave an Agent that had ended new work: its card opens again.
+                # Claude gave an Agent that had ended new work: its card opens again,
+                # without the text of the work before.
                 del tracker[sid]
+                for shown in (card_output, card_output_len):
+                    if shown is not None:
+                        shown.pop(card_id, None)
             elif sid not in tracker and stype not in _running:
                 # It ended in an earlier turn, which closed its card. What it left
                 # running can still report, and that draws no second card.
@@ -573,7 +579,9 @@ def _keep_background_open(turn: _ChatTurn, stop_reason: str, *, session_lost: bo
     state = turn.state
     slot = turn.slot
     try:
-        on_background_cards_lost(slot._acp_client, lambda: _close_lost_background(state, slot))
+        on_background_cards_lost(
+            slot._acp_client, lambda held: _close_lost_background(state, slot, held)
+        )
         on_background_agent_end(
             slot._acp_client, lambda row, text: _close_ended_agent(state, slot, row, text)
         )
@@ -624,6 +632,13 @@ def _expect_background_draw(client: object, expected: bool = True) -> None:
         logger.debug("marking the turn's background draw failed", exc_info=True)
 
 
+def _show_held_text(slot, sid: str, text: str) -> None:
+    """Put *text*, what the redactor of *sid* still held, on its card if that is open."""
+    info = slot._native_subagent_tracker.get(sid)
+    if text and info is not None and not info.get("done"):
+        slot._native_subagent_output.setdefault(info["id"], []).append(redact(text))
+
+
 def _close_ended_agent(state, slot, row: dict, text: str) -> None:
     """Close the card of the background Agent *row*, whose end was read between turns.
 
@@ -634,8 +649,7 @@ def _close_ended_agent(state, slot, row: dict, text: str) -> None:
     info = slot._native_subagent_tracker.get(sid)
     if info is None or info.get("done"):
         return
-    if text:
-        slot._native_subagent_output.setdefault(info["id"], []).append(redact(text))
+    _show_held_text(slot, sid, text)
     _native_subagent_sync(
         state, slot, [row], slot._native_subagent_tracker, slot._native_subagent_output
     )
@@ -650,9 +664,12 @@ def _open_native_output(slot) -> "dict[str, list[str]]":
     return {card: out for card, out in slot._native_subagent_output.items() if card in open_cards}
 
 
-def _close_lost_background(state, slot) -> None:
+def _close_lost_background(state, slot, held) -> None:
     """Close *slot*'s open background cards as interrupted: the client lost their runs
-    (its session was replaced or its process ended), so no end will come for them."""
+    (its session was replaced or its process ended), so no end will come for them. *held*
+    is the text their redactors still held, as activity events, which goes on them first."""
+    for event in held:
+        _show_held_text(slot, event.sub_session_id, event.text)
     background = {
         sid: info for sid, info in slot._native_subagent_tracker.items() if info.get("background")
     }
@@ -739,7 +756,9 @@ async def _on_subagent_list(turn: _ChatTurn, event) -> None:
     remember_dispatch_tasks(turn._engine_dispatch_tasks, _rows)
     if turn_runs_engine_children(turn):
         _rows = engine_rows(_rows, _native_tracker, engine_turn_key(turn))
-    _native_subagent_sync(state, slot, _rows, _native_tracker, _native_card_output)
+    _native_subagent_sync(
+        state, slot, _rows, _native_tracker, _native_card_output, turn._native_card_output_len
+    )
 
 
 async def _on_subagent_activity(turn: _ChatTurn, event) -> None:
@@ -857,11 +876,14 @@ def _native_flush_cut_short(turn: _ChatTurn) -> None:
     would flush a child's tail, and its release closes the cards next. A turn that
     ends normally keeps the text held: a background child keeps running into the
     next turn, where its redactor still needs it. So does a turn that never opened
-    a card. Claude's ``AcpClient`` and the runtime's ``AcpSessionProvider`` (for an
-    announced codex child) hold child text; another client either lacks the method
-    or holds nothing. It never suspends, as the release phase that calls it must not.
+    a card. A turn whose session goes with it keeps none, whatever ended it. Claude's
+    ``AcpClient`` and the runtime's ``AcpSessionProvider`` (for an announced codex child)
+    hold child text; another client either lacks the method or holds nothing. It never suspends, as the release phase that calls it must not.
     """
-    if getattr(turn, "_stop_reason", "") not in ("", STOP_REASON_CANCELLED):
+    if not _session_lost(turn) and getattr(turn, "_stop_reason", "") not in (
+        "",
+        STOP_REASON_CANCELLED,
+    ):
         return
     if all(info.get("done") for info in turn._native_tracker.values()):
         return
