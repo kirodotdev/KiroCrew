@@ -958,8 +958,9 @@ fits, starts or ends (`_memory_waits`, one `MemoryWait` per start;
 record is process-local, like the pressure hold's clocks.
 
 - **The gate audits every deferral it decides.** Each one writes
-  the WARNING and the `deferred_low_memory` SEL row (cause `lane_share` with no
-  figures for a share hold) and refreshes the record; a wait that ends because
+  the WARNING and the SEL row (`deferred_low_memory`; `deferred_lane_share`
+  with cause `lane_share` and no figures for a share hold) and refreshes the
+  record; a wait that ends because
   the start fits logs one INFO line with how long it waited. A fit pass is not
   a gate decision and audits nothing (below).
 - **An event wake is a fit pass, and a fit pass that finds no room writes
@@ -1013,9 +1014,13 @@ record is process-local, like the pressure hold's clocks.
   another lane has a recorded wait and runs fewer dedicated children than its
   share, a ROOT start of a lane already running at least its own share waits as
   a memory wait, whatever the host reads, and no reading is taken: the cause is
-  `lane_share`, the label `low_memory` with no figures, the detail "waiting for
-  memory: subagents of another chat are waiting for memory and this chat
-  already runs its share". A lane's share is its `agent.lane_weights` weight's
+  `lane_share`, the SEL outcome `deferred_lane_share`, the label `low_memory`
+  with no figures, the detail "waiting for its turn: subagents in another lane
+  are waiting to start and this lane already runs its share
+  (agent.lane_weights)". Neither the detail nor the SEL outcome names memory,
+  since the host may have plenty free while the share holds, and the detail
+  says lane, not chat, since one person's chats share a lane under Shared Crew
+  and background jobs share the system lane. A lane's share is its `agent.lane_weights` weight's
   part of the dedicated children running across the contending lanes (a
   dedicated child running, `_holds_dedicated_runtime`, the same row predicate
   the macOS hold counts, or a recorded wait): with three equal lanes running 2,
@@ -4735,7 +4740,8 @@ Specified in [taskq.md](taskq.md); this section is the manager's side of it.
   line naming the queue depth and store state, so a hold that is never released
   is visible instead of presenting as rows accepted but never claimed.
 - **Memory pressure defers.** See admission order step 4. SEL outcome:
-  `deferred_low_memory`, durable or not; no capacity outcome is a refusal
+  `deferred_low_memory`, durable or not (`deferred_lane_share` for a start the
+  per-lane memory share holds); no capacity outcome is a refusal
   (`test_spawn_admission_verdict_census.py`). The macOS kernel pressure
   hold is a capacity-style wait (step 5), audited `deferred_memory_pressure`.
 - **A memory deferral has a max wait** (owner decision, RFC Q10):
@@ -4901,7 +4907,10 @@ Specified in [taskq.md](taskq.md); this section is the manager's side of it.
   or `failed` parent leaves them running. `taskq_expire_waits` (once per second
   on the pump path) fails waits past `deadline_at` and cancels their live runs.
   `spawn_sub_agents`' own blocking wait is this W3 record; its `still_running`
-  return (wait expiry) stays as specified below and cancels nothing. A member
+  return (wait expiry) stays as specified below and cancels nothing. The tool
+  settles a member as held by a gate deferral when its read-back carries the
+  gate's sentence (`reason_detail`), which a member with no durable row takes
+  from its memory wait record. A member
   the tool settled because a gate deferral holds it is released explicitly,
   once, through `POST /api/spawn/{parent}/release-deferred` (callable only by
   the attested `subagent:<parent>` session itself). `taskq_release_deferred_async`
@@ -6254,7 +6263,11 @@ is registered for (`_live_run_ids`). `SubagentManager.queued_run_async(id)` /
   writer wins, as on `subagent_queued`), and `reason_detail` is the gate's
   sentence from the row's latest `deferred` event while that deferral is in force
   AND newer than the row's last claim or transition (one batched event read per
-  page). A row that already ran — `recovering` after a restart, or `retry_wait`
+  page). An entry with no durable row has no event to read, so its
+  `reason_detail` is the sentence the gate kept on its memory wait record
+  (`MemoryWait.detail`) while the entry is still parked (its
+  `MEMORY_WAIT_UNTIL_KEY` stamp is ahead, the twin of a row's `next_run_at`),
+  and empty otherwise. A row that already ran — `recovering` after a restart, or `retry_wait`
   with attempts — reports `resuming: true` with `resuming_reason`
   (`gateway_restart` / `retry`) instead, and no tool calls it "not started". The
   ownership check (`_spawn_scope_refusal`) takes the row's session key as the

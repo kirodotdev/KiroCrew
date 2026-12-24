@@ -1269,14 +1269,28 @@ class _GateMixin(ManagerComponent):
                 MEMORY_CAUSE_READ_UNANSWERED: (
                     "memory headroom unknown: the host memory reading did not answer in time"
                 ),
+                # No reading was taken, so the words name the share, never a
+                # shortage: the host may have plenty free while it holds. They
+                # say lane, not chat: one person's chats share a lane under
+                # Shared Crew, and every background job shares the system lane.
                 self.MEMORY_CAUSE_LANE_SHARE: (
-                    "waiting for memory: subagents of another chat are waiting for memory "
-                    "and this chat already runs its share"
+                    "waiting for its turn: subagents in another lane are waiting to start "
+                    "and this lane already runs its share (agent.lane_weights)"
                 ),
             }.get(memory_cause, "")
             unknown_usage = bool(unknown_note)
+            if lane_held:
+                memory_detail = unknown_note
+            elif unknown_usage:
+                memory_detail = f"{unknown_note}; need {min_mem:.1f} GB"
+            else:
+                memory_detail = (
+                    f"low memory: {avail_gb:.1f} GB free, needs {min_mem:.1f} GB; "
+                    "close other apps to free some"
+                )
             # The record keeps what this start charges, which the event wake's
-            # fit pass rebuilds the bar from.
+            # fit pass rebuilds the bar from, and the sentence a read of a start
+            # with no durable row answers with.
             self._manager._admission.memory_wait_began(
                 agent_id,
                 parent_session_key=parent_session_key,
@@ -1285,6 +1299,7 @@ class _GateMixin(ManagerComponent):
                 nested=_is_child,
                 durable=_durable,
                 remote=remote_child,
+                detail=memory_detail,
             )
             if lane_held:
                 # No reading was taken and the bar is not what holds it.
@@ -1302,7 +1317,7 @@ class _GateMixin(ManagerComponent):
                 session_key=parent_session_key or "",
                 source="subagent",
                 tool_name="spawn_run",
-                outcome="deferred_low_memory",
+                outcome="deferred_lane_share" if lane_held else "deferred_low_memory",
                 metadata={
                     # No figure when nothing was read: -1 is not an amount.
                     **(
@@ -1318,15 +1333,6 @@ class _GateMixin(ManagerComponent):
                     **_task_audit,
                 },
             )
-            if lane_held:
-                memory_detail = unknown_note
-            elif unknown_usage:
-                memory_detail = f"{unknown_note}; need {min_mem:.1f} GB"
-            else:
-                memory_detail = (
-                    f"low memory: {avail_gb:.1f} GB free, needs {min_mem:.1f} GB; "
-                    "close other apps to free some"
-                )
             # A floor wait carries no pressure clock (the hold below is not
             # evaluated for it): one an earlier hold started is dropped, so time
             # spent below the floor never counts toward the hold's bound.
