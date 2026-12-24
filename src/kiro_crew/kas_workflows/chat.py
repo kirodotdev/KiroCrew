@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -219,6 +220,31 @@ def workflow_settings(enabled: bool) -> dict[str, Any]:
     would keep a value saved while the switch was on.
     """
     return {"workflows": {"enabled": enabled}}
+
+
+async def start_setting(
+    session_key: str,
+    agents: list[dict[str, Any]] | None,
+    active_agent: str,
+    routes_runs: Callable[[], bool],
+) -> tuple[bool, list[dict[str, Any]] | None, dict[str, Any] | None]:
+    """What a ``session/new`` for *session_key* sends: ``(on, agents, setting)``.
+
+    *on* is recorded as what the session was sent (:func:`record_session_workflows`).
+    *routes_runs* says whether the runtime can route the runs the chat would start
+    (``workflow_sink.routes_runs``). It builds the router for a runtime that has none yet,
+    so it is asked only for a chat that wants workflows, and a router that fails to build
+    leaves the setting off. *agents* names the workflow tools for *active_agent* when it is
+    on (:func:`with_workflow_tools`). A dashboard chat's start states the setting, on or
+    off: KAS saves it on the session record and keeps it on any later load that states
+    none. Any other session states nothing (``None``).
+    """
+    on = await wants_workflows(session_key) and routes_runs()
+    record_session_workflows(session_key, on)
+    if on:
+        agents = with_workflow_tools(agents, active_agent)
+    setting = workflow_settings(on) if is_chat_session_key(session_key) else None
+    return on, agents, setting
 
 
 # ── Editing an earlier message while a run is live (gap 3) ──

@@ -254,6 +254,80 @@ def test_a_failing_fan_out_is_swallowed():
     publish(1)
 
 
+def _steps(state: _Owners) -> list[tuple[str, str]]:
+    assert all(t == triggers.KAS_STEP_TRANSCRIPT_FRAME for t, _ in state.frames)
+    return [(d["workflowId"], d["nodeId"]) for _t, d in state.frames]
+
+
+def test_a_streaming_step_sends_one_leading_and_one_trailing_frame():
+    state, timers = _Owners(), _Timers()
+    publish = triggers.transcript_publisher(state, window_secs=1.0, schedule=timers)
+
+    for _ in range(5):
+        publish("w1", "plan")
+    assert _steps(state) == [("w1", "plan")]
+    assert [d for d, _cb in timers.armed] == [1.0]
+
+    timers.fire()
+    assert _steps(state) == [("w1", "plan"), ("w1", "plan")]
+    timers.fire()
+    assert timers.armed == [], "a quiet window disarms"
+
+
+def test_each_step_has_its_own_window():
+    state, timers = _Owners(), _Timers()
+    publish = triggers.transcript_publisher(state, schedule=timers)
+
+    publish("w1", "plan")
+    publish("w1", "plan")
+    publish("w1", "code")
+    assert _steps(state) == [("w1", "plan"), ("w1", "code")], "one step's burst holds no other"
+
+
+def test_a_step_that_went_quiet_sends_its_next_change_at_once():
+    state, timers = _Owners(), _Timers()
+    publish = triggers.transcript_publisher(state, schedule=timers)
+
+    publish("w1", "plan")
+    timers.fire()
+    publish("w1", "plan")
+    assert _steps(state) == [("w1", "plan"), ("w1", "plan")]
+
+
+def test_the_frame_ids_pass_the_routes_redactor(monkeypatch):
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.workflows._redact_obj",
+        lambda obj: {k: v.replace("SECRET", "[redacted]") for k, v in obj.items()},
+    )
+    state = _Owners()
+    triggers.transcript_publisher(state)("w1", "step-SECRET")
+    assert _steps(state) == [("w1", "step-[redacted]")]
+
+
+def test_a_failing_transcript_fan_out_is_swallowed():
+    class _Broken:
+        def broadcast_ws_owners(self, _t, _d):
+            raise RuntimeError("socket gone")
+
+    triggers.transcript_publisher(_Broken())("w1", "plan")
+
+
+def test_a_step_transcript_change_pushes_no_chat_list(monkeypatch):
+    # Given: chat-1 needs a person, and the transcript push on a state that records chat list pushes
+    monkeypatch.setattr(slot_projection, "kas_slots_needing_person", lambda: frozenset({"chat-1"}))
+    state, timers = _Sidebar(), _Timers()
+    publish = triggers.transcript_publisher(state, schedule=timers)
+
+    # When: two steps stream in turn, each going quiet after its burst
+    for node in ("plan", "code", "plan"):
+        publish("w1", node)
+        publish("w1", node)
+        timers.settle()
+
+    # Then: every burst sent its transcript frames and no chat list went out
+    assert len(_steps(state)) == 6 and state.pushed == []
+
+
 def test_install_adds_the_push_to_the_dashboard_hooks_and_uninstall_removes_them(
     monkeypatch,
 ):
@@ -265,9 +339,12 @@ def test_install_adds_the_push_to_the_dashboard_hooks_and_uninstall_removes_them
     hooks = router_mod._HOOKS
     assert hooks is not None
     assert hooks.notify is not None and hooks.append_marker is not None
-    assert hooks.changed is not None
+    assert hooks.changed is not None and hooks.transcript_changed is not None
     hooks.changed(9)
     assert _revisions(state) == [9]
+    state.frames.clear()
+    hooks.transcript_changed("w1", "plan")
+    assert _steps(state) == [("w1", "plan")]
 
     triggers.uninstall_kas_workflow_triggers()
     assert router_mod._HOOKS is None
