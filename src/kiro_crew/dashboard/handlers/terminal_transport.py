@@ -514,17 +514,15 @@ async def _record_and_forward_terminal_output(
             became_ready = True
         if sess.run_output_from is not None:
             at = 0
-            for upto, status, background in marks:
+            for upto, status, job in marks:
                 _note_line_editor(sess, data[at:upto])
-                _note_end_mark(sess, sess.output_bytes + upto, status, background)
+                sess.scrollback.extend(data[at:upto])
+                _note_end_mark(sess, sess.output_bytes + upto, status, job)
                 at = upto
             _note_line_editor(sess, data[at:])
-        sess.scrollback.extend(data)
-        if marks and sess.run_end is not None and sess.run_end[0] >= sess.output_bytes:
-            # Every byte of this read is still in the scrollback.
-            upto = len(sess.scrollback) - (sess.output_bytes + len(data) - sess.run_end[0])
-            printed = sess.run_end[0] - (sess.run_output_from or 0)
-            sess.run_end_held = bytes(sess.scrollback[max(upto - printed, 0) : upto])
+            sess.scrollback.extend(data[at:])
+        else:
+            sess.scrollback.extend(data)
         sess.output_bytes += len(data)
         sess.frames_dirty = True
         if len(sess.scrollback) > _SCROLLBACK_MAX:

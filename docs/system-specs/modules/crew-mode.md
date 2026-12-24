@@ -6967,7 +6967,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   command of one line changes nothing: the next mark is its own. The
   run is over once the output is quiet after the mark, too, unless a job runs on: what
   goes through a reader (`make > >(tee log)`) comes later than the mark. The output ends
-  at the mark, or takes in what came after it when that is more than a prompt, and it is
+  at the mark; what came after it, less the prompt, is taken in as well. It is
   kept from that moment (`run_end_held`), so nothing printed later pushes it out. "Paste marks" below are the line
   editor's: Bash 5.1+ writes them unless the user turned them off.
 
@@ -6988,9 +6988,10 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | Any, no random source, `set -T`, or `BASH_XTRACEFD` with `set -x` | no | either | by what the terminal shows | another tool's mark, else not known |
   | Any, the hook lost after that (`exec bash`) | no more | either | by what the terminal shows | another tool's mark, else not known |
 
-  A mark says `bg` when a job started since the tab was ready still runs (`$!` changed,
-  and the newest running job in the shell's table is not one from before that), so a `wait` on a later line clears it.
-  A subshell's job is not in that table, so `(cmd &)` ends with its exit code and no word
+  A mark names the newest job that still runs in the shell's own table (`bg=<pid>`), when
+  one was started since the tab was ready, so a `wait` on a later line clears it. It
+  counts for the run only if Bash said so in the run's output (`[1] 4321`): a prompt
+  hook may have started it. A subshell's job is not in that table, so `(cmd &)` ends with its exit code and no word
   of a job, and so does `cmd & disown`. The agent is then told
   the command was started in the background and may still be running, never that it
   finished (`user_action.terminal_status_background`, `PROMPT_BACKGROUND`), and the row

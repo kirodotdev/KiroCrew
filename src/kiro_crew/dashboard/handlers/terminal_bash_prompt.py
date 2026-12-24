@@ -41,21 +41,21 @@ _PROMPT_LINE = (
 #: written where the user would notice how: a ``RETURN`` trap that functions inherit
 #: (``set -T``), and a trace sent to a file of its own (``BASH_XTRACEFD``).
 _PROMPT_SETUP = r"""_kirocrew_end() {
-builtin local _kirocrew_s="$1" _kirocrew_r="$1" _kirocrew_j _kirocrew_b=
+builtin local _kirocrew_s="$1" _kirocrew_r="$1" _kirocrew_j _kirocrew_b= || builtin return "$1"
 if [[ "${PROMPT_COMMAND-}" != '%(line)s'* ]]; then
 _kirocrew_r=${STARSHIP_CMD_STATUS-${__bp_last_ret_value-}}
 fi
-case $- in *u*) _kirocrew_j=$(builtin set +u; builtin printf %%s "$!");; *) _kirocrew_j=$!;; esac
+case $- in *u*) builtin set +u; _kirocrew_j=$!; builtin set -u;; *) _kirocrew_j=$!;; esac
 if [[ "$_kirocrew_j" != "$_kirocrew_job" ]]; then
 _kirocrew_b=$(builtin jobs -rp)
 _kirocrew_b=${_kirocrew_b##*$'\n'}
 case $'\n'"$_kirocrew_jobs"$'\n' in *$'\n'"$_kirocrew_b"$'\n'*) _kirocrew_b=;; esac
-_kirocrew_b=${_kirocrew_b:+;bg}
+_kirocrew_b=${_kirocrew_b:+;bg=$_kirocrew_b}
 fi
 builtin printf '\033]133;D;%%s;aid=%%s%%s\007' "$_kirocrew_r" "$_kirocrew_id" "$_kirocrew_b" >/dev/tty
 builtin return "$_kirocrew_s"
 }
-case $- in *u*) _kirocrew_job=$(builtin set +u; builtin printf %%s "$!");; *) _kirocrew_job=$!;; esac
+case $- in *u*) builtin set +u; _kirocrew_job=$!; builtin set -u;; *) _kirocrew_job=$!;; esac
 _kirocrew_jobs=$(builtin jobs -rp)
 %(var)s='(exit "$?")'
 if [[ -z "${BASH_XTRACEFD-}" ]] &&
@@ -108,7 +108,10 @@ def _bash_ready_env(token: str) -> dict[str, str]:
     terminal there are no marks. Bash itself restores ``$?``, ``$_`` and ``PIPESTATUS``
     for the prompt.
     """
-    inherited = os.environ.get("PROMPT_COMMAND") or ""
+    # A gateway started from a dock tab inherits our line; twice, it would mark twice.
+    inherited = re.sub(
+        re.escape(_PROMPT_LINE) + r"[ \t]*;?\n?", "", os.environ.get("PROMPT_COMMAND") or ""
+    )
     return {
         _PROMPT_CODE_VAR: _PROMPT_SETUP
         % {"token": token, "line": _PROMPT_LINE, "var": _PROMPT_CODE_VAR},
@@ -124,9 +127,9 @@ _END_MARK_MAX = 100
 
 def _take_end_marks(
     sess: _TerminalSession, data: bytes
-) -> tuple[bytes, list[tuple[int, int | None, bool]]]:
+) -> tuple[bytes, list[tuple[int, int | None, int]]]:
     """*data* without this tab's end marks, and each one's (offset in it, exit status if
-    known, whether a job still runs in the background).
+    known, the newest job that still runs in the background or 0).
 
     The shell says its id once, just before it is ready, and that is taken out too. What is
     split over two reads is held back until the rest arrives, so the client may get the
@@ -136,10 +139,12 @@ def _take_end_marks(
         return data, []
     data, sess.end_mark_held = sess.end_mark_held + data, b""
     said_head = b"\x1b]697;KiroCrewEnd;" + sess.end_mark_token.encode("ascii") + b";"
-    ready_at = data.find(sess.ready_marker) if sess.ready_marker else -1
+    # Where readiness begins in *data*; before it when its start came in an earlier read.
+    marker, probe = sess.ready_marker, bytes(sess.ready_probe)
+    found = (probe + data).find(marker) if marker else -1
     for said in re.finditer(re.escape(said_head) + rb"([0-9a-f]{32})\x07", data):
         data = data.replace(said[0], b"")
-        if sess.shell_ready or 0 <= ready_at < said.start():
+        if sess.shell_ready or 0 <= found < len(probe) + said.start():
             # The shell says it once, just before it is ready. A second word, or one that
             # comes later, is another's: no mark can be trusted, so none is.
             sess.end_mark_id, sess.run_end, sess.run_lines = "", None, 0
@@ -147,12 +152,14 @@ def _take_end_marks(
             sess.end_mark_id = said[1].decode("ascii")
     out, marks = bytearray(), []
     at = 0
-    # Taken out even when its id is no longer trusted; only a trusted one counts.
-    for mark in re.finditer(rb"\x1b\]133;D;(\d{0,3});aid=([0-9a-f]{32})(;bg)?\x07", data):
+    # One whose id is not trusted is taken out too, and counts for nothing.
+    for mark in re.finditer(
+        rb"\x1b\]133;D;(\d{0,3});aid=([0-9a-f]{32})(?:;bg=(\d{1,10}))?\x07", data
+    ):
         out += data[at : mark.start()]
         at = mark.end()
         if mark[2].decode("ascii") == sess.end_mark_id:
-            marks.append((len(out), int(mark[1]) if mark[1] else None, mark[3] is not None))
+            marks.append((len(out), int(mark[1]) if mark[1] else None, int(mark[3] or 0)))
     return bytes(out + _hold_back(sess, data[at:], b"\x1b]133;D;", said_head)), marks
 
 
@@ -174,12 +181,12 @@ def _give_back_held(sess: _TerminalSession) -> bytes:
     return held
 
 
-def _note_end_mark(sess: _TerminalSession, at: int, status: int | None, background: bool) -> None:
+def _note_end_mark(sess: _TerminalSession, at: int, status: int | None, job: int) -> None:
     """Keep the end mark at output offset *at* for the tab's run.
 
     Bash writes one mark for each complete command, a blank or comment line included,
     so a run of N lines never writes more than N; a later one is another command's.
-    *background* is the state now, so a ``wait`` on a later line clears it.
+    *job* is the state now, so a ``wait`` on a later line clears it.
     """
     sess.run_took_line = False
     if sess.run_marks >= sess.run_lines:
@@ -191,7 +198,13 @@ def _note_end_mark(sess: _TerminalSession, at: int, status: int | None, backgrou
         return
     sess.run_marks += 1
     sess.run_end = (at, status)
-    sess.run_background = background
+    printed = sess.scrollback[-max(at - (sess.run_output_from or 0), 1) :]
+    sess.run_end_held = bytes(printed) if at > (sess.run_output_from or 0) else b""
+    # Bash says "[1] 4321" as it starts a job. One the run did not say was started by a
+    # prompt hook. What the scrollback let go may have said it.
+    let_go = len(sess.run_end_held) < at - (sess.run_output_from or 0)
+    said = re.search(rb"\[\d+\] %d\b" % job, sess.run_end_held) if job else None
+    sess.run_background = bool(job) and (let_go or said is not None)
 
 
 def run_marked_end(sess: _TerminalSession, *, quiet: bool) -> bool:

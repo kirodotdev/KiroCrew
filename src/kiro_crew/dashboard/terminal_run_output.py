@@ -473,6 +473,25 @@ def _is_plain(command: str) -> bool:
     return bool(lines)
 
 
+def _after_prompt(after: bytes, prompt: list[str]) -> str:
+    """What a reader (``x > >(tee log)``) printed after the run's mark, given all that came
+    *after* it: that and the next prompt, on whose line it may begin."""
+    lines = _plain_lines(after.decode("utf-8", errors="replace"))
+    frame = [_shape(line) for line in prompt]
+    for i, line in enumerate(lines):
+        if frame and _shape(line).startswith(frame[-1]):
+            top = i
+            for want in reversed(frame[:-1]):
+                if top and _shape(lines[top - 1]) == want:
+                    top -= 1
+            rest = line.strip()[len(frame[-1]) :].strip()
+            lines[top : i + 1] = [rest] if rest else []
+            return "\n".join(lines).strip("\n")
+    # A prompt that changed (a `cd`) is all of it, unless there is more than its height.
+    shown = [line for line in lines if line.strip()]
+    return "\n".join(shown) if len(shown) > max(len(frame), 1) else ""
+
+
 def _drawn_prompt(raw: bytes, command: str) -> list[str]:
     """The prompt a fresh tab drew after *command* was sent, just before its echo."""
     first = command.strip().partition("\n")[0]
@@ -555,7 +574,7 @@ async def collect(
     began = loop.time()
     accepted_at = None if marked else began
     seen_child = False
-    last_bytes, last_change = sess.output_bytes, began
+    last_bytes, last_end, last_change = sess.output_bytes, sess.run_end, began
     done = interrupted = closed = maybe_over = False
     status: int | None = None
     end: int | None = None
@@ -617,8 +636,8 @@ async def collect(
 
     while True:
         now = loop.time()
-        if sess.output_bytes != last_bytes:
-            last_bytes, last_change = sess.output_bytes, now
+        if (sess.output_bytes, sess.run_end) != (last_bytes, last_end):
+            last_bytes, last_end, last_change = sess.output_bytes, sess.run_end, now
         quiet = now - last_change >= _QUIET_SECONDS
         if ended(None, quiet=quiet):
             done = True
@@ -729,13 +748,11 @@ def _read(
     raw = _taken(sess, start) if typed is None else sess.run_output_typed_at
     upto = sess.output_bytes if typed is None else typed
     if end is not None and end < upto:
-        # What came after the mark is the next prompt, unless it is more than that.
-        after = b"" if typed is not None or sess.run_background else _taken(sess, end)
-        late = [ln for ln in _plain_lines(after.decode("utf-8", errors="replace")) if ln.strip()]
-        if len(late) > max(len(prompt), 1):
-            raw = sess.run_end_held + after
-        else:
-            raw, upto = sess.run_end_held, end
+        late = "" if sess.run_background else _after_prompt(raw[-(upto - end) :], prompt)
+        raw, upto = sess.run_end_held, end
+        if late:
+            gap = b"" if raw.endswith(b"\n") else b"\r\n"
+            raw, upto = raw + gap + late.encode(), upto + len(gap) + len(late.encode())
     wrapped = upto - start > len(raw)
     # The scrollback may have let go of the mark that says the command was taken
     # (a long first line of a block): what is held is then all after it.

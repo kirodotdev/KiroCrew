@@ -30,7 +30,7 @@ ID = "c0ffee00" * 4
 
 def _mark(status: int | None = 0, *, bg: bool = False, id_: str = ID) -> bytes:
     code = b"" if status is None else b"%d" % status
-    return b"\x1b]133;D;%s;aid=%s%s\x07" % (code, id_.encode(), b";bg" if bg else b"")
+    return b"\x1b]133;D;%s;aid=%s%s\x07" % (code, id_.encode(), b";bg=7" if bg else b"")
 
 
 def _shown(script: str) -> bytes:
@@ -115,9 +115,18 @@ TABLE = [
         "late output",
         "x > >(tee l)",
         f"x\n{{off}}{{2}}{{on}}{P}a\nb\n",
-        (True, 2, False, f"{P}a\nb"),
+        (True, 2, False, "a\nb"),
     ),
-    ("a job's own output", "s &", f"s &\n{{off}}{{0bg}}{{on}}{P}a\nb\n", (True, 0, True, "")),
+    (
+        "a job's own output",
+        "s &",
+        f"s &\n{{off}}[1] 7\n{{0bg}}{{on}}{P}a\nb\n",
+        (True, 0, True, "[1] 7"),
+    ),
+    ("one late line", "x > >(cat)", f"x\n{{off}}{{2}}{{on}}{P}a\n", (True, 2, False, "a")),
+    ("cd", "cd /x", "cd /x\n{off}{0}{on}me@host:/x$ ", (True, 0, False, "")),
+    # A prompt hook's job, which this run did not start.
+    ("a hook's job", "false", "false\n{off}{1bg}{on}" + P, (True, 1, False, "")),
     # It asks, or runs on: no mark, so nothing has ended.
     ("read -e asks", "read -e x", "read -e x\n{off}{on}" + P, (False, None, False, None)),
     ("unfinished loop", "for i in 1", "for i in 1\n{off}{on}> ", (False, None, False, None)),
@@ -162,16 +171,16 @@ TABLE = [
     (
         "cmd & in a block",
         "s &\nls",
-        "s &\n{off}{0bg}{on}$ ls\n{off}a\n{0bg}{on}" + P,
-        (True, 0, True, "a"),
+        "s &\n{off}[1] 7\n{0bg}{on}$ ls\n{off}a\n{0bg}{on}" + P,
+        (True, 0, True, "[1] 7\na"),
     ),
     # The shell sees no job, so none is told.
     ("(cmd &)", "(sleep 9 &)", "(sleep 9 &)\n{off}{0}{on}" + P, (True, 0, False, "")),
     (
         "cmd &, then wait",
         "s &\nwait",
-        "s &\n{off}{0bg}{on}$ wait\n{off}{1}{on}" + P,
-        (True, 1, False, ""),
+        "s &\n{off}[1] 7\n{0bg}{on}$ wait\n{off}{1}{on}" + P,
+        (True, 1, False, "[1] 7"),
     ),
     # Bash takes a line at CR and at LF: the first command's mark is not the block's.
     (
@@ -249,6 +258,38 @@ async def test_output_past_the_scrollback_still_ends(instant, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_the_wait_for_quiet_begins_at_the_mark(instant, monkeypatch):
+    """A long silent command: its mark comes alone, and its reader's output after it."""
+    now = iter(range(100))
+    monkeypatch.setattr(tro, "_QUIET_SECONDS", 5)
+    monkeypatch.setattr(
+        tro,
+        "asyncio",
+        SimpleNamespace(
+            get_running_loop=lambda: SimpleNamespace(time=lambda: next(now)),
+            sleep=(tick := MagicMock()),
+        ),
+    )
+    sess = await _tab("x > >(cat)\n")
+    record = terminal._record_and_forward_terminal_output
+    await record(sess, _shown("x\n{off}"))
+    looks = 0
+
+    async def later(_seconds):
+        nonlocal looks
+        looks += 1
+        if looks == 10:
+            await record(sess, _shown("{0}"))
+        if looks == 11:
+            await record(sess, _shown("{on}" + P + "late\n"))
+
+    tick.side_effect = later
+    monkeypatch.setattr(tro, "_run_editor_open", lambda _: False)
+    out = await tro.collect(sess, command="x > >(cat)", wait=90, still_running=lambda _: True)
+    assert out is not None and (out.done, out.text) == (True, "late")
+
+
+@pytest.mark.asyncio
 async def test_what_is_typed_later_is_not_the_runs(instant, monkeypatch):
     sess = await _tab("ls\n")
     await terminal._record_and_forward_terminal_output(sess, _shown("ls\n{off}a\n{0}{on}" + P))
@@ -264,7 +305,7 @@ async def test_what_is_typed_later_is_not_the_runs(instant, monkeypatch):
 @pytest.mark.parametrize("typed", [True, False])
 async def test_a_flood_after_the_run_does_not_push_its_output_out(instant, monkeypatch, typed):
     """The person's next command, or a job the run left behind."""
-    mark = "{0}" if typed else "{0bg}"
+    mark = "{0}" if typed else "[1] 7\n{0bg}"
     sess = await _tab("ls\n")
     await terminal._record_and_forward_terminal_output(
         sess, _shown("ls\n{off}a\n" + mark + "{on}" + P)
@@ -272,7 +313,7 @@ async def test_a_flood_after_the_run_does_not_push_its_output_out(instant, monke
     if typed:
         await _send(sess, "yes\n")
     await terminal._record_and_forward_terminal_output(sess, b"y\r\n" * 40000)
-    assert (await _run(sess, "ls", monkeypatch)).text == "a"
+    assert (await _run(sess, "ls", monkeypatch)).text.splitlines()[0] == "a"
 
 
 @pytest.mark.asyncio
@@ -362,6 +403,12 @@ async def test_the_shell_says_its_id_once_and_only_before_it_is_ready():
     again.end_mark_token, again.ready_marker = "t0k", b"<ready>"
     await terminal._record_and_forward_terminal_output(again, whole + said % (b"b" * 32))
     assert again.end_mark_id == ""
+    # Nor when readiness is split over two reads.
+    split = _TerminalSession("t", 7)
+    split.end_mark_token, split.ready_marker = "t0k", b"<ready>"
+    await terminal._record_and_forward_terminal_output(split, said % (b"a" * 32) + b"<rea")
+    await terminal._record_and_forward_terminal_output(split, b"dy>" + said % (b"b" * 32))
+    assert split.shell_ready and split.end_mark_id == ""
     # A second word is another's: from here on no mark is trusted.
     await terminal._record_and_forward_terminal_output(
         sess, said % (b"b" * 32) + _mark(id_="b" * 32)
@@ -609,6 +656,8 @@ async def test_an_err_trap_fires_only_for_the_users_own_failures(real_tab, tail)
     [
         ("readonly r=42 s=43 j=44 b=45", "false", 1),
         ("readonly _kirocrew_id=7", "echo hi", None),
+        ("readonly _kirocrew_r=42", "echo hi", None),
+        ("set -u; trap 'echo REAPED' CHLD", ":", 0),
         ("set -eE", "! true", 1),
         ("set -e; PATH=/nowhere", "echo hi", None),
         # No mark where the user would notice it.
@@ -621,7 +670,7 @@ async def test_the_shells_own_settings_win(real_tab, tmp_path, profile, command,
     async with real_tab(f"cd {tmp_path}\n{profile}") as tab:
         out = await tab.run(command)
         assert out.done and out.exit_code == code, out
-        assert "RETURNED" not in out.text
+        assert "RETURNED" not in out.text and "REAPED" not in out.text
         assert tab.seen.count(b"KiroCrewReady") == 1
         trace = tmp_path / "trace"
         made = tab.sess.end_mark_id.encode()
@@ -718,6 +767,15 @@ async def test_a_reconnect_keeps_the_marks_and_replays_none(real_tab):
             pump.cancel()
             assert (out.done, out.exit_code, out.text.splitlines()[-1]) == (True, 4, "1")
             assert len(seen) == 32 and seen not in tab.seen
+
+
+@real_bash
+@pytest.mark.asyncio
+async def test_a_gateway_started_from_a_dock_tab_gets_one_mark_a_line(real_tab, monkeypatch):
+    monkeypatch.setenv("PROMPT_COMMAND", f"{terminal._PROMPT_LINE}; :")
+    async with real_tab() as tab:
+        out = await tab.run("echo a\nsleep 1\n(exit 3)")
+        assert (out.done, out.exit_code, tab.sess.run_marks) == (True, 3, 3)
 
 
 @real_bash
