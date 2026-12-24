@@ -344,7 +344,7 @@ async def test_kas_is_told_not_to_offer_it(monkeypatch, kas_skill_home, agent): 
     for i in range(3):
         home.skill(f"open-{i}")
     home.skill("held", FLAG)
-    home.skill("Held Too", FLAG)  # a name KAS refuses, so Crew would copy it
+    home.skill("Held-Too", FLAG, name="Held Too")  # a name KAS refuses, so Crew would copy it
     spec = {"tools": ["*"]}
     if agent in ("mapped", "wide"):
         spec["resources"] = [f"skill://{home.skills}/*/SKILL.md"]
@@ -412,7 +412,9 @@ async def test_no_skill_past_a_file_bound_stays_offered(monkeypatch, kas_skill_h
 @pytest.mark.asyncio
 async def test_kas_keeps_one_crew_could_not_load_for_the_user(kas_skill_home):  # noqa: F811
     kas_skill_home.skill("held", FLAG)
-    kas_skill_home.skill("Held Too", FLAG)  # KAS refuses the name, so it needs its copy
+    kas_skill_home.skill(
+        "Held-Too", FLAG, name="Held Too"
+    )  # KAS refuses the name, so it needs its copy
     _kas_agent("kirocrew-worker", {"tools": ["*"]})
 
     entry = await kas_skill_home.entry("kirocrew-worker")
@@ -604,6 +606,25 @@ def test_a_body_too_large_to_load_whole_is_not_delivered(tmp_path, size, deliver
     assert bool(files) is delivered
 
 
+@pytest.mark.parametrize(
+    ("folder", "name", "startable"),
+    [
+        ("Code Review", "Code Review", False),
+        ("Code Review", "review", True),
+        ("Code-Review", "Code Review", True),
+        ("r\u00e9view", "r\u00e9view", False),
+    ],
+)
+def test_a_skill_no_dollar_token_starts_is_not_delivered(tmp_path, folder, name, startable):
+    _create_skill(tmp_path / "own", folder, HELD.format(name, FLAG))
+    globs = [str(tmp_path / "own" / "*" / "SKILL.md")]
+    held = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
+
+    assert bool(readable_user_only_files(None, globs)) is startable
+    typed = "$code-review $review $Code Review $r\u00e9view"
+    assert bool(held.resolve_dollar_skills(typed, only=globs)) is startable
+
+
 def test_a_full_key_is_not_answered_with_a_skill_that_only_ends_in_it(tmp_path):
     _create_skill(tmp_path / "skills", "team/handoff", HELD.format("night-shift", FLAG))
     _create_skill(tmp_path / "skills", "handoff", HELD.format("handoff", ""))
@@ -645,13 +666,23 @@ async def test_no_encoding_detail_hides_the_field_from_the_repair(
     home = kas_skill_home
     _in_catalog(monkeypatch, home)
     home.skill("open")
-    home.skill("Held Too", FLAG)
-    path = home.skills / "Held Too" / "SKILL.md"
+    home.skill("Held-Too", FLAG, name="Held Too")
+    path = home.skills / "Held-Too" / "SKILL.md"
     lines = path.read_text(encoding="utf-8").encode("utf-8").split(b"\n")
     path.write_bytes(mark + ending.join(lines))
     _kas_agent("mapped", {"tools": ["*"], "resources": [f"skill://{home.skills}/*/SKILL.md"]})
 
     assert kas_offers(home, await home.entry("mapped")) == {"open"}
+
+
+@pytest.mark.asyncio
+async def test_kas_keeps_a_skill_no_dollar_token_starts(monkeypatch, kas_skill_home):  # noqa: F811
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    home.skill("Code Review", FLAG)
+    _kas_agent("mapped", {"tools": ["*"], "resources": [f"skill://{home.skills}/*/SKILL.md"]})
+
+    assert len(kas_offers(home, await home.entry("mapped"))) == 1
 
 
 @pytest.mark.asyncio

@@ -526,10 +526,11 @@ def run_skill_lifecycle(
         hits, anchor = loader._auto_activity(key, s["path"], meta)
         pinned = sk.frontmatter_pinned(meta)
         slug = key.split("/")[-1]
+        # ``$name`` starts a skill by its own name too, in any case.
+        spellings = {key, slug, slug.casefold(), str(meta.get("name", "")).strip().casefold()}
         exempt_row = (
             pinned
-            or key in cron_referenced
-            or slug in cron_referenced
+            or not spellings.isdisjoint(cron_referenced)
             or key in extra_exempt
             or slug in extra_exempt
         )

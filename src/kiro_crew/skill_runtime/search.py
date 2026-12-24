@@ -16,7 +16,7 @@ import re
 import time
 import unicodedata
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable, Iterator, NamedTuple
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, NamedTuple
 
 from kiro_crew.skill_runtime import catalog as _catalog
 from kiro_crew.skill_runtime import listing as _listing
@@ -354,33 +354,12 @@ def resolve_dollar_skills(
         return []
 
     rows = loader.scoped_skills(project_dir=project_dir, only=only)
-    names = [str(s["key"]) for s in rows]
-    exact = {name: name for name in names}
-    leaves: dict[str, list[str]] = {}
-    for name in names:
-        leaves.setdefault(name.rsplit("/", 1)[-1].casefold(), []).append(name)
-    # A registry install's key ends in a digest, so nobody types its leaf: such a
-    # skill also answers to its own name, where no key's leaf is that name.
-    titled: dict[str, list[str]] = {}
-    for row in rows:
-        title = str(row["name"]).casefold()
-        if title not in leaves:
-            titled.setdefault(title, []).append(str(row["key"]))
-
+    key_of = dollar_lookup(rows)
     resolved: list[tuple[str, str, str]] = []
     seen_names: set[str] = set()
     for match in whole_tokens(sk._DOLLAR_SKILL_PATTERN, text):
         token = match.group(1)
-        matched = exact.get(token)
-        choices = leaves.get(token.casefold()) or titled.get(token.casefold(), [])
-        if matched is None and "/" not in token:
-            matched = choices[0] if len(choices) == 1 else None
-        if matched is None and not choices:
-            # A built-in that moved or was renamed keeps answering to its old
-            # name (a saved hook's `$prepare-pr`, an AGENTS.md line), but only
-            # when no installed skill holds that name -- an ambiguous leaf
-            # stays unresolved rather than quietly picking the built-in.
-            matched = exact.get(sk._RELOCATED_SKILLS.get(token, ""))
+        matched = key_of(token)
         if matched is None or matched in seen_names:
             continue
         content = loader.read_scoped_skill(matched, only=only, project_dir=project_dir)
@@ -392,6 +371,57 @@ def resolve_dollar_skills(
         if len(resolved) >= sk._MAX_DOLLAR_SKILLS:
             break
     return resolved
+
+
+def dollar_lookup(rows: Iterable[Mapping[str, Any]]) -> Callable[[str], str | None]:
+    """The key of the one skill in *rows* that a ``$`` token starts, or None."""
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    rows = list(rows)
+    exact = {str(row["key"]) for row in rows}
+    leaves: dict[str, list[str]] = {}
+    for row in rows:
+        name = str(row["key"])
+        leaves.setdefault(name.rsplit("/", 1)[-1].casefold(), []).append(name)
+    # A registry install's key ends in a digest, so nobody types its leaf: such a
+    # skill also answers to its own name, where no key's leaf is that name.
+    titled: dict[str, list[str]] = {}
+    for row in rows:
+        title = str(row["name"]).casefold()
+        if title not in leaves:
+            titled.setdefault(title, []).append(str(row["key"]))
+
+    def key_of(token: str) -> str | None:
+        if token in exact:
+            return token
+        choices = leaves.get(token.casefold()) or titled.get(token.casefold(), [])
+        if choices:
+            return choices[0] if len(choices) == 1 and "/" not in token else None
+        # A built-in that moved or was renamed keeps answering to its old
+        # name (a saved hook's `$prepare-pr`, an AGENTS.md line), but only
+        # when no installed skill holds that name -- an ambiguous leaf
+        # stays unresolved rather than quietly picking the built-in.
+        moved = sk._RELOCATED_SKILLS.get(token, "")
+        return moved if moved in exact else None
+
+    return key_of
+
+
+def dollar_startable(rows: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The keys in *rows* that some ``$`` token starts: a name with a space or an
+    accent has no token of its own, and a name two skills share starts neither."""
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    rows = list(rows)
+    key_of = dollar_lookup(rows)
+    startable: set[str] = set()
+    for row in rows:
+        key = str(row["key"])
+        leaf = key.rsplit("/", 1)[-1]
+        for token in (key, leaf.casefold(), str(row["name"]).casefold()):
+            if sk._DOLLAR_SKILL_PATTERN.fullmatch(f"${token}") and key_of(token) == key:
+                startable.add(key)
+    return startable
 
 
 def whole_tokens(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:

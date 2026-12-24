@@ -20,13 +20,13 @@ def readable_user_only_files(
 
     Each one is read, because a listed skill can still be refused: by its size, its key or
     its ``repo_scope``. One over the size ``$name`` loads whole does not count: only an agent
-    with ``skill_search`` could page it. Walks now, so a file just written counts. Blocking.
+    with ``skill_search`` could page it. Nor does one that no ``$`` token starts. Walks now, so a file just written counts. Blocking.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this package
     from kiro_crew import skills_body_reads
     from kiro_crew.agent_discovery import with_companion_skills
     from kiro_crew.agent_sdk.named_skill_allows import with_named_skill_allows
-    from kiro_crew.skill_runtime import catalog
+    from kiro_crew.skill_runtime import catalog, search
 
     loader = sk.SkillsLoader(install_builtins=False)
     try:
@@ -40,11 +40,9 @@ def readable_user_only_files(
             only = with_companion_skills(only)
         # Resolved once: an exact read by key walks the scope's mappings again.
         entries = loader._scoped_entries(project_dir, only)
-        user_only = {
-            row["key"]
-            for row in loader.list_skills(project_dir, _entries=entries)
-            if row["user_only"]
-        }
+        listed = loader.list_skills(project_dir, _entries=entries)
+        startable = search.dollar_startable(listed)
+        user_only = {row["key"] for row in listed if row["user_only"]} & startable
         readable: set[str] = set()
         with skills_body_reads.reads_are_not_loads():
             for entry in entries:

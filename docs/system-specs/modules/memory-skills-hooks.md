@@ -9190,7 +9190,8 @@ and reads each one): that catalog refuses a link that leaves the folders
 it admits, and holds `~/.kiro/skills` for a whole-catalog agent only below an extra skill
 path, and a deny on a skill nothing else can load would take it from the user. A custom agent that
 maps no skill has none in its KAS turn's scope, so KAS keeps offering it such a skill,
-and it keeps a file over the size `$name` loads whole. `always: true` wins over the field.
+and it keeps a file over the size `$name` loads whole, or one no `$` token starts
+(`search.dollar_startable`: a key and name with a space, or a name two skills share). `always: true` wins over the field.
 
 Ordinary mapped and project skills are activated on demand. `skill_search` always
 provides `action="list"` plus `offset` for complete discovery and `action="read"`
