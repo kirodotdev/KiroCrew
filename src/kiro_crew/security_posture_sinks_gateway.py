@@ -1406,7 +1406,10 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "`ctx.turns.run_oneshot` (App Kit seam level 2). The whole reply passes "
         "`redacted_for_app` in a worker thread, the app pass the gh output takes too: the "
         "active credential policy, both scanners, under `always_scan`, so a secret the model "
-        "repeats from a file or a tool result is masked before the app reads it.",
+        "repeats from a file or a tool result is masked before the app reads it. The error a "
+        "failed turn raises, of `ctx.turns.pool().run` and `ctx.members.run` too, is a new "
+        "exception whose message and attributes take the same pass "
+        "(`app_redaction.masks_errors`), with no cause, context or traceback of the original.",
     ),
     (
         "A pooled agent turn's tool titles",

@@ -4546,11 +4546,11 @@ limitation is tracked as kirodotdev/Kiro#12231.
 Errors name the required server and sanitize backend failure text. On failure,
 runtime death, or cancellation, no handle escapes. A failed fresh `session/new`
 is terminated through the bounded per-session teardown, freeing its resident state
-and MCP children without touching siblings. A failed `session/load` is only
-unregistered locally because KAS's delete verb would destroy the existing native
-history; that history remains available to a later resume. No first prompt is
-sent on these paths. Harnesses without this opt-in retain their existing
-initialization drain.
+and MCP children without touching siblings. A failed `session/load` is closed with
+`session/close` (`evict_session`), which frees the same, because KAS's delete verb
+would destroy the existing native history; that history remains available to a
+later resume. No first prompt is sent on these paths. Harnesses without this
+opt-in retain their existing initialization drain.
 
 ### Crew's own servers under an MCP registry (`kas_registry_loopback.py`)
 

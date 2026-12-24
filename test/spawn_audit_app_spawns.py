@@ -75,7 +75,9 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         "::test_audit_failure_denies_instead_of_approving",
         # Offline clone-setup regressions use only fixed Git argv against pytest
         # tmp_path repositories; no agent/model input reaches command or cwd.
-        "apps/builtins/auto_improvement/tests/test_clone_setup_idempotent.py::_seeded_bare",
+        "apps/builtins/auto_improvement/tests/test_clone_setup_idempotent.py::_build_seeded_bare",
+        "apps/builtins/auto_improvement/tests/test_clone_setup_idempotent.py"
+        "::test_seeding_a_remote_starts_no_git_process",
         "apps/builtins/auto_improvement/tests/test_clone_setup_idempotent.py"
         "::test_extra_origin_value_refuses_reuse",
         "apps/builtins/auto_improvement/tests/test_clone_setup_idempotent.py"

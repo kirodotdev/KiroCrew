@@ -191,6 +191,24 @@ and each error surface must receive the same safe text.
   and SEL record, never the dependency coordinator: the error's scope is the primary's,
   which the session has just left. On a spent chain that helper attaches the exhaustion story and the error raises.
 
+- The channel turns retry a refused model, not a throttle. `llm_helpers.retry_refused_model` wraps
+  the stream of `messaging/driver.TurnDriver` and of native Slack. When the account cannot use the
+  session's model (a reopened KAS session is sent its saved pin unjudged), it moves the session to
+  `reactive_model_candidate` and sends the message once more. When that is `auto` and the account's
+  known list leaves `auto` out, or there is no other choice (`auto` itself was refused), the first
+  listed model that was not refused is used. No second send follows an event of
+  `acp.types.PROMPT_ANSWER_EVENTS` (the set that makes the session forget the row a rewind needs),
+  one that showed or asked the chat something, or a steer. The steer stamp is read before the switch
+  and before the rewind; a message that was rewound is sent again unless the person pressed Stop or
+  the caller's gate refuses (shutdown). A recorded message the backend did not remove is not sent
+  again, and a replacement refused as well is not retried: both raise the first error, except that a
+  replacement refused after it did something raises its own. The second prompt's `[ACTIVE MODEL]`
+  line names the replacement. The retry posts nothing: it hands the notice to the caller's
+  `messaging.switch_notice.SwitchNotice`, which joins it to the first answer text that shows, after
+  the caller's own filters. So a review draft holds it, a turn that shows no text or ends quietly
+  has none (the swap is then in the log only), and the transcript has it with the answer. No
+  `TURN_FALLBACK_ATTR` marker is written: the pick is kept, and a later reopen tries it again.
+
 `annotate_model_fallback` redacts model values before rendering and leaves the
 marker in place. That persistence is load-bearing: subsequent successful turns
 on the fallback remain visibly identified until restoration succeeds.
@@ -749,6 +767,8 @@ the end-of-turn wording, and the handle, dispatcher and dashboard seams.
 `test/test_refusal_hop_text.py` covers the refusal hop's cut on each turn loop
 that uses `RefusalHopText`, and the put-back and the transient and
 rejected-model replay guards through `stream_and_collect`.
+
+`test/test_channel_model_refusal_retry.py` covers the channels' retry of a refused model.
 
 `test/test_llm_helpers_fallback_chain.py` and
 `test/test_llm_helpers_fallback_restore.py` cover chain derivation, candidate

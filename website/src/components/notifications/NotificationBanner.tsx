@@ -8,6 +8,7 @@ import { setActiveId } from '../../store/instancesSlice'
 import { useLocalCrewHidden } from '../overlayRoot'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useGuardedLeave } from '../NavigationLeaveGuard'
+import { useOpenNoteLink } from './openNoteLink'
 import Clickable from '../Clickable'
 import Glass from '../Glass'
 import ErrorNotice from '../ErrorNotice'
@@ -89,6 +90,8 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
 }) {
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
+  // A note's link navigates as written; a local chat link selects its session first.
+  const openNoteLink = useOpenNoteLink()
   const leave = useGuardedLeave()
   const location = useLocation()
   const isMobile = useIsMobile()
@@ -355,9 +358,9 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
       }
       setAckFailed(prev => { const { [n.ts]: _drop, ...rest } = prev; void _drop; return rest })
       removeNotes([n.ts])
-      navigate(url)
+      openNoteLink(url)
     }, url)
-  }, [dispatch, removeNotes, leave, navigate, showLocalCrew])
+  }, [dispatch, removeNotes, leave, openNoteLink, showLocalCrew])
 
   // "+N more in your inbox" goes where the popover's own "Open inbox" goes --
   // the /notifications page -- so the word names one place. Guarded like every
