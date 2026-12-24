@@ -37,6 +37,7 @@ from kiro_crew.history_files import (
     STAGED_ARCHIVE_PREFIX,
     STAGED_PURGE_HINT,
     _retained,
+    archive_segments_listed,
     path_present,
 )
 from kiro_crew.history_metadata_line import METADATA_LINE_TRANSIENT, read_metadata_state
@@ -304,9 +305,9 @@ def _write_record(
 def forget_rotated_record(archive_dir: Path, stem: str) -> None:
     """Remove transcript *stem*'s record, for a chat whose archive was deleted."""
     record = archive_dir / RECORD_DIR / f"{stem}.json"
-    if not record.parent.exists():
-        return  # nobody has written, or is writing, a record
     try:
+        if not record.parent.exists():
+            return  # nobody has written, or is writing, a record
         with _record_lock(archive_dir):
             record.unlink(missing_ok=True)
     except OSError:
@@ -1237,6 +1238,10 @@ def _put_back_when_kept(log: ConversationLog, aside: Path) -> bool:
     transcript = log._dir / name
     with log._locked(transcript.stem):
         if not path_present(transcript):
+            # The delete stopped before this. A copy that a merge retired has no
+            # transcript either, but keeps its segments here, and so its record.
+            if not archive_segments_listed(aside.parent, transcript.stem):
+                forget_rotated_record(aside.parent, transcript.stem)
             return True
         metadata, state = read_metadata_state(log._dir, [transcript.stem])
         if state == METADATA_LINE_TRANSIENT:

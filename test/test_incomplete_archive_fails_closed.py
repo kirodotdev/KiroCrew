@@ -468,19 +468,29 @@ def test_a_read_in_another_process_keeps_retentions_note(tmp_path, monkeypatch):
     segment = _archive_lines("chat-1", ['{"role": "user", "content": "old"}\n'], "rotate", tmp_path)
     os.utime(segment, (0, 0))
     removed: list[int] = []
-    sweep = threading.Thread(
-        target=lambda: removed.append(
-            archive.remove_expired_segments(tmp_path, {"chat-1": [segment]}, 1.0)
-        )
-    )
-    real = archive._write_record
+    waits_or_ended = threading.Event()
+
+    def run_sweep() -> None:
+        try:
+            removed.append(archive.remove_expired_segments(tmp_path, {"chat-1": [segment]}, 1.0))
+        finally:
+            waits_or_ended.set()
+
+    sweep = threading.Thread(target=run_sweep)
+    write_record, file_lock = archive._write_record, getattr(archive, "file_lock", None)
+
+    def lock(*args, **kwargs):
+        if threading.current_thread() is sweep:
+            waits_or_ended.set()  # the reader holds the lock, so it waits from here on
+        return file_lock(*args, **kwargs)
 
     def write(*args, **kwargs):
         if threading.current_thread() is not sweep:
             sweep.start()
-            sweep.join(timeout=0.5)  # it ends here only when nothing makes it wait
-        real(*args, **kwargs)
+            assert waits_or_ended.wait(timeout=30)
+        write_record(*args, **kwargs)
 
+    monkeypatch.setattr(archive, "file_lock", lock, raising=False)
     monkeypatch.setattr(archive, "_write_record", write)
     log.read_messages_chained_full("chat-1")
     sweep.join(timeout=30)
@@ -516,3 +526,71 @@ def test_a_record_lock_that_cannot_be_had_stops_no_caller(tmp_path, monkeypatch,
         assert record.exists()
         assert log.delete_session("chat-1")
         assert not segment.exists() and not record.exists()
+
+
+def _chat_whose_sensitive_segment_expired(base: Path) -> history_mod.ConversationLog:
+    from kiro_crew.history_archive_text import remove_expired_segments
+    from kiro_crew.history_consolidation_skills import _SENSITIVE_TOOL_PATTERNS
+    from kiro_crew.history_files import _archive_lines
+
+    log = history_mod.ConversationLog(base_dir=base)
+    log.append("chat-1", "user", "newer")
+    row = json.dumps({"role": "tool", "content": next(iter(_SENSITIVE_TOOL_PATTERNS))}) + "\n"
+    segment = _archive_lines("chat-1", [row], "rotate", base)
+    os.utime(segment, (0, 0))
+    assert remove_expired_segments(base, {"chat-1": [segment]}, 1.0) == 1
+    return log
+
+
+def test_a_refused_delete_keeps_what_the_record_says(tmp_path, monkeypatch):
+    """The chat stays, so it stays sensitive for the segment that retention removed."""
+    from kiro_crew.history_consolidation_skills import _rotated_session_touched_sensitive
+
+    log = _chat_whose_sensitive_segment_expired(tmp_path)
+    assert _rotated_session_touched_sensitive(log, "chat-1")
+    transcript, unlink = log._path("chat-1"), Path.unlink
+
+    def held_open(self, *args, **kwargs):
+        if self == transcript:
+            raise PermissionError("held open by a reader")
+        unlink(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", held_open)
+        assert not log.delete_session("chat-1")
+    assert transcript.exists()
+    assert _rotated_session_touched_sensitive(log, "chat-1")
+
+    assert log.delete_session("chat-1")
+    log.append("chat-1", "user", "a new chat of the same key")
+    assert not _rotated_session_touched_sensitive(log, "chat-1")
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_a_delete_that_stopped_before_the_record_is_finished(tmp_path, monkeypatch, merged):
+    from kiro_crew import history_archive_text as archive
+    from kiro_crew.history_files import _archive_lines
+
+    log = _chat_whose_sensitive_segment_expired(tmp_path)
+    _archive_lines("chat-1", ['{"role": "user", "content": "old"}\n'], "rotate", tmp_path)
+
+    class Stopped(BaseException):
+        pass
+
+    def stop(*_args):
+        raise Stopped
+
+    with monkeypatch.context() as patch, pytest.raises(Stopped):
+        patch.setattr(archive, "forget_rotated_record", stop)
+        log.delete_session("chat-1")
+    record = archive._record_file(tmp_path, "chat-1")
+    assert record.exists() and not log._path("chat-1").exists()
+    if merged:  # a retired copy keeps its segments under its own name
+        _archive_lines("chat-1", ['{"role": "user", "content": "kept"}\n'], "rotate", tmp_path)
+
+    folder = record.parent.parent
+    (aside,) = folder.glob(".deleting-*")
+    archive.finish_staged_archives(
+        folder, aside.stat().st_mtime + archive.STAGED_ARCHIVE_GRACE_SECONDS
+    )
+    assert not aside.exists() and record.exists() is merged
