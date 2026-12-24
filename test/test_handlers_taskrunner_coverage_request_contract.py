@@ -253,7 +253,8 @@ async def test_start_keeps_the_missing_or_blank_spec_answer(tmp_path, body):
 
 # ── An app caller names only its own agents ──
 
-_OWN_AGENT = "exampleapp--helper"
+#: The name the app bridge keeps for ``exampleapp``'s agent, in ``exampleapp--helper.json``.
+_OWN_AGENT = "helper"
 #: The body ``task_run`` posts: it never names an agent.
 _TASK_RUN_BODY = {"spec": "__inline__:# t", "name": "", "source": "mcp", "memory_default": True}
 #: Handler, its match info, the rest of a good body, and the runner method it reaches.
@@ -287,23 +288,38 @@ def allows():
 
 
 @pytest.fixture
-def app_agents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denials) -> Path:
-    """A temporary agent registry: the host default, ``exampleapp``'s agent, another app's.
+def spec_pins(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """``agent.spec_pins`` as the resolvers read it: none until a test sets one."""
+    from kiro_crew import agent_spec_pins
 
-    Read back through the real ``list_agents``, so the proof under test is the
-    shipped one, not a stand-in.
+    pins: dict[str, str] = {}
+    monkeypatch.setattr(agent_spec_pins, "spec_pins", lambda: dict(pins))
+    return pins
+
+
+@pytest.fixture
+def app_agents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denials, spec_pins) -> Path:
+    """A temporary user agents folder: the host default, ``exampleapp``'s agent, another app's.
+
+    Named as the app bridge writes them (``<app>--<agent>.json`` declaring
+    ``<agent>``) and read back through the real roster and session resolver.
     """
     from kiro_crew import agent as agent_mod
     from kiro_crew import agent_discovery
+    from kiro_crew.config import paths
 
     agents = tmp_path / "agents"
     agents.mkdir()
-    monkeypatch.setattr(agent_mod, "KIRO_AGENTS_DIR", agents)
+    for hook, value in ((paths, lambda: agents), (agent_mod, lambda: agents)):
+        monkeypatch.setattr(hook, "kiro_agents_dir", value)
+    monkeypatch.setattr(agent_mod, "KIRO_AGENTS_DIR", None)
     monkeypatch.setattr(agent_discovery, "_KIRO_AGENTS_DIR", agents)
-    for name in ("kirocrew", _OWN_AGENT, "otherapp--x"):
-        (agents / f"{name}.json").write_text(
-            json.dumps({"name": name, "description": name}), encoding="utf-8"
-        )
+    for file, name in (
+        ("kirocrew", "kirocrew"),
+        ("exampleapp--helper", "helper"),
+        ("otherapp--x", "x"),
+    ):
+        (agents / f"{file}.json").write_text(json.dumps({"name": name}), encoding="utf-8")
     return agents
 
 
@@ -321,7 +337,7 @@ def _app_route_request(
 @_agent_routes
 @pytest.mark.parametrize(
     "agent",
-    ["otherapp--x", "kirocrew", "no-such-agent", f" {_OWN_AGENT}", [_OWN_AGENT], False, 0, []],
+    ["x", "kirocrew", "no-such-agent", f" {_OWN_AGENT}", [_OWN_AGENT], False, 0, []],
     ids=repr,
 )
 async def test_an_app_that_names_an_agent_that_is_not_its_own_is_refused(
@@ -368,6 +384,28 @@ async def test_an_app_that_names_its_own_agent_is_served(
         source="app_isolation",
         resources=f"agent={_OWN_AGENT}",
     )
+
+
+@pytest.mark.asyncio
+@_agent_routes
+@pytest.mark.parametrize(
+    "pin,status",
+    [("helper.json", 403), ("exampleapp--helper.json", 200), (None, 403)],
+    ids=["pinned-host-spec", "pinned-own-spec", "unpinned-twins"],
+)
+async def test_the_own_agent_is_judged_by_the_file_a_step_session_loads(
+    tmp_path, app_agents, spec_pins, denials, handler, match_info, body, method, pin, status
+):
+    (app_agents / "helper.json").write_text(json.dumps({"name": "helper", "x": 1}), "utf-8")
+    if pin:
+        spec_pins[_OWN_AGENT] = pin
+    req, runner = _app_route_request(
+        tmp_path, match_info, {**body, "agent": _OWN_AGENT}, request_app="exampleapp"
+    )
+    resp = await handler(req)
+    assert resp.status == status
+    assert getattr(runner, method).await_count == (status == 200)
+    assert denials.call_count == (status == 403)
 
 
 @pytest.mark.asyncio
@@ -447,19 +485,21 @@ async def test_an_audit_sink_that_raises_changes_no_answer(
 async def test_the_app_agent_proof_runs_off_the_event_loop(
     tmp_path, monkeypatch, handler, match_info, body, method
 ):
-    """The proof lists the agents directory, which must not happen on the gateway loop."""
+    """The proofs read the agents directory, which must not happen on the gateway loop."""
     from kiro_crew import subagent
+    from kiro_crew.apps import agent_turn_sdk
 
     threads: list[int] = []
 
-    def _proof(agent: str, app: str) -> str:
+    def _proof(*_names: str) -> str:
         threads.append(threading.get_ident())
         return ""
 
     monkeypatch.setattr(subagent, "_validate_app_agent_ownership", _proof)
+    monkeypatch.setattr(agent_turn_sdk, "_not_own_denial", _proof)
     req, _runner_mock = _app_route_request(
         tmp_path, match_info, {**body, "agent": _OWN_AGENT}, request_app="exampleapp"
     )
     resp = await handler(req)
     assert resp.status == 200
-    assert threads and threading.get_ident() not in threads
+    assert len(threads) == 2 and threading.get_ident() not in threads
