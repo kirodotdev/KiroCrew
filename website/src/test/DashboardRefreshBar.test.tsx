@@ -125,6 +125,20 @@ describe('DashboardRefreshBar', () => {
     expect(screen.queryByText(/Can refresh again/)).toBeNull()
   })
 
+  it('a press that started nothing stays said when the state read then fails too', async () => {
+    const read = vi.spyOn(api, 'memberDashboardRefreshState')
+      .mockResolvedValueOnce({ sources: [source('ci')], wait_s: 0 })
+      .mockRejectedValue(new ApiError(503, 'refresh_state_unreadable', '{}'))
+    vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(
+      new ApiError(503, 'refresh_state_unreadable', JSON.stringify({ error: 'x', code: 'refresh_state_unreadable' })),
+    )
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    fireEvent.click(await screen.findByTestId('dashboard-refresh-button'))
+    expect(await screen.findByTestId('dashboard-refresh-read-failed')).toBeInTheDocument()
+    expect(read.mock.calls.length).toBeGreaterThan(1)
+    expect(screen.getByTestId('dashboard-refresh-press-failed')).toHaveTextContent("Couldn't run the refresh scripts")
+  })
+
   it('a press on an unreadable store that started nothing says the press failed', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0 })
     vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(

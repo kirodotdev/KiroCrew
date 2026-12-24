@@ -128,10 +128,16 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
     },
   })
   const pressCode = press.isError ? apiErrorCode(press.error) : ''
+  // A press that started nothing on a store that cannot be read: its own failure,
+  // said beside the read's, so the person knows the press ran nothing.
+  const pressUnspent = press.isError && pressCode === 'refresh_state_unreadable' && !pressStarted(press.error)
   if (state.isError) {
     return (
-      <div className="px-3 py-1.5 border-b border-[var(--border)]">
+      <div className="flex flex-col gap-1 px-3 py-1.5 border-b border-[var(--border)]">
         <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} report={reportForError(state.error)} askAgent onStage={onStage} gate={handoffGate} testId="dashboard-refresh-read-failed" />
+        {pressUnspent && (
+          <ErrorNotice variant="inline" message={t('pages.membersPage.dashboardRefresh.press_failed')} report={reportForError(press.error)} askAgent onStage={onStage} gate={handoffGate} testId="dashboard-refresh-press-failed" />
+        )}
       </div>
     )
   }
