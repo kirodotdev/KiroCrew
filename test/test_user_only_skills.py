@@ -6,6 +6,7 @@ import asyncio
 import glob
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -468,7 +469,8 @@ def test_the_screened_scan_reads_a_double_star_at_every_depth(monkeypatch, tmp_p
     _create_skill(tmp_path / "tree", "share/three", HELD.format("three", FLAG))
 
     def screened(pattern):
-        return ((m, m) for m in glob.iglob(pattern) if "share" not in m)
+        refused = tmp_path / "tree" / "share"
+        return ((m, m) for m in glob.iglob(pattern) if not Path(m).is_relative_to(refused))
 
     monkeypatch.setattr(kas_skill_scope, "_matches", screened)
 
