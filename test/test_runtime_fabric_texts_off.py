@@ -329,7 +329,7 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # Each value is sha256 of `git show MAIN_BASE:src/kiro_crew/<path>`. In CI's merge into
 # main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "1cc2301c16528f5aec1951732121557302726171697f34b6779e0923af206cdf",
+    "config/prompt.md": "79fc5def67f1c89ffa2c632800a85ddae412d84de062b42b0df0a75b487bd64b",
     "builtin_skills/goal-conductor/SKILL.md": "57b2803d2e494c5a5af027a0263268d22dfd5821d67ae87e5f1ea25f0a58628d",
     "builtin_skills/goal-conductor/references/dispatch.md": "20e532b207550cd754d80f56f2a3773bc9ca0d077285954de8ab56586b62d630",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "078f44e2ce1f4c013e40ca42bf6f667ba6798002c0eb5462a74736dbb8a5bd01",
@@ -337,7 +337,7 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "d871f6b8b050843f11efa3365fad5804163f5a94f5535b575a75cb247fb09cf3",
-    "docs/configuration.md": "ddae3e3d58dec78539901922fe082a4baefb89e6dc91bddf50244b391a19f929",
+    "docs/configuration.md": "bec233d44f4c7f8b9ab4cb311fd01491b3a40545abbd404151867c2ccc83bb60",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "713aab531aef588201ca30006fab27441627898304d8cf78bbd4e2bd65ab252c",
     "docs/session-control.md": "4d2c004d63a3a6edd1fd62c04a6a9f223c00ddd44613a45677159e958d48190f",
