@@ -22,16 +22,14 @@ from __future__ import annotations
 import importlib as _importlib
 import json
 import logging
-import os
 import sys as _sys
-import tempfile
 import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from kiro_crew import _facade_mirror, mcp_core, platform_compat
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import atomic_write
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
@@ -423,17 +421,9 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
                 "registered_at": mcp_core.time.time(),
                 "compat_flags": 0x4D43,
             }
-            fd, tmp = tempfile.mkstemp(dir=str(hook_file.parent), suffix=".tmp")
-            try:
-                try:
-                    os.write(fd, json.dumps(hooks, indent=2).encode("utf-8"))
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-                replace_with_retry(tmp, str(hook_file))
-            except BaseException:
-                os.unlink(tmp)
-                raise
+            atomic_write(
+                hook_file, json.dumps(hooks, indent=2).encode("utf-8"), fsync=True, mode=0o600
+            )
     # Resolve webhook URL
     parsed = urlparse(mcp_core._api_base())
     base = f"{parsed.scheme}://{parsed.hostname}"

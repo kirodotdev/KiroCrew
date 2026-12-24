@@ -55,6 +55,22 @@ def test_weixin_state_write_survives_a_contended_rename(tmp_path: Path) -> None:
     assert _temps(path.parent) == []
 
 
+def test_register_hook_survives_a_contended_rename(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The tool publishes through ``atomic_write`` too.
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import control
+
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "")
+    path = mcp_core.config_dir() / "hooks.json"
+    with replace_sharing_violation(match=path.name, times=2) as sim:
+        out = control.register_hook("register_hook", {"hook_id": "h", "context_summary": "c"})
+
+    assert out.startswith("Hook registered: h")
+    assert sim["n"] == 3
+    assert json.loads(path.read_text("utf-8"))["h"]["context_summary"] == "c"
+    assert _temps(path.parent) == []
+
+
 def test_weixin_state_write_removes_its_temp_when_the_hold_outlasts_the_retry(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -244,7 +260,6 @@ _CONVERTED: list[tuple[str, str]] = [
     ("subagent_cost.py", "compact_cost_log"),
     ("acp/harness/pi.py", "_publish_gate_artifact"),
     ("decisions/local_runtime.py", "_write_receipt"),
-    ("mcp_tools/control.py", "register_hook"),
     ("snapshot_restore.py", "_save"),
     ("eval/bench/safepath.py", "write_text_atomic_nofollow"),
     ("eval/bench/provider_run.py", "_atomic_write"),

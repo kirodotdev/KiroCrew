@@ -10,14 +10,19 @@ webhook callback needs to resume with prior intent.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+import os
+import stat
 import threading
 from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
 
+from kiro_crew import mcp_core
 from kiro_crew.hooks import ScriptHookStore
+from kiro_crew.mcp_tools import control
 from kiro_crew.webhooks import WebhookStoreUnreadable
 
 
@@ -413,3 +418,64 @@ class TestAcquiringTheSharedLockDoesNotTruncateTheLockFile:
             pass
 
         assert (tmp_path / "hooks.json.lock").exists()
+
+
+class TestRegisterHookWrite:
+    """``register_hook`` publishes the whole shared file or leaves the last good one."""
+
+    @pytest.fixture
+    def home(self):
+        home = mcp_core.config_dir()
+        _seed_context(home)
+        ScriptHookStore(home).create({"name": "guard", "event": "PreToolUse", "command": "true"})
+        with (
+            patch.object(mcp_core, "sel"),
+            patch.object(mcp_core, "_resolve_session_key_strict", return_value=""),
+        ):
+            yield home
+
+    @staticmethod
+    def _register() -> str:
+        return control.register_hook(
+            "register_hook", {"hook_id": "new-deploy", "context_summary": "x" * 200}
+        )
+
+    @staticmethod
+    def _half_writes(monkeypatch, *, then_full: bool) -> None:
+        """Each ``os.write`` of the document stores half; *then_full* fails the second one."""
+        real_write = os.write
+        calls: list[int] = []
+
+        def _write(fd, data):
+            if not stat.S_ISREG(os.fstat(fd).st_mode) or (len(data) < 200 and not calls):
+                return real_write(fd, data)
+            if calls and then_full:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            calls.append(len(data))
+            return real_write(fd, bytes(data)[: (len(data) + 1) // 2])
+
+        monkeypatch.setattr(os, "write", _write)
+
+    def test_a_disk_that_fills_mid_write_keeps_the_last_good_file(self, home, monkeypatch):
+        before = (home / "hooks.json").read_bytes()
+        names = set(os.listdir(home))
+
+        with monkeypatch.context() as patched:
+            self._half_writes(patched, then_full=True)
+            with pytest.raises(OSError) as caught:
+                self._register()
+
+        assert caught.value.errno == errno.ENOSPC
+        assert (home / "hooks.json").read_bytes() == before
+        assert set(os.listdir(home)) == names, "a temp file was left behind"
+        assert [h.name for h in ScriptHookStore(home).list_all()] == ["guard"]
+        assert self._register().startswith("Hook registered: new-deploy")
+
+    def test_a_write_stored_in_parts_publishes_the_whole_file(self, home, monkeypatch):
+        with monkeypatch.context() as patched:
+            self._half_writes(patched, then_full=False)
+            assert self._register().startswith("Hook registered: new-deploy")
+
+        raw = (home / "hooks.json").read_bytes()
+        assert raw.endswith(b"}"), "hooks.json was cut short"
+        assert set(json.loads(raw)) == {"review:pr-123", "hooks", "new-deploy"}
