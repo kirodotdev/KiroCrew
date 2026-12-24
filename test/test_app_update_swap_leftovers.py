@@ -1,7 +1,7 @@
 """What a hard-killed ``update_app`` leaves beside the app directory, and the sweep.
 
 ``update_app`` writes the new ``installed.json`` and only then removes the retired
-tree (``.<name>-update-old-<pid>-<hex>``) and its token in
+tree (``.<name>-update-old-<pid>-<hex>`` in ``apps/.kirocrew-update/``) and its token in
 ``.<name>-update-inflight``. A kill in either gap leaves those behind. Every walk of
 ``apps_dir()`` skips them, and ``manager.sweep_completed_swap_leftovers`` removes
 them once nothing can still need them. The two crash points are driven in a real
@@ -21,6 +21,7 @@ import pytest
 from app_manager_helpers import _make_app_source, app_home_fixture  # noqa: F401 - fixture
 
 from kiro_crew.apps import manager, manager_adopt
+from kiro_crew.apps.manager_records import ensure_update_staging_dir
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.ids import unallocatable_pids
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -82,7 +83,10 @@ def _killed_update(tmp_path: Path, gap: str) -> int:
 
 
 def _sidecars() -> list[str]:
-    return sorted(p.name for p in manager.apps_dir().iterdir() if p.name.startswith("."))
+    """The dot-names beside the app folders and the trees in the staging folder."""
+    stage = ensure_update_staging_dir()
+    beside = [p for p in manager.apps_dir().iterdir() if p.name.startswith(".") and p != stage]
+    return sorted(p.name for p in (*beside, *stage.iterdir()))
 
 
 @pytest.fixture
@@ -118,7 +122,7 @@ def test_a_kill_after_the_record_leaves_one_row_and_the_sweep_clears_the_rest(
 
 def _leftovers(pid: int, *, record: str = "0.9.0") -> tuple[Path, Path]:
     """A retired tree holding an older record, and a token, both owned by *pid*."""
-    root = manager.apps_dir()
+    root = ensure_update_staging_dir()
     retired = root / f"{manager._update_retired_tree_prefix(NAME)}{pid}-ab12cd34"
     retired.mkdir()
     (retired / "installed.json").write_text(
@@ -248,7 +252,7 @@ def test_another_apps_sidecars_are_never_read_as_this_apps_leftovers(app_home, t
 def test_a_stem_update_app_never_writes_counts_as_alive(app_home, tmp_path, dead, stem):
     _install(tmp_path)
     dead.add(PID)
-    odd = manager.apps_dir() / f"{manager._update_retired_tree_prefix(NAME)}{stem}"
+    odd = ensure_update_staging_dir() / f"{manager._update_retired_tree_prefix(NAME)}{stem}"
     odd.mkdir()
     assert manager._retired_trees(NAME) == []
     assert manager.swap_leftover_names() == []

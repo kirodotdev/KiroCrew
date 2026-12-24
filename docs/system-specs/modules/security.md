@@ -4936,10 +4936,10 @@ copies the result into `apps/{name}/`, so a write to the checkout while that run
 build runs and what the install copies. Provenance does not catch it — `install_from_registry`
 records `_resolved_clone_commit` (the tree's real `HEAD`), and an agent write dirties the
 worktree without moving `HEAD`, so a modified tree still reports the pinned SHA. The installed
-copy under `apps/{name}/` is a different tree and is not sealed apart from its `app.json`, the
-fences its manifest declares (the "App-declared credential masks" paragraph above) and the few
-app data leaves the core tables list (`apps/aws-control/data`, `apps/meetings/data/edits`): that
-residual is open, in [the security deep dive's known gaps](../../architecture/security-deep-dive.md#known-gaps).
+copy under `apps/{name}/` is a different tree. A sandboxed spawn gets it read-only, its `data/`
+writable (`sandbox_app_seal`, below), and an app whose `data/` holds a seal of its own keeps
+the access it had; the residual is in
+[the security deep dive's known gaps](../../architecture/security-deep-dive.md#known-gaps).
 
 - **File-edit tool gate plus the OS sandbox**: `app-sources` is in
   `_WRITE_PROTECTED_HOME_PATHS`, so `is_sensitive_write_path()` refuses agent
@@ -4961,8 +4961,23 @@ residual is open, in [the security deep dive's known gaps](../../architecture/se
 - The gateway's own installer is unaffected: `_clone_build_app` clones, builds and prunes through
   direct Python/subprocess calls, which are not agent tool calls and never reach
   `hooks.on_tool_call`.
-- An installed app's *data* directory (`apps/{name}/data/`) is a different tree and stays
-  writable — apps persist state there through the agent's own tools.
+- **Installed app folders** (`apps/{name}/`, `sandbox_app_seal`): `_live_plan_host` adds each
+  installed app's folder to the operator read-only layer (the entries of
+  `agent.sandbox_readonly_paths`) and its `data/` to the layer's exceptions, so both renderers
+  seal the code and keep the data writable, and crew masks and seals still land on top. The
+  spawn-time `npm install` (`apps/backend.py`) and `run_lifecycle_script`
+  (`apps/lifecycle_scripts.py`) and Python dependency provisioning (`apps/backend_runtime/provisioning.py`) name their own app's folder in `extra_writable_dirs`;
+  `split_own_app_dirs` takes that name out of the carve-out list, because the planner would
+  refuse it (the folder holds the sealed `app.json`), and `app_tree_layer` leaves just that
+  folder out of the layer for that spawn. An app's backend names nothing. An app with a crew
+  mask or seal below its `data/` (`guarded_app_names`), without a real `data/` folder or with
+  a linked one, is left out, because the layer refuses a `data/` exception that holds a seal.
+  `update_app` builds and swaps its `new`/`out`/`old` trees in one folder,
+  `apps/.kirocrew-update/` (`UPDATE_STAGING_DIRNAME`), which `app_tree_layer` makes if missing
+  and seals for every spawn, so a shell started before an update cannot edit them; a guard an
+  app declares counts only from its sealed `app.json` or one in that folder.
+  The gateway's own writes run outside the sandbox. Tests: `test_sandbox_app_seal.py`
+  (planner) and `test_app_tree_seal_real_sandbox.py` (real sandbox).
 
 **Load-time resource-limit clamp** (`config/loader_builders.py`) — defends against a config-loader bound bypass: the dashboard config API rejects out-of-range writes, but a direct edit of `config.json` bypasses that gate.
 - `KiroCrewConfig.load()` calls `_clamp_security_bounds(data)` on the disk-read path before caching. `_SECURITY_BOUNDED_FIELDS` is the authoritative field-and-limit table; dedicated follow-up checks preserve documented zero sentinels while enforcing non-zero floors for `agent.max_subagents` and `agent.subagent_timeout_secs`.

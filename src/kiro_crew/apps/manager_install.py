@@ -53,6 +53,7 @@ from kiro_crew.apps.manager_records import (
     _write_installed,
     app_data_dir,
     app_dir,
+    ensure_update_staging_dir,
     get_app_manifest,
     hold_app_record_lock,
     holds_app_record_locks,
@@ -1144,6 +1145,7 @@ def update_app(
             agent_readonly_dirs.remember_declaration(name)
             # ``data`` and ``.app_secret`` never move, so a running agent's fences on
             # them hold. The source-owned record never reaches the live tree.
+            ensure_update_staging_dir()
             copy_app_tree_as_installed(source, staging, data_preserved=preserved_data_awaits(name))
             new_pin = pins.enter_context(contextlib.closing(_pin(staging)))
             _remove_in(new_pin, INSTALLED_META_FILENAME)

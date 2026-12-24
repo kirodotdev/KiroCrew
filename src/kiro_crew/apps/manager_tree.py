@@ -27,6 +27,7 @@ from kiro_crew.apps.manager_records import (
     APP_MANIFEST_FILENAME,
     APPROVED_GRANTS_FILENAME,
     INSTALLED_META_FILENAME,
+    UPDATE_STAGING_DIRNAME,
     UPDATE_TREE_PHASES,
     _update_tree_prefix,
     app_dir,
@@ -492,8 +493,9 @@ def _remove_any_shape(path: Path) -> None:
 
 
 def _update_trees(name: str, stem: str) -> tuple[Path, Path, Path]:
-    """*name*'s ``new``, ``out`` and ``old`` update trees for *stem*, beside its pinned path."""
-    parent = _pinned_app_dir(name).parent
+    """*name*'s ``new``, ``out`` and ``old`` update trees for *stem*, in the sealed staging
+    folder beside its pinned path."""
+    parent = _pinned_app_dir(name).parent / UPDATE_STAGING_DIRNAME
     new, out, old = (parent / f"{_update_tree_prefix(name, p)}{stem}" for p in UPDATE_TREE_PHASES)
     return new, out, old
 

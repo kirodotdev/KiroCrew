@@ -283,7 +283,10 @@ def _plan_cwd(request: sandbox_plan.SandboxRequest, host_paths: list[str]) -> st
 
 
 def _live_plan_host(
-    request: sandbox_plan.SandboxRequest, *, permission_rule_leaves: tuple[str, ...] | None = None
+    request: sandbox_plan.SandboxRequest,
+    *,
+    permission_rule_leaves: tuple[str, ...] | None = None,
+    own_app_dirs: tuple[str, ...] = (),
 ) -> sandbox_plan.PlanHost:
     """The production :class:`~kiro_crew.sandbox_plan.PlanHost`: this host, read now.
 
@@ -296,6 +299,7 @@ def _live_plan_host(
     effective uid to tell which links on a hook's chain the agent could replace.
     *permission_rule_leaves* is the permission rule switch as the caller already read it
     (:func:`namespace_argv` reads it once per launch); ``None`` reads it here.
+    *own_app_dirs* are the installed app folders the spawn may write (``sandbox_app_seal``).
     """
     namespace = request.backend == sandbox_plan.BACKEND_NAMESPACE
     home = str(Path.home())
@@ -845,6 +849,26 @@ def _live_plan_host(
 
     carveout_probes = tuple(_carveout_probes(sandbox_plan.carveout_candidates(request)).values())
     operator_paths, operator_exceptions = configured_readonly_layer()
+    # Every installed app's folder is read-only too, its ``data/`` writable, except the
+    # folder of an app this spawn installs or runs a lifecycle script for. Call-time
+    # import, so this module's names stay what ``kiro_crew.sandbox`` forwards.
+    from kiro_crew.sandbox_app_seal import (
+        app_tree_layer,
+        declared_app_guards,
+        guarded_app_names,
+    )
+
+    app_paths, app_exceptions = app_tree_layer(
+        guarded_app_names(
+            (*_CREW_HIDDEN_LEAVES, *_RELOCATED_CREW_HIDDEN_LEAVES, *_CREW_READONLY_LEAVES)
+        )
+        | declared_app_guards(guarded_app_names((*app_leaves, *app_readonly_leaves))),
+        own_app_dirs,
+        operator_paths,
+        sandbox_plan.stand_in_roots(uid) if namespace else (),
+    )
+    operator_paths = (*operator_paths, *app_paths)
+    operator_exceptions = (*operator_exceptions, *app_exceptions)
     operator_readonly_probes = _operator_layer_probes(operator_paths, keep_unprobeable=True)
     # The same pins for each operator read-only entry, keyed by the canonical spelling
     # the namespace plan accepts it under: a session's bind moves with its directory,
@@ -978,6 +1002,7 @@ def _live_plan_host(
         installer_canonical_parents=installer_canonical_parents,
         operator_readonly_probes=operator_readonly_probes,
         operator_exception_probes=operator_exception_probes,
+        app_data_dirs=tuple(os.path.realpath(p) for p in app_exceptions),
         operator_parent_pins=operator_parent_pins,
         uid=uid,
         gid=gid,
@@ -1055,6 +1080,9 @@ def _spawn_plan(
     The keyword arguments are the ones the builders below and their callers already
     take, gathered into one :class:`~kiro_crew.sandbox_plan.SandboxRequest`.
     """
+    from kiro_crew.sandbox_app_seal import split_own_app_dirs  # call-time, as above
+
+    own_app_dirs, extra_writable_dirs = split_own_app_dirs(extra_writable_dirs)
     request = sandbox_plan.SandboxRequest(
         tier=sandbox_level,
         backend=backend,
@@ -1078,7 +1106,9 @@ def _spawn_plan(
         exec_cwd=exec_cwd,
         project_folder=project_folder,
     )
-    host = _live_plan_host(request, permission_rule_leaves=permission_rule_leaves)
+    host = _live_plan_host(
+        request, permission_rule_leaves=permission_rule_leaves, own_app_dirs=own_app_dirs
+    )
     plan = sandbox_plan.plan_confinement(request, host)
     _log_refusals(plan.refusals)
     return plan

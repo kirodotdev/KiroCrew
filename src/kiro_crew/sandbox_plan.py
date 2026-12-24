@@ -281,6 +281,9 @@ class PlanHost:
     operator_readonly_probes: tuple[CarveoutProbe, ...] = ()
     #: The operator's ``agent.sandbox_readonly_exceptions``, probed the same way.
     operator_exception_probes: tuple[CarveoutProbe, ...] = ()
+    #: The installed apps' ``data/`` folders (canonical), whose exception keeps every
+    #: mount below it as it was. The plan keeps only those it accepted as exceptions.
+    app_data_dirs: tuple[str, ...] = ()
     #: Namespace only: for each operator read-only entry, by its canonical spelling, the
     #: parents this uid could rename. The plan pins those of the entries it ACCEPTS, so
     #: an entry it refuses pins nothing.
@@ -498,6 +501,9 @@ class ConfinementPlan:
     operator_readonly: tuple[str, ...] = ()
     #: The operator's write exceptions, each inside one of :attr:`operator_readonly`.
     operator_writable: tuple[str, ...] = ()
+    #: The :attr:`operator_writable` entries that are an installed app's ``data/``: a
+    #: filesystem mounted below one is left as it was, not sealed read-only with the app.
+    app_data_open: tuple[str, ...] = ()
     #: Seatbelt only: each operator read-only directory and its ancestors, denied as
     #: literal writes so a rename of a parent cannot move the tree out from under its
     #: path-based rule. On Linux a bind mount moves with its directory, and the parents
@@ -1522,6 +1528,7 @@ def _namespace_plan(
         config_file_display=host.config_file_display,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
+        app_data_open=tuple(d for d in operator_writable if d in host.app_data_dirs),
         mask_parent_pins=host.mask_parent_pins,
         bus_sockets=tuple(dict.fromkeys(host.session_bus_sockets)),
         session_services_kept=host.session_services_kept,
@@ -1781,6 +1788,7 @@ def _seatbelt_plan(
         sealed_socket_patterns=host.sealed_socket_patterns,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
+        app_data_open=tuple(d for d in operator_writable if d in host.app_data_dirs),
         operator_ancestor_guards=tuple(path_ancestor_guards(operator_readonly)),
     )
 
@@ -1895,6 +1903,8 @@ def namespace_payload(plan: ConfinementPlan) -> dict[str, Any]:
         payload["operator_readonly_dirs"] = list(plan.operator_readonly)
     if plan.operator_writable:
         payload["operator_writable_dirs"] = list(plan.operator_writable)
+    if plan.app_data_open:
+        payload["app_data_open"] = list(plan.app_data_open)
     # Only on a host with a session bus to hide, so a host without one renders the
     # launcher it rendered before, byte for byte.
     if plan.bus_sockets:

@@ -4,7 +4,7 @@ The app directory, its ``data/`` and its ``.app_secret`` keep their identity acr
 update and an adoption, so a sandbox that is already running keeps its fences on them
 (the real-spawn case below). The old root entries leave through ``.<name>-update-out-``
 (renamed ``-update-old-`` once all are out), the new ones arrive from
-``.<name>-update-new-``, and every restore path -- the in-process rollback and the
+``.<name>-update-new-`` (both in the sealed ``apps/.kirocrew-update/``), and every restore path -- the in-process rollback and the
 recovery of a hard kill -- puts the old entries back the same way. A hard kill is
 simulated by a ``BaseException`` from the Nth filesystem step, so no except arm runs.
 """
@@ -31,6 +31,7 @@ from kiro_crew.apps import (
     manager_adopt,
     manager_records,
 )
+from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME, ensure_update_staging_dir
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -85,11 +86,16 @@ def _identity(path: Path) -> tuple[int, int]:
     return (st.st_dev, st.st_ino)
 
 
+def _stage() -> Path:
+    """The sealed folder the update's trees live in."""
+    return manager.apps_dir() / UPDATE_STAGING_DIRNAME
+
+
 def _siblings() -> list[str]:
-    """The update's sibling trees and marker beside the app directory."""
+    """The update's trees, its marker and the temp names beside the app directory."""
     return sorted(
         p.name
-        for p in manager.apps_dir().iterdir()
+        for p in (*manager.apps_dir().iterdir(), *(_stage().iterdir() if _stage().is_dir() else ()))
         if p.name.startswith(f".{NAME}-update-")
         or (p.name.startswith(f".{NAME}-") and p.name.endswith("-tmp"))
     )
@@ -388,7 +394,7 @@ def _counting_steps(monkeypatch, kill_at: int | None) -> list[str]:
 def _as_dead_owner() -> None:
     """Give this process's leftovers a pid no OS hands out, as a killed process's."""
     mine = f"{os.getpid()}-"
-    for root in (manager.apps_dir(), manager._update_marker_dir(NAME)):
+    for root in (_stage(), manager._update_marker_dir(NAME)):
         if not root.is_dir():
             continue
         for leftover in root.iterdir():
@@ -602,7 +608,7 @@ def test_without_a_record_the_sweep_removes_no_tree_and_keeps_the_marker(
 ):
     world = _killed_during_move_out(tmp_path, monkeypatch)
     stem = f"{UNALLOCATABLE_PID}-ab12cd34"
-    staging = manager.apps_dir() / f".{NAME}-update-new-{stem}"
+    staging = _stage() / f".{NAME}-update-new-{stem}"
     staging.mkdir()
     before = _siblings()
     assert manager.swap_leftover_names() == [NAME]
@@ -623,7 +629,7 @@ def test_a_swap_of_the_whole_tree_is_recovered_as_before(app_home, tmp_path, mon
     stem = f"{UNALLOCATABLE_PID}-deadbeef"
     os.rename(dest / "data", dest.parent / f".{NAME}-data-tmp")
     os.rename(dest / ".app_secret", dest.parent / f".{NAME}-secret-tmp")
-    os.rename(dest, dest.parent / f".{NAME}-update-old-{stem}")
+    os.rename(dest, ensure_update_staging_dir() / f".{NAME}-update-old-{stem}")
     dest.mkdir()
     (dest / "app.json").write_text("{}", encoding="utf-8")
     marker = manager._update_marker_dir(NAME)
@@ -700,7 +706,7 @@ def _attack_while_moving_out(monkeypatch, attack) -> None:
 
     def replace(src, dst, *a, **k):
         mine = threading.get_ident() == test_thread  # only the update's own renames attack
-        if mine and not done and any(manager.apps_dir().glob(f".{NAME}-update-out-*")):
+        if mine and not done and any(_stage().glob(f".{NAME}-update-out-*")):
             done.append(True)
             attack()
         return real_replace(src, dst, *a, **k)
@@ -729,7 +735,7 @@ def _attack_after_out_to_old(monkeypatch, attack) -> None:
 
 
 def _only(pattern: str) -> Path:
-    (found,) = manager.apps_dir().glob(pattern)
+    (found,) = _stage().glob(pattern)
     return found
 
 

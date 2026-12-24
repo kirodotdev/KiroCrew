@@ -30,6 +30,7 @@ from kiro_crew.apps.manager_builtins import _builtin_owns_install
 from kiro_crew.apps.manager_install import AdoptionProvenance, app_lifecycle_lock, update_app
 from kiro_crew.apps.manager_records import (
     INSTALLED_META_FILENAME,
+    UPDATE_STAGING_DIRNAME,
     UPDATE_TREE_PHASES,
     AppResult,
     _read_installed,
@@ -105,7 +106,7 @@ def _retired_trees(name: str, phases: tuple[str, ...] = UPDATE_TREE_PHASES) -> l
     A bare prefix match would also take another app's sidecars when that app's
     name is *name* plus ``-update-old-<digits>``.
     """
-    parent = app_dir(name).parent
+    parent = app_dir(name).parent / UPDATE_STAGING_DIRNAME
     prefixes = [_update_tree_prefix(name, phase) for phase in phases]
     try:
         return sorted(
@@ -228,11 +229,15 @@ def _leftover_owner_dead(stem: str) -> bool:
 
 
 def swap_leftover_names() -> list[str]:
-    """App names that have an update marker or a sibling tree beside their directory."""
+    """App names that have an update marker beside their directory or a staged tree."""
     try:
         entries = [entry.name for entry in apps_dir().iterdir()]
     except OSError:
         return []
+    try:
+        entries += [entry.name for entry in (apps_dir() / UPDATE_STAGING_DIRNAME).iterdir()]
+    except OSError:
+        pass
     names = {match.group(1) for match in map(_SWAP_LEFTOVER_RE.fullmatch, entries) if match}
     return sorted(name for name in names if APP_NAME_RE.fullmatch(name))
 

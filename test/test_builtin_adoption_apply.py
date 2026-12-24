@@ -29,6 +29,7 @@ from kiro_crew.apps import builtin_adoption as adoption
 from kiro_crew.apps import builtin_adoption_apply as apply_mod
 from kiro_crew.apps import manager
 from kiro_crew.apps.builtin_adoption_state import read_adoption_markers, read_ledger
+from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME, ensure_update_staging_dir
 from kiro_crew.config import loosening_provenance as lp
 from kiro_crew.config.loader import _invalidate_config_cache, config_local_path
 from kiro_crew.sandbox import SandboxUnavailableError
@@ -776,7 +777,8 @@ async def test_a_kill_before_the_retired_tree_goes_finalizes_and_is_swept_after(
             await _boot()
     # This process stands in for the killed one: give its leftovers a pid that is gone.
     root = manager.apps_dir()
-    for leftover in [*root.iterdir(), *manager._update_marker_dir(NAME).iterdir()]:
+    stage = root / UPDATE_STAGING_DIRNAME
+    for leftover in [*stage.iterdir(), *manager._update_marker_dir(NAME).iterdir()]:
         if f"{os.getpid()}-" in leftover.name:
             leftover.rename(
                 leftover.with_name(
@@ -790,7 +792,12 @@ async def test_a_kill_before_the_retired_tree_goes_finalizes_and_is_swept_after(
     assert await _boot() == {NAME: "finalized"}
     assert manager._retired_trees(NAME), "no retired tree is deleted before the listener"
     await manager.sweep_interrupted_updates()
-    assert sorted(p.name for p in root.iterdir() if p.name.startswith(f".{NAME}-")) == []
+    assert (
+        sorted(
+            p.name for p in (*root.iterdir(), *stage.iterdir()) if p.name.startswith(f".{NAME}-")
+        )
+        == []
+    )
     assert (manager.app_dir(NAME) / "data" / "store.txt").read_text(encoding="utf-8") == "kept"
     assert manager.uninstall_app(NAME).ok
     assert adoption.builtin_released(NAME), "an uninstalled adopted app stays released"
@@ -823,7 +830,9 @@ async def test_an_uninstall_after_a_killed_update_is_released_at_the_next_boot(w
 def _simulate_kill_mid_swap(world, *, partial: bool) -> None:
     """The state ``update_app`` leaves when killed after moving the old tree aside."""
     dest = manager.app_dir(NAME)
-    retired = dest.parent / f"{manager._update_retired_tree_prefix(NAME)}999-deadbeef"
+    retired = (
+        ensure_update_staging_dir() / f"{manager._update_retired_tree_prefix(NAME)}999-deadbeef"
+    )
     tmp_data = dest.parent / f".{NAME}-data-tmp"
     (dest / "data").rename(tmp_data)
     (dest / ".app_secret").rename(dest.parent / f".{NAME}-secret-tmp")
@@ -862,7 +871,9 @@ async def test_an_ambiguous_mid_swap_state_is_left_untouched_and_nothing_registe
     await write_grant_and_marker(NAME, adoption_pin(NAME), plan=GrantPlan(write=True))
     _simulate_kill_mid_swap(world, partial=False)
     dest = manager.app_dir(NAME)
-    second = dest.parent / f"{manager._update_retired_tree_prefix(NAME)}998-deadbeef"
+    second = (
+        ensure_update_staging_dir() / f"{manager._update_retired_tree_prefix(NAME)}998-deadbeef"
+    )
     second.mkdir()
     (second / "installed.json").write_text("{}", encoding="utf-8")
     assert await _boot() == {}

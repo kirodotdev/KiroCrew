@@ -174,6 +174,9 @@ class Launch:
         #: Absent from the payload when unset, which applies nothing.
         self.operator_readonly_dirs = plan.get("operator_readonly_dirs", [])
         self.operator_writable_dirs = plan.get("operator_writable_dirs", [])
+        #: The ``data/`` folders among those exceptions that keep their nested mounts as
+        #: they were. Absent from the payload when no app is sealed.
+        self.app_data_open = plan.get("app_data_open", [])
         self.sensitive_files = plan["sensitive_files"]
         #: Session-bus socket names to mask (:func:`mask_sensitive_files`). Absent from
         #: the payload on a host with none.

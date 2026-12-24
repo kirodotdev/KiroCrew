@@ -931,6 +931,9 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                     mode="standard",
                     # A source build runs third-party setup code.
                     extra_hidden_dirs=app_backend_secret_mask_targets(),
+                    # A local-path requirement (``./lib``, ``-e ./lib``) builds in its
+                    # own folder; every app folder is otherwise read-only to a spawn.
+                    extra_writable_dirs=(str(root),),
                 )
                 pip_cmd = cgroup_scope_argv(pip_cmd)  # cgroup DoS ceiling
                 # check=True: a non-zero pip exit IS a provisioning failure. It

@@ -105,6 +105,9 @@ async def run_lifecycle_script(
         mode="standard",
         _prepare=wrap_argv,
         extra_hidden_dirs=await asyncio.to_thread(app_backend_secret_mask_targets),
+        # The one app folder this script writes (``node_modules``, ``.venv``); every
+        # app's folder is read-only to a sandboxed spawn (``sandbox_app_seal``).
+        extra_writable_dirs=(str(app_root),),
     )
     sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
     env = minimal_env(NONINTERACTIVE="1")

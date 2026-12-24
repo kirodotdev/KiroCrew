@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple, Sequence
 
-from kiro_crew import member_records
+from kiro_crew import member_records, platform_compat
 from kiro_crew.apps import (
     agent_readonly_dirs,
     credential_masks,
@@ -1425,6 +1425,23 @@ def _widening_entries(
 #: The phases of ``update_app``'s sibling trees: the new tree it builds, the old
 #: root entries while it moves them out, and those entries once all are out.
 UPDATE_TREE_PHASES = ("new", "out", "old")
+
+#: The one folder under ``apps/`` that holds those trees. Every sandboxed spawn seals it
+#: read-only (``sandbox_app_seal``), so no shell, even one started before an update,
+#: can change what the update moves into an app or reads its manifest from.
+UPDATE_STAGING_DIRNAME = ".kirocrew-update"
+
+
+def ensure_update_staging_dir() -> Path:
+    """The update staging folder, made (``0700``) when missing. A link or file at its
+    gateway-owned name is removed first, so the folder is always a real directory."""
+    path = apps_dir() / UPDATE_STAGING_DIRNAME
+    if platform_compat.is_link_or_junction(path):
+        platform_compat.unlink_link_or_junction(path)
+    elif os.path.lexists(path) and not path.is_dir():
+        path.unlink()
+    ensure_directory(path)
+    return path
 
 
 def _update_tree_prefix(name: str, phase: str) -> str:
