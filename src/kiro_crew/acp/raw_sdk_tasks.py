@@ -532,10 +532,10 @@ def note_idle_agent_end(reader: Any, msg: JsonRpcMessage) -> None:
     ):
         return
     child = update.get("sessionId")
-    row = reader._native_child_rows.get(child) if isinstance(child, str) else None
-    status = native_children._standard_state_status(update.get("state"))
-    if row is None:
+    if not isinstance(child, str) or child not in reader._native_child_rows:
         return
+    row = reader._native_child_rows[child]
+    status = native_children._standard_state_status(update.get("state"))
     could_stop = native_children.native_child_cancellable(reader, child)
     native_children.note_cancel_grant(reader, child, update)
     if status is not None and status["type"] != "working":

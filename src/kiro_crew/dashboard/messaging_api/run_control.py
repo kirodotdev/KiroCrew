@@ -1277,7 +1277,7 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
                     if _slot is not None
                     else None
                 )
-                if _rec is not None and not _rec.get("done"):
+                if _slot is not None and _rec is not None and not _rec.get("done"):
                     _rec["done"] = True
                     _rec["done_at"] = time.time()
                     _rec["elapsed"] = time.time() - card_info.get("started", time.time())

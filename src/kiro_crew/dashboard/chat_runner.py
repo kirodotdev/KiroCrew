@@ -231,8 +231,9 @@ from kiro_crew.dashboard.chat_turn.model_fallback import (  # noqa: F401
     _on_acp_model_access,
     _sync_served_model,
 )
-from kiro_crew.dashboard.chat_turn.native_cards import (
+from kiro_crew.dashboard.chat_turn.native_cards import (  # noqa: F401
     _expect_background_draw,
+    _native_card_feed,
     _on_subagent_activity,
     _on_subagent_list,
 )
