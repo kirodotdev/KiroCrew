@@ -6,7 +6,6 @@ import logging
 import os
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -20,7 +19,7 @@ from kiro_crew.apps.builtins.auto_improvement.backend.clone_setup import (
 )
 from kiro_crew.platform_compat import rmtree_force
 
-_TEMPLATE_ROOT: Path | None = None
+_TEMPLATE_FACTORY: pytest.TempPathFactory | None = None
 _SEEDED_TEMPLATE: Path | None = None
 
 
@@ -61,8 +60,8 @@ def _build_seeded_bare(tmp_path: Path) -> Path:
 
 
 @pytest.fixture(scope="module", autouse=True)
-def _seeded_template_root(tmp_path_factory: pytest.TempPathFactory):
-    """Reserve, per module and worker, where ``_seeded_bare`` builds its one template.
+def _seeded_template_factory(tmp_path_factory: pytest.TempPathFactory):
+    """Give ``_seeded_bare`` the factory it builds its one template with, per module and worker.
 
     Seeding takes six git commands, and the clone and push each start more git processes
     under them. Run per test, that is a few hundred git processes for this file, and on a
@@ -73,18 +72,18 @@ def _seeded_template_root(tmp_path_factory: pytest.TempPathFactory):
     the function-scoped ``_hermetic_git_config``, and a test that needs no remote never
     starts git for one.
     """
-    global _TEMPLATE_ROOT, _SEEDED_TEMPLATE
-    _TEMPLATE_ROOT = tmp_path_factory.mktemp("seeded-template")
+    global _TEMPLATE_FACTORY, _SEEDED_TEMPLATE
+    _TEMPLATE_FACTORY = tmp_path_factory
     yield
-    _TEMPLATE_ROOT = _SEEDED_TEMPLATE = None
+    _TEMPLATE_FACTORY = _SEEDED_TEMPLATE = None
 
 
 def _seeded_bare(tmp_path: Path) -> Path:
     global _SEEDED_TEMPLATE
-    assert _TEMPLATE_ROOT is not None, "the module fixture did not reserve a template root"
+    assert _TEMPLATE_FACTORY is not None, "the module fixture did not run"
     if _SEEDED_TEMPLATE is None:
         # A fresh directory per attempt, so a build that failed halfway is never reused.
-        _SEEDED_TEMPLATE = _build_seeded_bare(Path(tempfile.mkdtemp(dir=_TEMPLATE_ROOT)))
+        _SEEDED_TEMPLATE = _build_seeded_bare(_TEMPLATE_FACTORY.mktemp("seeded-template"))
     bare = tmp_path / "remote.git"
     shutil.copytree(_SEEDED_TEMPLATE, bare)
     return bare
