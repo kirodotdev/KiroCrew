@@ -1024,6 +1024,7 @@ async def test_revoke_puts_the_person_in_the_removal_set_and_nobody_else(fake, c
     await invites.sync(force=True)
     fake.accept(ann, "u-42", "Ann.Renamed@example.com")  # both of her logins are withdrawn
     await invites.sync(force=True)
+    assert access_set.principal_removed(_pid("ann@example.com")) is False
     await invites.revoke(ann, "owner")
     assert access_set.principal_removed(_pid("ann@example.com")) is True
     assert access_set.principal_removed(_pid("ann.renamed@example.com")) is True
@@ -1078,14 +1079,18 @@ async def test_revoking_an_invite_nobody_accepted_removes_no_one(fake, config_fi
     result = await invites.revoke(waiting, "owner")
     assert result == {"revoked": waiting, "member_removed": False}
     assert access_set.principal_removed(_pid("carol@example.com")) is False
-    assert not access_set._REMOVED
+    assert access_set._REMOVED == set()
 
 
 @pytest.mark.asyncio
 async def test_revoking_an_invite_the_owner_account_accepted_never_removes_the_owner(
     fake, config_file
 ) -> None:
-    """Cut from the withdrawn logins, never the user id: only the owner's old login goes."""
+    """The removal set is cut from the withdrawn logins, never from the stable user id.
+
+    The owner's account accepted this invite under a login it renamed away from, and
+    after a restart the daemon names only the new one: only the old login is withdrawn.
+    """
     await invites.connect(KEY, "owner")
     made = await invites.create_invites([], multi_use=False, alias="", avatar_id="", actor="o")
     fake.accept(made[0]["id"], "u-own", "Old.Name@example.com")
@@ -1094,7 +1099,7 @@ async def test_revoking_an_invite_the_owner_account_accepted_never_removes_the_o
     tailnet_live_allowlist.note_login("u-own", OWNER_LOGIN)
     access_set.install((), owner_login=OWNER_LOGIN, owner_user_id="u-own")
     await invites.revoke(made[0]["id"], "owner")
-    assert list(access_set._REMOVED) == [_pid("old.name@example.com")]
+    assert access_set._REMOVED == {_pid("old.name@example.com")}
     assert access_set.principal_removed(_pid(OWNER_LOGIN)) is False
 
 

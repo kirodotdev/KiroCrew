@@ -57,11 +57,8 @@ _STATE: Optional[dict[str, Any]] = None
 _OWNER: dict[str, str] = {"login": "", "user_id": ""}
 #: Principals whose work must not start: the people a revoke withdrew since
 #: this process started (:func:`mark_removed`), until a new invite brings them
-#: back (:func:`clear_removed`). Admission and the turn gate read it. Oldest first.
-_REMOVED: dict[str, None] = {}
-#: shortcut: past this many the oldest removal is forgotten, so that person's
-#: waiting work could start again; keep the set on disk if revokes ever near it.
-_REMOVED_MAX = 1024
+#: back (:func:`clear_removed`). Admission and the turn gate read it.
+_REMOVED: set[str] = set()
 
 #: Seams the tests replace.
 clock: Callable[[], float] = time.time
@@ -362,18 +359,13 @@ def principal_removed(principal_id: str) -> bool:
 def mark_removed(principal_ids: Iterable[str]) -> None:
     """Record that a revoke withdrew these principals: their queued or parked work must not start."""
     with _LOCK:
-        for pid in filter(None, principal_ids):
-            _REMOVED.pop(pid, None)
-            _REMOVED[pid] = None
-        while len(_REMOVED) > _REMOVED_MAX:
-            del _REMOVED[next(iter(_REMOVED))]
+        _REMOVED.update(pid for pid in principal_ids if pid)
 
 
 def clear_removed(principal_ids: Iterable[str]) -> None:
     """Forget a removal: these principals were admitted again by a new invite."""
     with _LOCK:
-        for pid in principal_ids:
-            _REMOVED.pop(pid, None)
+        _REMOVED.difference_update(principal_ids)
 
 
 def principal_ids_for(login: str, user_ids: frozenset[str]) -> frozenset[str]:
