@@ -44,6 +44,7 @@ class _Server:
         self.may_open.set()
         self.release = asyncio.Event()
         self.tools = [{"name": "navigate"}]
+        self.request_callers = http_front_events.CopyCalls()
 
     async def open(self, serve: Any) -> None:
         self.opening.set()
@@ -655,6 +656,7 @@ async def test_a_session_that_closes_before_its_resend_is_not_run_again(servers)
 
     async def replaced(msg: dict[str, Any], _reply: Any) -> dict[str, Any]:
         chat.close()
+        server.request_callers.note_not_run(msg["id"])
         message = http_per_chat.NOT_RUN_PREFIX + "exit rc=-9"
         return {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": message}}
 

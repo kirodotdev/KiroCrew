@@ -12,13 +12,18 @@ not) and sent its seed here, as a batch start sends it.
 The dispatch is also kept as a batch of one (``work_dispatch_batch.store_specs``), so
 when the gateway dies in that window the restart's passes carry it on as they do a batch
 item's start: a bound worker is seeded, an unbound item starts on the session it made.
-No ledger field is added. Fabric-only.
+No ledger field is added.
+
+A dispatch may also be late rather than dead: its own seed then arrives after this one.
+The two are told to be one task by the item they name, not by when they come or what they
+say (:func:`send_own_seed`). Fabric-only.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from typing import Any
 
 from kiro_crew import session_ledger
@@ -28,6 +33,45 @@ logger = logging.getLogger(__name__)
 #: How long after the session opened its dispatch may still be going through its own
 #: steps. Each call of a live one takes seconds, under load up to about half a minute.
 HANDOVER_SECS = 120.0
+
+#: A worker's open chat -> the conductor and item whose seed the gateway sent it last, and
+#: what that send answered. It goes with the chat.
+_SEEDED: weakref.WeakKeyDictionary[Any, tuple[str, str, dict[str, Any]]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _open_chat(state: Any, worker: str) -> Any:
+    return (getattr(state, "_slots", None) or {}).get(session_ledger.ledger_key(worker))
+
+
+def note_seeded(state: Any, caller: str, item_id: str, worker: str, answer: dict[str, Any]) -> None:
+    """The gateway sent *worker* the seed of *caller*'s *item_id*. Under ``worker_act``."""
+    slot = _open_chat(state, worker)
+    if slot is not None:
+        _SEEDED[slot] = (session_ledger.ledger_key(caller), item_id, answer)
+
+
+async def send_own_seed(
+    state: Any, caller: str, item_id: str, worker: str, seed: str, fence: bool | None
+) -> dict[str, Any]:
+    """The dispatch's own last step: send *item_id*'s seed, unless the gateway did.
+
+    Then nothing is sent and the answer is that send's, with ``already_sent``. Under the
+    lock the gateway's send holds, so the two at once are one after the other.
+    """
+    from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
+
+    async with fabric.worker_act(worker):
+        slot = _open_chat(state, worker)
+        had = None if slot is None else _SEEDED.get(slot)
+        if had is not None and had[:2] == (session_ledger.ledger_key(caller), item_id):
+            logger.info("work_dispatch: item %r's late seed was sent already", item_id)
+            return {**had[2], "already_sent": True}
+        return await sc.send_to_target(
+            state, caller_session_key=caller, target=worker, message=seed, caller_fenced=fence
+        )
 
 
 async def watch(

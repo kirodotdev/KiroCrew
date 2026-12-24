@@ -1745,12 +1745,17 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
         bound = ctx.client.post(_WORK_RECORD_ROUTE, bind, session_key=ctx.caller_key)
     except DashboardError as refused:
         outcome, code = _dispatch_outcome(refused)
-        cleanup = _dispatch_cleanup(ctx, "bind", item_id, target, refused.error)
-        tail = [not_sent, *created_notes, *cleanup]
-        return _dispatch_failed("bind", outcome, code, refused.error, (item_id, target), tail)
+        if runtime_fabric_on() and code == "worker_already_dispatched":
+            bound = {}  # this session is new: only the gateway's hand-over can have bound it
+        else:
+            cleanup = _dispatch_cleanup(ctx, "bind", item_id, target, refused.error)
+            tail = [not_sent, *created_notes, *cleanup]
+            return _dispatch_failed("bind", outcome, code, refused.error, (item_id, target), tail)
 
     # Step 4: seed. Only reached once the bind succeeded.
     seed = {"target": target, "message": args["seed"], "steer": False}
+    if runtime_fabric_on():
+        seed["ledger_item_id"] = item_id  # the gateway sends one item's seed once
     try:
         seeded = _post_once(ctx, "/api/session-control/send", seed)
     except DashboardError as refused:

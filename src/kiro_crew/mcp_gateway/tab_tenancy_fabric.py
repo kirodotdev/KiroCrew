@@ -159,6 +159,8 @@ class _TabClosing:
     #: Chats whose tabs were closed while they were away and who have not been told, the
     #: oldest first; past :data:`_UNTOLD_KEPT` it goes, and that chat only misses the note.
     untold: dict[str, None] = field(default_factory=dict)
+    #: Departed chats whose tab stays while another chat's is behind it (:func:`_look_again`).
+    behind: dict[str, None] = field(default_factory=dict)
 
 
 def _closing(self: Backend) -> _TabClosing:
@@ -203,12 +205,16 @@ def called(self: Backend, pending: _PendingRequest, msg: dict[str, Any]) -> None
     held = _closing(self)
     if tools is None or pending.tool_name != tools[0] or not held.own_browser:
         return
+    if not isinstance(result, dict) or result.get("isError") is True:
+        return
+    action = (pending.tool_arguments or {}).get("action")
+    if action == "close":
+        _look_again(self)
     key = pending.session_key
     ctx = scope._tab_context(self, key)
-    if not ctx or not isinstance(result, dict) or result.get("isError") is True:
+    if not ctx:
         return
     count = held.opened.get(key, 0)
-    action = (pending.tool_arguments or {}).get("action")
     if action == "new" and len(_tabs_in(msg, ctx)) == count + 1:
         held.opened[key] = count + 1
     elif action == "close" and count:
@@ -244,6 +250,14 @@ async def _back_to_its_tab(
             logger.debug("backend pid=%s: a chat's tab was not selected", self.pid, exc_info=True)
 
 
+def _look_again(self: Backend) -> None:
+    """A tab closed, so one kept for having another chat's behind it may be the last now."""
+    held = _closing(self)
+    waiting, held.behind = held.behind, {}
+    for key in waiting:
+        _close_tabs(self, key)
+
+
 async def close_departed(
     self: Backend,
     pending: _PendingRequest,
@@ -252,20 +266,29 @@ async def close_departed(
 ) -> None:
     """Close *mine*, the tabs of a chat that left, and end the call made for it.
 
-    Returns at once for a chat's own close call. Each tab is made current first and the
-    current one closed, so a tab of another chat that goes meanwhile shifts no index onto
-    the wrong one; only this very tab going between those two calls would. It stops where
-    the chat came back or the tabs are not those counted.
+    Returns at once for a chat's own close call. The browser takes only a number to close,
+    and a tab that goes between the check and the close moves each later one down. So a tab
+    is closed only as the browser's last one, by its number: where it, or one before it,
+    went meanwhile, that number names no tab and nothing closes. One with another chat's
+    tab behind it stays until that one is gone (:func:`_look_again`). It stops where the
+    chat came back or the tabs are not those counted.
     """
     if pending.stub_uuid != _CLOSING_STUB:
         return
     key, held = pending.session_key, _closing(self)
     ctx = scope._tab_context(self, key)
+    any_closed = False
     while mine and held.opened.get(key) == len(mine) and not _attached(self, key):
-        now = _tabs_in(await tab_call({"action": "select", "index": mine[-1].index}), ctx)
+        shown = await tab_call({"action": "select", "index": mine[-1].index})
+        now = _tabs_in(shown, ctx)
         if len(now) != len(mine) or not now[-1].current or _attached(self, key):
             break
-        after = await tab_call({"action": "close"})
+        last = max(tab.index for tab in tab_tenancy.parse_tabs(tab_tenancy.result_text(shown)))
+        if now[-1].index != last:
+            held.behind[key] = None
+            break
+        after = await tab_call({"action": "close", "index": last})
+        any_closed = True
         mine = now[:-1]
         held.opened[key] = len(mine)
         held.untold[key] = None
@@ -275,6 +298,8 @@ async def close_departed(
     if not mine:
         held.opened.pop(key, None)
         scope.state(self).tab_active.pop(ctx, None)
+    if any_closed:
+        _look_again(self)
     raise scope._Unwanted()
 
 
@@ -283,6 +308,7 @@ def closed(self: Backend, pending: _PendingRequest) -> None:
     held = _closing(self)
     held.opened.pop(pending.session_key, None)
     held.untold.pop(pending.session_key, None)
+    _look_again(self)
 
 
 def tell_closed(self: Backend, pending: _PendingRequest, msg: dict[str, Any]) -> dict[str, Any]:

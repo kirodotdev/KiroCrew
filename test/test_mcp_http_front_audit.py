@@ -28,6 +28,7 @@ from mcp_http_front_helpers import (
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import http_front, http_per_chat, socketsec
 from kiro_crew.mcp_gateway.daemon import audit, control
+from kiro_crew.mcp_gateway.http_front_events import CopyCalls
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # The daemon answers these frames only with the runtime fabric on (off: not control frames).
@@ -195,7 +196,7 @@ async def test_a_per_chat_copy_records_each_requests_sender_for_its_call():
         closed = False
 
         def __init__(self) -> None:
-            self.request_callers: dict[str, Any] = {}
+            self.request_callers = CopyCalls()
 
         async def request(self, msg):
             seen.append(self.request_callers.get(msg["id"]))

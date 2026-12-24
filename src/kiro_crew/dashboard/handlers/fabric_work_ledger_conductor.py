@@ -139,6 +139,7 @@ async def send_seed(
     *outside_text* is the dispatching turn's answer (``work_dispatch_batch.OUTSIDE_FIELD``);
     without one the conductor's chat as it is now answers.
     """
+    from kiro_crew.dashboard import dispatch_handover_fabric
     from kiro_crew.dashboard import session_control as sc
     from kiro_crew.dashboard import work_dispatch_batch as batch
 
@@ -152,7 +153,7 @@ async def send_seed(
             return False
         if again and not batch._unseeded_slot(state, session_ledger.ledger_key(worker)):
             return False
-        await sc.send_to_target(
+        answer = await sc.send_to_target(
             state,
             caller_session_key=key,
             target=worker,
@@ -160,6 +161,7 @@ async def send_seed(
             caller_fenced=fence,
             outside_text=outside_text,
         )
+        dispatch_handover_fabric.note_seeded(state, key, item_id, worker, answer)
     return True
 
 

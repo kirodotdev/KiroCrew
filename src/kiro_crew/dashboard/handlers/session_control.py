@@ -1190,14 +1190,23 @@ async def _send(request: web.Request) -> web.Response:
             _target(body),
             caller_fenced=_carried_fence(request),
         )
-        result = await sc.send_to_target(
-            state,
-            caller_session_key=_read_session_key(request),
-            target=target,
-            message=message,
-            steer=steer,
-            caller_fenced=_carried_fence(request),
-        )
+        if runtime_fabric_on() and body.get("ledger_item_id"):
+            from kiro_crew.dashboard import dispatch_handover_fabric as handover
+
+            caller, item_id = _read_session_key(request), str(body["ledger_item_id"])
+            fence = _carried_fence(request)
+            result = await handover.send_own_seed(state, caller, item_id, target, message, fence)
+            if result.get("already_sent"):
+                handback = None  # nothing was delivered, so nothing is answered
+        else:
+            result = await sc.send_to_target(
+                state,
+                caller_session_key=_read_session_key(request),
+                target=target,
+                message=message,
+                steer=steer,
+                caller_fenced=_carried_fence(request),
+            )
     except sc.SessionControlError as exc:
         return _refusal(exc)
     if (
