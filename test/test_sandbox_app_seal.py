@@ -144,7 +144,7 @@ def test_a_retained_record_written_beside_the_apps_does_not_unseal_an_app(
 def test_a_retained_mask_inside_data_keeps_data_writable_and_its_target_masked(
     crew: Path, backend: str
 ) -> None:
-    """A stale or written record seals the app, but its mask no longer refuses ``data/``."""
+    """A stale or written record seals the app, and its mask leaves ``data/`` writable."""
     a = _app(crew, "alpha")
     (a / "data" / "token.json").write_text("{}", encoding="utf-8")
     (crew / "apps" / ".alpha-credential-masks.json").write_text(

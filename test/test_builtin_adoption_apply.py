@@ -27,7 +27,7 @@ from config_pending_helpers import make_config_json_pending
 
 from kiro_crew.apps import builtin_adoption as adoption
 from kiro_crew.apps import builtin_adoption_apply as apply_mod
-from kiro_crew.apps import manager
+from kiro_crew.apps import manager, protected_app_state
 from kiro_crew.apps.builtin_adoption_state import read_adoption_markers, read_ledger
 from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME, ensure_update_staging_dir
 from kiro_crew.config import loosening_provenance as lp
@@ -839,6 +839,7 @@ def _simulate_kill_mid_swap(world, *, partial: bool) -> None:
     dest.rename(retired)
     manager._update_marker_dir(NAME).mkdir()
     (manager._update_marker_dir(NAME) / "999-deadbeef").touch()
+    protected_app_state.write_update_stem(NAME, "999-deadbeef")  # what update_app records
     if partial:
         dest.mkdir()
         (dest / "app.json").write_text("{}", encoding="utf-8")
@@ -871,9 +872,8 @@ async def test_an_ambiguous_mid_swap_state_is_left_untouched_and_nothing_registe
     await write_grant_and_marker(NAME, adoption_pin(NAME), plan=GrantPlan(write=True))
     _simulate_kill_mid_swap(world, partial=False)
     dest = manager.app_dir(NAME)
-    second = (
-        ensure_update_staging_dir() / f"{manager._update_retired_tree_prefix(NAME)}998-deadbeef"
-    )
+    # The recorded stem's ``out`` tree beside its ``old`` one: two candidates.
+    second = ensure_update_staging_dir() / f"{manager._update_tree_prefix(NAME, 'out')}999-deadbeef"
     second.mkdir()
     (second / "installed.json").write_text("{}", encoding="utf-8")
     assert await _boot() == {}

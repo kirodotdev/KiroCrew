@@ -30,6 +30,7 @@ from kiro_crew.apps import (
     manager,
     manager_adopt,
     manager_records,
+    protected_app_state,
 )
 from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME, ensure_update_staging_dir
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -402,6 +403,9 @@ def _as_dead_owner() -> None:
                 leftover.rename(
                     leftover.with_name(leftover.name.replace(mine, f"{UNALLOCATABLE_PID}-"))
                 )
+    stem = protected_app_state.read_update_stem(NAME)  # the killed swap's record, too
+    if stem and stem.startswith(mine):
+        protected_app_state.write_update_stem(NAME, stem.replace(mine, f"{UNALLOCATABLE_PID}-"))
 
 
 def _fresh_home(tmp_path: Path, monkeypatch, label: str) -> Path:
@@ -621,6 +625,31 @@ def test_without_a_record_the_sweep_removes_no_tree_and_keeps_the_marker(
     assert _siblings() == []
 
 
+def test_a_tree_the_gateway_did_not_record_is_never_restored(
+    app_home, tmp_path, monkeypatch, caplog
+):
+    """A staging tree that may predate the seal (no or another recorded stem) stays put."""
+    dest = _install(tmp_path)
+    stem = f"{UNALLOCATABLE_PID}-deadbeef"
+    os.rename(dest / "data", dest.parent / f".{NAME}-data-tmp")
+    os.rename(dest / ".app_secret", dest.parent / f".{NAME}-secret-tmp")
+    planted = ensure_update_staging_dir() / f".{NAME}-update-old-{stem}"
+    os.rename(dest, planted)
+    dest.mkdir()
+    marker = manager._update_marker_dir(NAME)
+    marker.mkdir()
+    (marker / stem).touch()
+    held = _snapshot(planted)
+    for recorded in (None, f"{UNALLOCATABLE_PID}-0badf00d"):
+        protected_app_state.write_update_stem(NAME, recorded)
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.apps.manager"):
+            assert manager.recover_interrupted_adoption(NAME) is False
+        assert _snapshot(planted) == held
+        assert manager._read_installed(NAME) is None
+        assert manager._update_in_progress(NAME)
+    assert "recovery_needs_operator" in caplog.text and "recovery_ambiguous" in caplog.text
+
+
 def test_a_swap_of_the_whole_tree_is_recovered_as_before(app_home, tmp_path, monkeypatch):
     """A kill in a swap that moved the tree and set ``data/`` aside: today's branch."""
     dest = _install(tmp_path)
@@ -635,6 +664,7 @@ def test_a_swap_of_the_whole_tree_is_recovered_as_before(app_home, tmp_path, mon
     marker = manager._update_marker_dir(NAME)
     marker.mkdir()
     (marker / stem).touch()
+    protected_app_state.write_update_stem(NAME, stem)
     assert manager.recover_interrupted_adoption(NAME) is True
     assert _snapshot(dest, skip=_OWN) == old
     assert _identity(dest / "data") == data_id

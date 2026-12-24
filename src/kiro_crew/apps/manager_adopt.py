@@ -25,6 +25,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew.apps import protected_app_state
 from kiro_crew.apps.execution import APP_NAME_RE
 from kiro_crew.apps.manager_builtins import _builtin_owns_install
 from kiro_crew.apps.manager_install import AdoptionProvenance, app_lifecycle_lock, update_app
@@ -160,6 +161,14 @@ def recover_interrupted_adoption(name: str) -> bool:
         # session could write, so it is not restored on trust; the marker stays.
         logger.warning("recovery_needs_operator: %s has a pre-upgrade tree %s", name, legacy)
         return False
+    # Only the tree the swap recorded in gateway-protected state: one merely found in the
+    # staging folder may predate its seal. No record leaves the marker and the files.
+    stem = protected_app_state.read_update_stem(name)
+    if stem is None:
+        logger.warning("recovery_needs_operator: %s has no recorded update tree", name)
+        return False
+    named = {f"{_update_tree_prefix(name, phase)}{stem}" for phase in ("out", "old")}
+    retired = [t for t in retired if t.name in named]
     if len(retired) != 1 or not (retired[0] / INSTALLED_META_FILENAME).is_file():
         logger.warning("recovery_ambiguous: %s has %d retired trees", name, len(retired))
         return False
@@ -190,6 +199,8 @@ def recover_interrupted_adoption(name: str) -> bool:
     elif not _recover_whole_tree_swap(name, retired[0]):
         return False
     shutil.rmtree(_update_marker_dir(name), ignore_errors=True)
+    with contextlib.suppress(OSError):
+        protected_app_state.write_update_stem(name, None)
     logger.info("Recovered the tree of an interrupted adoption of %s", name)
     return True
 
