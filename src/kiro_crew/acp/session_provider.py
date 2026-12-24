@@ -548,10 +548,7 @@ class AcpSessionProvider(LLMProvider):
     agent_turn_pending = _sp_agent_turns.agent_turn_pending
     stream_unsolicited = _sp_agent_turns.stream_unsolicited
 
-    @property
-    def sandbox_level(self) -> str:
-        """The live process's recorded sandbox tier; empty when not known or not running."""
-        return self._runtime.sandbox_level
+    sandbox_level: Any = property(lambda self: self._runtime.sandbox_level)  # see AcpRuntime's
 
     @property
     def sandbox_mode(self) -> str | None:
