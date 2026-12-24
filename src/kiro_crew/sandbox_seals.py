@@ -273,6 +273,7 @@ def _linked_kiro_hook_files(
     is_scanned: Callable[[str], bool] | None = lambda name: name.endswith((".json", ".sh")),
     *,
     broken_names: list[str] | None = None,
+    refuse_hard_links: bool = False,
 ) -> tuple[list[str], list[str], list[str]]:
     """The names outside the hooks *folders* that a hook file in them reaches by a link.
 
@@ -324,13 +325,101 @@ def _linked_kiro_hook_files(
       can (elsewhere a known limit). The optional *broken_names* output records
       only the first missing name where the kernel lookup stops. It does not change the
       returned files, links or folders.
-    * A hook file, or the file a hook link reaches, with a second hard link is logged:
-      its other name cannot be found to seal, so it stays writable (a known limit).
+    * A hook file, or the file a hook link reaches, with a second hard link is logged by
+      default: its other name cannot be found to seal, so it stays writable. On Linux,
+      callers can set *refuse_hard_links* to refuse the spawn instead when the sandboxed
+      user can write the file: it owns it or the kernel grants write access, including
+      through a group or ACL. An inode marked immutable counts as writable by nobody.
+      On a read-only mount, any group or other write bit counts. A file no name of which
+      it can write, such as a root-owned system binary, is logged.
+      A hook link the kernel cannot follow is also only logged. A check that raises an
+      out-of-descriptors or out-of-memory error refuses the spawn, since it learned nothing
+      about the hook; ``os.access`` reports such an error as no access, so it cannot.
 
-    Never raises: a name that cannot be read is left to the readers.
+    Raises :class:`SandboxCeilingUnsealable` for such a hard-linked regular file on Linux
+    when *refuse_hard_links* is true. A name that cannot be read is left to the readers.
     """
     # Call-time import, so the facade's census of this module's names is unchanged.
     from kiro_crew.project_mcp_files import _sealable
+
+    def inode_is_immutable(fd: int) -> bool:
+        """Return whether Linux confirms that the inode cannot be changed."""
+        import struct
+
+        # shortcut: generic _IOR differs on ppc, mips and sparc; failure stays closed.
+        FS_IOC_GETFLAGS = (2 << 30) | (struct.calcsize("l") << 16) | (ord("f") << 8) | 1
+        FS_IMMUTABLE_FL = 0x00000010
+        probe_fd = -1
+        try:
+            probe_fd = os.open(
+                f"/proc/self/fd/{fd}",
+                os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC,
+            )
+            flags = bytearray(4)
+            # Call-time import, like _sealable, so this module's facade stays stable.
+            from kiro_crew import flock_compat
+
+            flock_compat.ioctl(probe_fd, FS_IOC_GETFLAGS, flags)
+            return bool(struct.unpack("I", flags)[0] & FS_IMMUTABLE_FL)
+        except OSError:
+            return False
+        finally:
+            if probe_fd >= 0:
+                os.close(probe_fd)
+
+    def refuse_if_unfinished(name: str, exc: OSError) -> None:
+        # Out of descriptors or memory says nothing about the hook, so the check refuses.
+        if not (refuse_hard_links and platform_compat.IS_LINUX):
+            return
+        if exc.errno in (errno.EMFILE, errno.ENFILE, errno.ENOMEM):
+            raise SandboxCeilingUnsealable(
+                f"{safe_terminal_line(name)} could not be checked for another hard link "
+                f"({safe_terminal_line(exc.strerror or str(exc))}). Refusing the spawn; "
+                "try again once the gateway has descriptors and memory to spare."
+            ) from exc
+
+    def a_second_name_could_write(
+        path: str, info: os.stat_result, *, follow_links: bool = False
+    ) -> bool:
+        writable_bits = stat.S_IWGRP | stat.S_IWOTH
+        # ``O_PATH`` needs no read permission, so a file nobody can read is still judged.
+        flags = getattr(os, "O_PATH", os.O_RDONLY | os.O_NONBLOCK) | os.O_CLOEXEC
+        if not follow_links:
+            flags |= os.O_NOFOLLOW
+        try:
+            fd = os.open(path, flags)
+        except OSError as exc:
+            refuse_if_unfinished(path, exc)
+            if follow_links:
+                return False
+            return (
+                stat.S_ISREG(info.st_mode)
+                and info.st_nlink >= 2
+                and (
+                    info.st_uid == platform_compat.effective_uid()
+                    or bool(info.st_mode & writable_bits)
+                )
+            )
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink < 2:
+                return False
+            if inode_is_immutable(fd):
+                return False
+            if info.st_uid == platform_compat.effective_uid():
+                return True
+            try:
+                read_only = bool(os.fstatvfs(fd).f_flag & os.ST_RDONLY)
+            except OSError:
+                read_only = True
+            if read_only:
+                return bool(info.st_mode & writable_bits)
+            proc_fd = f"/proc/self/fd/{fd}"
+            access_path = proc_fd if os.path.isdir("/proc/self/fd") else path
+            # The sandbox keeps this process's uid and groups, so its kernel answer applies.
+            return os.access(access_path, os.W_OK)
+        finally:
+            os.close(fd)
 
     def end_warning(path: str) -> str:
         # Why the chain of the link *path* cannot be sealed as a file, as the kernel
@@ -387,7 +476,8 @@ def _linked_kiro_hook_files(
                     for e in listing
                     if (is_scanned(e.name) if is_scanned is not None else not is_dir(e))
                 )
-        except OSError:
+        except OSError as exc:
+            refuse_if_unfinished(folder, exc)
             continue
 
         def inside(name: str, folder: str = folder) -> bool:
@@ -397,7 +487,9 @@ def _linked_kiro_hook_files(
             path = os.path.join(folder, name)
             try:
                 info = os.lstat(path)
-                if stat.S_ISLNK(info.st_mode):
+                access_path = path
+                follow_links = stat.S_ISLNK(info.st_mode)
+                if follow_links:
                     text = os.readlink(path)
                     written = os.path.normpath(os.path.join(folder, text))
                     resolved = os.path.realpath(path)
@@ -455,11 +547,38 @@ def _linked_kiro_hook_files(
                     path = resolved
                     info = os.stat(resolved) if os.path.exists(resolved) else info
                 if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                    if (
+                        refuse_hard_links
+                        and platform_compat.IS_LINUX
+                        and a_second_name_could_write(access_path, info, follow_links=follow_links)
+                    ):
+                        if access_path != path and not any(
+                            os.path.commonpath([scanned_folder, path]) == scanned_folder
+                            for scanned_folder in resolved_folders
+                        ):
+                            raise SandboxCeilingUnsealable(
+                                f"{safe_terminal_line(access_path)} links to "
+                                f"{safe_terminal_line(path)}, which has another hard link, "
+                                "so a sandboxed process could change it through its other "
+                                "hard link. Replace the hook link "
+                                f"{safe_terminal_line(access_path)} with a regular copy of "
+                                "the file (copy it to a new name and move that over the "
+                                "link). Refusing the spawn."
+                            )
+                        raise SandboxCeilingUnsealable(
+                            f"{safe_terminal_line(path)} has another hard link, so a "
+                            "sandboxed process could change it through its other hard link. "
+                            "Replace the hard link with a regular copy of its own (copy it to "
+                            "a new name and move that over it). Refusing the spawn."
+                        )
                     _warn_link_once(
                         "%s has another hard link; it stays writable through that name",
                         path,
                     )
-            except (OSError, ValueError):
+            except OSError as exc:
+                refuse_if_unfinished(os.path.join(folder, name), exc)
+                continue
+            except ValueError:
                 continue
             except RecursionError:
                 # ``os.path.realpath`` recurses once per link and does not stop at the

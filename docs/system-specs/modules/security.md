@@ -417,11 +417,26 @@ redirects the hook. The
 written spelling of a link is dropped only
 when it resolves elsewhere, as a `..` after a link does, since the kernel resolves the `..` after
 the links before it; a relative link (`ln -sr`, stow) keeps it, so its links stay pinned. A hook
-file, or the file a hook link reaches, with a second hard link is logged as well: its other
-name cannot be found to seal, so it stays writable through that name. A chain past the
+file, or the file a hook link reaches, with a second hard link refuses the spawn on
+Linux when the sandboxed user can write it: it owns the file or the kernel grants
+write access, including through a group or ACL. A file marked immutable counts as
+writable by nobody. On a read-only mount, any group or other write bit counts. The
+error names the file and tells the operator to replace the hard link with a regular
+copy of its own. For a hook link whose file sits outside the hooks folders, the error
+names both the hook link and its target and tells the operator to replace the hook link
+with a regular copy. A link to another hook in those folders gets the plain message for
+that file. A hard-linked file no name of which it can write, such as a root-owned system
+binary, is only logged. A hook link the kernel
+cannot follow, including a link loop or a chain past its link limit, is also only logged.
+A check that raises an out-of-descriptors or out-of-memory error refuses the spawn,
+since it learned nothing about the hook. `os.access` reports such an error as no
+access, so the write-access test then only logs (a documented limit).
+macOS still logs it
+because the other name cannot be found to seal and stays writable through that name;
+Windows has no OS sandbox. An agent spec in the agents tree still only logs the warning. A chain past the
 kernel's 40-link limit is logged and seals no file, since the Linux seal would refuse the spawn
 on it; its links stay guarded. One too long for `os.path.realpath` to follow is logged and adds
-nothing. None of these refuses a spawn.
+nothing. None of these remaining link-chain cases refuses a spawn.
 
 The kiro agents tree (`sandbox_tiers._resolved_kiro_agents_targets`) has the same gap and
 the same scan: kiro-cli and KAS both follow an agent spec that links out of the folder (a

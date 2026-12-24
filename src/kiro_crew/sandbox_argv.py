@@ -9,6 +9,7 @@ the run dir; ``sandbox_artifact_sweep`` reclaims the stale ones there. One of th
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import logging
 import os
@@ -452,6 +453,7 @@ def _live_plan_host(
         keep: Callable[[str], bool],
         *,
         broken_names: list[str] | None = None,
+        refuse_hard_links: bool = False,
     ) -> tuple[list[str], list[str], list[str]]:
         # What a ``link_folder_walk`` reaches: each linked folder, each file a link
         # reaches outside those folders that *keep* keeps, and every link and folder on
@@ -464,6 +466,7 @@ def _live_plan_host(
             replaceable,
             is_scanned=None,
             broken_names=broken_names,
+            refuse_hard_links=refuse_hard_links,
         )
         # A folder link's own chain (``user -> ~/current -> ~/dotfiles/units``): each link
         # and folder on its way outside the sealed trees is guarded, so none can be
@@ -512,11 +515,22 @@ def _live_plan_host(
         )
         return False
 
+    def refuse_unlisted_hooks_folder(exc: OSError) -> None:
+        # A hooks folder the walk could not list for lack of descriptors or memory was
+        # never checked for a hard-linked hook, so the spawn is refused.
+        if platform_compat.IS_LINUX and exc.errno in (errno.EMFILE, errno.ENFILE, errno.ENOMEM):
+            raise SandboxCeilingUnsealable(
+                f"{safe_terminal_line(str(exc.filename))} could not be checked for another "
+                f"hard link ({safe_terminal_line(exc.strerror or str(exc))}). Refusing the "
+                "spawn; try again once the gateway has descriptors and memory to spare."
+            ) from exc
+
     broken_hook_names: list[str] = []
     hook_files, hook_links, hook_way_folders = through_folder_links(
-        link_folder_walk(hook_roots, hook_folder_sealable),
+        link_folder_walk(hook_roots, hook_folder_sealable, on_error=refuse_unlisted_hooks_folder),
         lambda _name: True,
         broken_names=broken_hook_names,
+        refuse_hard_links=True,
     )
     # A hook link that stops at a name that is not there: Seatbelt denies creating the
     # name, and the namespace plan decides whether its existing holding folder can be
