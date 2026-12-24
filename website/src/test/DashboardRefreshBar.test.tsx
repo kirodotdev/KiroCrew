@@ -9,8 +9,6 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { renderWithProviders } from './helpers'
-import { attachReport, buildErrorReport, consumeChatHandoff, installSoftNavigate, setGatewayConnected } from '../utils/errorReport'
-import { askAgentPrompt } from '../components/AskAgentButton'
 import DashboardRefreshBar from '../pages/members/DashboardRefreshBar'
 import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 
@@ -104,19 +102,19 @@ describe('DashboardRefreshBar', () => {
     expect(screen.getByTestId('dashboard-refresh-all-off')).toHaveTextContent('Turn on a refresh in Schedule to use this')
   })
 
-  it('hands a failed read\'s diagnostics to the agent', async () => {
-    const report = buildErrorReport({
-      source: 'api', message: 'the Dashboard refresh state could not be read', status: 503,
-      code: 'refresh_state_unreadable', endpoint: '/api/members/ada/dashboard/refresh', method: 'GET',
-    })
-    vi.spyOn(api, 'memberDashboardRefreshState').mockRejectedValue(attachReport(new Error(report.message), report))
-    installSoftNavigate(vi.fn())
-    setGatewayConnected(true)
+  it('a failed read retries by itself and hands nothing to the agent', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockRejectedValue(new ApiError(503, 'refresh_state_unreadable', '{}'))
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
     const notice = await screen.findByTestId('dashboard-refresh-read-failed', {}, { timeout: 5000 })
-    fireEvent.click(within(notice).getByRole('button', { name: /ask the agent/i }))
-    // The prompt carries the request's endpoint, status and code, not only the sentence.
-    await waitFor(() => expect(consumeChatHandoff()).toBe(askAgentPrompt(report)))
+    expect(within(notice).queryByRole('button', { name: /ask the agent/i })).toBeNull()
+  })
+
+  it('keeps the button and its hint in one group at the row end', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', { off: true, job: 'j1' })], wait_s: 0 })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    const group = await screen.findByTestId('dashboard-refresh-actions')
+    expect(within(group).getByTestId('dashboard-refresh-all-off')).toBeInTheDocument()
+    expect(within(group).getByTestId('dashboard-refresh-button')).toBeInTheDocument()
   })
 
   it('a changed script alone does not say to turn a refresh on', async () => {

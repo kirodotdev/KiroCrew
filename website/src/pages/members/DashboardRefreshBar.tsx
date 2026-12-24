@@ -108,7 +108,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
   if (state.isError) {
     return (
       <div className="px-3 py-1.5 border-b border-[var(--border)]">
-        <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} report={reportForError(state.error)} askAgent testId="dashboard-refresh-read-failed" />
+        <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} noHandoffReason="The bar reads the state again on its own poll; there is nothing for the agent to do." testId="dashboard-refresh-read-failed" />
       </div>
     )
   }
@@ -139,14 +139,17 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           )}
         </span>
       ))}
-      <span className="ml-auto" />
-      {owner && waitS > 0 && <span aria-live="polite">{t('pages.membersPage.dashboardRefresh.too_soon', { seconds: waitS })}</span>}
-      {/* A greyed button says why: every refresh waits to be turned on or restored. */}
-      {owner && allOff && canTurnOn && waitS === 0 && <span data-testid="dashboard-refresh-all-off">{t('pages.membersPage.dashboardRefresh.all_off')}</span>}
+      {/* The button and its hint are one group at the row's end, so the button keeps
+          its place when the ages wrap or a hint comes and goes. */}
       {owner && (
-        <Btn type="button" disabled={allOff || waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
-          {t('pages.membersPage.dashboardRefresh.button')}
-        </Btn>
+        <span className="ml-auto flex items-center gap-x-3" data-testid="dashboard-refresh-actions">
+          {waitS > 0 && <span aria-live="polite">{t('pages.membersPage.dashboardRefresh.too_soon', { seconds: waitS })}</span>}
+          {/* A greyed button says why: every refresh waits to be turned on or restored. */}
+          {allOff && canTurnOn && waitS === 0 && <span data-testid="dashboard-refresh-all-off">{t('pages.membersPage.dashboardRefresh.all_off')}</span>}
+          <Btn type="button" disabled={allOff || waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
+            {t('pages.membersPage.dashboardRefresh.button')}
+          </Btn>
+        </span>
       )}
       </div>
       {sources.filter((source) => source.changed).map((source) => (
