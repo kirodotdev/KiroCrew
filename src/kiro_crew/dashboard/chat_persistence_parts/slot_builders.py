@@ -1039,9 +1039,12 @@ def _prefetch_recent_session(
     ``_member_restore_identity`` answer — dm.json is file IO too, and the apply
     half is loop-affine. Pure disk work: no slot state is touched, so the whole
     function is safe in ``asyncio.to_thread`` while the loop-affine apply half
-    stays on the loop.
+    stays on the loop. Raises ``OSError`` when the first line cannot be read: that is
+    damage, not a chat with nothing to build from, and the one read here decides both.
     """
-    meta = conv_log.get_metadata(key)
+    meta, readable = conv_log.get_metadata_status(key)
+    if not readable:
+        raise OSError("its first line cannot be read")
     if not meta:
         # No metadata line at all. ``list_sessions()`` is a SNAPSHOT taken one
         # thread hop before this read, so a session can be

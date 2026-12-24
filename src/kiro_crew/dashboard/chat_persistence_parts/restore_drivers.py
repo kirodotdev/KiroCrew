@@ -945,11 +945,6 @@ def _restore_recent_sessions_steps(
         if slot_name is None or slot_name in state._slots:
             continue
         try:
-            # Asked first: a first line that cannot be read answers "no metadata" to
-            # the read below without raising. It is damage, not a chat with nothing to
-            # build from, and a line that reads here is cached for that read.
-            if not conv_log.get_metadata_status(key)[1]:
-                raise OSError("its first line cannot be read")
             meta, messages, _member_id, agent, effort_marker, _tail = _prefetch_recent_session(
                 conv_log, key, s, folders_only=folders_only, cutoff=cutoff
             )
@@ -1070,14 +1065,6 @@ async def restore_recent_sessions_async(
             recent_candidates, conv_log, named, folders_only=folders_only, cutoff=cutoff
         )
 
-        def _read(key, session, row_tail):  # type: ignore[no-untyped-def]
-            # One thread hop for both reads; the first line first, as in the inline driver.
-            if not conv_log.get_metadata_status(key)[1]:
-                raise OSError("its first line cannot be read")
-            return _prefetch_recent_session(
-                conv_log, key, session, folders_only=folders_only, cutoff=cutoff, row_tail=row_tail
-            )
-
         for s in sessions:
             key = s.get("key", "")
             slot_name = _recent_session_slot_name(key)
@@ -1085,12 +1072,15 @@ async def restore_recent_sessions_async(
                 continue
             try:
                 meta, messages, _member_id, agent, effort_marker, tail = await asyncio.to_thread(
-                    _read,
+                    _prefetch_recent_session,
+                    conv_log,
                     key,
                     s,
+                    folders_only=folders_only,
+                    cutoff=cutoff,
                     # A tab a loop drives keeps its window (the next fire reads it),
                     # and so does every tab while which ones a loop drives is unknown.
-                    None if looped is None or slot_name in looped else _recent_row_tail,
+                    row_tail=None if looped is None or slot_name in looped else _recent_row_tail,
                 )
                 if meta is None or (messages is None and tail is None):
                     continue

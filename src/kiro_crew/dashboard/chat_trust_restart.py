@@ -268,8 +268,9 @@ def _held_or_pending(state: Any, writer: _Writer) -> frozenset[HeldMode]:
     room = kept_grants._MAX_RECORD_BYTES * 7 // 8 - len(json.dumps(_chats_body(held)))
     for entry in writer.skipped:
         if entry in writer.pending and entry.key not in keys:
-            room -= len(json.dumps(_chats_body(frozenset({entry}))))
-            if room >= 0:
+            size = len(json.dumps(_chats_body(frozenset({entry}))))
+            if size <= room:  # one that does not fit takes no room from the next
+                room -= size
                 held |= {entry}
     return held
 
@@ -1122,6 +1123,8 @@ async def restore_or_report(state: Any, held: tuple[HeldMode, ...]) -> None:
         asked = _skipped_entries(state, held)
         _set_pending(state, frozenset(replace(e, keep=False) for e, _ in lost), skipped=asked)
         _warn_left_out(state, asked)
+        if asked:
+            await asyncio.to_thread(_save_skipped, state)
         setattr(state, _RESTORED_ATTR, True)
     if not lost:
         return
@@ -1137,6 +1140,20 @@ async def restore_or_report(state: Any, held: tuple[HeldMode, ...]) -> None:
     except Exception:
         _set_pending(state, frozenset())
         logger.warning("Could not start the restart-ended approval mode report", exc_info=True)
+
+
+def _save_skipped(state: Any) -> None:
+    """Put the skipped chats' Normal entries on disk before the restore counts as done:
+    until then a boot reads the last record, which may hold a skipped chat's old mode.
+    A write that fails removes that record (fewer modes back, never more). Never raises."""
+    try:
+        writer = getattr(state, _WRITER_ATTR, None)
+        if isinstance(writer, _Writer) and not record_acknowledged(state):
+            with writer.commit:
+                if kept_grants.remove_record(kept_grants.CHATS_RECORD):
+                    writer.written = frozenset()
+    except Exception:
+        logger.warning("Could not save the Normal entries of the skipped chats", exc_info=True)
 
 
 def _set_pending(
