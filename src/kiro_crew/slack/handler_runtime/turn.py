@@ -1126,7 +1126,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             client,
             full_message,
             session_key=session_key,
-            notify=lambda notice: slack.post_message(channel, notice, reply_ts),
+            switched=answer.switched,
             stopped=lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry
             or sessions.is_cancelled(session_key, msg_ts),
             gate=lambda: sessions.begin_turn(session_key),

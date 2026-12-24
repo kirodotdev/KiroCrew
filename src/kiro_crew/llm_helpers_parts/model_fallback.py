@@ -767,8 +767,10 @@ async def swap_refused_model(provider: Any, exc: Any, session_key: str) -> str |
     candidate = reactive_model_candidate(exc, rejected) if refused else None
     # The ids a KAS session judges ``auto`` by, empty when its account's list is not known.
     listed = getattr(provider, "kas_auto_judged_ids", None)
-    if candidate == "auto" and isinstance(listed, list) and listed and "auto" not in listed:
-        candidate = first_advertised_fallback(listed, rejected)
+    if refused and isinstance(listed, list) and listed:
+        # ``auto`` is no way out when the account is not served it or it is what was refused.
+        if candidate is None or (candidate == "auto" and "auto" not in listed):
+            candidate = first_advertised_fallback(listed, rejected)
     set_model = resolve_substitute_set_model(provider)
     if candidate is None or set_model is None:
         return None

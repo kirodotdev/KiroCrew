@@ -100,6 +100,7 @@ from kiro_crew.messaging.script_hooks import ScriptHookTurn, with_hook_context
 from kiro_crew.messaging.steer_ack import STEER_MARKER_RE as _STEER_MARKER_RE
 from kiro_crew.messaging.steer_ack import STEER_PREFIX as _STEER_PREFIX
 from kiro_crew.messaging.steer_ack import balanced_close, strip_steering_acks
+from kiro_crew.messaging.switch_notice import SwitchNotice
 from kiro_crew.messaging.tool_hooks import ChannelTurnHooks
 from kiro_crew.monitoring.completion import (
     MonitorCompletionHook,
@@ -810,6 +811,7 @@ class TurnDriver:
         quoted_marker_filter = QuotedDirectiveFilter()
         steering_filter = _SteeringMarkerFilter()
         stream_redactor = StreamRedactor(_redact)
+        switched = SwitchNotice()
         # Last character fed to the redactor this turn, and whether a tool call
         # ran since. Text either side of a tool call is one run to every
         # renderer that joins its chunks -- Slack lays a message's markdown
@@ -924,8 +926,10 @@ class TurnDriver:
             break_after = None
             return safe
 
-        async def emit_text(text: str) -> None:
+        async def emit_text(text: str, *, joined: bool = False) -> None:
             nonlocal accumulated, fed_raw, tool_gap, break_after
+            if not joined and not notices_only:
+                text = switched.join(text)
             if not text:
                 return
             if tool_gap:
@@ -1012,6 +1016,7 @@ class TurnDriver:
                 # start is the text.
                 cut = echo_prefix_len(held)
                 await emit_text(held[cut:].lstrip() if cut else held)
+            await emit_text(switched.release(), joined=True)
 
         def steer_entered_turn() -> bool:
             try:
@@ -1064,6 +1069,7 @@ class TurnDriver:
             cut = refused_start + len(run) - len(run.lstrip())
             refused = accumulated[cut:]
             refusal_kept = refused
+            switched.taken_back(refused)
             accumulated = accumulated[:cut]
             self.partial_text = accumulated
             await self.renderer.dispatch(OutputEvent(kind=REFUSAL_HOP, text=refused))
@@ -1167,9 +1173,7 @@ class TurnDriver:
             self.provider,
             message,
             session_key=self.audit_session_key,
-            notify=lambda notice: self.renderer.dispatch(
-                OutputEvent(kind=TEXT_CHUNK, text=f"{notice}\n\n", control_notice=True)
-            ),
+            switched=switched,
             stopped=self.stopped,
             gate=getattr(self.closing_gate, "again", self.closing_gate),
         ):
@@ -1779,11 +1783,7 @@ class TurnDriver:
             # files the same wrong story. No DONE is dispatched: the dispatcher's
             # ``finally`` (or its own synthetic DONE) closes the renderer; the
             # verdict is still owed to the transcript.
-            pending = quoted_marker_filter.feed(compaction_filter.flush())
-            pending += quoted_marker_filter.flush()
-            if pending:
-                await dispatch_frames(steering_filter.feed(pending))
-            await dispatch_frames(steering_filter.flush())
+            await drain_filters()
             await settle_echo_hold()
             await flush_redactor()
             self.empty_turn_notice = empty_turn_notice(

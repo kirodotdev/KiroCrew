@@ -85,6 +85,7 @@ from kiro_crew.sel import sel as _sel
 
 if TYPE_CHECKING:
     from kiro_crew.hooks import HookManager
+    from kiro_crew.messaging.switch_notice import SwitchNotice
 
 logger = logging.getLogger("kiro_crew.llm_helpers")
 
@@ -208,20 +209,13 @@ _TURN_ACTED_KINDS = PROMPT_ANSWER_EVENTS | {
 }
 
 
-def _is_answer_text(event: Any) -> bool:
-    """True for a chunk of the answer a person reads, not blank and not a harness notice."""
-    if event.kind != EVENT_TEXT_CHUNK or getattr(event, "control_notice", False):
-        return False
-    return bool((event.text or "").strip())
-
-
 async def retry_refused_model(
     open_turn: Callable[[str], AsyncIterator[Any]],
     provider: Any,
     message: str,
     *,
     session_key: str,
-    notify: Callable[[str], Awaitable[Any]],
+    switched: SwitchNotice,
     stopped: Callable[[], bool] | None = None,
     gate: Callable[[], None] | None = None,
 ) -> AsyncIterator[Any]:
@@ -233,10 +227,8 @@ async def retry_refused_model(
     too raises the first refusal, which names the model the person set; once it did
     something, its own error stands.
 
-    *notify* shows the swap right before the replacement's first answer text. The renderers
-    count the notice as text, so said without an answer it would hide a second refusal's
-    error, or the channel's own line for a turn that ended with no text; such a turn has
-    the swap in the log only. A Stop (*stopped*) ends the turn
+    Nothing is posted here. *switched* gets the line that names both models, and the caller
+    puts it in front of its first answer text that shows. A Stop (*stopped*) ends the turn
     as cancelled. *gate*, the caller's pre-stream gate, is asked again right before the
     second prompt, with no await in between.
     """
@@ -281,16 +273,10 @@ async def retry_refused_model(
         return
     if gate is not None:
         gate()
-    told = False
+    switched.arm(refused_model_notice(rejected, candidate))
     try:
         async for event in open_turn(line.current()):
             acted = acted or event.kind in _TURN_ACTED_KINDS
-            if not told and _is_answer_text(event):
-                told = True
-                try:
-                    await notify(refused_model_notice(rejected, candidate))
-                except Exception:
-                    logger.debug("model access retry: the notice did not post", exc_info=True)
             yield event
     except AcpError as exc:
         if acted or not exc.rejected_model or refusal is None:
