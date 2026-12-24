@@ -142,6 +142,7 @@ from kiro_crew.portability_templates import (
     unbundled_agent_templates,
 )
 from kiro_crew.portability_vetting import (
+    _disable_imported_mcp_servers,
     _disable_imported_script_hooks,
     _read_manifest_bytes,
     _sanitize_imported_crons,
@@ -1032,6 +1033,17 @@ def apply_import_zip(
         # Script hooks get the same treatment as command/script crons: they run a
         # shell command on their own when their event fires, so they arrive off.
         disabled_hooks = _disable_imported_script_hooks(snap / "hooks.json")
+        # A data-home mcp.json server starts its command (or is connected to) at the
+        # next agent session, so it arrives switched off too. Only a Replace installs
+        # the file; a Merge never does, so only a Replace names them.
+        disabled_mcp_servers = []
+        if mode == "replace":
+            from kiro_crew.snapshot import SourceComponentUnsound
+
+            try:
+                disabled_mcp_servers = _disable_imported_mcp_servers(snap / "mcp.json")
+            except OSError as exc:
+                raise SourceComponentUnsound(str(exc)) from exc
         # Published below, once a branch has said whether this import installed the file.
         hooks_installed = False
 
@@ -1145,6 +1157,8 @@ def apply_import_zip(
             if installed_settings:
                 summary["settings_installed"] = installed_settings
             hooks_installed = "hooks.json" in installed_settings
+            if disabled_mcp_servers and (mc / "mcp.json").is_file():
+                summary["disabled_mcp_servers"] = disabled_mcp_servers
             # Replace installs each config document that passed the vetting, except the
             # ones it kept: a kept config.json names no folder this install now uses.
             unmoved_installed.update(

@@ -26,18 +26,31 @@ def _refused_depth(codec: str, attempt: Callable[[int], object]) -> int:
 
     Probed rather than hardcoded: up to 3.13 the interpreter counts levels, and from
     3.14 it measures the C stack of the calling thread, so the ceiling moves with the
-    version, the platform and ``ulimit -s``. The first depth refused here can sit a few
-    levels past the ceiling, and a call made with slightly less stack in use would
-    accept it, so the answer is one step deeper than that.
+    version, the platform and ``ulimit -s``. A call made with slightly less stack in use
+    accepts a depth just past the ceiling, so the answer is a tenth past it, and at least
+    250 levels. No further: on CI's 3.14 the decoder takes only a fifth more objects than
+    the encoder, and an answer for the encoder has to stay ordinary input to the decoder.
     """
-    depth = 1000
-    while depth <= 262144:
+
+    def refused(depth: int) -> bool:
         try:
             attempt(depth)
         except RecursionError:
-            return depth * 5 // 4
-        depth = depth * 5 // 4
-    raise AssertionError(f"no nesting up to 2**18 is refused by {codec}")
+            return True
+        return False
+
+    accepted, depth = 0, 1000
+    while not refused(depth):
+        accepted, depth = depth, depth * 5 // 4
+        if depth > 262144:
+            raise AssertionError(f"no nesting up to 2**18 is refused by {codec}")
+    while depth - accepted > depth // 50:
+        middle = (accepted + depth) // 2
+        if refused(middle):
+            depth = middle
+        else:
+            accepted = middle
+    return depth + max(250, depth // 10)
 
 
 def too_deep_to_decode_depth() -> int:
@@ -83,10 +96,12 @@ def too_deep_to_encode(**dumps_kwargs: Any) -> dict[str, Any]:
 
 
 def on_a_small_stack(test: _Test) -> _Test:
-    """Run a sync *test* on a thread with a 2 MiB stack where the stack sets the ceiling.
+    """Run a sync *test* on a thread with a 1.5 MiB stack where the stack sets the ceiling.
 
-    On an 8 MiB stack 3.14 encodes about 32,000 nested objects, and with ``indent=2``
-    that is close to 4 GiB of spaces; a quarter of the stack takes a sixteenth of it.
+    On an 8 MiB stack 3.14 encodes over 32,000 nested objects, and with ``indent=2``
+    that is gigabytes of spaces; the size of the output falls with the square of the
+    stack. Not 2 MiB: glibc gives a new thread the stack of a finished one when that is
+    at most four times the size asked for, and an ordinary thread's is 8 MiB.
     Up to 3.13 the ceiling is a level count that a smaller stack might not hold, so the
     test runs where it is.
     """
@@ -96,7 +111,7 @@ def on_a_small_stack(test: _Test) -> _Test:
     @functools.wraps(test)
     def run(*args: Any, **kwargs: Any) -> Any:
         with ThreadPoolExecutor(max_workers=1) as pool:
-            previous = threading.stack_size(2 * 1024 * 1024)
+            previous = threading.stack_size(1536 * 1024)
             try:
                 future = pool.submit(test, *args, **kwargs)
             finally:

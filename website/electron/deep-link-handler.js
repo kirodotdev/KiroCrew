@@ -305,19 +305,27 @@ function installDeepLinks({
  * @param {import('electron').IpcMain} deps.ipcMain
  * @param {ReturnType<typeof createDeepLinkHandler>} deps.handler
  * @param {(contents: object) => boolean} deps.isDashboardContents
+ * @returns {(contents: object) => boolean} whether the document that *contents*, any
+ *   window's, shows now has acked. It loses that when another document commits, so a
+ *   navigation that becomes a download keeps it.
  */
 function installNavigateReady({ app, ipcMain, handler, isDashboardContents }) {
+  const acked = new WeakSet();
   ipcMain.on("navigate-ready", (event) => {
+    if (event && event.sender) acked.add(event.sender);
     if (!event || !isDashboardContents(event.sender)) return;
     handler.navigateReady();
   });
   app.on("web-contents-created", (_event, contents) => {
+    // The main frame's, and never a same-document one.
+    contents.on("did-navigate", () => acked.delete(contents));
     contents.on("did-start-navigation", (_navEvent, _url, isInPlace, isMainFrame) => {
       if (isMainFrame !== true || isInPlace) return;
       if (!isDashboardContents(contents)) return;
       handler.navigationStarted();
     });
   });
+  return (contents) => acked.has(contents);
 }
 
 module.exports = { createDeepLinkHandler, installDeepLinks, installNavigateReady };

@@ -1967,14 +1967,12 @@ export const api = {
     endpoint?: string,
     toolArgs?: boolean,
     compaction?: boolean,
-    memoryText?: boolean,
   ) =>
     put('/api/decisions/consent', enabled === undefined
       ? {
         endpoint,
         ...(toolArgs === undefined ? {} : { tool_args: toolArgs }),
         ...(compaction === undefined ? {} : { compaction }),
-        ...(memoryText === undefined ? {} : { memory_text: memoryText }),
       }
       : enabled
         ? {
@@ -1982,7 +1980,6 @@ export const api = {
           endpoint,
           ...(toolArgs === undefined ? {} : { tool_args: toolArgs }),
           ...(compaction === undefined ? {} : { compaction }),
-          ...(memoryText === undefined ? {} : { memory_text: memoryText }),
         }
         : { enabled }).then(j) as Promise<DecisionsConsentData>,
   ...decisions.scopesAndFeedback,

@@ -24,6 +24,7 @@ from kiro_crew.agent_sdk import spec_hooks
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_GOOSE
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.dashboard import chat_runner
+from kiro_crew.providers.base import LLMProvider
 
 # The helper is imported per test, so a tree without it fails those tests rather
 # than stopping the whole file at collection.
@@ -134,6 +135,7 @@ _ADAPTER_NOTICES = (
     "withheld_credentials_notice",
     "kiro_cli_model_notice",
     "mode_pinned_notice",
+    "listed_model_notice",
     "zero_tool_ban_notice",
 )
 
@@ -216,3 +218,8 @@ def test_an_adapter_notice_shows_again_for_another_folder(monkeypatch) -> None:
     client.cwd = "/work/b"
     chat_runner._notice_steer_upgrade(None, chat, client)
     assert len(chat.messages) == 2, "a workspace switch to a folder with the same problem"
+
+
+def test_a_provider_without_a_listed_model_has_an_empty_notice() -> None:
+    """Every provider answers the read: the base class declares it."""
+    assert LLMProvider.listed_model_notice.fget(object()) == ""

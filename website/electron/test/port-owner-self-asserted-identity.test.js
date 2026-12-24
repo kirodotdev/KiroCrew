@@ -118,7 +118,17 @@ const OCCUPANCY_SITES = [
 const IDENTITY_SITES = [
   {
     what: "the exported primary-port probe hands the verdict to the IPC gate",
-    code: 'return probeGatewayPortOwner(PORT);',
+    code: 'const verdict = await probeGatewayPortOwner(PORT);',
+    times: 1,
+  },
+  {
+    what: "the exported primary-port probe: a gateway that reports its other loopback family held elsewhere is not ours, from its own record rather than any pid",
+    code: 'if (loopbackNameUncovered(BACKEND_URL)) return "foreign";',
+    times: 1,
+  },
+  {
+    what: "the exported primary-port probe asks the record again after the pid probe, since a listener can be lost meanwhile",
+    code: 'return loopbackNameUncovered(BACKEND_URL) ? "foreign" : verdict;',
     times: 1,
   },
   {

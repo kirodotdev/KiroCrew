@@ -124,6 +124,21 @@ def parse_llm_json_list(text: str) -> list | None:
     return _parse_llm(text, list)  # type: ignore[return-value]
 
 
+def read_llm_flag(value: object) -> bool | None:
+    """A boolean field of a model's JSON, or None when *value* does not say which.
+
+    A model can send a boolean as text, and ``bool("false")`` is True. A boolean
+    reads as itself and the texts ``true`` and ``false``, in any case and with
+    spaces around them, as the boolean they name. Anything else, null and numbers
+    included, is None: what an unreadable flag does is the caller's decision.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return {"true": True, "false": False}.get(value.strip().lower())
+    return None
+
+
 def save_conversation_turn(
     log: ConversationLog,
     key: str,

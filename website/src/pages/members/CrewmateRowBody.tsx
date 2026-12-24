@@ -40,6 +40,7 @@ import { cn } from '../../lib/utils'
 import { TeamParticipantChips } from '../chat/shared-crew/ParticipantChips'
 import type { AutomationRecord } from '../../monitoring/automation'
 import type { MemberSignals } from './rosterFilter'
+import { BotHomeUnreadBadge } from './botMessaging/BotHomeStream'
 
 export interface CrewmateRowBodyProps {
   /** The row's record, the projected view when the host has one. */
@@ -206,7 +207,12 @@ export default function CrewmateRowBody({
           "unread". A read row keeps an empty box of the same size, so the
           preview's width, and so where its ellipsis cuts, does not move as the
           row turns unread and read again. */}
-      {signals.unread ? (
+      {/* Bot messaging on: the count comes from the Bot's home channel, where
+          its messages are. With no count, the row keeps its unread dot for
+          the Bot's own chat (a failed turn only the transcript shows). */}
+      {signals.homeUnread !== undefined && (signals.homeUnread > 0 || !signals.unread) ? (
+        <BotHomeUnreadBadge count={signals.homeUnread} testId={testIdPrefix} />
+      ) : signals.unread ? (
         <span
           className="w-2 h-2 rounded-full shrink-0"
           style={{ background: 'var(--ok)' }}

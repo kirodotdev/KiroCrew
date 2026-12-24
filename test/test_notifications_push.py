@@ -223,6 +223,33 @@ class TestPushHandler:
         assert note["kind"] == "ticket-update"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("channel", ["approval", "cron"])
+    async def test_channel_named_after_a_system_kind_is_an_app_note(self, channel):
+        # The dashboard draws Approve and Reject, and the cron job links, from
+        # the note's kind alone, so an app's own channel must not earn it.
+        state = _FakeState()
+        with _patch_channels({"approval": "default", "cron": "default"}), _fresh_limiter():
+            async with TestClient(TestServer(_make_app(state, {"app": "deploy-bot"}))) as client:
+                resp = await client.post(
+                    "/api/notifications/push",
+                    json={
+                        "channel": channel,
+                        "title": "Deploy ready",
+                        "body": "b",
+                        "meta": {"approval_id": "a1", "approval_instance": "m1", "build": "42"},
+                    },
+                )
+                returned = (await resp.json())["note"]
+        assert resp.status == 200
+        note = state.delivered[0]
+        assert note["source"] == "app:deploy-bot"
+        assert note["channel"] == f"deploy-bot.{channel}"
+        assert note["kind"] == returned["kind"] == "app"
+        assert "approval_id" not in note
+        assert "approval_instance" not in note
+        assert note["build"] == "42"
+
+    @pytest.mark.asyncio
     async def test_channel_default_priority_applied(self):
         state = _FakeState()
         with _patch_channels(), _fresh_limiter():

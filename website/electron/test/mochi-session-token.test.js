@@ -1,8 +1,10 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { describe, it } = require("node:test");
-const { borrowSessionToken } = require("../mochi-session-token");
+const { afterEach, describe, it } = require("node:test");
+const {
+  borrowSessionToken, sessionCookieHeader, sessionPortShared, setSharedPortCheck,
+} = require("../mochi-session-token");
 
 describe("borrowSessionToken", () => {
   it("returns the mc_token_<port> cookie value for the backend's port", async () => {
@@ -136,5 +138,40 @@ describe("borrowSessionToken", () => {
     };
     await borrowSessionToken({ electronSession, backendUrl: "http://localhost:7778" });
     assert.deepEqual(seen, ["mc_token_7778"]);
+  });
+});
+
+describe("a shared localhost port", () => {
+  const electronSession = {
+    cookies: { get: () => Promise.resolve([{ name: "mc_token_5476", value: "v" }]) },
+  };
+  afterEach(() => setSharedPortCheck(null));
+
+  it("borrows and delivers nothing while the check reports the port shared", async () => {
+    const asked = [];
+    setSharedPortCheck((url) => { asked.push(url); return true; });
+    assert.equal(await borrowSessionToken({ electronSession, backendUrl: "http://localhost:5476" }), "");
+    // A cookie borrowed before the port became shared is not delivered either.
+    assert.equal(sessionCookieHeader("http://localhost:5476", "v"), "");
+    assert.deepEqual(asked, ["http://localhost:5476", "http://localhost:5476"]);
+  });
+
+  it("answers the same check for any other sender", () => {
+    assert.equal(sessionPortShared("http://localhost:5476"), false, "no check set");
+    setSharedPortCheck((url) => url === "http://localhost:5476");
+    assert.equal(sessionPortShared("http://localhost:5476"), true);
+    assert.equal(sessionPortShared("http://localhost:7777"), false);
+  });
+
+  it("counts a check that throws as shared", async () => {
+    setSharedPortCheck(() => { throw new Error("record unreadable"); });
+    assert.equal(await borrowSessionToken({ electronSession, backendUrl: "http://localhost:5476" }), "");
+    assert.equal(sessionCookieHeader("http://localhost:5476", "v"), "");
+  });
+
+  it("borrows and delivers as before when the port is not shared", async () => {
+    setSharedPortCheck(() => false);
+    assert.equal(await borrowSessionToken({ electronSession, backendUrl: "http://localhost:5476" }), "v");
+    assert.equal(sessionCookieHeader("http://localhost:5476", "v"), "mc_token_5476=v");
   });
 });

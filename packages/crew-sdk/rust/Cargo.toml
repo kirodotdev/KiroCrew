@@ -10,8 +10,8 @@ readme = "README.md"
 keywords = ["kiro", "kiro-crew", "agent", "api-client"]
 categories = ["api-bindings", "web-programming::http-client"]
 # Released to crates.io by .github/workflows/publish-crew-sdk-rs.yml on a
-# kiro-crew-rs-v<version> tag. That workflow copies the repository's LICENSE and
-# NOTICE into this folder before it packages the crate.
+# kiro-crew-rs-v<version> tag. That workflow copies the repository's LICENSE
+# into this folder before it packages the crate. NOTICE is the crate's own.
 publish = ["crates-io"]
 include = ["src/**/*.rs", "src/generated/spec.sha256", "Cargo.toml", "README.md", "LICENSE", "NOTICE"]
 

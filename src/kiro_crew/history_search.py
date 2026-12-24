@@ -167,7 +167,11 @@ from kiro_crew.history_search_rank import (  # noqa: F401 - facade re-exports
     saturated_frequency,
 )
 from kiro_crew.jsonl_util import bounded_records
-from kiro_crew.search_fold import fold_clusters, fold_text  # noqa: F401 - facade re-exports
+from kiro_crew.search_fold import (  # noqa: F401 - facade re-exports
+    fold_clusters,
+    fold_text,
+    letter_start,
+)
 from kiro_crew.search_folder_scope import FolderScope
 from kiro_crew.search_shown_text import (
     WITHHELD,
@@ -273,6 +277,9 @@ class SearchRows(list[dict]):
     ``rfc-session-semantic-search`` 8.3 and 12). ``None`` otherwise. It carries no
     count: beside *searched*, the scan window's size, a count of visible window
     sessions would give away how many private sessions the window holds.
+
+    *held* names the matching sessions a caller dropped because another writer held
+    their transcript's lock, so it can say that they were not read.
     """
 
     def __init__(
@@ -287,6 +294,7 @@ class SearchRows(list[dict]):
         self.searched = searched
         self.eligible = eligible
         self.semantic = semantic
+        self.held: list[str] = []
 
     def copy_rows(self) -> "SearchRows":
         """A copy with its own row dicts, keeping the counts."""
@@ -1928,15 +1936,15 @@ class SessionCatalogProjection:
         if found is None:
             return ""
         text, pos, needle = found
-        start = max(0, pos - self._log._SNIPPET_LEAD)
-        end = min(len(text), pos + len(needle) + self._log._SNIPPET_TRAIL)
+        start = letter_start(text, max(0, pos - self._log._SNIPPET_LEAD))
+        end = letter_start(text, min(len(text), pos + len(needle) + self._log._SNIPPET_TRAIL))
         frag = " ".join(text[start:end].split())
         prefix = "…" if start > 0 else ""
         suffix = "…" if end < len(text) else ""
         shown = prefix + frag + suffix
         cap = self._log._SNIPPET_MAX
         # The cap cuts text, so one character stays free for the "…" that says the text goes on.
-        return shown if len(shown) <= cap else (prefix + frag)[: cap - 1] + "…"
+        return shown if len(shown) <= cap else shown[: letter_start(shown, cap - 1)] + "…"
 
 
 # --------------------------------------------------------------------------- #
