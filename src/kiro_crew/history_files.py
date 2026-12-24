@@ -332,10 +332,13 @@ def _cleanup_old_archives(retention_days: int | None = None, base: Path | None =
 def damaged_segment_header(header: object) -> bool:
     """Whether *header*, a segment's parsed first line, is not one a writer put there.
 
-    A line that is a message is the segment's first row: the header line is gone. It names
-    no ``reason``, and the segment is still not one of rows the product discarded.
+    Every writer names its ``reason``. A first line that is a message, or names none,
+    stands where the header was: what the rows after it are is not known.
     """
-    return not isinstance(header, dict) or "role" in header
+    if not isinstance(header, dict) or "role" in header:
+        return True
+    reason = header.get("reason")
+    return not isinstance(reason, str) or not reason
 
 
 def _retained(path: Path) -> bool:
@@ -344,7 +347,7 @@ def _retained(path: Path) -> bool:
     Such a segment holds rows a dashboard chat would otherwise keep in its live
     file, so retention leaves it to the chat's delete. Raises ``OSError`` for a header
     that does not read as one, which may have carried it: retention keeps that segment
-    too. An empty file holds no row and carries nothing.
+    too. An empty file holds no row and carries nothing, and neither does an empty object.
     """
     with open(path, "rb") as f:
         head = f.readline(RECORD_CAP)
@@ -354,7 +357,7 @@ def _retained(path: Path) -> bool:
         header = json.loads(head)
     except (ValueError, RecursionError):
         header = None
-    if damaged_segment_header(header):
+    if header != {} and damaged_segment_header(header):
         raise OSError(f"archive segment {path.name} has a damaged header")
     return header.get("retain") is True
 

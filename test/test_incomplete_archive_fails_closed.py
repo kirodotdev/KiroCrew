@@ -419,6 +419,8 @@ _BAD_HEADERS = {
     "not an object": b'["archive"]\n',
     "not text": b"\xff\xfe\x00\n",
     "gone": b"",
+    "a control record": b'{"_type": "marker"}\n',
+    "no reason": b'{"_type": "archive", "retain": true}\n',
 }
 
 
