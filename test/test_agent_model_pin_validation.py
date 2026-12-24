@@ -250,6 +250,22 @@ class TestDoctorFlagsSpecPins:
 
         assert bool(problems) is flagged
 
+    def test_a_bot_bound_by_the_specs_file_name_counts(self, tmp_path, monkeypatch):
+        """A hand-made Bot row can store ``Pkg-reviewer`` for ``reviewer``."""
+        import kiro_crew.config.loader as loader
+        from kiro_crew import cli_doctor
+        from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+
+        agents_dir = tmp_path / "agents"
+        self._spec(agents_dir, "reviewer", "global.anthropic.claude-opus-5-6[1m]")
+        (agents_dir / "reviewer.json").rename(agents_dir / "Pkg-reviewer.json")
+        monkeypatch.setattr(loader, "kiro_agents_dir", lambda: agents_dir)
+        cfg = KiroCrewConfig()
+        cfg.agent.acp_backend = "kas"
+        cfg.agents["bot"] = KiroCrewAgentConfig(kiro_agent="Pkg-reviewer", acp_backend="claude")
+
+        assert cli_doctor._agent_spec_model_problems(agents_dir=agents_dir, cfg=cfg) == []
+
     def test_appledouble_sidecar_is_not_an_unreadable_spec(self, tmp_path):
         from kiro_crew import cli_doctor
 
