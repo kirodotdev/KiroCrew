@@ -59,7 +59,7 @@ describe('DashboardRefreshBar', () => {
       'deploys · no data yet',
     ]))
     // A failing script is an error notice, with its error and the agent hand-off.
-    expect(screen.getByTestId('dashboard-refresh-script-failed')).toHaveTextContent('deploys refresh failed. Ask the agent to fix the script.Error: upstream 503')
+    expect(screen.getByTestId('dashboard-refresh-script-failed')).toHaveTextContent(/^deploys refresh failed\. Ask the agent to fix the script\.Ask the agent$/)
     // Named apart from the page's own hover Refresh, which reloads the view.
     expect(button).toHaveTextContent('Refresh data')
     expect(button).not.toBeDisabled()
@@ -99,7 +99,30 @@ describe('DashboardRefreshBar', () => {
     expect(screen.getByTestId('dashboard-refresh-source')).toHaveTextContent('ci refresh is off · Review and turn on in Schedule')
     // The greyed button says why it is greyed.
     expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled()
-    expect(screen.getByTestId('dashboard-refresh-all-off')).toHaveTextContent('Turn on a refresh in Schedule to use this')
+    expect(screen.getByTestId('dashboard-refresh-all-off')).toHaveTextContent('No refresh is on. Turn one on in Schedule.')
+  })
+
+  it('a changed script that also failed shows one repair line, the changed one', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('deploys', { changed: true, failed_at: '2026-01-01T00:00:00Z', last_error: 'upstream 503' })],
+      wait_s: 0,
+    })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    expect(await screen.findByTestId('dashboard-refresh-script-changed')).toBeInTheDocument()
+    expect(screen.queryByTestId('dashboard-refresh-script-failed')).toBeNull()
+  })
+
+  it('keeps a failing script\'s raw error off the screen and in the agent prompt', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('deploys', { failed_at: '2026-01-01T00:00:00Z', last_error: 'upstream 503' })],
+      wait_s: 0,
+    })
+    const staged: string[] = []
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" onStage={(text) => staged.push(text)} />)
+    const notice = await screen.findByTestId('dashboard-refresh-script-failed')
+    expect(notice).not.toHaveTextContent('upstream 503')
+    fireEvent.click(within(notice).getByRole('button'))
+    expect(staged).toEqual([expect.stringContaining('upstream 503')])
   })
 
   it('a failed read retries by itself and hands nothing to the agent', async () => {

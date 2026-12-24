@@ -11904,7 +11904,7 @@
         "outcome_discarded": "Descartada. La página activa no cambió.",
         "outcome_closed": "Vista previa terminada. Esta es la página activa ahora.",
         "outcome_undo": "Para deshacerlo, pídele a {{name}} que restaure el panel anterior.",
-        "outcome_refresh_failed": "Los scripts de actualización de la página anterior siguen programados. Crew los elimina en el próximo reinicio."
+        "outcome_refresh_failed": "Los scripts de actualización de la página anterior siguen programados. Crew los elimina en el próximo reinicio. No tienes que hacer nada."
       },
       "browserLiveStage": {
         "stage_load_failed": "No se pudo cargar la vista del navegador del agente. Comprueba la conexión con el gateway y vuelve a intentarlo.",
@@ -22043,7 +22043,6 @@
         "updated": "{{source}} · actualizado {{ago}}",
         "never": "{{source}} · aún sin datos",
         "too_soon": "Podrás actualizar de nuevo en {{seconds}} s",
-        "script_failed": "Error: {{error}}",
         "ask_fix": "El script de actualización de {{source}} de mi panel falla con: {{error}}. Corrige el script y vuelve a aplicar la página.",
         "read_failed": "No se pudo leer el estado de actualización. Se volverá a intentar.",
         "press_failed": "No se pudieron ejecutar los scripts de actualización. Inténtalo de nuevo.",
@@ -22055,7 +22054,7 @@
         "off_teammate_updated": "La actualización de {{source}} está desactivada · actualizado {{ago}} · la activa el propietario de la Crew",
         "changed": "Su archivo de script se cambió en el disco después de aplicar la página.",
         "ask_restore": "Mi script de actualización del panel para {{source}} cambió en el disco, así que no se ejecutará. Aplica la página de nuevo para restaurarlo.",
-        "all_off": "Activa una actualización en Programación para usar esto",
+        "all_off": "No hay ninguna actualización activada. Activa una en Programación.",
         "script_failed_title": "Falló la actualización de {{source}}. Pide al agente que corrija el script.",
         "changed_title": "La actualización de {{source}} está detenida. Pide al agente que vuelva a aplicar la página.",
         "off_failed": "La actualización de {{source}} se desactivó tras fallar",

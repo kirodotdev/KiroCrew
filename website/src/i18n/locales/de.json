@@ -11649,7 +11649,7 @@
         "outcome_discarded": "Verworfen. Die Live-Seite hat sich nicht geändert.",
         "outcome_closed": "Vorschau beendet. Das ist jetzt die Live-Seite.",
         "outcome_undo": "Zum Rückgängigmachen bitte {{name}}, das vorherige Dashboard wiederherzustellen.",
-        "outcome_refresh_failed": "Die Aktualisierungsskripte der alten Seite sind noch geplant. Crew entfernt sie beim nächsten Neustart."
+        "outcome_refresh_failed": "Die Aktualisierungsskripte der alten Seite sind noch geplant. Crew entfernt sie beim nächsten Neustart. Du musst nichts tun."
       },
       "browserLiveStage": {
         "stage_load_failed": "Die Ansicht des Agent-Browsers konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es erneut.",
@@ -21538,7 +21538,6 @@
         "updated": "{{source}} · aktualisiert {{ago}}",
         "never": "{{source}} · noch keine Daten",
         "too_soon": "Erneut aktualisierbar in {{seconds}} s",
-        "script_failed": "Fehler: {{error}}",
         "ask_fix": "Das Aktualisierungsskript für {{source}} auf meinem Dashboard schlägt fehl mit: {{error}}. Korrigiere das Skript und wende die Seite erneut an.",
         "read_failed": "Der Aktualisierungsstatus konnte nicht gelesen werden. Es wird erneut versucht.",
         "press_failed": "Die Aktualisierungsskripte konnten nicht ausgeführt werden. Erneut versuchen.",
@@ -21550,7 +21549,7 @@
         "off_teammate_updated": "Aktualisierung von {{source}} ist aus · aktualisiert {{ago}} · der Besitzer der Crew schaltet sie ein",
         "changed": "Die Skriptdatei wurde auf dem Datenträger geändert, nachdem die Seite angewendet wurde.",
         "ask_restore": "Mein Dashboard-Aktualisierungsskript für {{source}} wurde auf der Festplatte geändert und läuft deshalb nicht. Wende die Seite erneut an, um es wiederherzustellen.",
-        "all_off": "Schalte im Zeitplan eine Aktualisierung ein, um dies zu nutzen",
+        "all_off": "Keine Aktualisierung ist an. Schalte eine im Zeitplan ein.",
         "script_failed_title": "Aktualisierung von {{source}} fehlgeschlagen. Bitte den Agenten, das Skript zu reparieren.",
         "changed_title": "Aktualisierung von {{source}} ist angehalten. Bitte den Agenten, die Seite erneut anzuwenden.",
         "off_failed": "Aktualisierung von {{source}} wurde nach einem Fehler ausgeschaltet",

@@ -11394,7 +11394,7 @@
         "outcome_discarded": "已丢弃。正式页面没有变化。",
         "outcome_closed": "预览已结束。现在这就是正式页面。",
         "outcome_undo": "想撤销，就让 {{name}} 恢复之前的仪表板。",
-        "outcome_refresh_failed": "旧页面的刷新脚本仍在计划中。Crew 会在下次重启时删除它们。"
+        "outcome_refresh_failed": "旧页面的刷新脚本仍在计划中。Crew 会在下次重启时删除它们。你无需执行任何操作。"
       },
       "browserLiveStage": {
         "stage_load_failed": "无法加载代理浏览器视图。请检查与网关的连接，然后重试。",
@@ -21033,7 +21033,6 @@
         "updated": "{{source}} · 更新于{{ago}}",
         "never": "{{source}} · 暂无数据",
         "too_soon": "{{seconds}} 秒后可再次手动刷新",
-        "script_failed": "错误：{{error}}",
         "ask_fix": "我的仪表板中 {{source}} 的刷新脚本失败：{{error}}。请修复脚本并重新应用页面。",
         "read_failed": "无法读取刷新状态，稍后会重试。",
         "press_failed": "无法运行刷新脚本，请重试。",
@@ -21045,7 +21044,7 @@
         "off_teammate_updated": "{{source}} 刷新已关闭 · {{ago}}更新 · 由 Crew 所有者开启",
         "changed": "页面应用后，磁盘上的脚本文件被修改了。",
         "ask_restore": "我的 {{source}} 仪表板刷新脚本在磁盘上被修改，因此不会运行。请重新应用页面以恢复它。",
-        "all_off": "在“计划”中开启一项刷新后才能使用",
+        "all_off": "没有开启的刷新。请在“计划”中开启一项。",
         "script_failed_title": "{{source}} 刷新失败。请让代理修复脚本。",
         "changed_title": "{{source}} 刷新已停止。请让代理重新应用页面。",
         "off_failed": "{{source}} 刷新失败后已关闭",

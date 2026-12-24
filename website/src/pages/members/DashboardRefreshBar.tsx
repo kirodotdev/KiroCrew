@@ -114,7 +114,9 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
   }
   const sources = state.data?.sources ?? []
   if (sources.length === 0) return null
-  const failed = sources.filter((source) => source.failed_at)
+  // One repair line per source: a changed script's notice already says to apply the
+  // page again, which also fixes the failure its changed bytes caused.
+  const failed = sources.filter((source) => source.failed_at && !source.changed)
   const waitS = Math.max(0, Math.ceil((waitUntil - now) / 1000))
   // Every script waits to be turned on or to be restored: a press could start none, and
   // each row or notice says why.
@@ -170,8 +172,8 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           key={'failed-' + source.type}
           variant="inline"
           impact="partial"
-          title={t('pages.membersPage.dashboardRefresh.script_failed_title', { source: source.label || source.type })}
-          message={t('pages.membersPage.dashboardRefresh.script_failed', { error: source.last_error || '' })}
+          // The raw error goes to the agent in the prompt, not onto the screen.
+          message={t('pages.membersPage.dashboardRefresh.script_failed_title', { source: source.label || source.type })}
           askAgent
           askAgentPrompt={t('pages.membersPage.dashboardRefresh.ask_fix', { source: source.label || source.type, error: source.last_error || '' })}
           onStage={onStage}

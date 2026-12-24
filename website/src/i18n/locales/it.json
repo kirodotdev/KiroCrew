@@ -11904,7 +11904,7 @@
         "outcome_discarded": "Scartata. La pagina live non è cambiata.",
         "outcome_closed": "Anteprima finita. Ora questa è la pagina live.",
         "outcome_undo": "Per annullare, chiedi a {{name}} di ripristinare la dashboard precedente.",
-        "outcome_refresh_failed": "Gli script di aggiornamento della pagina precedente sono ancora pianificati. Crew li rimuove al prossimo riavvio."
+        "outcome_refresh_failed": "Gli script di aggiornamento della pagina precedente sono ancora pianificati. Crew li rimuove al prossimo riavvio. Non devi fare nulla."
       },
       "browserLiveStage": {
         "stage_load_failed": "Impossibile caricare la vista del browser dell’agente. Controlla la connessione al gateway e riprova.",
@@ -22043,7 +22043,6 @@
         "updated": "{{source}} · aggiornato {{ago}}",
         "never": "{{source}} · ancora nessun dato",
         "too_soon": "Potrai aggiornare di nuovo tra {{seconds}} s",
-        "script_failed": "Errore: {{error}}",
         "ask_fix": "Lo script di aggiornamento di {{source}} della mia dashboard fallisce con: {{error}}. Correggi lo script e applica di nuovo la pagina.",
         "read_failed": "Impossibile leggere lo stato dell’aggiornamento. Riproverà.",
         "press_failed": "Impossibile eseguire gli script di aggiornamento. Riprova.",
@@ -22055,7 +22054,7 @@
         "off_teammate_updated": "L’aggiornamento di {{source}} è disattivato · aggiornato {{ago}} · lo attiva il proprietario della Crew",
         "changed": "Il suo file di script è stato modificato sul disco dopo l’applicazione della pagina.",
         "ask_restore": "Il mio script di aggiornamento della dashboard per {{source}} è stato modificato sul disco, quindi non verrà eseguito. Applica di nuovo la pagina per ripristinarlo.",
-        "all_off": "Attiva un aggiornamento in Pianificazione per usare questo",
+        "all_off": "Nessun aggiornamento è attivo. Attivane uno in Pianificazione.",
         "script_failed_title": "Aggiornamento di {{source}} non riuscito. Chiedi all’agente di correggere lo script.",
         "changed_title": "L’aggiornamento di {{source}} è fermo. Chiedi all’agente di applicare di nuovo la pagina.",
         "off_failed": "L’aggiornamento di {{source}} è stato disattivato dopo un errore",
