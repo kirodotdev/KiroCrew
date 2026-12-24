@@ -801,7 +801,9 @@ def _v6_listener(port: int) -> socket.socket:
 @needs_ipv6
 def test_a_sign_in_listener_keeps_a_stranger_off_ipv6_localhost(monkeypatch):
     """The redirect says ``localhost``: ``[::1]`` at the port is held while the listener lives."""
-    monkeypatch.setattr(portal, "CALLBACK_PORTS", (0,))
+    # Several fresh ephemeral candidates: another worker may already hold [::1] at the
+    # port the OS picks, and then the loop's skip moves on instead of failing the test.
+    monkeypatch.setattr(portal, "CALLBACK_PORTS", (0,) * 8)
     sock, _port = portal.bind_allowed_port()
     bound = sock.getsockname()[1]
     hold = getattr(sock, "_hold", None)
