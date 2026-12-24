@@ -252,14 +252,15 @@ def _locked_config_write(
         raise
 
 
-def _workspace_copy_function(source, refused: list[str]):
-    """The ``copy_function`` a workspace copy hands to ``copytree``.
+def _workspace_copy_guards(source, screen, refused: list[str]):
+    """The ``(ignore, copy_function)`` pair a workspace copy hands to ``copytree``.
 
-    ``copy2`` opens each entry by name after the screen judged that name, so an entry
-    replaced by a link in between is copied as the link target's bytes. This one walks
-    from the resolved *source* folder to the entry without following a link at any
-    step, judges the path it walked with the sensitive-path gate, and copies the bytes
-    and ``copy2``'s metadata from that descriptor. A hardlinked file is copied as
+    ``copytree`` reaches each entry by name after *screen* judged that name, so an entry
+    replaced by a link in between is copied as what the link points at. These two walk
+    from the resolved *source* folder without following a link at any step. ``ignore``
+    walks to each folder before *screen* sees its entries. ``copy_function`` walks to
+    each file, judges the path it walked with the sensitive-path gate, and copies the
+    bytes and ``copy2``'s metadata from that descriptor. A hardlinked file is copied as
     before: its other names cannot be read from the descriptor. A refused entry raises
     ``OSError`` naming its path relative to *source*, which fails the whole copy, and
     that path is appended to *refused*.
@@ -273,19 +274,15 @@ def _workspace_copy_function(source, refused: list[str]):
     from kiro_crew.security import is_sensitive_canonical_path
 
     if not pinned_fs.supports_pinned_walk():
-        # shortcut: no descriptor-relative open here (Windows), so the entry is still
-        # opened by name; upgrade when pinned_fs can walk a tree on this platform.
-        return shutil.copy2
+        # shortcut: no descriptor-relative open here (Windows), so entries are still
+        # reached by name; upgrade when pinned_fs can walk a tree on this platform.
+        return screen, shutil.copy2
 
     root = os.path.realpath(source)
     flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
 
-    def _refuse(relative: str, why: str) -> OSError:
-        refused.append(relative)
-        return OSError(f"refusing to copy {relative!r}: {why}")
-
-    def _open(relative: str) -> int:
-        # From the source folder down, one open per step, each refusing a link.
+    def _walk(relative: str, last: int) -> int:
+        """Open *relative* with *last* flags: one open per step down, each refusing a link."""
         *folders, name = relative.split(os.sep)
         at = os.open(root, pinned_fs.dir_flags())
         try:
@@ -293,19 +290,23 @@ def _workspace_copy_function(source, refused: list[str]):
                 below = os.open(folder, pinned_fs.dir_flags(), dir_fd=at)
                 os.close(at)
                 at = below
-            return os.open(name, flags, dir_fd=at)
+            return os.open(name, last, dir_fd=at)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.EMLINK, errno.ENOTDIR):
+                refused.append(relative)
+                why = "it, or a folder on the way to it, became a link during the copy"
+                raise OSError(f"refusing to copy {relative!r}: {why}") from None
+            raise
         finally:
             os.close(at)
 
+    def _ignore(directory: str, names: list[str]) -> set[str]:
+        os.close(_walk(os.path.relpath(directory, source), pinned_fs.dir_flags()))
+        return screen(directory, names)
+
     def _copy(src: str, dst: str) -> str:
         relative = os.path.relpath(src, source)
-        try:
-            fd = _open(relative)
-        except OSError as exc:
-            if exc.errno in (errno.ELOOP, errno.EMLINK, errno.ENOTDIR):
-                why = "it, or a folder on the way to it, became a link during the copy"
-                raise _refuse(relative, why) from None
-            raise
+        fd = _walk(relative, flags)
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 # copy2 raises the same type for a named pipe.
@@ -313,7 +314,8 @@ def _workspace_copy_function(source, refused: list[str]):
             # The walk followed no link, so this is the file's real path: the gate
             # for a path its caller resolved judges it with no second resolve.
             if is_sensitive_canonical_path(os.path.join(root, relative)):
-                raise _refuse(relative, "it is a protected path")
+                refused.append(relative)
+                raise OSError(f"refusing to copy {relative!r}: it is a protected path")
             with os.fdopen(fd, "rb", closefd=False) as fsrc, open(dst, "wb") as fdst:
                 shutil.copyfileobj(fsrc, fdst)
             # copystat reads its source with os.stat and os.listxattr, which take a
@@ -323,7 +325,7 @@ def _workspace_copy_function(source, refused: list[str]):
             os.close(fd)
         return dst
 
-    return _copy
+    return _ignore, _copy
 
 
 def _handle_workspace(args: argparse.Namespace) -> None:
@@ -484,13 +486,14 @@ def _handle_workspace(args: argparse.Namespace) -> None:
                 # the in-lock checks pass.
                 staging = dst_path.parent / f".{dst_path.name}.staging-{uuid.uuid4().hex[:8]}"
                 refused: list[str] = []
+                ignore, copy_entry = _workspace_copy_guards(src_path, _ignore_sensitive, refused)
                 try:
                     shutil.copytree(
                         src_path,
                         staging,
                         symlinks=True,
-                        ignore=_ignore_sensitive,
-                        copy_function=_workspace_copy_function(src_path, refused),
+                        ignore=ignore,
+                        copy_function=copy_entry,
                     )
                 except OSError as exc:
                     # A source that cannot be read (a folder that denies

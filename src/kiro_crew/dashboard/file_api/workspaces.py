@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         WorkspaceConfig,
         WorkspaceDirUnusable,
         _sel,
+        _workspace_copy_guards,
         _ws_dir_in_use,
         coerce_dict_section,
         data_home,
@@ -316,15 +317,10 @@ async def api_workspaces_create(request: web.Request) -> web.Response:
         staging = dst_path.parent / f".{dst_path.name}.staging-{uuid.uuid4().hex[:8]}"
 
         def _copy_staged() -> None:
-            from kiro_crew.cli_commands_workspace import _workspace_copy_function
-
-            # An entry the copy refuses fails the whole copy: nothing is installed.
+            # An entry the guards refuse fails the whole copy: nothing is installed.
+            ignore, copy_entry = _workspace_copy_guards(src_path, _ignore_sensitive, [])
             shutil.copytree(
-                src_path,
-                staging,
-                symlinks=True,
-                ignore=_ignore_sensitive,
-                copy_function=_workspace_copy_function(src_path, []),
+                src_path, staging, symlinks=True, ignore=ignore, copy_function=copy_entry
             )
 
         def _drop_staging() -> None:

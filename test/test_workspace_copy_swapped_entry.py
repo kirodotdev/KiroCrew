@@ -38,6 +38,9 @@ def home(tmp_path: Path) -> Path:
     _source(tmp_path)
     (tmp_path / "outside").mkdir()
     (tmp_path / "outside" / "data.txt").write_text("FAKE-KEY-MARKER-0042", encoding="utf-8")
+    # A folder with no regular file in it: only names and a link to carry over.
+    (tmp_path / "names-only" / "Secret-Name").mkdir(parents=True)
+    os.symlink("anywhere", tmp_path / "names-only" / "link")
     return tmp_path
 
 
@@ -50,10 +53,10 @@ def _gate(monkeypatch: pytest.MonkeyPatch, gate) -> None:
 def _swap_after_verdict(monkeypatch: pytest.MonkeyPatch, home: Path, what: str) -> str:
     """Replace an entry with a link right after the screen passes its name; return its path."""
     src = home / "workspace-staging"
-    victim, target, entry = {
-        "file": (src / "notes.md", home / "outside" / "data.txt", "notes.md"),
-        # Its files are then reached through the link.
-        "folder": (src / "sub", home / "outside", os.path.join("sub", "data.txt")),
+    victim, target = {
+        "file": (src / "notes.md", home / "outside" / "data.txt"),
+        "folder": (src / "sub", home / "outside"),
+        "folder of names": (src / "sub", home / "names-only"),
     }[what]
 
     def gate(path: str, *args: object, **kwargs: object) -> bool:
@@ -63,7 +66,7 @@ def _swap_after_verdict(monkeypatch: pytest.MonkeyPatch, home: Path, what: str) 
         return False
 
     _gate(monkeypatch, gate)
-    return entry
+    return victim.name
 
 
 def _opened_notes_is_sensitive(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -82,7 +85,7 @@ def _nothing_was_made(home: Path) -> None:
 
 
 @requires_symlinks
-@pytest.mark.parametrize("what", ["file", "folder"])
+@pytest.mark.parametrize("what", ["file", "folder", "folder of names"])
 class TestEntrySwappedForALinkAfterItsScreen:
     def test_cli_refuses_the_create_and_names_the_entry(
         self, home: Path, monkeypatch: pytest.MonkeyPatch, capsys, what: str
@@ -92,7 +95,7 @@ class TestEntrySwappedForALinkAfterItsScreen:
         assert ended == "exit 1; registered=False"
         err = capsys.readouterr().err
         assert f"refused to copy '{entry}'" in err and "nothing was copied" in err
-        assert "outside" not in err, "the link's target was printed"
+        assert "outside" not in err and "names-only" not in err, "the link's target was printed"
         _nothing_was_made(home)
 
     @pytest.mark.asyncio
@@ -103,7 +106,8 @@ class TestEntrySwappedForALinkAfterItsScreen:
         with pytest.raises(shutil.Error) as failed:
             await _create_with_dashboard(home)
         assert f"refusing to copy {entry!r}" in str(failed.value)
-        assert str(home / "outside") not in str(failed.value), "the link's target was printed"
+        for target in ("outside", "names-only"):
+            assert str(home / target) not in str(failed.value), "the link's target was printed"
         _nothing_was_made(home)
 
 
@@ -132,11 +136,11 @@ def test_cli_goes_on_empty_past_a_named_pipe_as_before(home: Path, capsys) -> No
     assert list(copied.iterdir()) == []
 
 
-def test_without_a_pinned_walk_the_copy_is_copy2(tmp_path: Path) -> None:
-    from kiro_crew.cli_commands_workspace import _workspace_copy_function
+def test_without_a_pinned_walk_the_copy_is_the_screen_and_copy2(tmp_path: Path) -> None:
+    from kiro_crew.cli_commands_workspace import _workspace_copy_guards
 
     with unittest.mock.patch("kiro_crew.pinned_fs.supports_pinned_walk", return_value=False):
-        assert _workspace_copy_function(tmp_path, []) is shutil.copy2
+        assert _workspace_copy_guards(tmp_path, print, []) == (print, shutil.copy2)
 
 
 def _entry_facts(root: Path) -> dict[str, tuple]:
@@ -159,10 +163,12 @@ def _entry_facts(root: Path) -> dict[str, tuple]:
 
 @requires_symlinks
 def test_the_copied_tree_is_the_tree_copy2_made(tmp_path: Path) -> None:
-    from kiro_crew.cli_commands_workspace import _workspace_copy_function
+    from kiro_crew.cli_commands_workspace import _workspace_copy_guards
 
     src = _source(tmp_path, dangling=True)
     (src / "empty").mkdir()
+    (src / "sub" / "deeper" / "still").mkdir(parents=True)
+    (src / "sub" / "deeper" / "still" / "leaf.txt").write_text("leaf\n", encoding="utf-8")
     (src / "zero").write_bytes(b"")
     (src / "sub" / "blob.bin").write_bytes(os.urandom(200_000))
     os.chmod(src / "notes.md", 0o750)
@@ -181,13 +187,17 @@ def test_the_copied_tree_is_the_tree_copy2_made(tmp_path: Path) -> None:
         if not path.is_symlink():
             os.utime(path, ns=(1_600_000_000_123_456_789 + index, 1_500_000_000_987_654_321))
 
+    refused: list[str] = []
+    ignore, copy_entry = _workspace_copy_guards(src, lambda _folder, _names: set(), refused)
     shutil.copytree(src, tmp_path / "by-copy2", symlinks=True)
     shutil.copytree(
         src,
         tmp_path / "by-descriptor",
         symlinks=True,
-        copy_function=_workspace_copy_function(src, []),
+        ignore=ignore,
+        copy_function=copy_entry,
     )
+    assert refused == []
     # Access times first, before anything below reads a file: a read can move one.
     for path in src.rglob("*"):
         if path.is_file() and not path.is_symlink():
