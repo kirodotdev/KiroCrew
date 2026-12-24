@@ -1292,3 +1292,78 @@ def test_a_bot_with_no_page_record_still_reads_as_no_page(monkeypatch) -> None:
 
     monkeypatch.setattr(instance_store, "_read_file", missing)
     assert page_refresh.applied_package("ada-bot")[1] is None
+
+
+# ── The 1a state table (scratch pr1a_state_table.md): script x job at each moment ──
+
+_OFF_LINE = "OFF until the person turns it on"
+
+
+def _script_state(path: Any, state: str) -> None:
+    if state == "changed":
+        path.write_text(_SRC + "import os\n")
+    elif state == "missing":
+        path.unlink()
+    elif state == "unreadable":
+        path.chmod(0)
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, not root")
+@pytest.mark.parametrize("script", ["same", "changed", "missing", "unreadable"])
+@pytest.mark.parametrize("job_state", ["on", "off", "deleted"])
+def test_the_sync_column_of_the_state_table(monkeypatch, tmp_path, script, job_state) -> None:
+    """Apply, reapply, rollback and Keep share ``_sync``: a page that still declares the
+    entry, for each script state and job state. A paused Bot's or a granted job syncs
+    as an ``on`` one (the sync reads neither)."""
+    from kiro_crew import mcp_panel
+
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    path = page_refresh._spec_file(job.script)
+    job.enabled = job_state == "on"
+    if job_state == "deleted":
+        store.jobs = []
+    _script_state(path, script)
+    counts = asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (after,) = store.jobs
+    repaired = script != "same"
+    waits = job_state == "deleted" or (repaired and job_state == "on")
+    assert after.enabled is (job_state == "on" and not repaired)
+    assert (_OFF_LINE in mcp_panel._refresh_tail({"refresh": counts})) is waits
+    assert path.read_text() == _SRC  # restored, or never touched
+
+
+@pytest.mark.parametrize("script", ["same", "changed", "missing", "unreadable"])
+@pytest.mark.parametrize("job_state", ["on", "off", "bot-paused", "grant"])
+@pytest.mark.parametrize("recording", [True, False], ids=["recording", "not-recording"])
+def test_the_fire_and_claim_column_of_the_state_table(
+    monkeypatch, tmp_path, script, job_state, recording
+) -> None:
+    """What the gates answer (``run_refusal``, which both the fire-time and claim-time
+    vet ask): refusals before skips, off before everything."""
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = job_state != "off"
+    if job_state == "grant":
+        job.secret_env = {"API_TOKEN": "vault:api"}  # type: ignore[attr-defined]
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: "" if recording else "the crew log")
+    monkeypatch.setattr(page_refresh, "_bot_paused_now", lambda _slug: job_state == "bot-paused")
+    path = page_refresh._spec_file(job.script)
+    if script == "unreadable" and (os.name == "nt" or os.geteuid() == 0):
+        pytest.skip("POSIX modes, not root")
+    _script_state(path, script)
+    reason = page_refresh.run_refusal(job)
+    if job_state == "off":
+        assert reason == page_refresh.OFF_ERROR
+    elif script != "same":
+        assert reason == page_refresh.TAMPERED_ERROR  # the changed-script alert
+    elif not recording:
+        assert isinstance(reason, page_refresh.RefreshSkip)
+    elif job_state == "bot-paused":
+        assert isinstance(reason, page_refresh.RefreshSkip) and "paused" in reason
+    else:
+        assert reason is None
