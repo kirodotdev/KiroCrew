@@ -1077,9 +1077,16 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 resource=slot.key,
             )
         from kiro_crew.dashboard import mode_scope
+        from kiro_crew.dashboard.chat_trust_restart import (
+            end_kept_approve_for_me,
+            overridden_record_removed,
+        )
 
         # Before this pick's first write: an All chats press in flight yields to it.
         undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
+        if not enabled:
+            # Off holds for a kept Approve for me the boot restore has yet to give back.
+            end_kept_approve_for_me(state, session_key)
         keys = approve_for_me_keys(state)
         was_on = session_key in keys
         if was_on == enabled:
@@ -1088,6 +1095,8 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             if enabled:
                 await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
                 state.push_slots_update()
+            else:
+                await overridden_record_removed(state)
             return web.json_response({"ok": True, "approve_for_me": enabled})
         if _switch_target_busy(state, slot, session_key, provider):
             undo_pick()

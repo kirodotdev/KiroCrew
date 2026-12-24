@@ -396,6 +396,61 @@ async def test_a_chat_all_chats_leaves_alone_keeps_its_own_mode(boot, press, mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pressed", [False, True])
+async def test_an_off_press_before_the_boot_reads_the_record_keeps_approve_for_me_off(
+    tmp_path, monkeypatch, pressed
+) -> None:
+    """A chat reopened before the boot read its kept modes is already off: the press
+    answers ok, and the restore must not turn Approve for me back on after it."""
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard import chat_handlers
+    from kiro_crew.dashboard.chat_api import slot_effort
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setattr(token_secret, "_SECRET", None)
+    monkeypatch.setattr(token_secret, "_EPHEMERAL_SECRET", None)
+    monkeypatch.setattr(kept_grants, "boot_verdict", lambda: kept_grants.VERDICT_KEPT)
+    monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        slot_effort,
+        "_configured_backend_for_slot",
+        AsyncMock(return_value=next(iter(chat_handlers.ACP_BACKENDS_APPROVE_FOR_ME))),
+    )
+    session = _history_key_for(EARLY)
+    chat = {"key": EARLY, "mode": "approve_for_me", "session": session, "keep": True}
+    kept_grants.write_record(kept_grants.CHATS_RECORD, "chats", {"chats": [chat]})
+    state = _make_state(tmp_path / "sessions")
+    state.sessions.get_provider = MagicMock(return_value=None)
+    chat_trust_restart.expect_record(state)
+    state.get_or_create_slot(EARLY)
+    app = web.Application()
+    app["state"] = state
+    app.router.add_post(
+        "/api/chat/slots/{slot}/approve-for-me", slot_effort.api_chat_slot_approve_for_me
+    )
+    try:
+        async with TestClient(TestServer(app)) as client:
+            off = None
+            if pressed:
+                url = f"/api/chat/slots/{EARLY}/approve-for-me"
+                off = asyncio.ensure_future(client.post(url, json={"enabled": False}))
+                # Answered now, or held until the boot has read the record it overrides.
+                await async_wait_until(
+                    lambda: off.done() or chat_trust_restart._PICKS_ATTR in vars(state)
+                )
+            held = await asyncio.to_thread(chat_trust_restart.arm, state)
+            if off is not None:
+                assert (await off).status == 200
+            await chat_trust_restart.restore_or_report(state, held)
+        assert (session in approve_for_me_keys(state)) is not pressed
+    finally:
+        kept_grants._reset_for_tests()
+        chat_trust_restart._reset_for_tests()
+
+
+@pytest.mark.asyncio
 async def test_a_crash_after_a_press_brings_no_old_mode_back(boot, press, tmp_path) -> None:
     async with boot({LATE: "trust"}) as run:
         await press(run.state, "normal")

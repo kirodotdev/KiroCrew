@@ -974,14 +974,19 @@ def _owed_entries(state: Any) -> list[HeldMode]:
     ]
 
 
-def end_kept_approve_for_me(state: Any) -> None:
-    """End the Approve for me of every chat the boot restore has yet to bring back.
+def end_kept_approve_for_me(state: Any, session: str = "") -> None:
+    """End the Approve for me of every chat the boot restore has yet to bring back,
+    or only *session*'s when it is named.
 
     For a change that ends Approve for me and nothing else: a kept Trust or Reads
-    still comes back.
+    still comes back. Before the boot has read the record, the mode *session* keeps
+    is not known yet, so none comes back for it: fewer kept modes, never more.
     """
+    if session and _read_pending(state):
+        note_mode_pick(state, None, session=session)
+        return
     for entry in _owed_entries(state):
-        if entry.mode == "approve_for_me":
+        if entry.mode == "approve_for_me" and session in ("", entry.session):
             note_mode_pick(state, None, session=entry.session)
 
 
