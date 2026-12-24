@@ -7078,7 +7078,8 @@
         "changed_title": "{{source}} refresh is stopped. Ask the agent to apply the page again.",
         "off_failed": "{{source}} refresh was switched off after it failed",
         "off_failed_updated": "{{source}} refresh was switched off after it failed · updated {{ago}}",
-        "not_recording": "Refreshes are paused: Crew isn't recording page data right now."
+        "not_recording": "Refreshes are paused: Crew isn't recording page data right now.",
+        "bot_paused": "Refreshes are paused while this Bot is paused."
       }
     },
     "migrationPage": {

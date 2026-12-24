@@ -22119,7 +22119,8 @@
         "changed_title": "L’aggiornamento di {{source}} è fermo. Chiedi all’agente di applicare di nuovo la pagina.",
         "off_failed": "L’aggiornamento di {{source}} è stato disattivato dopo un errore",
         "off_failed_updated": "L’aggiornamento di {{source}} è stato disattivato dopo un errore · aggiornato {{ago}}",
-        "not_recording": "Gli aggiornamenti sono in pausa: Crew non sta registrando i dati della pagina."
+        "not_recording": "Gli aggiornamenti sono in pausa: Crew non sta registrando i dati della pagina.",
+        "bot_paused": "Gli aggiornamenti sono in pausa finché questo Bot è in pausa."
       }
     },
     "tasksCapacityCard": {

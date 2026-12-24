@@ -21109,7 +21109,8 @@
         "changed_title": "{{source}} 刷新已停止。请让代理重新应用页面。",
         "off_failed": "{{source}} 刷新失败后已关闭",
         "off_failed_updated": "{{source}} 刷新失败后已关闭 · {{ago}}更新",
-        "not_recording": "刷新已暂停：Crew 目前没有记录页面数据。"
+        "not_recording": "刷新已暂停：Crew 目前没有记录页面数据。",
+        "bot_paused": "此 Bot 暂停期间，刷新也会暂停。"
       }
     },
     "tasksCapacityCard": {

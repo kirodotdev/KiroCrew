@@ -102,7 +102,13 @@ export default function DashboardPreviewActions({ slug, member, stagedMs, onDone
 /** The one line a host shows on the live page after a preview ended. Only the
  *  person's own Keep is known to have changed the page, so only it carries the
  *  undo half. */
-export function DashboardPreviewOutcomeNote({ outcome, name }: { outcome: PreviewOutcome; name: string }) {
+export function DashboardPreviewOutcomeNote({ outcome, name, onStage }: {
+  outcome: PreviewOutcome
+  name: string
+  /** Put the hand-off into the Bot's own chat box, as the refresh bar does; without
+   *  it the hand-off opens a chat through the host's leave guard. */
+  onStage?: (text: string) => void
+}) {
   const { t } = useTranslation()
   // The hand-off below runs through the host's leave guard: on the Members page it
   // asks before a navigation would discard the Profile card's unsaved draft.
@@ -122,7 +128,7 @@ export function DashboardPreviewOutcomeNote({ outcome, name }: { outcome: Previe
     <>
       {note}
       <div className="px-3 py-2 border-b border-border">
-        <ErrorNotice variant="inline" impact="partial" message={t('pages.chat.dashboardPreviewPanel.outcome_refresh_failed')} askAgent gate={(proceed) => leave(proceed)} testId="dashboard-preview-refresh-failed" />
+        <ErrorNotice variant="inline" impact="partial" message={t('pages.chat.dashboardPreviewPanel.outcome_refresh_failed')} askAgent onStage={onStage} gate={(proceed) => leave(proceed)} testId="dashboard-preview-refresh-failed" />
       </div>
     </>
   )

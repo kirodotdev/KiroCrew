@@ -21109,7 +21109,8 @@
         "changed_title": "{{source}} の更新は止まっています。エージェントにページの再適用を頼んでください。",
         "off_failed": "{{source}} の更新は失敗したためオフになりました",
         "off_failed_updated": "{{source}} の更新は失敗したためオフになりました · {{ago}}に更新",
-        "not_recording": "更新は一時停止中です。Crew は現在ページのデータを記録していません。"
+        "not_recording": "更新は一時停止中です。Crew は現在ページのデータを記録していません。",
+        "bot_paused": "この Bot が一時停止している間、更新も一時停止します。"
       }
     },
     "tasksCapacityCard": {

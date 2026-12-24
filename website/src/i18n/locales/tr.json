@@ -16365,7 +16365,8 @@
         "changed_title": "{{source}} yenilemesi durdu. Sayfayı yeniden uygulamasını ajandan isteyin.",
         "off_failed": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı",
         "off_failed_updated": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı · {{ago}} güncellendi",
-        "not_recording": "Yenilemeler duraklatıldı: Crew şu anda sayfa verilerini kaydetmiyor."
+        "not_recording": "Yenilemeler duraklatıldı: Crew şu anda sayfa verilerini kaydetmiyor.",
+        "bot_paused": "Bu Bot duraklatıldığı sürece yenilemeler de duraklatılır."
       }
     },
     "migrationPage": {

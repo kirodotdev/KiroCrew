@@ -118,6 +118,23 @@ describe('DashboardRefreshBar', () => {
     expect(screen.queryByText(/Can refresh again/)).toBeNull()
   })
 
+  it('says every refresh is off rather than counting down while all are off', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', { off: true, job: 'j1' })], wait_s: 20 })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    expect(await screen.findByTestId('dashboard-refresh-all-off')).toBeInTheDocument()
+    expect(screen.queryByText(/Can refresh again/)).toBeNull()
+  })
+
+  it('a press on an unreadable store that started nothing says the press failed', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0 })
+    vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(
+      new ApiError(503, 'refresh_state_unreadable', JSON.stringify({ error: 'x', code: 'refresh_state_unreadable' })),
+    )
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    fireEvent.click(await screen.findByTestId('dashboard-refresh-button'))
+    expect(await screen.findByTestId('dashboard-refresh-press-failed')).toHaveTextContent("Couldn't run the refresh scripts")
+  })
+
   it('a job paused after failures keeps its row saying how to resume it', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
       sources: [source('deploys', { off: true, failed_at: '2026-01-01T00:00:00Z', last_error: 'upstream 503' })],
@@ -168,6 +185,13 @@ describe('DashboardRefreshBar', () => {
     expect(await screen.findByTestId('dashboard-refresh-not-recording')).toHaveTextContent("Refreshes are paused: Crew isn't recording page data right now.")
     expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled()
     expect(screen.queryByTestId('dashboard-refresh-all-off')).toBeNull()
+  })
+
+  it('says refreshes are paused and holds the button while the Bot is paused', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0, paused: true })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    expect(await screen.findByTestId('dashboard-refresh-bot-paused')).toHaveTextContent('Refreshes are paused while this Bot is paused.')
+    expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled()
   })
 
   it('a press refused because nothing records shows no failure notice', async () => {

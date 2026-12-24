@@ -224,7 +224,12 @@ async def api_member_dashboard_refresh_read(request: web.Request) -> web.Respons
     # False while a refresh has nowhere to record (the Crew Dashboard or the crew log
     # is off): every run is skipped then, and the bar says so instead of an error.
     recording = not await asyncio.to_thread(page_refresh.recording_off)
-    return web.json_response({"sources": sources, "wait_s": wait, "recording": recording})
+    # True while the Bot is paused: its own schedule skips every run, so a press could
+    # start nothing either.
+    paused = await page_refresh.bot_paused(slug)
+    return web.json_response(
+        {"sources": sources, "wait_s": wait, "recording": recording, "paused": paused}
+    )
 
 
 async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
@@ -250,6 +255,17 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
             {
                 "error": f"{off} is off, so a refresh has nowhere to record",
                 "code": "refresh_not_recording",
+                "wait_s": 0,
+            },
+            status=409,
+        )
+    if await page_refresh.bot_paused(slug):
+        # Its schedule skips every run while paused: a press would claim a start that
+        # never runs. Refused, and the press is not spent.
+        return web.json_response(
+            {
+                "error": "this Bot is paused, so its refresh scripts do not run",
+                "code": "refresh_bot_paused",
                 "wait_s": 0,
             },
             status=409,

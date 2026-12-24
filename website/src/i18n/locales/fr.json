@@ -22119,7 +22119,8 @@
         "changed_title": "L’actualisation de {{source}} est arrêtée. Demande à l’agent d’appliquer de nouveau la page.",
         "off_failed": "L’actualisation de {{source}} a été désactivée après un échec",
         "off_failed_updated": "L’actualisation de {{source}} a été désactivée après un échec · mis à jour {{ago}}",
-        "not_recording": "Les actualisations sont en pause : Crew n’enregistre pas les données de la page pour l’instant."
+        "not_recording": "Les actualisations sont en pause : Crew n’enregistre pas les données de la page pour l’instant.",
+        "bot_paused": "Les actualisations sont en pause tant que ce Bot est en pause."
       }
     },
     "tasksCapacityCard": {

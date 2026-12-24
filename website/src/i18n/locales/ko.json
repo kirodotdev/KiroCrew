@@ -21109,7 +21109,8 @@
         "changed_title": "{{source}} 새로 고침이 멈췄습니다. 에이전트에게 페이지를 다시 적용해 달라고 요청하세요.",
         "off_failed": "{{source}} 새로 고침이 실패한 뒤 꺼졌습니다",
         "off_failed_updated": "{{source}} 새로 고침이 실패한 뒤 꺼졌습니다 · {{ago}} 업데이트됨",
-        "not_recording": "새로 고침이 일시 중지되었습니다. Crew가 지금 페이지 데이터를 기록하지 않습니다."
+        "not_recording": "새로 고침이 일시 중지되었습니다. Crew가 지금 페이지 데이터를 기록하지 않습니다.",
+        "bot_paused": "이 Bot이 일시 중지된 동안 새로 고침도 일시 중지됩니다."
       }
     },
     "tasksCapacityCard": {

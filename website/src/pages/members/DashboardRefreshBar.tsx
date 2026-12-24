@@ -124,7 +124,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
         setWaitUntil(Date.now() + 30_000)
         setNow(Date.now())
       }
-      if (code === 'refresh_too_soon' || code === 'refresh_state_unreadable' || code === 'refresh_not_recording') void queryClient.invalidateQueries({ queryKey: key })
+      if (code === 'refresh_too_soon' || code === 'refresh_state_unreadable' || code === 'refresh_not_recording' || code === 'refresh_bot_paused') void queryClient.invalidateQueries({ queryKey: key })
     },
   })
   const pressCode = press.isError ? apiErrorCode(press.error) : ''
@@ -150,6 +150,9 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
   // Nothing can record (the Crew Dashboard or the crew log is off): every run is
   // skipped, not failed, so the button waits with that reason beside it.
   const notRecording = state.data?.recording === false
+  // The Bot is paused: its own schedule skips every run, so a press starts none.
+  const botPaused = !notRecording && state.data?.paused === true
+  const held = notRecording || botPaused
   return (
     <div className="flex flex-col gap-1 px-3 py-1.5 text-xs text-[var(--muted)] border-b border-[var(--border)]" data-testid="dashboard-refresh-bar">
       {/* The ages and the one Refresh button share a row; each notice below has its
@@ -174,10 +177,12 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
       {owner && (
         <span className="ml-auto flex items-center gap-x-3" data-testid="dashboard-refresh-actions">
           {notRecording && <span data-testid="dashboard-refresh-not-recording">{t('pages.membersPage.dashboardRefresh.not_recording')}</span>}
-          {!notRecording && waitS > 0 && <span aria-live="polite">{t('pages.membersPage.dashboardRefresh.too_soon', { seconds: waitS })}</span>}
+          {botPaused && <span data-testid="dashboard-refresh-bot-paused">{t('pages.membersPage.dashboardRefresh.bot_paused')}</span>}
+          {!held && !(allOff && canTurnOn) && waitS > 0 && <span aria-live="polite">{t('pages.membersPage.dashboardRefresh.too_soon', { seconds: waitS })}</span>}
           {/* A greyed button says why: every refresh waits to be turned on or restored. */}
-          {!notRecording && allOff && canTurnOn && waitS === 0 && <span data-testid="dashboard-refresh-all-off">{t('pages.membersPage.dashboardRefresh.all_off')}</span>}
-          <Btn type="button" disabled={notRecording || allOff || waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
+          {/* All off wins over the countdown: when it ends the button still waits. */}
+          {!held && allOff && canTurnOn && <span data-testid="dashboard-refresh-all-off">{t('pages.membersPage.dashboardRefresh.all_off')}</span>}
+          <Btn type="button" disabled={held || allOff || waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
             {t('pages.membersPage.dashboardRefresh.button')}
           </Btn>
         </span>
@@ -222,7 +227,9 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           testId="dashboard-refresh-press-failed"
         />
       )}
-      {press.isError && !['refresh_too_soon', 'refresh_state_unreadable', 'refresh_not_started', 'refresh_not_recording'].includes(pressCode) && (
+      {/* A 503 after the scripts started is the read's notice above; one that started
+          nothing is the press's own failure. */}
+      {press.isError && !['refresh_too_soon', 'refresh_not_started', 'refresh_not_recording', 'refresh_bot_paused'].includes(pressCode) && !(pressCode === 'refresh_state_unreadable' && pressStarted(press.error)) && (
         <ErrorNotice
           variant="inline"
           message={t('pages.membersPage.dashboardRefresh.press_failed')}

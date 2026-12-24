@@ -500,6 +500,8 @@ export interface DashboardRefreshState {
   /** False while a refresh has nowhere to record (the Crew Dashboard or the crew log
    *  is off): every run is skipped, never counted as a failure. */
   recording?: boolean
+  /** True while the Bot is paused: its own schedule skips every run. */
+  paused?: boolean
 }
 
 export interface DashboardRead {

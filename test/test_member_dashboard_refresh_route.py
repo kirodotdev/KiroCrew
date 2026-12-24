@@ -24,6 +24,11 @@ def _recording_on(_floor_monkeypatch):
     record, and the ones about a switch that is off set it themselves."""
     _floor_monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
 
+    async def _not_paused(_slug: str) -> bool:
+        return False
+
+    _floor_monkeypatch.setattr(page_refresh, "bot_paused", _not_paused)
+
 
 def _wire(monkeypatch) -> list[tuple]:
     ran: list[tuple] = []
@@ -343,3 +348,23 @@ def test_the_state_read_says_whether_a_refresh_can_record(monkeypatch) -> None:
     monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
     body = json.loads(asyncio.run(route.api_member_dashboard_refresh_read(request)).body)
     assert body["recording"] is True
+
+
+def test_a_press_on_a_paused_bot_starts_nothing_and_says_so(monkeypatch) -> None:
+    """A paused Bot's own schedule skips every run, so a press would claim a start
+    that never runs: it is refused, spends nothing, and the read says paused."""
+    ran = _wire(monkeypatch)
+
+    async def paused(_slug: str) -> bool:
+        return True
+
+    monkeypatch.setattr(page_refresh, "bot_paused", paused)
+    status, body = _press({"state": SimpleNamespace(crons=object())})
+    assert status == 409 and body["code"] == "refresh_bot_paused" and ran == []
+    request = make_mocked_request(
+        "GET",
+        "/api/members/ada-bot/dashboard/refresh?member=ada",
+        app={"state": SimpleNamespace(crons=object())},
+    )
+    body = json.loads(asyncio.run(route.api_member_dashboard_refresh_read(request)).body)
+    assert body["paused"] is True

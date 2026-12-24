@@ -21614,7 +21614,8 @@
         "changed_title": "Aktualisierung von {{source}} ist angehalten. Bitte den Agenten, die Seite erneut anzuwenden.",
         "off_failed": "Aktualisierung von {{source}} wurde nach einem Fehler ausgeschaltet",
         "off_failed_updated": "Aktualisierung von {{source}} wurde nach einem Fehler ausgeschaltet · aktualisiert {{ago}}",
-        "not_recording": "Aktualisierungen sind pausiert: Crew zeichnet gerade keine Seitendaten auf."
+        "not_recording": "Aktualisierungen sind pausiert: Crew zeichnet gerade keine Seitendaten auf.",
+        "bot_paused": "Aktualisierungen sind pausiert, solange dieser Bot pausiert ist."
       }
     },
     "tasksCapacityCard": {
