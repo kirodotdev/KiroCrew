@@ -742,6 +742,7 @@ async def _cron_single_failure(
     _hand_over_streak: bool,
     *,
     _auth_expiry: bool = False,
+    _lost_network: bool = False,
     _rerun_exc: Exception | None = None,
 ) -> None:
     """Alert a failed cron agent run, or suppress a duplicate, and charge it.
@@ -751,7 +752,8 @@ async def _cron_single_failure(
     Every await precedes the charge, so a cancellation mid-alert counts nothing.
     ``_auth_expiry`` (see ``_cron_auth_expiry``) is passed on to the charge, so
     the failure counts like any other but never auto-pauses the job, and to the
-    alert threshold, which then reads ``alert_after_failures`` alone.
+    alert threshold, which then reads ``alert_after_failures`` alone. Its alert waits on
+    the person, unless the link dropped (``_lost_network``), which returns by itself.
     ``_rerun_exc`` is the error the handler's one retry ended with, when it
     retried the turn after a reset and that failed too. The alert then opens with
     how the retry ended, whatever *exc*, the error that caused the retry, says.
@@ -863,6 +865,7 @@ async def _cron_single_failure(
     # driving auto-pause never reached, and a hand-over run must not hide that
     # it is about to pause the job.
     _charges = _job_owns_failure and not _gate_counted
+    _waits = _auth_expiry and not _lost_network
     streak = _streak_after_charge(job, _charges, _hand_over_streak)
     if not _failure_alert_due(job, streak, auth_expiry=_auth_expiry):
         # A held alert is still a failed run: charge it, as the dup branch does.
@@ -885,7 +888,7 @@ async def _cron_single_failure(
                     title,
                     f"Error: Job failed (alert held until failure {limit}):\n{exc_detail}",
                     {"job_id": job.id, "failure_hash": fh},
-                    waits=_auth_expiry,
+                    waits=_waits,
                 )
         except Exception:
             logger.debug("Dashboard notify failed in cron failure hold path", exc_info=True)
@@ -962,10 +965,10 @@ async def _cron_single_failure(
                 meta={
                     "job_id": job.id,
                     "failure_hash": fh,
-                    **({JOB_WAITS_FIELD: JOB_WAITS_RUN} if _auth_expiry else {}),
+                    **({JOB_WAITS_FIELD: JOB_WAITS_RUN} if _waits else {}),
                 },
                 # Every run fails the same way until the person signs in again.
-                waits_on_person=_auth_expiry,
+                waits_on_person=_waits,
             )
     except Exception:
         logger.debug("Dashboard notify failed in cron failure alert path", exc_info=True)

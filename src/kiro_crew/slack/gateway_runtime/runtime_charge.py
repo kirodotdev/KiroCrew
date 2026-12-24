@@ -173,20 +173,38 @@ def _record_delivered_success(job: CronJob, tally: _GateTally, stopped: str) -> 
     job.record_success()
 
 
+def _cron_lost_network(exc: BaseException) -> bool:
+    """Whether a cron agent run ended because the link dropped under a running agent.
+
+    The typed ``connection_failure`` tag only. The network comes back without the owner,
+    so an alert for it does not wait on them. ``model_list_unavailable`` is left out: an
+    agent started offline gives it, but so does a sign-in the service refuses every time.
+    """
+    return isinstance(exc, AcpError) and exc.connection_failure is True
+
+
 def _cron_auth_expiry(job: CronJob, exc: BaseException) -> bool:
-    """Whether a failed cron run failed only for a reason a person clears outside the job.
+    """Whether a failed cron run failed only for a reason that clears outside the job.
 
     Typed data only, never the error's text: the harness needs a new sign-in
     (``acp_error_needs_sign_in``: it reported itself signed out, the ACP layer tagged a
     session-expiry answer for the sign-in card, or the error's AWS code is an expired
-    token), or an update removed the install this gateway runs from
+    token), an update removed the install this gateway runs from
     (``AcpInstallRemoved``'s ``install_removed`` tag), which the restart its error asks
-    for clears. Agent jobs only: a command or script job never runs the ACP turn those
-    verdicts come from, and its own launch checks the interpreter (``cron_exec``).
+    for clears, the link dropped (:func:`_cron_lost_network`), or the model list did not
+    load (``model_list_unavailable``): the agent was started offline, or the service
+    refuses the sign-in, and neither is the job's fault. Agent jobs only: a command or
+    script job never runs the ACP turn those verdicts come from, and its own launch
+    checks the interpreter (``cron_exec``).
     """
     if job.command or job.script:
         return False
-    return acp_error_needs_sign_in(exc) or getattr(exc, "install_removed", False) is True
+    return (
+        acp_error_needs_sign_in(exc)
+        or getattr(exc, "install_removed", False) is True
+        or _cron_lost_network(exc)
+        or (isinstance(exc, AcpError) and exc.model_list_unavailable)
+    )
 
 
 def _cron_failure_attribution(job: CronJob, _run_provider: object | None) -> tuple[bool, bool]:

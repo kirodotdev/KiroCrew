@@ -288,6 +288,9 @@ class AcpError(Exception):
         # waits longer for it and rewinds the failed prompt. ``None`` means unclassified.
         self.throttle: bool | None = None
         self.server_error: bool | None = None  # a TRANSIENT provider 5xx, same rules
+        # The engine could not load its model list, so the turn never started: what an
+        # agent started offline answers (``acp/model_registry_errors.py``).
+        self.model_list_unavailable: bool = False
         self.user_rate_limit: bool = False  # a throttle on Kiro's per-user limit (every model)
         self.model_unavailable: bool = False  # TRANSIENT capacity/rollout refusal: offer the picker
         # Set by :func:`_raise_acp_error` when the frame's ``data`` names
@@ -1451,6 +1454,9 @@ def _raise_acp_error(
     err.connection_failure = bool(err.transient) and _frame_kind == PROVIDER_ERROR_CONNECTION
     err.throttle = bool(err.transient) and _frame_kind == PROVIDER_ERROR_THROTTLE
     err.server_error = bool(err.transient) and _frame_kind == PROVIDER_ERROR_HTTP_5XX
+    err.model_list_unavailable = isinstance(error, dict) and is_model_registry_unavailable(
+        error.get("data")
+    )
     verdict = classify_provider_error(raw_data)
     err.auth_error_code = verdict.matched if verdict.kind == PROVIDER_ERROR_AUTH else ""
     # Tag deterministic STRUCTURAL rejections so self-driving callers stop resending
