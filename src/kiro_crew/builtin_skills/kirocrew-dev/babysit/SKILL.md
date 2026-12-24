@@ -303,9 +303,9 @@ only the provider facts above; it does not satisfy this comment-aware contract.
 ## Durable work state
 
 Record the workstream's goal, phase and concrete `next` with
-`session_ledger_record`, and resume with `session_ledger_read`. Its `[work ledger]`
-snapshot is re-injected after a compaction and into each cycle, and it outranks
-your recollection of earlier cycles. The stall key below is a separate file.
+`session_ledger_record`, and resume with `session_ledger_read`. Its `[session ledger]`
+snapshot is re-injected after a compaction and into each cycle, and each field
+says when it was last written. The stall key below is a separate file.
 
 ## Stall tripwire
 

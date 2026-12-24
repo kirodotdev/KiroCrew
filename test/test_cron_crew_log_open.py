@@ -10,6 +10,7 @@ the job tab's name (``cron-<id>``): what a dashboard turn in that tab records, a
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -65,7 +66,9 @@ def _record_then_snapshot(session_key: str, session_id: str) -> str:
         event_kind="phase",
     )
     assert_drained()
-    return sl.render_snapshot(sl.ledger_key(session_key))
+    snapshot = sl.render_snapshot(sl.ledger_key(session_key))
+    # Each field ends with when it was written; the value before it is what is pinned.
+    return re.sub(r" \(written [^)]*\)$", "", snapshot, flags=re.MULTILINE)
 
 
 def _orchestrator() -> Any:

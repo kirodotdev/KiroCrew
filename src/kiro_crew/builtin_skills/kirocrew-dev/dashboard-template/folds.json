@@ -720,6 +720,11 @@
           "name": "tried",
           "type": "array",
           "optional": false
+        },
+        {
+          "name": "written_at",
+          "type": "object",
+          "optional": false
         }
       ]
     },
