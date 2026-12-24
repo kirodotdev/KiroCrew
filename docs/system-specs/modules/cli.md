@@ -3679,7 +3679,8 @@ pins the contract.
 
 - **Linux** (`current_platform() == SYSTEMD`):
   - Unit file: `/etc/systemd/system/kirocrew.service` (root-owned).
-  - Install: `sudo install` writes the unit, then `sudo systemctl
+  - Install: `sudo install` writes the unit, reading it from a pipe
+    (`/dev/stdin`), never from a path the user can write, then `sudo systemctl
     daemon-reload && sudo systemctl enable --now kirocrew.service`, then
     `sudo loginctl enable-linger <uid>` unless a case below skips it.
     First, before any `sudo`, `install()` refuses a host that systemd did
@@ -3726,7 +3727,9 @@ pins the contract.
     version bin dirs found on it, and the system dirs (`service_path()`).
     An installer entry that is not absolute (`.`, `node_modules/.bin`), or
     that has a control character, is left out, as the cutover's `PATH` leaves
-    it out (`inheritable_path_entry()`).
+    it out (`inheritable_path_entry()`). So is an entry inside an AppImage
+    mount, as written or resolved (`config.paths._in_ephemeral_tree`), which
+    goes away when the app exits.
     Under `sudo`, whose `secure_path` names no nvm dir, entries under root's
     home are dropped and the `SUDO_USER` account's nvm Node is read from its
     passwd home instead: `~/.nvm`, then `~/.config/nvm`, the version
@@ -4284,7 +4287,13 @@ the console script beside the running interpreter — the install performing the
 shared and any other install may repoint it later; a service persisting it would
 silently start that other install on its next restart. A script in a linked git
 worktree or an AppImage mount is skipped, since either is reaped from under a
-persisted path; PATH and then `sys.argv[0]` remain the fallbacks.
+persisted path; PATH and then `sys.argv[0]` remain the fallbacks. A PATH match
+inside an AppImage mount, as written or resolved, is skipped too, and the next
+match on PATH is tried. When only `sys.argv[0]` is left and it
+is inside such a mount, the resolver still returns it, and the Linux
+`service install` refuses before any `sudo`: the mount goes away when the app
+exits, so the unit could not start, and another account could recreate the
+folder.
 The macOS missing-launcher repair uses that override or the console script beside
 the running interpreter, with the same stable-link rewrite for the latter; it
 never consults PATH.
