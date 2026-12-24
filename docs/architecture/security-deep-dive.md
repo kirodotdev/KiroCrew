@@ -884,8 +884,9 @@ MIME) is read joined when its lines are 16 to 128 characters wide, all of one wi
 (a multiple of four characters for base64, of two for hex), one line break apart,
 with a shorter last line allowed, and a first line that decodes as text; a block
 whose joined decode holds a credential is masked as one. A wrap of another width, or
-lines indented or quoted, or a block past 256 KiB of wrapped text in one read, are
-still read one line at a time. A stream holds such a
+lines indented or quoted, are still read one line at a time; a block past 256 KiB of
+wrapped text in one read is masked unread, as a text run past that budget is. A stream
+holds such a
 block up to 4 KiB; a longer one is masked whatever it holds, with up to one
 placeholder per chunk, but a part of it after a line that does not decode as text
 streams as written.

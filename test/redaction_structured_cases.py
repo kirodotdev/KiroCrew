@@ -947,6 +947,8 @@ def _wrapped_secret_cases(T: str) -> list[tuple[str, str, str, list[str]]]:
     # 114 bytes: two full 76-character lines, no padding, so a word under them looks
     # like a shorter last line.
     exact = base64.b64encode(WRAPPED_PLAIN.encode() + b"!" * 15).decode()
+    # A last line of 60 characters that ends in a byte that is not UTF-8.
+    latin = base64.b64encode(WRAPPED_PLAIN[:-1].encode() + b" caf\xe9\n").decode()
     rule = ["encoded_credential"]
     return [
         (f"encoded.wrapped_{name}", f"{lead}\n{body}\n{rest}", f"{lead}\n{T}\n{rest}", rule)
@@ -957,7 +959,7 @@ def _wrapped_secret_cases(T: str) -> list[tuple[str, str, str, list[str]]]:
             ("hex_60", "$ cmd", wrapped(hexed, 60), "$ next"),
             # What is printed around the block is no part of it.
             ("b64_over_exit_status", "$ cmd", wrapped(exact, 76), "0\n$ next"),
-            ("b64_over_a_short_word", "$ cmd", wrapped(exact, 76), "done\n$ next"),
+            ("b64_latin1_tail", "$ cmd", wrapped(latin, 76), "$ next"),
             ("b64_over_ok", "$ cmd", wrapped(exact, 76), "OK\n$ next"),
             ("b64_under_equal_divider", "-" * 76, wrapped(b64, 76), "$ next"),
             ("b64_over_a_word", "$ cmd", wrapped(exact, 76), "BuildFinishedSuccessfully\n"),

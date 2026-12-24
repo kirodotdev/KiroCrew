@@ -986,7 +986,7 @@ def test_the_line_under_a_withheld_wrapped_block_keeps_its_first_word(entry: str
     for size in (1, 50, 997):
         out = _fed(entry, _pieces(f"$ cmd\n{full}\nnext_cmd args\n", size))
         assert out.endswith("]\nnext_cmd args\n"), size
-        assert _fed(entry, _pieces(f"$ cmd\n{full}\ndone\n", size)).endswith("]\ndone\n"), size
+        assert _fed(entry, _pieces(f"$ cmd\n{full}\nOK\n", size)).endswith("]\nOK\n"), size
         assert not any(line in out for line in full.split("\n")), size
 
 

@@ -319,23 +319,17 @@ def _block(
         yield starts, end, lines, is_open
 
 
-def _own_last_line(lines: list[str], decode: Callable[[str], str | None], pad: bool) -> bool:
-    """Whether a block's shorter last line ends its encoding: a whole number of bytes
-    that read on as text after the line above. A word under the block (``done``, an exit
-    status) is not: it decodes to bytes that are no text. Unsure reads as the block's own."""
-    last = lines[-1]
-    spare = len(last) % 4 if pad else len(last) % 2
-    if spare == 1:
-        return False
-    if spare:
-        # A tool writes the unused bits of a last partial quantum as zero; ``OK`` has some set.
-        at = _ALPHABET.index(last[-1])
-        if (at - 2 * (at > 63)) & (15 if spare == 2 else 3):
-            return False
-    above, both = decode(lines[-2]), decode(lines[-2] + last)
-    if above is None or both is None:
-        return True
-    return "\ufffd" not in both[max(0, len(above) - 1) :]
+def _own_last_line(last: str, pad: bool) -> bool:
+    """Whether a block's shorter last line can end its encoding. An encoder writes whole
+    bytes and leaves the unused bits of a last partial quantum zero; a word under the
+    block (``OK``, an exit status) mostly does not. Only its shape is read, never what it
+    decodes to: a line that can end the encoding is the block's own, so a hit leaves out
+    no part of an encoding, and a four-character word under a block is masked with it."""
+    spare = len(last) % (4 if pad else 2)
+    if spare < 2:
+        return spare == 0
+    at = _ALPHABET.index(last[-1])
+    return not (at - 2 * (at > 63)) & (15 if spare == 2 else 3)
 
 
 def _read_blocks(
@@ -376,7 +370,7 @@ def _read_blocks(
     def block_end() -> int:
         """Where a hit on the block ends: before a shorter last line that is a word
         printed under the block, not the end of its encoding (:func:`_own_last_line`)."""
-        if len(lines) < 2 or len(lines[-1]) == width or _own_last_line(lines, decode, pad):
+        if len(lines) < 2 or len(lines[-1]) == width or _own_last_line(lines[-1], pad):
             return stop
         return starts[-2] + width
 
@@ -451,10 +445,7 @@ def _read_blocks(
         if len(lines) < 2:
             continue
         if budget <= 0:
-            # No decode is left for a joined read: each line is read as a run, as before
-            # (withheld there when it is text and that pass has no decode left either).
-            # shortcut: lines under the run floor then pass unread; charge both passes
-            # to one budget if a wrap that narrow shows up past 256 KiB.
+            hit(start, stop)  # text no decode is left to read: withheld, as a run is
             continue
         full = len(lines) - (len(lines[-1]) < width)
         joined = "".join(lines)
@@ -516,13 +507,13 @@ def detect_encoded(
         decoded = _decoded(run)
         if decoded is not None and holds_secret(decoded, depth + 1):
             hits.append(Hit(start, stop, row.id, row.tier, "encoded", "fixed_format"))
-    # Wrapped blocks spend a budget of their own, so a run is read as far as it was.
+    # Wrapped blocks spend budgets of their own, one for each encoding, so a run is read
+    # as far as it was and a block of one encoding takes no decode from the other's.
     wrapped = "\n" in text or (not final and text.endswith("\r"))
     reads = (row, final, depth, holds_secret, origin)
-    spare = DECODE_BUDGET
     if wrapped:
         blocks = list(_blocks(text, _SPLIT, _ALPHABET, 4, final))
-        spare = _read_blocks(text, blocks, _text_head, _decoded, True, reads, hits, opens, spare)
+        _read_blocks(text, blocks, _text_head, _decoded, True, reads, hits, opens, DECODE_BUDGET)
     # Hex digits are base64 characters too, but a hex run reads as base64 noise: its own read.
     for start, run in _runs(text, _HEX_SPLIT, row.min_length):
         end = start + len(run)
@@ -540,7 +531,9 @@ def detect_encoded(
             hits.append(Hit(start, end, row.id, row.tier, "encoded", "fixed_format"))
     if wrapped:
         blocks = list(_blocks(text, _HEX_SPLIT, "0123456789abcdefABCDEF", 2, final))
-        _read_blocks(text, blocks, _hex_text_head, _hex_decoded, False, reads, hits, opens, spare)
+        _read_blocks(
+            text, blocks, _hex_text_head, _hex_decoded, False, reads, hits, opens, DECODE_BUDGET
+        )
     if "%" not in text:
         return hits, opens
     for start, run in _runs(text, _PERCENT_SPLIT, row.min_length):
