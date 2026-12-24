@@ -434,6 +434,7 @@ _ENDS = {  # every way an app's execute can end once its agent passed the check:
     "not-admitted": 429,
     "replayed": 202,
     "sink-down": 200,
+    "agent-refused": 403,
     "attach-fails": OSError,
     "admission-raises": RuntimeError,
     "cancelled": asyncio.CancelledError,
@@ -517,6 +518,7 @@ async def test_an_app_that_names_no_agent_is_served_as_before(
 async def test_a_caller_with_no_app_claim_names_any_agent(
     tmp_path, app_agents, handler, match_info, body, method, internal
 ):
+    """The owner's dashboard holds an empty claim; an internal caller acting as the person holds none."""
     req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": "x"}, app="")
     if internal:
         del req["app"]
@@ -528,6 +530,7 @@ async def test_a_caller_with_no_app_claim_names_any_agent(
 
 @pytest.mark.asyncio
 async def test_task_run_from_an_app_session_starts_as_before(tmp_path, app_agents):
+    """``task_run`` posts no agent, so a derived app claim on its call refuses nothing."""
     req, runner = _app_route_request(tmp_path, {}, dict(_TASK_RUN_BODY))
     req["internal_auth"] = True
     resp = await api_taskrunner_start(req)
