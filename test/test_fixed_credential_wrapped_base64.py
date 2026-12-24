@@ -102,6 +102,8 @@ def test_other_wraps_and_the_text_around_a_block() -> None:
     for text in (
         _wrapped(padded, 73),  # the wrap cut in front of the padding
         _wrapped(padded, 439),  # the wrap cut the padding in two
+        _wrapped(padded, 1),  # one character a line: each `=` alone on its line
+        f"{_wrapped(_run(_note(56)), 79)}\n{'z' * 57}",  # two lines, then one as long as the last
         f"{'x' * 81}\n{block}",  # a wider line above that the block does not decode with
         _wrapped(_run(_note(312)), 60),  # `base64 -w 60`: 45 bytes a line
         _wrapped(run, 50),  # `fold -w 50`: a width that is not a multiple of 4

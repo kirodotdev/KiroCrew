@@ -607,7 +607,8 @@ def _wrapped_b64_blocks(text: str) -> Iterator[list[str]]:
     or CRLF apart, all of one width, then at most one shorter last line, which
     alone may be padded. The first and the last line may be wider: text glued in
     front of a block or behind it is part of its run. A last line also opens the
-    next block, so a line sits in at most two blocks and the scan stays linear.
+    next block. A short second line can also end a two-line candidate; checking
+    that pair once before extending it keeps the scan linear.
     """
     block: list[str] = []
     end = 0
@@ -617,11 +618,20 @@ def _wrapped_b64_blocks(text: str) -> Iterator[list[str]]:
             bool(block)
             and text[end : match.start()] in ("\n", "\r\n")
             # Padding ends a block, unless the wrap cut it in two: `...=`, then `=`.
-            and (not block[-1].endswith("=") or (line == "=" and block[-1][-2:-1] not in ("", "=")))
+            and (
+                not block[-1].endswith("=")
+                or (
+                    line == "="
+                    and not block[-1].endswith("==")
+                    and not (block[-1] == "=" and len(block) > 1 and block[-2].endswith("="))
+                )
+            )
         )
         end = match.end()
         fits = adjacent and len(line) <= len(block[-1])
         if adjacent and (len(block) == 1 or len(block[-1]) == len(block[1])):
+            if len(block) == 2 and len(block[1]) < len(block[0]):
+                yield block.copy()
             # Every line so far is full width, so the block goes on: a line no wider
             # joins it, and a wider one ends it as its last line with text behind.
             if fits:
