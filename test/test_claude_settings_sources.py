@@ -16,6 +16,7 @@ import pytest
 from conftest import requires_symlinks
 from kiro_crew.acp.claude_settings_sources import (
     family_entry_covers,
+    claude_config_dir,
     listed_model_ids,
     other_sources_define_available_models,
     read_claude_settings_bytes,
@@ -367,7 +368,7 @@ def test_an_entry_adds_no_model_with_another_window_marker(tmp_path):
     assert _covered(tmp_path, settings) == []
 
 
-def _listed(tmp_path: Path, user: object) -> tuple[list[str], str]:
+def _listed(tmp_path: Path, user: object) -> tuple[dict[str, str], str]:
     config = _write(tmp_path / "user" / "settings.json", user).parent
     return listed_model_ids(config_dir=config, managed_dir=_managed(tmp_path))
 
@@ -377,8 +378,9 @@ def test_listed_ids_are_the_versioned_entries_in_list_order(tmp_path):
     entries = ["opus", "opus[1m]", "claude-sonnet-5", "claude-opus-4-8", "claude-3-5-haiku", 7]
     overrides = {"claude-opus-4-8": "global.claude-opus-4-8[1m]", "claude-sonnet-5": ""}
     listed = _listed(tmp_path, {"availableModels": entries, "modelOverrides": overrides})
-    ids = ["claude-sonnet-5", "global.claude-opus-4-8[1m]", "claude-3-5-haiku"]
-    assert listed == (ids, "user")
+    ids = {entry: entry for entry in ("claude-sonnet-5", "claude-opus-4-8", "claude-3-5-haiku")}
+    assert listed == ({**ids, "claude-opus-4-8": "global.claude-opus-4-8[1m]"}, "user")
+    assert list(listed[0]) == list(ids)
 
 
 def test_a_managed_list_replaces_the_users(tmp_path):
@@ -388,7 +390,7 @@ def test_a_managed_list_replaces_the_users(tmp_path):
         {"availableModels": ["claude-opus-4-8"], "modelOverrides": {"claude-opus-4-8": "policy"}},
     )
     user = {"availableModels": ["claude-opus-5"], "modelOverrides": {"claude-opus-4-8": "user"}}
-    assert _listed(tmp_path, user) == (["policy"], "managed")
+    assert _listed(tmp_path, user) == ({"claude-opus-4-8": "policy"}, "managed")
 
 
 @pytest.mark.parametrize(
@@ -408,4 +410,12 @@ def test_no_readable_list_names_no_model_and_no_tier(tmp_path, raw):
     if raw is not None:
         (user / "settings.json").write_text(raw, encoding="utf-8")
     found = listed_model_ids(config_dir=user, managed_dir=_managed(tmp_path))
-    assert found == ([], "")
+    assert found == ({}, "")
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_launchs_own_variables_name_its_config_directory(tmp_path, monkeypatch, windows):
+    monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", windows)
+    home = {"USERPROFILE" if windows else "HOME": str(tmp_path / "home")}
+    assert claude_config_dir(home) == tmp_path / "home" / ".claude"
+    assert claude_config_dir({**home, "CLAUDE_CONFIG_DIR": str(tmp_path)}) == tmp_path

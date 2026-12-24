@@ -168,6 +168,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # The chat notice when the exclusion runs a requested ``auto`` in
         # ``default`` (_exclude_foreign_local_settings); "" otherwise.
         self.claude_mode_pinned_notice = ""
+        # The user's config directory the process reads, recorded by the launch; None
+        # until then, when the gateway's own is read.
+        self._claude_config_dir: Path | None = None
         # Set at a start's first model refusal (_retry_after_model_substitution).
         self._listed_models: _client_claude_session_reissue.ListedModels | None = None
         # Why this session's MCP array is withheld and what the person can do,

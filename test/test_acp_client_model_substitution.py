@@ -14,10 +14,13 @@ import kiro_crew.acp.client as acp_client
 from kiro_crew.acp.client import (
     AcpClient,
     AcpError,
+    ClaudeAcpClient,
     _is_model_substitution_advisory,
     _substitute_model_from_advisory,
 )
 from kiro_crew.acp.client_claude_session_reissue import ListedModels
+from kiro_crew.acp.harness import claude as claude_harness
+from kiro_crew.acp.harness import harness_for
 from kiro_crew.acp.no_model_provider import AcpModelListRefused
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
@@ -602,13 +605,14 @@ class TestSubstitutionFollow:
         assert seeded == [None, self._OTHER]
 
     async def _start_with_list(
-        self, tmp_path, monkeypatch, user, starts_on, project=None, seed="", pin=""
+        self, tmp_path, monkeypatch, user, starts_on, project=None, seed="", pin="", own=None
     ):
         """One start with *user* as the user's settings; only *starts_on* is served."""
         client = self._warm_pinned_client(tmp_path, monkeypatch, [])
         if seed:
             client._model = client._adopted_substitute_model = seed
         client._model = pin or client._model
+        client._claude_config_dir = own
         (tmp_path / "claude-empty-tiers" / "settings.json").write_text(json.dumps(user))
         (tmp_path / ".claude" / "settings.json").write_text(json.dumps(project or {}))
         settings = tmp_path / ".claude" / "settings.local.json"
@@ -664,6 +668,98 @@ class TestSubstitutionFollow:
         user = {"availableModels": [self._PIN]}
         seeded, notice = await self._start_with_list(tmp_path, monkeypatch, user, self._PIN)
         assert (seeded[-1], notice) == (self._PIN, "")
+
+    @pytest.mark.asyncio
+    async def test_no_notice_when_the_list_maps_the_chats_own_model(self, tmp_path, monkeypatch):
+        mapped = "global.anthropic.claude-opus-4-8[1m]"
+        user = {
+            "availableModels": ["claude-opus-4-8"],
+            "modelOverrides": {"claude-opus-4-8": mapped},
+        }
+        started = await self._start_with_list(
+            tmp_path, monkeypatch, user, mapped, pin="claude-opus-4-8"
+        )
+        assert started == ([None, "claude-opus-5-5", mapped], "")
+
+    @pytest.mark.asyncio
+    async def test_the_list_is_the_launched_processs_own(self, tmp_path, monkeypatch):
+        """Neither the list nor the seed reads the gateway's directory."""
+        own = tmp_path / "own"
+        own.mkdir()
+        (own / "settings.json").write_text(json.dumps({"availableModels": ["claude-opus-4-8"]}))
+        gateway = {
+            "availableModels": ["claude-opus-5"],
+            "modelOverrides": {"claude-opus-5-5": "routed"},
+        }
+        seeded, _ = await self._start_with_list(
+            tmp_path, monkeypatch, gateway, "claude-opus-4-8", own=own
+        )
+        assert seeded == [None, "claude-opus-5-5", "claude-opus-4-8"]
+        seed = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
+        assert "availableModels" not in seed
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("variable", ["CLAUDE_CONFIG_DIR", "HOME"])
+    @pytest.mark.parametrize("shared", [False, True], ids=["per-chat", "shared"])
+    async def test_a_launch_records_the_directory_its_process_reads(
+        self, tmp_path, monkeypatch, shared, variable
+    ):
+        async def argv():
+            return ["node", "adapter.js"]
+
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", False)
+        monkeypatch.setattr(claude_harness, "_resolve_claude_argv", argv)
+        monkeypatch.setattr(claude_harness, "_name_claude_code", lambda *a: False)
+        monkeypatch.setattr(
+            claude_harness, "_claude_adapter_installed_version", lambda argv: "0.94.0"
+        )
+        env = {variable: str(tmp_path / "own")}
+        if shared:
+            harness = harness_for(ACP_BACKEND_CLAUDE)
+            harness.apply_spawn_env(dict(env))
+            state = await harness.prepare_session(
+                work_dir=tmp_path,
+                agent=None,
+                model="",
+                session_key="",
+                channel_id="",
+                memory_mode="",
+            )
+        else:
+            state = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE, extra_env=env)
+            ctx = SimpleNamespace(session=state, work_dir=tmp_path)
+            await claude_harness.ClaudeLaunch().resolve_spawn(ctx)
+        own = tmp_path / "own"
+        assert state._claude_config_dir == (own / ".claude" if variable == "HOME" else own)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("shared", [False, True], ids=["per-chat", "shared"])
+    async def test_a_listed_model_is_not_sent_once_its_time_ran_out(
+        self, tmp_path, monkeypatch, shared
+    ):
+        """The re-seed used up the time: the model counts as untried."""
+        user = {"availableModels": ["claude-opus-4-8"]}
+        write = ClaudeAcpClient._write_claude_local_settings
+
+        def slow(client):
+            write(client)
+            if client._model == "claude-opus-4-8":
+                client._listed_models.deadline = 0.0
+
+        monkeypatch.setattr(ClaudeAcpClient, "_write_claude_local_settings", slow)
+        if shared:
+            (tmp_path / "claude-empty-tiers" / "settings.json").write_text(json.dumps(user))
+            state = self._warm_pinned_client(tmp_path, monkeypatch, [])
+            harness = harness_for(ACP_BACKEND_CLAUDE)
+            assert await harness.adopt_substituted_model(state, "claude-opus-5-5")
+            with pytest.raises(AcpModelListRefused, match="ran out of time"):
+                await harness.adopt_substituted_model(state, "claude-opus-5-5")
+            assert state._listed_models.named == {"claude-opus-5-5"}
+        else:
+            seeded, error = await self._start_with_list(tmp_path, monkeypatch, user, "none")
+            assert seeded == [None, "claude-opus-5-5"]
+            assert "ran out of time" in error
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -729,7 +825,7 @@ class TestSubstitutionFollow:
         from kiro_crew.acp import client_claude_session_reissue as reissue
 
         read = []
-        monkeypatch.setattr(reissue, "listed_model_ids", lambda *a: read.append(a) or ([], ""))
+        monkeypatch.setattr(reissue, "listed_model_ids", lambda **k: read.append(k) or ({}, ""))
         seeded, notice = await self._start_with_list(tmp_path, monkeypatch, {}, starts_on)
         assert (seeded[-1], read, notice) == (starts_on, [], "")
 

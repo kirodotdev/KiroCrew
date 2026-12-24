@@ -41,15 +41,19 @@ CLAUDE_SETTINGS_MAX_BYTES = 1 << 20
 _GLOBAL_CONFIG_MAX_BYTES = 16 << 20
 
 
-def claude_config_dir() -> Path | None:
+def claude_config_dir(env: Mapping[str, str] | None = None) -> Path | None:
     """The user's Claude config directory, or None when no home directory resolves.
 
     The resolution the ``claude`` CLI itself makes (``CLAUDE_CONFIG_DIR``, else
     ``~/.claude``), read in the gateway because the child inherits its environment.
+    A launch with variables of its own passes the child's whole *env*.
     """
-    override = os.environ.get("CLAUDE_CONFIG_DIR")
+    override = (os.environ if env is None else env).get("CLAUDE_CONFIG_DIR")
     if override:
         return Path(override)
+    home = env.get("USERPROFILE" if platform_compat.IS_WINDOWS else "HOME") if env else None
+    if home:
+        return Path(home) / ".claude"
     try:
         return Path.home() / ".claude"
     except RuntimeError:
@@ -730,9 +734,9 @@ def listed_model_ids(
     *,
     config_dir: Path | None = None,
     managed_dir: Path | None = None,
-) -> tuple[list[str], str]:
-    """The model ids the user's enforced ``availableModels`` names by version, and whose list
-    it is: ``"user"`` or ``"managed"``.
+) -> tuple[dict[str, str], str]:
+    """The model id for each version the user's enforced ``availableModels`` names, by its
+    entry, and whose list it is: ``"user"`` or ``"managed"``.
 
     A managed list replaces the user's, as in Claude Code. The project's list is not
     read: a cloned repository controls it. An alias (``opus``) is left out, since Claude
@@ -741,7 +745,7 @@ def listed_model_ids(
     entry's picker row: under any other spelling the adapter matches the alias's row and
     asks for the alias. They keep the list's own order.
 
-    ``([], "")`` when no readable file holds a list. Blocking; never raises.
+    ``({}, "")`` when no readable file holds a list. Blocking; never raises.
     """
     user_dir = config_dir or claude_config_dir()
     managed = managed_dir or platform_compat.claude_code_managed_settings_dir()
@@ -763,5 +767,5 @@ def listed_model_ids(
         if tier_entries is not None:
             entries, source = tier_entries, tier
     versioned = [e for e in entries if any(ch.isdigit() for ch in _split_window_marker(e)[0])]
-    ids = (overrides.get(entry) or entry for entry in versioned)
-    return list(dict.fromkeys(i for i in ids if isinstance(i, str))), source
+    ids = {entry: overrides.get(entry) or entry for entry in versioned}
+    return {entry: i for entry, i in ids.items() if isinstance(i, str)}, source

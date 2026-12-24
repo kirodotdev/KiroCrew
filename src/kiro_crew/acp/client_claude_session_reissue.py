@@ -13,7 +13,7 @@ keeps every patch seam whole. Each function whose first parameter is ``self`` is
 Instance fields written: ``_last_substitution_model``, ``_listed_models``,
 ``_model``, ``_resolved_model_id``, ``_session_mcp_cache``.
 
-Instance fields read: ``_agent_version``, ``_launch_mcp_servers``.
+Instance fields read: ``_agent_version``, ``_claude_config_dir``, ``_launch_mcp_servers``.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ if TYPE_CHECKING:
 class ListedModels:
     """One start's walk through the user's enforced model list, from its first refusal."""
 
-    #: The model the chat asked for; ``""`` when it named none.
+    #: The model the chat asked for, as the id the list gives it; ``""`` when it named none.
     asked: str
     #: Models this start already sent, which are not named again.
     named: set[str] = field(default_factory=set)
@@ -60,6 +60,13 @@ class ListedModels:
     picked: str = ""
     #: No listed model is named past this.
     deadline: float = field(default_factory=lambda: time.monotonic() + _INIT_TIMEOUT)
+
+    def about_to_send(self, model: str) -> None:
+        """Count *model* as sent, or raise when it is a listed one and its time ran out."""
+        if self.left is not None and time.monotonic() >= self.deadline:
+            self.left.insert(0, model)
+            raise AcpModelListRefused(self.refusal())
+        self.named.add(model)
 
     def shown_list(self) -> str:
         """The list for a message. No file: a managed list can span several."""
@@ -154,8 +161,11 @@ async def _next_listed_model(self: ClaudeAcpClient) -> str:
     if walk is None:
         return ""
     if walk.left is None:
-        ids, walk.tier = await asyncio.to_thread(listed_model_ids)
-        walk.left = [m for m in ids if m not in walk.named]
+        ids, walk.tier = await asyncio.to_thread(
+            listed_model_ids, config_dir=self._claude_config_dir
+        )
+        walk.asked = ids.get(walk.asked, walk.asked)
+        walk.left = [m for m in dict.fromkeys(ids.values()) if m not in walk.named]
     if not walk.left or time.monotonic() >= walk.deadline:
         return ""
     walk.picked = walk.left.pop(0)
@@ -232,7 +242,7 @@ async def _reissue_naming_model(
     self._guard_unresolved_mcp_refs(new_params.get("mcpServers") if launched is None else launched)
     self._last_substitution_model = None
     if self._listed_models is not None:
-        self._listed_models.named.add(model)
+        self._listed_models.about_to_send(model)
     retry_id = await self._send_request(METHOD_SESSION_NEW, new_params)
     return await self._wait_for_response(
         retry_id,
