@@ -4,10 +4,12 @@
  * Each waiting tool has its own checkbox, unticked at first. The button sends only the
  * ticked ones and is off while none is; the others stay in the banner and can be
  * approved later from the same place. A tool waiting alone has no checkbox and the button
- * names it, unless the app holds an approved tool: one left out keeps its checkbox. Other permissions in the banner are approved as before.
+ * names it only while the app holds no approval of any kind: once it holds one (a Kiro
+ * operation, an api entry, a tool under any sign-in), a tool left out keeps its checkbox,
+ * across a reload too. Other permissions in the banner are approved as before.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -71,8 +73,12 @@ const WRITE = 'atlassian/createJiraIssue'
 const SEARCH = 'notion/search'
 const GRANTS = { atlassian: 'g-atl', notion: 'g-notion' }
 
+// As the gateway sends it: the stored set lists a family only once it holds an entry.
 const calls = (approved: string[], staged: string[], grants: Record<string, string | null> = GRANTS) =>
-  ({ connectionCallsGrant: { approved, staged, grants } })
+  ({
+    connectionCallsGrant: { approved, staged, grants },
+    approvedGrants: { api: [], events: [], ...(approved.length ? { connectionCalls: approved } : {}) },
+  })
 
 async function show(grants: Record<string, unknown>) {
   getApp.mockResolvedValue(installedApp(grants))
@@ -178,6 +184,46 @@ describe('AppDetailPage — choosing Connection tools', () => {
     await screen.findByText('Approved: ListSpaces. The app can use them now.')
     expect(enableApp.mock.calls[0][2]).toMatchObject({ kiroOperations: ['ListSpaces'] })
     expect(enableApp.mock.calls[0][2]).not.toHaveProperty('connectionCalls')
+  })
+
+  it('keeps the checkbox after a reload when the owner approved something else and left the tool out', async () => {
+    await show({ ...calls([], [READ]), kiroOperationsGrant: { approved: [], staged: ['ListSpaces'] } })
+    const after = installedApp({
+      ...calls([], [READ]),
+      kiroOperationsGrant: { approved: ['ListSpaces'], staged: [] },
+      approvedGrants: { api: [], events: [], kiroOperations: ['ListSpaces'] },
+    })
+    getApp.mockResolvedValue(after)
+    fireEvent.click(approve())
+    await screen.findByText('Approved: ListSpaces. The app can use them now.')
+    // A real reload: the page is gone and reads the stored row afresh.
+    cleanup()
+    renderDetail()
+    await screen.findByTestId('app-icon')
+    await waitFor(() => expect(screen.getAllByRole('checkbox')).toEqual([box('Atlassian · getJiraIssue')]))
+    expect(box('Atlassian · getJiraIssue').checked).toBe(false)
+    expect(approve().textContent).toBe('Approve selected tools')
+    expect(approve().disabled).toBe(true)
+    expect(enableApp.mock.calls.some(c => 'connectionCalls' in (c[2] ?? {}))).toBe(false)
+    fireEvent.click(box('Atlassian · getJiraIssue'))
+    fireEvent.click(approve())
+    await waitFor(() => expect(enableApp).toHaveBeenCalledTimes(2))
+    expect(enableApp.mock.calls[1][2]).toMatchObject({ connectionCalls: [READ] })
+  })
+
+  it.each([
+    ['an approved Kiro operation', { kiroOperations: ['ListSpaces'] }],
+    ['an approved api entry', { api: ['GET /api/sessions'] }],
+    ['approved hosts', { hosts: ['api.example.test'] }],
+    ['an approved Slack permission', { slack: ['chat:write'] }],
+    ['a tool approved under an older sign-in', { connectionCalls: [READ] }],
+    ['a tool approved on another Connection that is now signed out', { connectionCalls: [SEARCH] }],
+  ])('keeps the checkbox on a lone waiting tool when the app holds %s', async (_what, held) => {
+    const grants = { atlassian: 'g-atl', notion: null }
+    await show({ ...calls([], [READ], grants), approvedGrants: { api: [], events: [], ...held } })
+    expect(box('Atlassian · getJiraIssue').checked).toBe(false)
+    expect(approve().textContent).toBe('Approve selected tools')
+    expect(approve().disabled).toBe(true)
   })
 
   it('offers no choice while the app is off', async () => {

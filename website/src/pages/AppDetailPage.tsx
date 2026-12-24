@@ -112,7 +112,9 @@ export default function AppDetailPage() {
     stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods, stagedPullRequests, stagedHosts,
     stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedConnectionCalls, stagedHarnessRequirements, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, firstKiroApproval: firstKiroOnly, firstApproval, onlyConnectionCalls,
   } = stagedGrantsOf(app)
-  const toolPicks = useConnectionToolPicks(app?.name || '', app?.connectionCallsGrant, stagedConnectionCalls, onlyConnectionCalls)
+  // Any stored approval, of any family, ends the one-button shortcut for a lone tool.
+  const holdsApproval = Object.values(app?.approvedGrants ?? {}).some(entries => !!entries?.length)
+  const toolPicks = useConnectionToolPicks(app?.name || '', app?.connectionCallsGrant, stagedConnectionCalls, onlyConnectionCalls, holdsApproval)
   // Bot scopes the owner has not approved wait the same way (the Bot card is `AppDetailBotGrants.tsx`).
   const stagedBots = stagedBotScopes(app)
   // The one banner test, which the Library tile and the sidebar marks read too.

@@ -10,8 +10,10 @@ import { StagedCodeList } from './AppDetailGrantBoxes'
  * Every tool starts unticked: nothing Crew trusts says which tools only read. The
  * Connection registry has no such field, and `readOnlyHint` is the vendor's own claim,
  * which Crew never uses to authorize. A single tool waiting alone needs no choice: the
- * button names it. Once a tool of the app is approved, one still waiting keeps its
- * checkbox, so a tool the owner left out is not offered as the banner's main button.
+ * button names it, but only while the app holds no approval of any kind. Once it holds
+ * one (a Kiro operation, an api entry, a tool under any sign-in), a tool still waiting
+ * keeps its checkbox, so one the owner left out is never the banner's main button, after
+ * a reload too.
  * A tick belongs to the sign-in it was made under, so a changed
  * sign-in starts unticked again.
  */
@@ -31,7 +33,7 @@ export type ConnectionToolPicks = {
   listRef: RefObject<HTMLDivElement>
 }
 
-export function useConnectionToolPicks(app: string, grant: ConnectionCallsGrant | undefined, staged: string[], onlyTools: boolean): ConnectionToolPicks {
+export function useConnectionToolPicks(app: string, grant: ConnectionCallsGrant | undefined, staged: string[], onlyTools: boolean, holdsApproval: boolean): ConnectionToolPicks {
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set())
   const listRef = useRef<HTMLDivElement>(null)
   const [refocus, setRefocus] = useState(false)
@@ -43,7 +45,7 @@ export function useConnectionToolPicks(app: string, grant: ConnectionCallsGrant 
     if (!document.activeElement || document.activeElement === document.body) listRef.current?.focus()
   }, [refocus])
   const keyOf = (entry: string) => JSON.stringify([app, grant?.grants?.[connectionSlugOf(entry)], entry])
-  const choose = staged.length > 1 || (staged.length === 1 && (!onlyTools || !!grant?.approved.length))
+  const choose = staged.length > 1 || (staged.length === 1 && (!onlyTools || holdsApproval))
   const picked = choose ? staged.filter(e => ticked.has(keyOf(e))) : staged
   return {
     choose,

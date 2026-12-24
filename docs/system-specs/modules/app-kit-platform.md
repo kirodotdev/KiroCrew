@@ -19285,8 +19285,9 @@ unticked tool stays held and is offered again in the same place
 (`website/src/pages/AppDetailConnectionTools.tsx`). Every checkbox starts unticked, because
 no source Kiro Crew trusts says a tool only reads: `connections/registry.json` has no such
 field, and `readOnlyHint` is the vendor's own claim. A tool waiting alone has no checkbox and
-the button names it, unless the app holds an approved tool: one the owner left out keeps its
-checkbox and is never the main button. Beside other permissions, which are approved together as before, a tool has
+the button names it only while the app's stored approvals (`approvedGrants`) hold no entry
+in any family. Once they hold one (a Kiro operation, an api entry, a tool under any sign-in),
+a tool the owner left out keeps its checkbox and is never the main button, after a reload too. Beside other permissions, which are approved together as before, a tool has
 one. While only Connection tools wait the banner uses the first-approval words
 (`stagedGrantsOf`'s `onlyConnectionCalls`), since a tool left unticked is not new. Turning the app off,
 uninstalling it or an update that drops the tool stops the next call.
