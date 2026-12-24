@@ -19,7 +19,7 @@ import time as _time
 from datetime import datetime
 from pathlib import Path
 
-from kiro_crew.atomic_write import fsync_dir, rename_with_retry
+from kiro_crew.atomic_write import fsync_dir, rename_with_retry, replace_with_retry
 from kiro_crew.config.loader import KiroCrewConfig, config_dir
 from kiro_crew.jsonl_util import RECORD_CAP
 from kiro_crew.messaging.link import canonical_key, is_legacy_slack_key, legacy_key
@@ -136,6 +136,10 @@ def _archive_lines(
     parent (an earlier call may have created it and then failed that sync).
     A write or sync that fails removes the file this call created before it
     raises, so a lasting fault does not leave a copy behind on every retry.
+    A crash leaves no cut segment, which no read of the chat would get past: the
+    text is synced under a staged name, which no reader lists and the hourly sweep
+    removes, and then takes the segment's name in one step. That name is claimed
+    first with an empty file, which readers take for no rows.
     With *retain*, the header carries ``"retain": true`` and the retention sweep
     leaves the file (:func:`_cleanup_old_archives`).
     """
@@ -159,34 +163,39 @@ def _archive_lines(
         fields["retain"] = True
     header = json.dumps(fields) + "\n"
     payload = header + "".join(lines)
-    # Atomic exclusive-create to avoid TOCTOU clobber when two archives land in the same second.
-    for n in itertools.count(first):
-        if n - first > 1000:
-            raise RuntimeError(f"Failed to create archive file after {n - first} attempts")
-        suffix = f"-{n}" if n else ""
-        candidate = adir / f"{safekey}{ARCHIVE_SEGMENT_DELIMITER}{stamp}{suffix}.jsonl"
-        try:
-            handle = open(candidate, "x", encoding="utf-8", opener=owner_only_opener)
-        except FileExistsError:
-            continue
-        break
+    staged = adir / f"{STAGED_ARCHIVE_PREFIX}{os.getpid()}-{secrets.token_hex(8)}"
+    made = [staged]
     try:
-        with handle as f:
+        with open(staged, "x", encoding="utf-8", opener=owner_only_opener) as f:
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())
+        # Atomic exclusive-create to avoid TOCTOU clobber when two archives land in the same second.
+        for n in itertools.count(first):
+            if n - first > 1000:
+                raise RuntimeError(f"Failed to create archive file after {n - first} attempts")
+            suffix = f"-{n}" if n else ""
+            candidate = adir / f"{safekey}{ARCHIVE_SEGMENT_DELIMITER}{stamp}{suffix}.jsonl"
+            try:
+                open(candidate, "x", opener=owner_only_opener).close()
+            except FileExistsError:
+                continue
+            break
+        made.append(candidate)
+        replace_with_retry(staged, candidate)
         fsync_dir(adir)
         fsync_dir(adir.parent)
     except BaseException:
         # A failed archive is reported to the caller, which keeps the rows in the
         # transcript and retries, so this file is not their only copy. Removing it
         # keeps a fault that lasts many retries from leaving one copy per retry.
-        try:
-            os.unlink(candidate)
-        except FileNotFoundError:
-            pass
-        except OSError:
-            logger.warning("Could not remove the unsynced archive %s", candidate, exc_info=True)
+        for path in made:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logger.warning("Could not remove the unsynced archive %s", path, exc_info=True)
         raise
     logger.info(
         "Archived %d lines from session %s to %s (reason=%s)",

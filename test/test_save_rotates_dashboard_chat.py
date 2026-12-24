@@ -660,6 +660,56 @@ def test_another_writers_rotation_ends_a_saves_wait(tmp_path, monkeypatch):
     assert not history_files._retained(appended)
 
 
+@pytest.mark.parametrize("stops_at", ["fsync", "replace_with_retry"])
+def test_a_power_cut_while_a_save_archives_leaves_the_chat_readable(
+    tmp_path, monkeypatch, stops_at
+):
+    """The text gets the segment's name only once it is whole and on disk."""
+    import kiro_crew.history as history
+    import kiro_crew.history_files as history_files
+
+    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": 600}, _rows(700))
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+
+    def power_cut(*_args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(os if stops_at == "fsync" else history_files, stops_at, power_cut)
+        m.setattr(os, "unlink", lambda *_a, **_k: None)
+        with pytest.raises(KeyboardInterrupt):
+            log._maybe_rotate(path, "chat", drop_at_most=400)
+    left = list((tmp_path / "archive").iterdir())
+    assert left
+    for file in left:
+        os.truncate(file, file.stat().st_size * 2 // 3)
+    want = [f"row {i}" for i in range(700)]
+    log = ConversationLog(base_dir=tmp_path)
+    assert [m["content"] for m in log.read_messages_chained_full("chat")] == want
+    assert log._maybe_rotate(path, "chat", drop_at_most=400) > 0
+    assert [m["content"] for m in log.read_messages_chained_full("chat")] == want
+
+
+def test_a_save_marks_no_segment_with_a_line_that_does_not_read(tmp_path, monkeypatch):
+    """Its reads fail while it is there, so it must stay one that retention removes."""
+    import kiro_crew.history as history
+    import kiro_crew.history_files as history_files
+
+    rows = _rows(700)
+    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": 600}, rows)
+    cut = history_files._archive_lines(path.stem, rows[:300], "rotate", base=tmp_path)
+    os.truncate(cut, cut.stat().st_size - 20)
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, "chat", drop_at_most=400) == 0
+    assert not history_files._retained(cut)
+    os.utime(cut, (1_000_000.0, 1_000_000.0))
+    monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
+    history_files._cleanup_old_archives(retention_days=1, base=tmp_path)
+    assert log._maybe_rotate(path, "chat", drop_at_most=400) > 0
+    want = [f"row {i}" for i in range(700)]
+    assert [m["content"] for m in log.read_messages_chained_full("chat")] == want
+
+
 def test_a_mark_set_while_retention_is_off_keeps_no_row_once_it_is_on(tmp_path, monkeypatch):
     import kiro_crew.history_files as history_files
 

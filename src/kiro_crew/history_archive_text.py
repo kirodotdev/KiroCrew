@@ -895,7 +895,9 @@ def segment_with_other_rows(
 
     With its :func:`_segment_key`, and how many of the leading *kept* rows must leave
     the live file too before it holds no other row: ``None`` when it has rows the live
-    file lacks. A segment marked before is passed over. Raises as
+    file lacks. One with a line that does not read is such a segment: what that line
+    held is not known, and a mark would keep a chat's reads failing on it for good.
+    A segment marked before is passed over. Raises as
     :func:`retain_segments` does for one that cannot be read.
     """
     leaving: frozenset | None = None
@@ -909,7 +911,9 @@ def segment_with_other_rows(
             leaving = _digest_lines(dropped)[1]
         others = set(entry[1] - leaving)
         if not others:
-            continue
+            if _every_line_reads(path):
+                continue
+            return path, key, None
         for index, line in enumerate(kept):
             row = _line_row(line)
             if row is not None:
@@ -918,6 +922,15 @@ def segment_with_other_rows(
                 return path, key, index + 1
         return path, key, None
     return None
+
+
+def _every_line_reads(path: Path) -> bool:
+    """Whether a full read of the chat gets past each line of the segment at *path*."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        return all(isinstance(json.loads(line), dict) for line in lines if line.strip())
+    except (ValueError, RecursionError):
+        return False
 
 
 def retain_segments(base_dir: Path, key: str, paths: Sequence[Path]) -> None:

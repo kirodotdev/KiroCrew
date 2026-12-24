@@ -3214,7 +3214,11 @@ archived instead of being permanently deleted:
   the rotation that writes it, so a chat that rotates on every append does not
   read its segments again. A row it does not find is archived as before; when
   every dropped row is found, no segment is written.
-- **Atomic writes**: exclusive-create (`open mode 'x'`) avoids TOCTOU clobber
+- **Atomic writes**: the text is written and synced under a staged name
+  (`.deleting-*`, which no reader lists and the hourly sweep removes) and then takes
+  the segment's name in one rename, so a crash leaves no cut segment. A save marks no
+  segment with a line that does not read. Exclusive-create (`open mode 'x'`) of the
+  segment's name, empty until the rename, avoids TOCTOU clobber
 - **Durable before the replace**: `_archive_lines` fsyncs the archive file and
   syncs the archive directory and its parent (`atomic_write.fsync_dir`, a no-op
   on Windows) on every call before it returns, and raises if any sync fails.
