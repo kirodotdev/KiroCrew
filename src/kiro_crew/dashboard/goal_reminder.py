@@ -739,6 +739,7 @@ def heartbeat_prompt(
     milestones_waiting: bool = False,
     ledger: bool = False,
     stale: str = "",
+    upgrade: str = "",
     needs_you: str = "",
 ) -> str:
     """The hidden turn of one heartbeat wake, built from the current goal record.
@@ -754,6 +755,8 @@ def heartbeat_prompt(
     hand-off as a work-ledger item. *stale* is :func:`stale_line_for`: when it names
     out-of-date Dashboard fields it goes above the nothing_to_do rule as work this
     wake can move, so a quiet heartbeat does not end with the page still out of date.
+    *upgrade* is ``page_upgrade.note_for``'s note naming hand-written fields that go
+    stale between turns; it goes there too, as this wake's work.
     *needs_you* is :func:`needs_you_for`, the open work items that wait on this
     conductor; it goes in the same place for the same reason.
     """
@@ -765,6 +768,7 @@ def heartbeat_prompt(
         + _PREAMBLE
         + f"{member_goals.progress_block(rec)}\n\n"
         + (f"{stale} {HEARTBEAT_STALE_COUNTS}\n\n" if stale else "")
+        + (f"{upgrade} {HEARTBEAT_STALE_COUNTS}\n\n" if upgrade else "")
         + (f"{needs_you}\n\n" if needs_you else "")
         + (_HEARTBEAT_QUIET_END_LEDGER if ledger and has_session_tools else _HEARTBEAT_QUIET_END)
         + f"This is your heartbeat, a wake every {every}{active_hours_line(rec)} that lets you keep your "
@@ -983,6 +987,7 @@ async def fire(state: Any, job: Any) -> str:
     if skip:
         return skip
     finished: list[dict[str, str]] = []
+    upgrade, upgrade_version = "", 0
     dashboard = ""
     page_tools = True
     retro = False
@@ -1037,6 +1042,12 @@ async def fire(state: Any, job: Any) -> str:
 
         ledger = await asyncio.to_thread(member_has_ledger_tools, member)
         stale = await asyncio.to_thread(stale_line_for, slug, member)
+        from kiro_crew.dashboard import page_upgrade
+
+        # Only when the Bot has the page tools the note asks it to use; otherwise the
+        # note stays owed (nothing is recorded as told) for a later Heartbeat.
+        if await asyncio.to_thread(_page_tools_on):
+            upgrade, upgrade_version = await asyncio.to_thread(page_upgrade.note_for, slug)
         needs_you = await asyncio.to_thread(needs_you_for, slot_key) if ledger else ""
         waiting = await milestones_card_waiting(state, slot_key)
         # The cron timer stops firing once the gateway stops; this one check
@@ -1056,6 +1067,7 @@ async def fire(state: Any, job: Any) -> str:
             milestones_waiting=waiting,
             ledger=ledger,
             stale=stale,
+            upgrade=upgrade,
             needs_you=needs_you,
         )
     else:
@@ -1083,7 +1095,7 @@ async def fire(state: Any, job: Any) -> str:
         return "skipped: the Bot's thread is not open"
     if crew_pause.holds_slot(slot):
         return bot_pause.PAUSED_SKIP  # a Pause that landed during the reads above
-    dispatch_hidden_turn(
+    started = dispatch_hidden_turn(
         state,
         slot,
         with_language(prompt, language, in_thread=True),
@@ -1092,6 +1104,12 @@ async def fire(state: Any, job: Any) -> str:
         sound_automation=True,
         goal_checkin=True,
     )
+    if upgrade and started:
+        # Said once per page version: a wake that never started (the dispatch refused
+        # it, as during a restart's final drain) says it again next time.
+        from kiro_crew.dashboard import page_upgrade
+
+        await asyncio.to_thread(page_upgrade.mark_noted, slug, upgrade_version)
     return "started"
 
 

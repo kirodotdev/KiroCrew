@@ -4421,6 +4421,15 @@ view: a stage opened for another of its sessions closes the older one.
   model turn, so the page is current even on a wake that skips as busy or ends
   quietly. A script cron of the Bot's without that key keeps its own schedule;
   an unreadable cron list starts nothing and never fails the wake.
+  The wake's prompt also carries the upgrade note (`dashboard/page_upgrade.note_for`)
+  when the page in force has hand-written fields whose names say a fold or a refresh
+  script should feed them (`dashboard_page_checks.stale_prone_fields`): it names each
+  field with its fix and asks the Bot to apply them as one new page version, so one
+  rollback undoes it. It sits above the `nothing_to_do` rule as this wake's work, and
+  is said once per page version: `page_upgrade.mark_noted` records the version in
+  `dashboard-upgrade-notes.json` once the wake is dispatched, and only when
+  `dispatch_hidden_turn` started it. A template page, or one
+  with nothing to fix, carries no note. Nothing rewrites a page on its own.
   The quiet end is admitted on that turn because a hidden turn is opened by the
   gateway (`_turn_actor="gateway"`, no user, channel or self-wake origin), and
   `session_directive_apply._nothing_to_do` refuses it only on a turn a person or

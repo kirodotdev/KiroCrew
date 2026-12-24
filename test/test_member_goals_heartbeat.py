@@ -986,3 +986,38 @@ def test_a_heartbeat_waiting_for_sign_in_still_runs_the_page_refresh(monkeypatch
         goal_reminder.refresh_without_wake(SimpleNamespace(crons=None), SimpleNamespace(id="hb"))
     )
     assert ran == [("ada-bot", "ada")]
+
+
+@pytest.mark.parametrize("tools_on", [True, False])
+def test_the_upgrade_note_waits_while_the_page_tools_are_off(_floor_monkeypatch, tools_on) -> None:
+    from kiro_crew.dashboard import page_upgrade
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    sent: list[tuple] = []
+    noted: list[int] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda *a, **k: sent.append((a, k)) or True
+    )
+    _floor_monkeypatch.setattr(goal_reminder, "_page_tools_on", lambda: tools_on)
+    _floor_monkeypatch.setattr(page_upgrade, "note_for", lambda _s: ("[Dashboard upgrade] fix", 4))
+    _floor_monkeypatch.setattr(page_upgrade, "mark_noted", lambda _s, v: noted.append(v))
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    ((args, _kwargs),) = sent
+    assert ("[Dashboard upgrade]" in args[2]) is tools_on
+    assert noted == ([4] if tools_on else [])  # still owed while the tools are off
+
+
+def test_the_upgrade_note_stays_owed_when_the_dispatch_starts_no_turn(_floor_monkeypatch) -> None:
+    """A dispatch that refuses the wake (a restart's final drain) records no note as told."""
+    from kiro_crew.dashboard import page_upgrade
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    noted: list[int] = []
+    _floor_monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", lambda *a, **k: False)
+    _floor_monkeypatch.setattr(goal_reminder, "_page_tools_on", lambda: True)
+    _floor_monkeypatch.setattr(page_upgrade, "note_for", lambda _s: ("[Dashboard upgrade] fix", 4))
+    _floor_monkeypatch.setattr(page_upgrade, "mark_noted", lambda _s, v: noted.append(v))
+    asyncio.run(goal_reminder.fire(state, _Job(slug)))
+    assert noted == []
