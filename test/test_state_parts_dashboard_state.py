@@ -480,7 +480,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         False,
         "(self, slot_name: 'str', thread_ts: 'str', channel_id: 'str', "
-        "*, owner_dm_mark: 'str' = '') -> 'None'",
+        "*, owner_dm_mark: 'str' = '', before_write: 'Callable[[], None] | None' = None) -> 'None'",
     ),
     "linked_session_busy": ("function", False, False, "(self, session_key: 'str') -> 'bool'"),
     "live_slot_count": ("function", False, False, "(self) -> 'int'"),
@@ -903,6 +903,7 @@ _STATE_HINTS_UNRESOLVED_BY_THE_SPLIT = frozenset(
         "_slot_links",
         "approval_timeout_for",
         "flush_slot_now",
+        "link_slack",
         "notify_dashboard_card",
         "run_background_turn",
         "serialize_slot",

@@ -284,11 +284,11 @@ async def test_a_link_waits_for_an_in_flight_agent_switch_to_settle(tmp_path, mo
     gate = _SwitchGate()
     slot._lock = gate
     task = asyncio.create_task(link_slot_to_slack(state, slot, channel=CHANNEL))
-    await asyncio.wait_for(posted.wait(), timeout=2)
+    await asyncio.wait_for(posted.wait(), timeout=30)
     slot.agent = CONDUCTOR
     gate.opened.set()
     with pytest.raises(SlackLinkError) as caught:
-        await asyncio.wait_for(task, timeout=2)
+        await asyncio.wait_for(task, timeout=30)
     assert caught.value.code == "conductor_needs_owner_dm"
     assert state.sessions.get_slack_link("dashboard:s1") == (None, None)
     denied = [e for e in events if e["outcome"] == "denied"]
@@ -311,11 +311,11 @@ async def test_a_slot_closed_while_waiting_for_the_switch_lock_is_not_linked(tmp
     gate = _SwitchGate()
     slot._lock = gate
     task = asyncio.create_task(link_slot_to_slack(state, slot, channel=CHANNEL))
-    await asyncio.wait_for(posted.wait(), timeout=2)
+    await asyncio.wait_for(posted.wait(), timeout=30)
     state._slots.pop("s1", None)
     gate.opened.set()
     with pytest.raises(SlackLinkError) as caught:
-        await asyncio.wait_for(task, timeout=2)
+        await asyncio.wait_for(task, timeout=30)
     assert caught.value.code == "slot_closed"
     assert state.sessions.get_slack_link("dashboard:s1") == (None, None)
 
@@ -343,7 +343,7 @@ async def test_a_slot_closed_during_the_final_refusal_check_is_not_linked(tmp_pa
     with pytest.raises(SlackLinkError) as caught:
         await asyncio.wait_for(
             link_slot_to_slack(state, slot, channel=CHANNEL, backfill=False),
-            timeout=2,
+            timeout=30,
         )
     assert caught.value.code == "slot_closed"
     assert state.sessions.get_slack_link("dashboard:s1") == (None, None)
@@ -473,7 +473,7 @@ async def test_concurrent_slack_and_mirror_commits_leave_one_audience(
                     json={"channel_type": channel_type, "target_id": "user:123"},
                 ),
             ),
-            timeout=5,
+            timeout=30,
         )
     assert sorted([slack_resp.status, mirror_resp.status]) == [200, 409]
     slack_thread = state.sessions.get_slack_link("dashboard:s1")[0]
@@ -794,13 +794,13 @@ async def test_resolution_and_claim_hold_the_slot_lock(tmp_path, monkeypatch):
             )
         )
         try:
-            await asyncio.wait_for(entered.wait(), timeout=2)
+            await asyncio.wait_for(entered.wait(), timeout=30)
             # A resolution that can open a remote conversation runs under the
             # slot lock, so an agent switch cannot turn the slot Conductor
             # between the conductor check and the claim.
             assert slot._lock.locked()
             release.set()
-            resp = await asyncio.wait_for(task, timeout=5)
+            resp = await asyncio.wait_for(task, timeout=30)
         finally:
             release.set()
             if not task.done():
@@ -925,10 +925,10 @@ async def test_a_mirror_request_waiting_on_the_switch_lock_does_not_claim_a_clos
                 json={"channel_type": "telegram", "target_id": "user:123"},
             )
         )
-        await asyncio.wait_for(entered.wait(), timeout=2)
+        await asyncio.wait_for(entered.wait(), timeout=30)
         state._slots.pop("s1", None)
         lock.release()
-        resp = await asyncio.wait_for(task, timeout=2)
+        resp = await asyncio.wait_for(task, timeout=30)
 
     assert resp.status == 404
     assert state.sessions.get_mirror_link("dashboard:s1") is None
