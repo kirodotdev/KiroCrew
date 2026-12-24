@@ -850,17 +850,24 @@ def skill_scope_rules(
     default trees KAS already loads) adds nothing, unless the session's workspace
     holds skills trust has not admitted (:func:`_unadmitted_workspace_skills`): the
     scope is then the default trees as Crew admits them. An empty scope denies every
-    skill. *also_allowed* are names in scope that *globs* do not show: the copies
+    skill. A skill only the user may start (:func:`user_only_names`) is denied in every
+    scope, the whole catalog included, where Crew can load it for the user
+    (:func:`held_in_default_trees`). *also_allowed* are names in scope that *globs* do not show: the copies
     :func:`refused_skill_copies` made. *session_dir* is the ``cwd`` the session
     is created with, whose ``.kiro/skills`` KAS loads; *work_dir* when ``None``. A
     sub-agent on its parent's runtime may run in another checkout than the
     runtime's *work_dir*.
     """
+    from kiro_crew.acp.kas_user_only_skills import held_in_default_trees, user_only_names
+
     if globs is None:
+        trees = _default_tree_globs(session_dir or work_dir)
         if not _unadmitted_workspace_skills(session_dir or work_dir):
-            return []
-        globs = _default_tree_globs(session_dir or work_dir)
-    names = sorted(n for n in skill_names(globs) | also_allowed if _literal(n))
+            return _denied_by_name(held_in_default_trees(trees))
+        globs, held = trees, held_in_default_trees(trees)
+    else:
+        held = user_only_names(globs)
+    names = sorted(n for n in (skill_names(globs) - held) | also_allowed if _literal(n))
     if not names:
         return [{"capability": SKILL_CAPABILITY, "effect": "deny"}]
     if len(names) <= _MAX_PATTERNS_PER_RULE:
@@ -870,7 +877,7 @@ def skill_scope_rules(
     # Only literal names become ``match`` entries: KAS reads them as globs, so a
     # name like ``*`` would deny the in-scope skills too. Such a skill stays offered.
     loaded = skill_names(_default_tree_globs(work_dir)) | workspace
-    outside = sorted(n for n in loaded if n not in in_scope and _literal(n))
+    outside = sorted(n for n in loaded | held if n not in in_scope and _literal(n))
     logger.info(
         "KAS skill scope maps %d skills, over the %d an exclude list may hold; "
         "denying the %d default-tree skills outside it by name instead",
@@ -878,10 +885,15 @@ def skill_scope_rules(
         _MAX_PATTERNS_PER_RULE,
         len(outside),
     )
-    step = _MAX_PATTERNS_PER_RULE
+    return _denied_by_name(outside)
+
+
+def _denied_by_name(names: Collection[str]) -> list[dict[str, Any]]:
+    """Deny rules that name each of *names*, split at the length one rule may hold."""
+    listed, step = sorted(names), _MAX_PATTERNS_PER_RULE
     return [
-        {"capability": SKILL_CAPABILITY, "match": outside[i : i + step], "effect": "deny"}
-        for i in range(0, len(outside), step)
+        {"capability": SKILL_CAPABILITY, "match": listed[i : i + step], "effect": "deny"}
+        for i in range(0, len(listed), step)
     ]
 
 
@@ -1443,6 +1455,7 @@ def refused_skill_copies(
     from kiro_crew.atomic_write import atomic_write
     from kiro_crew.build_reuse import reuse
     from kiro_crew.config import paths
+    from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter, user_only
     from kiro_crew.kiro_cloud_skills import replica_dir
 
     native = set(_kept_files(_default_tree_globs(work_dir)))
@@ -1474,6 +1487,8 @@ def refused_skill_copies(
         if read is None or read[0] > _MAX_COPY_BYTES:
             continue
         _size, text, front, body, _st, _seen = read
+        if user_only(parse_frontmatter(text, SKILL_LOADER)):
+            continue  # KAS must not offer it, so a copy would be denied too
         # Every name a rule may have been written against: kiro-cli's (read
         # whether or not KAS accepts the front matter), the folder, the path.
         authored = {str(path), path.parent.name if path.name == "SKILL.md" else path.stem}

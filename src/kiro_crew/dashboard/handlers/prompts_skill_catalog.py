@@ -395,6 +395,8 @@ async def api_skills(request: web.Request) -> web.Response:
             remaining = PROJECT_SKILL_BODY_CAP
             for row in matches:
                 item = {k: row[k] for k in ("key", "name", "description")}
+                if row.get("user_only"):
+                    item["user_only"] = True
                 if row.get("confine_root"):
                     body = skills.load_skill(row["key"], project_dir, max_bytes=remaining)
                     item["content"] = (

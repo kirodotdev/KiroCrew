@@ -9165,9 +9165,24 @@ its files untouched keeps its fingerprint and so its old index position until
 the file changes or the catalog is invalidated. A `skill://` mapping
 restricts availability, not eager body delivery. Directory, search, paginated
 list, exact reads and `$full/key` expansion resolve the same project-aware mapping.
-Unqualified `$leaf` fallback is permitted only when unique. External mapped files
+Unqualified `$leaf` fallback is permitted only when unique, and so is the frontmatter
+`name` where no key ends in it: a registry install's key ends in a digest
+(`skillsh/grill-me-<digest>`), so `$grill-me` finds it by name. External mapped files
 use stable `mapped/<path digest>/<leaf>` keys; a mapping cannot re-admit disabled
 apps or bypass the existing project consent boundary.
+
+**User-only skills.** `disable-model-invocation: true` (`frontmatter.user_only`; the row
+carries `user_only`) reserves a skill for the user. The startup directory, trigger
+matching, `skills.select` and a worker's trigger list leave it out. The directory then
+says to search for a skill the user names and no row has: without that sentence the model
+loads a listed skill with a similar name. `skill_search`
+returns it only when the query is its name or key and nothing else, and `list` shows it
+with a note that it needs the user's request. `$name` and an exact read load it. KAS does
+not read the field, so `kas_skill_scope.skill_scope_rules` denies each such skill by
+name (`kas_user_only_skills.user_only_names`) in every scope, except a name that a
+skill the model may start also has. A whole-catalog scope denies one only where Crew's
+catalog serves it too: `~/.kiro/skills` is there only as an extra skill path, and a deny
+on a skill nothing else can load would take it from the user. `always: true` wins over the field.
 
 Ordinary mapped and project skills are activated on demand. `skill_search` always
 provides `action="list"` plus `offset` for complete discovery and `action="read"`
@@ -9291,7 +9306,8 @@ one rule to
 the agent's `permissions`: `{"capability": "skill", "exclude": [<names>],
 "effect": "deny"}`. Measured with that rule: 3 for the 3-skill spec, 35 for a
 35-skill spec, and an excluded skill still loads while a global one is refused.
-No rule is added for an unmapped `kirocrew` / `kirocrew-worker` (whole catalog)
+Apart from user-only skills (denied by name in every scope), no rule is added for an
+unmapped `kirocrew` / `kirocrew-worker` (whole catalog)
 or for a scope that is exactly the default trees KAS already loads, unless the
 session `cwd` holds a workspace tree project trust has not admitted
 (`_unadmitted_workspace_skills`: the census below names a skill there, or cannot

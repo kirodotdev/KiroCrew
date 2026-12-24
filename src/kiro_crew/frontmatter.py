@@ -62,6 +62,7 @@ fenced repo-tracked SKILL.md files it would break those two outright.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -896,3 +897,19 @@ def _parse_block_lines(lines: list[str], dialect: FrontmatterDialect) -> dict[st
             continue
         fields[key] = value
     return fields
+
+
+def user_only(meta: Mapping[str, object]) -> bool:
+    """Whether a skill's frontmatter says only the user may start it.
+
+    ``disable-model-invocation: true`` is the field Claude Code and Cursor read. The
+    skill is never offered to the model: not in the startup index, not by a trigger
+    and not by a search that does not name it. ``$name`` and an exact read still load
+    it, which is how the user starts it and how a skill hands over to it.
+    ``always: true`` is an explicit Kiro Crew request to load it every session, so it wins.
+    """
+
+    def on(field: str) -> bool:
+        return str(meta.get(field, "")).strip().lower() == "true"
+
+    return on("disable-model-invocation") and not on("always")

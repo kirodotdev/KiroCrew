@@ -76,6 +76,7 @@ from kiro_crew.decisions.points import MAX_KEY_CHARS, build_history, clip_messag
 from kiro_crew.decisions.points import history_budget as _history_budget
 from kiro_crew.decisions.points import prior_turns as _prior_turns
 from kiro_crew.decisions.types import Answer, Choice, Question
+from kiro_crew.frontmatter import user_only
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, trigger_score, words_of
 
 logger = logging.getLogger(__name__)
@@ -618,7 +619,7 @@ def candidates_from_loader(
         if str(meta.get("always", "")).strip().lower() == "true":
             continue
         triggers = str(meta.get("triggers", "") or "")
-        if not triggers.strip():
+        if not triggers.strip() or user_only(meta):
             continue
         scope = str(meta.get("repo_scope", "") or "").strip()
         if scope and not _repo_scope_ok(skills_loader, scope, project_dir):

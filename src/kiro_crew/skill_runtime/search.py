@@ -156,6 +156,15 @@ def _body_matches(
     return hits, incomplete
 
 
+def _names_skill(query: str, row: dict) -> bool:
+    """Whether *query* is *row*'s name or key and nothing else (``$`` and the word "skill" aside)."""
+    asked = [word.lstrip("$").casefold() for word in query.split()]
+    asked = [word for word in asked if word != "skill"]
+    key = str(row["key"])
+    names = {str(row["name"]).casefold(), key.casefold(), key.rsplit("/", 1)[-1].casefold()}
+    return " ".join(asked) in names
+
+
 def _exact_read_while_building(
     loader: SkillsLoader,
     key: str,
@@ -243,7 +252,12 @@ def search_skills_report(
         return SkillSearchReport(
             sorted(rows, key=lambda s: str(s["key"]))[offset : offset + limit], building
         )
-    rows = _listing._dedupe_identical_skills(rows)
+    # A skill only the user may start answers a search that names it, and no other.
+    rows = [
+        row
+        for row in _listing._dedupe_identical_skills(rows)
+        if not row.get("user_only") or _names_skill(query or "", row)
+    ]
     terms = sorted(sk.recall_terms((query or "").strip().lower()))
     if not terms:
         return SkillSearchReport([], building)
@@ -294,8 +308,9 @@ def resolve_dollar_skills(
     Scans *text* for ``$token`` occurrences (anywhere, multiple allowed) and
     matches a qualified token against its complete key first. An unqualified
     token matches a unique last path segment of an enumerated skill key — so ``$oncall-handover`` resolves the skill whose key is
-    ``WorkforceEmploymentKnowledgeBase/oncall-handover``. Matching is
-    case-insensitive on the leaf.
+    ``WorkforceEmploymentKnowledgeBase/oncall-handover`` — or, where no key ends in
+    it, a unique frontmatter ``name``: ``$grill-me`` resolves
+    ``skillsh/grill-me-37f560ce3a1f``. Matching is case-insensitive on both.
 
     Security (per input-validation guidance): this is allowlist-only. The
     token is *matched against* the vetted, already-enumerated skill set
@@ -316,11 +331,20 @@ def resolve_dollar_skills(
     if not text or "$" not in text:
         return []
 
-    names = [str(s["key"]) for s in loader.scoped_skills(project_dir=project_dir, only=only)]
+    rows = loader.scoped_skills(project_dir=project_dir, only=only)
+    names = [str(s["key"]) for s in rows]
     exact = {name: name for name in names}
     leaves: dict[str, list[str]] = {}
     for name in names:
         leaves.setdefault(name.rsplit("/", 1)[-1].casefold(), []).append(name)
+    # A registry install's key ends in a digest, so nobody types its leaf: such a
+    # skill also answers to its own name, where no key's leaf is that name.
+    titled: dict[str, list[str]] = {}
+    for row in rows:
+        title = str(row["name"]).casefold()
+        if title not in leaves:
+            titled.setdefault(title, []).append(str(row["key"]))
+    leaves.update(titled)
 
     resolved: list[tuple[str, str, str]] = []
     seen_names: set[str] = set()

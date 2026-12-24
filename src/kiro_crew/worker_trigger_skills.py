@@ -99,12 +99,13 @@ def scope_keys(
     """The keys a scope of *globs* reaches (``None`` is the whole catalog).
 
     The same filter the trigger path applies to a mapping: a key whose mapped copy
-    is not the copy that wins the key would inject the other copy's body.
+    is not the copy that wins the key would inject the other copy's body. A skill only
+    the user may start is left out: no trigger loads it.
     """
     return {
         row["key"]
         for row in skills.scoped_skills(project_dir=project_dir, only=globs)
-        if not row.get("mapping_root")
+        if not row.get("mapping_root") and not row.get("user_only")
     }
 
 

@@ -115,12 +115,18 @@ def _is_package_key(key: str) -> bool:
     return re.fullmatch(r"mapped/[0-9a-f]{16}/[^/]+", key) is not None
 
 
-def _index_header(by_key: bool) -> str:
+_USER_ONLY_HINT = (
+    "Some skills are not listed because only the user starts them. When the user names a "
+    "skill no row has, skill_search that exact name; do not use a similar one instead."
+)
+
+
+def _index_header(by_key: bool, hint: str = "") -> str:
     """The startup index's instructions, offering the exact-key read when *by_key*.
 
     Measured wording: saying what a row starts with, and "the key, not the path", is what
     stops the model passing the path as the key. A shorter form that only said "bold key"
-    did not.
+    did not. *hint* is :data:`_USER_ONLY_HINT` when the scope holds a skill it describes.
     """
     if by_key:
         rows = "`key: when to use it -> file`"
@@ -133,7 +139,9 @@ def _index_header(by_key: bool) -> str:
     return (
         f"## Available Skills\n\nRows are {rows}. Before acting on a request that matches a "
         f"row, load it and follow it{load}. Run scripts from its directory. "
-        "skill_search(query) searches; action='list' pages through all.\n\n"
+        "skill_search(query) searches; action='list' pages through all."
+        + (f" {hint}" if hint else "")
+        + "\n\n"
     )
 
 
@@ -354,6 +362,10 @@ def get_context(
     # `_dedupe_identical_skills` verifies exactly that: same-metadata rows
     # whose content differs are all kept.
     all_skills = _listing._dedupe_identical_skills(all_skills)
+    # A skill only the user may start is never offered, in either renderer.
+    offered = [s for s in all_skills if not s.get("user_only")]
+    user_only_hint = _USER_ONLY_HINT if len(offered) < len(all_skills) else ""
+    all_skills = offered
     # A first-run scope whose discovery pass has not finished enumerates to
     # nothing, and nothing is indistinguishable from a machine with no skills.
     # That matters here and nowhere else: `always: true` bodies are REQUIRED
@@ -487,6 +499,7 @@ def get_context(
             "skill_search(action='read', key='full/key') for exact instructions. "
             "Search returns confined project bodies safely; never read project paths directly. "
             "Read returned instructions before use; $skillname loads an explicit skill.\n"
+            + (f"{user_only_hint}\n" if user_only_hint else "")
         )
         # Equal usage ranks fall back to key order so the eight names shown
         # do not depend on directory iteration order.
@@ -529,7 +542,9 @@ def get_context(
     elif on_demand:
         ranked = loader._user_first(sorted(on_demand, key=loader._rank_key, reverse=True))
         # The key read is offered only when every row shows its key (see _index_row).
-        header = _index_header(by_key=not any(_is_package_key(str(s["key"])) for s in ranked))
+        header = _index_header(
+            by_key=not any(_is_package_key(str(s["key"])) for s in ranked), hint=user_only_hint
+        )
 
         def summary(lines: list[str], hidden: list[dict]) -> str:
             # *hidden* is passed in rather than derived from the row count: the

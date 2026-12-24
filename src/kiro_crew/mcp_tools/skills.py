@@ -250,7 +250,8 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
             if "content" in s
             else f"load: skill_search(action='read', key='{s['key']}') or `${s['key']}`"
         )
-        lines.append(f"- **{s['name']}** (`{s['key']}`): {desc}\n  {load}")
+        note = _USER_ONLY_NOTE if s.get("user_only") else ""
+        lines.append(f"- **{s['name']}** (`{s['key']}`): {note}{desc}\n  {load}")
     if incomplete:
         lines.insert(
             1,
@@ -262,6 +263,9 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
         lines.append(_WORKER_SCOPE_NOTE.strip())
     return "\n".join(lines)
 
+
+#: On a row whose author reserved the skill for the user (``frontmatter.user_only``).
+_USER_ONLY_NOTE = "[Only when the user asks for this skill by name] "
 
 _DESCRIPTION_MAX = 300
 
