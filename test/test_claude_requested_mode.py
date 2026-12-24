@@ -810,6 +810,63 @@ async def test_a_reseed_of_a_live_session_keeps_the_answer_it_started_with(
     assert [r["outcome"] for r in rows] == ([] if edited_at_start else ["auto_approved"])
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["seed-edited", "seed-restored", "first-chat-closed"])
+async def test_a_fresh_conversation_shows_the_notice_of_its_own_answer(
+    tmp_path, agents_dir, monkeypatch, change
+):
+    """``new_conversation`` seeds while the old session is still open, so its envelope sets
+    the notice from the new session's answer, even when the re-seed after it does nothing."""
+    from kiro_crew.acp import client_claude_session as session_mod
+
+    servers = {"foo": {"command": "/bin/foo", "disabledTools": ["wipe"]}}
+    _write_spec(agents_dir, servers=servers, tools=["@foo"])
+    first = _client(tmp_path, agent="kirocrew", session_key="first")
+    first._write_claude_local_settings()
+    local = tmp_path / ".claude" / "settings.local.json"
+    seed = local.read_bytes()
+    changed = json.loads(seed)
+    changed["permissions"]["allow"] = ["Bash(ls:*)"]
+    edited = json.dumps(changed).encode("utf-8")
+    if change == "seed-restored":
+        local.write_bytes(edited)
+    _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
+    second = _client(tmp_path, agent="kirocrew", session_key="second")
+    if change == "first-chat-closed":
+        rule = "Edit(//fake-home/protected/**)"
+        second._claude_write_asks = (rule,)
+        monkeypatch.setattr(session_mod, "_claude_settings_over_stdin", lambda client: False)
+        monkeypatch.setattr(
+            session_mod,
+            "_fits_credential_ask_argv_budget",
+            lambda settings: rule not in settings.get("permissions", {}).get("ask", []),
+        )
+    second._write_claude_local_settings()
+    sent, killed = _adapter_transport(second, monkeypatch, started_mode="default")
+    monkeypatch.setattr(second, "_is_process_alive", lambda: True)
+    monkeypatch.setattr(second, "_reseed_after_capture", mock.AsyncMock())
+    await second._initialize_session()
+    general = session_mod._CLAUDE_MODE_PINNED_NOTICE.format(mode="auto")
+    before, after = {
+        "seed-edited": ("", general),
+        "seed-restored": (general, ""),
+        "first-chat-closed": (session_mod._CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE, ""),
+    }[change]
+    assert second.claude_mode_pinned_notice == before
+    if change == "first-chat-closed":
+        await first._discard_claude_settings_seed()
+    else:
+        local.write_bytes(edited if change == "seed-edited" else seed)
+    sent.clear()
+
+    await second.new_conversation()
+
+    assert killed == []
+    assert [m for m, _p in sent][:2] == ["session/close", "session/new"]
+    assert ("auto" in [p.get("modeId") for _m, p in sent]) is (after == "")
+    assert second.claude_mode_pinned_notice == after
+
+
 def _mode_report(mode: str) -> dict:
     return {"sessionUpdate": "current_mode_update", "currentModeId": mode}
 

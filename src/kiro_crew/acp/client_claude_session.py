@@ -1643,8 +1643,14 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         and not self._claude_exclusion_keeps_auto
         and not getattr(self, "_side_read_only", False)
     )
+    # Set on every envelope: the seed before it may have read the replaced session's answer.
+    requested = getattr(self, "_permission_mode", None)
     if self._claude_exclusion_asks_left_out:
         self.claude_mode_pinned_notice = _CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE
+    elif excluded and not beside_seed and requested in _CLAUDE_GATE_ESCAPING_MODES:
+        self.claude_mode_pinned_notice = _CLAUDE_MODE_PINNED_NOTICE.format(mode=requested)
+    else:
+        self.claude_mode_pinned_notice = ""
     # The hold that decided ``settings.json`` for this envelope, if one did.
     self._claude_shipped_hold = shipped_hold
     # The SDK loads the project's CLAUDE.md files only with the ``project`` source.
