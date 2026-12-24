@@ -103,10 +103,12 @@ A read can also return the page's HTML structure instead of its words
 element's subtree, with only a fixed set of attributes (ids, classes, roles,
 links, image sources). Every text between tags is shown as `…`, but a kept
 attribute keeps its words: an image's `alt` text, a field's `name`, an `id`
-or a `class` can still name a person or a caption. Field values are left
+or a `class` can still name a person or a caption (an attribute whose value holds
+`"`, `&`, `<`, `>` or a no-break space is dropped whole). Field values are left
 out, and `data-*`, `style` and `title` attributes, nested shadow roots and
-frames are left out too. A link or image address keeps its scheme, host and
-path but loses its query and fragment, and recognized credentials are
+frames are left out too. An `http` or `https` link or image address keeps its
+scheme, host and path but loses its query and fragment; any other address,
+such as `mailto:`, keeps only its scheme, and recognized credentials are
 redacted from the result. A path can still hold something private, such as
 the access code of an "anyone with the link" share, so the agent can see it.
 The agent reads the words with the ordinary text read.
