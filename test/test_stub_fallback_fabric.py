@@ -24,6 +24,9 @@ from kiro_crew.mcp_gateway import gatewayd, stub, stub_fallback_fabric
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.testing import wait
 
+# ``fallback_exec`` runs in the pytest process here, with ``os.execvpe`` patched.
+pytestmark = pytest.mark.usefixtures("keep_interpreter_signals")
+
 TOKEN = "fabric-fallback-token"
 LOADER_PREFIXES = ("LD_", "DYLD_", "PYTHON")
 INHERITED = {
