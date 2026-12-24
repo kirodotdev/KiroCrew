@@ -192,7 +192,8 @@ def test_clean_pull_request_has_allowlisted_canonical_observation_and_fingerprin
     assert primary_argv[4] == (
         "query=query($o0:String!,$r0:String!,$n0:Int!)"
         "{s0:repository(owner:$o0,name:$r0){pullRequest(number:$n0){"
-        "number state isDraft headRefOid mergeable mergeStateStatus reviewDecision}}}"
+        "number state isDraft headRefOid mergeable mergeStateStatus reviewDecision "
+        "latestOpinionatedReviews(first:100){pageInfo{hasNextPage} nodes{state}}}}}"
     )
     # Owner, repository and number reach GitHub as bound variables, so no part of a
     # subject is ever interpolated into the document above.

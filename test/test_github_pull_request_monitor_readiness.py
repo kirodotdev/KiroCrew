@@ -169,6 +169,51 @@ def test_pull_request_classification_matrix(
     assert result.observation.reason_code == reason
 
 
+def _reviews(*states: object, has_next: bool = False) -> dict[str, object]:
+    return {
+        "pageInfo": {"hasNextPage": has_next},
+        "nodes": [{"state": state} for state in states],
+    }
+
+
+@pytest.mark.parametrize("empty", [None, ""])
+@pytest.mark.parametrize(
+    ("reviews", "decision", "reason"),
+    [
+        (_reviews("CHANGES_REQUESTED"), "changes_requested", "changes_requested"),
+        (_reviews("APPROVED", "CHANGES_REQUESTED"), "changes_requested", "changes_requested"),
+        (_reviews("CHANGES_REQUESTED", has_next=True), "changes_requested", "changes_requested"),
+        (_reviews(), "none", "review_ready"),
+        (_reviews("APPROVED", "DISMISSED"), "none", "review_ready"),
+        (_reviews("APPROVED", has_next=True), "unknown", "review_state_unknown"),
+        (_reviews(None), "unknown", "review_state_unknown"),
+        ({"pageInfo": {"hasNextPage": False}, "nodes": [None]}, "unknown", "review_state_unknown"),
+        (None, "unknown", "review_state_unknown"),
+    ],
+)
+def test_empty_review_decision_is_read_from_each_reviewers_latest_review(
+    empty: str | None, reviews: object, decision: str, reason: str
+) -> None:
+    """A base branch that requires no approval must not hide a standing Request changes."""
+    provider, _ = _provider(
+        _primary(reviewDecision=empty, latestOpinionatedReviews=reviews), _threads()
+    )
+
+    result = _probe_one(provider)
+
+    assert result.canonical["review_decision"] == decision
+    assert result.observation.reason_code == reason
+
+
+def test_a_reported_review_decision_outranks_the_individual_reviews() -> None:
+    """GitHub's own verdict stands: it ignores a review that branch rules do not count."""
+    provider, _ = _provider(
+        _primary(latestOpinionatedReviews=_reviews("CHANGES_REQUESTED")), _threads()
+    )
+
+    assert _probe_one(provider).observation.reason_code == "review_ready"
+
+
 @pytest.mark.parametrize(
     ("primary_changes", "thread_nodes", "reason"),
     [

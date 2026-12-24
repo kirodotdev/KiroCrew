@@ -798,10 +798,15 @@ re-reading the subject on the other bucket:
 | Fact | GraphQL | REST fallback |
 | --- | --- | --- |
 | lifecycle, draft, head, mergeability | primary document | `repos/{o}/{r}/pulls/{n}` |
-| review decision | `reviewDecision` | none — reported `unknown` |
+| review decision | `reviewDecision`, or `latestOpinionatedReviews` when it is empty | none — reported `unknown` |
 | commit statuses | rollup `StatusContext` | `commits/{sha}/status` |
 | check runs | rollup `CheckRun` | none — see below |
 | review threads | `reviewThreads` | none — count reported incomplete |
+
+`reviewDecision` is empty when the base branch requires no approval. The adapter then
+reads each reviewer's latest non-comment review: one standing Request changes, from
+any reviewer, is `changes_requested`; a complete list without one is `none`; a list
+that is malformed or longer than its one page of 100 reviewers is `unknown`.
 
 Two bounds make this safe rather than merely more available:
 

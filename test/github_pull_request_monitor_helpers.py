@@ -52,6 +52,7 @@ def _primary(**changes: object) -> dict[str, object]:
         "mergeable": "MERGEABLE",
         "mergeStateStatus": "CLEAN",
         "reviewDecision": "APPROVED",
+        "latestOpinionatedReviews": {"pageInfo": {"hasNextPage": False}, "nodes": []},
         "statusCheckRollup": [
             _check_run(),
             {"__typename": "StatusContext", "context": "lint", "state": "SUCCESS"},

@@ -258,6 +258,7 @@ def _rows() -> list[dict[str, object]]:
             "mergeable": mergeable,
             "mergeStateStatus": merge_state,
             "reviewDecision": review,
+            "latestOpinionatedReviews": {"pageInfo": {"hasNextPage": False}, "nodes": []},
             "statusCheckRollup": rollup,
         }
         provider = GitHubPullRequestProvider(

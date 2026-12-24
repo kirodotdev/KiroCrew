@@ -96,7 +96,13 @@ _MAX_SUBJECTS_PER_QUERY = 25
 # interpolated into a query document. Every one of those travels as a typed
 # GraphQL variable instead.
 _ALIAS_RE = re.compile(r"^s(\d+)$")
-_PR_CORE_SELECTION = "number state isDraft headRefOid mergeable mergeStateStatus reviewDecision"
+# ``latestOpinionatedReviews`` holds one row per reviewer, their latest review that
+# is not a plain comment. It is read only when ``reviewDecision`` is empty, which is
+# what GitHub answers when the base branch requires no approval.
+_PR_CORE_SELECTION = (
+    "number state isDraft headRefOid mergeable mergeStateStatus reviewDecision "
+    "latestOpinionatedReviews(first:100){pageInfo{hasNextPage} nodes{state}}"
+)
 _ROLLUP_SELECTION = """
 headRefOid
 commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:PAGE_SIZE,after:$CURSOR){
@@ -1106,7 +1112,11 @@ def _normalize_response(
         draft=raw["isDraft"],
         head_revision=head_revision,
         mergeability=_normalize_mergeability(raw["mergeable"], raw["mergeStateStatus"]),
-        review_decision=_normalize_review_decision(review_decision),
+        review_decision=(
+            _normalize_review_decision(review_decision)
+            if review_decision
+            else _decision_from_reviews(raw.get("latestOpinionatedReviews"))
+        ),
         checks=checks,
         checks_complete=checks_complete,
         unresolved_review_threads=unresolved_review_threads,
@@ -1374,14 +1384,35 @@ def _sanitize_check_identity(identity: str) -> str:
     return f"{redacted[:prefix_length]}#{digest}"
 
 
-def _normalize_review_decision(raw: str | None) -> str:
-    if raw is None or raw == "":
-        return "none"
+def _normalize_review_decision(raw: str) -> str:
     return {
         "APPROVED": "approved",
         "CHANGES_REQUESTED": "changes_requested",
         "REVIEW_REQUIRED": "review_required",
     }.get(raw.upper(), "unknown")
+
+
+def _decision_from_reviews(raw: object) -> str:
+    """The review decision when GitHub reports none: one standing Request changes blocks.
+
+    An approval stays ``"none"``, because no approval was required. A list that is
+    malformed or longer than one page, with no Request changes in what was read, is
+    ``"unknown"``, which classifies as PENDING rather than as ready.
+    """
+    connection = raw if isinstance(raw, Mapping) else {}
+    nodes = connection.get("nodes")
+    rows = nodes if isinstance(nodes, list) else []
+    states = [row.get("state") if isinstance(row, Mapping) else None for row in rows]
+    if "CHANGES_REQUESTED" in states:
+        return "changes_requested"
+    page_info = connection.get("pageInfo")
+    complete = (
+        isinstance(nodes, list)
+        and all(isinstance(state, str) for state in states)
+        and isinstance(page_info, Mapping)
+        and page_info.get("hasNextPage") is False
+    )
+    return "none" if complete else "unknown"
 
 
 def _normalize_mergeability(mergeable: str, merge_state: str) -> str:
