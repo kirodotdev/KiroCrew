@@ -357,7 +357,7 @@ as `HelperError` with Harness's own one-line message; `HarnessNotInstalled` and
 **The supervisor.** `HarnessSupervisor` (one per gateway, `get_supervisor(home)`)
 brings browser, relay, daemon and worker up in `ensure()` (serialised: a second
 caller waits for the first), reports `status()` (`installed`, `version`,
-`wanted_version`, `browser {kind, headless}`, `connection`
+`wanted_version`, `browser {kind, headless, reason?}`, `connection`
 `connected|waiting_allow|disconnected|error`, `detail`, `agent_tabs`, `chromium`
 `{version, platform, build, present, executable}`),
 and stops all of it in `stop()`. `waiting_allow` has no deadline because the
@@ -493,6 +493,14 @@ each launch the supervisor removes the profile's session files
 pages from closed chats are not reopened; cookies and logins are kept. The
 user's own Chrome or Edge is never touched. `browser.choice` (`auto|user_chrome|kiro_chromium|headless`)
 overrides the order by hand.
+
+**A gateway inside WSL.** WSL is a Linux host to the order: it looks for a Linux
+Chrome only and never probes or drives the Windows Chrome or Edge under `/mnt/c`.
+When `auto` or `user_chrome` then falls back to Kiro's Chromium with no Linux Chrome
+found (with or without a display, or under a Linux Chrome policy that turns
+debugging off), the choice carries `reason` (`discover.WSL_REASON`, detected with
+`sandbox_probe.is_wsl`), and Settings -> Browser shows it verbatim under the main
+card. Which browser is chosen does not change.
 
 **Private-network addresses (`browser.local_network_access`, on by default).**
 Chromium's Local Network Access check asks a page in the public address space for
