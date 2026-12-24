@@ -264,6 +264,7 @@ from conftest_guards import (  # noqa: E402,F401 -- bound for pytest and importe
 )
 
 # Helpers and opt-in fixtures tests import or request by name.
+from conftest_loop_thread_answers import _run_in_executor  # noqa: E402,F401 -- applied on import
 from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importers
     absent_sysconf,
     ample_host_free_memory,
