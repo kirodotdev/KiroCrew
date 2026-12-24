@@ -727,8 +727,11 @@ def session_reach(
     and rules share."""
     from kiro_crew.acp.kas_user_only_skills import SkillReach
 
+    scope = _spec_globs(agent, spec, agents_dir / f"{agent}.json", work_dir)
+    if scope is not None:  # as the turn's own scope: ``with_named_skill_allows``
+        scope = [*scope, *_allowed_default_tree_skills(spec, work_dir)]
     return SkillReach(
-        scope=_spec_globs(agent, spec, agents_dir / f"{agent}.json", work_dir),
+        scope=scope,
         workspaces=(session_dir or work_dir, work_dir),
         resources=_resource_globs(spec, agents_dir / f"{agent}.json", work_dir),
     )

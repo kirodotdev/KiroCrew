@@ -10,6 +10,7 @@ def served_files(project_dirs: list[str], only: list[str] | None) -> set[str]:
     """The real path of each skill file a session scoped to *only* can load, in no project
     and in each of *project_dirs*. Walks now, so a file just written counts. Blocking.
     """
+    from kiro_crew import hooks
     from kiro_crew import skills as sk  # circular import: the facade imports this package
     from kiro_crew.skill_runtime import catalog
 
@@ -23,8 +24,15 @@ def served_files(project_dirs: list[str], only: list[str] | None) -> set[str]:
             rows = catalog._iter_uncached(loader, key or None)
             with loader._catalog_lock:
                 loader._iter_cache[key] = (math.inf, rows)
-            entries = catalog._scoped_entries(loader, project_dir, only)
-            served.update(os.path.realpath(entry.path) for entry in entries)
+            for entry in catalog._scoped_entries(loader, project_dir, only):
+                # A read refuses a longer file, whoever names it.
+                cap = sk.PROJECT_SKILL_BODY_CAP if entry.project_root else hooks.MAX_FILE_BYTES
+                path = os.path.realpath(entry.path)
+                try:
+                    if os.path.getsize(path) <= cap:
+                        served.add(path)
+                except OSError:  # removed since the walk
+                    continue
         return served
     finally:
         loader.close()

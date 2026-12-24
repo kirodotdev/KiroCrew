@@ -455,6 +455,8 @@ async def test_a_workspace_skill_is_denied_only_where_the_project_walk_serves_it
     _create_skill(tree, "inside", HELD.format("inside", FLAG))
     _create_skill(tmp_path / "elsewhere", "linked", HELD.format("linked", FLAG))
     (tree / "linked").symlink_to(tmp_path / "elsewhere" / "linked")
+    # Longer than Crew reads of a project's skill.
+    _create_skill(tree, "long", HELD.format("long", FLAG) + "x" * skills_mod.PROJECT_SKILL_BODY_CAP)
     _kas_agent("kirocrew-worker", {"tools": ["*"]})
 
     [rule] = skill_rules(await home.entry("kirocrew-worker"))
@@ -481,3 +483,23 @@ async def test_one_session_start_walks_the_catalog_once(monkeypatch, kas_skill_h
     await home.entry("kirocrew-worker")
 
     assert walked.count(str(home.skills)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_skill_the_agent_allows_by_name_is_in_the_scope_that_is_asked(
+    kas_skill_home, tmp_path  # noqa: F811
+):
+    home = kas_skill_home
+    home.skill("held", FLAG)
+    _create_skill(tmp_path / "own", "mine", HELD.format("mine", ""))
+    allow = {"rules": [{"capability": "skill", "match": ["held"], "effect": "allow"}]}
+    _kas_agent(
+        "mapped",
+        {
+            "tools": ["*"],
+            "resources": [f"skill://{tmp_path / 'own'}/*/SKILL.md"],
+            "permissions": allow,
+        },
+    )
+
+    assert kas_offers(home, await home.entry("mapped")) == {"mine"}
