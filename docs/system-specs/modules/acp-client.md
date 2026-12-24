@@ -132,6 +132,7 @@ permission deferral).
 | `acp/client_turn_control.py` | a turn controlled from outside it: kiro, claude, goose and opencode steers, cancel, slash commands and the turn-state queries callers poll |
 | `acp/client_start.py` | the session start: the spawn (kiro-cli's own arm, and every other host's plan through the launch tail both drivers share) and the name of its systemd scope, the scope admission wait before `initialize` (`_admit_scope`, with its helpers in `acp/scope_admission.py`), the `initialize` handshake and its params, new, loaded, forked and substituted sessions, and `ensure_ready` |
 | `acp/client_turn.py` | the turn loop: sending the prompt, `_prompt_loop`, reading the prompt response, dispatching and processing frames, `send_message`, `send_message_stream`, `stream_events` and `stream_unsolicited`, the tool-interrupted marker, OpenCode's deferred shell permission and the liveness consult |
+| `acp/client_turn_gate.py` | the decorators `send_message` and `stream_events` take to hold each prompt at the Kiro request limit gate (`gated_send`, `gated_stream`); an aborted wait sends nothing; see "Kiro request limit gate" |
 | `acp/client_new_conversation_base.py` | a fresh conversation on the live process for the base client: `new_conversation` for a member of `ACP_BACKENDS_CLIENT_NEW_CONVERSATION` on `AcpClient` (kiro) opens a new session through every start step but `initialize`, then ends the old one with the harness's teardown verb (`_kiro.dev/session/terminate`) and deletes that session's kiro-cli transcript; outside the set it raises `NotImplementedError` |
 | `acp/client_new_conversation.py` | a fresh conversation on the live process: `new_conversation` for `ClaudeAcpClient` (claude) closes the old session and sets a new one up as a cold start does (see claude-code-provider, *A fresh conversation on the live adapter*) |
 | `acp/disposed_session.py` | not a member owner: the per-harness texts that mean a session's backend was disposed in a live process, and the two answers `_prompt_loop` takes from it (see *A session the harness disposed*) |
@@ -5841,7 +5842,8 @@ The rules below apply while it is on.
 - **Admission.** `AcpSessionHandle.prompt` and the direct client's `stream_events`
   and `send_message` await `request_limit_gate.admit(owner, backend)` before the
   prompt is built and written, and release the ticket when the prompt ends. The two
-  direct client paths enter `request_limit_gate.admitted(owner, backend)`, an
+  direct client paths take the decorators in `acp/client_turn_gate.py` (`gated_send`,
+  `gated_stream`), which enter `request_limit_gate.admitted(owner, backend)`, an
   `async with` block that awaits `admit` and releases the ticket when the block ends.
   `send_message_stream` has no callers and is not gated. Only the Kiro backends (`kas` and the kiro-cli harness, runtime id `""`)
   are counted or held.

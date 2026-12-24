@@ -48,7 +48,6 @@ from kiro_crew.acp import (
     pi_steer_turn,
     plan_checklist,
     raw_sdk_tasks,
-    request_limit_gate,
     workflow_agent_calls,
     workflow_steer,
 )
@@ -72,6 +71,7 @@ from kiro_crew.acp.client_timeouts import (
 )
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID, _is_safe_oauth_url
 from kiro_crew.acp.client_turn_control import format_command_result, parse_slash_command
+from kiro_crew.acp.client_turn_gate import gated_send, gated_stream
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback, normalize_kiro_v2
@@ -762,22 +762,20 @@ async def _consult_liveness_model_wait(self: AcpClient) -> tuple[str, str]:
 # ── Public API ──
 
 
+@gated_send
 async def send_message(self: AcpClient, message: str, timeout: float | None = None) -> str:
     """Send a prompt and return the full response text."""
     timeout = await _effective_prompt_timeout_async(timeout)
-    async with request_limit_gate.admitted(self, self.backend) as ticket:
-        if ticket.aborted:
-            return ""
-        self._cancelled = False
-        self._turn_done.clear()
-        try:
-            async with launch_tuning.switch_barrier(self):
-                await self.ensure_ready()
-            req_id = await self._send_prompt(message)
-        except BaseException:
-            _release_unsent_turn(self)
-            raise
-        return await self._read_prompt_response(req_id, timeout)
+    self._cancelled = False
+    self._turn_done.clear()
+    try:
+        async with launch_tuning.switch_barrier(self):
+            await self.ensure_ready()
+        req_id = await self._send_prompt(message)
+    except BaseException:
+        _release_unsent_turn(self)
+        raise
+    return await self._read_prompt_response(req_id, timeout)
 
 
 def _release_unsent_turn(client: AcpClient) -> None:
@@ -930,6 +928,7 @@ async def send_message_stream(
     self._turn_done.set()
 
 
+@gated_stream
 async def stream_events(
     self: AcpClient,
     message: str,
@@ -946,51 +945,44 @@ async def stream_events(
     sent.
     """
     timeout = await _effective_prompt_timeout_async(timeout)
-    # Kiro's per-user request limit: a Stop during the wait sends nothing.
-    async with request_limit_gate.admitted(self, self.backend) as ticket:
-        if ticket.aborted:
-            yield AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)
-            return
-        self._cancelled = False
-        self._turn_done.clear()
-        try:
-            async with launch_tuning.switch_barrier(self):
-                await self.ensure_ready()
-            req_id = await self._send_prompt(
-                message, allow_image=allow_image, prompt_gate=prompt_gate
-            )
-        except BaseException:
-            _release_unsent_turn(self)
-            raise
-        _turn_clock = getattr(self, "_turn_clock", None) or time.monotonic
-        _sent_at = _turn_clock()
-        _started = False
-        _turn_events = self._dispatch_prompt_events(req_id, timeout)
-        if self.backend in ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR:
-            # A credential failure's text arrives as a reply just before its error.
-            _turn_events = hold_failure_text(hold_read_receipts(_turn_events, self))
-        # aclosing(): a consumer that closes this stream early must close the
-        # dispatcher too, so its finally records the turn's unanswered steers
-        # as orphans before the next _send_prompt settles them.
-        async with aclosing(
-            turn_anomalies.watched(self, trace_turns.traced(self, _turn_events))
-        ) as events:
-            async for event in events:
-                if not _started and not event.synthetic_completion:
-                    # The same span ``session_handle_turn._run_turn`` counts, on the
-                    # arm a session that does not share takes: this client owns its
-                    # process alone, so never shared. A session the gateway registered
-                    # (a chat on any channel, a cron or task session) is the one
-                    # tenant, as its lease reads on the handle arm; an unregistered
-                    # one (a subagent, a worker-pool client) holds none and reads 0.
-                    _started = True
-                    record_turn_started(
-                        tenants=1 if getattr(self, "_registered_session", False) is True else 0,
-                        delay_secs=_turn_clock() - _sent_at,
-                        backend=self.backend,
-                        shared=False,
-                    )
-                yield event
+    self._cancelled = False
+    self._turn_done.clear()
+    try:
+        async with launch_tuning.switch_barrier(self):
+            await self.ensure_ready()
+        req_id = await self._send_prompt(message, allow_image=allow_image, prompt_gate=prompt_gate)
+    except BaseException:
+        _release_unsent_turn(self)
+        raise
+    _turn_clock = getattr(self, "_turn_clock", None) or time.monotonic
+    _sent_at = _turn_clock()
+    _started = False
+    _turn_events = self._dispatch_prompt_events(req_id, timeout)
+    if self.backend in ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR:
+        # A credential failure's text arrives as a reply just before its error.
+        _turn_events = hold_failure_text(hold_read_receipts(_turn_events, self))
+    # aclosing(): a consumer that closes this stream early must close the
+    # dispatcher too, so its finally records the turn's unanswered steers
+    # as orphans before the next _send_prompt settles them.
+    async with aclosing(
+        turn_anomalies.watched(self, trace_turns.traced(self, _turn_events))
+    ) as events:
+        async for event in events:
+            if not _started and not event.synthetic_completion:
+                # The same span ``session_handle_turn._run_turn`` counts, on the
+                # arm a session that does not share takes: this client owns its
+                # process alone, so never shared. A session the gateway registered
+                # (a chat on any channel, a cron or task session) is the one
+                # tenant, as its lease reads on the handle arm; an unregistered
+                # one (a subagent, a worker-pool client) holds none and reads 0.
+                _started = True
+                record_turn_started(
+                    tenants=1 if getattr(self, "_registered_session", False) is True else 0,
+                    delay_secs=_turn_clock() - _sent_at,
+                    backend=self.backend,
+                    shared=False,
+                )
+            yield event
 
 
 async def stream_unsolicited(
