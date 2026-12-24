@@ -136,7 +136,8 @@ class _ConcurrentSteerTurn:
     ``next_unreported`` says a hand-off came and no cycle output has been read since.
     ``writing`` holds a future per ``steer()`` call still sending its frame, done once
     the steer is in ``accepted`` or will not be. ``ending`` says the turn's end was
-    decided, so it takes no more steers. ``raw`` holds each text as ``steer()`` got it.
+    decided, so it takes no more steers. ``raw`` holds each written claude
+    steer's text as ``steer()`` got it, until the steer is reported or handed back.
     A steer answered while a later one keeps the turn open leaves the record, which
     frees its place; ``unread`` says one that left was not reported. ``tool_dropped`` says
     a tool call came while the steers' answers were read after the turn's own terminal.
@@ -1333,6 +1334,10 @@ async def _steer_via_request(self: AcpClient, method: str, text: str) -> bool:
     return True
 
 
+class _SteerNotWritten(Exception):
+    """The turn was over or stopped when a claude steer's turn to be written came."""
+
+
 async def _steer_via_concurrent_prompt(self: AcpClient, text: str) -> bool:
     """Send a user steer as a second ``session/prompt`` into the running turn.
 
@@ -1352,6 +1357,10 @@ async def _steer_via_concurrent_prompt(self: AcpClient, text: str) -> bool:
     answered, a cancel before the next prompt when it was not. This call never
     decides that itself, so a write that resumes after the close cannot mark an
     answered steer as owed.
+
+    On claude the answer says whether the frame was written, whatever came during the
+    write: a written steer is the turn's, and ``claude_queued_steer.note_unread`` names
+    it for the caller. Its id is registered at the write, under the lock.
     """
     turn = getattr(self, "_steer_turn", None)
     if turn is None or turn.closed or turn.ending or not self.has_active_turn():
@@ -1360,13 +1369,26 @@ async def _steer_via_concurrent_prompt(self: AcpClient, text: str) -> bool:
         return False
     wrapped = wrap_user_message(text)
     sent: list[int] = []
+    record: _ConcurrentSteerTurn = turn
     steers, raw = turn.steers, turn.raw
+    claude = self.backend == ACP_BACKEND_CLAUDE
+    written = False
 
     def _register(rid: int) -> None:
         # Before the write, so the turn can never read the answer unclaimed.
         sent.append(rid)
-        steers[rid] = wrapped
-        raw[rid] = text
+        if not claude:
+            steers[rid] = wrapped
+
+    def _at_write() -> None:
+        # Under the write lock. A Stop can have gone out while this call waited for it, and
+        # Claude would run a prompt that comes after the cancel.
+        nonlocal written
+        if record.closed or record.ending or not self.has_active_turn():
+            raise _SteerNotWritten
+        written = True
+        steers[sent[0]] = wrapped
+        raw[sent[0]] = text
 
     batch_guard.note_prompt(getattr(self, "_batch_window", None), text)
     settled: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -1376,16 +1398,26 @@ async def _steer_via_concurrent_prompt(self: AcpClient, text: str) -> bool:
             METHOD_PROMPT,
             {"sessionId": self._session_id, "prompt": [{"type": "text", "text": text}]},
             on_id=_register,
+            **({"before_write": _at_write} if claude else {}),
         )
-        if turn.closed or self._steer_turn is not turn or not self.has_active_turn():
+        if not claude and (
+            turn.closed or self._steer_turn is not turn or not self.has_active_turn()
+        ):
             return False
         turn.accepted.add(sent[0])
         self._last_steer_monotonic = time.monotonic()
         return True
-    except BaseException:
-        if sent and not turn.closed:
+    except _SteerNotWritten:
+        return False
+    except BaseException as exc:
+        if written and isinstance(exc, asyncio.CancelledError):
+            # Only the caller went away: the turn still reads the steer's answer.
+            turn.accepted.add(sent[0])
+        elif sent and not turn.closed:
             turn.steers.pop(sent[0], None)
-            turn.raw.pop(sent[0], None)
+        if written:
+            # Its frame can be with the adapter: the caller must not send it as new.
+            exc.ambiguous_delivery = True  # type: ignore[attr-defined]
         raise
     finally:
         turn.writing.discard(settled)
@@ -1579,6 +1611,7 @@ async def _settle_concurrent_steers(
         if result.get("stopReason") == STOP_REASON_END_TURN:
             consumed.append(wrapped)
             turn.accepted.discard(rid)
+            turn.raw.pop(rid, None)
     return consumed
 
 

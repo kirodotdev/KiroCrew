@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
@@ -25,6 +25,7 @@ from test_claude_queued_prompt_steer import (
     PROMPT_ID,
     _cancel_answers,
     _client,
+    _hold_writes,
     _open_tool,
     _read_all,
     _start,
@@ -37,14 +38,18 @@ from test_claude_queued_prompt_steer import (
 from kiro_crew.acp.client import AcpError, AcpProcessDied
 from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.dashboard import deferred_steer
-from kiro_crew.dashboard.chat_delivery import steer_into_running_turn
+from kiro_crew.dashboard.chat_delivery import (
+    STEER_REQUEUED,
+    STEER_UNAVAILABLE,
+    steer_into_running_turn,
+)
 from kiro_crew.dashboard.chat_turn.steer_queue import (
     _mark_held_steers_possibly_delivered,
     _requeue_unconsumed_steers,
     _settle_consumed_steers,
 )
 from kiro_crew.dashboard.chat_utils import STEER_POSSIBLY_DELIVERED_META
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 
 class _Chat:
@@ -330,3 +335,122 @@ async def test_a_steer_that_started_behind_a_finished_one_may_have_run(
         flagged = [("first", True), ("second", True)] if sender == "person" else []
         assert chat.queued() == [*flagged, ("third", False)]
         assert len(chat.notices()) == (2 if sender == "peer" else 0)
+
+
+async def _steer_in_its_write(
+    chat: _Chat, spawned: list[Any], sender: str
+) -> tuple[asyncio.Future[None], asyncio.Future[Any], int]:
+    """A steer whose frame is with the adapter and whose write has not returned: that
+    write, the sender's own call and the steer's id."""
+    drained = _hold_writes(chat.client, chat.wire)
+    if sender == "person":
+        call = asyncio.ensure_future(
+            steer_into_running_turn(chat.state, chat.slot, "first", user_origin=True, admission={})
+        )
+    else:
+        assert (await _send(chat.state, chat.peer, message="first")).get("pending_steer") is True
+        call = asyncio.ensure_future(deferred_steer.flush_at_boundary(chat.state, chat.slot))
+    spawned.append(call)
+    await async_wait_until(lambda: len(chat.wire.prompts()) == 1)
+    return drained, call, int(chat.wire.prompts()[0]["id"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["person", "peer"])
+@pytest.mark.parametrize("returns", ["before-the-turn-ends", "after-the-turn-ended"])
+@pytest.mark.parametrize(
+    "end", ["stopped", "stopped-with-no-answer", "stopped-after-a-workflow", "died", "closed"]
+)
+async def test_a_steer_still_being_written_when_its_turn_ends_is_never_sent_as_unwritten(
+    tmp_path: Any, end: str, returns: str, sender: str
+):
+    """The adapter has the frame. Only an answer that shows it ran no tool sends it as new."""
+    async with _Tasks() as spawned:
+        chat = _Chat(tmp_path)
+        turn = await _start(chat.client, spawned)
+        chat.client._cancel_unanswered_steers = AsyncMock()  # type: ignore[method-assign]
+        drained, call, rid = await _steer_in_its_write(chat, spawned, sender)
+        if end == "stopped-after-a-workflow":
+            chat.client._raw_sdk.turn_workflows.ran = True
+            chat.client._steer_turn.handed_off = True
+        chat.client._cancelled = end.startswith("stopped")
+
+        async def _return() -> None:
+            drained.set_result(None)
+            await asyncio.wait([call], timeout=default_timeout())
+
+        if returns == "before-the-turn-ends":
+            await _return()
+        if end == "died":
+            chat.wire.put(AcpProcessDied("agent died"))
+        elif end == "closed":
+            turn.task.cancel()
+        else:
+            chat.wire.answer(PROMPT_ID, "cancelled")
+            if end != "stopped-with-no-answer":
+                chat.wire.answer(rid, "cancelled")
+            else:
+                chat.client._read_steer_answers = AsyncMock()  # type: ignore[method-assign]
+        await asyncio.wait([turn.task], timeout=default_timeout())
+        assert turn.task.done()
+        chat.tear_down(turn)
+        if returns == "after-the-turn-ended":
+            await _return()
+        ran_none = end == "stopped"
+        # The dashboard itself marks a steer whose call has not returned.
+        marked = not ran_none or returns == "after-the-turn-ended"
+        assert chat.queued() == ([("first", marked)] if ran_none or sender == "person" else [])
+        assert len(chat.notices()) == (sender == "peer" and not ran_none)
+        if sender == "person":
+            assert call.result() != STEER_UNAVAILABLE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["write-fails", "caller-cancelled"])
+async def test_a_persons_steer_whose_call_fails_after_its_write_may_have_run(
+    tmp_path: Any, how: str
+):
+    async with _Tasks() as spawned:
+        chat = _Chat(tmp_path)
+        turn = await _start(chat.client, spawned)
+        drained, call, _rid = await _steer_in_its_write(chat, spawned, "person")
+        if how == "write-fails":
+            drained.set_exception(AcpProcessDied("pipe broken"))
+        else:
+            call.cancel()
+        await asyncio.wait([call], timeout=default_timeout())
+        chat.wire.put(AcpProcessDied("agent died"))
+        await asyncio.wait([turn.task], timeout=default_timeout())
+        chat.tear_down(turn)
+        assert chat.queued() == [("first", True)]
+        if how == "write-fails":
+            assert call.result() == STEER_REQUEUED
+
+
+@pytest.mark.asyncio
+async def test_a_steer_that_waits_for_the_write_lock_is_not_written_after_a_stop(tmp_path: Any):
+    """Claude runs a prompt that comes after the cancel, so this one is never written and
+    its caller sends it as new."""
+    async with _Tasks() as spawned:
+        chat = _Chat(tmp_path)
+        turn = await _start(chat.client, spawned)
+        del chat.client._write_request_bounded  # the real one, over a fake pipe
+        pipe = chat.client._process.stdin
+        pipe.drain = AsyncMock()
+        pipe.transport.get_write_buffer_size = lambda: 0
+        lock = chat.client._stdin_write_lock()
+        await lock.acquire()
+        call = asyncio.ensure_future(
+            steer_into_running_turn(chat.state, chat.slot, "first", user_origin=True, admission={})
+        )
+        spawned.append(call)
+        await async_wait_until(lambda: bool(chat.client._steer_turn.writing))
+        chat.client._cancelled = True
+        lock.release()
+        await asyncio.wait([call], timeout=default_timeout())
+        assert call.result() == STEER_UNAVAILABLE
+        pipe.write.assert_not_called()
+        chat.wire.answer(PROMPT_ID, "cancelled")
+        await turn.done()
+        chat.tear_down(turn)
+        assert chat.queued() == [] and not getattr(chat.client, "_orphan_steers", None)

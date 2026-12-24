@@ -218,8 +218,7 @@ def _note_disposition(client: AcpClient, turn: _ConcurrentSteerTurn, rid: int) -
     if answer is None:
         started = True
     elif _cancelled(turn, rid) and any(
-        older < rid and (older not in turn.answers or _cancelled(turn, older))
-        for older in turn.accepted
+        older < rid and (older not in turn.answers or _cancelled(turn, older)) for older in turn.raw
     ):
         started = False
     else:
@@ -232,18 +231,21 @@ def _note_disposition(client: AcpClient, turn: _ConcurrentSteerTurn, rid: int) -
 
 
 def note_unread(client: AcpClient, turn: _ConcurrentSteerTurn) -> None:
-    """At the end of *turn*: an accepted steer it did not report waits for the caller.
+    """At the end of *turn*: a steer it took and did not report waits for the caller.
+
+    A claude steer counts from its write, so one whose write has not returned is named too.
 
     A receipt that was held and then dropped is counted where it is dropped
     (``failure_text_hold.hold_read_receipts``). A second call notes
-    only a steer accepted since the first.
+    only a steer taken since the first.
     """
-    if turn.unread or turn.accepted - turn.reported.keys():
+    claude = client.backend == ACP_BACKEND_CLAUDE
+    if turn.unread or (turn.raw.keys() if claude else turn.accepted) - turn.reported.keys():
         workflow_steer.note_unrun(client)
     turn.unread = False
-    if client.backend == ACP_BACKEND_CLAUDE:
-        for rid in turn.accepted:
-            _note_disposition(client, turn, rid)
+    for rid in turn.raw:
+        _note_disposition(client, turn, rid)
+    turn.raw.clear()
     turn.accepted.clear()
 
 

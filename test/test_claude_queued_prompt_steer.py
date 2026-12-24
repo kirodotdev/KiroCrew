@@ -49,7 +49,9 @@ class _Wire:
         self.inbound: asyncio.Queue[JsonRpcMessage | AcpError] = asyncio.Queue()
         self.sent: list[dict[str, Any]] = []
 
-        async def _write(data: bytes, request_id: int, method: str) -> None:
+        async def _write(data: bytes, request_id: int, method: str, before_write: Any = None):
+            if before_write is not None:
+                before_write()
             self.sent.append(json.loads(data))
 
         async def _read(timeout: float = 0.0) -> JsonRpcMessage | None:
@@ -491,7 +493,9 @@ def _hold_writes(client: AcpClient, wire: _Wire) -> asyncio.Future[None]:
     returned future is done; an exception set on it fails the write."""
     drained: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
-    async def _write(data: bytes, request_id: int, method: str) -> None:
+    async def _write(data: bytes, request_id: int, method: str, before_write: Any = None):
+        if before_write is not None:
+            before_write()
         wire.sent.append(json.loads(data))
         await asyncio.shield(drained)
 
