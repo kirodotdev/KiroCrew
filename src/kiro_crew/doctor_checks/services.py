@@ -7,6 +7,7 @@ answers on its port.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import shutil
@@ -412,6 +413,29 @@ class DashboardBinding(NamedTuple):
     creds_unreadable: bool = False
 
 
+def _doctor_bind_override() -> str:
+    """The address ``KIROCREW_BIND`` makes the gateway bind in place of ``127.0.0.1``,
+    or ``""`` when it is unset, not an IP address, ``127.0.0.1`` itself or refused by
+    the ``bind_address`` policy.
+
+    ``urls.bind_address_for``'s own answer for this environment, without the log lines
+    and the ``gateway_bind`` audit row of a real bind: ``bind_permitted`` with no
+    ``audit_tool`` is a pure read. Read from this shell's environment, as the
+    ``dashboard:`` row reads ``KIROCREW_PORT``.
+    """
+    # In-function: a family binds no project module at module scope (the facade rule).
+    from kiro_crew.dashboard.urls import _BIND_LOCAL, _ENV_BIND, bind_permitted
+
+    override = os.environ.get(_ENV_BIND, "").strip()
+    try:
+        ipaddress.ip_address(override)
+    except ValueError:
+        return ""
+    if override == _BIND_LOCAL or not bind_permitted(override):
+        return ""
+    return override
+
+
 def _doctor_configuration(cfg: KiroCrewConfig, issues: list[str]) -> DashboardBinding:
     """Render the ``Configuration`` section: the config dir, the agent defaults, and
     the dashboard's URL, bind and auth mode."""
@@ -470,7 +494,10 @@ def _doctor_configuration(cfg: KiroCrewConfig, issues: list[str]) -> DashboardBi
     _has_slack = bool(creds.get("SLACK_APP_TOKEN") and creds.get("SLACK_BOT_TOKEN"))
     _local = cli_doctor.is_local_only(_host, _has_slack)
     if _local:
-        print("  bind:        127.0.0.1 (local-only, SSH tunnel for remote)")
+        if _bind := _doctor_bind_override():
+            print(f"  bind:        {_bind} (set by KIROCREW_BIND)")
+        else:
+            print("  bind:        127.0.0.1 (local-only, SSH tunnel for remote)")
         print(
             "  auth:        token required — loopback is not exempt"
             " (CLI/MCP use the local secret)"
