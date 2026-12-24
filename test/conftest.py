@@ -552,7 +552,6 @@ from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound fo
 )
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,
-    _stub_logs_have_no_archive,
 )
 from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_frozen_host_grants_warning,

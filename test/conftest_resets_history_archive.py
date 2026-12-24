@@ -40,7 +40,7 @@ _STUB_LOG_MODULES = (
 
 
 @per_test_guard
-def _reset_history_archive_segment_memo():
+def _reset_history_archive_segment_memo(request, _floor_monkeypatch):
     """Start each test with the archive-segment memo empty and its byte count at zero.
 
     ``history_archive_text`` memoizes parsed ``rotate`` segments in a module-level
@@ -50,8 +50,9 @@ def _reset_history_archive_segment_memo():
     segment in ``_OWNERS`` and which it logged in ``_UNCLEAR_LOGGED``; ``history_projection_reads`` holds each
     segment's file-change rows in ``_segment_file_changes``. So a test that searches or rotates archives
     would otherwise leave its cached segments and spent budget for the next test on the
-    same worker.
+    same worker. The stub logs' reads are set here too: one guard, one import.
     """
+    _stub_logs_have_no_archive(request, _floor_monkeypatch)
 
     def clear():
         for module_name, name in (
@@ -73,7 +74,6 @@ def _reset_history_archive_segment_memo():
         clear()
 
 
-@per_test_guard
 def _stub_logs_have_no_archive(request, _floor_monkeypatch):
     """Let a stub log with only the live reads be read as a chat that never rotated.
 
