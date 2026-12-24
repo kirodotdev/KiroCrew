@@ -4338,6 +4338,10 @@ gateway that would heal it never runs. The line names `kirocrew service install`
 the platform's stop instead of SIGTERM, so the manager does not
 immediately restart the gateway under us.
 
+Without a service it returns once the gateway has exited, after at most
+`TOTAL_SHUTDOWN_BUDGET_SECS`, so a gateway started right after it finds
+`gateway.lock` free. It names a gateway that outlives the wait.
+
 ## Logs Command
 
 `kirocrew logs [-n LINES] [-f]` (`LINES` defaults to 100 and must be 0 or
