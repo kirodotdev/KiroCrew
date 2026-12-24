@@ -1651,7 +1651,11 @@ tail and reports), `slot_builders.py` (`_rehydrate_slot_from_history`,
 prefetch reads they share) and `member_store.py` (the private member-store
 assignment). Both slot builders undo the slot they registered when a read raises
 (a non-string title, a malformed row), and both restore drivers log that session
-and go on to the next. New orchestration goes to the part of its responsibility. The rules
+and go on to the next. The recent-session drivers do the same when the read before the
+build raises or the first line cannot be read (a byte that is not UTF-8, an I/O error):
+they warn with the session key and the transcript path and write nothing to the
+transcript, so the next start reads that chat again.
+New orchestration goes to the part of its responsibility. The rules
 those consult live in `dashboard/slot_persistence/`, and each file names the work
 that belongs in it. Only the newest `EAGER_WINDOW_RESTORES` open tabs are built with
 their transcript window loaded; every later tab that only a person or a peer session
