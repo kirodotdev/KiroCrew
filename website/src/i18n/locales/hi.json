@@ -10538,7 +10538,6 @@
         "backend_error_continuing": "बैकएंड त्रुटि · जारी रखने का अनुरोध अपने-आप भेज दिया गया",
         "cancelled_continuing": "अटकी हुई टूल कॉल रद्द कर दी गई · जारी रखने का अनुरोध अपने-आप भेज दिया गया",
         "command_finished": "कमांड पूरी हुई",
-        "command_started_in_the_background": "कमांड बैकग्राउंड में शुरू हुई",
         "consolidated_summary_requested": "समेकित सारांश मांगा गया",
         "content_filter_declined": "कंटेंट फ़िल्टर ने टर्न अस्वीकार कर दिया",
         "context_compacted": "संदर्भ संक्षिप्त किया गया",

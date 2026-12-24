@@ -10742,7 +10742,6 @@
         "backend_error_continuing": "errore del backend · continuazione inviata automaticamente",
         "cancelled_continuing": "chiamata dello strumento bloccata annullata · continuazione inviata automaticamente",
         "command_finished": "Comando terminato",
-        "command_started_in_the_background": "Comando avviato in background",
         "consolidated_summary_requested": "riepilogo consolidato richiesto",
         "content_filter_declined": "Il filtro dei contenuti ha rifiutato il turno",
         "context_compacted": "Contesto compattato",

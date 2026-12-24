@@ -10,11 +10,6 @@ describe('the turn a finished terminal command starts', () => {
     })
   })
 
-  it('never says that a job left in the background has finished', () => {
-    const started = { ...row, content: '[Terminal command started in the background] …' }
-    expect(resolveInjectCard(started)).toMatchObject({ title: 'Command started in the background' })
-  })
-
   it('opens a turn of its own', () => {
     expect(injectOpensTurn(row)).toBe(true)
   })

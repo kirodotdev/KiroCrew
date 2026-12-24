@@ -10334,7 +10334,6 @@
         "backend_error_continuing": "后端错误 · 已自动发送续接指令",
         "cancelled_continuing": "已取消停滞的工具调用 · 已自动发送续接指令",
         "command_finished": "命令已结束",
-        "command_started_in_the_background": "命令已在后台启动",
         "consolidated_summary_requested": "已请求汇总摘要",
         "content_filter_declined": "内容过滤拒绝了本轮次",
         "context_compacted": "上下文已压缩",

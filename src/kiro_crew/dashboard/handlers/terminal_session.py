@@ -182,10 +182,6 @@ class _TerminalSession:
     run_marks: int = 0
     #: The last of those: the output offset it came at and the exit status, if known.
     run_end: tuple[int, int | None] | None = None
-    #: What the run had printed by then: output after it would push that out.
-    run_end_held: bytes = b""
-    #: Whether that one said that a job still runs in the background.
-    run_background: bool = False
     #: Whether the line editor has taken a line since the last end mark.
     run_took_line: bool = False
     #: The gateway ended this shell (a closed tab, a sweep): it did not exit itself.

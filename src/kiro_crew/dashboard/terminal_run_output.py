@@ -106,8 +106,6 @@ class RunOutput:
     #: False when the shell never marked that its line editor took the command
     #: (a zsh with bracketed paste turned off), so its end could not be told.
     confirmed: bool = True
-    #: The command left a job running: it was started, and is not known to be finished.
-    background: bool = False
 
     def as_note(self) -> dict[str, Any]:
         return {
@@ -119,7 +117,6 @@ class RunOutput:
             "interrupted": self.interrupted,
             "closed": self.closed,
             "confirmed": self.confirmed,
-            "background": self.background,
         }
 
 
@@ -428,6 +425,9 @@ def _prompt_again(raw: bytes, prompt: list[str]) -> bool:
     return len(lines) >= 2 and _shape(lines[-1]) == _shape(prompt[-1])
 
 
+#: What may leave something running or printing after the command: a lone ``&``, or a
+#: reader (``> >(tee log)``). Searched for in the whole text, quotes included.
+_LEAVES_WORK = re.compile(r">\(|(?<![&<>|])&(?![&>])")
 #: One piece of a plain word: a character, a closed quote, or a variable.
 _PIECE = (
     r"(?:[^\s;&|<>()`'\"\\$!]|\\[^\n]|'[^'\n]*'|\$(?:\w+|\{\w+\}|[?#@*])"
@@ -471,25 +471,6 @@ def _is_plain(command: str) -> bool:
                 return False
             at = joined.end()
     return bool(lines)
-
-
-def _after_prompt(after: bytes, prompt: list[str]) -> str:
-    """What a reader (``x > >(tee log)``) printed after the run's mark, given all that came
-    *after* it: that and the next prompt, on whose line it may begin."""
-    lines = _plain_lines(after.decode("utf-8", errors="replace"))
-    frame = [_shape(line) for line in prompt]
-    for i, line in enumerate(lines):
-        if frame and _shape(line).startswith(frame[-1]):
-            top = i
-            for want in reversed(frame[:-1]):
-                if top and _shape(lines[top - 1]) == want:
-                    top -= 1
-            rest = line.strip()[len(frame[-1]) :].strip()
-            lines[top : i + 1] = [rest] if rest else []
-            return "\n".join(lines).strip("\n")
-    # A prompt that changed (a `cd`) is all of it, unless there is more than its height.
-    shown = [line for line in lines if line.strip()]
-    return "\n".join(shown) if len(shown) > max(len(frame), 1) else ""
 
 
 def _drawn_prompt(raw: bytes, command: str) -> list[str]:
@@ -574,12 +555,13 @@ async def collect(
     began = loop.time()
     accepted_at = None if marked else began
     seen_child = False
-    last_bytes, last_end, last_change = sess.output_bytes, sess.run_end, began
+    last_bytes, last_change = sess.output_bytes, began
     done = interrupted = closed = maybe_over = False
     status: int | None = None
     end: int | None = None
     poll = _POLL_SECONDS
     to_end = still_running is not None
+    marks_decide = _LEAVES_WORK.search(command) is None
     told, extended, exited = -1, False, 0.0
 
     def tell() -> None:
@@ -606,13 +588,14 @@ async def collect(
     ) -> bool:
         """Whether the run is over. The one place that decides it, by one of two rules.
 
-        1. This tab's own Bash marked it, which nothing a command prints can do.
+        1. This tab's own Bash marked it, which nothing a command prints can do. Not for a
+           command that may leave work behind: its end is not the end of its output.
         2. Without that, *shown*: whether the shell's editor reads a line, and the
            output it reads it after. Also when the marks stop, as a lost hook leaves it.
            *child*: whether a child was seen before, None where the look is not live.
         """
         nonlocal end, status, interrupted
-        if run_marked_end(sess, quiet=quiet):
+        if marks_decide and run_marked_end(sess, quiet=quiet):
             end, status = sess.run_end
             interrupted = sess.run_output_next is not None and sess.run_output_next < end
             return True
@@ -636,8 +619,8 @@ async def collect(
 
     while True:
         now = loop.time()
-        if (sess.output_bytes, sess.run_end) != (last_bytes, last_end):
-            last_bytes, last_end, last_change = sess.output_bytes, sess.run_end, now
+        if sess.output_bytes != last_bytes:
+            last_bytes, last_change = sess.output_bytes, now
         quiet = now - last_change >= _QUIET_SECONDS
         if ended(None, quiet=quiet):
             done = True
@@ -748,11 +731,7 @@ def _read(
     raw = _taken(sess, start) if typed is None else sess.run_output_typed_at
     upto = sess.output_bytes if typed is None else typed
     if end is not None and end < upto:
-        late = "" if sess.run_background else _after_prompt(raw[-(upto - end) :], prompt)
-        raw, upto = sess.run_end_held, end
-        if late:
-            gap = b"" if raw.endswith(b"\n") else b"\r\n"
-            raw, upto = raw + gap + late.encode(), upto + len(gap) + len(late.encode())
+        raw, upto = raw[: max(len(raw) - (upto - end), 0)], end
     wrapped = upto - start > len(raw)
     # The scrollback may have let go of the mark that says the command was taken
     # (a long first line of a block): what is held is then all after it.
@@ -783,7 +762,6 @@ def _read(
         interrupted=interrupted,
         closed=closed,
         confirmed=closed or done or bool(getattr(sess, "run_output_accepted", False)) or seen_child,
-        background=marked_end and sess.run_background,
     )
 
 
@@ -966,7 +944,6 @@ async def _watch(
             if not app_is_stopping(state):
                 say(state, slot, gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_WAITING)
             return
-        run.background = out.background
         terminal_run_wake.schedule(state, slot, entry, run)
     except asyncio.CancelledError:
         raise

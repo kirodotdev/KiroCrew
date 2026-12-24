@@ -10334,7 +10334,6 @@
         "backend_error_continuing": "バックエンドエラー・継続を自動送信しました",
         "cancelled_continuing": "停止したツール呼び出しをキャンセルしました・継続を自動送信しました",
         "command_finished": "コマンドが終了しました",
-        "command_started_in_the_background": "コマンドをバックグラウンドで開始しました",
         "consolidated_summary_requested": "統合サマリーを要求しました",
         "content_filter_declined": "コンテンツフィルターがターンを拒否しました",
         "context_compacted": "コンテキストを圧縮しました",

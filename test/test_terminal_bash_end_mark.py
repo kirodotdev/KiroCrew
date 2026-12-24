@@ -17,8 +17,6 @@ from unittest.mock import MagicMock
 import pytest
 from terminal_handler_helpers import _clear_enabled_cache, _make_app  # noqa: F401 -- a fixture
 
-from kiro_crew import crewmate_prompts
-from kiro_crew.dashboard import mate_user_actions
 from kiro_crew.dashboard import terminal_run_output as tro
 from kiro_crew.dashboard.handlers import terminal
 from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF, PASTE_ON, _TerminalSession
@@ -28,14 +26,14 @@ from kiro_crew.testing.wait import async_wait_until, finished
 ID = "c0ffee00" * 4
 
 
-def _mark(status: int | None = 0, *, bg: bool = False, id_: str = ID) -> bytes:
+def _mark(status: int | None = 0, *, id_: str = ID) -> bytes:
     code = b"" if status is None else b"%d" % status
-    return b"\x1b]133;D;%s;aid=%s%s\x07" % (code, id_.encode(), b";bg=7" if bg else b"")
+    return b"\x1b]133;D;%s;aid=%s\x07" % (code, id_.encode())
 
 
 def _shown(script: str) -> bytes:
-    """*script* as the shell writes it: ``{0}`` our mark with that status, ``{?}`` with none, ``{0bg}`` one
-    that left a job, ``{on}``/``{off}`` the line editor's paste marks."""
+    """*script* as the shell writes it: ``{0}`` our mark with that status, ``{?}`` with
+    none, ``{on}``/``{off}`` the line editor's paste marks."""
     out = b""
     for i, piece in enumerate(script.replace("\n", "\r\n").replace("}", "{").split("{")):
         if i % 2 == 0:
@@ -45,7 +43,7 @@ def _shown(script: str) -> bytes:
         elif piece == "?":
             out += _mark(None)
         else:
-            out += _mark(int(piece.removesuffix("bg")), bg=piece.endswith("bg"))
+            out += _mark(int(piece))
     return out
 
 
@@ -88,121 +86,105 @@ async def _run(sess: _TerminalSession, command: str, monkeypatch) -> tro.RunOutp
 LOOP3 = "for i in 1 2\ndo echo $i\ndone"
 P = "me@host:~$ "
 
-#: (kind, command, what the shell writes after it) -> (ended, exit code, background, output)
+#: (kind, command, what the shell writes after it) -> (ended, exit code, output)
 TABLE = [
     # One line: the first mark ends it, whatever the command is and whatever the Bash.
-    ("plain", "ls", "ls\n{off}a\n{0}{on}" + P, (True, 0, False, "a")),
-    ("plain, old bash", "ls", "ls\na\n{0}" + P, (True, 0, False, "a")),
-    ("fails", "false", "false\n{off}{1}{on}" + P, (True, 1, False, "")),
-    ("loop", "for i in 1; do echo $i; done", "x\n{off}1\n{3}{on}" + P, (True, 3, False, "1")),
-    ("$(...)", "echo $(date)", "echo $(date)\nnow\n{0}" + P, (True, 0, False, "now")),
-    ("comment", "ls # all", "ls # all\n{off}a\n{0}{on}" + P, (True, 0, False, "a")),
-    ("read", "read x", "read x\n{off}yes\n{0}{on}" + P, (True, 0, False, "yes")),
-    ("no prompt after it yet", "ls", "ls\n{off}a\n{0}", (True, 0, False, "a")),
+    ("plain", "ls", "ls\n{off}a\n{0}{on}" + P, (True, 0, "a")),
+    ("plain, old bash", "ls", "ls\na\n{0}" + P, (True, 0, "a")),
+    ("fails", "false", "false\n{off}{1}{on}" + P, (True, 1, "")),
+    ("loop", "for i in 1; do echo $i; done", "x\n{off}1\n{3}{on}" + P, (True, 3, "1")),
+    ("$(...)", "echo $(date)", "echo $(date)\nnow\n{0}" + P, (True, 0, "now")),
+    ("comment", "ls # all", "ls # all\n{off}a\n{0}{on}" + P, (True, 0, "a")),
+    ("read", "read x", "read x\n{off}yes\n{0}{on}" + P, (True, 0, "yes")),
+    ("no prompt after it yet", "ls", "ls\n{off}a\n{0}", (True, 0, "a")),
     (
         "output that looks like the prompt",
         "x",
         f"x\n{{off}}{P}\n{{0}}{{on}}{P}",
-        (True, 0, False, P),
+        (True, 0, P),
     ),
     (
         "status unknown",
         "x",
         f"x\n{{off}}\x1b]133;D;0\x07{P}\n{{?}}{{on}}{P}",
-        (True, None, False, P),
+        (True, None, P),
     ),
-    (
-        "late output",
-        "x > >(tee l)",
-        f"x\n{{off}}{{2}}{{on}}{P}a\nb\n",
-        (True, 2, False, "a\nb"),
-    ),
-    (
-        "a job's own output",
-        "s &",
-        f"s &\n{{off}}[1] 7\n{{0bg}}{{on}}{P}a\nb\n",
-        (True, 0, True, "[1] 7"),
-    ),
-    ("one late line", "x > >(cat)", f"x\n{{off}}{{2}}{{on}}{P}a\n", (True, 2, False, "a")),
-    ("cd", "cd /x", "cd /x\n{off}{0}{on}me@host:/x$ ", (True, 0, False, "")),
-    # A prompt hook's job, which this run did not start.
-    ("a hook's job", "false", "false\n{off}{1bg}{on}" + P, (True, 1, False, "")),
+    ("cd", "cd /x", "cd /x\n{off}{0}{on}me@host:/x$ ", (True, 0, "")),
     # It asks, or runs on: no mark, so nothing has ended.
-    ("read -e asks", "read -e x", "read -e x\n{off}{on}" + P, (False, None, False, None)),
-    ("unfinished loop", "for i in 1", "for i in 1\n{off}{on}> ", (False, None, False, None)),
-    ("still running", "sleep 9 $(x)", "sleep 9 $(x)\n{off}", (False, None, False, None)),
+    ("read -e asks", "read -e x", "read -e x\n{off}{on}" + P, (False, None, None)),
+    ("unfinished loop", "for i in 1", "for i in 1\n{off}{on}> ", (False, None, None)),
+    ("still running", "sleep 9 $(x)", "sleep 9 $(x)\n{off}", (False, None, None)),
     # Several lines.
     (
         "block, a mark a line",
         "ls\n# all\nfalse",
         "ls\n{off}a\n{0}{on}$ # all\n{off}{0}{on}$ false\n{off}{1}{on}" + P,
-        (True, 1, False, "a"),
+        (True, 1, "a"),
     ),
-    ("block, old bash", "a\nb", f"a\n1\n{{0}}{P}b\n2\n{{0}}{P}", (True, 0, False, f"1\n{P}b\n2")),
-    ("block, mid way", "a\nb $(c)", "a\n{off}1\n{0}{on}$ b\n{off}2\n", (False, None, False, None)),
+    ("block, old bash", "a\nb", f"a\n1\n{{0}}{P}b\n2\n{{0}}{P}", (True, 0, f"1\n{P}b\n2")),
+    ("block, mid way", "a\nb $(c)", "a\n{off}1\n{0}{on}$ b\n{off}2\n", (False, None, None)),
     (
         "loop over lines",
         LOOP3,
         "for\n{off}{on}> do\n{off}{on}> done\n{off}1\n2\n{0}{on}" + P,
-        (True, 0, False, "1\n2"),
+        (True, 0, "1\n2"),
     ),
     # The limit: an old Bash has no paste marks to say that it reads a new line.
     (
         "loop over lines, old bash",
         LOOP3,
         "for\n> do\n> done\n1\n2\n{0}" + P,
-        (False, None, False, None),
+        (False, None, None),
     ),
     (
         "block ends in read -e",
         "a\nread -e x",
         "a\n{off}1\n{0}{on}$ read\n{off}{on}",
-        (False, None, False, None),
+        (False, None, None),
     ),
     (
         "block ends in read -e, old",
         "a\nread -e x",
         f"a\n1\n{{0}}{P}read -e x\n",
-        (False, None, False, None),
+        (False, None, None),
     ),
-    ("read takes the next line", "read x\nls", "read x\n{off}{0}{on}" + P, (True, 0, False, "")),
-    # A job left in the background.
-    ("cmd &", "sleep 9 &", "sleep 9 &\n{off}[1] 7\n{0bg}{on}" + P, (True, 0, True, "[1] 7")),
+    ("read takes the next line", "read x\nls", "read x\n{off}{0}{on}" + P, (True, 0, "")),
+    # It may leave work behind: our mark decides nothing, and the prompt rule stays silent.
+    ("cmd &", "sleep 9 &", "sleep 9 &\n{off}[1] 7\n{0}{on}" + P, (False, None, None)),
+    ("(cmd &)", "(sleep 9 &)", "(sleep 9 &)\n{off}{0}{on}" + P, (False, None, None)),
+    ("cmd & wait", "sleep 1 & wait", "x\n{off}[1] 7\n{0}{on}" + P, (False, None, None)),
+    ("a | b &", "a | b &", "a | b &\n{off}[1] 7\n{0}{on}" + P, (False, None, None)),
     (
-        "cmd & in a block",
-        "s &\nls",
-        "s &\n{off}[1] 7\n{0bg}{on}$ ls\n{off}a\n{0bg}{on}" + P,
-        (True, 0, True, "[1] 7\na"),
+        "one & in a block",
+        "a\ns &\nb",
+        "a\n{off}{0}{on}$ s\n{off}{0}{on}$ b\n{off}{0}{on}" + P,
+        (False, None, None),
     ),
-    # The shell sees no job, so none is told.
-    ("(cmd &)", "(sleep 9 &)", "(sleep 9 &)\n{off}{0}{on}" + P, (True, 0, False, "")),
-    (
-        "cmd &, then wait",
-        "s &\nwait",
-        "s &\n{off}[1] 7\n{0bg}{on}$ wait\n{off}{1}{on}" + P,
-        (True, 1, False, "[1] 7"),
-    ),
+    ("> >()", "make > >(tee l)", "make\n{off}a\n{2}{on}" + P, (False, None, None)),
+    ("| tee >()", "make | tee >(cat)", "make\n{off}a\n{2}{on}" + P, (False, None, None)),
+    # The search reads no quotes: a plain command then ends as with no mark.
+    ("& in quotes", "curl 'x?a=1&b=2'", "x\n{off}a\n{0}{on}" + P, (True, None, "a")),
+    ("&& and 2>&1", "a && b 2>&1 | c &> l", "x\n{off}a\n{4}{on}" + P, (True, 4, "a")),
     # Bash takes a line at CR and at LF: the first command's mark is not the block's.
     (
         "CRLF block, mid way",
         "a\r\nb $(c)",
         "a\n{off}1\n{0}{on}$ \n{off}{0}{on}$ b\n{off}",
-        (False, None, False, None),
+        (False, None, None),
     ),
-    ("cmd & wait", "sleep 1 & wait", "x\n{off}[1] 7\n{0}{on}" + P, (True, 0, False, "[1] 7")),
     # No mark of ours, the hook was lost: today's rule, by the prompt.
-    ("lost hook, plain", "ls", "ls\n{off}a\n{on}" + P, (True, None, False, "a")),
+    ("lost hook, plain", "ls", "ls\n{off}a\n{on}" + P, (True, None, "a")),
     (
         "lost hook, loop",
         "for i in 1; do ls; done",
         "x\n{off}a\n{on}" + P,
-        (False, None, False, None),
+        (False, None, None),
     ),
     (
         "hook lost mid block",
         "a\nb",
         "a\n{off}1\n{0}{on}$ b\n{off}2\n{on}" + P,
-        (True, None, False, "1\n2"),
+        (True, None, "1\n2"),
     ),
 ]
 
@@ -215,8 +197,8 @@ async def test_when_a_run_has_ended(instant, monkeypatch, command, shown, want):
     sess = await _tab(command + "\n")
     await terminal._record_and_forward_terminal_output(sess, _shown(shown))
     out = await _run(sess, command, monkeypatch)
-    ended, code, background, text = want
-    assert (out.done, out.exit_code, out.background) == (ended, code, background)
+    ended, code, text = want
+    assert (out.done, out.exit_code) == (ended, code)
     if text is not None:
         assert out.text == text.rstrip()
     assert ID not in out.text and ID.encode() not in sess.scrollback
@@ -258,38 +240,6 @@ async def test_output_past_the_scrollback_still_ends(instant, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_wait_for_quiet_begins_at_the_mark(instant, monkeypatch):
-    """A long silent command: its mark comes alone, and its reader's output after it."""
-    now = iter(range(100))
-    monkeypatch.setattr(tro, "_QUIET_SECONDS", 5)
-    monkeypatch.setattr(
-        tro,
-        "asyncio",
-        SimpleNamespace(
-            get_running_loop=lambda: SimpleNamespace(time=lambda: next(now)),
-            sleep=(tick := MagicMock()),
-        ),
-    )
-    sess = await _tab("x > >(cat)\n")
-    record = terminal._record_and_forward_terminal_output
-    await record(sess, _shown("x\n{off}"))
-    looks = 0
-
-    async def later(_seconds):
-        nonlocal looks
-        looks += 1
-        if looks == 10:
-            await record(sess, _shown("{0}"))
-        if looks == 11:
-            await record(sess, _shown("{on}" + P + "late\n"))
-
-    tick.side_effect = later
-    monkeypatch.setattr(tro, "_run_editor_open", lambda _: False)
-    out = await tro.collect(sess, command="x > >(cat)", wait=90, still_running=lambda _: True)
-    assert out is not None and (out.done, out.text) == (True, "late")
-
-
-@pytest.mark.asyncio
 async def test_what_is_typed_later_is_not_the_runs(instant, monkeypatch):
     sess = await _tab("ls\n")
     await terminal._record_and_forward_terminal_output(sess, _shown("ls\n{off}a\n{0}{on}" + P))
@@ -302,16 +252,10 @@ async def test_what_is_typed_later_is_not_the_runs(instant, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("typed", [True, False])
-async def test_a_flood_after_the_run_does_not_push_its_output_out(instant, monkeypatch, typed):
-    """The person's next command, or a job the run left behind."""
-    mark = "{0}" if typed else "[1] 7\n{0bg}"
+async def test_a_flood_after_the_run_does_not_push_its_output_out(instant, monkeypatch):
     sess = await _tab("ls\n")
-    await terminal._record_and_forward_terminal_output(
-        sess, _shown("ls\n{off}a\n" + mark + "{on}" + P)
-    )
-    if typed:
-        await _send(sess, "yes\n")
+    await terminal._record_and_forward_terminal_output(sess, _shown("ls\n{off}a\n{0}{on}" + P))
+    await _send(sess, "yes\n")
     await terminal._record_and_forward_terminal_output(sess, b"y\r\n" * 40000)
     assert (await _run(sess, "ls", monkeypatch)).text.splitlines()[0] == "a"
 
@@ -416,20 +360,6 @@ async def test_the_shell_says_its_id_once_and_only_before_it_is_ready():
     assert sess.end_mark_id == "" and b"KiroCrewEnd" not in sess.scrollback
 
 
-def test_a_background_job_never_reads_as_finished():
-    note = tro.RunOutput("[1] 7", 0, True, 1.0, False, background=True).as_note()
-    for extra in ({}, {"interrupted": True}):
-        line = mate_user_actions.terminal_line(
-            mate_user_actions.TERMINAL_RAN,
-            source="composer",
-            reason="",
-            command="sleep 9 &",
-            output={**note, **extra},
-        )
-        assert crewmate_prompts.text("user_action.terminal_status_background") in line
-        assert "finished" not in line and "exit code" not in line
-
-
 # -- this host's real Bash ------------------------------------------------------------
 
 BASH = shutil.which("bash")
@@ -509,54 +439,18 @@ def real_tab(monkeypatch, tmp_path):
         ("echo $(echo hi) # said", 0, "hi"),
         ("echo a\n# note\n(exit 7)", 7, "a"),
         ("echo $[1+1]; exit_with() { return 9; }; exit_with", 9, "2"),
-        ("sleep 60 & echo", 0, None),
     ],
 )
 async def test_real_bash_marks_the_end_with_its_status(real_tab, command, code, text):
     async with real_tab() as tab:
         out = await tab.run(command)
-        assert (out.done, out.exit_code, out.background) == (True, code, "&" in command)
+        assert (out.done, out.exit_code) == (True, code)
         if text is not None:
             # A Bash with no paste marks can leave a second echo of the command in front.
             assert set(text.splitlines()) <= set(out.text.splitlines())
         # The id is in no byte a client or a chat gets.
         assert tab.sess.end_mark_id and tab.sess.end_mark_id.encode() not in tab.seen
         assert len(tab.sess.end_mark_id) == 32 and b"KiroCrewEnd" not in tab.seen
-
-
-@real_bash
-@pytest.mark.asyncio
-async def test_only_the_runs_own_jobs_count(real_tab):
-    """Not one the profile started, once the run has waited for its own."""
-    async with real_tab("sleep 60 &") as tab:
-        out = await tab.run("true &\nwait $!\n(exit 3)")
-        assert (out.exit_code, out.background) == (3, False)
-
-
-@real_bash
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "profile,command",
-    [
-        ("", "sh -c 'echo first; exit 3' > >(sleep 0.1; cat; echo last)"),
-        ("", "(echo first; exit 3) 2>&1 > >(sleep 0.1; cat; echo last)"),
-        ("exec > >(cat)", "echo first; echo last; (exit 3)"),
-    ],
-    ids=["program", "subshell", "the shell itself"],
-)
-async def test_output_that_comes_after_the_mark_is_kept(real_tab, profile, command):
-    async with real_tab(profile) as tab:
-        out = await tab.run(command)
-        assert (out.done, out.exit_code, out.background) == (True, 3, False)
-        assert out.text.splitlines()[-1].endswith("last") and "first" in out.text
-
-
-@real_bash
-@pytest.mark.asyncio
-async def test_a_finished_process_substitution_is_no_job(real_tab):
-    async with real_tab() as tab:
-        out = await tab.run("cat <(echo hi); (exit 3)")
-        assert (out.exit_code, out.background) == (3, False) and "hi" in out.text
 
 
 @real_bash
@@ -578,7 +472,6 @@ async def test_real_bash_read_ends_once_it_is_answered(real_tab):
         "IFS=0",
         'PROMPT_COMMAND="$PROMPT_COMMAND; echo SAW=\\$?"',
         'PROMPT_COMMAND="$PROMPT_COMMAND; :"',
-        "PROMPT_COMMAND+=(:)",
         "set -x",
         "trap 'true \"$_\"' DEBUG",
     ],
@@ -776,6 +669,39 @@ async def test_a_gateway_started_from_a_dock_tab_gets_one_mark_a_line(real_tab, 
     async with real_tab() as tab:
         out = await tab.run("echo a\nsleep 1\n(exit 3)")
         assert (out.done, out.exit_code, tab.sess.run_marks) == (True, 3, 3)
+
+
+@real_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "profile,command",
+    [
+        ("", "sleep 30 &"),
+        ("", "echo a\nsleep 30 | cat &\necho b"),
+        ("later() { sleep 30 & }", "for i in 1; do later; done"),
+        ("", "for i in 1; do echo x > >(cat); done"),
+        ("exec > >(cat)", "for i in 1; do echo x; done"),
+    ],
+    ids=["job", "pipeline in a block", "job in a function", "reader", "shell through a reader"],
+)
+async def test_no_mark_once_work_may_be_left_behind(real_tab, profile, command):
+    async with real_tab(profile) as tab:
+        sess = tab.sess
+        await tab.ws.send_bytes(command.encode() + b"\n")
+        await async_wait_until(lambda: sess.run_output_from is not None)
+        await tab.ws.send_bytes(b"echo do''ne\n")
+        await async_wait_until(lambda: b"done" in tab.seen.split(b"do''ne")[-1])
+        assert sess.run_marks == command.startswith("echo a")
+
+
+@real_bash
+@pytest.mark.asyncio
+async def test_a_profiles_array_hook_still_runs(real_tab):
+    """Before Bash 5.1 only element zero runs, so our line gives way and marks nothing."""
+    async with real_tab("PROMPT_COMMAND+=('echo SAW=$?')") as tab:
+        out = await tab.run("false")
+        assert out.done and out.exit_code in (1, None)
+        await async_wait_until(lambda: b"SAW=1" in tab.seen)
 
 
 @real_bash

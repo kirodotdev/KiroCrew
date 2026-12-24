@@ -37,26 +37,24 @@ _PROMPT_LINE = (
 )
 
 #: Bash 3.2 (macOS) must parse this. ``%(line)s`` holds no single quote. The marks go to
-#: the terminal itself: ``exec >file`` may have moved the shell's output. No mark is
-#: written where the user would notice how: a ``RETURN`` trap that functions inherit
-#: (``set -T``), and a trace sent to a file of its own (``BASH_XTRACEFD``).
+#: the terminal itself: ``exec >file`` may have moved the shell's output. None is written
+#: while something the shell started may still run or print: since the tab was ready
+#: ``$!`` changed, or the shell's output does not go to the terminal (``exec > >(tee
+#: log)``). Nor where the user would notice how: a ``RETURN`` trap that functions inherit
+#: (``set -T``), and a trace sent to a file of its own (``BASH_XTRACEFD``). Before Bash
+#: 5.1 only element zero of ``PROMPT_COMMAND`` runs, so there our line leaves an array to
+#: the profile that made it.
 _PROMPT_SETUP = r"""_kirocrew_end() {
-builtin local _kirocrew_s="$1" _kirocrew_r="$1" _kirocrew_j _kirocrew_b= || builtin return "$1"
+builtin local _kirocrew_s="$1" _kirocrew_r="$1" _kirocrew_j || builtin return "$1"
 if [[ "${PROMPT_COMMAND-}" != '%(line)s'* ]]; then
 _kirocrew_r=${STARSHIP_CMD_STATUS-${__bp_last_ret_value-}}
 fi
 case $- in *u*) builtin set +u; _kirocrew_j=$!; builtin set -u;; *) _kirocrew_j=$!;; esac
-if [[ "$_kirocrew_j" != "$_kirocrew_job" ]]; then
-_kirocrew_b=$(builtin jobs -rp)
-_kirocrew_b=${_kirocrew_b##*$'\n'}
-case $'\n'"$_kirocrew_jobs"$'\n' in *$'\n'"$_kirocrew_b"$'\n'*) _kirocrew_b=;; esac
-_kirocrew_b=${_kirocrew_b:+;bg=$_kirocrew_b}
-fi
-builtin printf '\033]133;D;%%s;aid=%%s%%s\007' "$_kirocrew_r" "$_kirocrew_id" "$_kirocrew_b" >/dev/tty
+if [[ "$_kirocrew_j" != "$_kirocrew_job" || ! -t 1 ]]; then builtin return "$1"; fi
+builtin printf '\033]133;D;%%s;aid=%%s\007' "$_kirocrew_r" "$_kirocrew_id" >/dev/tty
 builtin return "$_kirocrew_s"
 }
 case $- in *u*) builtin set +u; _kirocrew_job=$!; builtin set -u;; *) _kirocrew_job=$!;; esac
-_kirocrew_jobs=$(builtin jobs -rp)
 %(var)s='(exit "$?")'
 if [[ -z "${BASH_XTRACEFD-}" ]] &&
 _kirocrew_id=$(builtin command od -An -v -N16 -tx1 /dev/urandom) &&
@@ -64,11 +62,11 @@ _kirocrew_id=${_kirocrew_id//[!0-9a-f]/} && [[ ${#_kirocrew_id} == 32 ]] &&
 builtin printf '\033]697;KiroCrewEnd;%(token)s;%%s\007' "$_kirocrew_id" >/dev/tty
 then %(var)s='case $-${BASH_XTRACEFD+F} in *T*|*x*F) (exit "$?") && builtin :;; *) _kirocrew_end "$?" && builtin :;; esac'
 fi
-builtin export -n %(var)s _kirocrew_job _kirocrew_jobs _kirocrew_id
+builtin export -n %(var)s _kirocrew_job _kirocrew_id
 builtin export -fn _kirocrew_end
-if [[ "${PROMPT_COMMAND-}" == '%(line)s' && -z "${PROMPT_COMMAND[1]+x}" ]]; then
-builtin export -n PROMPT_COMMAND
-fi
+if [[ -z "${PROMPT_COMMAND[1]+x}" ]]; then
+if [[ "${PROMPT_COMMAND-}" == '%(line)s' ]]; then builtin export -n PROMPT_COMMAND; fi
+elif (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 501 )); then PROMPT_COMMAND=("${PROMPT_COMMAND[@]:1}"); fi
 builtin printf '\033]697;KiroCrewReady;%(token)s\007'"""
 
 
@@ -127,9 +125,9 @@ _END_MARK_MAX = 100
 
 def _take_end_marks(
     sess: _TerminalSession, data: bytes
-) -> tuple[bytes, list[tuple[int, int | None, int]]]:
+) -> tuple[bytes, list[tuple[int, int | None]]]:
     """*data* without this tab's end marks, and each one's (offset in it, exit status if
-    known, the newest job that still runs in the background or 0).
+    known).
 
     The shell says its id once, just before it is ready, and that is taken out too. What is
     split over two reads is held back until the rest arrives, so the client may get the
@@ -153,13 +151,11 @@ def _take_end_marks(
     out, marks = bytearray(), []
     at = 0
     # One whose id is not trusted is taken out too, and counts for nothing.
-    for mark in re.finditer(
-        rb"\x1b\]133;D;(\d{0,3});aid=([0-9a-f]{32})(?:;bg=(\d{1,10}))?\x07", data
-    ):
+    for mark in re.finditer(rb"\x1b\]133;D;(\d{0,3});aid=([0-9a-f]{32})\x07", data):
         out += data[at : mark.start()]
         at = mark.end()
         if mark[2].decode("ascii") == sess.end_mark_id:
-            marks.append((len(out), int(mark[1]) if mark[1] else None, int(mark[3] or 0)))
+            marks.append((len(out), int(mark[1]) if mark[1] else None))
     return bytes(out + _hold_back(sess, data[at:], b"\x1b]133;D;", said_head)), marks
 
 
@@ -181,12 +177,11 @@ def _give_back_held(sess: _TerminalSession) -> bytes:
     return held
 
 
-def _note_end_mark(sess: _TerminalSession, at: int, status: int | None, job: int) -> None:
+def _note_end_mark(sess: _TerminalSession, at: int, status: int | None) -> None:
     """Keep the end mark at output offset *at* for the tab's run.
 
     Bash writes one mark for each complete command, a blank or comment line included,
     so a run of N lines never writes more than N; a later one is another command's.
-    *job* is the state now, so a ``wait`` on a later line clears it.
     """
     sess.run_took_line = False
     if sess.run_marks >= sess.run_lines:
@@ -198,13 +193,6 @@ def _note_end_mark(sess: _TerminalSession, at: int, status: int | None, job: int
         return
     sess.run_marks += 1
     sess.run_end = (at, status)
-    printed = sess.scrollback[-max(at - (sess.run_output_from or 0), 1) :]
-    sess.run_end_held = bytes(printed) if at > (sess.run_output_from or 0) else b""
-    # Bash says "[1] 4321" as it starts a job. One the run did not say was started by a
-    # prompt hook. What the scrollback let go may have said it.
-    let_go = len(sess.run_end_held) < at - (sess.run_output_from or 0)
-    said = re.search(rb"\[\d+\] %d\b" % job, sess.run_end_held) if job else None
-    sess.run_background = bool(job) and (let_go or said is not None)
 
 
 def run_marked_end(sess: _TerminalSession, *, quiet: bool) -> bool:
@@ -212,14 +200,12 @@ def run_marked_end(sess: _TerminalSession, *, quiet: bool) -> bool:
 
     One mark for each line sent: every line is done. Fewer, as for a loop over several
     lines: only once the line editor reads a new line after the last mark and has taken
-    none since (its paste marks say so, Bash 5.1+). Either way once the output is
-    *quiet*: what goes through a reader (``x > >(tee log)``) comes after the mark. A job
-    left behind may never be quiet, and typing ends what is read, so neither waits.
+    none since, and the output is *quiet* (its paste marks say so, Bash 5.1+).
     """
     if sess.run_end is None:
         return False
     if sess.run_marks >= sess.run_lines:
-        return quiet or sess.run_background or sess.run_output_next is not None
+        return True
     return quiet and sess.run_editor_reading and not sess.run_took_line
 
 

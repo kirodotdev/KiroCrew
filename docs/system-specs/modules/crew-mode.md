@@ -6964,11 +6964,8 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   5.1+). Typing settles a run that has fewer (`_settle_run_end`): a key while the
   shell's editor reads, or a line sent under a run of several lines, and no later mark
   completes it, since that may be a later command's. An answer typed into a running
-  command of one line changes nothing: the next mark is its own. The
-  run is over once the output is quiet after the mark, too, unless a job runs on: what
-  goes through a reader (`make > >(tee log)`) comes later than the mark. The output ends
-  at the mark; what came after it, less the prompt, is taken in as well. It is
-  kept from that moment (`run_end_held`), so nothing printed later pushes it out. "Paste marks" below are the line
+  command of one line changes nothing: the next mark is its own. The output ends at the mark, so no
+  prompt is looked for. "Paste marks" below are the line
   editor's: Bash 5.1+ writes them unless the user turned them off.
 
   | Command | Our mark came | Paste marks | Ended | Exit code |
@@ -6980,23 +6977,19 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | A loop, here-document or `read` over several lines | fewer than N | yes | the editor reads again | the last one's |
   | The same | fewer than N | no (Bash before 5.1, macOS 3.2) | no: a missed turn | - |
   | A block whose last line asks | fewer than N | either | no | - |
-  | `cmd &`, the job still running | yes | either | at once, as started in the background | not told |
-  | `(cmd &)`, `cmd & disown`: no job in the shell's table | yes | either | at the mark, with no word of a job | known |
+  | Any that may leave work behind: a lone `&` or `>(` in its text, quotes included (`cmd &`, `(cmd &)`, `make > >(tee log)`) | not counted | either | by what the terminal shows, so no; a plain command with a quoted `&` does | not known |
+  | Any that changed `$!` (a function that starts a job), or in a shell whose own output goes through a reader (`exec > >(tee log)`) | no | either | by what the terminal shows | not known |
   | Ctrl-Z was typed into it | any | either | no | - |
   | It exits its shell | no | either | with the shell; a Bot's own thread hears that the tab closed | the shell's |
   | Any, the hook lost before the shell was ready | - | - | it is never typed (#7657) | - |
-  | Any, no random source, `set -T`, or `BASH_XTRACEFD` with `set -x` | no | either | by what the terminal shows | another tool's mark, else not known |
+  | Any, no random source, a `PROMPT_COMMAND` array before Bash 5.1, `set -T`, or `BASH_XTRACEFD` with `set -x` | no | either | by what the terminal shows | another tool's mark, else not known |
   | Any, the hook lost after that (`exec bash`) | no more | either | by what the terminal shows | another tool's mark, else not known |
 
-  A mark names the newest job that still runs in the shell's own table (`bg=<pid>`), when
-  one was started since the tab was ready, so a `wait` on a later line clears it. It
-  counts for the run only if Bash said so in the run's output (`[1] 4321`): a prompt
-  hook may have started it. A subshell's job is not in that table, so `(cmd &)` ends with its exit code and no word
-  of a job, and so does `cmd & disown`. The agent is then told
-  the command was started in the background and may still be running, never that it
-  finished (`user_action.terminal_status_background`, `PROMPT_BACKGROUND`), and the row
-  says "Command started in the background". A job another program starts (`bash -c 'x &'`,
-  a daemon) is not known. The mark has no exit code when a tool runs our line after its
+  A run that may leave work behind ends by the second rule alone: the end of its line is
+  not the end of its work or its output, and a missed turn is the safe side. The text
+  search is plain and reads no quotes; what it does not see (a function, a prompt hook)
+  changes `$!`, and then no mark is written for the rest of the tab. A job another
+  program starts (`bash -c 'x &'`, a daemon) is not known. The mark has no exit code when a tool runs our line after its
   own code and keeps no status we know (starship and bash-preexec keep one).
 - **One turn starts for it** (decided in `docs/decisions/2026-12-24-the-agent-continues-by-itself-when-a-terminal-command-the-user-ran-ends.md`;
   `dashboard/terminal_run_wake.py`, the same
@@ -8496,7 +8489,7 @@ above each one says so. Tests: `test/test_worker_guidance.py`.
 | `test/test_mate_worker_parity.py` | Every section of `kirocrew-worker`'s prompt is a shared work-protocol rule the Bot's worker is told or allowlisted with a reason; `worker.principles` names only shared rules and copies no worker text; the Bot's worker is told its reply reaches its Bot and never that a silent turn wakes nobody; both workers carry the same coding rules; no allowlist entry is stale; a planted worker-only section and a reworded copy are caught |
 | `test/test_mate_config_migration.py` | The upgrade migration carries a shared template's or a `crew-<hex>` copy's kit and nothing the worker base has, gives a default-template Bot a file that adds nothing, gives the conductor-bound first Bot what a default-template Bot gets, leaves a binding without a `member_id` alone without a log line above DEBUG, records the kit's source, skips and logs a Bot whose worker would differ (binding and disk untouched), changes nothing on a second run, leaves a hand-made rollback alone, and the carried capabilities read as already there |
 | `test/test_mate_user_actions.py` | A card's Apply, Decline, Undo and failed Apply each queue one line on the Bot thread that raised it, a replay none; a card answer that `[CHANGE CARD RESULTS]` reports is one line pointing at that block and never restates the card, and only a refused Undo or a repeated failed Apply names it; an apply that woke on its own (`REQ_CARD_OWN_WAKE`) sends no second note; a goal card's Apply and Undo send none; a milestones card's Decline sends none; a card in the main assistant's chat tells nobody; Run in terminal ran, copied and failed reach only the owning Bot thread; queued lines go out as one idle turn and wait out a busy one |
-| `test/test_terminal_bash_end_mark.py` | The table in "When a run has ended", fed through the real transport: which run our mark ends, with which exit code and output, what is a background job, and what falls back to the prompt; a mark split over two reads, another id or another tool's mark, output past the scrollback, typing after and into a run, Ctrl-Z. Then this host's real Bash through the real route: each kind of command, `$?`, `$_`, `PIPESTATUS`, history and environment under `set -u`, `set -a`, `set -x`, an odd `IFS`, traps and profile additions, a wrapping tool, and a lost hook |
+| `test/test_terminal_bash_end_mark.py` | The table in "When a run has ended", fed through the real transport: which run our mark ends, with which exit code and output, and what falls back to the prompt; a mark split over two reads, another id or another tool's mark, output past the scrollback, typing after and into a run, Ctrl-Z. Then this host's real Bash through the real route: each kind of command, `$?`, `$_`, `PIPESTATUS`, history and environment under `set -u`, `set -a`, `set -x`, an odd `IFS`, traps and profile additions, a wrapping tool, and a lost hook |
 | `test/test_terminal_run_output.py` | A run's output is cleaned (escapes, carriage returns, the echo, a two-line prompt with a clock, an erase-to-end-of-line redraw, the next prompt; output that ends like the command or looks like one prompt line is kept), scrubbed before the cut, and a key body without its header is dropped while commit ids stay; an exit mark inside the output is not the run's status; a line above the first prompt costs no output; output equal to the prompt is kept (bash's too) and a `cd` leaves only its changed line; the tab notes the paste-off mark as it records output; the first key typed after the command ends the read (the terminal's own replies do not), an unmarked builtin is not reported finished, a builtin waiting for input is not done, the terminal source keeps the per-source context limit, every line of a multi-line block keeps its output, and a zsh run waits for its line editor to take the command, cut to 200 lines and 16 KB, and its exit code read from OSC 133; the line says exit 0, non-zero, still running or no code, scrubs a secret and keeps injection text inside its fence; a Bot thread and a Bot's conductor chat hear it as their line, and a plain chat, a conductor mode root, a folder's conductor and a worker get it as context and a turn is scheduled, and a full queue says so in a notice; a run past the wait is queued with no turn and its end delivered once; a run that was typed into is delivered when it ends; a copied, failed or unreadable run says so in the chat; a tab closed mid-run starts no turn; another chat's tab is not read, a tab is read once; a chat opened again under the same key gets nothing; a tab closed mid-run is not reported finished; a child too quick for a poll ends on the prompt drawn again; typing at the returned prompt keeps the run done; a long first line whose mark the scrollback lost keeps its tail; a teammate and an app token are refused |
 | `test/test_terminal_run_wake.py` | On a real slot, an ended run starts one turn holding its output, as the gateway's own words; runs that end together or mid-turn share it; a message sent or queued first takes the output and no turn follows; an open approval is waited for; a Stop, a spent limit, a closed or replaced chat and a stopping gateway start none |
 | `test/test_mate_thread_wakes.py` | A worker's turn end wakes its Bot once; no wake for a session the Bot did not create or that this process did not witness; a busy thread gets one report (the latest, with the turn count) after its turn ends; a held report waits for the thread's next turn end; the excerpt's end marker cannot be forged; only the creator's send witnesses the link; a quiet worker end (`nothing_to_do`, no text) reports nothing and leaves a pending report as it was, while an empty reply without it or a reply with text still reports; every top-level turn end reaches the wake path with its quiet-end fact; after a person's dashboard Stop nothing held or newly arrived (a report, a user action, an app wake, a rebind or kept notice) starts a turn until the next turn that starts in the thread ends, an app token's Stop holds nothing, the turn that ends the hold delivers what was held at its end with no turn-end note of its own (a depth-1 turn's), and through real `_run_chat` turns (`turn_harness`) a synthetic recovery turn and a replay leave the hold while a person's message and a saved prompt's depth-1 turn (`/prompts get`) each end it |
