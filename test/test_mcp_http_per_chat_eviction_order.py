@@ -164,3 +164,30 @@ def test_a_list_change_outlives_a_burst_and_waits_once() -> None:
     for i in range(2 * _CAP):
         queue.admit({**changed, "params": {"n": i}})
     assert queue.qsize() == _CAP
+
+
+def test_a_frame_with_no_room_beside_one_being_written_is_counted_and_said(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    queue = http_front_events.EventQueue()
+    queue.taken, queue.taken_bytes = 1, http_front_events.MAX_QUEUED_BYTES
+    late = {"jsonrpc": "2.0", "method": "notifications/message", "params": {"n": 1}}
+    with caplog.at_level("WARNING", logger=http_front_events.logger.name):
+        assert queue.admit(late) == [late]
+        assert queue.admit(late) == [late]
+    assert queue.dropped == 2
+    said = [r for r in caplog.records if r.name == http_front_events.logger.name]
+    assert len(said) == 1, "one line, for the first"
+
+
+def test_a_list_change_waits_behind_a_frame_that_fills_the_queue() -> None:
+    """Nothing sends it again: dropped, the client keeps a stale tool list."""
+    queue = http_front_events.EventQueue()
+    queue.taken, queue.taken_bytes = 1, http_front_events.MAX_QUEUED_BYTES
+    change = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+    assert queue.admit(change) == []
+    assert queue.get_nowait() == change and queue.dropped == 0
+    big = dict(change, params={"x": "y" * http_front_events.LIST_CHANGE_BYTES})
+    assert queue.admit(big) == [big], "its size is bounded"
+    queue.taken = queue.maxsize
+    assert queue.admit(change) == [change], "and so is their number"

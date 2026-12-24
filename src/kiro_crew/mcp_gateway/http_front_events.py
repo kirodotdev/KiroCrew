@@ -32,6 +32,9 @@ MAX_QUEUED_EVENTS = 256
 #: JSON bytes those messages hold together, with those a stream took and has not written.
 #: Past it only a frame that is alone is taken, whatever its size (the transport bounds it).
 MAX_QUEUED_BYTES = 16 * 1024 * 1024
+#: A list change up to this size is queued past those bytes, so a full count of them adds
+#: 128 KiB at most.
+LIST_CHANGE_BYTES = 512
 #: Requests one server may have open at once: past it a new one is answered with an
 #: error, and those already with the client keep their answers' way back.
 MAX_OPEN_ASKS = 256
@@ -214,23 +217,33 @@ class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
         """Queue *frame*, taking off the oldest until it fits (:meth:`_oldest`); the frames
         that lost their place, for refusal. *frame* is the one, and none is taken off, when an empty queue
         would not hold it beside what streams took and have not written. Alone, with
-        nothing waiting or taken, it is queued whatever its size. A list change equal to one
+        nothing waiting or taken, it is queued whatever its size. A small list change is
+        queued past the bytes, within the count: nothing sends it again. One equal to one
         that waits is not queued again: its reader asks the list after reading that one."""
         if _is_list_change(frame) and frame in self._queue:  # type: ignore[attr-defined]
             return []
         size = frame_bytes(frame) + self.taken_bytes
         if (self.taken or self.qsize()) and (self.taken >= self.maxsize or size > MAX_QUEUED_BYTES):
+            if _is_list_change(frame) and frame_bytes(frame) <= LIST_CHANGE_BYTES:
+                if self.qsize() + self.taken < self.maxsize:
+                    self.put_nowait(frame)  # nothing sends it again
+                    return []
+            self._note_dropped(1)
             return [frame]
         dropped = []
         while self.qsize() and (
             self.qsize() + self.taken >= self.maxsize or self.held_bytes + size > MAX_QUEUED_BYTES
         ):
             dropped.append(self._oldest())
-        if dropped and not self.dropped:
-            logger.warning("http_front: a session's event queue is full; its oldest frames go")
-        self.dropped += len(dropped)
+        self._note_dropped(len(dropped))
         self.put_nowait(frame)
         return dropped
+
+    def _note_dropped(self, count: int) -> None:
+        """Count frames that got or kept no place; the first is logged."""
+        if count and not self.dropped:
+            logger.warning("http_front: a session's event queue is full; frames are dropped")
+        self.dropped += count
 
     def _oldest(self) -> Any:
         """Take off the oldest frame that is no answer, or the oldest when all are. A list
