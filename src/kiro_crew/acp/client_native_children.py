@@ -57,7 +57,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp import transport_framing
+from kiro_crew.acp import claude_open_calls, transport_framing
 from kiro_crew.acp._dispatch import parse_text_chunk
 from kiro_crew.acp.harness_notices import parse_notice
 from kiro_crew.acp.native_child_stamp import parent_tool_use
@@ -354,6 +354,7 @@ def _note_subagent_update(self: AcpClient, update: dict[str, Any]) -> list[AcpEv
         row["status"] = status
         if status["type"] != "working":
             _forget_native_child_requests(self._native_child_requests, child_sid)
+            claude_open_calls.forget_child(self, child_sid)
     self._native_child_turn[child_sid] = None
     return self._native_child_roster()
 
@@ -455,6 +456,7 @@ def _native_child_events(self: AcpClient, msg: JsonRpcMessage) -> tuple[list[Acp
     if kind == UPDATE_SUBAGENT_UPDATE:
         return self._note_subagent_update(update), True
     session_id = params.get("sessionId")
+    claude_open_calls.note_call_frame(self, session_id, update)
     child_sid = self._native_child_of(session_id, update)
     if not child_sid:
         # Once ``subagents`` is declared the adapter names another session only for
@@ -638,6 +640,7 @@ async def cancel_native_child(self: AcpClient, child_sid: str) -> bool:
     """
     if not native_child_cancellable(self, child_sid):
         return False
+    claude_open_calls.forget_child(self, child_sid)
     process = self._process
     if process is None or process.stdin is None or process.returncode is not None:
         return False

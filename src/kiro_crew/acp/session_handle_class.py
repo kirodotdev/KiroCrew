@@ -590,6 +590,9 @@ class AcpSessionHandle:
         self._native_child_turn: dict[str, None] = {}
         self._native_child_cancellable: set[str] = set()
         self._native_child_requests: dict[str, str] = {}
+        # Each child's calls sent and not finished (child id -> toolCallIds), whose
+        # cache rows a turn's start keeps (``claude_open_calls``).
+        self._claude_open_calls: dict[str, set[str]] = {}
         # Last monotonic ts a WORKING-verdict deferral was logged (rate limit).
         self._working_logged_ts = _WORKING_NEVER_LOGGED
         # Terminal compaction status captured by compact() while draining its

@@ -32,6 +32,7 @@ from kiro_crew import mediated_request_capability, platform_compat
 from kiro_crew import sel as sel_module
 from kiro_crew.acp import (
     batch_guard,
+    claude_open_calls,
     claude_queued_steer,
     launch_tuning,
     pi_steer_turn,
@@ -616,6 +617,7 @@ async def cancel_session(
     self._cancel_ts = time.monotonic()
     self._cancel_grace_secs = max(_CANCEL_GRACE_SECS, grace_secs)
     if not recovery:
+        claude_open_calls.forget_all(self)
         workflow_steer.note_stop(self)
     logger.debug(
         "cancel_session: sending session/cancel notification (sid=%s, turn_done=%s, proc_alive=%s)",

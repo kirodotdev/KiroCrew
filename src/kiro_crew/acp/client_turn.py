@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, AsyncGenerator, AsyncIterator, Callable
 from kiro_crew import platform_compat
 from kiro_crew.acp import (
     batch_guard,
+    claude_open_calls,
     claude_queued_steer,
     client_mimocode_session,
     disposed_session,
@@ -1074,6 +1075,7 @@ async def _dispatch_events(
     stats = self.last_prompt_stats
     stats.credits = add_credits(stats.credits, getattr(self, "_between_turn_credits", 0.0))
     self._between_turn_credits = 0.0
+    _open_child_calls = claude_open_calls.open_call_rows(self)
     self._tool_call_inputs.clear()
     self._tool_call_input_redacted.clear()
     self._tool_call_is_shell.clear()
@@ -1085,6 +1087,8 @@ async def _dispatch_events(
     self._tool_call_identity_unreadable.clear()
     self._tool_call_params.clear()
     self._tool_call_diff_path.clear()
+    # A running claude child's unfinished call may ask for its permission in this turn.
+    claude_open_calls.restore_rows(_open_child_calls)
     getattr(self, "_copilot_ambiguous_mcp_calls", set()).clear()
     getattr(self, "_copilot_unmatched_titles", {}).clear()
     # Reset the per-turn observed-tool-call bookkeeping (see __init__).

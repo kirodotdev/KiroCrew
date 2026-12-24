@@ -310,16 +310,23 @@ def _rearm_agent_turn(self: AcpSessionHandle) -> None:
     order, shows each frame to the hook again now that no turn reads, so the first
     one that starts a turn marks it and calls the chat back. Synchronous: no frame
     can arrive between the take and the put.
+
+    A frame can start a turn while this one closes, with others still queued ahead of
+    it. On a session that reads claude's children the turn then starts at the first of those that starts one
+    (:func:`_start_at_first_queued`), so the next turn's drain does not discard them.
     """
     queue = self._queue
     if (
         not isinstance(queue, AgentTurnQueue)
         or queue.on_frame is None
-        or self._agent_turn_start is not None
         # A turn whose reader left early: its own frames are still arriving, and
         # the next prompt closes it (``_close_abandoned_turn``).
         or self._abandoned_prompt_id is not None
     ):
+        return
+    if self._agent_turn_start is not None:
+        if self._claude_children_declared():
+            _start_at_first_queued(self, queue)
         return
     held: list[JsonRpcMessage | None] = []
     while True:
@@ -329,6 +336,24 @@ def _rearm_agent_turn(self: AcpSessionHandle) -> None:
             break
     for frame in held:
         queue.put_nowait(frame)
+
+
+def _start_at_first_queued(handle: AcpSessionHandle, queue: AgentTurnQueue) -> None:
+    """Move a marked start to the first queued frame that starts a turn.
+
+    The chat was called back for the marked one, so this calls nothing. A marked frame a
+    request's reader holds (``_wait_for_response``) is not queued, and stays the start.
+    """
+    frames = list(queue._queue)  # type: ignore[attr-defined]
+    if not any(frame is handle._agent_turn_start for frame in frames):
+        return
+    backend = str(getattr(handle._runtime, "acp_backend", "") or "")
+    for frame in frames:
+        if frame is handle._agent_turn_start:
+            return
+        if frame is not None and _opens_agent_turn(frame, backend, handle._session_id):
+            handle._agent_turn_start = frame
+            return
 
 
 async def stream_unsolicited(

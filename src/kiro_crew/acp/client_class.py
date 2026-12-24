@@ -645,6 +645,9 @@ class AcpClient:
         # and this turn's permission and elicitation request ids each child asked.
         self._native_child_cancellable: set[str] = set()
         self._native_child_requests: dict[str, str] = {}
+        # Each child's calls sent and not finished (child id -> toolCallIds), whose
+        # cache rows a turn's start keeps (``claude_open_calls``).
+        self._claude_open_calls: dict[str, set[str]] = {}
         # One ``StreamRedactor`` per native child whose text is streaming, keyed by
         # its tracked id (so bounded by the same cap), flushed and dropped when the
         # roster reports the child done or failed (``client_turn``).

@@ -114,6 +114,7 @@ permission deferral).
 | `acp/antigravity_new_file_ask.py` | Google Antigravity's allowed new-file ask carried to the step that writes the file under another id, for the unasked-call tripwire: the ask recorded at its permission frame, the step bound at its execution frame, both settled at the step's terminal frame |
 | `acp/client_copilot.py` | GitHub Copilot CLI permission handling: the edit-target seed and its restore, the MCP-identity confirmation against the permission frame, and the handshake refusal of an unverified release |
 | `acp/client_native_children.py` | Claude Code's native subagents on an `AcpClient` session (H16): the `subagent_update` announcements and the child session's re-addressed frames |
+| `acp/claude_open_calls.py` | not a member owner: both transports' record of the calls a running Claude Code child has sent and not finished, and the hold of those calls' cache rows over a turn's start |
 | `acp/client_claude_seed.py` | the `ClaudeAcpClient` session's `settings.local.json` seed: render, create, adopt, re-seed, share and retract |
 | `acp/client_seed_ownership.py` | proving and handing back Crew's ownership of the seed on disk, bound on `ClaudeAcpClient`: bounded no-follow reads, move-aside and restore, settle, discard and release |
 | `acp/client_model_selection.py` | the session's model: advertised list and entitlement re-probe, served-default correction, `set_model`, the config-option push ladder (`_push_model_via_effort_split`, `_is_config_value_rejection`) and effort levels |
@@ -1483,6 +1484,30 @@ to an empty string before redaction, cache lookup, or event construction. A
 shell-cache hit whose value is `False` sets `shell_classified=True` — it is a
 resolved non-shell call, not a cache miss — and a structured-params cache hit
 sets `raw_params_trusted=True`.
+
+**A running claude child's unfinished call keeps its cache rows over a turn's start.**
+Claude Code sends every `tool_call` of a sub-agent's message at once and runs the calls
+one after another, so a later call's `session/request_permission` can arrive after the
+parent's turn ended. A turn's start clears the per-call caches, and that request then had
+no input to judge, so it asked as an unverified one.
+`claude_open_calls` follows each call an announced child sends on its own session
+(`_claude_open_calls`, child id -> `toolCallId`s), and `_run_turn` and `_dispatch_events`
+put those calls' rows back after the clear: every cache a request is judged by, whole and
+under the key it was written with. A call leaves the record with its result
+(`completed`, `failed`), its child's end, a person's Stop of the child or of the turn, or
+its session or process; a result the next turn's start discards unread still ends its
+call (`note_discarded_frame`). Past
+`MAX_OPEN_CALLS` calls, or `MAX_KEPT_CHARS` characters of input together, a call is not
+kept or followed any more, and its request asks.
+The parent's own calls are cleared as before. Nothing is inferred: the request must name
+the same child and call (the handle's key carries the child's session; on the client,
+the rows go when another session's call, update or request names the id), one
+with contradicting arguments is refused as below, and a call sent without input stays
+unverified. On the shared runtime a call can also be queued while the
+turn closes: when a later frame has started the agent's next turn, that turn starts at the
+first queued frame that would (`_start_at_first_queued`), so the call is read, not
+discarded. Only the claude backend declares `subagents`, so no other harness has a
+record. Tests: `test_claude_child_input_across_turns.py`.
 
 **A reused `toolCallId` whose arguments contradict the cache is refused.** The id
 is model-authored, so a cached entry is evidence about the call that wrote it. When

@@ -2031,7 +2031,8 @@ as for a kiro-cli child: a `spawn_continue` or `POST /api/spawn` resume naming a
 id is refused with `native_child_not_resumable` naming the parent, and session health
 reports the children seen this turn as uncharged residency (`native_children`), never
 charged. A child's permission request is answered like any
-other request on the session. The cards do not change the approval gate: the
+other request on the session, by the input of the call it names, also when it arrives in
+a later turn than the call did (`claude_open_calls`, `acp-client.md`). The cards do not change the approval gate: the
 native-crew auto-approve rung (`hooks.auto_approve_subagent_tools` while a crew card
 is open, `tool_approval.py`) skips the claude backend, because a claude request does
 not name the session that sent it, and the rung cannot tell the parent's request

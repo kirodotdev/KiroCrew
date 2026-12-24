@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import acp_tool_gate, mediated_request_capability, permission_floor
 from kiro_crew import sel as sel_module
-from kiro_crew.acp import antigravity_new_file_ask, batch_guard
+from kiro_crew.acp import antigravity_new_file_ask, batch_guard, claude_open_calls
 from kiro_crew.acp._dispatch import (
     ACP_BACKENDS_META_IDENTITY,
     REFUSAL_FOREIGN_SERVER,
@@ -1571,6 +1571,7 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
     raw parameters across repeated permission frames for the same tool call.
     """
     restore = None
+    claude_open_calls.drop_unless_asked_by_its_child(self, msg)
     if self._is_copilot:
         self._confirm_copilot_mcp_identity(msg)
         restore = self._seed_copilot_edit_targets(msg)

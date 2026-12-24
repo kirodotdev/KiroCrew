@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import platform_compat
 from kiro_crew.acp import (
     batch_guard,
+    claude_open_calls,
     kas_approve_for_me,
     kas_profile,
     kas_wire,
@@ -671,6 +672,7 @@ async def _run_turn(
     self._prompt_written = False
     self._retire_liveness_state()
     self._working_logged_ts = _WORKING_NEVER_LOGGED
+    _open_child_calls = claude_open_calls.open_call_rows(self)
     self._tool_call_inputs.clear()
     self._tool_call_input_redacted.clear()
     self._tool_call_is_shell.clear()
@@ -683,6 +685,8 @@ async def _run_turn(
     self._tool_call_tool_name.clear()
     self._tool_call_harness_tool_name.clear()
     self._tool_call_identity_unreadable.clear()
+    # A running claude child's unfinished call may ask for its permission in this turn.
+    claude_open_calls.restore_rows(_open_child_calls)
     self._native_child_tool_call_ids.clear()
     self._native_child_finished.clear()
     self._native_child_titles.clear()
@@ -964,6 +968,8 @@ async def _run_turn(
                 _read = self._claude_child_events(stale)
                 if _read is not None:
                     self._drained_child_events.extend(_read[0])
+            elif stale is not None and self._claude_children_declared():
+                claude_open_calls.note_discarded_frame(self, stale)
             # Everything that is not a permission request is DISCARDED, which
             # is correct (it belongs to a turn nobody is reading any more) but
             # was silent. Count it — and CLASSIFY it: a response (``method``

@@ -44,6 +44,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.acp import claude_open_calls
 from kiro_crew.acp import client_native_children as children
 from kiro_crew.acp._dispatch import redact_text
 from kiro_crew.acp.types import (
@@ -126,6 +127,7 @@ def _claude_child_events(
             roster = self._flush_announced_child_text(str(child)) + roster
         return roster, True
     frame_sid = params.get("sessionId")
+    claude_open_calls.note_call_frame(reader, frame_sid, update)
     if isinstance(frame_sid, str) and frame_sid in self._native_child_rows:
         # A child that outlived an earlier turn: the turn start cleared its id from
         # this turn's set, but its row and route remain, so its first frame here
@@ -226,6 +228,7 @@ async def cancel_native_child(self: AcpSessionHandle, child_sid: str) -> bool:
     reader: Any = self
     if not children.native_child_cancellable(reader, child_sid):
         return False
+    claude_open_calls.forget_child(self, child_sid)
     try:
         await self._runtime.send_notification(METHOD_CANCEL, {"sessionId": child_sid})
     except Exception as exc:  # noqa: BLE001 - a Stop that cannot be sent closes the card
