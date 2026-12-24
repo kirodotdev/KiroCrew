@@ -765,6 +765,17 @@ class TestSubstitutionFollow:
         payload = json.loads(client._render_claude_settings_payload())
         assert payload.get("permissions", {}).get("defaultMode") == seeded
 
+    def test_a_config_dir_beside_the_chats_folder_in_one_checkout_is_the_projects(self, tmp_path):
+        (tmp_path / ".git").mkdir()
+        for name in ("app", "config"):
+            (tmp_path / name).mkdir()
+        settings = json.dumps({"permissions": {"defaultMode": "auto"}})
+        (tmp_path / "config" / "settings.json").write_text(settings)
+        client = AcpClient(work_dir=tmp_path / "app", acp_backend=ACP_BACKEND_CLAUDE)
+        client._claude_config_dir = tmp_path / "app" / ".." / "config"
+        payload = json.loads(client._render_claude_settings_payload())
+        assert payload["permissions"]["defaultMode"] == "default"
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("shared", [False, True], ids=["per-chat", "shared"])
     async def test_a_listed_model_is_not_sent_once_its_time_ran_out(

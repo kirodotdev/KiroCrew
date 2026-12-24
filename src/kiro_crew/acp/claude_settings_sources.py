@@ -234,16 +234,18 @@ def project_file_keeps_its_mode(path: Path) -> bool:
 def _project_controls(user_dir: Path, work_dir: Path) -> bool:
     """Whether the config directory *user_dir* is part of the project at *work_dir*.
 
-    A relative ``CLAUDE_CONFIG_DIR`` names a folder inside the project, and a cloned
-    repository can ship one. A chat opened in the home folder, or above it, holds the
-    person's own directories, so nothing there counts as the project's.
+    A relative ``CLAUDE_CONFIG_DIR`` names a folder near the chat's, and a cloned
+    repository can ship one. The project is the checkout that holds *work_dir*, or
+    *work_dir* itself outside a checkout. One that holds the home folder is the
+    person's own, so nothing there counts as the project's.
     """
-    root = os.path.realpath(work_dir)
+    folder = Path(os.path.realpath(work_dir))
+    root = next((p for p in (folder, *folder.parents) if (p / ".git").exists()), folder)
     try:
-        home = os.path.realpath(Path.home())
+        home = Path(os.path.realpath(Path.home()))
     except RuntimeError:
-        home = ""
-    if home and Path(home).is_relative_to(root):
+        home = None
+    if home is not None and home.is_relative_to(root):
         return False
     return Path(os.path.realpath(user_dir)).is_relative_to(root)
 
