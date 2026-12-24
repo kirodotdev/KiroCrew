@@ -401,34 +401,17 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         )
     session_key = effective_session_key(slot)
     # Resolving an opaque configured target can itself open a remote
-    # conversation (for example, Discord creates a DM channel). Re-enter the
-    # shared fail-closed governance ladder before that network side effect,
-    # including when a profile changed after the transport connected.
-    #
-    # check_recipient=False, deliberately: this provisional link carries the
-    # configured-target SPELLING (``user:<id>``), not a conversation id, and
-    # ``may_send_to`` is a recipient predicate over conversation ids — the
-    # prefixed spelling can never match a roster of bare ids, so the recipient
-    # question is unanswerable at this point. Channel-scope governance and
-    # transport capability still run HERE, before the resolve's side effect;
-    # the recipient leg is decided below, against the resolved conversation id.
+    # conversation (for example, Discord creates a DM channel). The governance
+    # check runs inside the lock below, after the wait, so a profile edit while
+    # this request is queued is honored before that network side effect.
     provisional_link = ChannelLink(
         channel_type=channel_type,
         channel_id=target_id,
         thread_id=thread_id,
     )
-    governed = await asyncio.to_thread(
-        functools.partial(
-            _resolve_channel_target, state, session_key, provisional_link, check_recipient=False
-        )
-    )
-    if governed is None:
-        return web.json_response(
-            {"error": "channel is not permitted", "code": "channel_not_permitted"}, status=403
-        )
 
     async def _resolve_and_claim() -> web.Response | tuple[ChannelLink, str, str | None, bool, Any]:
-        """Run the conductor checks, target resolution and claim atomically.
+        """Run governance, conductor checks, target resolution and claim atomically.
 
         Resolving a Discord target can create a DM, so an agent switch must not
         land between the conductor check and the claim: the switch holds
@@ -436,6 +419,30 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         across this whole transaction. Returns the claimed-link context, or the
         refusal response.
         """
+        # The lock waits above can outlive a governance profile edit. Decide
+        # permission only now, inside both locks, before the resolve below opens
+        # a DM: a revoked target must not leave a remote conversation behind.
+        #
+        # check_recipient=False, deliberately: this provisional link carries the
+        # configured-target SPELLING (``user:<id>``), not a conversation id, and
+        # ``may_send_to`` is a recipient predicate over conversation ids — the
+        # prefixed spelling can never match a roster of bare ids, so the recipient
+        # question is unanswerable at this point. Channel-scope governance and
+        # transport capability still run HERE, before the resolve's side effect;
+        # the recipient leg is decided below, against the resolved conversation id.
+        governed = await asyncio.to_thread(
+            functools.partial(
+                _resolve_channel_target,
+                state,
+                session_key,
+                provisional_link,
+                check_recipient=False,
+            )
+        )
+        if governed is None:
+            return web.json_response(
+                {"error": "channel is not permitted", "code": "channel_not_permitted"}, status=403
+            )
         _, transport = governed
         # The lock waits above can outlive the tab: a close does not take them.
         # Refuse before resolving a target (which can open a DM) for a slot that

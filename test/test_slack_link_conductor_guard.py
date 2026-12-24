@@ -883,6 +883,64 @@ async def test_mirror_resolution_and_claim_are_serialized_with_an_alias_switch(
     assert state.sessions.get_mirror_link("dashboard:s1") is not None
 
 
+@pytest.mark.asyncio
+async def test_mirror_governance_is_rechecked_after_the_lock_wait(tmp_path, monkeypatch):
+    """A revocation while the request queues for the switch lock is honored.
+
+    Resolving a configured target can open a Discord DM. The governance decision
+    must therefore be made after the lock wait, not before it, or a profile edit
+    during the wait still lets the remote conversation be created.
+    """
+    from chat_mirror_helpers import _fake_transport, _make_mirror_app, _prep
+
+    from kiro_crew.dashboard import chat_mirror
+    from kiro_crew.llm_helpers_parts.model_fallback import slot_switch_session_lock
+
+    state = _prep(tmp_path, monkeypatch)
+    transport = _fake_transport("telegram")
+    state.register_channel_transport(transport)
+    lock = slot_switch_session_lock("dashboard:s1")
+    await lock.acquire()
+    entered = asyncio.Event()
+
+    class _WrappedLock:
+        async def __aenter__(self):
+            entered.set()
+            return await lock.__aenter__()
+
+        async def __aexit__(self, *exc):
+            return await lock.__aexit__(*exc)
+
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_mirror.slot_switch_session_lock",
+        lambda _key: _WrappedLock(),
+    )
+    allowed = True
+
+    def governed(_state, _session_key, link, *, principal=None, check_recipient=True):
+        return (link, transport) if allowed else None
+
+    monkeypatch.setattr(chat_mirror, "_resolve_channel_target", governed)
+
+    async with TestClient(TestServer(_make_mirror_app(state))) as client:
+        task = asyncio.create_task(
+            client.post(
+                "/api/chat/slots/s1/mirror-link",
+                json={"channel_type": "telegram", "target_id": "user:123"},
+            )
+        )
+        await asyncio.wait_for(entered.wait(), timeout=30)
+        allowed = False
+        lock.release()
+        resp = await asyncio.wait_for(task, timeout=30)
+        assert resp.status == 403
+        assert (await resp.json())["code"] == "channel_not_permitted"
+
+    transport.resolve_configured_target.assert_not_awaited()
+    transport.send_message.assert_not_awaited()
+    assert state.sessions.get_mirror_link("dashboard:s1") is None
+
+
 def test_the_unattended_unlinked_note_names_the_tab_not_the_dm():
     from kiro_crew.dashboard.conductor_audience import _conductor_unlinked_note
 
