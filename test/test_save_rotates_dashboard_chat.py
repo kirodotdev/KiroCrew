@@ -629,7 +629,7 @@ def test_a_save_keeps_no_other_rows_past_retention(tmp_path, monkeypatch, new_pr
         log = ConversationLog(base_dir=tmp_path)
     os.utime(appended, (1_000_000.0, 1_000_000.0))
     if not new_process:
-        log.rotation_waits[path.stem] = (appended, archive_text._segment_key(appended), None)
+        log.rotation_waits[path.stem] = (appended, archive_text._segment_key(appended), None, 0)
     monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
     assert log._maybe_rotate(path, "chat", drop_at_most=200) == 0
     history_files._cleanup_thread.join(timeout=60)
@@ -640,6 +640,24 @@ def test_a_save_keeps_no_other_rows_past_retention(tmp_path, monkeypatch, new_pr
     assert [m["content"] for m in log.read_messages_chained_full("chat")] == [
         f"row {i}" for i in range(200, 700)
     ]
+
+
+def test_another_writers_rotation_ends_a_saves_wait(tmp_path, monkeypatch):
+    """The rows it waited over left the file, so nothing of the segment is in its way."""
+    import kiro_crew.history as history
+    import kiro_crew.history_files as history_files
+    from kiro_crew.history import ConversationLog
+
+    log, path, appended = _partly_archived(tmp_path, monkeypatch, -1)
+    assert log._maybe_rotate(path, "chat", drop_at_most=200) == 0
+    assert ConversationLog(base_dir=tmp_path)._maybe_rotate(path, "chat") >= 300
+    with path.open("a", encoding="utf-8") as handle:
+        handle.writelines(_rows(500, 700))
+    log._invalidate_cache("chat")
+    log.update_metadata("chat", {"last_consolidated": 300})
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, "chat", drop_at_most=300) == 300
+    assert not history_files._retained(appended)
 
 
 def test_a_mark_set_while_retention_is_off_keeps_no_row_once_it_is_on(tmp_path, monkeypatch):

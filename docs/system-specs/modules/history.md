@@ -3273,6 +3273,8 @@ archived instead of being permanently deleted:
   segment it would mark also holds a row the save does not drop, one only the archive
   has or one the live file keeps: the file stays over its size until retention removes
   that segment, or until a save may drop every row it holds, and that save rotates it.
+  A rotation or a rewrite, by any process, also ends the wait, since the live rows it
+  was about have moved: the next save judges the file again.
   Each save that waits asks for the hourly sweep.
   With retention off it waits too: a mark would still be there once retention is on. A segment whose header is damaged may be one of those, so the sweep
   leaves it too. While

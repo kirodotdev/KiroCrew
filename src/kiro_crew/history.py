@@ -581,8 +581,9 @@ class ConversationLog:
         #: save has stamped them. The dashboard's flush saves such a tab once.
         self.unstamped_tab_files: set[str] = set()
         #: By file stem, the archive segment a save's rotation waits for, with its stat
-        #: and the row count that ends the wait early (``HistoryRewriteCoordinator._waits_for_expiry``).
-        self.rotation_waits: dict[str, tuple[Path, str, int | None]] = {}
+        #: the row count that ends the wait early, and the chat's ``rotation_generation``
+        #: (``HistoryRewriteCoordinator._waits_for_expiry``).
+        self.rotation_waits: dict[str, tuple[Path, str, int | None, int]] = {}
 
     @staticmethod
     def _cache_identity(stat: os.stat_result) -> CacheIdentity:  # noqa: F811

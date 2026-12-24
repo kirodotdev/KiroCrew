@@ -344,6 +344,15 @@ def _rotation_generation(metadata: dict[str, Any]) -> int:
         return 0
 
 
+def _line_generation(line: str) -> int:
+    """The ``rotation_generation`` of the metadata line *line*, or 0 when it has none."""
+    try:
+        metadata = json.loads(line)
+    except (ValueError, RecursionError):
+        return 0
+    return _rotation_generation(metadata) if isinstance(metadata, dict) else 0
+
+
 #: ``build(path, head, rows)`` for :func:`rewrite_metadata_line`: *head* is line 0
 #: of the file as ``Path.read_text().splitlines(keepends=True)`` gives it (``""``
 #: for an empty file, ``None`` when the file is absent; a line 0 that is not UTF-8
@@ -723,24 +732,30 @@ class HistoryRewriteCoordinator:
         _history_facade()._restore_mtime(path, prev_mtime)
         self._log._invalidate_cache(key)
 
-    def _waits_for_expiry(self, stem: str, drop_limit: int) -> bool:
-        """Whether the segment the last save of *stem* waited for still holds other rows.
+    def _waits_for_expiry(self, path: Path, drop_limit: int) -> bool:
+        """Whether the segment the last save of *path* waited for still holds other rows.
 
         It does while it is there, unmarked, and *drop_limit*, the rows this save may
-        drop, is below the count at which the live file has let go of all it holds. Asked on each save of a chat over the size cap, so it opens no file. It asks for
+        drop, is below the count at which the live file has let go of all it holds. A
+        rotation or a rewrite, by any writer, moves the live rows, so it ends the wait.
+        Asked on each save of a chat over the size cap, so it reads one line. It asks for
         the hourly sweep: only an archive write does otherwise, and a chat that waits
         writes none.
         """
         from kiro_crew.history_archive_text import _segment_key
 
-        waited = self._log.rotation_waits.get(stem)
+        waited = self._log.rotation_waits.get(path.stem)
         if waited is None:
             return False
-        segment, key, enough = waited
-        if _segment_key(segment) == key and (enough is None or drop_limit < enough):
+        segment, key, enough, generation = waited
+        if (
+            (enough is None or drop_limit < enough)
+            and _segment_key(segment) == key
+            and _line_generation(_first_line(path)) == generation
+        ):
             _start_cleanup(self._log._dir)
             return True
-        del self._log.rotation_waits[stem]
+        del self._log.rotation_waits[path.stem]
         return False
 
     def _maybe_rotate(self, path: Path, key: str, *, drop_at_most: int | None = None) -> int:
@@ -765,7 +780,7 @@ class HistoryRewriteCoordinator:
         drop_limit = drop_at_most
         if drop_at_most is not None:
             drop_limit = save_rotation_limit(path, drop_at_most)
-            if not drop_limit or self._waits_for_expiry(path.stem, drop_limit):
+            if not drop_limit or self._waits_for_expiry(path, drop_limit):
                 return 0
         else:
             try:
@@ -878,7 +893,8 @@ class HistoryRewriteCoordinator:
                 if other is not None:
                     segment, segment_key, more = other
                     enough = None if more is None else (drop_limit or 0) + more
-                    self._log.rotation_waits[path.stem] = (segment, segment_key, enough)
+                    generation = _line_generation(metadata_line)
+                    self._log.rotation_waits[path.stem] = segment, segment_key, enough, generation
                     _start_cleanup(self._log._dir)
                     return 0
                 history_archive_text.retain_segments(self._log._dir, path.stem, holders)
@@ -960,8 +976,6 @@ class HistoryRewriteCoordinator:
             raise
         _history_facade()._restore_mtime(path, prev_mtime)
         self._log._invalidate_cache(key)
-        # A wait counts rows from the file's first one, which just left.
-        self._log.rotation_waits.pop(path.stem, None)
         # Recorded only after the rewrite above took these rows out of the live
         # file. A rotation cut off before this line leaves its segment out of the
         # record, and the read that finds one takes the archive-reading path.
