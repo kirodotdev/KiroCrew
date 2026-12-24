@@ -9,10 +9,11 @@ import { api, type GoalKeyResult, type MemberGoal, type MemberGoals, type UsageP
 import { Btn, Input } from '../../components/ui'
 import SegmentedControl from '../../components/SegmentedControl'
 import TruncatedText from '../../components/TruncatedText'
+import InfoTip from '../../components/InfoTip'
 import ErrorNotice from '../../components/ErrorNotice'
 import Modal from '../../components/Modal'
 import { MEMBER_GOALS_QUERY_PREFIX } from '../../api/membersQuery'
-import { fmtCredits, fmtCurrency, fmtDateTime, fmtList, fmtNumber, fmtRelative, fmtUnit } from '../../i18n/format'
+import { fmtCredits, fmtCurrency, fmtDateTime, fmtList, fmtNumber, fmtRelative, fmtUnit, joinSentences } from '../../i18n/format'
 import { cn } from '../../lib/utils'
 import { ProfilePagePushContext, ProfileTabSwitchContext } from './CrewProfilePanel'
 
@@ -252,8 +253,26 @@ function UsageSection({ slug, member, name, pausedAt }: { slug: string; member: 
     return usage.partial ? t('pages.membersPage.goals_usage_at_least', { value: format(value) }) : format(value)
   }
   const usd = (v: number) => fmtCurrency(v, 'USD', { maximumFractionDigits: 4 })
+  // Its own row, never added to Credits, shown only when sub-agent credits were
+  // counted: a gateway that does not count them sends no field, and `null` is none.
+  const subagentCredits = usage?.status === 'reported' ? usage.subagent_credits ?? null : null
   const rows = usage?.status === 'reported' ? [
     ['credits', t('pages.membersPage.goals_usage_credits'), figure(usage.credits, fmtCredits)],
+    ...(subagentCredits !== null
+      ? [[
+          'subagent-credits',
+          <>
+            <span className="inline-flex items-center gap-1">
+              {t('pages.membersPage.goals_usage_subagent_credits')}
+              {/* Above the glyph, so the bubble leaves the row's value in view. */}
+              <InfoTip text={t('pages.membersPage.goals_usage_subagent_credits_tip', { name })} placement="top" />
+            </span>
+            {/* Its own line, so a reader does not add the two rows, and the label column keeps its width. */}
+            <span className="block text-[12px]">{t('pages.membersPage.goals_usage_subagent_credits_apart')}</span>
+          </>,
+          figure(subagentCredits, fmtCredits),
+        ] as const]
+      : []),
     ['cost', t('pages.membersPage.goals_usage_cost'), figure(usage.cost, usd)],
     ['model-calls', t('pages.membersPage.goals_usage_model_calls'), figure(usage.model_calls, v => fmtNumber(v))],
     ['input-tokens', t('pages.membersPage.goals_usage_input_tokens'), figure(usage.input_tokens, v => fmtNumber(v))],
@@ -310,7 +329,13 @@ function UsageSection({ slug, member, name, pausedAt }: { slug: string; member: 
             </dl>
           </div>
         )}
-        <span className="block mt-2 text-[12px] text-muted leading-snug">{t('pages.membersPage.goals_usage_hint', { name })}</span>
+        <span className="block mt-2 text-[12px] text-muted leading-snug">
+          {joinSentences([
+            t('pages.membersPage.goals_usage_hint', { name }),
+            // Beside the Sub-agent credits row, the list names it as the one place sub-agent turns count.
+            t(subagentCredits === null ? 'pages.membersPage.goals_usage_not_counted' : 'pages.membersPage.goals_usage_not_counted_subagents'),
+          ])}
+        </span>
       </div>
     </Section>
   )
