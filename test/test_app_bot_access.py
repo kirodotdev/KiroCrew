@@ -452,7 +452,7 @@ async def test_a_busy_bot_gets_its_wakes_in_one_turn_at_its_next_turn_end(wake_w
     if busy == "running":
         slot.running = True
     else:
-        slot._queue = ["held prompt"]
+        slot._queue = [{"id": "q1", "content": "queued prompt"}]
     assert await app_bot_wake.request_wake(state, APP, SLUG, "a") == app_bot_wake.QUEUED
     assert await app_bot_wake.request_wake(state, APP, SLUG, "b") == app_bot_wake.QUEUED
     await _flushed(state, slot, "the flush to find the thread busy")
