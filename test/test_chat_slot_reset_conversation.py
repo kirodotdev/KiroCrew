@@ -28,6 +28,7 @@ its own state.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -105,6 +106,72 @@ async def _post(app: web.Application, slot: str):
         resp = await client.post(f"/api/chat/slots/{slot}/reset-conversation")
         body = await resp.json()
         return resp.status, body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replay,performed", [(False, True), (True, True), (False, False)])
+async def test_reset_terminal_output(monkeypatch, replay, performed):
+    from kiro_crew.dashboard import mate_welcome
+    from kiro_crew.dashboard import terminal_run_output as output
+    from kiro_crew.dashboard import terminal_run_wake as wake
+    from kiro_crew.testing.wait import await_until
+
+    slot = _slot("chat-1")
+    state = _state(slot)
+    state.get_slot.return_value = slot
+    state.sessions.discard_conversation.return_value = performed
+    state.sessions.stop_generation.return_value = 0
+    monkeypatch.setattr(output.platform_compat, "IS_POSIX", True)
+    release = asyncio.Event()
+
+    async def collect(_sess, *, command, **_kwargs):
+        await release.wait()
+        return output.RunOutput(command, None, True, 0, False)
+
+    starts = []
+    monkeypatch.setattr(mate_welcome, "app_is_stopping", lambda _: False)
+    monkeypatch.setattr(wake, "_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(wake, "_idle", lambda *_: True)
+    monkeypatch.setattr(wake, "_start", lambda _, s: starts.append(s))
+    monkeypatch.setattr(output, "collect", collect)
+    state._terminal_sessions = {
+        key: SimpleNamespace(
+            chat_slot=slot.key,
+            proc=object(),
+            master_fd=7,  # wokeignore:rule=master
+            run=wake.open_run(state, slot),
+        )
+        # One is watched, one was sent before the reset and is reported after it.
+        for key in ("old", "late", "new")
+    }
+    for key in ("old", "late"):
+        state._terminal_sessions[key].run.send()
+    other = {"source": output.TERMINAL_RUN_SOURCE, "content": "ordinary context"}
+    slot._pending_context.append(other)
+    entry, _ = output._queue_context(slot, "already queued")
+    assert entry is not None
+    async with slot._lock:
+        wake.schedule(state, slot, entry, state._terminal_sessions["old"].run)
+        assert output.start(state, slot.key, "old", command="old", source="composer")
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                f"/api/chat/slots/{slot.key}/reset-conversation", json={"replay": replay}
+            )
+            assert resp.status == (200 if performed else 409)
+        dropped = performed and not replay
+        assert slot._pending_context == ([other] if dropped else [other, entry])
+        assert output.start(state, slot.key, "late", command="late", source="composer")
+        assert output.start(state, slot.key, "new", command="new", source="composer")
+        release.set()
+        await await_until(
+            asyncio.gather(*state._terminal_run_output_tasks),
+            what="terminal watches",
+        )
+        text = [e["content"] for e in slot._pending_context if e is not other and e is not entry]
+        assert len(text) == (1 if dropped else 3) and any("new" in t for t in text)
+        current = state._terminal_run_wakes[id(slot)][1]
+    await await_until(current, what="fresh terminal turn")
+    assert starts == [slot]
 
 
 class TestTheReplayParameter:

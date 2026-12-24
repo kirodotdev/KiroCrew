@@ -1,6 +1,6 @@
 ---
 title: A Bot wakes for one turn when the user answers its card or runs its command
-status: partial
+status: implemented
 author: buluoray, with kirocrew-worker
 created: 2026-11-16
 last-audited: 2026-11-20
@@ -14,8 +14,7 @@ superseded-by: []
 
 # RFC: A Bot wakes for one turn when the user answers its card or runs its command
 
-Status: partial. The amendment of 2026-12-24 below is accepted and not on main yet;
-all the rest is implemented. The repository owner (buluoray) decided on 2026-11-16 to
+Status: implemented, the amendment of 2026-12-24 below included. The repository owner (buluoray) decided on 2026-11-16 to
 keep this behaviour and to record it here, in the same pull request that builds
 it ([#32182](https://github.com/kirodotdev/KiroCrew/pull/32182)), which merged
 on 2026-11-17 (`dashboard/mate_user_actions.py`,
@@ -75,8 +74,7 @@ terminal that names its new tab is watched until it ends, and its exit code and
 output tail reach the chat the command came from: a Bot's own thread in the
 line above, and every other chat (a plain chat, a conductor mode root, a
 folder's conductor, a worker) as pending context for its next turn, which
-starts no turn (the [2026-12-24 amendment](#amendment-2026-12-24-any-other-chat-continues-by-itself-when-the-command-ends)
-changes this last part once it is built). The request carries the slot of the transcript it came from
+started no turn until the [2026-12-24 amendment](#amendment-2026-12-24-any-other-chat-continues-by-itself-when-the-command-ends). The request carries the slot of the transcript it came from
 (`RunInTerminalOriginSlot`, which every chat pane now sets to its own slot), and
 only the host's own slot reports; a side chat, another slot's window, a reply
 thread or an app embed still runs but sends nothing. A copied or failed run
@@ -150,8 +148,9 @@ Bot are the goal, milestones, capabilities and page-offer cards.
 
 ## Amendment 2026-12-24: any other chat continues by itself when the command ends
 
-Accepted design, not on main yet; [#58068](https://github.com/kirodotdev/KiroCrew/issues/58068)
-tracks the change that builds it. Until then, section 2.1 describes what happens.
+Accepted and built by the change that closes
+[#58068](https://github.com/kirodotdev/KiroCrew/issues/58068)
+(`dashboard/terminal_run_wake.py`); it replaces the "no turn" of section 2.1.
 Maintainer bolichen97 answered ["yes"](https://github.com/kirodotdev/KiroCrew/issues/58068#issuecomment-8015946504)
 on 2026-12-24 to a question that asked for the decision and the limits below. The
 design notes were not in that question; a maintainer's approval of the pull request

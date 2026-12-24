@@ -147,6 +147,10 @@ _AS_TYPED = {"_agent_started": False, "_turn_actor": "", "_synthetic_payload": F
 _ROUTED = {"raw_params_trusted": True, "shell_classified": True}
 
 OWNER_CHAT = Kind("owner_chat", _TYPED)
+#: A terminal command the user ran ended (``terminal_run_wake._start``).
+TERMINAL_RUN = Kind(
+    "terminal_run", {"_turn_actor": "gateway", "_synthetic_payload": True, "_text_injected": True}
+)
 KINDS = (
     OWNER_CHAT,
     Kind("owner_chat_mirrored_to_slack", _TYPED, slack_mirrored=True),
@@ -163,6 +167,7 @@ KINDS = (
     Kind("loop_nudge", _LOOP),
     Kind("subagent_completion", {"_turn_actor": "subagent", "_synthetic_payload": True}),
     Kind("cron_delivery", {"_turn_actor": "cron"}),
+    TERMINAL_RUN,
 )
 
 #: The mode of a chat on neither.
@@ -381,6 +386,14 @@ async def test_an_ordinary_call_and_a_browser_script_ask_nobody(chat_of, kind, m
     assert browser and all(browser)
     # The gateway read the turn as a job's wake exactly where the kind is one.
     assert wakes == [kind.job_wake]
+
+
+@pytest.mark.asyncio
+async def test_a_finished_terminal_command_approves_nothing_in_a_chat_on_neither_mode(chat_of):
+    chat = chat_of(TERMINAL_RUN, NORMAL)
+    await chat.turn(_edit(1), answers={"req-1": "rejected"})
+    assert list(chat.cards) == ["req-1"]
+    assert chat.approved == []
 
 
 @every_kind

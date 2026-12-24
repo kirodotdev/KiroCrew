@@ -10738,6 +10738,7 @@
         "announced_no_action_continuing": "annoncé mais non effectué · reprise envoyée automatiquement",
         "backend_error_continuing": "erreur de backend · reprise envoyée automatiquement",
         "cancelled_continuing": "appel d’outil bloqué annulé · reprise envoyée automatiquement",
+        "command_finished": "Commande terminée",
         "consolidated_summary_requested": "synthèse consolidée demandée",
         "content_filter_declined": "Le filtre de contenu a refusé le tour",
         "context_compacted": "Contexte compacté",
@@ -10746,6 +10747,7 @@
         "empty_output_continuing": "l’agent n’a renvoyé aucune sortie · reprise envoyée automatiquement",
         "fallback_model_continuing": "passage au modèle de repli · reprise envoyée automatiquement",
         "hook_loop_halted": "Boucle de hook arrêtée",
+        "output_sent_to_the_agent": "sortie envoyée à l'agent",
         "sent_after_the_previous_turn_ended": "envoyé à la fin du tour précédent",
         "injected_by_the_gateway": "injecté par la passerelle",
         "n_patterns": "{{count}} motifs",
@@ -11170,6 +11172,8 @@
         "throttle_resuming": "Les requêtes sont limitées — fin de cette réponse…"
       },
       "gatewayNotice": {
+        "terminal_output_not_read": "L'agent ne peut pas voir la sortie de cette commande. Colle-la dans ton message si l'agent en a besoin.",
+        "terminal_output_waiting": "L'agent recevra la sortie de cette commande avec ton prochain message.",
         "turn_limit_minutes_many": "{{count}} minutes",
         "turn_limit_minutes_one": "{{count}} minute",
         "turn_limit_minutes_other": "{{count}} minutes",

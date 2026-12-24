@@ -398,6 +398,7 @@ export type InjectKind =
   | 'workflow'
   | 'heartbeat'
   | 'subagent_health'
+  | 'terminal_run'
 
 /**
  * Whether each gateway-stamped inject kind OPENS a turn of its own, or
@@ -446,6 +447,8 @@ export const INJECT_KIND_OPENS_TURN: Readonly<Record<InjectKind, boolean>> = {
   heartbeat: true,
   // A running sub-agent's health notice: it wakes the parent to decide, a dispatch of its own.
   subagent_health: true,
+  // A command the user ran in the terminal ended: a dispatch of its own.
+  terminal_run: true,
 }
 
 /**
@@ -527,15 +530,17 @@ export function resolveInjectCard(m: { content: string; meta?: Record<string, un
     kind !== 'workflow' &&
     kind !== 'heartbeat' &&
     kind !== 'resource' &&
-    kind !== 'subagent_health'
+    kind !== 'subagent_health' &&
+    kind !== 'terminal_run'
   ) {
     return null
   }
 
+  const ofRun = kind === 'terminal_run'
   return {
     kind: 'generic',
-    title: i18nT('pages.chat.recoveryCard.system_notice'),
-    detail: i18nT('pages.chat.recoveryCard.injected_by_the_gateway'),
+    title: ofRun ? i18nT('pages.chat.recoveryCard.command_finished') : i18nT('pages.chat.recoveryCard.system_notice'),
+    detail: ofRun ? i18nT('pages.chat.recoveryCard.output_sent_to_the_agent') : i18nT('pages.chat.recoveryCard.injected_by_the_gateway'),
     chip: '',
     body: m.content ?? '',
   }

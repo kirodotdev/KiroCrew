@@ -1142,6 +1142,10 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
             if not turn._this_turn_is_clear:
                 stop_report_hold.release(turn.state, slot)
         if _persons_message:
+            from kiro_crew.dashboard import terminal_run_wake
+
+            # A turn the gateway or an agent started leaves this hold in place.
+            terminal_run_wake.release(turn.state, slot)
             # A person's message starts a new run, timed from this turn's own
             # start, so work an earlier run waited on that then ended with no turn
             # (a loop switched off, a failed activity probe, a cancelled child)

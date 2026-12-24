@@ -4470,10 +4470,11 @@ with `{command, outcome: ran|copied|failed, reason, source: run_yourself|code_bl
 `ran` when the command was sent to a new tab, `copied` on the reuse-current copy path,
 `failed` with `not_ready`, `remote_chat`, `no_tab`, `not_sent` or `copy_failed`. The card
 passes `source: 'run_yourself'` on its request; a code block sends none. An unscoped request
-names no chat and reports nothing, and the report never navigates or shows anything. The
-route (owner-only, app tokens refused, `handlers/mate_terminal_run.py`) tells the slot only
-when it is a Bot's own thread (crew-mode.md, "The user's answer reaches the
-Bot"), and answers `{"noted": false}` for any other chat.
+names no chat and reports nothing, and the report never navigates. The
+route (owner-only, app tokens refused, `handlers/mate_terminal_run.py`) sends what the
+command printed to the chat and starts a turn for it (crew-mode.md, "What the run
+printed"); a copied or failed run is told to a Bot's own thread, and any other chat gets a
+row saying the agent cannot see the output and `{"noted": false}`.
 Refusal hints appear eagerly and disable the review action while a refusal
 applies. The terminal-mode region above the editor shows the workspace or
 refusal hint, followed by “Review terminal command” on its own row. Review

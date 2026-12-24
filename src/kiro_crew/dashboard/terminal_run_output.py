@@ -10,18 +10,21 @@ host reports the run (``POST /api/chat/slots/{slot}/terminal-run`` with the tab'
   submitted line (``_TerminalSession.run_output_from``), which in a fresh tab is
   the command itself; nothing the shell printed before it is read.
 * **Until it ends.** The run has ended when the shell holds the terminal's
-  foreground again (``tcgetpgrp`` is the shell's own group) and the output has
-  been quiet for a moment, or the shell exited. After :data:`WAIT_SECONDS` it is
-  reported as still running, with the output so far.
+  foreground again, reads a new line at its prompt, and the output has been
+  quiet for a moment, or the shell exited. After :data:`WAIT_SECONDS` it is
+  queued as still running, with the output so far, and its end is watched for
+  :data:`WATCH_SECONDS` more.
 * **What is sent.** Escape sequences, the shell's echo of the command and its
   prompts are dropped, the last :data:`MAX_LINES`
   lines and :data:`MAX_CHARS` characters are kept, and the exit code is the one
   the shell reported through an OSC 133 ``D`` mark, else none. The note scrubs
   and fences it (``mate_user_actions.terminal_line``).
 * **Where it goes.** A Bot's own thread gets it as its ``[User action]`` line,
-  held until the thread is idle, instead of the plain "ran" line. Any other chat
-  gets it as pending context at once: a turn drains that queue when it starts,
-  so the note rides the next turn (a queued follow-up included) and starts none.
+  held until the thread is idle, instead of the plain "ran" line, and after
+  :data:`WAIT_SECONDS` or typing it is not watched further. Any other chat
+  gets it as pending context at once, and one turn starts for it unless another
+  takes it first (:mod:`terminal_run_wake`). A run whose tab was closed under it
+  starts none.
 
 POSIX only: a ConPTY or Session Environment tab, a tab opened for another chat,
 or a tab already watched is not read, and the route falls back to the plain note.
@@ -35,16 +38,30 @@ import json
 import logging
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF, PASTE_ON
+from kiro_crew.dashboard import gateway_notice as gn
+from kiro_crew.dashboard import terminal_run_wake
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    TERMINAL_RUN_ENTRY_KEY,
+    TERMINAL_RUN_SOURCE,
+)
+from kiro_crew.dashboard.handlers.terminal_session import (
+    PASTE_OFF,
+    PASTE_ON,
+)
+from kiro_crew.dashboard.handlers.terminal_session import readline_reading as _readline_reading
+from kiro_crew.dashboard.handlers.terminal_session import shell_in_front as _shell_in_front
 
 logger = logging.getLogger(__name__)
 
 #: How long a run is waited for before it is reported as still running.
 WAIT_SECONDS = 120.0
+#: How long after that its end is still watched for.
+WATCH_SECONDS = 24 * 3600.0
 #: How much output one note keeps: the last lines, then the last characters.
 MAX_LINES = 200
 MAX_CHARS = 16 * 1024
@@ -53,8 +70,9 @@ _START_SECONDS = 5.0
 #: How often the tab is looked at, and how long its output must be still to count
 #: as ended once the shell holds the foreground again.
 _POLL_SECONDS = 0.2
+#: The same look once the run was reported as still running.
+_SLOW_POLL_SECONDS = 1.0
 _QUIET_SECONDS = 0.4
-_CONTEXT_SOURCE = "terminal-run"
 _CONTEXT_MAX_AGE = 24 * 3600
 
 # ESC [ … final (CSI), ESC ] … BEL / ESC \ (OSC), ESC P/X/^/_ … ESC \ (DCS and
@@ -67,7 +85,6 @@ _ESCAPES = re.compile(
     r"|\x1b"
 )
 _CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-_OSC_END = b"\x1b]133;D"
 _EXIT_MARK = re.compile(rb"\x1b\]133;D;(-?\d{1,3})(?:;[^\x07\x1b]*)?(?:\x07|\x1b\\)")
 
 
@@ -100,12 +117,29 @@ class RunOutput:
         }
 
 
-def _tasks(state: Any) -> set[asyncio.Task[Any]]:
+def _tasks(state: Any) -> dict[asyncio.Task[Any], terminal_run_wake.Run]:
     tasks = getattr(state, "_terminal_run_output_tasks", None)
-    if not isinstance(tasks, set):
-        tasks = set()
+    if not isinstance(tasks, dict):
+        tasks = {}
         state._terminal_run_output_tasks = tasks
     return tasks
+
+
+def drop(state: Any, slot: Any) -> None:
+    """Discard the terminal output of *slot*'s conversation, in every tab that shares
+    its session, without stopping the commands."""
+    from kiro_crew.dashboard import terminal_run_wake
+
+    # A run still going, or one not reported yet, reads this when it ends.
+    terminal_run_wake.discard(state, slot)
+    session = terminal_run_wake.session_of(slot)
+    for tab in [slot, *(getattr(state, "_slots", None) or {}).values()]:
+        if tab is slot or terminal_run_wake.session_of(tab) == session:
+            tab._pending_context[:] = [
+                entry
+                for entry in tab._pending_context
+                if entry.get(TERMINAL_RUN_ENTRY_KEY) is not True
+            ]
 
 
 #: Erase to the end of the line (``ESC[K``, ``ESC[0K``): kept as one character so
@@ -369,24 +403,10 @@ def _watchable(sess: Any, slot_key: str) -> bool:
     )
 
 
-def _shell_in_front(sess: Any) -> bool | None:
-    """Whether the shell holds the terminal's foreground; None once it cannot be read."""
-    try:
-        fg = os.tcgetpgrp(sess.master_fd)  # wokeignore:rule=master
-    except OSError:
-        return None
-    return fg == sess.proc.pid
-
-
-def _taken(sess: Any, start: int, end: int | None = None) -> bytes:
-    """The tab's output from offset *start* to *end* (default: now), as far as it is held."""
-    held = bytes(sess.scrollback)
-    total = sess.output_bytes
-    size = max(total - start, 0)
-    chunk = held[-size:] if size else b""
-    if end is not None and end < total:
-        chunk = chunk[: max(len(chunk) - (total - end), 0)]
-    return chunk
+def _taken(sess: Any, start: int) -> bytes:
+    """The tab's output from offset *start* to now, as far as it is held."""
+    size = max(sess.output_bytes - start, 0)
+    return bytes(sess.scrollback[-size:]) if size else b""
 
 
 def _prompt_again(raw: bytes, prompt: list[str]) -> bool:
@@ -398,7 +418,103 @@ def _prompt_again(raw: bytes, prompt: list[str]) -> bool:
     return len(lines) >= 2 and _shape(lines[-1]) == _shape(prompt[-1])
 
 
-async def collect(sess: Any, *, command: str = "", wait: float | None = None) -> RunOutput | None:
+#: One piece of a plain word: a character, a closed quote, or a variable.
+_PIECE = (
+    r"(?:[^\s;&|<>()`'\"\\$!]|\\[^\n]|'[^'\n]*'|\$(?:\w+|\{\w+\}|[?#@*])"
+    r"|\"(?:[^\"\\`$!\n]|\\[^\n]|\$(?:\w+|\{\w+\}|[?#@*]))*\")"
+)
+_WORD = rf"(?!#){_PIECE}+"
+#: A plain command: assignments, a name in plain letters, words, simple redirections.
+_PLAIN = re.compile(
+    rf"[ \t]*(?:\w+={_PIECE}*[ \t]+)*(?P<name>[\w./+~:@%-]+)"
+    rf"(?:[ \t]*(?:\d?>&\d|(?:\d?>>?|&>>?|\d?<)[ \t]*{_WORD})|[ \t]+{_WORD})*[ \t]*"
+)
+_JOINED_BY = re.compile(r"&&|\|\||;|\|(?!&)")
+#: Names a plain command may not have: the shell's reserved words, and what asks by
+#: itself, runs other text or takes a command as its words.
+_NOT_PLAIN = frozenset(
+    "if then elif else fi for while until do done case esac select in function time coproc"
+    " foreach end repeat nocorrect noglob - read vared exec source . eval builtin command"
+    " trap bind".split()
+)
+
+
+def _is_plain(command: str) -> bool:
+    """Whether *command* surely ends at the shell's next prompt, by its text.
+
+    Lines of plain commands joined by ``&&``, ``||``, ``;`` or ``|``. Anything else (a
+    loop, a here-document, ``$(...)``, an open quote, ``read``) may make the shell read
+    more or ask through its own line editor, which looks just as its prompt does. What
+    is not known here is not plain: that costs a missed turn, never an early one.
+    """
+    lines = [line for line in command.splitlines() if line.strip()]
+    for line in lines:
+        at = 0
+        while True:
+            part = _PLAIN.match(line, at)
+            if part is None or part["name"].isdigit() or part["name"] in _NOT_PLAIN:
+                return False
+            if part.end() == len(line):
+                break
+            joined = _JOINED_BY.match(line, part.end())
+            if joined is None:
+                return False
+            at = joined.end()
+    return bool(lines)
+
+
+def _first_prompt(raw: bytes, prompt: list[str], command: str) -> list[str]:
+    """The prompt the command was typed at: *prompt*, or the one a fresh tab drew after
+    the command was sent, before its echo."""
+    found = run_prompt(raw, prompt)
+    if found:
+        return found
+    first = command.strip().partition("\n")[0]
+    # The terminal can echo the command by itself first, with no prompt before it.
+    for line in _plain_lines(raw.decode("utf-8", errors="replace"))[:_PROMPT_LINES]:
+        if line.endswith(first) and line[: -len(first)].strip():
+            return [line[: -len(first)].rstrip()]
+    return []
+
+
+def _back_at_prompt(raw: bytes, prompt: list[str], command: str) -> bool:
+    """Whether the line the shell's editor reads is its prompt again after *command*.
+
+    Yes at the shell's own end mark (OSC 133), which a question cannot write. Without
+    it, only for a plain command (:func:`_is_plain`), and only at a line that starts or
+    ends with the sign the prompt it was typed at does.
+
+    shortcut: a question a function or an alias asks in a line that ends in the prompt's
+    own sign counts as the prompt; have the shell mark its prompt if that is reported.
+    """
+    typed = command.strip()
+    lines = _plain_lines(raw.decode("utf-8", errors="replace"))
+    # A block's earlier lines write a mark each, and a fresh tab's first prompt can
+    # write one before the command's echo: neither is this command's.
+    since = _plain_lines(raw[raw.rfind(b"\x1b]133;D") :].decode("utf-8", errors="replace"))
+    if "\n" not in typed and not any(typed in line for line in since):
+        if exit_code(raw, run_prompt(raw, prompt)) is not None:
+            return True
+    if not _is_plain(command):
+        return False
+    typed_at = _first_prompt(raw, prompt, command)
+    if not typed_at or not lines[-1]:
+        return False
+    before, now = _shape(typed_at[-1]), _shape(lines[-1])
+    return (
+        now == before
+        or (now[-1] == before[-1] and not now[-1].isalnum())
+        or (now[0] == before[0] and not now[0].isascii())
+    )
+
+
+async def collect(
+    sess: Any,
+    *,
+    command: str = "",
+    wait: float | None = None,
+    still_running: Callable[[RunOutput], bool] | None = None,
+) -> RunOutput | None:
     """Wait for the run in *sess* to end (or *wait*, default :data:`WAIT_SECONDS`) and
     read what it printed. None when the tab never saw the command.
 
@@ -406,9 +522,16 @@ async def collect(sess: Any, *, command: str = "", wait: float | None = None) ->
     its startup files still run; its run counts only from the line editor's
     bracketed-paste "off" mark, which says the line was accepted. A shell that
     writes those marks has ended the run once its line editor reads a new line at
-    a prompt; one that writes none, once it holds the foreground again and the
-    output is quiet. Any later line submitted to the tab (another command, or an
-    answer the command asked for) ends the read there, reported as cut short.
+    a prompt; one that writes none, once the terminal is in the mode readline reads
+    with (:func:`_readline_reading`), or the same prompt is drawn again (a shell with
+    no line editor). The first key typed after the command (an answer or another
+    command) ends the read. With
+    *still_running* the run's end is waited for all the same, and a run that
+    outlasts *wait* is handed to it and watched for :data:`WATCH_SECONDS` more.
+
+    shortcut: a command typed ahead that starts within one poll of the run's end hides
+    that end, so the run is delivered when that command ends; latch the shell's return
+    to its prompt in the transport if such a delay is ever reported.
     """
     wait = WAIT_SECONDS if wait is None else wait
     loop = asyncio.get_running_loop()
@@ -420,76 +543,173 @@ async def collect(sess: Any, *, command: str = "", wait: float | None = None) ->
     start = sess.run_output_from
     before = bytes(sess.scrollback[: max(len(sess.scrollback) - (sess.output_bytes - start), 0)])
     prompt = prompt_block(before)
-    marked = os.path.basename(getattr(sess, "shell", "") or "") == "zsh"
+    shell = os.path.basename(getattr(sess, "shell", "") or "")
+    marked, bash = shell == "zsh", shell == "bash"
     began = loop.time()
     accepted_at = None if marked else began
     seen_child = False
     last_bytes, last_change = sess.output_bytes, began
     done = interrupted = closed = False
+    status: int | None = None
+    poll = _POLL_SECONDS
+    to_end = still_running is not None
+    told, extended = -1, False
+
+    def tell() -> None:
+        """Hand over what the run has printed so far, once for each new output."""
+        nonlocal told
+        read_to = last_bytes if sess.run_output_next is None else sess.run_output_next
+        if still_running is None or told == read_to:
+            return
+        out = _read(
+            sess,
+            start,
+            prompt,
+            command,
+            seconds=loop.time() - began,
+            interrupted=interrupted,
+            seen_child=seen_child,
+        )
+        # A full queue takes it later.
+        if still_running(out):
+            told = read_to
+
+    def ended(reading: bool, raw: bytes, child: bool = False) -> bool:
+        """Whether *raw* ends at the shell's prompt, given that its editor is *reading*."""
+        if to_end:
+            return reading and _back_at_prompt(raw, prompt, command)
+        # A Bot's own thread gets one line and no later one, so an unsure end counts:
+        # an unmarked shell's after a *child* gave the terminal back, too.
+        if sess.run_output_accepted:
+            return reading
+        return child or b"\x1b]133;D" in raw or _prompt_again(raw, prompt)
+
     while True:
         now = loop.time()
-        if getattr(sess, "run_output_next", None) is not None:
+        if not interrupted and getattr(sess, "run_output_next", None) is not None:
             # A line was typed into the tab. If what came before it already shows
-            # the command ended (the editor read at a prompt, an end mark, the
-            # prompt drawn again), the user typed at that prompt: the run is done.
+            # the command ended (the editor read at a prompt, the prompt drawn
+            # again), the user typed at that prompt: the run is done.
             # The read still stops at the typing, so it stays private.
-            before_typing = _taken(sess, start, sess.run_output_next)
-            done = (
-                # The editor's state when the key was typed, not the live one.
-                getattr(sess, "run_editor_reading_at_next", False)
-                if getattr(sess, "run_output_accepted", False)
-                else _OSC_END in before_typing or _prompt_again(before_typing, prompt)
-            )
+            # The editor's state when the key was typed, not the live one.
+            done = ended(sess.run_editor_reading_at_next, sess.run_output_typed_at)
             interrupted = not done
-            break
+            if done or not to_end:
+                break
         if sess.output_bytes != last_bytes:
             last_bytes, last_change = sess.output_bytes, now
+        if not prompt and sess.run_output_next is None:
+            # Kept from here: long output pushes it out of the scrollback.
+            prompt = _first_prompt(_taken(sess, start), prompt, command)
         if accepted_at is None and getattr(sess, "run_output_accepted", False):
             accepted_at = now
         front = _shell_in_front(sess) if sess.master_fd >= 0 else None  # wokeignore:rule=master
         if front is None or sess.proc.returncode is not None:
-            # The tab closed or its shell ended (a closed tab, a reap): the command
-            # was cut off, not finished.
-            closed = True
+            # The command ended its own shell (`exit`, a signal to an `exec`): it
+            # finished, once the reader has taken the last of its output. A closed tab
+            # or a reap cut it off, unless the shell was back at its prompt.
+            waited = loop.time()
+            while not (sess.killed or sess.reader_task is None or sess.reader_task.done()):
+                if loop.time() - waited > _START_SECONDS:
+                    break
+                await asyncio.sleep(_POLL_SECONDS)
+            if not to_end:
+                done = False
+            elif sess.killed:
+                done = ended(sess.run_editor_reading_at_close, _taken(sess, start))
+            else:
+                status = sess.proc.returncode
+                done = status is not None
+            closed = not done
             break
         if accepted_at is not None:
             # A shell that marks its line editor has ended the run only once it
             # reads a new line at a prompt: a builtin waiting for input (`read`)
             # holds the foreground too, but draws no prompt.
-            # One that writes no marks has ended it once a command it started
-            # gave the terminal back, it wrote an OSC 133 end mark, or it drew its
-            # prompt again (a child too quick for a poll to see). A builtin
-            # waiting for input does none of these, so that run waits to the
-            # deadline.
-            back = (
-                getattr(sess, "run_editor_reading", False)
-                if getattr(sess, "run_output_accepted", False)
-                else seen_child
-                or _OSC_END in _taken(sess, start)
-                or _prompt_again(_taken(sess, start), prompt)
-            )
+            # An unmarked shell takes the foreground between two children and for
+            # `read` too, so a child seen before says nothing about the end.
             if not front:
                 seen_child = True
-            elif back and now - last_change >= _QUIET_SECONDS:
-                done = True
-                break
+            elif now - last_change >= _QUIET_SECONDS:
+                if getattr(sess, "run_output_accepted", False):
+                    reading = sess.run_editor_reading
+                else:
+                    reading = sess.run_line_ended and _readline_reading(sess)
+                raw = _taken(sess, start)
+                # A shell with no line editor (`dash`) shows only its prompt again.
+                plain = to_end and not (bash or marked or sess.run_output_accepted)
+                if ended(reading, raw, seen_child) or (
+                    plain and _is_plain(command) and _prompt_again(raw, prompt)
+                ):
+                    done = True
+                    break
+                if reading:
+                    # Perhaps the prompt after all: the user's next message has it all.
+                    tell()
         if now - began >= wait:
-            break
-        await asyncio.sleep(_POLL_SECONDS)
-    end = sess.run_output_next if getattr(sess, "run_output_next", None) is not None else None
-    raw = _taken(sess, start, end)
-    wrapped = (end if end is not None else sess.output_bytes) - start > len(sess.scrollback)
+            tell()
+            if not to_end or extended:
+                break
+            extended = True
+            wait += WATCH_SECONDS
+            poll = _SLOW_POLL_SECONDS
+        await asyncio.sleep(poll)
+    return _read(
+        sess,
+        start,
+        prompt,
+        command,
+        seconds=loop.time() - began,
+        done=done,
+        interrupted=interrupted,
+        closed=closed,
+        seen_child=seen_child,
+        status=status if done else None,
+    )
+
+
+def _read(
+    sess: Any,
+    start: int,
+    prompt: list[str],
+    command: str,
+    *,
+    seconds: float,
+    done: bool = False,
+    interrupted: bool = False,
+    closed: bool = False,
+    seen_child: bool = False,
+    status: int | None = None,
+) -> RunOutput:
+    """What the run that began at offset *start* has printed, up to the first key
+    typed after its command."""
+    end = sess.run_output_next
+    raw = _taken(sess, start) if end is None else sess.run_output_typed_at
+    wrapped = (sess.output_bytes if end is None else end) - start > len(raw)
     # The scrollback may have let go of the mark that says the command was taken
     # (a long first line of a block): what is held is then all after it.
     taken = wrapped and bool(getattr(sess, "run_output_accepted", False))
     text, cut = clean_output(
-        raw, done=done, prompt=prompt, command=command, wrapped=wrapped, accepted=taken
+        raw,
+        # A command that exited its shell left no prompt to drop.
+        done=done and not interrupted and status is None,
+        prompt=prompt,
+        command=command,
+        wrapped=wrapped,
+        accepted=taken,
     )
+    # After more was typed, a mark may be another command's, so no code is claimed.
+    code = None
+    if done and not interrupted:
+        if status is None:
+            code = exit_code(raw, run_prompt(raw, prompt))
+        else:  # a signal reads as shells report it
+            code = status if status >= 0 else 128 - status
     return RunOutput(
         text=text,
-        exit_code=exit_code(raw, run_prompt(raw, prompt)) if done else None,
+        exit_code=code,
         done=done,
-        seconds=round(loop.time() - began, 1),
+        seconds=round(seconds, 1),
         cut=cut,
         interrupted=interrupted,
         closed=closed,
@@ -497,127 +717,190 @@ async def collect(sess: Any, *, command: str = "", wait: float | None = None) ->
     )
 
 
-def _queue_context(slot: Any, line: str) -> str:
-    """Queue *line* as *slot*'s next-turn context: "" when seated, else why not.
+def _queue_context(slot: Any, line: str) -> tuple[dict[str, Any] | None, str]:
+    """Queue *line* as *slot*'s next-turn context: the seated entry, or the notice
+    token saying why it was not.
 
     Built by the shared builder, so the per-source and credential rules every
     other producer follows apply here too.
     """
-    from kiro_crew.dashboard.chat_handlers import _build_pending_context_entry
-
-    entry, err = _build_pending_context_entry(slot, line, _CONTEXT_SOURCE, True, _CONTEXT_MAX_AGE)
-    if err is not None or entry is None:
-        code = ""
-        try:
-            code = json.loads(err.text or "{}").get("code", "") if err is not None else ""
-        except (ValueError, AttributeError):
-            pass
-        return "secret" if code == "context_secret_shaped" else "full"
-    return "" if slot.append_pending_context(entry) else "full"
-
-
-def _say_not_queued(state: Any, slot: Any, why: str) -> None:
-    """One notice row in the chat saying its run's output did not reach the agent."""
-    from kiro_crew.dashboard import gateway_notice as gn
-
-    token, text = (
-        (
-            gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_FULL,
-            gn.GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_FULL_TEXT,
-        )
-        if why == "full"
-        else (
-            gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_SECRET,
-            gn.GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_SECRET_TEXT,
-        )
+    from kiro_crew.dashboard.chat_handlers import (
+        _build_pending_context_entry,
+        effective_session_key,
     )
+
+    entry, err = _build_pending_context_entry(
+        slot, line, TERMINAL_RUN_SOURCE, True, _CONTEXT_MAX_AGE
+    )
+    if err is not None:
+        try:
+            code = json.loads(err.text or "{}").get("code", "")
+        except (ValueError, AttributeError):
+            code = ""
+        if code == "context_secret_shaped":
+            return None, gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_SECRET
+    if entry is not None:
+        # The slot drops it if it is bound to another session before a turn takes it.
+        entry["noteSession"] = effective_session_key(slot)
+        # Set here alone: the ``source`` label is any caller's to choose.
+        entry[TERMINAL_RUN_ENTRY_KEY] = True
+    if entry is None or not slot.append_pending_context(entry):
+        return None, gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_FULL
+    return entry, ""
+
+
+#: The row a chat gets when no turn starts for a run's output: its class and English text.
+_NOTICES = {
+    gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_FULL: (
+        "msg msg-warn",
+        gn.GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_FULL_TEXT,
+    ),
+    gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_SECRET: (
+        "msg msg-warn",
+        gn.GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_SECRET_TEXT,
+    ),
+    gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_READ: (
+        "msg msg-warn",
+        gn.GATEWAY_TERMINAL_OUTPUT_NOT_READ_TEXT,
+    ),
+    gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_WAITING: (
+        "msg msg-info",
+        gn.GATEWAY_TERMINAL_OUTPUT_WAITING_TEXT,
+    ),
+}
+
+
+def say(state: Any, slot: Any, token: str) -> None:
+    """One notice row in the chat saying what became of its run's output."""
+    cls, text = _NOTICES[token]
     try:
         from kiro_crew.dashboard.state import append_and_surface
 
-        append_and_surface(
-            state, slot, "notice", text, "msg msg-warn", meta=gn.gateway_notice_meta(token)
-        )
+        append_and_surface(state, slot, "notice", text, cls, meta=gn.gateway_notice_meta(token))
     except Exception:
         logger.debug("terminal run notice for %s not written", slot.key, exc_info=True)
 
 
-def _same_chat(state: Any, slot_key: str, origin: Any) -> bool:
-    """Whether *slot_key* still names the chat the run came from: a chat closed
-    and opened again under the same key during the wait is another conversation."""
+def say_not_read(state: Any, slot_key: str, session_id: str = "") -> None:
+    """Tell chat *slot_key* its command's output will not reach the agent.
+
+    Nothing in a Bot's own thread, whose delivery is its ``[User action]`` line, nor
+    for a tab whose run a watch already reads.
+    """
+    from kiro_crew.dashboard.mate_thread_wakes import is_crewmate_thread
+
     slot = state.get_slot(slot_key)
+    sess = (getattr(state, "_terminal_sessions", None) or {}).get(session_id)
+    if slot is None or is_crewmate_thread(slot) or getattr(sess, "run_output_claimed", False):
+        return
+    say(state, slot, gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_READ)
+
+
+def _still_open(state: Any, slot: Any, run: terminal_run_wake.Run) -> bool:
+    """Whether *slot* still shows the conversation *run* began in: not closed, opened
+    again under its key, reset, or bound to another session since."""
     return (
-        slot is not None
-        and (origin is None or slot is origin)
+        state.get_slot(slot.key) is slot
         and not getattr(slot, "is_closing", False)
+        and not run.dropped
+        and terminal_run_wake.session_of(slot) == run.session
     )
 
 
-async def _deliver(
-    state: Any, slot_key: str, command: str, source: str, out: RunOutput, origin: Any = None
-) -> bool:
+async def _watch(
+    state: Any,
+    slot: Any,
+    sess: Any,
+    command: str,
+    source: str,
+    run: terminal_run_wake.Run,
+) -> None:
+    """Send *slot* what its run printed: one delivery, when the run ends.
+
+    A run that outlasts :data:`WAIT_SECONDS` is first queued as still running, which
+    starts no turn; its end takes that note back if no turn has read it. A Bot's own
+    thread gets its one line at that wait's end, or at the first key typed.
+    """
     from kiro_crew.dashboard import mate_user_actions
     from kiro_crew.dashboard.mate_thread_wakes import is_crewmate_thread
+    from kiro_crew.dashboard.mate_welcome import app_is_stopping
 
-    if not _same_chat(state, slot_key, origin):
-        logger.info("terminal run output for %s dropped: the chat closed during the run", slot_key)
-        return False
-    slot = state.get_slot(slot_key)
-    if is_crewmate_thread(slot):
-        return mate_user_actions.note_terminal_run(
-            state,
-            slot_key,
-            outcome=mate_user_actions.TERMINAL_RAN,
+    interim: list[dict[str, Any]] = []
+    said: set[str] = set()
+
+    def queue(out: RunOutput) -> dict[str, Any] | None:
+        line = mate_user_actions.terminal_line(
+            mate_user_actions.TERMINAL_RAN,
             source=source,
             reason="",
             command=command,
             output=out.as_note(),
         )
-    line = mate_user_actions.terminal_line(
-        mate_user_actions.TERMINAL_RAN,
-        source=source,
-        reason="",
-        command=command,
-        output=out.as_note(),
-    )
-    why = _queue_context(slot, line)
-    logger.info(
-        "terminal run output for %s %s: done=%s exit=%s, %d chars",
-        slot_key,
-        "queued as next-turn context" if not why else f"not queued ({why})",
-        out.done,
-        out.exit_code,
-        len(out.text),
-    )
-    if why:
-        _say_not_queued(state, slot, why)
-    return not why
+        entry, refused = _queue_context(slot, line)
+        logger.info(
+            "terminal run output for %s %s: done=%s exit=%s, %d chars",
+            slot.key,
+            f"not queued ({refused})" if refused else "queued as next-turn context",
+            out.done,
+            out.exit_code,
+            len(out.text),
+        )
+        if refused and refused not in said:
+            said.add(refused)
+            say(state, slot, refused)
+        return entry
 
+    def take_back() -> None:
+        slot._pending_context[:] = [
+            entry for entry in slot._pending_context if not any(entry is old for old in interim)
+        ]
 
-async def _watch(
-    state: Any, slot_key: str, sess: Any, command: str, source: str, origin: Any = None
-) -> None:
-    from kiro_crew.dashboard import mate_user_actions
+    def still_running(out: RunOutput) -> bool:
+        if not _still_open(state, slot, run):
+            return True
+        take_back()
+        entry = queue(out)
+        interim[:] = [] if entry is None else [entry]
+        return entry is not None or gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_FULL not in said
 
     try:
-        out = await collect(sess, command=command)
-        if out is None:
-            if not _same_chat(state, slot_key, origin):
-                return
-            # The tab never took the command: the plain note, as before.
+        bot = is_crewmate_thread(slot)
+        out = await collect(sess, command=command, still_running=None if bot else still_running)
+        if not _still_open(state, slot, run):
+            logger.info("terminal run output for %s dropped: its chat is gone", slot.key)
+            return
+        if out is not None and not (bot or out.done or out.closed):
+            logger.info("terminal run on %s outlasted the watch", slot.key)
+            return
+        take_back()
+        if out is None or bot:
+            # None: the tab never took the command, so a Bot gets the plain note.
             mate_user_actions.note_terminal_run(
                 state,
-                slot_key,
+                slot.key,
                 outcome=mate_user_actions.TERMINAL_RAN,
                 source=source,
                 reason="",
                 command=command,
+                output=None if out is None else out.as_note(),
             )
+            if not bot:
+                say(state, slot, gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_READ)
             return
-        await _deliver(state, slot_key, command, source, out, origin)
+        entry = queue(out)
+        if entry is None:
+            return
+        if out.closed:
+            # The person closed the tab, or a sweep ended it, under the command. A
+            # stopping gateway ends every tab, and what is queued goes with it.
+            if not app_is_stopping(state):
+                say(state, slot, gn.GATEWAY_NOTICE_TERMINAL_OUTPUT_WAITING)
+            return
+        terminal_run_wake.schedule(state, slot, entry, run)
     except asyncio.CancelledError:
         raise
     except Exception:
-        logger.warning("terminal run output for %s failed", slot_key, exc_info=True)
+        logger.warning("terminal run output for %s failed", slot.key, exc_info=True)
 
 
 def start(state: Any, slot_key: str, session_id: str, *, command: str, source: str) -> bool:
@@ -634,13 +917,20 @@ def start(state: Any, slot_key: str, session_id: str, *, command: str, source: s
         origin = state.get_slot(slot_key)
         if origin is None:
             return False
+        run = sess.run
+        if run is None:
+            return False
+        if run.slot is not origin:
+            # A chat closed and opened again under this key did not send the command,
+            # so it hears nothing of it.
+            return True
         sess.run_output_claimed = True
         task = asyncio.get_running_loop().create_task(
-            _watch(state, slot_key, sess, command, source, origin)
+            _watch(state, origin, sess, command, source, run)
         )
         tasks = _tasks(state)
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
+        tasks[task] = run
+        task.add_done_callback(tasks.pop)
         return True
     except Exception:
         logger.debug("terminal run output watch for %s not started", slot_key, exc_info=True)

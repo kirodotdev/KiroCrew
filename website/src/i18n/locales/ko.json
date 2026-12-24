@@ -10330,6 +10330,7 @@
         "announced_no_action_continuing": "예고했지만 실행되지 않음 · 자동으로 후속 요청 전송됨",
         "backend_error_continuing": "백엔드 오류 · 자동으로 후속 요청 전송됨",
         "cancelled_continuing": "중단된 도구 호출 취소됨 · 자동으로 후속 요청 전송됨",
+        "command_finished": "명령 완료됨",
         "consolidated_summary_requested": "통합 요약 요청됨",
         "content_filter_declined": "콘텐츠 필터가 턴을 거부했습니다",
         "context_compacted": "컨텍스트가 압축됨",
@@ -10340,6 +10341,7 @@
         "n_patterns": "패턴 {{count}}개",
         "n_tool_calls_blocked": "차단된 도구 호출 {{count}}건",
         "no_response_returned": "응답이 없습니다",
+        "output_sent_to_the_agent": "출력을 에이전트에게 보냄",
         "recovered_continuing": "자동으로 후속 요청 전송됨",
         "sent_without_a_new_instruction": "새 지시 없이 전송됨",
         "safety_policy_continuing": "안전 정책이 호출을 차단함 · 자동으로 후속 요청 전송됨",
@@ -10688,6 +10690,8 @@
         "throttle_resuming": "요청이 제한되고 있습니다 — 이 답변을 마무리하는 중…"
       },
       "gatewayNotice": {
+        "terminal_output_not_read": "에이전트는 이 명령의 출력을 볼 수 없습니다. 에이전트에게 필요하면 메시지에 붙여 넣으세요.",
+        "terminal_output_waiting": "에이전트는 다음 메시지와 함께 이 명령의 출력을 받습니다.",
         "turn_limit_minutes_other": "{{count}}분",
         "turn_limit_hours_other": "{{count}}시간",
         "background_turn_waited_other": "{{count}}분",

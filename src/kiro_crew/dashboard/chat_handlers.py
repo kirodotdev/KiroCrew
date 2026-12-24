@@ -1266,7 +1266,7 @@ _SESSION_START_REPEAT_REFUSAL_AT = 2
 #: ``website/src/pages/chat/RecoveryCard.tsx`` (``recovery`` and
 #: ``user_replay`` continue the same turn and are deliberately absent).
 _TURN_OPENING_INJECT_KINDS = frozenset(
-    {"cron", "synthesis", "workflow", "heartbeat", "resource", "subagent_health"}
+    {"cron", "synthesis", "workflow", "heartbeat", "resource", "subagent_health", "terminal_run"}
 )
 
 

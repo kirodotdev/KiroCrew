@@ -10942,6 +10942,7 @@
         "announced_no_action_continuing": "объявлено, но не выполнено · продолжение отправлено автоматически",
         "backend_error_continuing": "ошибка бэкенда · продолжение отправлено автоматически",
         "cancelled_continuing": "зависший вызов инструмента отменён · продолжение отправлено автоматически",
+        "command_finished": "Команда завершена",
         "consolidated_summary_requested": "запрошена сводка",
         "content_filter_declined": "Фильтр контента отклонил ход",
         "context_compacted": "Контекст сжат",
@@ -10950,6 +10951,7 @@
         "empty_output_continuing": "агент не вернул результат · продолжение отправлено автоматически",
         "fallback_model_continuing": "переключено на резервную модель · продолжение отправлено автоматически",
         "hook_loop_halted": "Цикл хука остановлен",
+        "output_sent_to_the_agent": "вывод отправлен агенту",
         "sent_after_the_previous_turn_ended": "отправлено после завершения предыдущего хода",
         "injected_by_the_gateway": "добавлено шлюзом",
         "n_patterns": "шаблонов: {{count}}",
@@ -11411,6 +11413,8 @@
         "throttle_resuming": "Запросы ограничиваются — завершаем этот ответ..."
       },
       "gatewayNotice": {
+        "terminal_output_not_read": "Агент не видит вывод этой команды. Вставь его в сообщение, если он нужен агенту.",
+        "terminal_output_waiting": "Агент получит вывод этой команды вместе с твоим следующим сообщением.",
         "turn_limit_minutes_few": "{{count}} минут",
         "turn_limit_minutes_many": "{{count}} минут",
         "turn_limit_minutes_one": "{{count}} минуты",

@@ -4,14 +4,19 @@ Pins ``dashboard.terminal_run_output`` and its route
 (``handlers/mate_terminal_run``): a run that names its tab is watched until it ends
 or the wait runs out; its exit code and output tail, cleaned, cut, scrubbed and
 fenced, go to a Bot's own thread as its ``[User action]`` line and to any other
-chat as context for its next turn, never while a turn runs. A copied run sends
-nothing, a tab of another chat is not read, and the route stays owner-only with
+chat as context a turn is then started for (``test_terminal_run_wake``). A copied
+run sends nothing and says so, a tab of another chat is not read, and the route stays owner-only with
 app tokens refused.
 """
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,8 +28,9 @@ from kiro_crew import members as members_mod
 from kiro_crew.dashboard import mate_thread_wakes as wakes
 from kiro_crew.dashboard import mate_user_actions as actions
 from kiro_crew.dashboard import terminal_run_output as tro
+from kiro_crew.dashboard import terminal_run_wake
 from kiro_crew.testing.synthetic_credentials import github_classic, synth
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 MATE, CHAT = "member-atlas", "chat-main"
 PROMPT = b"me@host:~/proj$ "
@@ -52,13 +58,26 @@ class _Sess:
         self.run_output_accepted = False
         self.run_editor_reading = False
         self.run_editor_reading_at_next = False
+        self.run_editor_reading_at_close = False
+        self.run_output_typed_at = b""
         self.shell = "/bin/bash"
+        self.run: Any = terminal_run_wake.Run(None, f"dashboard:{chat_slot}", int)
+        self.reader_task = None
+        self.run_line_ended = False
+        self.killed = False
 
-    def run(self, out: bytes) -> None:
+    def submit(self, out: bytes) -> None:
         """The command line is submitted, then *out* is printed."""
+        self.run.send()
         self.run_output_from = self.output_bytes
+        self.run_line_ended = b"\n" in out
         self.scrollback.extend(out)
         self.output_bytes += len(out)
+
+    def type_key(self) -> None:
+        """The person's first key after the command (``_write_terminal_input``)."""
+        self.run_output_next = self.output_bytes
+        self.run_output_typed_at = bytes(self.scrollback[self.run_output_from :])
 
 
 class _Notices:
@@ -79,6 +98,7 @@ class _Slot:
         self.executor = ""
         for name, value in extra.items():
             setattr(self, name, value)
+        self.linked_session_key = ""
         self.running = False
         self._queue: list = []
         self.context: list[dict[str, Any]] = []
@@ -98,6 +118,7 @@ class _Slot:
 
 class _State:
     owner_id = ""
+    sessions = SimpleNamespace(stop_generation=lambda key: 0, final_drain_started=False)
 
     def __init__(self, *slots: _Slot):
         self._slots = {s.key: s for s in slots}
@@ -112,6 +133,8 @@ def instant(monkeypatch):
     """No waiting: every poll is immediate, and the shell's foreground is scripted."""
     monkeypatch.setattr(tro, "_POLL_SECONDS", 0)
     monkeypatch.setattr(tro, "_QUIET_SECONDS", 0)
+    monkeypatch.setattr(tro, "_SLOW_POLL_SECONDS", 0)
+    monkeypatch.setattr(tro, "WATCH_SECONDS", 0)
     # The fake PTY stands for a POSIX tab on every host, Windows included.
     monkeypatch.setattr(tro.platform_compat, "IS_POSIX", True)
     script: list[bool] = []
@@ -119,8 +142,34 @@ def instant(monkeypatch):
     def front(sess):
         return script.pop(0) if len(script) > 1 else (script[0] if script else True)
 
+    def reading(sess):
+        """The mode bash's readline reads with: its prompt is the last line."""
+        return tro._plain_lines(sess.scrollback.decode())[-1] == PROMPT.decode().rstrip()
+
     monkeypatch.setattr(tro, "_shell_in_front", front)
+    monkeypatch.setattr(tro, "_readline_reading", reading)
     return script
+
+
+@pytest.fixture(autouse=True)
+def woken(_floor_monkeypatch):
+    """The entries a turn was scheduled for (``test_terminal_run_wake`` runs it)."""
+    entries: list[dict[str, Any]] = []
+
+    def schedule(state, slot, entry, run):
+        entries.append(entry)
+
+    _floor_monkeypatch.setattr(terminal_run_wake, "schedule", schedule)
+    return entries
+
+
+@pytest.fixture
+def notices(monkeypatch):
+    from kiro_crew.dashboard import state as state_mod
+
+    rows = _Notices()
+    monkeypatch.setattr(state_mod, "append_and_surface", rows)
+    return rows
 
 
 @pytest.fixture
@@ -304,7 +353,8 @@ def test_injection_text_in_the_output_stays_inside_the_fence():
 
 def _watched(state, slot: str, out: bytes, sid: str = "t1") -> _Sess:
     sess = _Sess(slot)
-    sess.run(out)
+    sess.run.slot = state.get_slot(slot)
+    sess.submit(out)
     state._terminal_sessions[sid] = sess
     return sess
 
@@ -345,7 +395,7 @@ def test_a_bot_thread_hears_the_exit_code_and_output(instant, queued, kind):
 
 
 @pytest.mark.parametrize("kind", _CONTEXT_CHATS)
-def test_any_other_chat_gets_the_output_as_next_turn_context(instant, queued, kind):
+def test_any_other_chat_gets_the_output_and_a_turn(instant, queued, woken, kind):
     slot = _Slot(CHAT, mate=False, **kind)
     state = _State(slot)
     _watched(state, CHAT, b"ls\r\nREADME.md\r\n" + PROMPT)
@@ -355,6 +405,7 @@ def test_any_other_chat_gets_the_output_as_next_turn_context(instant, queued, ki
     assert queued == []
     [entry] = slot.context
     assert entry["source"] == "terminal-run" and "README.md" in entry["content"]
+    assert woken == [entry]
     assert "finished. This shell does not report exit codes" in entry["content"]
 
 
@@ -372,14 +423,67 @@ def test_a_chat_with_a_running_turn_gets_it_for_its_next_turn_at_once(instant, q
     assert "README.md" in entry["content"]
 
 
-def test_a_run_that_outlasts_the_wait_is_still_running(instant, queued, monkeypatch):
+def test_a_run_that_outlasts_the_wait_is_queued_and_starts_no_turn(
+    instant, queued, woken, monkeypatch
+):
     monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
-    state = _State(_Slot(MATE, mate=True))
-    _watched(state, MATE, b"npm run dev\r\nready on :5173\r\n")
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    _watched(state, CHAT, b"npm run dev\r\nready on :5173\r\n")
+    instant.append(False)
+    _run(state, CHAT, {"command": "npm run dev", "outcome": "ran", "session_id": "t1"})
+    [entry] = slot.context
+    assert "still running after 0 seconds" in entry["content"]
+    assert "ready on :5173" in entry["content"]
+    assert woken == [] and queued == []
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["unread", "read"])
+def test_the_end_of_a_long_run_is_delivered_once(instant, queued, woken, monkeypatch, read):
+    monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
+    monkeypatch.setattr(tro, "WATCH_SECONDS", FALLBACK_TIMEOUT_SECS)
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"make\r\n\x1b[?2004l\rworking\r\n")
+    sess.run_output_accepted = True
+    instant.append(False)
+
+    async def go():
+        assert tro.start(state, CHAT, "t1", command="make", source="code_block")
+        await async_wait_until(lambda: slot.context, describe=lambda: "the still-running note")
+        if read:
+            slot.context.clear()  # the user's next message took it
+        more = b"built\r\n" + PROMPT + b"\x1b[?2004h"
+        sess.scrollback.extend(more)
+        sess.output_bytes += len(more)
+        sess.run_editor_reading = True
+        instant[:] = [True]
+        await await_until(asyncio.gather(*state._terminal_run_output_tasks), what="the watch")
+
+    asyncio.run(go())
+    assert queued == []
+    [text] = [entry["content"] for entry in slot.context]
+    assert "It finished." in text and "built" in text and "still running" not in text
+    assert woken == slot.context
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_a_bot_keeps_its_one_line_at_the_wait_or_the_first_key(
+    instant, queued, woken, monkeypatch, typed
+):
+    if not typed:
+        monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
+    slot = _Slot(MATE, mate=True)
+    state = _State(slot)
+    sess = _watched(state, MATE, b"npm run dev\r\nready on :5173\r\n")
+    if typed:
+        sess.type_key()
     instant.append(False)
     _run(state, MATE, {"command": "npm run dev", "outcome": "ran", "session_id": "t1"})
-    line = queued[0][1]
-    assert "still running after 0 seconds" in line and "ready on :5173" in line
+    [(_, line)] = queued
+    assert "ready on :5173" in line
+    assert ("More was typed" if typed else "still running after 0 seconds") in line
+    assert slot.context == [] and woken == []
 
 
 def test_a_copied_command_sends_no_output(instant, queued):
@@ -393,6 +497,34 @@ def test_a_copied_command_sends_no_output(instant, queued):
     assert len(queued) == 1 and "<<<terminal output" not in queued[0][1]
     assert chat.context == []
     assert not state._terminal_sessions["t1"].run_output_claimed
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"outcome": "copied"},
+        {"outcome": "failed", "reason": "no_tab"},
+        pytest.param({"outcome": "ran", "session_id": "gone"}, id="ran-in-an-unreadable-tab"),
+    ],
+)
+def test_a_run_the_agent_cannot_read_says_so_in_the_chat(instant, queued, woken, notices, body):
+    mate, chat = _Slot(MATE, mate=True), _Slot(CHAT, mate=False)
+    state = _State(mate, chat)
+    for key in (MATE, CHAT):
+        _run(state, key, {"command": "ls", **body})
+    # The Bot hears it on its [User action] line; the chat's user reads the row.
+    assert [key for key, _ in queued] == [MATE]
+    assert [key for key, _ in notices.rows] == [CHAT]
+    assert notices.metas == [{"notice": "terminal_output_not_read"}]
+    assert woken == [] and chat.context == []
+
+
+def test_a_typed_command_nobody_can_read_says_so(instant, notices):
+    # A Windows tab, say.
+    state = _State(_Slot(CHAT, mate=False))
+    body = {"command": "ls", "outcome": "ran", "source": "composer", "session_id": "gone"}
+    _run(state, CHAT, body)
+    assert notices.metas == [{"notice": "terminal_output_not_read"}]
 
 
 def test_a_tab_of_another_chat_is_not_read(instant, queued):
@@ -423,12 +555,43 @@ def test_a_typed_command_with_no_tab_tells_nobody(queued):
     ("headers", "status"),
     [({"X-Test-User": "teammate"}, 403), ({"X-Test-App": "some-app"}, 404)],
 )
-def test_a_teammate_and_an_app_are_refused(instant, queued, headers, status):
-    state = _State(_Slot(MATE, mate=True))
-    sess = _watched(state, MATE, b"ls\r\nx\r\n")
-    got, _ = _run(state, MATE, {"command": "ls", "outcome": "ran", "session_id": "t1"}, headers)
+@pytest.mark.parametrize("key", [MATE, CHAT])
+def test_a_teammate_and_an_app_are_refused(instant, queued, woken, notices, key, headers, status):
+    slot = _Slot(key, mate=key == MATE)
+    state = _State(slot)
+    sess = _watched(state, key, b"ls\r\nx\r\n" + PROMPT)
+    got, _ = _run(state, key, {"command": "ls", "outcome": "ran", "session_id": "t1"}, headers)
     assert got == status
     assert queued == [] and sess.run_output_claimed is False
+    assert woken == [] and slot.context == [] and notices.rows == []
+
+
+def test_only_the_run_route_starts_a_watch_and_only_a_watch_schedules_a_turn():
+    # The route answers the owner's dashboard click alone, so a tool call, a nudge or
+    # a cron turn has no way in. A new caller here needs a person behind it.
+    import kiro_crew
+
+    root = Path(kiro_crew.__file__).parent
+    callers: dict[str, set[str]] = {
+        "terminal_run_output.start": set(),
+        "terminal_run_wake.schedule": set(),
+    }
+    for path in root.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "terminal_run_output" not in text and "terminal_run_wake" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                name = f"{node.value.id}.{node.attr}"
+                if name in callers:
+                    callers[name].add(path.name)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                if node.module.rpartition(".")[2] in ("terminal_run_output", "terminal_run_wake"):
+                    assert not {a.name for a in node.names} & {"start", "schedule"}, path
+    assert callers == {
+        "terminal_run_output.start": {"mate_terminal_run.py"},
+        "terminal_run_wake.schedule": {"terminal_run_output.py"},
+    }
 
 
 def test_output_shaped_like_one_prompt_line_is_kept():
@@ -509,30 +672,475 @@ def test_an_exit_mark_inside_the_output_is_not_the_runs_status():
     assert tro.exit_code(own, prompt) == 0
 
 
-def test_a_second_command_in_the_tab_ends_the_read(instant, queued):
-    state = _State(_Slot(MATE, mate=True))
-    sess = _watched(state, MATE, b"make\r\nbuilt\r\n")
-    sess.run_output_next = sess.output_bytes
+def test_a_second_command_in_the_tab_ends_the_read(instant, monkeypatch):
+    monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"make\r\nbuilt\r\n")
+    sess.type_key()
     later = b"rm -rf out\r\nremoved\r\n"
     sess.scrollback.extend(later)
     sess.output_bytes += len(later)
     instant.append(False)
-    _run(state, MATE, {"command": "make", "outcome": "ran", "session_id": "t1"})
-    line = queued[0][1]
+    _run(state, CHAT, {"command": "make", "outcome": "ran", "session_id": "t1"})
+    line = slot.context[0]["content"]
     assert "More was typed into its tab" in line
     assert "built" in line and "removed" not in line
 
 
-def test_a_zsh_run_waits_for_the_line_editor_to_take_the_command(instant, queued, monkeypatch):
+def test_an_answered_command_is_delivered_when_it_ends(instant, woken):
+    # The person answered its question: what follows the typing stays private, and
+    # the run is still waited for.
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"deploy\r\n\x1b[?2004l\rPassword: ")
+    sess.run_output_accepted = True
+    sess.type_key()
+    later = b"typed-later\r\ndeployed\r\n\x1b]133;D;0\x07" + PROMPT + b"\x1b[?2004h"
+    sess.scrollback.extend(later)
+    sess.output_bytes += len(later)
+    sess.run_editor_reading = True
+    instant.extend([False, False, True])
+    _run(state, CHAT, {"command": "deploy", "outcome": "ran", "session_id": "t1"})
+    [entry] = slot.context
+    assert woken == [entry]
+    assert "It finished. More was typed" in entry["content"]
+    # The mark may be a later command's, or one a program printed.
+    assert "its exit code is not known" in entry["content"]
+    assert "Password:" in entry["content"] and "typed-later" not in entry["content"]
+
+
+def test_an_answered_run_keeps_what_it_printed_before_the_answer(instant, monkeypatch, woken):
+    # So much was printed after the answer that the scrollback let the plan go.
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"deploy\r\n\x1b[?2004l\rPlan: 3 changes. Go on? ")
+    sess.run_output_accepted = True
+    sess.type_key()
+    later = b"log\r\n" * 40 + PROMPT + b"\x1b[?2004h"
+
+    def front(_sess):
+        if sess.run_editor_reading:
+            return True
+        sess.scrollback.extend(later)
+        sess.output_bytes += len(later)
+        del sess.scrollback[:-100]
+        sess.run_editor_reading = True
+        return False
+
+    monkeypatch.setattr(tro, "_shell_in_front", front)
+    _run(state, CHAT, {"command": "deploy", "outcome": "ran", "session_id": "t1"})
+    [entry] = slot.context
+    assert woken == [entry] and "Plan: 3 changes. Go on?" in entry["content"]
+
+
+@pytest.mark.parametrize(
+    "status, killed, code",
+    [(0, False, 0), (3, False, 3), (-2, False, 130), (-1, True, None)],
+)
+def test_a_command_that_exits_its_shell_finished_and_a_closed_tab_did_not(
+    instant, monkeypatch, status, killed, code
+):
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"make; exit\r\nbuilt\r\n")
+    sess.proc.returncode, sess.killed = status, killed
+    out = asyncio.run(tro.collect(sess, command="make; exit", still_running=lambda _: None))
+    assert out is not None and (out.done, out.closed) == (not killed, killed)
+    assert out.exit_code == code
+
+
+def test_a_shell_that_exits_is_read_to_its_last_line(instant, monkeypatch):
+    sess = _Sess(CHAT)
+    sess.submit(b"make; exit\r\nfirst\r\n")
+    sess.proc.returncode = 0
+
+    async def scenario():
+        async def reader():
+            await asyncio.sleep(0)
+            sess.scrollback.extend(b"last\r\n")
+            sess.output_bytes += 6
+
+        sess.reader_task = asyncio.create_task(reader())
+        return await tro.collect(sess, command="make; exit", still_running=lambda _: None)
+
+    out = asyncio.run(scenario())
+    assert out is not None and out.done and "last" in out.text
+
+
+MARK = "\x1b]133;D;0\x07"
+
+
+@pytest.mark.parametrize(
+    "prompt, command, last, back",
+    [
+        (["me@host:~$"], "ls", "me@host:~$ ", True),
+        (["me@host:~$"], "cd /tmp", "me@host:/tmp$ ", True),
+        (["12:30 ~ 7"], "ls", "12:31 ~ 8 ", True),
+        # Themes that show the state at the end keep their first sign.
+        (["➜  proj git:(main) ✗"], "git commit -m x", "➜  proj git:(main) ", True),
+        # A fresh tab: the prompt is on the line the command is echoed on.
+        ([], "ls", "host> ", True),
+        # What a function or an alias asks.
+        (["me@host:~$"], "pick", "Name ", False),
+        (["me@host:~$"], "pick", "Which one? ", False),
+        (["[me@host ~]$"], "pick", "[y/N] ", False),
+        (["me@host:~$"], "pick", "", False),
+        # Not plain: only the shell's own end mark will do.
+        (["me@host:~$"], "read -e a", "me@host:~$ ", False),
+        (["me@host:~$"], "echo $(date)", "me@host:~$ ", False),
+        (["me@host:~$"], "read -e a", MARK + "me@host:~$ ", True),
+        (["me@host:~$"], "pick", MARK + "main ✗ ", True),
+        # A block's earlier mark, and the first prompt's own.
+        (["me@host:~$"], "ls\nread -e a", MARK + "me@host:~$ ", False),
+        ([], "read -e a", MARK + "me@host:~$ read -e a\r\n", False),
+    ],
+)
+def test_only_the_shells_prompt_or_its_end_mark_ends_a_run(prompt, command, last, back):
+    first = command.partition("\n")[0]
+    echo = f"{prompt[0] if prompt else 'host>'} {first}\r\nout\r\n"
+    assert tro._back_at_prompt((echo + last).encode(), prompt, command) is back
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls",
+        "npm run build && npm test || echo failed; ls | wc -l",
+        "cd /tmp\n\nls -la\nmake -j8",
+        "NODE_ENV=test npm test > out.log 2>&1",
+        'git commit -m \'fix for it\' -m "it\'s $HOME ${USER} \\"ok\\""',
+        "printf '%s\\n' '|' for '<<E' 'read -e'",
+        "docker build . -t a:b --build-arg=x=1",
+        "find . -name '*read*' -exec ls {} \\;",
+        "python3 -c 'input(1)'",
+        "sort < in >> out",
+        "sudo -E ./run.sh a#b",
+        "exit",
+    ],
+)
+def test_a_plain_command_may_end_at_the_prompt(command):
+    assert tro._is_plain(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "",
+        # Asks through the line editor, or runs other text.
+        "read a",
+        "make && read -e a",
+        ">/dev/null read -e a",
+        "2>/dev/null read -e a",
+        "IFS= read -re a",
+        "vared -c a",
+        "builtin read -e a",
+        "command read -e a",
+        "time read -e a",
+        "'read' -e a",
+        "\\read -e a",
+        "$cmd -e a",
+        ". ./ask.sh",
+        "source ask.sh",
+        "eval 'read -e a'",
+        "exec bash",
+        "ls\nread -e a",
+        # The shell reads more, or may.
+        "for i in 1 2; do",
+        "for i in 1 2; do ls; done",
+        "if true; then ls; fi",
+        "case $1 in a",
+        "[[ -f a",
+        "f() { ls; }",
+        "{ ls",
+        "(ls",
+        "echo $(date",
+        "echo $(date)",
+        "echo ${a",
+        "echo ${a:-b}",
+        "echo `date`",
+        "echo 'a",
+        'echo "a',
+        'echo "$(date)"',
+        "echo 'a\nb'",
+        "ls &&",
+        "ls ||",
+        "ls |",
+        "ls |&",
+        "ls |& cat",
+        "ls &&\nls",
+        "ls | # go on",
+        "ls # the end",
+        "ls \\",
+        "ls &",
+        "ls;",
+        "cat <<E\nfoo\nE",
+        "cat <<< a",
+        "cat >",
+        "diff <(ls) a",
+        "echo hi!",
+        "!!",
+    ],
+)
+def test_anything_else_is_not_plain(command):
+    assert not tro._is_plain(command)
+
+
+@pytest.mark.parametrize(
+    "raw, found",
+    [
+        (b"host% ls\r\ntools\r\n", ["host%"]),
+        (b"ls\r\nhost% ls\r\n", ["host%"]),  # the terminal's own echo first
+        (b"ls\r\nhost% \x1b[?2004hls\x1b[?2004l\r\ntools\r\n", ["host%"]),
+        (b"ls\r\n", []),
+    ],
+)
+def test_a_fresh_tabs_first_prompt_is_found_by_the_commands_echo(raw, found):
+    assert tro._first_prompt(raw, [], "ls")[-1:] == found
+
+
+def test_a_long_odd_command_is_judged_at_once():
+    for text in ("a " * 20_000 + "(", "a" * 40_000 + "(", "a=" * 20_000, "1>" * 20_000):
+        assert not tro._is_plain(text)
+
+
+@pytest.mark.parametrize("marks", [True, False])
+def test_a_bots_own_thread_hears_the_end_of_any_command_as_before(instant, queued, marks):
+    state = _State(_Slot(MATE, mate=True))
+    command = "for i in 1 2; do ls $(pwd); done"
+    sess = _watched(state, MATE, command.encode() + b"\r\nREADME.md\r\nmain> ")
+    sess.run_output_accepted = sess.run_editor_reading = marks
+    instant.extend([False, True])
+    _run(state, MATE, {"command": command, "outcome": "ran", "session_id": "t1"})
+    assert "It finished." in queued[0][1] and "README.md" in queued[0][1]
+
+
+def test_a_command_that_exits_keeps_a_last_line_that_reads_as_the_prompt(instant):
+    sess = _Sess(CHAT, b"$ ")
+    sess.submit(b"exec printf '%s\\n' '$'\r\n$\r\n")
+    sess.proc.returncode = 0
+    out = asyncio.run(
+        tro.collect(sess, command="exec printf '%s\\n' '$'", still_running=lambda _: True)
+    )
+    assert out is not None and out.done and out.text == "$"
+
+
+def test_a_full_queue_takes_the_output_once_it_has_room(instant, monkeypatch, woken):
+    command = "sleep 9; read -e a"
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, command.encode() + b"\r\nready\r\n" + PROMPT)
+    sess.run_output_accepted = sess.run_editor_reading = True
+    looks = []
+
+    def front(_sess):
+        looks.append(1)
+        slot.full = len(looks) < 3
+        if len(looks) == 6:
+            raise RuntimeError("the watch is over")
+        return True
+
+    monkeypatch.setattr(tro, "_shell_in_front", front)
+    _run(state, CHAT, {"command": command, "outcome": "ran", "session_id": "t1"})
+    assert woken == [] and len(slot.context) == 1 and "ready" in slot.context[0]["content"]
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_output_of_a_run_whose_end_is_withheld_goes_with_the_next_message(
+    instant, monkeypatch, woken, read
+):
+    # Not a plain command: the prompt is back, and in doubt the run has not ended.
+    command = "sleep 125; echo $(echo wait for it)"
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, command.encode() + b"\r\n")
+    sess.run_output_accepted = True
+    looks = []
+
+    def front(_sess):
+        looks.append(1)
+        if len(looks) == 3:
+            assert len(slot.context) == 1 and "\nwait for it\n" not in slot.context[0]["content"]
+            if read:
+                slot.context.clear()
+            out = b"wait for it\r\n" + PROMPT
+            sess.scrollback.extend(out)
+            sess.output_bytes += len(out)
+            sess.run_editor_reading = True
+        if len(looks) == 6:
+            raise RuntimeError("the watch is over")
+        return len(looks) >= 3
+
+    monkeypatch.setattr(tro, "_shell_in_front", front)
+    monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
+    monkeypatch.setattr(tro, "WATCH_SECONDS", FALLBACK_TIMEOUT_SECS)
+    _run(state, CHAT, {"command": command, "outcome": "ran", "session_id": "t1"})
+    # One entry, with the latest output, and no turn for it.
+    assert woken == [] and len(slot.context) == 1
+    assert "\nwait for it\n" in slot.context[0]["content"]
+
+
+def test_a_chat_opened_again_before_the_report_gets_nothing(instant, woken, notices):
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"ls\r\nREADME.md\r\n" + PROMPT)
+    sess.run.slot = _Slot(CHAT, mate=False)  # the chat that sent it, closed since
+    _run(state, CHAT, {"command": "ls", "outcome": "ran", "session_id": "t1"})
+    assert woken == [] and slot.context == [] and notices.rows == []
+
+
+@pytest.mark.parametrize("marks", [True, False])
+def test_a_line_editor_question_starts_no_turn_while_it_waits(instant, monkeypatch, woken, marks):
+    # `Your name` ends in a plain letter, and the shell reads it as it reads a prompt.
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    command = "read -e -p 'Your name' a; echo done"
+    sess = _watched(state, CHAT, command.encode() + b"\r\nYour name")
+    sess.run_output_accepted = sess.run_editor_reading = marks
+    monkeypatch.setattr(tro, "_readline_reading", lambda _sess: not marks)
+    monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
+    instant.append(True)
+    _run(state, CHAT, {"command": command, "outcome": "ran", "session_id": "t1"})
+    # The output so far goes with the user's next message.
+    assert woken == [] and len(slot.context) == 1
+    assert "Your name" in slot.context[0]["content"]
+
+
+@pytest.mark.parametrize(
+    "command, last, reading, done",
+    [
+        ("ls", PROMPT, True, True),
+        ("sleep 9", b"", False, False),
+        ("read -e -p 'Your name' a", b"Your name", True, False),
+    ],
+)
+def test_a_tab_closed_at_the_returned_prompt_was_not_cut_off(instant, command, last, reading, done):
+    sess = _Sess(CHAT)
+    sess.submit(command.encode() + b"\r\n" + last)
+    sess.proc.returncode, sess.killed = -1, True
+    sess.run_editor_reading_at_close = reading
+    out = asyncio.run(tro.collect(sess, command=command, still_running=lambda _: None))
+    assert out is not None and (out.done, out.closed) == (done, not done)
+
+
+@pytest.mark.parametrize("how", ["key", "close"])
+def test_a_child_that_prints_the_prompt_does_not_end_a_plain_shells_run(instant, how):
+    sess = _Sess(CHAT)
+    sess.shell = "/bin/dash"
+    sess.submit(b"printf; sleep 30\r\n" + PROMPT)
+    instant.append(False)
+    sess.type_key()
+    if how == "close":
+        sess.run_output_next = None
+    sess.proc.returncode, sess.killed = -1, True
+    out = asyncio.run(tro.collect(sess, command="printf; sleep 30", still_running=lambda _: None))
+    assert out is not None and out.closed and not out.done
+
+
+@pytest.mark.parametrize("mark", ["", "\x1b]133;D;0\x07"])
+def test_an_unfinished_command_ends_only_at_the_shells_end_mark(instant, monkeypatch, woken, mark):
+    # The continuation prompt can be set to anything, so its text proves nothing.
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    command = "for i in 1 2; do"
+    sess = _watched(state, CHAT, f"{command}\r\n{mark}... ".encode())
+    sess.run_output_accepted = sess.run_editor_reading = True
+    monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
+    instant.append(True)
+    _run(state, CHAT, {"command": command, "outcome": "ran", "session_id": "t1"})
+    assert len(woken) == (1 if mark else 0) and len(slot.context) == 1
+
+
+@pytest.mark.parametrize("front", [True, False])
+def test_closing_a_tab_keeps_whether_its_prompt_was_back(monkeypatch, front):
+    # The prompt can be back for less than one look of the watch before the close.
+    from kiro_crew.dashboard.handlers import terminal_lifecycle, terminal_session
+
+    async def ended(*_args):
+        proc.returncode = -1
+
+    proc = SimpleNamespace(pid=1, returncode=None, wait=ended)
+    sess = terminal_session._TerminalSession(
+        session_id="t1", master_fd=-1
+    )  # wokeignore:rule=master
+    sess.proc, sess.run_output_accepted, sess.run_editor_reading = proc, True, True
+    monkeypatch.setattr(terminal_session, "shell_in_front", lambda _sess: front)
+    monkeypatch.setattr(terminal_lifecycle.platform_compat, "kill_process_tree_async", ended)
+    asyncio.run(terminal_lifecycle._kill_session(sess))
+    assert sess.killed and sess.run_editor_reading_at_close is front
+
+
+def test_a_stop_before_the_report_still_holds_the_run(instant, monkeypatch):
+    # The command goes over the terminal's socket, the report in a later request.
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"ls\r\nREADME.md\r\n" + PROMPT)
+    runs = []
+    monkeypatch.setattr(terminal_run_wake, "schedule", lambda *args: runs.append(args[3]))
+    terminal_run_wake.hold(state, slot)
+    _run(state, CHAT, {"command": "ls", "outcome": "ran", "session_id": "t1"})
+    [run] = runs
+    assert run is sess.run and run.held()
+
+
+def test_a_line_longer_than_the_scrollback_keeps_that_the_command_was_taken():
+    from kiro_crew.dashboard.handlers import terminal_transport as tt
+    from kiro_crew.dashboard.handlers.terminal_session import _TerminalSession
+
+    sess = _TerminalSession(session_id="t1", master_fd=-1)  # wokeignore:rule=master
+    tt._note_line_editor(sess, b"printf")
+    assert not sess.run_line_ended
+    tt._note_line_editor(sess, b" x\r\n")
+    tt._note_line_editor(sess, b"0" * 60_000)
+    assert sess.run_line_ended
+
+
+@pytest.mark.parametrize("printed, back", [(b"ls\r\nREADME.md\r\n$ ", True), (b"", False)])
+def test_an_unmarked_shells_state_at_the_typed_key_is_kept(monkeypatch, printed, back):
+    from kiro_crew.dashboard.handlers import terminal_session as ts
+    from kiro_crew.dashboard.handlers import terminal_transport as tt
+    from kiro_crew.dashboard.handlers.terminal_session import _TerminalSession
+
+    sess = _TerminalSession(session_id="t1", master_fd=-1)  # wokeignore:rule=master
+    ws = object()
+    sess.ws, sess.run_output_from = ws, 0
+    sess.scrollback.extend(printed)
+    sess.output_bytes = len(printed)
+    sess.run_line_ended = bool(printed)
+    monkeypatch.setattr(tt, "_write_all", lambda fd, data: None)
+    monkeypatch.setattr(ts, "readline_reading", lambda _sess: True)
+    asyncio.run(tt._write_terminal_input(sess, ws, b"l"))
+    assert sess.run_editor_reading_at_next is back
+
+
+@pytest.mark.parametrize("front, reading", [(True, True), (False, False)])
+def test_a_childs_own_line_editor_is_not_the_shells_prompt(monkeypatch, front, reading):
+    # `bash -i` or a REPL marks its reads too, and typing there ends nothing.
+    from kiro_crew.dashboard.handlers import terminal_session as ts
+    from kiro_crew.dashboard.handlers import terminal_transport as tt
+    from kiro_crew.dashboard.handlers.terminal_session import _TerminalSession
+
+    sess = _TerminalSession(session_id="t1", master_fd=-1)  # wokeignore:rule=master
+    ws = object()
+    sess.ws, sess.run_output_from, sess.run_editor_reading = ws, 0, True
+    sess.run_output_accepted = True
+    monkeypatch.setattr(tt, "_write_all", lambda fd, data: None)
+    monkeypatch.setattr(ts, "shell_in_front", lambda sess: front)
+    asyncio.run(tt._write_terminal_input(sess, ws, b"l"))
+    assert sess.run_editor_reading_at_next is reading
+
+
+def test_a_zsh_run_waits_for_the_line_editor_to_take_the_command(instant, monkeypatch):
     # zsh still reading its startup files: it holds the foreground, prints
     # nothing, and has not drawn a prompt, so the run has not started.
     monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
-    state = _State(_Slot(MATE, mate=True))
-    sess = _watched(state, MATE, b"ls\r\n", sid="t1")
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"ls\r\n", sid="t1")
     sess.shell = "/bin/zsh"
     instant.append(True)
-    _run(state, MATE, {"command": "ls", "outcome": "ran", "session_id": "t1"})
-    assert "did not mark when it started or finished" in queued[0][1]
+    _run(state, CHAT, {"command": "ls", "outcome": "ran", "session_id": "t1"})
+    assert "did not mark when it started or finished" in slot.context[0]["content"]
 
 
 def test_a_zsh_run_ends_once_the_line_editor_took_it(instant, queued):
@@ -613,16 +1221,17 @@ def test_any_later_line_ends_the_read(monkeypatch):
     assert sess.run_output_next == sess.output_bytes
 
 
-def test_a_builtin_waiting_for_input_is_not_done(instant, queued, monkeypatch):
+def test_a_builtin_waiting_for_input_is_not_done(instant, monkeypatch):
     # bash's `read` holds the foreground and prints its question, but its line
     # editor never reads a new prompt line, so the run has not ended.
     monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
-    state = _State(_Slot(MATE, mate=True))
-    sess = _watched(state, MATE, b"read -p 'Continue? ' a\r\n\x1b[?2004l\rContinue? ")
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"read -p 'Continue? ' a\r\n\x1b[?2004l\rContinue? ")
     sess.run_output_accepted = True
     instant.append(True)
-    _run(state, MATE, {"command": "read -p 'Continue? ' a", "outcome": "ran", "session_id": "t1"})
-    assert "still running" in queued[0][1]
+    _run(state, CHAT, {"command": "read -p 'Continue? ' a", "outcome": "ran", "session_id": "t1"})
+    assert "still running" in slot.context[0]["content"]
 
 
 def test_a_marked_run_ends_when_its_prompt_reads_again(instant, queued):
@@ -688,21 +1297,147 @@ def test_the_first_typed_key_after_the_command_ends_the_read(monkeypatch, frame,
     monkeypatch.setattr(tt, "_write_all", lambda fd, data: None)
     asyncio.run(tt._write_terminal_input(sess, ws, b"read -p 'PIN: ' p\r"))
     assert sess.run_output_from == 0 and sess.run_output_next is None
+    sess.scrollback.extend(b"PIN: ")
+    sess.output_bytes += 5
     asyncio.run(tt._write_terminal_input(sess, ws, frame))
     assert (sess.run_output_next is not None) is cuts
+    assert sess.run_output_typed_at == (b"PIN: " if cuts else b"")
 
 
-def test_an_unmarked_builtin_is_not_reported_finished(instant, queued, monkeypatch):
+def test_an_unmarked_builtin_is_not_reported_finished(instant, monkeypatch):
     # bash with bracketed paste off: `read -t 5` holds the foreground and starts
     # no child, so nothing says the run ended; at the deadline it is unknown.
     monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
-    state = _State(_Slot(MATE, mate=True))
-    _watched(state, MATE, b"read -t 5 a; echo finished\r\n")
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    _watched(state, CHAT, b"read -t 5 a; echo finished\r\n")
     instant.append(True)
     _run(
-        state, MATE, {"command": "read -t 5 a; echo finished", "outcome": "ran", "session_id": "t1"}
+        state, CHAT, {"command": "read -t 5 a; echo finished", "outcome": "ran", "session_id": "t1"}
     )
-    assert "did not mark when it started or finished" in queued[0][1]
+    assert "did not mark when it started or finished" in slot.context[0]["content"]
+
+
+@pytest.mark.parametrize(
+    "command,last,child,reading,done",
+    [
+        # Questions that end as the prompt does, and a printed line that does.
+        ("sleep 2; read -r -p 'Amount in $ ' a", b"Amount in $ ", True, False, False),
+        ("one; two", b"price: 5$\r\n", True, False, False),
+        # Line one of a block marked its end; line two waits for an answer.
+        (
+            "echo ready\nread -r a",
+            b"\x1b]133;D;0\x07" + PROMPT + b"read -r a\r\n",
+            False,
+            False,
+            False,
+        ),
+        ("cd /tmp", b"me@host:/tmp$ ", False, True, True),
+        ("sleep 1; cd /tmp", b"me@host:/tmp$ ", True, True, True),
+        # `read -e` asks through the line editor.
+        ("read -r -e -p 'File: ' a", b"File: ", False, True, False),
+        # A question that is the prompt itself.
+        ("read -r -p 'me@host:~$ ' a", PROMPT, False, False, False),
+    ],
+)
+def test_an_unmarked_shell_ends_a_run_only_when_it_reads_again(
+    instant, monkeypatch, command, last, child, reading, done
+):
+    sess = _Sess(CHAT)
+    sess.submit(command.encode() + b"\r\n" + last)
+    instant.extend([False, True] if child else [True])
+    monkeypatch.setattr(tro, "_readline_reading", lambda _sess: reading)
+    monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
+    out = asyncio.run(tro.collect(sess, command=command, still_running=lambda _: None))
+    assert out is not None and out.done is done
+
+
+def test_a_command_not_taken_yet_is_not_ended_by_the_prompt_it_was_typed_at(instant, monkeypatch):
+    sess = _Sess(CHAT)
+    sess.submit(b"")
+    instant.append(True)
+    monkeypatch.setattr(tro, "_readline_reading", lambda _sess: True)
+    monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
+    out = asyncio.run(tro.collect(sess, command="ls"))
+    assert out is not None and not out.done
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no pty")
+def test_readline_is_told_from_read_by_the_terminals_mode(monkeypatch):
+    import pty
+    import termios
+
+    from kiro_crew.dashboard.handlers import terminal_session as ts
+
+    ours, shells = pty.openpty()
+    try:
+        sess = SimpleNamespace(master_fd=ours)  # wokeignore:rule=master
+        front = [True]
+        monkeypatch.setattr(ts, "shell_in_front", lambda _sess: front[0])
+
+        def mode(*, line: bool, echo: bool, cr: bool) -> bool:
+            attrs = termios.tcgetattr(shells)
+            for index, flag, on in (
+                (3, termios.ICANON, line),
+                (3, termios.ECHO, echo),
+                (0, termios.ICRNL, cr),
+            ):
+                attrs[index] = attrs[index] | flag if on else attrs[index] & ~flag
+            termios.tcsetattr(shells, termios.TCSANOW, attrs)
+            return ts.readline_reading(sess)
+
+        assert mode(line=False, echo=False, cr=False)
+        assert not mode(line=True, echo=True, cr=True)  # `read`, a command
+        assert not mode(line=True, echo=False, cr=True)  # `read -s`
+        assert not mode(line=False, echo=True, cr=True)  # `read -n 1`
+        assert not mode(line=False, echo=False, cr=True)  # `read -s -n 1`
+        front[0] = False  # a REPL's own readline
+        assert not mode(line=False, echo=False, cr=False)
+    finally:
+        os.close(ours)
+        os.close(shells)
+    assert not ts.readline_reading(SimpleNamespace(master_fd=-1))  # wokeignore:rule=master
+
+
+@pytest.mark.parametrize(
+    "command,steps",
+    [
+        (
+            "ask-twice",
+            [
+                (False, b""),
+                (True, b"First? "),
+                (False, b"answer\r\n"),
+                (True, b"Second? "),
+                (True, b"\r\n" + PROMPT),
+            ],
+        ),
+        ("sudo ls", [(False, b"Password: "), (False, b""), (True, b""), (True, b"\r\n" + PROMPT)]),
+        (
+            "one; two",
+            [(False, b"one\r\n"), (True, b""), (True, b""), (False, b"two\r\n"), (True, PROMPT)],
+        ),
+    ],
+    ids=["two-questions", "sudo-password", "quiet-between-children"],
+)
+def test_unmarked_run_waits_for_final_prompt(instant, monkeypatch, command, steps):
+    sess = _Sess(CHAT)
+    sess.submit(command.encode() + b"\r\n")
+    remaining = list(steps)
+
+    def front(_sess):
+        foreground, output = remaining.pop(0)
+        if output.startswith(b"answer"):
+            sess.type_key()
+        sess.scrollback.extend(output)
+        sess.output_bytes += len(output)
+        return foreground
+
+    monkeypatch.setattr(tro, "_shell_in_front", front)
+    out = asyncio.run(tro.collect(sess, command=command, still_running=lambda _: None))
+    assert not remaining and out is not None and out.done
+    if out.interrupted:
+        assert "answer" not in out.text and "Second?" not in out.text
 
 
 def test_an_unmarked_shell_ends_on_its_osc_133_end_mark(instant, queued):
@@ -745,12 +1480,23 @@ def test_a_chat_opened_again_under_the_same_key_gets_nothing(instant, queued):
 def test_a_tab_closed_mid_run_is_not_reported_finished(instant, queued):
     state = _State(_Slot(MATE, mate=True))
     sess = _watched(state, MATE, b"npm run dev\r\nready on :5173\r\n")
-    sess.proc.returncode = -1  # the tab was closed: its shell was hung up
+    sess.proc.returncode, sess.killed = -1, True  # the tab was closed
     instant.append(False)
     _run(state, MATE, {"command": "npm run dev", "outcome": "ran", "session_id": "t1"})
     line = queued[0][1]
     assert "tab closed before it finished" in line and "ready on :5173" in line
     assert "It finished." not in line
+
+
+def test_a_tab_closed_mid_run_starts_no_turn(instant, woken, notices):
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"npm run dev\r\nready on :5173\r\n")
+    sess.proc.returncode, sess.killed = -1, True
+    instant.append(False)
+    _run(state, CHAT, {"command": "npm run dev", "outcome": "ran", "session_id": "t1"})
+    assert len(slot.context) == 1 and woken == []
+    assert notices.metas == [{"notice": "terminal_output_waiting"}]
 
 
 def test_a_child_too_quick_to_see_ends_on_the_prompt_drawn_again(instant, queued):
@@ -794,7 +1540,7 @@ def test_a_long_first_line_keeps_its_output_once_its_mark_is_gone():
 def test_typing_at_the_returned_prompt_keeps_the_run_done(instant, queued):
     state = _State(_Slot(MATE, mate=True))
     sess = _watched(state, MATE, b"ls\r\nREADME.md\r\n\x1b]133;D;0\x07" + PROMPT)
-    sess.run_output_next = sess.output_bytes
+    sess.type_key()
     sess.run_editor_reading_at_next = True
     sess.scrollback.extend(b"g")
     sess.output_bytes += 1
@@ -817,7 +1563,7 @@ def test_the_editor_state_at_the_typed_key_decides_the_run(instant, queued):
     state = _State(_Slot(MATE, mate=True))
     sess = _watched(state, MATE, b"read -n 1 a; echo finished\r\n\x1b[?2004l\r")
     sess.run_output_accepted = True
-    sess.run_output_next = sess.output_bytes
+    sess.type_key()
     sess.run_editor_reading_at_next = False
     sess.run_editor_reading = True  # the later prompt
     instant.append(True)

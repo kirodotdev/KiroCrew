@@ -22,7 +22,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF, PASTE_ON
+from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF, PASTE_ON, run_editor_open
 
 if platform_compat.IS_POSIX:
     import fcntl
@@ -482,6 +482,7 @@ def _note_line_editor(sess: _TerminalSession, data: bytes) -> None:
     output cannot push a mark out first; ``run_accept_probe`` keeps the tail a
     mark split across two reads needs.
     """
+    sess.run_line_ended = sess.run_line_ended or b"\n" in data
     probe = sess.run_accept_probe + data
     on, off = probe.rfind(PASTE_ON), probe.rfind(PASTE_OFF)
     if off >= 0:
@@ -576,13 +577,17 @@ async def _write_terminal_input(
             if b"\r" in data or b"\n" in data:
                 # The first submitted line: in a Run in terminal tab, the command.
                 sess.run_output_from = sess.output_bytes
+                if sess.run is not None:
+                    sess.run.send()
         elif sess.run_output_next is None and not _is_terminal_reply(data):
             # The first input after it (a key of an answer, or of a type-ahead
             # command) ends what the command's output can be, before its echo is
             # recorded. The terminal's own replies to the program's queries are
             # not input the user typed.
             sess.run_output_next = sess.output_bytes
-            sess.run_editor_reading_at_next = sess.run_editor_reading
+            printed = sess.output_bytes - sess.run_output_from
+            sess.run_output_typed_at = bytes(sess.scrollback[-printed:]) if printed else b""
+            sess.run_editor_reading_at_next = run_editor_open(sess)
         if sess.winpty is not None:
             # ConPTY's write buffers the full payload and returns len(data)
             # unconditionally (see conpty.WindowsPty.write).

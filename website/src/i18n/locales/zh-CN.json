@@ -10330,6 +10330,7 @@
         "announced_no_action_continuing": "已声明但未执行 · 已自动发送续接指令",
         "backend_error_continuing": "后端错误 · 已自动发送续接指令",
         "cancelled_continuing": "已取消停滞的工具调用 · 已自动发送续接指令",
+        "command_finished": "命令已结束",
         "consolidated_summary_requested": "已请求汇总摘要",
         "content_filter_declined": "内容过滤拒绝了本轮次",
         "context_compacted": "上下文已压缩",
@@ -10338,6 +10339,7 @@
         "empty_output_continuing": "代理未返回任何输出 · 已自动发送续接指令",
         "fallback_model_continuing": "已切换到回退模型 · 已自动发送续接指令",
         "hook_loop_halted": "Hook 循环已停止",
+        "output_sent_to_the_agent": "输出已发送给智能体",
         "sent_after_the_previous_turn_ended": "在上一轮次结束后发送",
         "injected_by_the_gateway": "由网关注入",
         "n_patterns": "{{count}} 条规则",
@@ -10688,6 +10690,8 @@
         "throttle_resuming": "请求触发限流，正在完成此回答…"
       },
       "gatewayNotice": {
+        "terminal_output_not_read": "智能体看不到这条命令的输出。如果智能体需要，请把它粘贴到你的消息里。",
+        "terminal_output_waiting": "智能体会随你的下一条消息收到这条命令的输出。",
         "turn_limit_minutes_other": "{{count}} 分钟",
         "turn_limit_hours_other": "{{count}} 小时",
         "background_turn_waited_other": "{{count}} 分钟",

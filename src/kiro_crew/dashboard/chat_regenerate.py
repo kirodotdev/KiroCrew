@@ -169,9 +169,11 @@ PERSON_REQUEST_META_KEY = "personRequest"
 #: it repeats the turn's first run. Regenerate refuses the other openers: their row
 #: does not keep the delivery context the turn first ran with. A health notice is
 #: one of them: it states a fact true when it was sent (the gateway checks that at
-#: dispatch), and a rerun would dispatch the stored text with no such check.
+#: dispatch), and a rerun would dispatch the stored text with no such check. A
+#: terminal run's row is another: what the command printed is not in it.
 _RERUN_INJECT_KINDS = frozenset({*GATEWAY_PROMPT_INJECT_KINDS.values(), "synthesis"}) - {
-    "subagent_health"
+    "subagent_health",
+    "terminal_run",
 }
 
 

@@ -10738,6 +10738,7 @@
         "announced_no_action_continuing": "anunciado pero no realizado · continuación enviada automáticamente",
         "backend_error_continuing": "error de backend · continuación enviada automáticamente",
         "cancelled_continuing": "llamada a herramienta sin respuesta cancelada · continuación enviada automáticamente",
+        "command_finished": "Comando finalizado",
         "consolidated_summary_requested": "resumen consolidado solicitado",
         "content_filter_declined": "El filtro de contenido rechazó el turno",
         "context_compacted": "Contexto compactado",
@@ -10746,6 +10747,7 @@
         "empty_output_continuing": "el agente no devolvió salida · continuación enviada automáticamente",
         "fallback_model_continuing": "cambiado al modelo de respaldo · continuación enviada automáticamente",
         "hook_loop_halted": "Bucle de hook detenido",
+        "output_sent_to_the_agent": "salida enviada al agente",
         "sent_after_the_previous_turn_ended": "enviado al terminar el turno anterior",
         "injected_by_the_gateway": "inyectado por la puerta de enlace",
         "n_patterns": "{{count}} patrones",
@@ -11170,6 +11172,8 @@
         "throttle_resuming": "Se están limitando las solicitudes — terminando esta respuesta…"
       },
       "gatewayNotice": {
+        "terminal_output_not_read": "El agente no puede ver la salida de este comando. Pégala en tu mensaje si el agente la necesita.",
+        "terminal_output_waiting": "El agente recibirá la salida de este comando con tu próximo mensaje.",
         "turn_limit_minutes_many": "{{count}} minutos",
         "turn_limit_minutes_one": "{{count}} minuto",
         "turn_limit_minutes_other": "{{count}} minutos",
