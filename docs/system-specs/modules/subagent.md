@@ -6576,10 +6576,14 @@ Decision + lifecycle:
   process.** `AcpRequestTimeout` from the shared runtime goes to
   `_await_late_start`: the row is marked `recovering`, and the run waits for
   the `StartCollector` that still owns the outstanding request. A late answer
-  the collector adopts (the run is still live: not stopped, reaped or shut
-  down) continues the run on that session under `_late_start_provider` and
-  resets the start clock again; any other verdict (`torn_down`, `abandoned`,
-  `runtime_dead`) ends the attempt with a `start_abandoned:` error. No second
+  the collector adopts (the attempt is still live: the run is not stopped, reaped
+  or shut down, and no cancel recovery has replaced the attempt, read from
+  `_cancel_retry_used`) continues the run on that session under
+  `_late_start_provider` and resets the start clock again; any other verdict
+  (`torn_down`, `abandoned`, `runtime_dead`) ends the attempt with a `start_abandoned:` error.
+  A cancel that lands during the bind leaves the session to that attempt's own
+  teardown, which keeps its record: the collector does not close it again, and the
+  bind records neither its PID nor `_late_start_provider` over the respawn's. No second
   `session/new` and no `get_or_create` is issued for congestion.
 - **A scope admission timeout is congestion too.** When the companion runtime's
   spawn raises `AcpScopeAdmissionTimeout` (the user systemd manager did not admit
