@@ -228,7 +228,12 @@ def run_script_sandboxed(
     try:
         file_path_str, func_name = resolve_script_path(script_path, allow_bundle_roots=True)
     except (OSError, RuntimeError):
-        if not expected_sha256:
+        # Only a page's refresh script names a digest.
+        from kiro_crew.dashboard.page_refresh import script_intact
+
+        if not expected_sha256 or script_intact(script_path):
+            # Unpinned, or the file still holds its bytes (a stalled filesystem, say):
+            # the resolver's own error, never a changed-script alert.
             raise
         # A digest-pinned script gone since its gates passed, or swapped for a link the
         # resolver refuses or that loops (RuntimeError on Python 3.12), ran nothing: the
