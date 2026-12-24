@@ -2,7 +2,9 @@ import { sliceCodePoints } from '../utils/codePoints'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Copy, SquareTerminal } from 'lucide-react'
 import { copyCode } from '../utils/clipboard'
+import { Link } from 'react-router-dom'
 import { useTerminalEnabled } from '../utils/terminalRegistry'
+import { TERMINAL_SWITCH_ROUTE, useTerminalHostOwner, useTerminalSwitchLink } from './TerminalOffNotice'
 import ErrorNotice from './ErrorNotice'
 import { useRunInTerminal, WithTerminalCopySetting } from './RunInTerminalBtn'
 import { i18nT } from '../i18n/t'
@@ -54,6 +56,9 @@ export default function RunYourselfCard({ code, summary }: { code: string; summa
 
 function RunYourselfCardInner({ code, summary, willCopy }: { code: string; summary?: string; willCopy: boolean }) {
   const terminalEnabled = useTerminalEnabled()
+  // Only the owner has the switch; anyone else is told it is not available here.
+  const owner = useTerminalHostOwner()
+  const showSwitchLink = useTerminalSwitchLink()
   // No `lang`: the fence names no shell, so the handler runs it as written.
   const { status, noAnswer, clearNoAnswer, askToRun, dialog } = useRunInTerminal({ code, willCopy, source: 'run_yourself' })
   const [copied, setCopied] = useState(false)
@@ -121,7 +126,15 @@ function RunYourselfCardInner({ code, summary, willCopy }: { code: string; summa
           onDismiss={clearNoAnswer}
         />
       ) : !terminalEnabled ? (
-        <div className="px-3 pt-1 text-[12px] text-muted" role="status">{i18nT('components.runYourselfCard.no_terminal')}</div>
+        <div className="px-3 pt-1 text-[12px] text-muted" role="status">
+          {i18nT(owner ? 'components.runYourselfCard.no_terminal_off' : 'components.runYourselfCard.no_terminal')}
+          {showSwitchLink && (
+            <>
+              {' '}
+              <Link to={TERMINAL_SWITCH_ROUTE} className="text-accent">{i18nT('components.terminalOffNotice.open_settings')}</Link>
+            </>
+          )}
+        </div>
       ) : null}
       {/* No hint line in the normal state: the confirm dialog shows the whole
           command and its own Run or Copy wording (`willCopy`), so a line here

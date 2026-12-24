@@ -274,6 +274,9 @@ def _register_config_watch(
         )
         state._background_tasks.add(task)
         task.add_done_callback(state._background_tasks.discard)
+        # Other open dashboards read the switch from a list query no save invalidates.
+        # The task above updates the gateway's answer before any read this prompts.
+        state.push_refresh("terminal")
 
     def _push_feature_previews(change: ConfigChange) -> None:
         # The Feature previews switches are read from the shared config query,

@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
+import { isRelayedPane } from '../lib/basePath'
+
+vi.mock('../lib/basePath', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../lib/basePath')>()
+  return { ...mod, isRelayedPane: vi.fn(() => false) }
+})
 
 /**
  * Settings → Display → Terminal: the "External terminal app" picker.
@@ -31,6 +37,7 @@ vi.mock('../api/client', () => {
     api: {
       kirocrewConfig: kirocrewConfigMock,
       patchConfig: patchConfigMock,
+      viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
       installTheme: vi.fn(() => Promise.resolve({ ok: true })),
     },
     ApiError,
@@ -132,6 +139,7 @@ describe('DisplayPanel → External terminal app', () => {
     patchConfigMock.mockImplementation(() => Promise.resolve({}))
     brandingEnv.directLocal = true
     seed(undefined)
+    vi.mocked(isRelayedPane).mockReset().mockReturnValue(false)
     delete (window as { externalTerminalAPI?: unknown }).externalTerminalAPI
   })
 
@@ -231,6 +239,13 @@ describe('DisplayPanel → External terminal app', () => {
     expect(screen.queryByRole('combobox', { name: LABEL })).toBeNull()
     expect(screen.queryByText("Couldn't check which terminal apps are installed on this computer.")).toBeNull()
     expect(screen.queryByText('No supported terminal app was found on this computer.')).toBeNull()
+  })
+
+  it('is read-only for the host owner viewing through a relayed Remote Crew pane, as the gateway refuses the write', async () => {
+    installBridge([{ id: 'kitty', label: 'kitty' }])
+    vi.mocked(isRelayedPane).mockReturnValue(true)
+    renderWithProviders(<DisplayPanel />, { route: ROUTE })
+    await waitFor(async () => expect(await picker()).toBeDisabled(), EXTERNAL_ROW_WAIT)
   })
 
   it('is absent in the browser build, where there is no launch bridge', async () => {

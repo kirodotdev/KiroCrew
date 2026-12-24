@@ -202,6 +202,10 @@ const NARROW_KINDS: Readonly<Record<string, readonly RefreshTarget[]>> = {
   // Pushed when a `decisions` config key, the Decisions consent or its provider changes,
   // from any window, the CLI or an editor. Its three reads are `DECISIONS_READS`.
   decisions: [],
+  // Pushed when the gateway adopts a `dashboard.terminal.enabled` change. Its caches,
+  // the Terminal list query and the config the Settings switch reads, are re-read
+  // below like the voice config.
+  terminal: [],
 }
 
 /** What the Decisions card writes its lines from (`refreshDecisionsReads`). Each read of
@@ -300,7 +304,7 @@ function scheduleTurnEndCronRefresh(qc: QueryClient, onCronsStale?: () => void):
  *  frame when it starts and when it ends. */
 const REGISTRY_NEUTRAL_KINDS: readonly string[] = [
   'crons', 'cron_history', 'lessons', 'taskrunner', 'update_available', 'update_failed', 'updating',
-  'mcp_servers', 'voice', 'decisions',
+  'mcp_servers', 'voice', 'decisions', 'terminal',
 ]
 
 /** Whether a `refresh` frame can have changed an agent, a template or a crewmate.
@@ -382,6 +386,13 @@ export function invalidateRefreshQueries(
   const named = kinds.flatMap(kind => NARROW_KINDS[kind])
   const cronsNamed = CRON_TARGETS.some(target => named.includes(target))
   if (cronsNamed) onOthersStale?.()
+  // The Terminal switch, turned on or off from another window, the CLI or a hand edit.
+  // A read still out may predate the change, so each gets a read after it.
+  // First, so the error recovery below joins this read rather than queueing another.
+  if (kinds.includes('terminal')) {
+    refreshDashboardReads(qc, ['terminal-enabled'])
+    refreshDashboardReads(qc, ['kirocrewConfig'])
+  }
   for (const target of ALL_TARGETS) {
     if (named.some(t => sameTarget(t, target))) qc.invalidateQueries(target)
     else qc.invalidateQueries({ ...target, predicate: query => query.state.status === 'error' })
@@ -422,6 +433,8 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // A `voice` frame missed while the socket was down: Settings > Voice and the
   // speed control read the voice config through this query.
   refreshDashboardReads(queryClient, VOICE_CONFIG_KEY)
+  // And a `terminal` frame: the Terminal list query decides whether the Terminal shows.
+  refreshDashboardReads(queryClient, ['terminal-enabled'])
   // The command center shares the app shell's approvals cache.
   queryClient.invalidateQueries({ queryKey: ['global-approvals'] })
   // An `artifact_update` frame pushed while the socket was down also missed an
@@ -463,7 +476,7 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // A config `refresh` frame sent while the socket was down (a save from
   // another tab, which is how the update switches learn of it) was never
   // delivered either. Only observed readers refetch.
-  queryClient.invalidateQueries({ queryKey: ['kirocrewConfig'] })
+  refreshDashboardReads(queryClient, ['kirocrewConfig'])
   queryClient.invalidateQueries({ queryKey: ['kas-login-sources'] })
   queryClient.invalidateQueries({ queryKey: ['cloud', 'provisioners'] })
   queryClient.invalidateQueries({ queryKey: ['safety-switches'] })

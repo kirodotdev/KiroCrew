@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
+import { api } from '../api/client'
 import { screen, fireEvent, act, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderWithProviders } from './helpers'
@@ -6,6 +7,12 @@ import RunYourselfCard, { runYourselfSummary, RUN_YOURSELF_SUMMARY_MAX } from '.
 import RunnableCodeBlock from '../components/RunnableCodeBlock'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import { setTerminalEnabledFlag } from '../utils/terminalRegistry'
+
+const relayed = vi.hoisted(() => ({ on: false }))
+vi.mock('../lib/basePath', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../lib/basePath')>()
+  return { ...mod, isRelayedPane: () => relayed.on }
+})
 import { RUN_IN_TERMINAL_RESULT_FALLBACK_MS } from '../utils/fenceShell'
 
 // The card a crewmate shows for a command a safety rule stopped it from
@@ -150,6 +157,75 @@ describe('RunYourselfCard', () => {
     setTerminalEnabledFlag(false)
     renderWithProviders(<RunYourselfCard code={INSTALL} />)
     expect(screen.getByRole('status').textContent).toBe("Running commands isn't available here, so copy it into the Terminal app on your computer.")
+  })
+
+  it('T37: tells the owner the Terminal is turned off and links to its switch', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    setTerminalEnabledFlag(false)
+    const { queryClient } = renderWithProviders(<RunYourselfCard code={INSTALL} />)
+    act(() => { queryClient.setQueryData(['terminal-enabled'], { enabled: false, sessions: [] }) })
+    const link = await screen.findByRole('link', { name: 'Open Terminal settings' })
+    expect(link.getAttribute('href')).toContain('dashboard.terminal.enabled')
+    expect(screen.getByRole('status').textContent).toBe('The Terminal is turned off, so copy the command into the Terminal app on your computer. Open Terminal settings')
+  })
+
+  it('T64: the host owner in a relayed Remote Crew pane gets the neutral line, since the pane has no Terminal whatever the host says', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    relayed.on = true
+    onTestFinished(() => { relayed.on = false })
+    setTerminalEnabledFlag(false)
+    const { queryClient } = renderWithProviders(<RunYourselfCard code={INSTALL} />)
+    act(() => { queryClient.setQueryData(['terminal-enabled'], { enabled: true, sessions: [] }) })
+    await waitFor(() => expect(queryClient.getQueryData(['shared-crew', 'viewer', 'owner-ok'])).toBe(true))
+    expect(screen.getByRole('status').textContent).toBe("Running commands isn't available here, so copy it into the Terminal app on your computer.")
+  })
+
+  it('T40: a popped-out chat tells the owner the Terminal is off with no link, since that window has no Settings', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    window.history.replaceState(null, '', '/popout/chat/s1')
+    onTestFinished(() => window.history.replaceState(null, '', '/'))
+    setTerminalEnabledFlag(false)
+    renderWithProviders(<RunYourselfCard code={INSTALL} />)
+    expect(await screen.findByText('The Terminal is turned off, so copy the command into the Terminal app on your computer.')).toBeVisible()
+    expect(screen.queryByRole('link', { name: 'Open Terminal settings' })).toBeNull()
+  })
+
+  it('T48: under a policy lock the owner line has no link, since the lock keeps the switch off', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    setTerminalEnabledFlag(false)
+    const { queryClient } = renderWithProviders(<RunYourselfCard code={INSTALL} />)
+    act(() => { queryClient.setQueryData(['terminal-enabled'], { enabled: false, locked_by_policy: true, sessions: [] }) })
+    expect(await screen.findByText('The Terminal is turned off, so copy the command into the Terminal app on your computer.')).toBeVisible()
+    expect(screen.queryByRole('link', { name: 'Open Terminal settings' })).toBeNull()
+  })
+
+  it('T51: before the list route has answered, the owner line has no link, since a lock is not yet ruled out', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    setTerminalEnabledFlag(false)
+    const { queryClient } = renderWithProviders(<RunYourselfCard code={INSTALL} />)
+    expect(await screen.findByText('The Terminal is turned off, so copy the command into the Terminal app on your computer.')).toBeVisible()
+    expect(screen.queryByRole('link', { name: 'Open Terminal settings' })).toBeNull()
+    act(() => { queryClient.setQueryData(['terminal-enabled'], { enabled: false, sessions: [] }) })
+    expect(await screen.findByRole('link', { name: 'Open Terminal settings' })).toBeInTheDocument()
+  })
+
+  it('T55: a failed refetch keeps an older off answer, which offers no link, since the lock may postdate it', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    setTerminalEnabledFlag(false)
+    const { queryClient } = renderWithProviders(<RunYourselfCard code={INSTALL} />)
+    act(() => { queryClient.setQueryData(['terminal-enabled'], { enabled: false, sessions: [] }) })
+    expect(await screen.findByRole('link', { name: 'Open Terminal settings' })).toBeInTheDocument()
+    await act(async () => {
+      await queryClient.fetchQuery({ queryKey: ['terminal-enabled'], queryFn: () => Promise.reject(new Error('terminal sessions 500')), retry: false, staleTime: 0 }).catch(() => {})
+    })
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Open Terminal settings' })).toBeNull())
+    expect(screen.getByText('The Terminal is turned off, so copy the command into the Terminal app on your computer.')).toBeVisible()
   })
 
   it('leaves an explicit refusal to the host and keeps Run', () => {
