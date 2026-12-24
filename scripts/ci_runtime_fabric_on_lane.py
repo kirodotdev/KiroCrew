@@ -17,8 +17,9 @@ behaviour it pins differs on by design, naming the switch-on row
         not run, a file of ``REPORT_DIR/files.txt`` that ran no test, a run that did not
         finish, or a probe that read the switch off
 
-``NEVER_LEDGER`` are the security, harness-parity and MCP-statelessness pins. A red in
-one of them is a defect to fix, never a row, so no ledger line may name them.
+``NEVER_LEDGER`` are the security (what a scheduled or worker run may do unasked
+included), harness-parity and MCP-statelessness pins. A red in one of them is a defect to
+fix, never a row, so no ledger line may name them.
 """
 
 from __future__ import annotations
@@ -59,6 +60,8 @@ WHY_KINDS = ("Design:", "Test seam:", "Flake:")
 NEVER_LEDGER = (
     "test/test_app_agent_readonly_dirs.py",
     "test/test_app_owner_ceilings.py",
+    "test/test_browser_card_cron_trust.py",
+    "test/test_cron_mirror_backend_model_pin.py",
     "test/test_denied_commands_security.py",
     "test/test_harness_parity.py",
     "test/test_mcp_tool_modules_stateless.py",
@@ -66,6 +69,8 @@ NEVER_LEDGER = (
     "test/test_sandbox_launcher_symlinked_protected_name.py",
     "test/test_sandbox_protected_name_holds.py",
     "test/test_security_denied_commands.py",
+    "test/test_subagent_follows_its_chats_mode.py",
+    "test/test_trust_yolo_rule_table_children.py",
     "test/test_x_feature_captures.py",
 )
 
