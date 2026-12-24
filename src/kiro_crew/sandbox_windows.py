@@ -68,6 +68,16 @@ def _launcher_path() -> str:
     return str(Path(launcher.__file__).resolve())
 
 
+def _launcher_prefix() -> list[str]:
+    return [sys.executable, *_LAUNCHER_INTERPRETER_FLAGS, _launcher_path()]
+
+
+def launches_mask(argv: Sequence[str]) -> bool:
+    """Whether *argv* is one :func:`mask_argv` returned: the launcher runs first."""
+    prefix = _launcher_prefix()
+    return len(argv) > len(prefix) and list(argv[: len(prefix)]) == prefix
+
+
 # pragma: no cover: Win32 calls. The Windows CI shards run with --no-cov, so this is
 # unmeasurable anywhere; they run it for real (``masked_home`` in the mask tests).
 @functools.lru_cache(maxsize=1)
@@ -273,4 +283,4 @@ def mask_argv(
         except OSError:
             pass
         raise
-    return [sys.executable, *_LAUNCHER_INTERPRETER_FLAGS, _launcher_path(), path, *argv], path
+    return [*_launcher_prefix(), path, *argv], path

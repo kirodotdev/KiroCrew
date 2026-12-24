@@ -70,6 +70,12 @@ BENIGN_AGENT_SPAWNS: frozenset[str] = frozenset(
         # ``test_the_version_child_is_wrapped_like_the_read_back`` in
         # ``test/test_acp_opencode_backend.py`` pins that.
         "acp/harness/opencode.py::_opencode_reported_major",
+        # The run both opencode children above go through: ``run_killing_tree_on_timeout``
+        # for any argv, or, for one behind the Windows mask's launcher, the same
+        # tree-killing run with the child's limit counted from the launcher's started
+        # line. It spawns whatever argv it is handed, so it cannot route on its own
+        # behalf; ``_SPAWN_NAMES`` keeps each caller visible under its own row.
+        "acp/mask_child_run.py::run_harness_child",
         # MiMo Code's routing read-back and version probe: the same two shapes as
         # the opencode pair above, in MiMo Code's own launch module. ONE fixed argv
         # each -- the resolved ``mimo`` binary plus the literal words in

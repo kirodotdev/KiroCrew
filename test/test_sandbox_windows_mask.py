@@ -1422,6 +1422,19 @@ def test_the_long_spelling_of_a_path_is_brought_to_the_ordinary_one() -> None:
     assert launcher._plain("C:\\work") == "C:\\work"
 
 
+def test_the_started_line_comes_before_the_harness_writes(masked_home, tmp_path) -> None:
+    """The gateway times a short-lived child from this line, so it is written once,
+    whole, and before anything the harness writes to the same stderr."""
+    home, project = str(masked_home), str(masked_home / "project")
+    plan = _plan(
+        tmp_path, hide=[str(masked_home / ".aws")], write=[project], grant=[home], home=home
+    )
+    write = "import sys; sys.stderr.write('child\\n')"
+    code, _out, err = _run_masked(plan, [sys.executable, "-c", write], project)
+    assert code == 0, err
+    assert err.splitlines() == [launcher.STARTED_LINE, "child"], err
+
+
 def test_a_folder_named_the_long_way_is_the_same_folder(masked_home, tmp_path) -> None:
     r"""Windows also takes ``\\?\C:\x`` for ``C:\x``. A project named that way starts
     like any other, and the user folder named that way is refused like the user folder."""
