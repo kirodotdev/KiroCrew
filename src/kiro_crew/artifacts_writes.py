@@ -95,14 +95,21 @@ def _newest_created_at(store: ArtifactStore) -> tuple[datetime, bool]:
     """The newest ``created_at`` among *store*'s records, and whether every record
     was read. Caller holds its lock."""
     newest, complete = _NO_STAMP, True
+    # Each folder's record is read, never probed first: a probe such as
+    # ``Path.exists`` answers ``False`` for a folder it may not enter on some
+    # Pythons, which would make a scan that missed a record look complete.
     try:
-        meta_paths = list(store._iter_meta_paths())
-    except OSError:  # a directory it may not enter: the clock stands, as with no mark
+        children = list(store._root.iterdir())
+    except FileNotFoundError:
+        return newest, True
+    except OSError:  # a root it may not list: the clock stands, as with no mark
         return newest, False
-    for meta_path in meta_paths:
+    for child in children:
         try:
-            art = store._read_meta_file(meta_path)
-        except OSError:  # held open or unreadable for now: it may be the newest
+            art = store._read_meta_file(child / "meta.json")
+        except (FileNotFoundError, NotADirectoryError):  # not an artifact folder
+            continue
+        except OSError:  # denied, held open or unreadable for now: it may be the newest
             complete = False
             continue
         except Exception:  # a malformed record has no stamp to keep ahead of

@@ -595,9 +595,44 @@ def test_a_record_the_first_scan_could_not_read_is_scanned_again(
     assert lib.create(name="seen", content="c").created_at == "2026-01-01T00:00:00.000006+00:00"
 
 
+def test_a_folder_the_scan_may_not_enter_leaves_no_mark(tmp_path: Path, monkeypatch) -> None:
+    """A folder the scan may not enter may hold the newest record, so that scan sets no
+    mark even when a probe of the folder reports no record in it, and the first create
+    after access returns reads it.
+
+    Simulated, not taken from a Python version: the listing a probe answers leaves the
+    folder out, and reading its record raises ``PermissionError``.
+    """
+    lib = ArtifactStore(tmp_path / "artifacts")
+    now = "2026-01-01T00:00:00.000005+00:00"
+    monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
+    hidden = lib.create(name="newest", content="a").slug
+    from kiro_crew import artifacts_writes
+
+    monkeypatch.setattr(artifacts_writes, "_created_high_water", {}, raising=False)
+    real_iter, real_read = lib._iter_meta_paths, lib._read_meta_file
+
+    def probed() -> Any:
+        return (p for p in real_iter() if p.parent.name != hidden)
+
+    def read(path: Path) -> Any:
+        if path.parent.name == hidden:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_read(path)
+
+    monkeypatch.setattr(lib, "_iter_meta_paths", probed)
+    monkeypatch.setattr(lib, "_read_meta_file", read)
+    now = "1999-01-01T00:00:00.000000+00:00"
+    lib.create(name="blind", content="b")
+    monkeypatch.setattr(lib, "_iter_meta_paths", real_iter)
+    monkeypatch.setattr(lib, "_read_meta_file", real_read)
+
+    assert lib.create(name="seen", content="c").created_at == "2026-01-01T00:00:00.000006+00:00"
+
+
 def test_a_root_the_scan_cannot_list_still_takes_a_create(tmp_path: Path, monkeypatch) -> None:
-    """An artifact directory the scan may not enter costs the stamp its floor, never
-    the save: the create keeps the clock and the next one scans again."""
+    """A root the scan may not list costs the stamp its floor, never the save: the
+    create keeps the clock and the next one scans again."""
     lib = ArtifactStore(tmp_path / "artifacts")
     now = "2026-01-01T00:00:00.000005+00:00"
     monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
@@ -605,15 +640,18 @@ def test_a_root_the_scan_cannot_list_still_takes_a_create(tmp_path: Path, monkey
     from kiro_crew import artifacts_writes
 
     monkeypatch.setattr(artifacts_writes, "_created_high_water", {}, raising=False)
-    real_iter = lib._iter_meta_paths
+    real_iterdir = Path.iterdir
+    denied = {"on": True}
 
-    def denied() -> Any:
-        raise PermissionError(13, "Permission denied", "someone-elses-artifact")
+    def iterdir(self: Path) -> Any:
+        if denied["on"] and self == lib.root:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_iterdir(self)
 
-    monkeypatch.setattr(lib, "_iter_meta_paths", denied)
+    monkeypatch.setattr(Path, "iterdir", iterdir)
     now = "1999-01-01T00:00:00.000000+00:00"
     assert lib.create(name="saved", content="b").created_at == now
-    monkeypatch.setattr(lib, "_iter_meta_paths", real_iter)
+    denied["on"] = False
 
     assert lib.create(name="seen", content="c").created_at == "2026-01-01T00:00:00.000006+00:00"
 
