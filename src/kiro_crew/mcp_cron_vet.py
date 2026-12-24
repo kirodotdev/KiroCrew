@@ -822,6 +822,10 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
             # run of a job that is off ("Run now" included). A key that only starts
             # with the prefix is another installer's job, vetted as any script cron.
             reason = page_refresh.run_refusal(job)
+            if isinstance(reason, page_refresh.RefreshSkip):
+                # Nothing was decided: the run has nowhere to record, and the gate
+                # that asked settles it as a skip, not a denial.
+                return reason
             if reason:
                 _audit_fire_time_decision(job.id, "dashboard_refresh_script", "denied", reason)
                 return reason

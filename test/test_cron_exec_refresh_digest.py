@@ -194,3 +194,105 @@ async def test_a_recording_skip_writes_no_failure_record_for_the_page(monkeypatc
         with patch.object(gw, "run_script_sandboxed", runner):
             await cb(job)
     assert recorded == [] and job.run_skipped is True
+
+
+# ── Every refresh skip, end to end at the run's own entry (_cron_run_script) ──
+
+
+def _alerts(monkeypatch, orch: Any) -> list[str]:
+    alerted: list[str] = []
+
+    async def alert(_self: Any, failed: Any, *_a: Any, **_k: Any) -> None:
+        alerted.append(failed.id)
+
+    monkeypatch.setattr(type(orch), "_alert_cron_failure", alert, raising=False)
+    return alerted
+
+
+def _denied_audits(sel_obj: Any) -> list[Any]:
+    return [
+        c for c in sel_obj.log_tool_invocation.call_args_list if c.kwargs.get("outcome") == "denied"
+    ]
+
+
+def _skipped_cleanly(job: Any, alerted: list[str], sel_obj: Any) -> None:
+    assert job.run_skipped is True and job.enabled is True
+    assert job.last_status == "ok"  # the previous outcome stands
+    assert job.consecutive_failures == 0
+    assert job.last_result.startswith("Skipped:")
+    assert alerted == [] and _denied_audits(sel_obj) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before_launch", "while_waiting"])
+async def test_a_switch_off_skips_the_run_at_either_gate(monkeypatch, when: str) -> None:
+    """Off when the run comes due, or turned off while it waited for a worker (the
+    claim-time re-vet): a skip either way, never a denial, an alert or a failure."""
+    from unittest.mock import MagicMock
+
+    script = f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh"
+    job = _job(script=script, managed_by=page_refresh.managed_key("ada", "ci"), enabled=True)
+    job.last_status = "ok"
+    calls = {"n": 0}
+
+    def gate(_job: Any) -> str:
+        calls["n"] += 1
+        if when == "while_waiting" and calls["n"] == 1:
+            return ""  # on at the fire-time gate
+        return page_refresh.RefreshSkip(page_refresh.NOT_RECORDING_SKIP.format(what="the crew log"))
+
+    launched: list[str] = []
+
+    def runner(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        launched.append(job.id)
+        return {"status": "ok"}
+
+    sel_obj = MagicMock()
+    orch = _make_orchestrator()
+    alerted = _alerts(monkeypatch, orch)
+    async with _cron_cb(orch, gate_reason=gate, sel_obj=sel_obj) as cb:
+        with patch.object(gw, "run_script_sandboxed", runner):
+            await cb(job)
+    assert launched == []
+    _skipped_cleanly(job, alerted, sel_obj)
+
+
+@pytest.mark.asyncio
+async def test_a_recording_outage_mid_run_skips_with_no_alert(monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
+    script = f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh"
+    job = _job(script=script, managed_by=page_refresh.managed_key("ada", "ci"), enabled=True)
+    job.last_status = "ok"
+
+    def runner(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        return {"status": "error", "error": _REFUSED.format(code="crew_log_off")}
+
+    sel_obj = MagicMock()
+    orch = _make_orchestrator()
+    alerted = _alerts(monkeypatch, orch)
+    async with _cron_cb(orch, sel_obj=sel_obj) as cb:
+        with patch.object(gw, "run_script_sandboxed", runner):
+            await cb(job)
+    _skipped_cleanly(job, alerted, sel_obj)
+
+
+@pytest.mark.asyncio
+async def test_a_real_refusal_stays_a_denial(monkeypatch) -> None:
+    """A changed script (or a job that is off, a page that no longer runs it, a
+    policy) is a refusal: a denied run, alerted, and still never counted."""
+    from unittest.mock import MagicMock
+
+    script = f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh"
+    job = _job(script=script, managed_by=page_refresh.managed_key("ada", "ci"), enabled=True)
+    job.last_status = "ok"
+    sel_obj = MagicMock()
+    orch = _make_orchestrator()
+    alerted = _alerts(monkeypatch, orch)
+    async with _cron_cb(orch, gate_reason=page_refresh.TAMPERED_ERROR, sel_obj=sel_obj) as cb:
+        with patch.object(gw, "run_script_sandboxed", lambda *_a, **_k: {"status": "ok"}):
+            await cb(job)
+    assert job.last_status == "error" and job.fire_time_denied is True
+    assert job.run_skipped is False and job.consecutive_failures == 0
+    assert alerted == [job.id] and len(_denied_audits(sel_obj)) == 1

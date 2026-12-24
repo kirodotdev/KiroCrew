@@ -726,6 +726,11 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
         )
         if gate_starved:
             return None
+        # Imported here: this module's functions run under the gateway's globals.
+        from kiro_crew.dashboard import page_refresh as _refresh
+
+        if _refresh.settle_skip(job, gate_reason):
+            return None
         if gate_reason:
             # No record_failure() — see the command-path deny above:
             # a policy denial must not feed the auto-pause counter.
@@ -1040,6 +1045,11 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
         # record_failure(), because a policy state must not feed the
         # auto-pause counter.  This clause exists so the run cannot
         # reach the generic arm below, which does count it.
+        from kiro_crew.dashboard import page_refresh as _refresh
+
+        if _refresh.settle_skip(job, exc.reason):
+            # A page refresh whose recording side went off during the queue wait.
+            return None
         job.clear_carried_result()
         job.last_status = "error"
         job.last_error = redact(exc.reason)

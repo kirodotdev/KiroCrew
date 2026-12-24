@@ -156,19 +156,23 @@ jobs of a Bot that is gone (its binding file absent; a binding that does not res
 right now keeps its jobs, and a pinned page that cannot be read, or a record whose `package` pin is not well formed (`Instance.package_malformed`), or one behind a link (which the store reads as no record), changes no job; one Bot's failure is logged and the rest go on; a gone Bot's scripts folder with no job left is removed too), and deleting a Bot removes its jobs with its goal
 check-ins. A failed sync does not undo the apply: the reply's `refresh` names it.
 
-A run that cannot record is skipped, not failed, when the cause is a setting or the page
-itself, so no switch or page change pauses a healthy job for good: the Crew Dashboard or
-the crew log switched off (`page_refresh.recording_off`, checked in `run_refusal` before
-launch; Schedule shows the skip and the bar says refreshes are paused), a job of a page no
-longer in force or of a Bot that is gone (`RETIRED_ERROR`), a job that is off, a changed
-file, a policy refusal at fire time, and a run that ended on the record door's refusal
-for the recording side (a switch turned off during the run, no crew-log unit for the
-thread yet, the Bot's identity unresolvable, a crew-log append failing). The door's code
-rides in `ctx.crew_log_append`'s error, and the run's settlement
-(`page_refresh.unrecorded_reason`) reads the run's own terminal error, so a script that
-caught the refusal and then failed some other way still counts. Such a run settles as skipped (`run_skipped`), as a paused Bot's does: none feeds the auto-pause counter or resets it, and none writes a failure record onto the page. A real script error
-and a record the door refuses for its content still count, and an ordinary script cron
-keeps its failures.
+A run that cannot record is SKIPPED when the cause is the recording side, so no switch or
+outage pauses a healthy job or raises an error: the previous outcome stands (`run_skipped`),
+Schedule's run row says why, no failure is counted or reset, no alert is sent, no denial is
+audited and no failure record reaches the page. That covers the Crew Dashboard or the crew
+log off when the run comes due or while it waits for a worker (`run_refusal` answers a
+`page_refresh.RefreshSkip`, which both of `cron_exec`'s gates, fire time and claim time,
+settle by its type through `settle_skip`, never by its text); either switch turned off during
+the run, no crew-log unit for the thread yet, the Bot's identity unresolvable, or a crew-log
+append failing (the door's code rides in `ctx.crew_log_append`'s error, and the settlement,
+`page_refresh.unrecorded_reason`, reads the run's own terminal error, so a script that caught
+the refusal and then failed some other way still counts); and a paused Bot, whose schedule
+`cron_fire` skips before anything runs. A REFUSAL stays a denial (`fire_time_denied`, an
+error row and the owner's alert, still never counted): a changed file, a job that is off, a
+page no longer in force or a Bot that is gone (`RETIRED_ERROR`, a job a failed sync left
+behind until the next sync removes it), and a fire-time policy. A real script error and a
+record the door refuses for its content count as failures, and an ordinary script cron keeps
+every failure.
 
 The jobs run on their schedule, on each Heartbeat (`run_page_refresh`; a Heartbeat whose
 model wake waits for a host sign-in still runs them, `goal_reminder.refresh_without_wake`), and when the

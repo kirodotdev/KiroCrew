@@ -255,6 +255,28 @@ OFF_ERROR: Final[str] = (
 
 
 #: The deny reason a run of a refresh job the page in force does not declare fails with.
+class RefreshSkip(str):
+    """A fire-time answer that is a SKIP, not a refusal: the run had nowhere to record.
+
+    Typed so the gates tell it from a refusal by its class, never by its text: a
+    skipped run keeps its previous outcome, writes no failure row, alerts no one and
+    audits no denial (``cron_exec``). A refusal (a changed script, a job that is off,
+    a page that no longer runs it, a policy) stays a plain ``str`` and a denial."""
+
+
+def settle_skip(job: Any, reason: object) -> bool:
+    """Settle *job*'s run as SKIPPED when a gate's answer is a :class:`RefreshSkip`
+    (told by type, never by text): the previous outcome stands (``run_skipped``), no
+    failure row or alert, no denial audited, and the run's own row says why. Any other
+    answer returns ``False``, for the caller's deny path."""
+    if not isinstance(reason, RefreshSkip):
+        return False
+    job.clear_carried_result()
+    job.run_skipped = True
+    job.set_run_result(str(reason))
+    return True
+
+
 #: The skip reason while a refresh has nowhere to record. A skip, not a failure: the
 #: fire-time gate's refusals feed no auto-pause, so switching back on resumes the job.
 NOT_RECORDING_SKIP: Final[str] = (
@@ -351,7 +373,7 @@ def run_refusal(job: Any) -> str | None:
         return OFF_ERROR
     off = recording_off()
     if off:
-        return NOT_RECORDING_SKIP.format(what=off)
+        return RefreshSkip(NOT_RECORDING_SKIP.format(what=off))
     slug, type_name = owner
     try:
         _version, entries = applied_refresh(slug)
