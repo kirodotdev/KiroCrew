@@ -30,7 +30,7 @@ import re
 # helpers in ``urls``.
 import socket  # noqa: F401
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 # Re-exported so every name this module owns stays importable from it.
 from kiro_crew.dashboard.urls import (  # noqa: F401
@@ -150,6 +150,8 @@ TRUSTED_FRONT_APP_KEY = "trusted_front"
 #: before it imports ``dashboard/trusted_front.py``: unset, empty or ``off`` loads
 #: nothing of the feature.
 TRUSTED_FRONT_MODE_ENV = "KIROCREW_TRUSTED_FRONT_MODE"
+#: The name audit rows file a request admitted on the trusted-front port under.
+TRUSTED_FRONT_AUDIT_LABEL = "trusted-front"
 
 
 def is_trusted_front_request(request: web.Request) -> bool:
@@ -309,7 +311,8 @@ def is_https_request(request: web.Request) -> bool:
     proto = xfp.split(",")[0].strip().lower()
     if proto == "https" and is_loopback(request.remote or ""):
         return True
-    return False
+    # The trusted front terminates TLS the same way, and its peer is no address.
+    return proto == "https" and is_trusted_front_request(request)
 
 
 # ---------------------------------------------------------------------------
@@ -530,6 +533,78 @@ def _ssm_origins_for(request: web.Request) -> set[str]:
     return ssm_gate.origins(gate.port)
 
 
+class _PeerKeyword(TypedDict, total=False):
+    """The one ``request.clone`` keyword :func:`trusted_front_peer` may pass."""
+
+    remote: str
+
+
+def trusted_front_peer(request: web.Request) -> _PeerKeyword:
+    """``request.clone`` keywords that keep the peer of a request on the trusted-front port.
+
+    aiohttp reads the peer address off the socket again when a request is copied,
+    which for this port is the front's loopback address, so a test of
+    ``request.remote`` alone would take the copy for this machine's own. Every copy
+    made inside the trusted-front layer passes these. Empty for any other request,
+    whose copy is made as before.
+    """
+    if not is_trusted_front_request(request):
+        return {}
+    from kiro_crew.dashboard.trusted_front import TRUSTED_FRONT_REMOTE
+
+    return {"remote": TRUSTED_FRONT_REMOTE}
+
+
+def trusted_front_origins(app: web.Application) -> frozenset[str]:
+    """Every browser origin the trusted front is configured to serve the dashboard on.
+
+    Empty when the feature is off. These are names of this dashboard whichever
+    listener asks, so the managed browser refuses them as it refuses the gateway's
+    own; :func:`_trusted_front_origins_for` says for which requests they are trusted.
+    """
+    settings = getattr(app.get(TRUSTED_FRONT_APP_KEY), "settings", None)
+    return frozenset(getattr(settings, "origins", ()))
+
+
+def _trusted_front_origins_for(request: web.Request) -> set[str]:
+    """The configured front origins, only for a request that arrived on that port.
+
+    Never in the shared ``allowed_origins``, for the reason the SSM origins are not:
+    every listener reads that set, and a front's public origin is trusted only for
+    what the front itself delivered.
+    """
+    if not is_trusted_front_request(request):
+        return set()
+    return set(trusted_front_origins(request.app))
+
+
+def trusted_front_host_allowed(request: web.Request) -> bool:
+    """Whether ``Host`` is one the trusted-front port serves *request* under.
+
+    The address the connection arrived on (``localhost`` too when that address is
+    loopback), or the host of a configured front origin. The port in ``Host`` is
+    not compared. A missing or malformed ``Host`` is refused. So no app web origin,
+    relay browser origin or other name the gateway serves is reachable on the port.
+    """
+    parts = _split_authority(request.headers.get("Host", ""))
+    if parts is None or not parts[0]:
+        return False
+    named = _canonical_host(parts[0])
+    for origin in _trusted_front_origins_for(request):
+        canon = _canonical_origin(origin)
+        if canon is not None and canon[1] == named:
+            return True
+    transport = getattr(request, "transport", None)
+    sockname = transport.get_extra_info("sockname") if transport is not None else None
+    if not isinstance(sockname, (tuple, list)) or not sockname:
+        return False
+    try:
+        local = ipaddress.ip_address(str(sockname[0]).split("%", 1)[0])
+    except ValueError:
+        return False
+    return named == str(local) or (local.is_loopback and named == "localhost")
+
+
 def check_origin(
     request: web.Request,
     *,
@@ -548,6 +623,11 @@ def check_origin(
     """
     allowed: set[str] = request.app["allowed_origins"]
     allowed = allowed | _ssm_origins_for(request) if "ssm_gate_ref" in request.app else allowed
+    fronted = is_trusted_front_request(request)
+    if fronted:
+        # The front's own origins and nothing else: the gateway's origins are not
+        # served on that port.
+        allowed = _trusted_front_origins_for(request)
     origin = request.headers.get("Origin") or ""
     if not origin and fallback_header:
         origin = request.headers.get(fallback_header, "")
@@ -591,7 +671,9 @@ def check_origin(
         exact_only = edition.is_lts() and not is_loopback(canon_host)
         if not exact_only and any(_canonical_origin(a) == canon for a in allowed):
             return True
-        if is_loopback(canon_host):
+        # Not on the trusted-front port: there ``Host`` is what the front sends, so
+        # an ``Origin`` equal to it is no proof of a same-origin page.
+        if is_loopback(canon_host) and not fronted:
             req = _split_authority(request.headers.get("Host", ""))
             if req is not None and req[0]:
                 if (_canonical_host(req[0]), req[1]) == (canon_host, canon_port):
@@ -665,6 +747,9 @@ def check_host(request: web.Request) -> bool:
         # missing/None (unset key, race) or empty. The allowlist is populated at
         # startup before this middleware runs, so this only fires on a bug.
         return False
+    if is_trusted_front_request(request):
+        # That port serves its own address and the front's origins, not this set.
+        return trusted_front_host_allowed(request)
     raw_host = request.headers.get("Host", "")
     if not raw_host:
         # No Host header: positively confirm a loopback origin (local IPC) rather

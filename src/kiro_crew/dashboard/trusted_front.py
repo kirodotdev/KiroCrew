@@ -17,11 +17,21 @@ Two layers decide a request on the port:
   with :data:`TRUSTED_FRONT_REMOTE`, which is no address, so no later layer reads the
   request as this machine's own. It refuses a header that authenticates a process on
   this machine, a strict internal path, the routes no remote caller reaches
-  (``kiro_relay.limits.remote_route_limit``) and a ``Host`` that does not name the
-  address the connection arrived on.
-* :func:`admit` runs in token auth before any branch that reads a Crew credential.
-  The port admits no caller: every request that reaches it is refused, and no Crew
-  token, cookie or internal secret is read on the way.
+  (``kiro_relay.limits.remote_route_limit``, and :data:`_CREDENTIAL_ROUTES`, which
+  issue, end or disclose a credential) and a ``Host`` that names neither the
+  address the connection arrived on nor a configured front origin's host. It takes
+  the header that names the person off the request, so no barrier, handler, app
+  backend or log line ever reads it, and keeps what it carried for :func:`admit`.
+* :func:`admit` runs in token auth before any branch that reads a Crew credential,
+  so no Crew token, cookie or internal secret is read, honored or issued on the
+  port. In ``header`` mode it admits the request when the front named exactly the
+  configured owner subject, as the owner's own dashboard subject, the way token
+  auth admits the relayed owner of a personal Crew. Every other request is refused.
+
+``header`` mode trusts the front for who the person is, and the port for who the
+front is. Any program that can connect to the port can send the header, so the mode
+binds loopback only and suits a machine where the gateway and the front are the only
+tenants; commands an agent runs and app backends are programs on this machine too.
 
 The settings are environment variables, because they describe the deployment, not a
 person's preference. A value that cannot be served stops the gateway's start; an
@@ -36,15 +46,19 @@ here, so a health check uses the gateway's own port.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import ipaddress
 import logging
+import re
 import socket
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from aiohttp import web
+from multidict import CIMultiDict
 
+from kiro_crew.dashboard.kiro_relay.admission import relay_owner_subject
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
 from kiro_crew.dashboard.kiro_relay.limits import (
     INSTANCES_OFF,
@@ -57,11 +71,11 @@ from kiro_crew.dashboard.kiro_relay.limits import (
 )
 from kiro_crew.dashboard.origin import (
     TRUSTED_FRONT_APP_KEY,
+    TRUSTED_FRONT_AUDIT_LABEL,
     TRUSTED_FRONT_MODE_ENV,
     TRUSTED_FRONT_REQUEST_KEY,
-    _canonical_host,
-    _split_authority,
     mark_audit_claimed,
+    trusted_front_host_allowed,
 )
 
 logger = logging.getLogger(__name__)
@@ -69,6 +83,14 @@ logger = logging.getLogger(__name__)
 ENV_MODE = TRUSTED_FRONT_MODE_ENV
 ENV_PORT = "KIROCREW_TRUSTED_FRONT_PORT"
 ENV_BIND = "KIROCREW_TRUSTED_FRONT_BIND"
+ENV_OWNER_SUBJECT = "KIROCREW_TRUSTED_FRONT_OWNER_SUBJECT"
+ENV_ORIGINS = "KIROCREW_TRUSTED_FRONT_ORIGINS"
+ENV_SUBJECT_HEADER = "KIROCREW_TRUSTED_FRONT_SUBJECT_HEADER"
+
+#: The header a front names the person in when the deployment names no other.
+DEFAULT_SUBJECT_HEADER = "X-Forwarded-User"
+#: An HTTP field name (RFC 9110 ``token``).
+_HEADER_NAME_RE = re.compile(r"\A[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}\Z")
 
 MODE_OFF = "off"
 MODE_HEADER = "header"
@@ -101,13 +123,30 @@ _ROUTE_LIMITS = {
         "trusted_front_path_noncanonical", "This address isn't in a form the trusted front accepts."
     ),
 }
+#: Routes the relay's table leaves open that issue, read, end or disclose a
+#: credential. Making an entry grant answers a client secret the entry port honours
+#: long after the front's session; a logout reads the Crew cookies it is sent,
+#: revokes them and answers ``Set-Cookie``; the reveal of a hidden value answers a
+#: stored credential in plain text, as the secrets vault does. None happens on this
+#: port.
+_CREDENTIAL_ROUTES = frozenset(
+    {
+        ("POST", "/v1/crew/owner/grants"),
+        ("POST", "/api/auth/logout"),
+        ("POST", "/api/security/redacted-value"),
+    }
+)
 HOST_REFUSED = RemoteLimit(
-    "trusted_front_host", "Host must name the address the trusted front connects to."
+    "trusted_front_host",
+    "Host must name the address the trusted front connects to, or a configured front origin.",
 )
 SOCKET_UNREADABLE = RemoteLimit("trusted_front_socket", "The connection's socket cannot be read.")
+HEADER_INVALID = RemoteLimit("trusted_front_header_invalid", "A request header couldn't be read.")
 NOT_ADMITTED = RemoteLimit("trusted_front_refused", "The trusted front can't open this Crew.")
 
-_LOOPBACK_NAME = "localhost"
+#: Request key under which the layer keeps the values of the header it took off the
+#: request, for :func:`admit`, which removes it.
+_PRESENTED_KEY = "_trusted_front_presented"
 
 _Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -124,6 +163,45 @@ class Settings:
     port: int = 0
     #: The one address to bind, canonical; ``""`` binds both loopback addresses.
     bind: str = ""
+    #: What the front calls the owner, in the front's own namespace. Compared byte
+    #: for byte; empty refuses every request.
+    owner_subject: str = ""
+    #: The browser origins the front serves the dashboard on, trusted only for a
+    #: request that arrived on the port.
+    origins: frozenset[str] = frozenset()
+    #: The header the front names the person in.
+    subject_header: str = DEFAULT_SUBJECT_HEADER
+
+
+def _origins(value: str) -> frozenset[str]:
+    """The front origins *value* lists, without those the origin policy refuses."""
+    from kiro_crew.dashboard.urls import dashboard_origin, origin_permitted
+
+    origins: set[str] = set()
+    for entry in (part.strip() for part in value.split(",")):
+        if not entry:
+            continue
+        origin = dashboard_origin(entry) if entry.startswith(("http://", "https://")) else ""
+        if not origin:
+            raise TrustedFrontError(
+                f"{ENV_ORIGINS} must list origins such as https://crew.example.com"
+            )
+        if not origin_permitted(origin, audit_tool="trusted_front_origin"):
+            logger.warning(
+                "%s: %s is not permitted by governance (dashboard_origins); not trusted",
+                ENV_ORIGINS,
+                origin,
+            )
+            continue
+        origins.add(origin)
+    return frozenset(origins)
+
+
+def _subject_header(value: str) -> str:
+    name = value.strip() or DEFAULT_SUBJECT_HEADER
+    if not _HEADER_NAME_RE.match(name):
+        raise TrustedFrontError(f"{ENV_SUBJECT_HEADER} must be an HTTP header name")
+    return name
 
 
 def _port(value: str) -> int:
@@ -170,11 +248,20 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
 
     if local_enable_locked("trusted_front"):
         return Settings()
-    return Settings(
+    settings = Settings(
         mode=mode,
         port=_port(environ.get(ENV_PORT, "")),
         bind=_bind(environ.get(ENV_BIND, "")),
+        owner_subject=environ.get(ENV_OWNER_SUBJECT, ""),
+        origins=_origins(environ.get(ENV_ORIGINS, "")),
+        subject_header=_subject_header(environ.get(ENV_SUBJECT_HEADER, "")),
     )
+    if not settings.owner_subject:
+        logger.warning(
+            "%s is not set: every request on the trusted-front port is refused",
+            ENV_OWNER_SUBJECT,
+        )
+    return settings
 
 
 def check_ports(settings: Settings, taken: Mapping[str, int | None]) -> None:
@@ -238,6 +325,7 @@ class GateRef:
     """
 
     gate: TrustedFrontGate | None = None
+    settings: Settings = field(default_factory=Settings)
 
 
 async def start(
@@ -271,6 +359,7 @@ async def start(
             ipv6 = await _bind_ipv6_loopback(server._bind_once, settings.port)
             if ipv6 is not None:
                 socks.append(ipv6)
+        ref.settings = settings
         ref.gate = TrustedFrontGate(port=settings.port, bind=settings.bind)
         for sock in socks:
             site = web.SockSite(runner, sock)
@@ -293,6 +382,14 @@ async def start(
         settings.port,
         " and ".join(str(s.getsockname()[0]) for s in socks),
     )
+    if settings.mode == MODE_HEADER:
+        logger.warning(
+            "trusted front header mode: any process that can connect to port %d is "
+            "believed about who the person is. Use it only on a host where the gateway "
+            "is the only tenant and the front is the only other process that can reach "
+            "loopback",
+            settings.port,
+        )
     return sites
 
 
@@ -340,22 +437,32 @@ def _route_refusal(
         return _ROUTE_LIMITS[limit.code]
     if any(_at_or_under(path, entry) for entry in strict_internal_paths):
         return LOCAL_ONLY
+    if (request.method, path.rstrip("/") or "/") in _CREDENTIAL_ROUTES:
+        return _ROUTE_LIMITS[LOCAL_CREDENTIAL.code]
     return None if limit is None else _ROUTE_LIMITS.get(limit.code, LOCAL_ONLY)
 
 
-def _host_allowed(request: web.Request, local_host: str) -> bool:
-    """Whether ``Host`` names the address this connection arrived on."""
-    parts = _split_authority(request.headers.get("Host", ""))
-    if parts is None or not parts[0]:
-        return False
-    named = _canonical_host(parts[0])
+def _fronted(request: web.Request, settings: Settings) -> web.Request | None:
+    """The request the rest of the chain serves: marked, with a peer that is no
+    address, and without the header that names the person.
+
+    What that header carried is kept under a request key for :func:`admit`. ``None``
+    when the headers cannot be rebuilt without it; such a request is refused rather
+    than served with it.
+    """
+    name = settings.subject_header.lower()
+    presented = tuple(request.headers.getall(settings.subject_header, ()))
     try:
-        local = ipaddress.ip_address(local_host)
-    except ValueError:
-        return False
-    if local.is_loopback and named == _LOOPBACK_NAME:
-        return True
-    return named == str(local)
+        if presented:
+            kept = CIMultiDict((k, v) for k, v in request.headers.items() if k.lower() != name)
+            fronted = request.clone(headers=kept, remote=TRUSTED_FRONT_REMOTE)
+        else:
+            fronted = request.clone(remote=TRUSTED_FRONT_REMOTE)
+    except UnicodeEncodeError:
+        return None
+    fronted[TRUSTED_FRONT_REQUEST_KEY] = True
+    fronted[_PRESENTED_KEY] = presented
+    return fronted
 
 
 def trusted_front_middleware(*, strict_internal_paths: frozenset[str]) -> Any:
@@ -380,16 +487,18 @@ def trusted_front_middleware(*, strict_internal_paths: frozenset[str]) -> Any:
             return _refuse(request, SOCKET_UNREADABLE, status=400)
         if local is None or not gate.owns(request):
             return await handler(request)
-        fronted = request.clone(remote=TRUSTED_FRONT_REMOTE)
+        settings = ref.settings
         # First, so every later layer and each refusal below reads it as forwarded.
-        fronted[TRUSTED_FRONT_REQUEST_KEY] = True
+        fronted = _fronted(request, settings)
+        if fronted is None:
+            return _refuse(request, HEADER_INVALID, status=400)
         if published_relay_caller(request) is not None:
             # The relay client hands requests to the gateway's own port, never here.
             return _refuse(fronted, LOCAL_ONLY)
         limit = _route_refusal(fronted, strict_internal_paths)
         if limit is not None:
             return _refuse(fronted, limit)
-        if not _host_allowed(fronted, local[0]):
+        if not trusted_front_host_allowed(fronted):
             return _refuse(fronted, HOST_REFUSED)
         return await handler(fronted)
 
@@ -407,20 +516,70 @@ def _on_unix_socket(request: web.Request) -> bool:
         return False
 
 
+def _same(presented: str, expected: str) -> bool:
+    # Bytes, so a non-ASCII value is an ordinary mismatch, never a TypeError.
+    return hmac.compare_digest(
+        presented.encode("utf-8", "surrogatepass"), expected.encode("utf-8", "surrogatepass")
+    )
+
+
+def _header_refusal(settings: Settings, presented: object) -> str:
+    """Why ``header`` mode refuses what the front *presented*, ``""`` when it admits it.
+
+    The owner subject is compared byte for byte: no case folding, no trimming and no
+    Unicode normalization. An unset owner subject refuses everything, an empty
+    presented value included.
+    """
+    if not isinstance(presented, tuple):
+        return "the request did not pass the trusted-front layer"
+    if not settings.owner_subject:
+        return "no owner subject is configured"
+    if len(presented) != 1:
+        return "the front named no single subject"
+    if not _same(presented[0], settings.owner_subject):
+        return "the subject is not the owner"
+    return ""
+
+
 async def admit(
     request: web.Request,
     handler: _Handler,
     *,
+    ref: GateRef | None,
     log_auth: Callable[[web.Request, str, str, str], None],
+    publish: Callable[[web.Request], Awaitable[Any]],
 ) -> web.StreamResponse:
-    """Decide *request*, which arrived on the trusted-front port.
+    """Decide *request*, which arrived on the trusted-front port, and run *handler*
+    when it is admitted.
 
-    No caller is admitted. *log_auth* writes the audit record.
+    *ref* holds the settings the port runs under; *log_auth* writes the audit
+    record; *publish* publishes the Shared Crew actor. An admitted request gets the
+    request keys token auth's own branches publish, with the owner's dashboard
+    subject, so every owner gate decides for it as for the owner at the machine,
+    while every gate that asks for a local request still refuses it. No value the
+    front presented is logged.
     """
-    mark_audit_claimed(request)
-    log_auth(request, "", "denied", "trusted front: no caller is admitted")
-    return web.json_response(
-        {"error": NOT_ADMITTED.message, "code": NOT_ADMITTED.code},
-        status=403,
-        headers={"Cache-Control": "no-store"},
-    )
+    presented = request.pop(_PRESENTED_KEY, None)
+    settings = ref.settings if ref is not None else Settings()
+    if settings.mode == MODE_HEADER:
+        refused = _header_refusal(settings, presented)
+    else:
+        refused = "this mode admits no caller"
+    if refused:
+        mark_audit_claimed(request)
+        log_auth(request, "", "denied", f"trusted front: {refused}")
+        return web.json_response(
+            {"error": NOT_ADMITTED.message, "code": NOT_ADMITTED.code},
+            status=403,
+            headers={"Cache-Control": "no-store"},
+        )
+    request["user"] = relay_owner_subject(request)
+    # PRESENT and empty: the positive "not an app" claim the owner predicate reads.
+    request["app"] = ""
+    # No Crew credential authenticated this request, so none is published.
+    request["auth_token"] = ""
+    request["is_dashboard_user"] = True
+    request["auth_from_query_token"] = False
+    log_auth(request, TRUSTED_FRONT_AUDIT_LABEL, "granted", "trusted front header")
+    await publish(request)
+    return await handler(request)

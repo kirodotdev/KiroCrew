@@ -209,7 +209,7 @@ async def test_both_loopback_addresses_are_bound_and_the_gate_is_set(
     sites = await trusted_front.start(ref, runner, settings, {"own": 5476})
     assert asked[0] == ("127.0.0.1", port) and asked[1:] == [("::1", port)]
     assert len(sites) == len(reserved_sockets)
-    assert ref.gate == TrustedFrontGate(port=port)
+    assert ref.gate == TrustedFrontGate(port=port) and ref.settings is settings
 
 
 @pytest.mark.asyncio

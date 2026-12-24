@@ -174,6 +174,7 @@ from kiro_crew.dashboard.loop_watchdog import (  # noqa: F401
 from kiro_crew.dashboard.origin import (  # noqa: F401
     AUDIT_CLAIMED_KEY,
     PROBE_PATHS,
+    TRUSTED_FRONT_AUDIT_LABEL,
     TRUSTED_FRONT_MODE_ENV,
     bind_address_for,
     build_allowed_origins,

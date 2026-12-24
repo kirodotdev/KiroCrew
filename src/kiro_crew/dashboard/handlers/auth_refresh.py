@@ -20,7 +20,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.dashboard.origin import check_origin, is_https_request
+from kiro_crew.dashboard.origin import check_origin, is_https_request, is_trusted_front_request
 from kiro_crew.dashboard.refresh_tokens import (
     MAX_REFRESH_TTL_SECS,
     _get_state,
@@ -388,7 +388,10 @@ async def api_auth_me(request: web.Request) -> web.Response:
     # silently drops it (always yielding 0.0 here), which disabled the
     # frontend's proactive-refresh scheduler. Use the numeric extractor.
     session_exp = extract_numeric_claim(access_token, "session_exp") or 0.0
-    if not session_exp:
+    # No Crew cookie is a credential on the trusted-front port, so none is read
+    # there: both expiries stay 0 and the page schedules no token refresh.
+    fronted = is_trusted_front_request(request)
+    if not session_exp and not fronted:
         session_exp = (
             extract_numeric_claim(request.cookies.get(cookie_name, ""), "session_exp") or 0.0
         )
@@ -398,8 +401,10 @@ async def api_auth_me(request: web.Request) -> web.Response:
     # so it IS sent here (api_auth_me lives at /api/auth/me); when absent
     # we report 0 which is safe.
     refresh_exp = 0.0
-    refresh_cookie = request.cookies.get(
-        refresh_cookie_name(_cookie_port_from_host(request, port)), ""
+    refresh_cookie = (
+        ""
+        if fronted
+        else request.cookies.get(refresh_cookie_name(_cookie_port_from_host(request, port)), "")
     )
     if refresh_cookie:
         valid, _uid, _reason, _cid, _jti, exp = validate_refresh_token(refresh_cookie)
@@ -451,9 +456,12 @@ async def api_auth_me(request: web.Request) -> web.Response:
             "principal": viewer_principal(request).to_public_dict(),
             # How this request was authenticated: ``tailnet_direct`` when the
             # daemon's whois admitted it on the direct tailnet listener with no
-            # token, ``token`` otherwise.
+            # token, ``trusted_front`` when it was admitted on the trusted-front
+            # port with no token, ``token`` otherwise.
             "auth_method": (
-                "tailnet_direct" if request.get("auth_tailnet_direct") is True else "token"
+                "tailnet_direct"
+                if request.get("auth_tailnet_direct") is True
+                else "trusted_front" if fronted else "token"
             ),
         }
     )
