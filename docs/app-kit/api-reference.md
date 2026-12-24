@@ -1542,7 +1542,9 @@ You may call it from several components. The page stays while any of them passes
 `useClaimChatLinks(claim)` lets your routed page show a chat itself when the person
 clicks a chat link (`/chat?sid=<key>`) in a hover card, for example in your own
 `ChatEmbed`, instead of the dashboard moving to `/chat`. It needs
-`APP_SDK_LEVEL >= 86` and no `permissions.api` entry of its own.
+`APP_SDK_LEVEL >= 86` and no `permissions.api` entry of its own. From level 108 it
+also gets a chat link clicked in a chat message's text, such as a reply in your
+`ChatPanel`.
 
 ```tsx
 import * as sdk from '@kirocrew/app-sdk'
@@ -1560,10 +1562,12 @@ const claiming = sdk.useClaimChatLinks?.((sessionKey) => {
 - It returns whether the claim is registered. It is only on the routed page while it is
   on screen: never on a side-panel tab, a startup module or a desktop window, and not
   while a kept page is hidden (`useKeepAlive`). It ends when the page unmounts.
-- Only a card's links reach it, and only links the dashboard would open in place as a
-  chat. A middle or modified click, which asks for a new tab, skips it. The click checks
-  that guard every card link still run first, so a card cannot call it without the
-  person's own click.
+- Only a card's links and, from level 108, a message's links reach it, and only links
+  the dashboard would open in place as a chat. A middle or modified click, which asks for
+  a new tab, skips it. The click checks that guard every card link still run first, so a
+  card cannot call it without the person's own click. In a message it is asked before
+  the chat's own session switcher, so a link to an open chat reaches it too; a link to a closed chat does not. A link
+  outside chat message text, such as one in a notification, never does.
 - Several components may call it. The newest registration is asked first; the first one
   that returns `true` takes the link.
 - Showing the chat still needs your declared chat paths, as for any `ChatEmbed`.

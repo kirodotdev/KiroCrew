@@ -845,21 +845,27 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         scoped_tool_cache_key,
     )
     from kiro_crew.acp._dispatch_parts.tool_result_events import (  # noqa: F401
+        _BASE64_DATA_URL_HEADER,
+        _BINARY_DATA_TYPES,
+        _DATA_URL_TOKEN,
         _INNER_ABSENT,
         _KNOWN_CONTENT_BLOCK_TYPES,
         _KNOWN_TOOL_CONTENT_TYPES,
         _MAX_SHAPE_DIAGNOSTIC,
         _MAX_SHAPE_KEYS,
         _SPAWN_SUB_AGENTS_NAMES,
+        BINARY_DATA_OMITTED,
         IMAGE_DATA_OMITTED,
         _build_tool_result_event,
-        _envelope_without_image_data,
         _image_only_envelope,
         _mcp_content_text,
         _mcp_result_text,
         _measure_tool_output,
+        _omitted_marker,
         _rendered_key_names,
         _rendered_shape_type,
+        _scrub_binary_fields,
+        _scrub_string,
         _todo_payload,
         _without_image_data,
         log_unrenderable_content,
@@ -880,6 +886,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import shlex  # noqa: F401
     import unicodedata  # noqa: F401
     from collections.abc import (  # noqa: F401
+        Callable,
         Iterable,
         Iterator,
     )

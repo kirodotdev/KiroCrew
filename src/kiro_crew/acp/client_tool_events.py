@@ -1010,7 +1010,8 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
             # method, because a cut taken before redaction can split a
             # credential into fragments no pattern matches. This dump and the
             # ``Json`` one above leave an image's base64 out of the Output tab
-            # (``_without_image_data``), as the dispatch parser's do.
+            # and any other binary payload (``_without_image_data``), as the
+            # dispatch parser's do.
             if raw_output and "items" not in raw_output:
                 output_parts.append(_dumps_degraded(_without_image_data(raw_output), default=str))
 

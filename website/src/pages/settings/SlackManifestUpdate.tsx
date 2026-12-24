@@ -121,7 +121,7 @@ function ChangeLines({ change, missing, scopesKnown }: {
   // a chip may read as held or missing. User scopes and app settings it never
   // reports, and their names can equal a bot scope's (channels:history), so a
   // bot-scope reading must not mark them. The fourth field: lines the switch
-  // drops from the manifest (Slack tools drops the legacy `search:read`).
+  // drops from the manifest.
   const rows: [string, string[], boolean, string[]][] = [
     ['pages.settings.slackPanel.slackCode.lines_features', change.added_features.map(f => `features.${f}`), false, []],
     ['pages.settings.slackPanel.slackCode.lines_scopes', change.added_scopes, true, []],

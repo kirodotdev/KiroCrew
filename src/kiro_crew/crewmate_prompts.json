@@ -142,6 +142,7 @@
     "user_action.terminal_output_cut": "dashboard/mate_user_actions.py:terminal_line, after the output fence opens, when earlier output was left out to fit the cap. No placeholders.",
     "user_action.terminal_output_empty": "dashboard/mate_user_actions.py:terminal_line, in the output fence when the command printed nothing. No placeholders.",
     "user_action.terminal_status_interrupted": "dashboard/mate_user_actions.py:terminal_line, as {status}: another line was typed into the run's tab before the command ended (an answer or another command), so its output was read only up to there. No placeholders.",
+    "user_action.terminal_status_answered": "dashboard/mate_user_actions.py:terminal_line, as {status}: the command ended after more was typed into its tab, so its output was read only up to that typing and its exit code is not known. No placeholders.",
     "user_action.terminal_status_unconfirmed": "dashboard/mate_user_actions.py:terminal_line, as {status}: the shell never marked that its line editor took the command, so whether it started or finished is unknown. {seconds} the wait in seconds.",
     "user_action.terminal_status_closed": "dashboard/mate_user_actions.py:terminal_line, as {status}: the run's terminal tab closed or its shell ended before the command did. No placeholders."
   },
@@ -525,6 +526,7 @@
   "user_action.terminal_output_cut": "(Only the end of the output is kept: earlier lines are left out.)",
   "user_action.terminal_output_empty": "(It printed nothing.)",
   "user_action.terminal_status_interrupted": "More was typed into its tab before it finished (an answer it asked for, or another command), so this is only its output up to then.",
+  "user_action.terminal_status_answered": "It finished. More was typed into its tab before that (an answer it asked for, or another command), so this is only its output up to the typing, and its exit code is not known.",
   "user_action.terminal_status_unconfirmed": "Its shell did not mark when it started or finished, so whether it is done is unknown; this is what the tab showed after {seconds} seconds.",
   "user_action.terminal_status_closed": "Its terminal tab closed before it finished, so it did not finish there; this is its output up to then."
 }

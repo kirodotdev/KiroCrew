@@ -193,7 +193,7 @@ async def _owner_liveness_sweeper(
                 pass
             alive = await asyncio.to_thread(facade._pid_exists, owner_pid)
             if alive:
-                now = await asyncio.to_thread(facade._process_start_time, owner_pid)
+                now = await asyncio.to_thread(facade._get_process_start_id, owner_pid)
                 if now is None:
                     continue  # inconclusive: neither a miss nor a reset
                 if now == baseline:
