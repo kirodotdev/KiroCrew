@@ -39,6 +39,7 @@ from kiro_crew.history_files import (
     _retained,
     archive_segments_listed,
     damaged_segment_header,
+    is_rotate_header,
     path_present,
 )
 from kiro_crew.history_metadata_line import METADATA_LINE_TRANSIENT, read_metadata_state
@@ -741,7 +742,7 @@ def _segment_digests(path: Path) -> _DigestEntry | None:
         )
         header = json.loads(next(records, "") or "null")
         # Only ``rotate`` rows are read back as the chat's older rows.
-        if not isinstance(header, dict) or header.get("reason") != "rotate":
+        if not is_rotate_header(header):
             return None
         entry = _digest_lines(records)
     if key is not None and _segment_key(path) == key:
@@ -806,7 +807,7 @@ def _may_hold(segments: Sequence[Path], line: str, oldest: float | None) -> bool
             with open(path, "rb") as handle:
                 header = json.loads(handle.readline(_SEGMENT_RECORD_CAP))
                 # As the walk does: a compaction's rows neither match nor end it.
-                if not isinstance(header, dict) or header.get("reason") != "rotate":
+                if not is_rotate_header(header):
                     continue
                 with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as view:
                     if view.find(mid.encode("ascii")) >= 0:
@@ -911,7 +912,7 @@ def retain_segments(base_dir: Path, key: str, paths: Sequence[Path]) -> None:
             data = handle.read()
         first, newline, rest = data.partition(b"\n")
         header = json.loads(first)
-        if not isinstance(header, dict) or header.get("reason") != "rotate":
+        if not is_rotate_header(header):
             raise ValueError(f"{path.name} is not a rotate segment")
         header["retain"] = True
         # The line ending stays as written (CRLF from a Windows text-mode write).
@@ -963,7 +964,7 @@ def _newest_rotate_digests(base_dir: Path, key: str) -> list[bytes]:
                 handle, path, cap=_SEGMENT_RECORD_CAP, label="history_archive_text"
             )
             header = json.loads(next(records, "") or "null")
-            if not isinstance(header, dict) or header.get("reason") != "rotate":
+            if not is_rotate_header(header):
                 continue
             return [_whole_row_digest(r) for line in records if (r := _line_row(line))]
     return []
@@ -1036,7 +1037,7 @@ def _parse_segment(path: Path) -> Iterator[_SegmentRow]:
             header = json.loads(head) if head.strip() else None
         except (ValueError, RecursionError):
             return
-        if not isinstance(header, dict) or header.get("reason") != "rotate":
+        if not is_rotate_header(header):
             return
         for line in records:
             if not line.strip():

@@ -540,7 +540,7 @@ class TranscriptReadProjection:
                 continue
             try:
                 header = json.loads(lines[0])
-            except ValueError:
+            except (ValueError, RecursionError):
                 # A damaged header on a segment whose rows may be perfectly intact.
                 # Unlike the classification skip below, a healthy read WOULD have
                 # contributed those rows, so dropping them shortens the corpus and
@@ -570,7 +570,7 @@ class TranscriptReadProjection:
                     continue
                 try:
                     row = json.loads(ln)
-                except ValueError:
+                except (ValueError, RecursionError):
                     # Same reasoning as the header: a healthy read yields this row,
                     # so silently dropping it moves every index above it.
                     _HISTORY_LOGGER.warning("rotated segment row unparseable in %s", p.name)
@@ -1962,6 +1962,8 @@ def _archived_file_change_rows(segments: list[Path]) -> list[dict]:
 
     An unreadable segment is skipped: the live rows still list.
     """
+    from kiro_crew.history_files import is_rotate_header
+
     rows: list[dict] = []
     for segment in segments:
         try:
@@ -1973,10 +1975,10 @@ def _archived_file_change_rows(segments: list[Path]) -> list[dict]:
                 with open(segment, "rb") as handle:
                     header = handle.readline(4096)
                     try:
-                        reason = json.loads(header).get("reason")
-                    except (ValueError, RecursionError, AttributeError):
-                        reason = None
-                    if reason == "rotate":
+                        rotated = is_rotate_header(json.loads(header))
+                    except (ValueError, RecursionError):
+                        rotated = False
+                    if rotated:
                         for raw in bounded_raw_records(handle, segment, label="history_projection"):
                             if (row := _file_change_row(raw)) is not None:
                                 found.append(row)

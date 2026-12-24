@@ -332,13 +332,24 @@ def _cleanup_old_archives(retention_days: int | None = None, base: Path | None =
 def damaged_segment_header(header: object) -> bool:
     """Whether *header*, a segment's parsed first line, is not one a writer put there.
 
-    Every writer names its ``reason``. A first line that is a message, or names none,
-    stands where the header was: what the rows after it are is not known.
+    Every writer names its ``reason``. A first line that is a message or another record,
+    or names none, stands where the header was: what the rows after it are is not known.
     """
     if not isinstance(header, dict) or "role" in header:
         return True
+    if header.get("_type", "archive") != "archive":
+        return True
     reason = header.get("reason")
     return not isinstance(reason, str) or not reason
+
+
+def is_rotate_header(header: object) -> bool:
+    """Whether *header*, a segment's parsed first line, says its rows are the chat's own."""
+    return (
+        isinstance(header, dict)
+        and header.get("reason") == "rotate"
+        and not damaged_segment_header(header)
+    )
 
 
 def _retained(path: Path) -> bool:

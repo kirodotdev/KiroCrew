@@ -421,6 +421,11 @@ _BAD_HEADERS = {
     "gone": b"",
     "an empty object": b"{}\n",
     "a control record": b'{"_type": "marker"}\n',
+    "a control record with a reason": b'{"_type": "marker", "reason": "rotate"}\n',
+    "a control record with another reason": b'{"_type": "marker", "reason": "compact"}\n',
+    "a message with a reason": b'{"role": "user", "content": "x", "reason": "compact"}\n',
+    "a blank line": b"\n",
+    "nested past the parser's limit": b"[" * 200_000 + b"\n",
     "no reason": b'{"_type": "archive", "retain": true}\n',
 }
 
@@ -479,6 +484,18 @@ def test_a_segment_whose_header_is_damaged_is_not_taken_for_discarded_rows(tmp_p
     with pytest.raises(OSError):
         log.read_messages_chained_full("chat-1")
     assert path.exists()
+
+
+@pytest.mark.parametrize("bad", list(_BAD_HEADERS))
+def test_a_copy_in_a_segment_whose_header_is_damaged_does_not_replace_the_row(tmp_path, bad):
+    """No reader gives that copy back, so a rotation archives the live row again."""
+    from kiro_crew.history_archive_text import already_archived
+
+    line = '{"role": "user", "content": "hi", "ts": "2026-01-01T00:00:00", "meta": {"mid": "m1"}}\n'
+    segment = history_mod._archive_lines("chat-1", [line], "rotate", tmp_path, retain=True)
+    assert already_archived(tmp_path, "chat-1", [line]) == {0}
+    segment.write_bytes(_BAD_HEADERS[bad] + segment.read_bytes().split(b"\n", 1)[1])
+    assert already_archived(tmp_path, "chat-1", [line]) == set()
 
 
 def test_a_read_in_another_process_keeps_retentions_note(tmp_path, monkeypatch):

@@ -31,6 +31,7 @@ from kiro_crew.history_archive_text import (
     rotated_segment_paths,
 )
 from kiro_crew.history_cache import _LRUCache
+from kiro_crew.history_files import is_rotate_header
 
 #: Start and end offsets of each message row of a segment, 16 bytes a row: a whole
 #: Bot history of a few hundred thousand rows fits several times over.
@@ -80,7 +81,7 @@ def _row_offsets(path: Path) -> _Offsets | None:
                     header = json.loads(view[:head_end])
                 except (ValueError, RecursionError):
                     return None
-                if not isinstance(header, dict) or header.get("reason") != "rotate":
+                if not is_rotate_header(header):
                     return None
                 pos = head_end + 1
                 find = view.find
