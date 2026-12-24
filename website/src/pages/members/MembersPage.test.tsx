@@ -717,15 +717,16 @@ describe('MembersPage roster cache (React Query)', () => {
   it("opened while the gateway is away: the chat says it is opening, with no error under the banner, and opens by itself on the return", async () => {
     localStorage.setItem(LAST_MEMBER_KEY, 'oncall')
     const release = claimOutageBanner()
-    noteTransportRejection('/api/members', new TypeError('Failed to fetch'), Date.now())
+    noteTransportRejection('/api/members', new TypeError('Failed to fetch'), Date.now()) // flake-ok: a send time; only its order with the module's own Date.now() counts
     await renderPage([row()], 'kirocrew', { thread: new TypeError('Failed to fetch') })
-    await waitFor(() => expect(api.memberThread).toHaveBeenCalledTimes(1))
+    // The thread POST waits for the roster answer and the selection effect.
+    await waitFor(() => expect(api.memberThread).toHaveBeenCalledTimes(1), PANE_READY)
     expect(await screen.findByText('Opening the conversation…')).toBeInTheDocument()
     expect(screen.queryByTestId('member-thread-error')).toBeNull()
     expect(screen.queryByTestId('member-thread-error-details')).toBeNull()
     vi.mocked(api.memberThread).mockResolvedValue({ slot_key: 'member-oncall', slug: 'oncall', member: 'oncall', created: false })
     // The socket never dropped here: the outage ending is the only sign of the return.
-    await act(async () => { await noteTransportResponse('/api/health', new Response('{}'), Date.now() + 60_000) })
+    await act(async () => { await noteTransportResponse('/api/health', new Response('{}'), Date.now() + 60_000) }) // flake-ok: sent after the failure, by the module's own clock
     expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-oncall')
     release()
   })
@@ -786,6 +787,24 @@ describe('MembersPage thread', () => {
     expect(screen.queryByTestId('member-thread-error')).toBeNull()
     expect(screen.queryByText(/Could not load your bots/i)).toBeNull()
     expect(screen.queryByText(/Could not open this bot's chat/i)).toBeNull()
+  })
+
+  it("a teammate's owner-only refusal is not sent again when an unrelated outage ends", async () => {
+    localStorage.setItem(LAST_MEMBER_KEY, 'oncall')
+    const refusal = Object.assign(new Error('owner authorization required'), {
+      status: 403,
+      body: JSON.stringify({ error: 'owner authorization required', code: 'owner_only' }),
+    })
+    const teammateRow = { name: 'oncall', slug: 'oncall', dashboard_created: true, source: 'kirocrew' } as unknown as ReturnType<typeof row>
+    await renderPage([teammateRow], 'kirocrew', { thread: refusal })
+    await screen.findByTestId('member-thread-owner-only', undefined, PANE_READY)
+    expect(api.memberThread).toHaveBeenCalledTimes(1)
+    const release = claimOutageBanner()
+    act(() => { noteTransportRejection('/api/members', new TypeError('Failed to fetch'), 0) })
+    await act(async () => { await noteTransportResponse('/api/health', new Response('{}'), Number.MAX_SAFE_INTEGER) })
+    expect(screen.getByTestId('member-thread-owner-only')).toBeInTheDocument()
+    expect(api.memberThread).toHaveBeenCalledTimes(1)
+    release()
   })
 
   it('a relay teammate keeps New bot but finds no Import from file, which stays the owner\'s', async () => {

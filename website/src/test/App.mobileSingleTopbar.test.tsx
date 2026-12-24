@@ -421,7 +421,7 @@ describe('phone chat page: one top bar', () => {
     await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
     act(() => { store.dispatch(sseDisconnected()) })
     expect(screen.getByTestId('mobile-offline-strip')).toBeInTheDocument()
-    act(() => { noteTransportRejection('/api/teams', new TypeError('Failed to fetch'), Date.now()) })
+    act(() => { noteTransportRejection('/api/teams', new TypeError('Failed to fetch'), Date.now()) }) // flake-ok: a send time; only its order with the module's own Date.now() counts
     expect(screen.getByTestId('connection-banner')).toBeInTheDocument()
     expect(screen.queryByTestId('mobile-offline-strip')).toBeNull()
     // A remote crew's pane covers the page and its banner: the strip speaks again.

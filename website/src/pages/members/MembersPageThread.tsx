@@ -339,7 +339,8 @@ export function useMembersPageThread({
   const activeRowRef = useRef<MemberRosterRow | undefined>(undefined)
   activeRowRef.current = active
   const threadFailedRef = useRef(false)
-  threadFailedRef.current = activeThreadFailed
+  // An owner-only refusal is an answer, not an outage: the return does not resend it.
+  threadFailedRef.current = activeThreadFailed && !threadOutcome?.ownerOnly
   useEffect(() => {
     if (!connected) return
     if (hadConnectionRef.current && activeRowRef.current) {
