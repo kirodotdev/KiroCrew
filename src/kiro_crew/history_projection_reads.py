@@ -477,9 +477,8 @@ class TranscriptReadProjection:
         multi-MB parse must not repeat per scroll step.
         """
         from kiro_crew.history_archive_text import (
-            page_row_count,
             rotated_segment_paths,
-            transient_row_count,
+            segment_counts,
         )
 
         # Raises when the archive DIRECTORY cannot be listed: `return []` there is
@@ -612,11 +611,11 @@ class TranscriptReadProjection:
                     p.name,
                     dropped,
                 )
-            seg_count = page_row_count(seg_rows)
-            if dropped or seg_count is None:
+            counted = segment_counts(seg_rows)
+            if dropped or counted is None:
                 seg_counts = None
             elif seg_counts is not None:
-                seg_counts.append((p, seg_count, transient_row_count(seg_rows)))
+                seg_counts.append((p, *counted))
             rows.extend(merged)
             prev_seg_rows = seg_rows
         if complete:

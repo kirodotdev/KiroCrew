@@ -136,14 +136,23 @@ def segments_by_owner(base_dir: Path) -> dict[str, list[Path]]:
     return {owner: [path for _, path in sorted(found)] for owner, found in groups.items()}
 
 
-def page_row_count(rows: list[dict]) -> int | None:
-    """How many rows of the paging corpus *rows* are, or ``None`` when that is not ``len``.
+def segment_counts(rows: list[dict]) -> tuple[int, int] | None:
+    """How many rows of the paging corpus a segment's *rows* are, and how many are transient.
+
+    ``None`` when the first is not ``len``.
 
     The slot-detail page folds a ``chunk`` run into one row and drops ``done``
     (``_collapse_wire_rows``). No writer persists either role, so a segment that
     holds one is left uncounted and read in full.
     """
-    return None if any(row.get("role") in ("chunk", "done") for row in rows) else len(rows)
+    # call-time: the dashboard package imports this module
+    from kiro_crew.dashboard.state import _TRANSIENT_ROLES
+
+    # Every read of an archive counts, so the common case is one pass over the rows.
+    roles = {row.get("role") for row in rows}
+    if "chunk" in roles or "done" in roles:
+        return None
+    return len(rows), 0 if roles.isdisjoint(_TRANSIENT_ROLES) else transient_row_count(rows)
 
 
 def transient_row_count(rows: list[dict]) -> int:
@@ -271,6 +280,8 @@ def _save_record(
     """
     if not segments and not path.exists():
         return
+    if not sync and _load_record(path) == (head, segments):
+        return  # the record already says this, so a read takes no lock
     archive_dir = path.parent.parent
     # A write that is lost, or that another process holds up, only costs one full read.
     with contextlib.suppress(OSError), _record_lock(archive_dir):
@@ -611,13 +622,14 @@ def rotation_plan(
 
     rows = _segment_message_rows(dropped)
     staying = [row for row in map(message_row, kept) if row is not None]
-    if not rows or not staying or page_row_count(rows) is None:
+    counts = segment_counts(rows) if rows and staying else None
+    if counts is None:
         return None
     if rotated_row_count(base_dir, live.stem, live) is None:
         return None
     if any(not drop_persisted_tail_prefix(rows[-1:], [row]) for row in staying):
         return None
-    return len(rows), transient_row_count(rows), head_identity(staying[0])
+    return *counts, head_identity(staying[0])
 
 
 def record_rotation(base_dir: Path, key: str, segment: Path, plan: tuple[int, int, str]) -> None:

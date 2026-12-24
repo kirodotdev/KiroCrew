@@ -548,6 +548,35 @@ def test_a_rotation_syncs_the_record_and_a_read_only_when_it_must(tmp_path, monk
     assert unclear_archive(log, recent._KEY) is False
 
 
+def test_a_read_that_learns_nothing_does_not_take_the_records_lock(tmp_path, monkeypatch):
+    """A read of a chat whose record is current waits for no other process."""
+    from kiro_crew import history_archive_text as archive
+
+    monkeypatch.setattr(history_mod, "_SESSION_MAX_BYTES", 1000)
+    monkeypatch.setattr(history_mod, "_SESSION_KEEP_LINES", 1)
+    log = history_mod.ConversationLog(base_dir=tmp_path)
+    recent._worked(log)
+    path = log._path(recent._KEY)
+    assert log._maybe_rotate(path, recent._KEY, drop_at_most=5) == 5
+    lock, taken = archive._record_lock, []
+
+    def counted(archive_dir):
+        taken.append(archive_dir)
+        return lock(archive_dir)
+
+    monkeypatch.setattr(archive, "_record_lock", counted)
+
+    def read() -> int:
+        fresh = history_mod.ConversationLog(base_dir=tmp_path)
+        return len(fresh.read_messages_chained_full(recent._KEY))
+
+    whole = read()
+    assert taken == []
+    archive._record_file(tmp_path, path.stem).unlink()
+    assert read() == whole and len(taken) == 1
+    assert read() == whole and len(taken) == 1
+
+
 @pytest.mark.parametrize("act", ["read", "sweep", "delete"])
 def test_a_record_lock_that_cannot_be_had_stops_no_caller(tmp_path, monkeypatch, act):
     from kiro_crew import history_archive_text as archive
