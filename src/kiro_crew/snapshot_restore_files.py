@@ -52,13 +52,15 @@ def _restore_files_at(
     names: list[tuple[str, str]],
     installed: set[str] | None,
     sidecars: Callable[[str], tuple[str, ...]],
+    fill_only: frozenset[str] = frozenset(),
 ) -> None:
     """The pinned half of :func:`_backup_and_copy` for the files of one directory.
 
     *fds* are the snapshot, data-home and backup descriptors of that directory; each
     entry of *names* is ``(path relative to the data home, name in that directory)``.
     *sidecars* names the files that move aside with one (a database's ``-wal``); the
-    caller passes its own, so a patch of it there reaches this loop too.
+    caller passes its own, so a patch of it there reaches this loop too. A name in
+    *fill_only* is only created: a file found there is left alone, never moved aside.
     """
     src_fd, dst_fd, backup_fd = fds
     for f, name in names:
@@ -69,6 +71,9 @@ def _restore_files_at(
         # root swapped after pinning cannot redirect the check.
         if not pinned_fs.is_regular_at(src_fd, name):
             continue
+        fill = f in fill_only
+        if fill and pinned_fs.stat_at(dst_fd, name) is not None:
+            continue  # saved since the keep check: kept, not moved aside, not in the ledger
         # Same point as the fallback branch: past the skip, so this file is
         # about to be mutated and is recorded BEFORE the move. A file the
         # bundle does not carry never reaches here, so recovery correctly reads
@@ -79,7 +84,7 @@ def _restore_files_at(
         # target), not skipped: skipping would let the copy write through it,
         # or leave the archive's file unrestored. os.rename through both pinned
         # descriptors cannot be redirected by a swapped ancestor, and is atomic.
-        live_st = pinned_fs.stat_at(dst_fd, name)
+        live_st = None if fill else pinned_fs.stat_at(dst_fd, name)
         try:
             if live_st is not None and _stat.S_ISLNK(live_st.st_mode):
                 print(f"⚠️  Moving symlinked core file aside during backup: {live}")
@@ -113,6 +118,12 @@ def _restore_files_at(
                 on_skip=pinned_fs.fatal_skip_reporter(f"restore of {f!r}"),
             )
         except FileExistsError as exc:
+            if fill:
+                # Created by someone else after the check above: theirs stays, nothing of
+                # ours was written, so recovery must not treat the name as reached.
+                if installed is not None:
+                    installed.discard(f)
+                continue
             raise pinned_fs.PinnedPathRefusal(
                 f"refusing to restore {f!r}: something still occupies that "
                 "name in the data home after the backup pass, so it is a "

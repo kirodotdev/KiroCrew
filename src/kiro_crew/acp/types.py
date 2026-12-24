@@ -718,6 +718,10 @@ class JsonRpcMessage:
     #: when it arrived: a frame held until its session is known keeps its arrival
     #: time. Not part of the wire format.
     received_at: float = field(default_factory=time.monotonic, compare=False, repr=False)
+    #: The number of the turn this frame starts, when the engine or the agent starts one by
+    #: itself (``live_source.wake_began``); 0 once a queue asked and it starts none. Not part
+    #: of the wire format.
+    live_turn: int | None = field(default=None, compare=False, repr=False)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "JsonRpcMessage":

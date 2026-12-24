@@ -245,6 +245,13 @@ def record_id_for(kind: str, record_id: str) -> str:
     return record_id if kind == "episode" or record_id.startswith("key:") else f"key:{record_id}"
 
 
+def kinds_in_record_id_space(kind: str) -> tuple[str, ...]:
+    """Metadata kinds whose record ids share *kind*'s identity space."""
+    if kind not in _KINDS:
+        raise ValueError("Memory record kind is required")
+    return ("episode",) if kind == "episode" else ("fact", "directive")
+
+
 def record_identity_or_none(kind: str, record_id: Any) -> str | None:
     """The record id for a row, or ``None`` when its identity is NULL or empty.
 
@@ -977,9 +984,27 @@ def _marker_is_trusted(db: sqlite3.Connection) -> bool:
 _KEY_CHARS_SHOWN = 120
 #: How many rows left out for binary data one warning names; it counts the rest.
 _BINARY_ROWS_NAMED = 20
+#: How many adopted lessons one log line names; it counts the rest.
+_ADOPTED_LESSONS_NAMED = 20
 
 
-def _reconcile_row(db: sqlite3.Connection, kind: str, pk: str, row: dict) -> bool:
+class _Adopted:
+    """The live lessons one pass adopts with no history: how many, and the first few keys."""
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.shown: list[str] = []
+
+    def add(self, key: str) -> None:
+        self.count += 1
+        if len(self.shown) < _ADOPTED_LESSONS_NAMED:
+            self.shown.append(repr(key[:_KEY_CHARS_SHOWN]))
+
+
+def _reconcile_row(
+    db: sqlite3.Connection, kind: str, pk: str, row: dict, adopted: _Adopted | None = None
+) -> bool:
+    """Journal *row* when its content changed; *adopted* counts a live lesson seen first."""
     identity = row[pk]
     actual_kind = "directive" if str(row.get("key", "")).startswith("lesson.") else kind
     record_id = record_id_for(actual_kind, identity)
@@ -995,6 +1020,9 @@ def _reconcile_row(db: sqlite3.Connection, kind: str, pk: str, row: dict) -> boo
         else None
     )
     prior = json.loads(last[0]) if last and last[0] else None
+    if not previous and actual_kind == "directive" and not row.get("is_deleted"):
+        if adopted is not None:
+            adopted.add(str(identity))
     sync_record(
         db,
         kind=actual_kind,
@@ -1111,6 +1139,7 @@ def reconcile(db: sqlite3.Connection, *, full: bool = False) -> int:
         skipped = 0
         binary: list[str] = []
         binary_rows = 0
+        adopted = _Adopted()
         for values in rows:
             row = dict(zip(names, values))
             if not isinstance(row[pk], str) or not row[pk]:
@@ -1125,7 +1154,7 @@ def reconcile(db: sqlite3.Connection, *, full: bool = False) -> int:
                 binary_rows += 1
                 if len(binary) < _BINARY_ROWS_NAMED:
                     binary.append(f"{row[pk][:_KEY_CHARS_SHOWN]!r} ({', '.join(columns)})")
-            elif _reconcile_row(db, kind, pk, row):
+            elif _reconcile_row(db, kind, pk, row, adopted):
                 changed += 1
         if skipped:
             logger.warning(
@@ -1133,6 +1162,21 @@ def reconcile(db: sqlite3.Connection, *, full: bool = False) -> int:
                 skipped,
                 relation,
                 "id" if kind == "episode" else "key",
+            )
+        if adopted.count:
+            # A lesson stored by a path that kept no history never ran the write-time
+            # copy check, so a copy of an older lesson can be among these. Keys only;
+            # a WARNING, so a pass run in the reconcile child sends it back too.
+            logger.warning(
+                "Memory reconcile adopted %d lesson(s) that had no history, so the "
+                "write-time copy check never ran on them: %s%s",
+                adopted.count,
+                ", ".join(adopted.shown),
+                (
+                    f"; and {adopted.count - len(adopted.shown)} more"
+                    if adopted.count > len(adopted.shown)
+                    else ""
+                ),
             )
         if binary_rows:
             # Names the row and its columns, never the value.

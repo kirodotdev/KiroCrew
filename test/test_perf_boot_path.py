@@ -279,14 +279,26 @@ class TestDashboardImportIsLeaf:
             "import json, sys\n"
             "import kiro_crew.dashboard.server\n"
             "import kiro_crew.dashboard.chat_folders\n"
+            "boot = set(sys.modules)\n"
+            "from aiohttp import web\n"
+            "from kiro_crew.dashboard.routes import system\n"
+            "from kiro_crew.dashboard.server_runtime import mcp_routes\n"
+            "app = web.Application()\n"
+            "mcp_routes._register_mcp_routes(app)\n"
+            "system.register(app)\n"
+            "paths = {r.resource.canonical for r in app.router.routes() if r.resource}\n"
             "print(json.dumps({\n"
-            "    'mcp_apps': 'kiro_crew.dashboard.handlers.mcp_apps' in sys.modules,\n"
-            "    'backend': 'kiro_crew.mcp_gateway.backend' in sys.modules,\n"
-            "    'service': 'kiro_crew.memory_graph_service' in sys.modules,\n"
-            "    'layout': 'kiro_crew.memory_graph_layout' in sys.modules,\n"
-            "    'numpy': 'numpy' in sys.modules,\n"
-            "    'battery_note': 'kiro_crew.dashboard.low_battery_notice' in sys.modules,\n"
-            "    'battery_reader': 'kiro_crew.platform_compat_battery' in sys.modules,\n"
+            "    'sessions_bound': sorted(p for p in paths if 'desktop-agent-sessions' in p\n"
+            "        or p.endswith('/opened')),\n"
+            "    'sessions_loaded': sorted(m for m in sys.modules\n"
+            "        if 'desktop_agent_sessions' in m or m.endswith('.desktop_sessions')),\n"
+            "    'mcp_apps': 'kiro_crew.dashboard.handlers.mcp_apps' in boot,\n"
+            "    'backend': 'kiro_crew.mcp_gateway.backend' in boot,\n"
+            "    'service': 'kiro_crew.memory_graph_service' in boot,\n"
+            "    'layout': 'kiro_crew.memory_graph_layout' in boot,\n"
+            "    'numpy': 'numpy' in boot,\n"
+            "    'battery_note': 'kiro_crew.dashboard.low_battery_notice' in boot,\n"
+            "    'battery_reader': 'kiro_crew.platform_compat_battery' in boot,\n"
             "}))\n"
         )
         assert result["mcp_apps"] is False, "mcp_apps must load on first request, not at boot"
@@ -297,6 +309,14 @@ class TestDashboardImportIsLeaf:
         assert result["numpy"] is False
         assert result["battery_note"] is False, "the low-battery note must load only once it is on"
         assert result["battery_reader"] is False
+        # Only a desktop agent chat on macOS asks for these, so they load on a first request.
+        assert result["sessions_bound"] == [
+            "/api/computer-use/desktop-agent/opened",
+            "/api/desktop-agent-sessions/find",
+            "/api/desktop-agent-sessions/open",
+            "/api/desktop-agent-sessions/overview",
+        ]
+        assert result["sessions_loaded"] == []
 
     def test_importing_origin_pulls_no_handler_tree(self) -> None:
         result = _probe(

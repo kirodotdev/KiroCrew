@@ -294,11 +294,13 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.also-send-snippets-of-recalled-memories-so-jev-can-drop-the-ones-that-do-not-help': ['jev memory snippets', 'memory recall snippets', 'decision model memories'],
   'developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction': ['jev compaction scoring', 'score compaction', 'decision model compaction'],
   'developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls': ['jev sub-agent model', 'route sub-agents', 'sub-agent task to decision model'],
+  'developer.also-send-what-a-watching-loop-has-found': ['what a watching loop has found', 'watching loop to decision model', 'small model skip a turn', 'wake judge evidence', 'quiet check-ins consent'],
   'developer.bot-messaging': ['bot messaging', 'channels for bots', 'bot channels', 'group chat with bots', 'direct messages with bots'],
   'developer.app-browser-access': ['apps use the browser', 'app browser tabs', 'let apps read the browser'],
   'developer.artifacts-via-crew-api': ['crew api data', 'read pages through the crew api', 'artifact versions via api', 'artifact comments via api', 'owner api reads'],
   'developer.let-installed-apps-chat-with-your-bots': ['installed app crew api', 'apps call the crew api', 'app grant', 'app crew api token', 'apps use v1 api'],
   'developer.app-tools-in-bot-chats': ['app tools for bots', 'apps in bot chats', 'bot app tools'],
+  'developer.ask-kiro-crew': ['desktop agent', 'ask app', 'panel over my apps', 'voice control my mac', 'menu bar ask'],
   'developer.automations-tab': ['all triggers', 'automations', 'what runs on its own', 'loops and monitors', 'heartbeat tasks', 'webhook callbacks'],
   'developer.artifact-deploy': ['deploy an artifact', 'publish artifact', 'host artifact on aws', 'share artifact publicly'],
   'developer.mcp-events': ['mcp events', 'events shim', 'wake bots', 'events poll'],
@@ -385,6 +387,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'general.touch-screen-layout': ['tablet layout', 'touch mode', 'ipad layout', 'bigger tap targets'],
   'display.translucent-panels': ['transparency', 'blur', 'see-through panels', 'frosted glass'],
   'general.use-command-bar': ['cmd k', 'ctrl k', 'command palette', 'quick open'],
+  'general.start-in-focus-mode': ['focus mode by default', 'open in focus mode', 'hide the top bar', 'hide the nav rail', 'distraction free', 'zen mode'],
   'display.zoom-level': ['magnification', 'scale', 'bigger', 'smaller', 'bigger text', 'smaller text', 'accessibility', 'zoom in', 'zoom out'],
 
   // Display: the Bot status mark on avatars.

@@ -55,7 +55,7 @@ SHARED_BINDINGS_CHECKS = (
 #: where the member lives now. A ratchet: a member removed from the class drops its entry,
 #: a member added to the class gets none.
 _MEMBERS: dict[str, tuple[str, object, str, str]] = {
-    "__init__": ("function", False, "2012aef81e70", "acp"),
+    "__init__": ("function", False, "4edb445de5c6", "acp"),
     "_abc_impl": ("data", False, "", ""),
     "_advertised_effort_levels": ("function", False, "93b23ca4342b", "acp_model_effort"),
     "_apply_effort_overlay": ("function", False, "66550c0d40fa", "acp_cli_overlay"),
@@ -151,6 +151,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "last_compaction_transient": ("property", False, "a6632a57e602", "acp"),
     "last_infra_error": ("property", False, "134c3f4bdad2", "acp"),
     "last_steer_monotonic": ("property", False, "59162e39f6f1", "acp"),
+    "listed_model_notice": ("property", False, "bb418bb7ece8", "acp"),
     "loaded_capability_template": ("property", False, "bb418bb7ece8", "acp"),
     "manual_compact_unsupported_backend": ("property", False, "f21e39ec5ffb", "acp"),
     "mate_worker_kit_supported": ("property", False, "a6632a57e602", "acp"),
@@ -172,6 +173,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "mode_pinned_notice": ("property", False, "bb418bb7ece8", "acp"),
     "model_pin_partial": ("property", False, "bb418bb7ece8", "acp"),
     "model_pin_refused": ("property", False, "bb418bb7ece8", "acp"),
+    "model_pin_scoped_out": ("property", False, "bb418bb7ece8", "acp"),
     "native_context_documents": ("property", False, "8cab7a4db01b", "acp"),
     "native_steering": ("property", False, "a6632a57e602", "acp"),
     "new_conversation": ("function", True, "b60c5fea256e", "acp"),
@@ -226,6 +228,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "wait_turn_done": ("function", True, "48da118c69ff", "acp"),
     "watch_agent_turns": ("function", False, "42d751137554", "acp_turns"),
     "withheld_credentials_notice": ("property", False, "bb418bb7ece8", "acp"),
+    "withheld_notice_names_refusal": ("property", False, "a6632a57e602", "acp"),
     "work_scratch_dir": ("property", False, "d921fd8d443d", "acp"),
     "zero_tool_ban_notice": ("property", False, "bb418bb7ece8", "acp"),
 }

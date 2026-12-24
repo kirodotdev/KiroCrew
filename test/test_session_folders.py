@@ -194,10 +194,17 @@ def test_unc_root_is_refused_before_resolution(monkeypatch):
     def must_not_resolve(_raw):
         raise AssertionError("a share path must not be resolved")
 
+    monkeypatch.setattr(session_folders, "os", SimpleNamespace(name="nt", path=os.path))
     monkeypatch.setattr(chat_folders, "_validate_project_dir", must_not_resolve)
     resolved, err = validate_session_folder_root("\\\\server\\share\\sessions")
     assert resolved == ""
     assert err and "local directory" in err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a doubled leading slash names a host on Windows")
+def test_a_local_root_spelled_with_a_doubled_leading_slash_is_accepted(tmp_path):
+    """Off Windows ``//home/x`` is the local ``/home/x`` and names no host."""
+    assert validate_session_folder_root("/" + str(tmp_path)) == (str(tmp_path.resolve()), None)
 
 
 def test_a_root_that_resolves_to_a_share_is_refused(monkeypatch):

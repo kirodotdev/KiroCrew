@@ -55,7 +55,7 @@ from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.dashboard.urls import dashboard_socket_name
 from kiro_crew.platform_compat import IS_LINUX, IS_MACOS, IS_WINDOWS, file_lock, open_lock_file
-from kiro_crew.pod import env_overrides, launchd
+from kiro_crew.pod import detached, env_overrides, launchd
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import windows as win_backend
 from kiro_crew.pod.config import PodConfig
@@ -1005,6 +1005,16 @@ def require_systemd() -> None:
         )
 
 
+def uses_systemd() -> bool:
+    """Whether pods here are ``systemd --user`` units: not launchd, Windows or detached."""
+    return not (IS_MACOS or IS_WINDOWS or detached.selected())
+
+
+def _record_backend() -> ModuleType:
+    """The backend that keeps its own process record: Task Scheduler, or detached."""
+    return win_backend if IS_WINDOWS else detached
+
+
 def require_backend() -> None:
     """Gate on whatever service manager THIS host uses for pods.
 
@@ -1033,6 +1043,9 @@ def require_backend() -> None:
                 f"Task Scheduler did not answer within {exc.timeout}s; run "
                 "`sc.exe query Schedule` to check the Task Scheduler service"
             ) from exc
+        return
+    if detached.selected():
+        detached.require_backend()
         return
 
     require_systemd()
@@ -1069,8 +1082,8 @@ def is_active(cfg: PodConfig, name: str) -> bool:
             # Fail closed as the documented pod error, not a traceback: the
             # probe REFUSES to call a pod absent when launchctl cannot answer.
             raise PodError(str(exc)) from exc
-    if IS_WINDOWS:
-        return win_backend.is_active(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().is_active(cfg, name)
     cp = systemctl("is-active", "--quiet", pod_unit(cfg, name))
     return cp.returncode == 0
 
@@ -1101,8 +1114,8 @@ def main_pid(cfg: PodConfig, name: str) -> int | None:
     """
     if IS_MACOS:
         return launchd.main_pid(cfg, name)
-    if IS_WINDOWS:
-        return win_backend.main_pid(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().main_pid(cfg, name)
     cp = systemctl("show", pod_unit(cfg, name), "-p", "MainPID")
     for ln in cp.stdout.splitlines():
         if ln.startswith("MainPID="):
@@ -1132,8 +1145,8 @@ def unit_state(cfg: PodConfig, name: str) -> tuple[str, int]:
     """
     if IS_MACOS:
         return launchd.unit_state(cfg, name)
-    if IS_WINDOWS:
-        return win_backend.unit_state(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().unit_state(cfg, name)
     cp = systemctl("show", pod_unit(cfg, name), "-p", "ActiveState", "-p", "NRestarts")
     state, restarts = "unknown", 0
     for ln in cp.stdout.splitlines():
@@ -1163,8 +1176,8 @@ def journal_mark(cfg: PodConfig, name: str) -> dict[str, int]:
     """
     if IS_MACOS:
         return launchd.journal_mark(cfg, name)
-    if IS_WINDOWS:
-        return win_backend.journal_mark(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().journal_mark(cfg, name)
     return {JOURNAL_SINCE_USEC: time_ns() // 1000}
 
 
@@ -1181,8 +1194,8 @@ def recent_journal(
     """
     if IS_MACOS:
         return launchd.recent_journal(cfg, name, lines=lines, since=since)
-    if IS_WINDOWS:
-        return win_backend.recent_journal(cfg, name, lines=lines, since=since)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().recent_journal(cfg, name, lines=lines, since=since)
     # journalctl is a sibling of systemctl, not routed through it — gate it too,
     # or this one call still raises a bare FileNotFoundError off-Linux.
     require_systemd()
@@ -1214,8 +1227,8 @@ def active_names(cfg: PodConfig) -> set[str]:
             return launchd.active_names(cfg)
         except launchd.LaunchdError as exc:
             raise PodError(str(exc)) from exc
-    if IS_WINDOWS:
-        return win_backend.active_names(cfg)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().active_names(cfg)
     pat = f"{cfg.unit_prefix}@*.service"
     cp = systemctl("list-units", pat, "--state=active", "--no-legend", "--plain", "--no-pager")
     if cp.returncode != 0:

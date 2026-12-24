@@ -171,11 +171,11 @@ def card_consent(name: str, row: Mapping[str, object], sent: object) -> dict[str
 
     *row* is the row the install resolved, whose ``manifest.permissions`` the card renders;
     *sent* is the request's ``grantsConsent``, which can only narrow what the card lists.
-    The card lists ``pods`` as its one entry when the flag is ``true`` (``trustGrants``),
+    The card lists both ``pods`` entries when the flag is ``true`` (``trustGrants``),
     and each ``api`` entry but one of the app's own namespace written plain
     (``hostApiPaths`` in ``TrustAppModal.tsx``), so an exact ``=`` entry of it is listed.
     """
-    from kiro_crew.apps.pods_grant import GRANT_ENTRY  # noqa: PLC0415
+    from kiro_crew.apps.pods_grant import GRANT_ENTRIES  # noqa: PLC0415
     from kiro_crew.apps.pods_grant import GRANT_FAMILY as PODS  # noqa: PLC0415
 
     manifest = row.get("manifest")
@@ -185,7 +185,7 @@ def card_consent(name: str, row: Mapping[str, object], sent: object) -> dict[str
     own = (f"/apps/{name}", f"/api/apps/{name}")
     api = permissions.get(API)
     listed = {
-        PODS: [GRANT_ENTRY] if permissions.get(PODS) is True else [],
+        PODS: list(GRANT_ENTRIES) if permissions.get(PODS) is True else [],
         API: [
             e.strip()
             for e in (api if isinstance(api, list) else [])

@@ -9,6 +9,7 @@ what is refused, is in ``test_kas_mcp_secret_storage.py``.
 from __future__ import annotations
 
 import gc
+import itertools
 import json
 import logging
 import weakref
@@ -44,11 +45,26 @@ _OTHER_CLIENT_OF = {_TOKENS_KEY: _PATH_CLIENT_KEY, _PATH_TOKENS_KEY: _CLIENT_KEY
 _PAIR_CASES = pytest.mark.parametrize("tokens_key", [_TOKENS_KEY, _PATH_TOKENS_KEY])
 
 
+_CLIENT_KINDS = (".client", ".kiro-path-client")
+_STAMPS = itertools.count(1)
+
+
+def _unstamped(value: str) -> str:
+    """A ``client`` value without the engine's stamp, which it drops on every read."""
+    doc = json.loads(value)
+    doc.pop("created_at", None)
+    return json.dumps(doc)
+
+
 async def _get(server, key):
-    return (await server.answer(kss.METHOD_SECRET_GET, {"key": key})).get("value")
+    value = (await server.answer(kss.METHOD_SECRET_GET, {"key": key})).get("value")
+    return _unstamped(value) if value is not None and key.endswith(_CLIENT_KINDS) else value
 
 
 async def _put(server, key, value):
+    """Store as the engine does: it stamps a client anew, also one it has just read."""
+    if key.endswith(_CLIENT_KINDS):
+        value = json.dumps({**json.loads(value), "created_at": next(_STAMPS)})
     assert await server.answer(kss.METHOD_SECRET_STORE, {"key": key, "value": value}) == {}
 
 
@@ -68,7 +84,8 @@ async def _signed_in(tmp_path, client_id, refresh, tokens_key=_TOKENS_KEY):
 def _vault(tmp_path) -> dict[str, str]:
     """What the vault file holds, whatever a read would answer."""
     vault = kss.McpGrantStore(tmp_path)._vault
-    return {name: vault.get(name).reveal() for name in vault.list_names()}
+    saved = {name: vault.get(name).reveal() for name in vault.list_names()}
+    return {n: _unstamped(v) if n.endswith(_CLIENT_KINDS) else v for n, v in saved.items()}
 
 
 def _plant(tmp_path, **entries) -> None:
@@ -608,7 +625,7 @@ async def test_a_second_kept_apart_write_leaves_a_newer_sign_in(tmp_path, tokens
     tokens = {} if cleared else {tokens_key: _sign_in("R2")}
     assert _vault(tmp_path) == {client_key: _registration("new"), **tokens}
     # The engine goes on with the client of the saved sign-in, not the later one.
-    assert engine._held[client_key] == _registration("new")
+    assert _unstamped(engine._held[client_key]) == _registration("new")
     if not cleared:
         assert await _get(engine, tokens_key) == _sign_in("R2")
         assert await _get(engine, client_key) == _registration("new")
@@ -724,18 +741,83 @@ async def test_a_clear_after_a_refresh_with_another_client_is_skipped(tmp_path, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("read_client", [True, False])
-async def test_dead_tokens_are_cleared_by_the_engine_that_read_them(tmp_path, read_client):
-    """An engine reads the tokens before the client, so it may hold no client yet."""
+@pytest.mark.parametrize("client", ["not read", "read", "read and stored again"])
+async def test_dead_tokens_are_cleared_by_the_engine_that_read_them(tmp_path, caplog, client):
+    """An engine reads the tokens before the client, so it may hold no client yet.
+
+    Before a refresh it stores the client it read once more, with a new stamp.
+    """
+    caplog.set_level(logging.INFO, logger=kss.logger.name)
     await _signed_in(tmp_path, "C1", "R1")
     engine = _server(tmp_path)
     await _get(engine, _TOKENS_KEY)
-    if read_client:
-        await _get(engine, _CLIENT_KEY)
+    if client != "not read":
+        saved = await _get(engine, _CLIENT_KEY)
+        if client != "read":
+            await _put(engine, _CLIENT_KEY, saved)
     await _drop(engine, _TOKENS_KEY)
     assert _TOKENS_KEY not in _vault(tmp_path)
+    assert (
+        f"MCP sign-in for server {_HASH[:12]}: cleared: it was the entry this engine last read"
+        " or saved" in caplog.messages
+    )
     # The client left behind is nobody's.
     assert await _get(_server(tmp_path), _CLIENT_KEY) is None
+
+
+@pytest.mark.asyncio
+@_PAIR_CASES
+async def test_storing_the_saved_client_again_writes_nothing(tmp_path, tokens_key):
+    """Its new stamp is no change, and a new revision would fail other engines' deletes."""
+    client_key = _CLIENT_OF[tokens_key]
+    await _signed_in(tmp_path, "C1", "R1", tokens_key)
+    store, engine = kss.McpGrantStore(tmp_path), _server(tmp_path)
+    saved = store.get(client_key)
+    await _put(engine, client_key, await _get(engine, client_key))
+    assert store.get(client_key) == saved
+    # The engine's own delete still finds the entry it read.
+    await _drop(engine, tokens_key)
+    await _drop(engine, client_key)
+    assert _vault(tmp_path) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_client_is_given_up_on_the_loop_and_not_by_a_failed_delete(tmp_path, monkeypatch):
+    """The delete is decided on a worker thread while the loop may read the same record."""
+    await _signed_in(tmp_path, "C1", "R1")
+    engine = _server(tmp_path)
+    await _get(engine, _CLIENT_KEY)
+    change = engine._store._change_sync
+
+    def change_then_fail(decide):
+        change(decide)
+        assert engine._given_up == set()
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(engine._store, "_change_sync", change_then_fail)
+        with pytest.raises(kss.SecretStorageRefused):
+            await _drop(engine, _CLIENT_KEY)
+    assert await _get(engine, _CLIENT_KEY) == _registration("C1")
+    await _drop(engine, _CLIENT_KEY)
+    assert await _get(engine, _CLIENT_KEY) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["before", "after"])
+async def test_a_client_given_up_stays_given_up_when_another_engine_stores_it_again(
+    tmp_path, stored
+):
+    await _signed_in(tmp_path, "C1", "R1")
+    engine, other = _server(tmp_path), _server(tmp_path)
+    await _get(engine, _CLIENT_KEY)
+    if stored == "after":
+        await _drop(engine, _CLIENT_KEY)
+    await _put(other, _CLIENT_KEY, await _get(other, _CLIENT_KEY))
+    if stored == "before":
+        await _drop(engine, _CLIENT_KEY)
+    assert await _get(engine, _CLIENT_KEY) is None
+    assert await _get(_server(tmp_path), _CLIENT_KEY) == _registration("C1")
 
 
 @pytest.mark.asyncio

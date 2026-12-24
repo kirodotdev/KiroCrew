@@ -114,7 +114,7 @@ class TestRuntimeProvisionsRequirements:
         """Order: declared type, node/shell suffix, dotted name, then the shebang.
 
         The shebang is read as ``backend._is_shell_entry`` reads it; an absent
-        extensionless entry is Python. The exec bit is pinned by the cross-pin below.
+        extensionless entry is Python. The exec bit plays no part.
         """
         (tmp_path / "bin").mkdir()
         launcher = tmp_path / "bin" / "launch"
@@ -123,6 +123,9 @@ class TestRuntimeProvisionsRequirements:
         tool = tmp_path / "bin" / "tool"
         tool.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
         tool.chmod(0o755)
+        quiet = tmp_path / "bin" / "quiet"
+        quiet.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        quiet.chmod(0o644)
         cases = [
             ({"entryPoint": "server.py"}, True),
             ({"entryPoint": "backend/app.py"}, True),
@@ -132,6 +135,9 @@ class TestRuntimeProvisionsRequirements:
             ({"entryPoint": "run.sh"}, False),
             ({"entryPoint": "server.js"}, False),
             ({"entryPoint": "bin/launch"}, False),
+            ({"entryPoint": "bin/quiet"}, False),
+            ({"entryPoint": "bin/quiet", "type": "python"}, True),
+            ({"entryPoint": "bin/quiet", "type": "asgi"}, True),
             ({"entryPoint": "bin/tool"}, True),
             ({"entryPoint": "bin/absent"}, True),
         ]
@@ -140,6 +146,21 @@ class TestRuntimeProvisionsRequirements:
                 spawn_launches_entry_point_as_python(_manifest(backend=backend_cfg), tmp_path)
                 is expected
             ), backend_cfg
+
+    def test_an_entry_the_spawn_refuses_is_never_opened(self, tmp_path, monkeypatch):
+        """A FIFO with no writer would block the open, so a non-regular entry is
+        judged by name. A directory stands in for it: the refusal is the same."""
+        (tmp_path / "serve").mkdir()
+        opened: list[object] = []
+
+        def record_open(path, *args, **kwargs):
+            opened.append(path)
+            raise OSError("opened")
+
+        monkeypatch.setattr(manifest_mod, "open", record_open, raising=False)
+        manifest = _manifest(backend={"entryPoint": "serve"})
+        assert spawn_launches_entry_point_as_python(manifest, tmp_path) is True
+        assert opened == []
 
     def test_the_python_launch_predicate_agrees_with_the_spawns_shell_test(self, tmp_path):
         """Cross-pin: for every entry the spawn would run, the predicate says

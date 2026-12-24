@@ -1979,11 +1979,12 @@ prints at once. Doctor and these verbs name the one AWS CLI install guide
 | `GET /api/cloud/launch` | List launch jobs, in progress and finished. |
 | `POST /api/cloud/launch` | Start a launch job; returns the job immediately. `409` when one is already in flight. Body `{provider_id?, profile, region, size_key, subnet_id?, instance_type?, login_target?, skip_signin?, confirm_recipient?}`; `skip_signin: true` launches without the Kiro sign-in (the step is skipped and no login starts on the box), and a non-boolean answers `400 invalid_body`; `provider_id` defaults to `aws_ec2`, and an id the seam does not list or cannot back answers `400 unknown_provisioner` before any job file exists. `instance_type` (built-in EC2 lane only) launches that type instead of the `size_key` tier and is refused with 400 `invalid_instance_type` unless the Region offers it for a Crew host. The check reads AWS, so it runs after the provisioner's POSIX gate: on a Windows gateway a body naming a type answers `400 posix_host_required` with no AWS read, as one without a type does. `subnet_id` pins a built-in EC2 launch to that subnet; an invalid one, one sent with any other provisioner, or one the launch's own subnet check refuses (run before any job file exists), answers `400 invalid_subnet`, and any other AWS failure of that check answers `502 aws_call_failed`. The job carries `provider_id` and `subnet_id`, and its step labels are the provisioner's. |
 | `GET /api/cloud/launch/{id}` | Poll one job: per-step state plus the device-code prompt while signing in. |
-| `DELETE /api/cloud/launch/{id}` | Remove a failed launch that left nothing behind (`left_nothing`: no instance, never registered, and provisioning never started or its rollback confirmed the delete, `rolled_back: true`); the launch card calls it when the person closes that card. `409 launch_job_kept` for any other job, whose record may name a billing machine or a registered crew; the card is then only hidden in that browser. `404` for an unknown job. Not POSIX-gated: it removes one local file (`dashboard/handlers_cloud_launch_close.py`). |
+| `DELETE /api/cloud/launch/{id}` | Remove a failed launch that left nothing behind (`left_nothing`: no instance, never registered, and provisioning never started or its rollback confirmed the delete, `rolled_back: true`); the launch card calls it when the person closes that card. `409 launch_job_kept` for any other job, whose record may name a billing machine or a registered crew, and for a launch an app made, whose record the app reads until the sweep retires it; the card is then only hidden in that browser. `404` for an unknown job. Not POSIX-gated: it removes one local file (`dashboard/handlers_cloud_launch_close.py`). |
+| `POST /api/cloud/launch/{id}/forget` | Forget an app's host whose removal kept failing, once `hosts_sdk.forget_allowed_at` has passed; `409 launch_job_kept` with `forget_allowed_at` before that, `404` for an unknown job. Owner only: an app's page may declare it, and an app token is refused `403 cloud_owner_only` ([cloud.md](cloud.md#hosts-an-app-launches)). |
 | `GET /api/cloud/launch/{id}/task` | The current ECS state of the container task a finished Fargate launch recorded: one `describe-tasks` for that ARN, answered as `{job_id, task_arn, read_at, task}` where `task` is the sighting (cluster, task id, `last_status`, `desired_status`, `started_at`, `stopped_at`, `stopped_reason`) or `null` when ECS does not list the ARN, and `read_at` is when this read happened. Read-only and owner-only; POSIX-gated like every route here that runs the AWS CLI. Refusals name their cause: `launch_job_not_found` (404), `launch_task_not_recorded` and `unknown_provisioner` (400), `provisioner_cannot_describe` (400, a lane without this read, by capability rather than by id), `aws_call_failed` (502). |
 | `POST /api/cloud/launch/{id}/cancel` | Request cancellation; honored between steps and inside the sign-in wait. A cancel during provisioning is acted on when the provision step returns; the EC2 engine ends its deploy within about a second of the cancel (a launch resumed after a restart still waits for its stack), and the stack it created is rolled back. It also stops the remote `kiro-cli login` **before** that rollback and regardless of whether the rollback confirms: teardown can end in `DELETE_FAILED`, and an instance that survives with a login still polling would sign the crew in minutes after the owner cancelled. Stopping the login is deliberately not a `logout` — the box may hold an older session the cancelled attempt never touched. The job is saved `cancelled` at once with the provision step `active` and "Removing <tag>…" until the delete confirms, then `done` with "Removed <tag> after cancellation.", or `failed` with the error on the job; the dashboard keeps polling a cancelled job while that step is active. The cancel is written to the job file before the `200`, so a gateway restart before the worker acts on it still rolls the stack back (the `launch_job.py` row of [cloud.md](cloud.md)). |
-| `POST /api/cloud/launch/{id}/signin` | Acknowledge the device-code prompt (`409` when none is pending). |
-| `POST /api/cloud/launch/{id}/signin/restart` | Re-run **only** the sign-in step on a crew that already exists, for a launch that finished unsigned: a fresh device code, run with the job's stored `login_target` so a company-SSO crew is not retried through a Builder ID prompt. Owner-only; never re-provisions. `400` when the job never created a crew, `409` while a launch or sign-in is already running on the same instance, or while a launch has not created its instance yet; a job on another crew's instance does not block it. The RUNNING transition is persisted under the launch lock that admitted the request, so a second restart arriving in that window cannot pass the same check. That lock is one for every crew and covers only the check and the claim, not the remote login, so two restarts on one crew still serialize. |
+| `POST /api/cloud/launch/{id}/signin` | Acknowledge the device-code prompt (`409` when none is pending; `409 launch_crew_removed`, with no code, when its host was removed or asked to go). |
+| `POST /api/cloud/launch/{id}/signin/restart` | Re-run **only** the sign-in step on a crew that already exists, for a launch that finished unsigned: a fresh device code, run with the job's stored `login_target` so a company-SSO crew is not retried through a Builder ID prompt. Owner-only; never re-provisions. `400` when the job never created a crew, `409 launch_crew_removed` when its host was removed or asked to go, `409` while a launch or sign-in is already running on the same instance, or while a launch has not created its instance yet; a job on another crew's instance does not block it. The RUNNING transition is persisted under the launch lock that admitted the request, so a second restart arriving in that window cannot pass the same check. That lock is one for every crew and covers only the check and the claim, not the remote login, so two restarts on one crew still serialize. |
 | `POST /api/cloud/launch/{id}/signin/skip` | Go on to Connect without the Kiro sign-in while a launch is signing in (`202`, the job). It sets the running worker's skip event: the worker stops the remote `kiro-cli login` the way a cancel does (so a later approval of a shown code cannot sign the crew in), marks the sign-in step skipped with `signin_skipped: true`, and registers the crew. A skipped crew is not badged **Needs sign-in**, gets no sign-in box and is not probed; the card's sign-in step reads "Skipped." and the card carries the one line that says it can sign in later in its own Settings → Kiro Account. The crew row is decided by the instance's newest launch only, so an older unsigned launch on a reused stack cannot put its code back on the row. `404` for an unknown job; `409 signin_skip_unavailable` once the worker closes skip acceptance at the end of the sign-in step (before Connect), the launch is over, or no worker in this process runs it. The skip is written to the job file before the `202`, so a gateway restart before the worker acts on it still skips the sign-in; a code already showing then cannot be stopped, and the step says so. `kirocrew cloud launch --no-login` is the CLI's form. |
 | `POST /api/cloud/{tag}/stop` | Stop the instance behind a stack tag. On success the crew's Instances row (every row whose `ssm_target` is the instance EC2 acted on) gets `cloud_stopped`, and its tunnel is torn down under the manager lock (`handlers_cloud_paused.py`), so the panel row (`RemoteCrewPanelCrewRow.tsx`) shows it as Stopped with Start as its button, `selectAutoConnectTargets` skips it, and no connect path dials it. When a row cannot be saved, the answer is `500` with `code: cloud_state_not_saved` and `action_completed: true`: the AWS action happened, and pressing the button again retries the save. |
 | `POST /api/cloud/{tag}/start` | Start it again, and clear every matching row's `cloud_stopped`; a save failure answers like Stop. |
@@ -2020,7 +2021,8 @@ lines of at most 400 characters, the truncation marker included). The job's erro
 of the install step that stopped. The failed launch card shows it behind
 **Show log** / **Hide log**, drops the "runs on the gateway" line, and can be
 closed: closing a `left_nothing` job deletes its record (`DELETE
-/api/cloud/launch/{id}`), any other failed job is hidden in that browser only. Closing
+/api/cloud/launch/{id}`), any other failed job, and one an app launched, is hidden in
+that browser only. An app's host that was removed or asked to go gets no card. Closing
 a failed card records its `created_at` in this browser (`mc-cloud-launch-closed-before`),
 and no finished launch from then or before gets the card back, so an older one does
 not take its place. The card stays when the person leaves the page, and the next
@@ -2462,7 +2464,9 @@ Two rules keep the two halves paired:
   a cron script from a previous install) know only that path.
   The order and the error handling are both load-bearing. `_write_secret_file`
   raises `OSError` on any failure -- a Windows DACL apply that cannot resolve the
-  invoking SID is one -- and `start_dashboard` answers an `OSError` from
+  invoking SID is one, a Windows program that keeps the file open without write
+  sharing past the bounded retry (`atomic_write.retry_read_sharing_window`, about
+  half a second) is another -- and `start_dashboard` answers an `OSError` from
   publication by tearing the runner down, so the port-keyed credential a booting
   pod waits on is written before anything that could abort. The address-keyed
   write is therefore CONTAINED: it logs the file NAME and continues, because its
@@ -3039,7 +3043,7 @@ versions is what lets a v2 instance still receive a copy from a v1 one.
 |---|---|
 | `POST /api/instances/{id}/send-session` | Sending side. Body `{"slot": "<local slot key>"}`. Bundles the local session and delivers it over that instance's open tunnel. |
 | `GET /api/chat/slots/{slot}/export` | Sending side, file hop. Streams the SAME bundle as a gzipped download instead of over a tunnel — see §14.7. `?format=md` streams it as a human-readable Markdown transcript instead; see §14.7a. |
-| `POST /api/chat/slots/import` | Receiving side, for BOTH arrival routes. Accepts a bundle — gzipped or plain JSON, sniffed from its own bytes — and materialises a new slot. Answers `{ok, key, title, messages, resume_mode, folder_id}`; `folder_id` is the arrival folder in THIS instance's own tree (`""` when unfiled), so the client can open its path. See §14.5a. |
+| `POST /api/chat/slots/import` | Receiving side, for BOTH arrival routes. Accepts a bundle — gzipped or plain JSON, sniffed from its own bytes — and materialises a new slot. Answers `{ok, key, title, messages, resume_mode, folder_id}`; `folder_id` is the arrival folder in THIS instance's own tree (`""` when unfiled), so the client can open its path. An optional `import_key` in the bundle makes a retry answer the session the key already made, with `existing: true`; see §14.5a. |
 
 `send-session` goes through the same `_guard()` as every other route in §6
 (owner-only, never Slack, feature-gated, SEL-audited by `_audit` as `instances_<operation>` with
@@ -3110,7 +3114,39 @@ re-reads, so:
 session can arrive — a peer's `send_session_bundle` pushing over the tunnel, and
 a person importing an exported file from `ImportSessionItem`. So everything
 that must hold for "a session arrived here" is written in `api_chat_slot_import`
-and nowhere else. Two rules live there.
+and nowhere else. Three rules live there.
+
+**An import key makes a retry find the session it already made.** A caller that
+may resend an import it never heard back from sends `import_key` in the bundle
+(1-128 characters of `A-Z a-z 0-9 : _ -`; a present field that is not one, `null`
+included, is `400 transfer_bad_import_key`). The key is a bundle field and not an
+`Idempotency-Key` header because that header is `crew_api_idempotency`'s contract,
+which replays a first answer and refuses a different body; this key answers with a
+session and lets a deleted one import again. The first import of a key answers
+`existing: false`; one that comes back with a key whose session is still here
+creates nothing and answers `200 {ok: true, key, resume_mode, existing: true, ...}`
+with that session, whatever bundle it carries. Imports of one key run one at a
+time, so two concurrent ones make one session. The record of which session a key
+made (`dashboard/session_import_keys.py`, the `session-import-keys` kind under
+`member-records/`, one file named by the SHA-256 of the caller's app scope and the
+key, never the key) is written, and its directory and that directory's parent
+synced, before the transcript, and
+taken back only when the import is cancelled (under the key's lock); any other
+failure leaves it naming a transcript that is not there, which reads as gone, so a crash between them leaves a record naming
+no session, never a session with no record. A record is kept 30 days from its
+write (`TTL_SECS`): an older one reads as none, and a sweep at most hourly, started
+when a keyed import releases its key, removes expired files (an unreadable one by
+its modification time), each re-read under that key's lock so a record an import
+has just replaced is kept. Whether the session is still here is read off its transcript's
+`created_at`: a session the person deleted, or one that never landed, lets the key
+import again (`existing: false`), and so does a transcript holding only the
+import's frozen-prefix line (the gateway stopped before the full save); a closed
+one still answers; an unreadable transcript or record is
+`503 transfer_import_key_unverifiable` rather than a second session. A cancelled
+import keeps the key locked until its record write finishes and is taken back. The
+slot-cap check runs after the key lookup, because a repeat's answer may be a
+session that already holds the last slot. With no key the route answers as it
+always did, with no `existing` field.
 
 **The body is gzip or plain JSON, decided by its own first two bytes.** Not by
 `Content-Type`: `GET .../export` answers `application/gzip`, a browser uploading

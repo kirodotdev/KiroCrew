@@ -14,6 +14,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
+from stray_line_helpers import too_deep_to_decode
 
 from kiro_crew import platform_compat
 from kiro_crew.cron import (
@@ -355,9 +356,8 @@ class TestCronService:
         """Same guarantee for the ``RecursionError`` corruption class."""
         path = tmp_path / _CRONS_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
-        depth = 50_000
         head = json.dumps({"version": 2, "jobs": [self._keeper_record()]})[:-1]
-        path.write_bytes((head + ',"deep":' + "[" * depth + "]" * depth + "}").encode("utf-8"))
+        path.write_bytes((head + ',"deep":' + too_deep_to_decode() + "}").encode("utf-8"))
         before = path.read_bytes()
 
         with caplog.at_level(logging.WARNING):

@@ -35,9 +35,18 @@ comment. Put rationale in `> ` lines; other prose is for humans only.
 3. **Record dispositions.** For each fixed/rebutted GPT finding, post one comment
    beginning `<!-- ai-review-disposition target=gpt head=<prior-reviewed-sha> -->`.
    The `head=` scopes the ruling to the commit it judged, not the new fix SHA.
-   Name its exact printed `span=<id>` on the marker or a `- **...**` title bullet,
-   never in quoted evidence. Include outcome and rationale in `> ` lines, the outcome
-   first (`> fixed in <sha>: ...`, `> Rebutted: ...`): `--rounds` reads only that line.
+   Name its exact printed `span=<id>` on the `- **...**` title bullet or after the
+   marker's closing `-->`, never inside `<!-- ... -->` (the marker must close right
+   after `head=`, or the comment is malformed) and never in quoted evidence.
+   Include outcome and rationale in `> ` lines, the outcome first
+   (`> fixed in <sha>: ...`, `> Rebutted: ...`): `--rounds` reads only that line.
+
+   ```text
+   <!-- ai-review-disposition target=gpt head=<prior-reviewed-sha> -->
+   - **<finding title>** span=<id>
+   > fixed in <sha>: <what changed>
+   ```
+
    **One comment covers exactly one lane, and one rationale covers exactly one finding.**
    Design, UX and First Principles use their own `target=` and one comment per item.
 

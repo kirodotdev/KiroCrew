@@ -141,6 +141,10 @@ class Backend:
     stdout: asyncio.StreamReader
     created_at: float
     last_used_at: float
+    # When a stub last attached; 0 until one does, so a prewarmed backend never
+    # outranks a build a chat reached. The idle sweep keeps only a kept-alive
+    # server's most recently attached build (``evict_idle``).
+    last_attached_at: float = 0.0
     supports_caller_identity: bool = False
     # The backend advertised ``mcp_shared.INFLIGHT_CAPABILITY_KEY``: it sends
     # ``notifications/kirocrew/inflight`` for its parked calls, so the wedge
@@ -933,6 +937,10 @@ async def spawn_backend(
     backend._stderr_tail = stderr_tail
     backend.start_id = start_id
     backend.temp_dir = backend_tmp
+    # Imported here so the facade's star-import surface stays as it was.
+    from kiro_crew.mcp_gateway.backend_caller_scope import note_saved_profile
+
+    note_saved_profile(backend, [command, *args])
     if backend_tmp is not None:
         # Liveness anchor for the daemon-boot sweep: a SIGKILL'd daemon can
         # leave this backend running (start_new_session), and the next boot

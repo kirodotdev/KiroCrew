@@ -748,37 +748,24 @@ def test_build_desktop_routes_only_the_x64_leg_through_the_shared_policy() -> No
     assert release["jobs"]["build-desktop"]["runs-on"] == "${{ matrix.os }}"
 
 
-def test_both_ci_label_matrix_lanes_route_each_leg_to_its_own_group() -> None:
-    """`backend-test-ipv6` and `new-test-stability` share ONE off-fleet routing string.
+def test_new_test_stability_routes_each_leg_to_its_own_group() -> None:
+    """Behind the fleet, each leg reaches its own larger-runner group by LABEL.
 
-    Both reach the larger-runner groups by LABEL inside a `github.repository`
-    conditional, so a fork degrades to hosted instead of queueing until the 24-hour
-    cancel. The trailing `|| matrix.os` makes a dropped arm quiet. `backend-test-ipv6`
-    needs an IPv6 stack the fleet's containers lack, so that string is its whole
-    route; `new-test-stability` has the fleet in front of it.
+    The label sits inside a `github.repository` conditional, so a fork degrades to
+    hosted instead of queueing until the 24-hour cancel. The trailing `|| matrix.os`
+    makes a dropped arm quiet.
     """
     workflow = yaml.safe_load((_WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
-    for job_name, expected, rendered in (
-        (
-            "backend-test-ipv6",
-            f"${{{{ {_OFF_FLEET_MATRIX} }}}}",
-            "Backend Tests (IPv6, ${{ matrix.os }})",
-        ),
-        (
-            "new-test-stability",
-            _CANONICAL_NEW_TEST_STABILITY_EXPR,
-            "New-test stability (${{ matrix.os }})",
-        ),
-    ):
-        job = workflow["jobs"][job_name]
-        assert job["runs-on"] == expected, job_name
-        # `matrix.os` itself must stay the hosted image names: the rendered
-        # check name interpolates it, so changing a value renames the context
-        # branch protection and the readiness poll look for.
-        matrix = job["strategy"]["matrix"]
-        legs = matrix["os"] if "os" in matrix else [e["os"] for e in matrix["include"]]
-        assert legs == ["ubuntu-latest", "windows-latest"], job_name
-        assert job["name"] == rendered, job_name
+    job = workflow["jobs"]["new-test-stability"]
+    assert job["runs-on"] == _CANONICAL_NEW_TEST_STABILITY_EXPR
+    # `matrix.os` itself must stay the hosted image names: the rendered
+    # check name interpolates it, so changing a value renames the context
+    # branch protection and the readiness poll look for.
+    assert [leg["os"] for leg in job["strategy"]["matrix"]["include"]] == [
+        "ubuntu-latest",
+        "windows-latest",
+    ]
+    assert job["name"] == "New-test stability (${{ matrix.os }})"
 
 
 def test_merge_queue_readiness_budget_covers_ci_critical_path() -> None:

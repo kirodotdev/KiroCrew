@@ -30,7 +30,7 @@ import os
 import stat
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import BinaryIO
 
@@ -70,11 +70,20 @@ def _kept_root() -> Path:
     return config_dir() / "logs" / "exited-runtimes"
 
 
-def _newest(root: Path, *, with_empty: bool = False) -> list[tuple[float, str, Path]]:
+def _pid_of(name: str) -> int | None:
+    """The pid a folder name ends in (``-<pid>``); None for a name without one."""
+    owner = name.rpartition("-")[2]
+    return int(owner) if owner.isascii() and owner.isdigit() else None
+
+
+def _newest(
+    root: Path, *, with_empty: bool = False, pids: Collection[int] | None = None
+) -> list[tuple[float, str, Path]]:
     """Each folder of *root* holding a non-empty ``mcp.log``, newest log first.
 
     With *with_empty* an empty ``mcp.log`` counts too: the engine writes one at its
-    start and fills it only after a session starts.
+    start and fills it only after a session starts. With *pids* only the folders named
+    for one of them are looked at, so the rest cost no file access.
 
     The root and each folder must pass ``diagnostics._usable_dir`` and each log
     ``diagnostics._usable_log``, so a linked (symlink or junction) root, folder or log
@@ -92,6 +101,8 @@ def _newest(root: Path, *, with_empty: bool = False) -> list[tuple[float, str, P
         return []
     found: list[tuple[float, str, Path]] = []
     for child in children:
+        if pids is not None and _pid_of(child.name) not in pids:
+            continue
         try:
             log = child / "mcp.log"
             if _usable_dir(child) and _usable_log(log) and (with_empty or log.stat().st_size):
@@ -136,21 +147,26 @@ def hold(
     nothing) and the pid's start id, read after the listing, is the one recorded: each pid's
     newest, none of a pid *held* holds, even while empty, past the live reader's
     sensitive-path check, link guards and checked open. Event-loop callers: :func:`off_loop`.
+
+    Every runtime's passes wait here for one lock, each on a thread of the shared pool, so
+    only what may be opened is read: no other runtime's folder, and no start id of a
+    process without a folder to take.
     """
     from kiro_crew.diagnostics import _open_log_checked, is_sensitive_path
 
     since = 0.0 if spawned_at is None else spawned_at - MTIME_SLACK_SECS
     with _KEEP_LOCK:
-        found = _newest(_root(), with_empty=True)
-        # After the listing, so no folder listed is a later holder's of the number.
-        live = {pid: platform_compat.get_process_start_id(pid) for pid in ids}
         # The newest folder of each pid: a process writes one, so the holds stay one per pid.
-        owners = {name.rpartition("-")[2] for name in held}
-        for mtime, name, log in found:
-            owner = name.rpartition("-")[2]
-            if mtime < since or owner in owners or not owner.isascii() or not owner.isdigit():
+        taken = {_pid_of(name) for name in held}
+        wanted = {pid for pid, start in ids.items() if start is not None and pid not in taken}
+        if not wanted:
+            return
+        for mtime, name, log in _newest(_root(), with_empty=True, pids=wanted):
+            pid = _pid_of(name)
+            if mtime < since or pid is None or pid not in wanted:
                 continue
-            if ids.get(pid := int(owner)) is None or live[pid] != ids[pid]:
+            # After the listing, so no folder listed is a later holder's of the number.
+            if platform_compat.get_process_start_id(pid) != ids[pid]:
                 continue
             try:
                 # The live reader's check, applied as it applies it: a log it refuses is never held.
@@ -163,7 +179,7 @@ def hold(
                 # refusal when the root exited), or by a runtime that reaches no exit path, closes
                 # when collected.
                 held[name] = os.fdopen(fd, "rb")
-                owners.add(owner)
+                wanted.discard(pid)
 
 
 def keep_exited(held: dict[str, BinaryIO]) -> None:

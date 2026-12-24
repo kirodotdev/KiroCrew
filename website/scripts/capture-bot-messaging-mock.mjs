@@ -72,7 +72,8 @@ async function newPage({ panelW } = {}) {
   await page.goto(`${BASE}/capture/members-page.html?theme=dark&route=${encodeURIComponent('/members?member=radar')}`)
   await page.waitForSelector('[data-capture-root]')
   await page.getByTestId('member-main-column').waitFor()
-  await page.getByText('What did you triage tonight?').waitFor()
+  // With the preview on, radar's page shows its home channel, not its chat.
+  await page.getByTestId('bot-home-stream').waitFor()
   await page.waitForTimeout(800)
   return page
 }

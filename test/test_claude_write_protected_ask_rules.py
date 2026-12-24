@@ -22,6 +22,8 @@ import json
 import logging
 import ntpath
 import os
+import threading
+from pathlib import Path
 
 import pytest
 from acp_seed_provenance_helpers import _empty_claude_settings_tiers  # noqa: F401
@@ -32,12 +34,14 @@ from acp_seed_provenance_helpers import _client, _seed, _settings
 from kiro_crew import model_registry as mr
 from kiro_crew import project_mcp_files, security
 from kiro_crew.acp import client as client_mod
-from kiro_crew.acp import client_claude_seed, client_claude_session
+from kiro_crew.acp import client_claude_file_asks, client_claude_seed, client_claude_session
+from kiro_crew.acp.claude_aux_settings import _without_resaved_seed_asks
 from kiro_crew.acp.client_claude_file_asks import (
     _GITIGNORE_PATTERN_CHARS,
     _claude_write_ask_rules,
 )
 from kiro_crew.agent_sdk import native_allow_stores
+from kiro_crew.agent_sdk.claude_project_settings_gate import project_settings_hold
 
 _SCHEDULER_TOOLS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
 #: The shell, file-write and web-fetch asks every session that did not request
@@ -323,6 +327,203 @@ class TestWriteProtectedAskRules:
         # The pre-prompt re-read reads the sibling's seed the same way, so it does
         # not stop the session for the rules the budget left out.
         asyncio.run(sibling._verify_claude_project_denies_unchanged())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the home folder is a symlink, POSIX only")
+class TestHomeFolderWithTwoSpellings:
+    """A symlinked home names every row twice; the repeats go before any set does."""
+
+    @pytest.fixture
+    def asks(self, tmp_path, _floor_monkeypatch):
+        """``(written, resolved)`` asks of each set, the seed listing them in turn."""
+        resolved = (tmp_path / "data").resolve() / "home"
+        resolved.mkdir(parents=True)
+        written = tmp_path.resolve() / "home"
+        written.symlink_to(resolved)
+        _floor_monkeypatch.setattr(Path, "home", lambda: written)
+        homes = (written, resolved)
+        for name, rows in (
+            ("credential_rule_targets", (".aws", ".ssh")),
+            ("write_protected_home_targets", (".kiro/agents", ".codex")),
+        ):
+            targets = tuple(f"{home}/{row}" for home in homes for row in rows)
+            _floor_monkeypatch.setattr(client_mod, name, lambda t=targets: t, raising=False)
+
+        def rules(tool, home, rows):
+            return [f"{tool}(/{home}/{row}{end})" for row in rows for end in ("", "/**")]
+
+        credential = [
+            [r for tool in ("Read", "Edit") for r in rules(tool, home, (".aws", ".ssh"))]
+            for home in homes
+        ]
+        write = [rules("Edit", home, (".kiro/agents", ".codex")) for home in homes]
+        return credential, write
+
+    @pytest.fixture(params=["declined", "excluded"])
+    def session(self, request, tmp_path):
+        build = {"declined": _declined, "excluded": _excluded}[request.param]
+        return lambda: build(tmp_path / "work")
+
+    def _own(self, session, caplog):
+        client = session()
+        with caplog.at_level(logging.WARNING):
+            _seeded(client)
+            ask = _envelope_ask(client)
+        return {rule for rule in ask if rule not in (*_CREW_ASKS, "Bash(git push:*)")}
+
+    def test_settings_that_fit_keep_both_spellings(self, asks, session, caplog):
+        (cred, cred_again), (write, write_again) = asks
+
+        assert self._own(session, caplog) == {
+            *cred,
+            *cred_again,
+            *write,
+            *write_again,
+            *_PROJECT_WRITE_ASKS,
+        }
+
+    @pytest.mark.parametrize("kept", ["write", "write-dropped", "both", "credential", "none"])
+    def test_a_set_loses_its_repeats_before_it_goes(self, asks, session, monkeypatch, caplog, kept):
+        (cred, cred_again), (write, write_again) = asks
+        # What each form carries, in the order they are tried.
+        forms = {
+            "write": [*cred, *cred_again, *write, *_PROJECT_WRITE_ASKS],
+            "write-dropped": [*cred, *cred_again],
+            "both": [*cred, *write, *_PROJECT_WRITE_ASKS],
+            "credential": cred,
+            "none": [],
+        }
+        # Only the form under test fits, so the order is the code's, not the sizes'.
+        tried = []
+
+        def fits(settings):
+            asked = settings["permissions"]["ask"]
+            own = {r for r in asked if r not in (*_CREW_ASKS, "Bash(git push:*)")}
+            tried.append(own)
+            return own == set(forms[kept])
+
+        monkeypatch.setattr(client_claude_session, "_fits_credential_ask_argv_budget", fits)
+
+        assert self._own(session, caplog) == set(forms[kept])
+        order = [set(form) for form in forms.values()]
+        reached = order[: order.index(set(forms[kept])) + 1]
+        # Both sets whole are measured first, and the exclusion measures the project's
+        # rules on their own; neither is a cut.
+        ladder = [own for own in tried if own and own != {*forms["write"], *write_again}]
+        ladder = [own for i, own in enumerate(ladder) if own not in ladder[:i]]
+        assert ladder == [form for form in reached if form]
+        # A set left out is warned about, once; a repeat left out is not.
+        assert bool(_logged(caplog, _WRITE_BUDGET_WARNING)) is (
+            kept in ("write-dropped", "credential")
+        )
+        assert bool(_logged(caplog, _CREDENTIAL_BUDGET_WARNING)) is (kept == "none")
+
+    def test_a_failed_write_build_leaves_the_credential_repeats_to_cut(
+        self, asks, session, monkeypatch, caplog
+    ):
+        (cred, _), _ = asks
+
+        def _unresolvable():
+            raise OSError("the home root cannot be resolved")
+
+        monkeypatch.setattr(client_mod, "write_protected_home_targets", _unresolvable)
+        monkeypatch.setattr(
+            client_claude_session,
+            "_fits_credential_ask_argv_budget",
+            lambda settings: len(settings["permissions"]["ask"]) <= len(cred) + len(_CREW_ASKS) + 1,
+        )
+
+        assert self._own(session, caplog) == set(cred)
+        # No write-protected rule was there to leave out, so nothing says one was.
+        assert not _logged(caplog, _WRITE_BUDGET_WARNING)
+        assert not _logged(caplog, _CREDENTIAL_BUDGET_WARNING)
+
+    def test_a_new_start_forgets_the_repeats_of_the_last_one(self, asks, tmp_path, monkeypatch):
+        (_, cred_again), (_, write_again) = asks
+        client = _client(tmp_path / "work")
+        _seeded(client)
+        assert client._claude_respelled_asks == {*cred_again, *write_again}
+
+        def _unreadable(_rules):
+            raise OSError("the home root cannot be resolved")
+
+        monkeypatch.setattr(client_claude_file_asks, "_respelled_home_asks", _unreadable)
+        _seeded(client)
+
+        assert client._claude_respelled_asks == frozenset()
+
+    def test_the_home_is_resolved_off_the_event_loop(self, asks, tmp_path, monkeypatch):
+        seen = []
+        real = client_claude_file_asks._respelled_home_asks
+
+        def _watched(rules):
+            seen.append(threading.current_thread() is threading.main_thread())
+            return real(rules)
+
+        monkeypatch.setattr(client_claude_file_asks, "_respelled_home_asks", _watched)
+        _seeded(_client(tmp_path / "work"))
+
+        assert seen == [False]
+
+    @pytest.mark.parametrize("pair", [True, False], ids=["both-spellings", "resolved-only"])
+    def test_a_bare_request_cuts_only_the_repeats_its_settings_pair(
+        self, asks, tmp_path, monkeypatch, caplog, pair
+    ):
+        (cred, cred_again), (write, write_again) = asks
+        monkeypatch.setattr(client_claude_session, "_within_settings_arg_limit", lambda _s: False)
+        monkeypatch.setattr(
+            client_claude_session, "_holds_crew_seed_claude_code_resaved", lambda _p: True
+        )
+        ask = [*cred_again, *write_again, *((*cred, *write) if pair else ())]
+        monkeypatch.setattr(
+            client_claude_session,
+            "_fits_credential_ask_argv_budget",
+            lambda settings: (
+                len(settings["permissions"]["ask"]) <= len(cred) + len(write) - 1
+                if not pair
+                else set(settings["permissions"]["ask"]) == {*cred, *write}
+            ),
+        )
+        hold = project_settings_hold(str(tmp_path / "work"), local_is_crews=True)
+        with caplog.at_level(logging.WARNING):
+            fitted = _without_resaved_seed_asks(
+                str(tmp_path / "work"), {"permissions": {"ask": ask}}, hold
+            )
+
+        # With one spelling there is nothing to repeat: the write asks go, and are named.
+        assert set(fitted["permissions"]["ask"]) == ({*cred, *write} if pair else set(cred_again))
+        assert bool(_logged(caplog, _WRITE_BUDGET_WARNING)) is not pair
+
+    def test_only_the_resolved_copy_of_a_named_pair_repeats(self, asks, tmp_path):
+        (cred, cred_again), _ = asks
+        home = (tmp_path / "data" / "home").resolve()
+        alone = f"Read(/{home}/only-here)"
+        beside = f"Read(/{home}-2/.aws)"
+
+        repeats = client_claude_file_asks._respelled_home_asks(
+            [*cred, *cred_again, alone, beside, *_PROJECT_WRITE_ASKS]
+        )
+
+        assert repeats == set(cred_again)
+
+    def test_a_home_with_one_spelling_has_no_repeats(self, tmp_path, monkeypatch):
+        home = tmp_path.resolve()
+        monkeypatch.setattr(Path, "home", lambda: home)
+
+        assert client_claude_file_asks._respelled_home_asks([f"Read(/{home}/.aws)"]) == set()
+
+    def test_a_home_that_cannot_be_read_keeps_every_rule(self, asks, tmp_path, monkeypatch):
+        def _unreadable(_rules):
+            raise OSError("the home root cannot be resolved")
+
+        monkeypatch.setattr(client_claude_file_asks, "_respelled_home_asks", _unreadable)
+        client = _client(tmp_path / "work")
+        _seeded(client)
+
+        assert client._claude_respelled_asks == frozenset()
+        (cred, cred_again), (write, write_again) = asks
+        ask = _seed(tmp_path / "work")["permissions"]["ask"]
+        assert {*cred, *cred_again, *write, *write_again} <= set(ask)
 
 
 class TestWriteProtectedTargets:

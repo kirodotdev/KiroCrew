@@ -288,6 +288,7 @@ _APPEND_CLASSIFICATIONS = {
         ("parts.extend", "_turn.lessons_parts(self)", 1),
         ("parts.extend", "_turn.pinned_upkeep_parts()", 1),
         ("parts.extend", "_turn.post_compaction_parts(self)", 1),
+        ("parts.extend", "_turn.steering_parts()", 1),
     ),
     "not counted: uncapped startup and per-turn blocks use the deferred verdict": _calls(
         "build_message",

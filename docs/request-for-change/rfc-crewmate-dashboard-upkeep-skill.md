@@ -89,7 +89,9 @@ Non-goals:
   drawer fold-backed.
 - Running the helper for the crewmate. The crewmate runs it and calls
   `dashboard_write`; the write path and its checks are unchanged.
-- Helpers for an agent-composed v3 package. A package carries no code (§4.3).
+- Helpers for an agent-composed v3 package. A package names no upkeep helper;
+  under the accepted design #54907 ships, its only code is its own refresh
+  scripts (§4.3).
 
 ## 4. Design
 
@@ -164,9 +166,16 @@ field's `upkeep.helper`.
   from a tool reply or a message, in the shape `dashboard_fields` gives, through
   the same `dashboard_write` checks. The helper's `upkeep.helper` path is then
   simply unused.
-- Only a shipped built-in template may name a helper. A user template or a v3
-  package is declarative and carries no code, the rule `manifest.py` already
-  states, so neither gets a script.
+- Only a shipped built-in template may name a helper. A user template is
+  declarative and carries no code, the rule `manifest.py` already states, so it
+  gets no script. A v3 package names no helper either. Accepted design, shipped by
+  #54907 and not on main before it merges (decision: Bolin Chen,
+  https://github.com/kirodotdev/KiroCrew/pull/54907#issuecomment-8013897819, Q1): a v3 package may
+  carry up to four `refresh` scripts of its own, versioned with the page. Each one
+  passes the `cron_add` body scan at save, is refused if it declares a source
+  encoding other than utf-8 or binds `refresh` more than once, runs as a managed
+  cron that stays off until the owner turns it on in Schedule, and runs only the
+  bytes whose hash names its file.
 - Copied, not generated: the bytes are reviewed in the PR that ships them.
   `skills_script_validator` scans LLM-generated candidates and is not on this
   path.

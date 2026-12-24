@@ -398,11 +398,18 @@ def _restart_scope(*, user: bool) -> ScopeRestart:
     NOT UP, a hand-run restart fails the same way, and the remedy is its
     journal. A zero exit is only the manager's word that the restart job ran;
     :func:`_confirm_up` decides whether the gateway is up.
+
+    ``reset-failed`` runs first in the same scope, best-effort and without a sudo
+    prompt (a host may allow only the restart without a password): ``StartLimitBurst``
+    counts every start, so planned restarts would otherwise spend the crash-loop
+    budget and the manager would stop a healthy gateway, then refuse to start it.
+    The manager's own ``Restart=`` starts still count, so a crash loop stays capped.
     """
     unit = f"{SERVICE_NAME}.service"
     scope = "user" if user else "system"
     spelled = "systemctl --user" if user else "sudo systemctl"
     restart_hint = user_restart_command_hint() if user else system_restart_command_hint()
+    _systemctl("reset-failed", unit, user=user, prompt=False)
     res = _systemctl("restart", unit, user=user)
     if res.returncode != 0:
         diag = _first_line(res)
