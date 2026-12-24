@@ -1460,6 +1460,7 @@ Each row (`_build_token_record`) carries:
 | `reasoning_effort` | str | the reasoning effort the turn's caller asked its session for, under the name the chat slot and the sub-agent run record keep it. A dashboard chat turn writes the level its allocation carried at admission (`turn_stats._turn_effort`), so a level picked while the reply streams, which the session takes at the next turn, is on the next turn's row; a sub-agent run writes its per-spawn level when it is one the gateway knows (`get_reasoning_effort_values`). It is what was asked: a level a model does not offer is not what ran, and a level that comes from configuration alone (a crew's own, the `agent.role_efforts` pin, a workspace default) is not on the row. Every other writer, a turn that named no level, and rows written before the field leave the key off. Read by `kirocrew usage --by effort` (`usage_series._row_from`), which groups a row by it only when it has a level's shape (`chat_persistence._SAFE_EFFORT_RE`); any other value is unattributed |
 | `task_kind` | str | the kind of work a sub-agent's spawn named (`spawn_run` `task_kind`), written by the sub-agent usage row only when it is on the closed list `config.sections.TASK_KINDS`. Every other writer, a spawn that named no kind, and rows written before the field leave the key off. Read by `kirocrew usage models --by-kind` (`usage_model_outcomes._kind_of`), which reads any other value as blank |
 | `routed_tier` | str | the difficulty tier `model.route` put a sub-agent's start in (`SubagentInfo.routed_tier`, set once per run while `decisions.model_route_derive` is on), written by the sub-agent usage row only when it is one of `decisions.points.model_route.TIERS`. A start that was not routed, every other writer, and rows written before the field leave the key off. Read by `kirocrew usage models --by-tier` (`usage_model_outcomes.model_outcomes`), which reads any other value as blank |
+| `root_session_key` | str | the session a sub-agent run's tree started from (`SubagentInfo.root_session_key`, else its parent key; admission gives a nested run the top session), written by the sub-agent usage row only. The Bot Usage card counts the row's credits for the Bot whose thread or worker session it names, beside its other figures (`member_usage._started_by`, crew-mode.md). Every other writer and rows written before the field leave the key off, and such a row counts for no Bot |
 
 The `surface` / `agent` / `context_used` / `context_window` / `context_sum` fields and
 `stop_reason` are all **additive** — every field defaults (`""` / `0`) so existing
@@ -1499,7 +1500,11 @@ returns `last_used`, the newest counted row's time, chosen by the epoch `_parse_
 parses (never by comparing `ts` strings, whose offset changes at a DST change) and
 written as UTC, `null` when no row counts, and `models`, the same rows' `credits` and
 `cost` summed per `model_registry.canonicalize_for_provider(model, provider)` id (a
-blank model one `""` entry), each pair decided by the same rule (crew-mode, Usage).
+blank model one `""` entry), each pair decided by the same rule (crew-mode, Usage),
+and `subagent_credits`, the credits of the sub-agent rows whose `root_session_key` is
+the thread slot or one of those worker sessions, in the same period, summed apart
+from every other figure and returned only when a counted row reported a positive
+credit charge (crew-mode, Usage).
 
 **Per-turn injection breakdown (`context/composed`).** Recorded in the crew log
 rather than on this row (see above). Its `sources` are
@@ -1737,8 +1742,9 @@ deltas, `by_model`, `by_channel`, `by_category`, `by_purpose`, `by_folder`, the
 context bands, the priciest
 turn and the occupancy percentiles are all computed over one population and cannot
 contradict each other. A subagent is a fragment of another session's turn rather
-than a session with its own lifecycle, and its usage row carries no field pointing
-back at the session that spawned it, so the row can be neither listed nor attributed.
+than a session with its own lifecycle, and its usage row names no parent (a newer row
+names only the session its run tree started from, `root_session_key`, which only the
+Bot Usage card reads), so the row can be neither listed nor attributed here.
 The consequence is deliberate and worth stating: these totals are the totals of the
 sessions the panel lists, NOT of the account.
 

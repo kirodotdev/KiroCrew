@@ -250,6 +250,7 @@ def _build_token_record(
     reasoning_effort: str = "",
     task_kind: str = "",
     routed_tier: str = "",
+    root_session_key: str = "",
 ) -> dict[str, Any]:
     """Build the JSONL token-usage record dict (no I/O).
 
@@ -318,6 +319,10 @@ def _build_token_record(
     ``routed_tier`` is the difficulty tier ``model.route`` put a sub-agent's start
     in. Only one of that point's tiers is kept; a start that was not routed passes
     ``""``, which leaves the key off the row.
+
+    ``root_session_key`` is the session a sub-agent's run tree started from
+    (``SubagentInfo.root_session_key``), so a reader can count the run's spend for
+    that session's Bot (``member_usage._sum_rows``). ``""`` leaves the key off the row.
     """
     # Usage lives on event.usage (TurnUsage). Fall back to the event itself when
     # it isn't a real TurnUsage (legacy / non-AcpEvent producers, test doubles).
@@ -389,6 +394,8 @@ def _build_token_record(
 
         if routed_tier in TIERS:
             record["routed_tier"] = routed_tier
+    if isinstance(root_session_key, str) and root_session_key:
+        record["root_session_key"] = root_session_key
     return record
 
 
@@ -609,6 +616,7 @@ async def persist_token_record_async(
     reasoning_effort: str = "",
     task_kind: str = "",
     routed_tier: str = "",
+    root_session_key: str = "",
 ) -> None:
     """Async variant: builds the record on-loop, offloads the file write.
 
@@ -686,6 +694,7 @@ async def persist_token_record_async(
             reasoning_effort=reasoning_effort,
             task_kind=task_kind,
             routed_tier=routed_tier,
+            root_session_key=root_session_key,
         )
         # Before the offloaded write: a file-write failure must not cost the
         # latency sample, which needs nothing from disk.

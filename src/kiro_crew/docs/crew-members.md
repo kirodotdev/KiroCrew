@@ -162,7 +162,15 @@ Tapping it opens a page with two cards:
   some task sessions may be missing or the schedules could not be read, and
   **Still counting** shows while the count is read the first time or another
   period is being read. Not counted: a removed job's runs, workers its
-  scheduled runs start, channel threads and sub-agent turns. The count starts
+  scheduled runs start, channel threads and sub-agent turns, except on the
+  **Sub-agent credits** row, whose second line says "Not in the credits
+  above". That row shows, never inside the other figures,
+  the credits of the sub-agent runs that the sessions doing the Bot's tasks
+  started in the period, a nested run's included (the Bot's own chat starts
+  none). The row is left out when no counted run reported a credit charge
+  (none counted, they reported no usage, or they billed only in dollars), and
+  sub-agent runs recorded by an earlier version are not counted. The count
+  starts
   again when the Bot's chat moves to a new memory store. **Last used** shows
   when the newest counted turn of the period was recorded; it is left out
   when the period has none and while the figures read **At least**. While you

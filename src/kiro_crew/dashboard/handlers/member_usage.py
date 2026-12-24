@@ -15,6 +15,12 @@ rows are also summed per model, keyed by the canonical id the usage series uses.
 session keys are read from the fold STATE, never from its render, and neither they
 nor job ids leave this module.
 
+The credits of the sub-agent runs those sessions start are a separate figure,
+``subagent_credits``, beside the others and never in them: a sub-agent row counts
+when its ``root_session_key`` (the session its run tree started from) is the thread
+slot or a worker session. A row written before the rows carried that key counts for
+no Bot.
+
 A shard's rows are parsed once and kept, keyed by the shard's stat, so a repeat open
 with nothing new parses no row, and after a new turn only the shard that grew is read
 again (:func:`_shard_rows`).
@@ -44,7 +50,7 @@ from kiro_crew.dashboard.handlers.usage import (
     _shards_in_window,
     _usage_number,
 )
-from kiro_crew.dashboard.handlers.usage_series import _add, _report_cell, _str_field
+from kiro_crew.dashboard.handlers.usage_series import _add, _report_cell, _round, _str_field
 from kiro_crew.jsonl_util import bounded_records
 from kiro_crew.usage_rows import MAX_FIELD_CHARS, MAX_ROWS
 
@@ -77,12 +83,14 @@ _MAX_KEPT_NUMBER = 10**18
 
 
 def _read_shard(path: Path, read: list[bool]) -> Iterator[tuple[Any, ...]]:
-    """*path*'s ``tokens`` rows as ``(slot, transcript, ts, model, provider, values)``,
-    one at a time. FILE I/O.
+    """*path*'s ``tokens`` rows as ``(slot, transcript, root, ts, model, provider,
+    values)``, one at a time. FILE I/O.
 
-    *values* are the :data:`_SUMMED` fields in order. A row with no parseable ``ts``
-    never counts and is left out. A read error ends the rows, as :func:`_sum_rows`
-    counted the ones before it, and sets ``read[0]`` to False.
+    *root* is the row's ``root_session_key``, ``""`` with none; it and *slot* are
+    without the layer prefix. *values* are the :data:`_SUMMED` fields in order. A row
+    with no parseable ``ts`` never counts and is left out. A read error ends the
+    rows, as :func:`_sum_rows` counted the ones before it, and sets ``read[0]`` to
+    False.
     """
     try:
         with path.open("rb") as fh:
@@ -99,6 +107,7 @@ def _read_shard(path: Path, read: list[bool]) -> Iterator[tuple[Any, ...]]:
                 yield (
                     members_mod._slot_part(str(row.get("slot") or "")),
                     str(row.get("transcript") or ""),
+                    members_mod._slot_part(str(row.get("root_session_key") or "")),
                     ts,
                     _str_field(row, "model"),
                     _str_field(row, "provider"),
@@ -110,10 +119,11 @@ def _read_shard(path: Path, read: list[bool]) -> Iterator[tuple[Any, ...]]:
 
 def _fits(row: tuple[Any, ...]) -> bool:
     """Whether a row is within the bounds a kept row holds."""
-    slot, transcript, _ts, _model, _provider, values = row
+    slot, transcript, root, _ts, _model, _provider, values = row
     return (
         len(slot) <= MAX_FIELD_CHARS
         and len(transcript) <= MAX_FIELD_CHARS
+        and len(root) <= MAX_FIELD_CHARS
         and all(v is None or abs(v) <= _MAX_KEPT_NUMBER for v in values)
     )
 
@@ -148,9 +158,14 @@ def _shard_rows(path: Path, window: set[str]) -> Iterator[tuple[Any, ...]]:
         if len(gathered) >= room or not _fits(row):
             gathered, seen = None, {}
             continue
-        slot, transcript, *rest = row
+        slot, transcript, root, *rest = row
         gathered.append(
-            (seen.setdefault(slot, slot), seen.setdefault(transcript, transcript), *rest)
+            (
+                seen.setdefault(slot, slot),
+                seen.setdefault(transcript, transcript),
+                seen.setdefault(root, root),
+                *rest,
+            )
         )
     with _SHARD_ROWS_LOCK:
         for old in [n for n in _SHARD_ROWS if n == name or n not in window]:
@@ -182,12 +197,25 @@ def _partial(state: dict[str, Any]) -> bool:
     )
 
 
+def _started_by(root: str, slots: set[str]) -> bool:
+    """Whether a row whose ``root_session_key`` is *root* (:func:`_read_shard`) is a
+    sub-agent's whose run tree started in one of *slots*.
+
+    The writer stamps ``root_session_key`` on a sub-agent row only, so a nested run
+    names the top session, never the run that spawned it. A row with no stamp, or
+    one stamped with a session that is not in *slots*, is not the Bot's.
+    """
+    return bool(root) and root in slots
+
+
 def _sum_rows(
     slots: set[str], jobs: set[str], since: float, days: int
-) -> tuple[dict[str, float], dict[str, dict[str, float]], float | None]:
+) -> tuple[dict[str, float], dict[str, dict[str, float]], float | None, float]:
     """The period sums of the token rows whose slot is in *slots* or that ran *jobs*,
-    the same rows' credits and cost per canonical model id, and the epoch of the
-    newest of those rows (``None`` with none). FILE I/O.
+    the same rows' credits and cost per canonical model id, the epoch of the
+    newest of those rows (``None`` with none), and the credits of the sub-agent
+    rows started in *slots* (:func:`_started_by`), which no other figure counts.
+    FILE I/O.
 
     A job's row is keyed ``cron:<id>`` or ``cron:<id>:<run or agent>``, or is a reply
     whose ``transcript`` is such a key. A row matching several counts once. Newest
@@ -203,12 +231,19 @@ def _sum_rows(
     sums = dict.fromkeys(_SUMMED, 0.0)
     by_model: dict[str, dict[str, float]] = {}
     newest: float | None = None
+    subagent_sum = 0.0
     window = {str(path) for path in _shards_in_window(max(USAGE_PERIODS))}
     for path in _shards_in_window(days):
-        for slot, transcript, ts, model, provider, values in _shard_rows(path, window):
-            if not (slot in slots or ran_a_job(slot) or ran_a_job(transcript)):
+        for slot, transcript, root, ts, model, provider, values in _shard_rows(path, window):
+            own = slot in slots or ran_a_job(slot) or ran_a_job(transcript)
+            if not own and not _started_by(root, slots):
                 continue
             if ts < since:
+                continue
+            if not own:
+                credits = dict(zip(_SUMMED, values))["credits"]
+                if credits is not None and credits > 0:
+                    subagent_sum = _add(subagent_sum, credits)
                 continue
             newest = ts if newest is None else max(newest, ts)
             model = model_registry.canonicalize_for_provider(model, provider)
@@ -218,7 +253,7 @@ def _sum_rows(
                     sums[name] = _add(sums[name], value)
                     if name in model_sums:
                         model_sums[name] = _add(model_sums[name], value)
-    return sums, by_model, newest
+    return sums, by_model, newest, subagent_sum
 
 
 def usage_figures(sums: dict[str, float]) -> dict[str, Any]:
@@ -226,6 +261,16 @@ def usage_figures(sums: dict[str, float]) -> dict[str, Any]:
     cell = _report_cell("", [sums["credits"], sums["cost"], 0, 0])
     counts = {name: int(sums[name]) or None for name in _SUMMED if name not in cell}
     return {"credits": cell["credits"], "cost": cell["cost"], **counts}
+
+
+def subagent_credits(credits: float) -> float | None:
+    """The credits the Bot's sub-agent runs spent, when a counted row reported some.
+
+    ``None`` (the card shows no row) unless a counted stamped row reported a
+    positive credit charge: a zero row can be a run that ended with no usage
+    event, which measured nothing, and dollar-only billing has no credits.
+    """
+    return _round(credits) if credits > 0 else None
 
 
 def model_figures(by_model: dict[str, dict[str, float]]) -> list[dict[str, Any]]:
@@ -257,6 +302,7 @@ def read_usage(cfg: KiroCrewConfig, slug: str, member: str, days: int) -> dict[s
     ``partial`` when the fold dropped rows or the job store is present but unusable.
     ``last_used`` is the newest counted row's time as a UTC ISO string, ``None``
     when the period counts no row; ``models`` is :func:`model_figures`, ``[]`` then.
+    ``subagent_credits`` is :func:`subagent_credits`: no other figure counts those rows.
     """
     from kiro_crew.crew_log import projection, slot_prime
     from kiro_crew.crew_log.projection_catalogue import WORKSTREAMS_FOLD_NAME
@@ -284,13 +330,14 @@ def read_usage(cfg: KiroCrewConfig, slug: str, member: str, days: int) -> dict[s
         slots.update(members_mod._slot_part(key) for key in _workstreams_bound_tasks(state))
         jobs, jobs_read = member_job_ids_from_disk(cfg.agents[member].member_id)
         since = max(_period_start(days, time.time()), bound_at)
-        sums, by_model, newest = _sum_rows(slots, jobs, since, days)
+        sums, by_model, newest, subagent_sum = _sum_rows(slots, jobs, since, days)
         partial = _partial(state) or not jobs_read
         last_used = None if newest is None else datetime.fromtimestamp(newest, timezone.utc)
         return {
             "status": "reported",
             "partial": partial,
             **usage_figures(sums),
+            "subagent_credits": subagent_credits(subagent_sum),
             "last_used": last_used and last_used.isoformat(),
             "models": model_figures(by_model),
         }

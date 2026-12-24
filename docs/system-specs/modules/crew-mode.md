@@ -3683,8 +3683,38 @@ view: a stage opened for another of its sessions closes the older one.
   used** it counts the Bot's own chat and its scheduled jobs too. Worker session
   keys never leave the server. Not counted: a removed job's runs, the workers
   its scheduled runs start, the Bot's channel threads and sub-agent turns; a
-  muted line under the figures says so. The answer's `last_used` is the time
-  of the newest row the period counts, chosen in the same row pass by the
+  muted line under the figures says so, in two sentences joined by
+  `joinSentences` (`goals_usage_hint`, what they count, then
+  `goals_usage_not_counted`). Beside the Sub-agent credits row the second
+  sentence is `goals_usage_not_counted_subagents`, the same list ending
+  "except on the Sub-agent credits row", because only that row counts
+  them. The answer's
+  `subagent_credits` is a separate figure,
+  beside the others and never inside them (the rule the Spend tab's
+  `credits_subagents` keeps): the credits of the sub-agent rows
+  (`member_usage._started_by`)
+  whose `root_session_key`, the session the run's tree started from
+  (`persist_usage_row`, so a nested run names the top session), is the thread
+  slot or a worker session (the thread itself starts none:
+  `agent_policy.conductor_spawn_refusal`), compared without the layer
+  prefix, in the same period and after the binding. It is `null` when no
+  counted row reported a positive credit charge: no such row counts, the
+  counted rows reported no usage (a run that ended with no usage event writes
+  a zero row), or they billed only in dollars. It is read from the rows, not
+  from the crew-log fold the
+  Spend tab reads, because the fold keeps no time split. A sub-agent a
+  scheduled run starts is not counted (its root is the job's `cron:` key), and
+  a row written before rows carried `root_session_key` names no root and
+  counts for no Bot. The card shows it as a **Sub-agent credits** row right
+  under the credits row, with a second, smaller line in the row saying it is
+  not in the credits above (`goals_usage_subagent_credits_apart`), and the
+  same **At least** reading, and a help tip
+  on the label (`goals_usage_subagent_credits_tip`: what the row counts in
+  the period, and what a sub-agent is), placed above the glyph so the value
+  stays in view. It shows no
+  such row when the figure is `null` or the answer has no such field (an
+  older gateway). The answer's `last_used` is the time of the newest row the other
+  figures count (never a sub-agent row), chosen in the same row pass by the
   epoch `usage_store._parse_row_ts` parses (a row's `ts` is local time with an
   offset that changes at a DST change, and an older row may be naive, so the
   strings are never compared) and sent as a UTC ISO string, `null` when no row

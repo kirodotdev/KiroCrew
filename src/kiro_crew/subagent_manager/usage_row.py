@@ -110,6 +110,14 @@ def persist_usage_row(
                 task_kind=getattr(info, "task_kind", "") or "",
                 # The tier ``model.route`` put this start in, when it was routed.
                 routed_tier=getattr(info, "routed_tier", "") or "",
+                # The session the run tree started from ("" on the record reads as
+                # the parent's own key), so the Bot Usage card can count the row for
+                # the Bot whose chat started it.
+                root_session_key=(
+                    getattr(info, "root_session_key", "")
+                    or getattr(info, "parent_session_key", "")
+                    or ""
+                ),
             )
         )
         coordinator._manager._report_tasks.add(_usage_row)
