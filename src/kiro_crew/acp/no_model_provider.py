@@ -37,8 +37,20 @@ class AcpNoModelProvider(AcpError):  # noqa: N818
     False, and the message is Crew's own wording.
     """
 
+    #: This refusal's ``outcome`` on the startup metric.
+    startup_outcome = "auth_required"
+
     def __init__(self, *args: object) -> None:
         super().__init__(*args, transient=False, user_worded=True)
+
+
+class AcpModelListRefused(AcpNoModelProvider):
+    """Claude refused every model the start could name from the enforced model list.
+
+    Not a sign-in failure, so it has its own startup outcome.
+    """
+
+    startup_outcome = "model_list_refused"
 
 
 def is_opencode_hosted_fallback(current: str, advertised: Sequence[str], config_model: str) -> bool:

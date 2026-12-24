@@ -176,6 +176,12 @@ class LLMProvider(ABC):
         """Only a remote agent may keep its turn when the gateway detaches."""
         return False
 
+    @property
+    def listed_model_notice(self) -> str:
+        """The notice naming a model the harness took from the user's own model list
+        because it refused the chat's. Default: ``""``, no such model."""
+        return ""
+
     startup_notice: tuple[str, str] | None = None
     """One-shot (wire token, channel fallback text), surfaced at the next chat claim."""
 
