@@ -386,8 +386,19 @@ class TestAReplaceRestoreKeepsTheLiveTeamList:
         assert _read_teams(home) == BEFORE
 
 
+class _WindowsHostPath(PureWindowsPath):
+    """A Windows path whose ``relative_to`` takes this host's own ``Path``.
+
+    On a real Windows host both are Windows paths. Python 3.14 stopped converting
+    the argument, so here a ``PosixPath`` would match nothing.
+    """
+
+    def relative_to(self, other):
+        return super().relative_to(PureWindowsPath(str(other)))
+
+
 class TestSkipPathPortability:
-    @pytest.mark.parametrize("path_type", [Path, PureWindowsPath])
+    @pytest.mark.parametrize("path_type", [Path, _WindowsHostPath])
     def test_skip_writer_uses_posix_paths(self, home, tmp_path, monkeypatch, path_type):
         """Only the reported path uses the simulated host's flavour; I/O stays native."""
         reported: list[str] = []
