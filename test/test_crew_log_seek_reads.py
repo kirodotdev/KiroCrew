@@ -178,6 +178,19 @@ def test_a_unit_of_two_segments_seeks_into_the_segment_that_holds_the_seq(decode
         assert max(decoded) <= 101 + read_budget.K, decoded
 
 
+def test_a_seeked_read_of_a_unit_removed_under_an_open_handle_answers_empty():
+    import shutil
+
+    _unit(100)
+    handle = CrewLog.open(lg.KIND_SESSION, UNIT)
+    shutil.rmtree(lg.crew_log_path(lg.KIND_SESSION, UNIT).parent)
+    try:
+        assert handle.get(5) is None
+        assert handle.page(None, 10).entries == ()
+    finally:
+        handle.release_ownership()
+
+
 def test_a_digest_witness_hashes_in_the_walk_that_finds_its_boundary(monkeypatch):
     _unit()
     (lg.crew_log_path(lg.KIND_SESSION, UNIT).parent / crew_log_store._CUTS_FILE).unlink()

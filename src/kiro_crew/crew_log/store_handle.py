@@ -1312,7 +1312,7 @@ class CrewLog:
             # previous segment's LAST one, which a prefilter would skip.
             contains = None
         from_index, from_offset = self._resume_at(paths, resume, newest_end, cuts)
-        if seek is not None and seek > 1 and not from_offset:
+        if seek is not None and seek > 1 and paths and not from_offset:
             # Start at the last segment whose first seq is at or below *seek*: the
             # segments before it hold only seqs below it, so they are not opened.
             starts = [(_segment_first_seq(p) or seek + 1) <= seek for p in paths]
