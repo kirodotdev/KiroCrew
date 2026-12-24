@@ -729,6 +729,19 @@ async def test_a_profiles_array_hook_still_runs(real_tab):
 
 @real_bash
 @pytest.mark.asyncio
+@pytest.mark.parametrize("array", ["", "; PROMPT_COMMAND+=(:)"], ids=["text", "array"])
+@pytest.mark.parametrize("sep", [" && ", "&&"])
+async def test_a_command_chained_behind_our_line_runs_after_a_failure(real_tab, sep, array):
+    """Our line hands on the failed command's status, which must not skip it."""
+    chained = f"PROMPT_COMMAND=\"${{PROMPT_COMMAND:+$PROMPT_COMMAND{sep}}}echo SAW''IT=\\$?\""
+    async with real_tab(chained + array) as tab:
+        for n in range(1, 4):
+            await tab.ws.send_bytes(b"false\n")
+            await async_wait_until(lambda n=n: tab.seen.count(b"SAWIT=1") >= n)
+
+
+@real_bash
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "inherited,profile",
     [

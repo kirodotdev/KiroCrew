@@ -45,7 +45,9 @@ _PROMPT_LINE = (
 #: (``exec > >(tee log)``). Nor where the user would notice how: a ``RETURN`` trap that
 #: functions inherit (``set -T``), and a trace sent to a file of its own (``BASH_XTRACEFD``). Before Bash
 #: 5.1 only element zero of ``PROMPT_COMMAND`` runs, so there our line leaves an array to
-#: the profile that made it, and what was inherited with it in place.
+#: the profile that made it, and what was inherited with it in place. A profile that chains
+#: its own command with ``&&`` gets a new line there instead: our line hands on the failed
+#: command's ``$?``, which would skip it.
 _PROMPT_SETUP = r"""_kirocrew_end() {
 case "${#FUNCNAME[@]}${FUNCNAME[1]-}" in 1|2starship_precmd) ;; *) builtin return "$1";; esac
 builtin local _kirocrew_s="$1" _kirocrew_r="$1" _kirocrew_j || builtin return "$1"
@@ -67,6 +69,8 @@ then %(var)s='case $-${BASH_XTRACEFD+F} in *T*|*x*F) (exit "$?") && builtin :;; 
 fi
 builtin export -n %(var)s _kirocrew_job _kirocrew_id
 builtin export -fn _kirocrew_end
+case "${PROMPT_COMMAND-}" in '%(line)s&&'*|'%(line)s &&'*)
+PROMPT_COMMAND='%(line)s'$'\n'${PROMPT_COMMAND#'%(line)s'*'&&'};; esac
 if [[ -z "${PROMPT_COMMAND[1]+x}" ]]; then
 if [[ "${PROMPT_COMMAND-}" == '%(line)s' ]]; then builtin export -n PROMPT_COMMAND; fi
 elif (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 501 )); then
