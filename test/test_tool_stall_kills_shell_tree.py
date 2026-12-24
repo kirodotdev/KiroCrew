@@ -1390,7 +1390,8 @@ async def test_stalled_shell_is_cancelled_then_its_tree_is_terminated(
     order: list[str] = []
     handle = _handle(_shell_tool())
 
-    async def cancel() -> None:
+    async def cancel(*, recovery: bool) -> None:
+        assert recovery, "a stall is no Stop: the background Agents go on"
         order.append("cancel")
 
     handle.cancel = cancel  # type: ignore[method-assign]

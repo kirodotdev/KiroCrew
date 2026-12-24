@@ -1222,6 +1222,7 @@ async def _run_turn(
         # A failed request's text must not mark a steer read.
         _turn_events = hold_read_receipts(_turn_events, claude_steer_runs(self))
     _dispatch = drop_end_token(_turn_events)
+    workflow_steer.start_turn(self, prompted=not agent_started)
     try:
         if self._cancelled and self._prompt_written:
             # A Stop that landed while this prompt was being built wrote its
@@ -1360,8 +1361,7 @@ async def _run_turn(
                     # child's redactor still holds goes onto its card now,
                     # whatever ended the turn (an end_turn, a timeout, a stale
                     # recovery). Same choke point, same reason as above. A claude
-                    # child still working keeps its redactor through any ending
-                    # but a cancel, which stops its work too: it outlives this turn.
+                    # child still running keeps its redactor: it outlives this turn.
                     for _held_text in self.flush_native_child_text(
                         keep_working_claude=event.stop_reason != STOP_REASON_CANCELLED
                     ):
