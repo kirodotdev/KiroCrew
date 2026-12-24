@@ -10,6 +10,7 @@ import { api } from '../../api/client'
 import type { DashboardRefreshSource } from '../../api/client/agents'
 import { apiErrorCode } from '../../api/apiError'
 import { timeAgo } from '../../utils/timeAgo'
+import { reportForError } from '../../utils/errorReport'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 
 /** How often the bar re-reads when each source last landed, so its ages move. */
@@ -93,7 +94,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
   if (state.isError) {
     return (
       <div className="px-3 py-1.5 border-b border-[var(--border)]">
-        <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} askAgent testId="dashboard-refresh-read-failed" />
+        <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} report={reportForError(state.error)} askAgent testId="dashboard-refresh-read-failed" />
       </div>
     )
   }
@@ -166,6 +167,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           message={pressCode === 'refresh_not_started'
             ? t('pages.membersPage.dashboardRefresh.not_started')
             : t('pages.membersPage.dashboardRefresh.press_failed')}
+          report={reportForError(press.error)}
           askAgent
           testId="dashboard-refresh-press-failed"
         />

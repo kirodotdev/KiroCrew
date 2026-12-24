@@ -9,6 +9,8 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { renderWithProviders } from './helpers'
+import { attachReport, buildErrorReport, consumeChatHandoff, installSoftNavigate, setGatewayConnected } from '../utils/errorReport'
+import { askAgentPrompt } from '../components/AskAgentButton'
 import DashboardRefreshBar from '../pages/members/DashboardRefreshBar'
 import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 
@@ -87,6 +89,21 @@ describe('DashboardRefreshBar', () => {
     // The greyed button says why it is greyed.
     expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled()
     expect(screen.getByTestId('dashboard-refresh-all-off')).toHaveTextContent('Turn on a refresh to use this')
+  })
+
+  it('hands a failed read\'s diagnostics to the agent', async () => {
+    const report = buildErrorReport({
+      source: 'api', message: 'the Dashboard refresh state could not be read', status: 503,
+      code: 'refresh_state_unreadable', endpoint: '/api/members/ada/dashboard/refresh', method: 'GET',
+    })
+    vi.spyOn(api, 'memberDashboardRefreshState').mockRejectedValue(attachReport(new Error(report.message), report))
+    installSoftNavigate(vi.fn())
+    setGatewayConnected(true)
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    const notice = await screen.findByTestId('dashboard-refresh-read-failed', {}, { timeout: 5000 })
+    fireEvent.click(within(notice).getByRole('button', { name: /ask the agent/i }))
+    // The prompt carries the request's endpoint, status and code, not only the sentence.
+    await waitFor(() => expect(consumeChatHandoff()).toBe(askAgentPrompt(report)))
   })
 
   it('a changed script alone does not say to turn a refresh on', async () => {
