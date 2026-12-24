@@ -859,7 +859,9 @@ describe('ChatInput orphaned approval (404)', () => {
     await waitFor(() => {
       expect(screen.getByRole('status')).toHaveTextContent('Already rejected elsewhere')
     })
-    expect(screen.getByRole('status').className).toMatch(/\bglass-thick\b.*\bglass-warn\b/)
+    // A solid notice row: the composer's pane it sits in is already glass.
+    expect(screen.getByRole('status')).toHaveAttribute('data-composer-notice')
+    expect(screen.getByRole('status').className).not.toMatch(/\bliquid-glass\b/)
     expect(screen.queryByText(/local-app/)).toBeNull()
     expect(store.getState().chat.messages[1].meta!.resolved).toBe('rejected')
   })
@@ -940,11 +942,12 @@ describe('ChatInput orphaned approval (404)', () => {
       expect(screen.getByTestId('approval-decision-error')).toBeInTheDocument()
     })
     expect(screen.getByTestId('approval-decision-error')).toHaveAttribute('role', 'alert')
-    // On its own thick danger pane, so the transcript under the dock does not
-    // show through; nested, so the notice draws no second box on it.
+    // On a solid notice row, so the transcript under the dock does not show
+    // through, and no glass inside the composer's glass; the notice draws no
+    // second box on it.
     const pane = screen.getByTestId('approval-decision-error').parentElement!
-    expect(pane.className).toMatch(/\bglass-thick\b.*\bglass-danger\b/)
-    expect(screen.getByTestId('approval-decision-error').className).not.toContain('rounded-lg')
+    expect(pane).toHaveAttribute('data-composer-notice')
+    expect(pane.className).not.toMatch(/\bliquid-glass\b/)
     // A transient server error is not evidence the approval is gone — the
     // buttons must remain live rather than dismissing a still-valid request.
     expect(screen.getByText('Allow once')).toBeInTheDocument()
@@ -1283,7 +1286,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
       )
     })
     expect(screen.getByTestId('spawn-liveness-error')).toHaveAttribute('role', 'alert')
-    expect(screen.getByTestId('spawn-liveness-error').parentElement!.className).toMatch(/\bglass-thick\b.*\bglass-danger\b/)
+    expect(screen.getByTestId('spawn-liveness-error').parentElement!).toHaveAttribute('data-composer-notice')
     // Beside the refusal, not over it: the failed read lands a microtask after
     // the refusal is shown, and one shared notice would leave no surface
     // reporting the refusal this banner sent.

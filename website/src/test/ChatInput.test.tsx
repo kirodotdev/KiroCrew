@@ -420,9 +420,13 @@ describe('ChatInput', () => {
     it('shows prefill hint when enabled', () => {
       renderWithProviders(<ChatInput {...defaultProps} prefillHint />)
       expect(screen.getByText(/Prompt pre-filled/)).toBeInTheDocument()
-      expect(screen.getByText(/Prompt pre-filled/).parentElement!.className).toMatch(/\bglass-thick\b.*\bglass-accent\b/)
+      // A solid notice row, not glass inside the composer's glass.
+      expect(screen.getByText(/Prompt pre-filled/).parentElement!).toHaveAttribute('data-composer-notice')
       // Inset inside the composer's pane, so its corner stays inside the composer's.
       expect(screen.getByText(/Prompt pre-filled/).parentElement).toHaveClass('m-1.5')
+      // Its corner is the composer's (16px) minus that 6px gap, so the two are concentric.
+      expect(screen.getByTestId('composer-dock').style.getPropertyValue('--composer-notice-radius')).toBe('10px')
+      expect(screen.getByText(/Prompt pre-filled/).parentElement).toHaveClass('rounded-[var(--composer-notice-radius,10px)]')
     })
 
     it('does not show prefill hint by default', () => {

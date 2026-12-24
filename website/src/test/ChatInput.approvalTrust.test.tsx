@@ -104,7 +104,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
       )
     })
     expect(api.resolveApproval).not.toHaveBeenCalled()
-    const chip = await screen.findByText('ls /tmp', { selector: '[role="status"] span' })
+    const chip = await screen.findByText('ls /tmp', { selector: '[role="status"] span[tabindex="0"]' })
     // A landed grant wears the Approved pill, never the warning lock of a refusal.
     const notice = chip.closest('[role="status"]')!
     expect(notice.textContent).toMatch(/^ApprovedTrusted ls \/tmp until .+, then it asks again$/)
@@ -122,12 +122,17 @@ describe('ChatInput approval Trust menu and receipts', () => {
     openTrust()
     chooseDuration('1 hour')
     clickTrustRow('This exact command')
-    const chip = await screen.findByText(cmd, { selector: '[role="status"] span' })
+    const chip = await screen.findByText(cmd, { selector: '[role="status"] span[tabindex="0"]' })
     expect(chip.closest('[role="status"]')!.textContent).toMatch(/^ApprovedTrusted echo “hi” until .+, then it asks again$/)
-    // The plain pane: a grant is not a warning, so no warn tint.
+    // A solid notice row, not glass inside the composer's glass.
     const pane = screen.getByTestId('approval-receipt').firstElementChild!
-    expect(pane.className).toMatch(/\bglass-thick\b/)
-    expect(pane.className).not.toMatch(/glass-(warn|danger|accent)/)
+    expect(pane).toHaveAttribute('data-composer-notice')
+    expect(pane.className).not.toMatch(/\bliquid-glass\b/)
+    // The command is mono text on one line, cut at the line's end, and a tab
+    // stop whose bubble shows it whole; no bordered chip that wraps.
+    expect(chip.className.split(/\s+/)).toEqual(expect.arrayContaining(['truncate', 'font-mono']))
+    expect(chip.className).not.toContain(COMMAND_WRAP)
+    expect(chip.className).not.toMatch(/\bborder\b|bg-bg-elevated/)
   })
 
   it('Trust dropdown timed family row names the family it trusted', async () => {
@@ -220,10 +225,27 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(await screen.findByTestId('approval-receipt')).toHaveTextContent(line)
   })
 
+  it('keeps a receipt up while the pointer is on it, then gives it its 8 seconds again', async () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    const receipt = await screen.findByTestId('approval-receipt')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.pointerEnter(receipt)
+      act(() => { vi.advanceTimersByTime(20_000) })
+      expect(screen.getByTestId('approval-receipt')).toBeInTheDocument()
+      fireEvent.pointerLeave(receipt)
+      act(() => { vi.advanceTimersByTime(8_000) })
+    } finally {
+      vi.useRealTimers()
+    }
+    await waitFor(() => expect(screen.queryByTestId('approval-receipt')).toBeNull())
+  })
+
   it('Allow once and both rejections each leave a receipt under their own verdict', async () => {
     const first = renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
     fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
-    expect(await screen.findByTestId('approval-receipt')).toHaveTextContent('ApprovedAllowed once — Kiro Crew asks again next time')
+    expect(await screen.findByTestId('approval-receipt')).toHaveTextContent('Allowed onceAllowed once — Kiro Crew asks again next time')
     first.unmount()
     const second = renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
     rejectVia('Reject once')
@@ -450,16 +472,29 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(chip.className.split(/\s+/)).toContain('font-medium')
   })
 
-  it('wraps a grant receipt that names a long family or command', async () => {
+  it('wraps a grant receipt that names a long family', async () => {
     const shell = stateWithApproval()
     Object.assign(shell.chat!.messages[1].meta!, { full_command: '/work/bin/repository_automation_and_release_management --help', base_command: '/work/bin/repository_automation_and_release_management' })
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(shell) })
     openTrust()
     fireEvent.click(screen.getByTestId('trust-base-scope').closest('[role="menuitem"]')!)
     const receipt = await screen.findByTestId('approval-receipt')
-    // The line sits on the receipt's thick pane, after the verdict's pill.
-    expect(receipt.querySelector(':scope > .glass-thick > span:last-child')!.className).toContain(COMMAND_WRAP)
+    // The line sits on the receipt's notice row, after the verdict's pill.
+    expect(receipt.querySelector(':scope > [data-composer-notice] > span:last-child')!.className).toContain(COMMAND_WRAP)
     expect(receipt.querySelector('.font-mono')!.className).toContain(COMMAND_WRAP)
+  })
+
+  it('names a long trusted command on one line, whole for the bubble, not cut at 80 characters', async () => {
+    const cmd = `find /work -maxdepth 4 -iname "*agent-platform*" -not -path "*/node_modules/*" 2>/dev/null | head -n 20 | sort`
+    const state = stateWithApproval()
+    const msg = state.chat!.messages[1]
+    msg.content = `Running: ${cmd}`
+    msg.meta = { ...msg.meta, tool_input: JSON.stringify({ command: cmd }), tool_title: `Running: ${cmd}`, full_command: cmd, base_command: 'find,head,sort' }
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    openTrust()
+    clickTrustRow('This exact command')
+    const line = await screen.findByText(cmd, { selector: '[role="status"] span[tabindex="0"]' })
+    expect(line.className.split(/\s+/)).toEqual(expect.arrayContaining(['truncate', 'inline-block', 'max-w-full']))
   })
 
   it('wraps the card\'s command and tool name at spaces, never mid-word', () => {

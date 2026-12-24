@@ -30,9 +30,9 @@ import { REJECT_APPROVAL_EVENT } from '../../pages/chat/composerFocus'
 import { refusalText } from '../../utils/toolGrantRefusal'
 import { spawnHoldReason, spawnPromptLabel } from '../../utils/spawnApprovalText'
 import { stripToolCallLead } from '../../lib/toolRowContract'
-import { COMMAND_WRAP } from './commandWrap'
 import { asNamed, sessionAllowLabel } from './sessionAllow'
 import { CommandFamily } from './commandFamily'
+import TruncatedText from '../TruncatedText'
 import { attachUserScrollIntent } from '../../utils/searchScroll'
 import { showInvisible } from '../../utils/invisibleText'
 
@@ -77,18 +77,21 @@ export const approvalBtnClass = 'inline-flex items-center gap-1 px-2 py-1 rounde
  *  surface) and Always allow this tool.
  *
  *  `decision` is what the server was asked for, not what was clicked. `kind`
- *  picks the strip (`granted` wears the Approved pill, `rejected` the Rejected
- *  one). `standing` is true for a grant that outlives the call. The timed lines
- *  are the two the bar already had; the command is always the `<mono/>` chip's
- *  child, never a `values` entry, since `<Trans>` parses its values as markup.
+ *  picks the pill (`granted` wears Approved, `allowed_once` Allowed once and
+ *  `rejected` Rejected). `standing` is true for a grant that outlives the call.
+ *  The timed lines are the two the bar already had; the command is always the
+ *  `<mono/>` element's child, never a `values` entry, since `<Trans>` parses
+ *  its values as markup. It is mono text on one line, cut at the line's end,
+ *  whose text shows whole in a bubble on hover, keyboard focus and a tap (a
+ *  command over 256 characters is cut in its middle, `truncateCommandLabel`).
  *  Only a native request's Reject all refuses the rest of its batch: the
  *  coordinator refuses the one request it was asked about. A site grant
  *  (`siteClass`) names the host and what it covers there, since a read grant
  *  does not cover acting on the host. */
-function decisionReceipt(decision: string, origin: string | undefined, ttlSeconds: number | undefined, fullCommand: string, baseCommand: string, siteClass: '' | 'read' | 'act'): { kind: 'granted' | 'rejected'; standing: boolean; line: ReactNode } | null {
+function decisionReceipt(decision: string, origin: string | undefined, ttlSeconds: number | undefined, fullCommand: string, baseCommand: string, siteClass: '' | 'read' | 'act'): { kind: 'granted' | 'allowed_once' | 'rejected'; standing: boolean; line: ReactNode } | null {
   const commandLine = (i18nKey: string, values?: Record<string, string>) => createElement(Trans, {
     i18nKey, values,
-    components: { mono: createElement('span', { className: `bg-bg-elevated px-1.5 py-0.5 rounded font-mono ${COMMAND_WRAP} border border-border` }, showInvisible(truncateCommandLabel(fullCommand, 80))) },
+    components: { mono: createElement('code', null, createElement(TruncatedText, { full: showInvisible(truncateCommandLabel(fullCommand)), openOnTouchRelease: true, className: 'inline-block max-w-full align-bottom font-mono text-text' })) },
   })
   const time = ttlSeconds !== undefined ? fmtTime(Date.now() + ttlSeconds * 1000) : ''
   // The family as the Trust menu's family row prints it (each name in mono,
@@ -99,7 +102,7 @@ function decisionReceipt(decision: string, origin: string | undefined, ttlSecond
   })
   switch (decision) {
     case 'approved':
-      return { kind: 'granted', standing: false, line: i18nT('components.chatInput.receipt_allowed_once') }
+      return { kind: 'allowed_once', standing: false, line: i18nT('components.chatInput.receipt_allowed_once') }
     case 'trust_command':
       // A site grant has no lifetime: the server refuses one with a ttl.
       if (siteClass) return { kind: 'granted', standing: true, line: commandLine(siteClass === 'read'
@@ -242,7 +245,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   // The same notice slot carries two different things: STATUS about an
   // approval that expired (nothing failed on our side) and a FAILED decision
   // submit (a rejected request). Only the latter is an error surface.
-  const [approvalNoticeKind, setApprovalNoticeKind] = useState<'status' | 'settled' | 'error' | 'granted' | 'rejected'>('status')
+  const [approvalNoticeKind, setApprovalNoticeKind] = useState<'status' | 'settled' | 'error' | 'granted' | 'allowed_once' | 'rejected'>('status')
   /** Which request the current receipt answers (`approvalRequestKey`), and the
    *  slot it was made in: the receipt shows only over that slot's composer, so a
    *  session switch drops it in the same render rather than one late. */
@@ -497,11 +500,15 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
 
   // Auto-dismiss the failure notice. Bounded lifetime keeps a transient
   // backend hiccup from leaving a permanent banner over the composer.
+  // A receipt the pointer or keyboard focus is on is held: its command may be
+  // cut at the line's end, readable whole only in its bubble. The 8 seconds
+  // start again when the hold ends.
+  const [approvalNoticeHeld, setApprovalNoticeHeld] = useState(false)
   useEffect(() => {
-    if (!approvalNotice) return
+    if (!approvalNotice || approvalNoticeHeld) return
     const t = setTimeout(() => setApprovalNotice(null), 8000)
     return () => clearTimeout(t)
-  }, [approvalNotice])
+  }, [approvalNotice, approvalNoticeHeld])
   // A failed spawn decision from the composer banner reports through this
   // same error surface, so the tool and spawn paths share one notice.
   const showApprovalError = useCallback((message: string) => {
@@ -719,7 +726,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   return {
     pendingApproval, hasApproval, approvalId, approvalSubmitting, approvalPickerSignal, setApprovalPickerSignal,
     approvalModeAdjusted, approvalNudgeActive, dismissApprovalNudge, hideApprovalNudge,
-    approvalNotice, setApprovalNotice, approvalNoticeKind, approvalReceiptKey, approvalReceiptSlot, showApprovalError, showApprovalStatus,
+    approvalNotice, setApprovalNotice, approvalNoticeKind, approvalReceiptKey, approvalReceiptSlot, setApprovalNoticeHeld, showApprovalError, showApprovalStatus,
     approvalToolInput, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason, approvalMid, approvalKey,
     approvalTrustCommandGrantable, approvalTrustBaseGrantable, approvalTrustAllGrantable, approvalIsUnattended, approvalTrustGrantable,
     approvalBrowserTrustClass, approvalAlwaysAllowRef, approvalAlwaysAllowRefusal,
