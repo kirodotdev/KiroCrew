@@ -646,16 +646,19 @@ class TestAnOversizedSharedProcessDrains:
 
         import kiro_crew.session_cleanup_spare as spare
 
-        cleanup = SimpleNamespace(state=SimpleNamespace(rss_max_mb=100))
+        cleanup = SimpleNamespace(
+            state=SimpleNamespace(rss_max_mb=100, rss_over={}),
+            _deps=SimpleNamespace(monotonic=lambda: 1.0),
+        )
         closed: list[int] = []
         leases = {1: 1, 2: 3}
         monkeypatch.setattr(ro.table(), "leases_on_pid", lambda pid: leases[pid])
         monkeypatch.setattr(ro.table(), "close_to_joins", closed.append)
 
         assert spare.rss_limit_for(cleanup, 2, 250) == 300  # shared, under: open
-        assert spare.rss_limit_for(cleanup, 1, 150) == 100  # unshared, over: no drain
+        assert spare.rss_limit_for(cleanup, 1, 150) == 100  # one chat, over: closed on only
         assert spare.rss_limit_for(cleanup, 2, 350) == 300  # shared, over: closed
-        assert closed == [2]
+        assert closed == ([1, 2] if fabric_off_and_on else [2])
 
     def test_the_busy_pass_scales_the_ceiling_like_the_idle_pass(
         self, fabric_off_and_on, monkeypatch
@@ -678,9 +681,9 @@ class TestAnOversizedSharedProcessDrains:
 
         monkeypatch.setattr(leftovers_mod, "snapshot", snapshot)
         cleanup = SimpleNamespace(
-            state=SimpleNamespace(rss_max_mb=100, leftover_noticed={}),
+            state=SimpleNamespace(rss_max_mb=100, leftover_noticed={}, rss_over={}),
             _owner=SimpleNamespace(_cfg=None),
-            _deps=SimpleNamespace(logger=_logging.getLogger("test")),
+            _deps=SimpleNamespace(logger=_logging.getLogger("test"), monotonic=lambda: 1.0),
         )
         busy = [("dashboard:chat-1-1", 1, None), ("dashboard:chat-2-1", 2, None)]
 

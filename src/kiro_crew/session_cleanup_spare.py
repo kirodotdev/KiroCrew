@@ -19,6 +19,7 @@ import asyncio
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.chat_runtime_share import record_reclaimed, record_rss_sample
 
 if TYPE_CHECKING:
@@ -46,6 +47,12 @@ def rss_limit_for(cleanup: SessionCleanup, pid: int, rss: int | None = None) -> 
 
     leases = table().leases_on_pid(pid)
     limit = cleanup.state.rss_max_mb * max(1, leases)
+    if runtime_fabric_on():
+        from kiro_crew.session_rss_drain_fabric import note_reading  # noqa: PLC0415 -- on only
+
+        if rss is not None and leases:
+            note_reading(cleanup, pid, rss, limit)
+        return limit
     if rss is not None and rss > limit and leases > 1:
         # A shared process over its ceiling is reclaimed by draining it, not by
         # one lease: recycling a co-tenant releases a lease and frees nothing,

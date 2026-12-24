@@ -712,6 +712,10 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.session_allocation", "SessionAllocationService.open_task_session"),
         ("kiro_crew.session_allocation", "_registry_lock"),
         ("kiro_crew.session_cleanup", "SessionCleanup._expire_idle"),
+        # An engine over its RSS ceiling is emptied in one pass (session_rss_drain_fabric).
+        ("kiro_crew.session_cleanup", "SessionCleanup._rss_threshold_check"),
+        ("kiro_crew.session_cleanup", "SessionCleanup._run_cleanup_ticks"),
+        ("kiro_crew.session_cleanup_spare", "rss_limit_for"),
         ("kiro_crew.session_pid_rss", "_build_child_map"),
         # L8a-1, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.work_ledger_records", "ConductorRecord.to_dict"),

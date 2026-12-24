@@ -90,8 +90,8 @@ config, so the error goes to the chat and the engine stays open rather than ever
 next chat founding one that fails; a session start there timed out (an
 `AcpRequestTimeout` marked `session_start_failed`, joiner or founder, no memo: a
 SIGSTOPped engine took the timed-out session straight back on its resume, by its
-sticky placement, and timed it out again); the RSS case above (`rss_limit_for`,
-where the watchdog then resets one idle co-tenant per tick); it is past its
+sticky placement, and timed it out again); the RSS case above (`rss_limit_for`;
+see *An engine over its RSS ceiling* below); it is past its
 `max_age_secs` (`FabricRuntimeOwnership._drained_for_age`, checked at placement, cheap
 and without I/O); a co-tenant's `session/close` went unconfirmed
 (`session_provider_shared.close_after_unconfirmed_close`), because that session may
@@ -112,6 +112,31 @@ fabric on (`runtime_fabric_on()`, read when the close is sent); off, as on main,
 waits the 5 s `_TERMINATE_TIMEOUT` (or a lower `_CLOSE_TIMEOUT`). A KAS host is exempt from the
 subagent-arm rule: under load a close outlives that bound while KAS still ends the
 session, and the rule sent every later sub-agent to a process of its own.
+
+**An engine over its RSS ceiling.** With the switch off, as on main, a judged reading
+closes a shared process and each tick recycles one idle co-tenant: resetting all of them
+would cost every chat a restart for a process that lives on while one tenant remains. With
+the fabric on the engine is emptied (`session_rss_drain_fabric`), because no chat it moves
+comes back to it (but for an unconfirmed close, below) and only its exit returns its heap:
+
+- The first reading over the ceiling closes it to joins, one the settle rule leaves for the
+  next tick and one of an engine with a single or only busy chats included
+  (`note_reading`).
+- A pass resets every idle chat that passes the tick's guards, and the last one's reset
+  ends the engine. Chats with a background job or workflow running (the idle holds) are
+  judged last and only when no idle chat of that engine was moved in the pass. A pass
+  starts no further such reset after `DRAIN_PASS_SECS` (120 s).
+- A shared engine over its ceiling at two readings in a row is judged although a chat on it
+  was just used (`settled_quiet`).
+- Until the engine is gone or under its ceiling, the whole RSS tick runs at every wake of
+  the cleanup loop (`POLICY_REFRESH_SECS`, 60 s) instead of every 300 s (`drain_pass`). An
+  engine whose footprint is unsettled or held adds no such look.
+
+So the idle chats of a full engine leave at the first look, or 60 s later when one was just
+used, plus one reset each; one in use leaves at the first look that finds it between two
+turns. A chat mid-turn at every look keeps the engine: nothing here ends a turn. The holds
+of `session_rss_rebound` still apply to each chat, and the ceiling still scales by leases,
+so the default 4096 MiB is 256 GiB for an engine of 64 chats.
 
 **A session whose close went unconfirmed goes back to its engine.** The engine may still
 hold it, and KAS refuses a prompt for a session another engine process holds ("loaded in

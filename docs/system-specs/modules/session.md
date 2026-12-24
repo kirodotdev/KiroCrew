@@ -3571,7 +3571,11 @@ against sweep completeness, and are torn down at `close_all`.
   distinct runtime pid per tick (`rss_by_pid`), since co-tenants share one tree,
   and at most one SUCCESSFUL reset happens per runtime pid per tick: the pid joins
   `recycled_pids` only after `reset` returns True, so a declined co-tenant does not
-  spend the budget. Every reading of an idle session goes to
+  spend the budget. With the runtime fabric on, a shared engine over its ceiling is
+  emptied instead: closed at its first reading over it, every idle chat reset in one
+  pass, read again each 60 s, and judged at its second reading over in a row whatever
+  the settle rule says (`session_rss_drain_fabric`; rules and bounds in
+  [runtime-ownership](runtime-ownership.md), *An engine over its RSS ceiling*). Every reading of an idle session goes to
   `session_rss_rebound.judge_rss_reading`, which keeps one **footprint** per
   runtime pid (`CleanupState.rss_footprints`, dropped by `prune_rss_records`
   once no session names the pid). The tick that first reads a runtime only
