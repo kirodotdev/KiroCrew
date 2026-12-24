@@ -44,8 +44,10 @@ Route = tuple[str, str]
 #: pane never reaches them (they stay deny-other in the baseline). The Computer Use
 #: live view's two routes start and pace a stream whose frames reach the host owner's
 #: own sockets only, so a pane relayed from another crew must not start one there. The
-#: desktop agent panel's eight routes start and stop work on the host's desktop, which
-#: only the person at that machine can watch.
+#: desktop agent panel's nine routes start and stop work on the host's desktop, or answer
+#: that its main window came forward, which only the person at that machine can watch. The
+#: agent's own session routes (``/api/desktop-agent-sessions/*``) have no call here: they
+#: read the owner's sessions and raise that window, so they too stay deny-other.
 _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
     {
         ("GET", "/api/security/config-pending"),
@@ -65,6 +67,7 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/computer-use/desktop-agent/resume"),
         ("POST", "/api/computer-use/desktop-agent/panel-input"),
         ("POST", "/api/computer-use/desktop-agent/addressed"),
+        ("POST", "/api/computer-use/desktop-agent/opened"),
         # A Bot's chat app token is set on the machine running the gateway only, as
         # every channel settings save is (handlers/bot_channels.py).
         ("PUT", "/api/members/{slug}/channels/{kind}"),

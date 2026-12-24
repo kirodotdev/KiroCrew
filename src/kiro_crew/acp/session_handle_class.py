@@ -1090,6 +1090,9 @@ class AcpSessionHandle:
         # the session stays on the backend default without raising, so this is
         # the only trace of it.
         self.model_pin_refused: str = ""
+        # The pin a sub-agent's start on a shared runtime scoped out as another
+        # harness's model and did not send, or ``""`` (``acp_model_selection``).
+        self.model_pin_scoped_out: str = ""
         # The bare model a pair pin landed as when its effort was refused
         # (mirrors AcpClient.model_pin_partial).
         self.model_pin_partial: str = ""

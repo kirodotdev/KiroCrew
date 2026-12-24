@@ -324,6 +324,7 @@ def _pin_cfg_patch(*, inherited_effort: str = "", role_model: str = "", role_eff
     cfg.resolve_session_effort = MagicMock(return_value=inherited_effort)
     # The factory's selection: an in-scope pin comes back as itself.
     cfg.acp_effective_model = MagicMock(side_effect=lambda _agent, model, **_kw: model)
+    cfg.acp_model_selection = MagicMock(side_effect=lambda _agent, model, **_kw: (model, ""))
     return patch("kiro_crew.subagent.KiroCrewConfig.load", return_value=cfg)
 
 

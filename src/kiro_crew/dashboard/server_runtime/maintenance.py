@@ -10,6 +10,7 @@ install that used Kiro CLI.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -113,11 +114,18 @@ def _kick_local_decision_model(state: DashboardState) -> None:
     listener is serving and a switch made meanwhile is never undone by a stale read.
     """
 
+    loop = asyncio.get_running_loop()
+
+    def _tell_dashboards() -> None:
+        # Who gets a decision's text changes with it, so open cards read their answers again.
+        with contextlib.suppress(RuntimeError):  # The loop closed: no dashboard is left.
+            loop.call_soon_threadsafe(state.push_refresh, "decisions")
+
     async def _resume() -> None:
         try:
             from kiro_crew.dashboard.handlers.decisions import resume_local_decision_model
 
-            preset = await resume_local_decision_model()
+            preset = await resume_local_decision_model(_tell_dashboards)
         except Exception:  # noqa: BLE001 - an optional subsystem never fails the gateway
             logger.warning("local decision model: resume at startup failed", exc_info=True)
             return

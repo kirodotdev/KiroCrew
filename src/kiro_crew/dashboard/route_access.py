@@ -138,6 +138,19 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # internal secret for an attested session (handlers/crew_api_turn_result.py). It
     # keeps a result only for that session's own ``json_schema`` turn.
     ("POST", "/api/crew-api/turn-result"): RouteAccess("crew_api.turn_result.submit", UNSTABLE),
+    # Strict internal paths: the desktop agent's session tools, called with the internal
+    # secret for a desktop agent chat's attested session only
+    # (handlers/desktop_agent_sessions_routes.py). They read the owner's sessions, or
+    # bring the main window up on one; none sends to a session or changes a setting.
+    ("GET", "/api/desktop-agent-sessions/overview"): RouteAccess(
+        "desktop_agent.sessions.overview", UNSTABLE
+    ),
+    ("GET", "/api/desktop-agent-sessions/find"): RouteAccess(
+        "desktop_agent.sessions.find", UNSTABLE
+    ),
+    ("POST", "/api/desktop-agent-sessions/open"): RouteAccess(
+        "desktop_agent.sessions.open", UNSTABLE
+    ),
     # Owner dashboard only (require_owner_dashboard_request in
     # handlers/office_deck.py): a deck's bytes, served after its text is screened.
     ("GET", "/api/file-office-deck"): RouteAccess("files.office_deck.read", UNSTABLE),
@@ -768,7 +781,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # panel as its own, so the takeover check passes it over; settings-window reads System
     # Settings' window frame (bounds, layer and owner pid only) for the permission guide,
     # null unless the keystone is on; addressed asks whether an utterance the voice
-    # session heard was meant for the agent, and stores nothing.
+    # session heard was meant for the agent, and stores nothing; opened carries the
+    # panel's answer to an ``open_in_app`` (handlers/desktop_agent_sessions_routes.py).
     ("GET", "/api/computer-use/desktop-agent"): RouteAccess("desktop_agent.read", UNSTABLE),
     ("POST", "/api/computer-use/desktop-agent/summon"): RouteAccess(
         "desktop_agent.summon", UNSTABLE
@@ -784,6 +798,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/computer-use/desktop-agent/addressed"): RouteAccess(
         "desktop_agent.addressed", UNSTABLE
+    ),
+    ("POST", "/api/computer-use/desktop-agent/opened"): RouteAccess(
+        "desktop_agent.opened", UNSTABLE
     ),
     ("GET", "/api/computer-use/desktop-agent/settings-window"): RouteAccess(
         "desktop_agent.settings_window", UNSTABLE

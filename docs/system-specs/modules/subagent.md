@@ -4142,15 +4142,24 @@ to it once a fresh model list also lacks it, stay on the model they have and rec
 Right after the session is acquired, the run reads that record
 (`_refused_spawn_pin`) and, for the spawn's own pin, fails with
 `model_unavailable` before its prompt is sent. A spawn pin another harness's
-model list owns fails the same way: every start path scopes such a pin out and
-inherits the harness default without recording a refusal, so the run asks the same
+model list owns fails the same way. A start that scopes such a pin out against the
+session's own advertised list records no refusal, so the run asks the same
 `model_scope.pin_applies` question of the session's backend and advertised list
-(`_spawn_pin_out_of_scope`). A harness that takes its model as a launch argument
-(Strands) advertises no model list, so its pin has no evidence against it and
-passes. The guard refuses a `model_pin_refused` record that names the spawn's own
-pin or a pin the run harness's model list scopes out. Passing the guard does not
-confirm which model answered. A refused role pin or routed tier is not judged: that
-run keeps going on the session's model.
+(`_spawn_pin_out_of_scope`). A start that scopes it out earlier records the pin in
+`model_pin_scoped_out`: the provider factory's selection
+(`KiroCrewConfig.acp_model_selection`, judged on the shared model cache before the
+session exists, so a later fresh list cannot contradict it), the same selection on
+a shared runtime, and a Strands launch that leaves the pin off its `--model`
+argument (Strands advertises no list). The factory keeps its record on the provider,
+the shared runtime keeps it on the session handle, and Strands reuses its first
+launch's record instead of its replacement `_model`, so a restart, respawn, retry or
+reconnect cannot erase the dropped pin. Any explicit launch-time model pick, the
+running model included, clears the old record and restores it if that switch fails. The
+guard refuses a `model_pin_refused` or
+`model_pin_scoped_out` record that names the spawn's own pin, or a pin the run
+harness's model list scopes out. Passing the guard does not confirm which model
+answered. A refused role pin or routed tier is not judged: that run keeps going on
+the session's model.
 
 The resolved id rides the wire as a `model` field on the `subagent_spawn`,
 `subagent_done`, and reconnect `subagent_snapshot` payloads, and the requested pin

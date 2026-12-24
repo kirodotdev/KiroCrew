@@ -947,6 +947,9 @@ async def test_the_optional_post_bind_work_never_fails_the_gateway(
     assert "Connections warm shutdown failed" in messages
     assert "local decision model: starting qwen-small" in messages
     assert "local decision model: resume at startup failed" in messages
+    # The model's own thread tells it that the server started or stopped answering.
+    await asyncio.to_thread(resume.await_args_list[0].args[0])
+    state.push_refresh.assert_called_once_with("decisions")
     assert cancelled not in server._OWN_HOST_WARM_TASKS
 
 

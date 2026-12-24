@@ -4080,7 +4080,7 @@ Containment for app agents has three layers:
 |-------|-----------|----------------|
 | Agent config | `managedToolPolicy` renders as `disabledTools`; a `neutralize` entry re-declares a server with every tool disabled and does not add it to `tools`; `neutralizeAmbient` adds one for every global `mcp.json` server the entry does not grant and the agent does not declare | Written at registration, no network |
 | kiro-cli | Reads `disabledTools` and filters before the model sees the list | In-process, no network |
-| MCP server | `GET /api/session-tool-policy` returns the calling session's `managedToolPolicy.exclude`, plus each `excludedTools` entry that starts with `@`, `*` or `?` (an entry starting so is matched against `@<server>/<tool>` with `*` and `?`, as KAS matches it; any other is a bare tool name), and the server filters `tools/list` and `tools/call`. A spec that sets `managedToolPolicy.honourToolRefs: true` also gets an `include` entry for each Kiro Crew managed server it grants only through `@<server>/<tool>` refs (`include: {"kirocrew-dashboard": [...]}`): that server lists only those tools and refuses any other call (`rejected_not_included`). Each server named in `managedToolPolicy.excludeServers` is answered as an empty include entry (`include: {"<server>": []}`), overriding any per-tool entry: that server lists nothing and refuses every call; a present `excludeServers` that is not a list of server names makes the policy unreadable. A malformed `include` is `unresolved` like a malformed `exclude`. When that read fails the policy is `unresolved`: `tools/call` refuses with an audited error, `tools/list` still lists everything. A server that names itself in the read's `listing` parameter is answered its `initialize` result and filtered tool list beside the policy, or the reason it must build them itself ("The gateway builds, the server relays") | Gateway round-trip |
+| MCP server | `GET /api/session-tool-policy` returns the calling session's `managedToolPolicy.exclude`, plus each `excludedTools` entry that starts with `@`, `*` or `?` (an entry starting so is matched against `@<server>/<tool>` with `*` and `?`, as KAS matches it; any other is a bare tool name), and the server filters `tools/list` and `tools/call`. A spec that sets `managedToolPolicy.honourToolRefs: true` also gets an `include` entry for each Kiro Crew managed server it grants only through `@<server>/<tool>` refs (`include: {"kirocrew-dashboard": [...]}`): that server lists only those tools and refuses any other call (`rejected_not_included`). Each server named in `managedToolPolicy.excludeServers` is answered as an empty include entry (`include: {"<server>": []}`), overriding any per-tool entry: that server lists nothing and refuses every call; a present `excludeServers` that is not a list of server names makes the policy unreadable. A malformed `include` is `unresolved` like a malformed `exclude`. A desktop agent chat is also answered `desktop_tools: true` (`dashboard/desktop_agent_sessions.py` `with_desktop_tools`, `ToolPolicy.desktop_tools`; any other value gives nothing): `within_policy` adds the `desktop_sessions` tools to `kirocrew-core`'s list from its own catalog, narrowed as any tool is: an explicit exclude withholds one, and so does an include list that does not name it (`ToolPolicy.gives_desktop_tool`). The chat keeps its other tools; each tool's route checks the caller again and refuses any other session with 403 `not_desktop_agent` (computer-use.md, "Sessions and places in Kiro Crew"). When that read fails the policy is `unresolved`: `tools/call` refuses with an audited error, `tools/list` still lists everything. A server that names itself in the read's `listing` parameter is answered its `initialize` result and filtered tool list beside the policy, or the reason it must build them itself ("The gateway builds, the server relays") | Gateway round-trip |
 
 Which session that third layer asks for is resolved by `mcp_shared._policy_session_key`
 in the same order the strict resolver uses — the gateway's per-call caller, then the
@@ -5572,10 +5572,15 @@ nothing at runtime notices when only one half lands:
   descriptor, never add or reshape one
   (`test_a_domain_advertises_only_what_it_declares`). The names-only build
   (`build_tool_names`, the in-process discovery read) takes `schemas()` and never
-  consults `advertised()`. Two domains define one: `code_channels`, which lists
-  its tools only while `slack.code_channels` is on, and `app_tools` (below), whose
-  `schemas()` names every tool a shipped first-party manifest declares so an app
-  agent's deny universe holds it before the app is installed.
+  consults `advertised()`. Four domains define one: `code_channels`, which lists
+  its tools only while `slack.code_channels` is on; `permissions`, which lists its tool
+  only while somebody is on the Slack shared list; `result`, whose tool only a session's
+  policy adds; and `app_tools` (below), whose `schemas()` names every tool a shipped first-party manifest declares
+  so an app agent's deny universe holds it before the app is installed. A domain in
+  `mcp_tools.GIVEN_DOMAINS` needs none: `desktop_sessions`, whose three tools
+  (`sessions_overview`, `sessions_find`, `open_in_app`) only the policy read of a desktop
+  agent chat gives (`desktop_tools`, below), is skipped on the full build, so no other
+  chat's helper loads it. The names-only build loads it and names all three.
 - Its **handler** is an entry in that module's `HANDLERS` map, called as
   `handler(name, args)`. `dispatch()` finds it by name and
   `mcp_core._call_tool_inner` delegates to that.
@@ -5844,6 +5849,9 @@ There is one listing path, for every launch mode:
   which is that same unfiltered list; no policy is answered, and one that
   withholds a tool is answered as "build locally". A plain policy read keeps
   its `404` in that window, so nothing a `tools/call` is judged by moves. A
+  desktop agent chat alone is answered in full there, both reads: its policy adds
+  tools (`desktop_tools`), its slot names no agent, and the agent the start recorded
+  is the one it registers as. A
   relayed list at session start writes neither `tool_policy.agent_not_resolved`
   nor `tool_policy.unfiltered_listing`: the gateway read the policy and nothing
   went out unfiltered by default. A server that builds its own list writes both

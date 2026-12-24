@@ -92,6 +92,14 @@ MAX_SESSION_STATUS_TITLE_CHARS = 500
 MAX_TRIGGER_SKILLS = 32
 MAX_TRIGGER_SKILL_KEY_LEN = 200
 
+# The longest query and target of the desktop agent's ``sessions_find`` and
+# ``open_in_app``, shared by the argument schemas and the tools' own declarations. Every
+# chat's helper loads the schemas, and only a desktop agent chat's the declarations. The
+# target holds ``session:`` and the 32 characters that name a session, or a dashboard
+# location id.
+MAX_SESSIONS_FIND_QUERY = 200
+MAX_OPEN_IN_APP_TARGET = 290
+
 # Seconds ONE broadcast delivery may take before the loop stops waiting for it and
 # moves to the next target. Enforced per delivery, never over the fan-out: the
 # bound exists so a single unresponsive session cannot starve the ones behind it.

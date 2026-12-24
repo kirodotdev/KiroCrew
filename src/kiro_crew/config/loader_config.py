@@ -1237,6 +1237,22 @@ class KiroCrewConfig:
         docstring. ``""`` means nothing is pinned anywhere: the backend resolves
         the model itself and the effort overlay cannot be keyed.
         """
+        return self.acp_model_selection(agent, model_override, global_model, namespace)[0]
+
+    def acp_model_selection(
+        self,
+        agent: str | None,
+        model_override: str | None,
+        global_model: str | None = None,
+        namespace: str | None = None,
+    ) -> tuple[str, str]:
+        """:meth:`acp_effective_model`'s answer, with the override it scoped out.
+
+        ``(model, scoped_out)``: *scoped_out* is *model_override* when the selection
+        judged it another harness's model and fell to a lower tier, else ``""``. A
+        start that hands *model* on records *scoped_out*, so a caller that pinned
+        the override can tell it was never sent.
+        """
         if global_model is None:
             global_model = self.agent.model
             if global_model == DEFAULT_MODEL:
@@ -1256,15 +1272,18 @@ class KiroCrewConfig:
         # precedence tier to the namespace that will run it and let an out-of-scope
         # tier defer to the next candidate. The surviving pin is scoped BEFORE
         # translation because translating a foreign id can make it look native.
+        scoped_out = ""
         for candidate, pin_source in candidates:
             m = model_scope.scoped_pin(candidate, namespace, source=pin_source)
             if m:
                 break
+            if pin_source == "model_override":
+                scoped_out = candidate
         else:
-            return ""
+            return "", scoped_out
         if m == DEFAULT_MODEL:
             # The empty string is the nothing-pinned spelling every tier below reads.
-            return ""
+            return "", scoped_out
         # ``to_acp_id``, not ``to_provider_id``, is the kiro-family choice because
         # kiro serves the registry aliases as distinct real models.
         translated = (
@@ -1278,8 +1297,8 @@ class KiroCrewConfig:
         # outranks a substitution they cannot see. A namespace the registry does
         # not model answers identically, so it re-points nothing.
         if translated != m and not model_registry.namespace_vocabulary(m, namespace):
-            return m
-        return translated
+            return m, scoped_out
+        return translated, scoped_out
 
     def crew_pinned_effort(self, agent: str | None, crew_agent: str | None = None) -> str:
         """The reasoning effort THIS CREW pins, or ``""`` when it pins none.
@@ -1753,7 +1772,7 @@ class KiroCrewConfig:
             # harness runs a backend the config does not name, so keying either
             # on the configured field judges the pin for a namespace that
             # session never reaches.
-            m = self.acp_effective_model(
+            m, scoped_out_pin = self.acp_model_selection(
                 agent,
                 model_override,
                 global_model=model,
@@ -1863,6 +1882,7 @@ class KiroCrewConfig:
                 acp_backend=_backend,
                 # The pin the selection above used, for KAS's route rule 2.
                 harness_pin=route_pin(self, session_key, backend_override),
+                model_pin_scoped_out=scoped_out_pin,
                 effort_per_model=_eff_per_model,
                 unbound_effort=_unbound_effort,
                 inherited_effort=_inherited_effort,
