@@ -212,7 +212,7 @@ def test_save_preserves_the_exec_permission_once_declared(tmp_path, monkeypatch)
         )
         monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda m=main: m)
         monkeypatch.setattr("kiro_crew.config.loader.config_local_path", lambda ll=local: ll)
-        cfg = KiroCrewConfig()
+        cfg = KiroCrewConfig.load()
         cfg.agent.sandbox_allow_unsandboxed_exec = declared
         cfg.save()
         written = json.loads(main.read_text(encoding="utf-8"))["agent"]
