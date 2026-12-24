@@ -20084,6 +20084,7 @@
         "label_write_protected_paths": "Yazmaya karşı korumalı yollar",
         "live_count_unavailable": "Bu denetimin canlı sayısı şu anda kullanılamıyor.",
         "no_matches_for_query": "“{{query}}” için eşleşme yok.",
+        "not_recording": "Olaylar kaydedilmiyor",
         "show_details": "{{label}} ayrıntılarını göster — {{amount}}",
         "show_more_count_one": "{{count}} tane daha göster",
         "show_more_count_other": "{{count}} tane daha göster",

@@ -17932,6 +17932,7 @@
         "no_matches_for_query": "「{{query}}」に一致するものはありません。",
         "unavailable": "利用不可",
         "live_count_unavailable": "このコントロールのライブ件数は現在利用できません。",
+        "not_recording": "記録されていません",
         "show_details": "{{label}} の詳細を表示 — {{amount}}",
         "hide_details": "{{label}} の詳細を非表示 — {{amount}}",
         "currently_unavailable": "現在利用できません",

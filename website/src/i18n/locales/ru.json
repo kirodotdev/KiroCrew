@@ -19285,6 +19285,7 @@
         "no_matches_for_query": "Нет совпадений для «{{query}}».",
         "unavailable": "недоступно",
         "live_count_unavailable": "Актуальное число для этого элемента управления сейчас недоступно.",
+        "not_recording": "События не записываются",
         "show_details": "Показать сведения: {{label}} — {{amount}}",
         "hide_details": "Скрыть сведения: {{label}} — {{amount}}",
         "currently_unavailable": "сейчас недоступно",

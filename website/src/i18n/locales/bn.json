@@ -18383,6 +18383,7 @@
         "no_matches_for_query": "কোনো মিল পাওয়া যায়নি: “{{query}}”।",
         "unavailable": "অনুপলব্ধ",
         "live_count_unavailable": "এই নিয়ন্ত্রণের লাইভ গণনা এখন অনুপলব্ধ।",
+        "not_recording": "লগ হচ্ছে না",
         "show_details": "{{label}}-এর বিবরণ দেখাও — {{amount}}",
         "hide_details": "{{label}}-এর বিবরণ লুকাও — {{amount}}",
         "currently_unavailable": "এখন অনুপলব্ধ",

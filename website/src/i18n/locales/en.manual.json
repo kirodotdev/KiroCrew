@@ -9434,6 +9434,7 @@
         "filter": "Filter {{label}}",
         "no_matches_for_query": "No matches for “{{query}}”.",
         "live_count_unavailable": "The live count for this control is currently unavailable.",
+        "not_recording": "Not recording",
         "show_details": "Show {{label}} details — {{amount}}",
         "hide_details": "Hide {{label}} details — {{amount}}",
         "currently_unavailable": "currently unavailable",

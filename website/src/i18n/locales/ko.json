@@ -17932,6 +17932,7 @@
         "no_matches_for_query": "‘{{query}}’와(과) 일치하는 항목이 없습니다.",
         "unavailable": "사용 불가",
         "live_count_unavailable": "이 제어 항목의 실시간 개수를 현재 사용할 수 없습니다.",
+        "not_recording": "기록되지 않음",
         "show_details": "{{label}} 세부 정보 표시 — {{amount}}",
         "hide_details": "{{label}} 세부 정보 숨기기 — {{amount}}",
         "currently_unavailable": "현재 사용할 수 없음",

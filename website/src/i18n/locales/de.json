@@ -18383,6 +18383,7 @@
         "no_matches_for_query": "Keine Treffer für „{{query}}“.",
         "unavailable": "nicht verfügbar",
         "live_count_unavailable": "Die Live-Anzahl für diese Kontrolle ist derzeit nicht verfügbar.",
+        "not_recording": "Protokolliert nicht",
         "show_details": "Details anzeigen: {{label}} — {{amount}}",
         "hide_details": "Details ausblenden: {{label}} — {{amount}}",
         "currently_unavailable": "derzeit nicht verfügbar",

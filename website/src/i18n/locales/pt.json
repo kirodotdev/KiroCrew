@@ -18834,6 +18834,7 @@
         "no_matches_for_query": "Nenhum resultado para “{{query}}”.",
         "unavailable": "indisponível",
         "live_count_unavailable": "A contagem ao vivo deste controle está indisponível no momento.",
+        "not_recording": "Sem registrar eventos",
         "show_details": "Mostrar detalhes de {{label}} — {{amount}}",
         "hide_details": "Ocultar detalhes de {{label}} — {{amount}}",
         "currently_unavailable": "indisponível no momento",

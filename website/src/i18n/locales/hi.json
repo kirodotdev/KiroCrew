@@ -18383,6 +18383,7 @@
         "no_matches_for_query": "इसके लिए कोई मिलान नहीं: “{{query}}”।",
         "unavailable": "अनुपलब्ध",
         "live_count_unavailable": "इस नियंत्रण की लाइव गिनती अभी उपलब्ध नहीं है।",
+        "not_recording": "लॉग नहीं हो रहा",
         "show_details": "{{label}} का विवरण दिखाओ — {{amount}}",
         "hide_details": "{{label}} का विवरण छिपाओ — {{amount}}",
         "currently_unavailable": "अभी उपलब्ध नहीं",

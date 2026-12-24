@@ -18834,6 +18834,7 @@
         "no_matches_for_query": "Nessuna corrispondenza per \"{{query}}\".",
         "unavailable": "non disponibile",
         "live_count_unavailable": "Il conteggio in tempo reale di questo controllo non è al momento disponibile.",
+        "not_recording": "Eventi non registrati",
         "show_details": "Mostra i dettagli di {{label}} — {{amount}}",
         "hide_details": "Nascondi i dettagli di {{label}} — {{amount}}",
         "currently_unavailable": "al momento non disponibile",
