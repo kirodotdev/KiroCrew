@@ -1129,18 +1129,20 @@ async def api_theme_detail(request: web.Request) -> web.Response:
             manifest,
             summary["level"],
         )
-        return web.json_response(
-            {
-                "slug": safe_slug,
-                "name": summary["name"],
-                "emoji": summary["emoji"],
-                "level": summary["level"],
-                "source": "installed",
-                "dark": summary["dark"],
-                "light": summary["light"],
-                "assets": assets,
-            }
-        )
+        detail = {
+            "slug": safe_slug,
+            "name": summary["name"],
+            "emoji": summary["emoji"],
+            "level": summary["level"],
+            "source": "installed",
+            "dark": summary["dark"],
+            "light": summary["light"],
+            "assets": assets,
+        }
+        # Opt-in only: an absent or unknown value keeps the fixed tile hues.
+        if manifest.get("settingsTiles") == "palette":
+            detail["settingsTiles"] = "palette"
+        return web.json_response(detail)
     return web.json_response({"error": "not found"}, status=404)
 
 

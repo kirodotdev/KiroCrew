@@ -1480,10 +1480,10 @@ async def ensure_ready(self: AcpClient) -> None:
                 await self._cleanup_failed_live_spawn()
                 self._reset_state()
                 raise
-            except AcpNoModelProvider:
+            except AcpNoModelProvider as exc:
                 # Non-retryable for the same reason: a respawn reads the same
                 # missing provider. Before the generic handler, which would retry.
-                _startup_outcome = "auth_required"
+                _startup_outcome = exc.startup_outcome
                 await self._cleanup_failed_live_spawn()
                 self._reset_state()
                 raise

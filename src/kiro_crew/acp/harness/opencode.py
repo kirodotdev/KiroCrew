@@ -23,12 +23,14 @@ import logging
 import os
 import re
 import subprocess as subprocess_mod
+import time
 from typing import Any, Collection, Sequence
 
 import kiro_crew.agent_sdk.project_config_gate as project_config_gate
 from kiro_crew import acp_tool_gate, platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.harness.base import ProcessAdapter, ProcessSession, SpawnContext, SpawnPlan
+from kiro_crew.acp.harness.version_check import version_check_outcome
 from kiro_crew.acp.harness_tool_names import (
     MAX_HARNESS_CONFIG_MCP_SERVERS,
     MAX_HARNESS_TOOL_NAME_LEN,
@@ -229,7 +231,7 @@ def _opencode_reported_major(session: ProcessSession, argv: list[str]) -> int | 
         timeout=_OPENCODE_VERSION_TIMEOUT_S,
     )
     if completed.returncode != 0:
-        raise subprocess_mod.CalledProcessError(completed.returncode, argv)
+        raise subprocess_mod.CalledProcessError(completed.returncode, argv, stderr=completed.stderr)
     return _parse_opencode_major(completed.stdout)
 
 
@@ -268,12 +270,14 @@ async def _opencode_version_refusal(
         extra_expose_files=expose,
         _prepare=wrap_argv,
     )
+    started = time.monotonic()
     try:
         major = await asyncio.to_thread(_opencode_reported_major, session, version_argv)
-    except (OSError, subprocess_mod.SubprocessError):
+    except (OSError, subprocess_mod.SubprocessError) as exc:
+        outcome = version_check_outcome("opencode", exc, time.monotonic() - started)
         return (
-            "the version check of the resolved binary did not finish, so the launch "
-            f"cannot establish it is the tested major {tested}",
+            f"the version check of the resolved binary did not finish ({outcome}), so the "
+            f"launch cannot establish it is the tested major {tested}",
             _opencode_version_check_remedy(),
         )
     finally:

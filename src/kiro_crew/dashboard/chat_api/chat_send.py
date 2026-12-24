@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from kiro_crew import turn_timing
+from kiro_crew import chat_names, turn_timing
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import (
@@ -365,12 +365,16 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         color_theme = ""
     if not isinstance(slot_name, str) and slot_name is not None:
         slot_name = None  # coerce non-string slot to auto-generate
-    _requested_key = _normalize_slot_key(slot_name) if slot_name else ""
     # A card claim is judged on its caller before anything below names, loads or
     # reads the thread, so a refused caller learns nothing about that thread's state.
     card_origin = card_send.claims_card_origin(body)
     if card_origin and (card_caller_refused := card_send.card_caller_refusal(request)):
         return card_caller_refused
+    if slot_name:
+        slot_name = await chat_names.usable(state, slot_name, request.get("app", ""))
+        if not slot_name:
+            return chat_names.refuse("chat_send", request.get("app", ""))
+    _requested_key = _normalize_slot_key(slot_name) if slot_name else ""
     # Which of the owner's tabs is talking in this slot, so a live guide
     # observation asks that tab and no other (``guide_observe``), and which
     # language that tab's dashboard shows (``X-UI-Lang``), so ``find_ui`` quotes
@@ -544,6 +548,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if denied is not None:
             return denied
     created_in_send = slot_name is None or _normalize_slot_key(slot_name) not in state._slots
+    if created_in_send and slot_name and slot_name.reuse_only:  # its chat closed meanwhile
+        return chat_names.refuse("chat_send", request_app)
     if created_in_send and not message:
         # Refused before the mint, so an empty send leaves no new chat behind.
         return message_required_error()
