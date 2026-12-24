@@ -9465,8 +9465,9 @@ call's `resolved_agent`, or its `served_agent` on Slack threads and nudge turns,
 cron and the other background turns, subagents and the task runner, which stamp
 only that, the agent the session was started with, and lend it no app identity;
 on a subagent and the task runner it follows the session's own mid-turn agent
-switch, never a co-tenant's ownerless one, while Slack threads, nudge turns and
-background turns keep the started agent after one, an accepted residual), never
+switch, never a co-tenant's ownerless one, as it does on nudge turns, the other
+chat channels, Telegram and webhook turns (`tool_grant_launch_audit.follow_agent_switch`),
+while Slack threads and background turns keep the started agent after one, an accepted residual), never
 the slot's alias, which can name another spec;
 the MCP tool list toggle has no session and binds the configured default
 template's (`tool_grant_launch_audit.grant_agent`); a session served by another
@@ -9485,12 +9486,15 @@ nothing there. A Crew Bot's worker session (agent
 spec that session runs: the worker base merged with its Bot's own additions,
 built from the session's record as the worker projection builds it
 (`mate_worker.worker_session_spec`); a merge that cannot be built makes a bound
-grant ask. A call that names no served agent (the other chat channels,
-Telegram, the CLI chat and webhook turns), or a worker call with no session key,
-has no known spec to check, so its
-binding is not checked and the grant approves it as an unbound one does. That is
-an accepted residual, not a design: a server swapped under the same name is
-approved on those surfaces until they stamp the served agent. The default
+grant ask. The other chat channels, Telegram and webhook turns stamp the agent
+serving their session as `served_agent` too (`wrapper_chain.effective_agent` of
+the turn's client), so a bound grant is checked there and a changed launch takes
+that surface's path for an ungranted tool. The CLI chat stamps none and needs
+none: its gate's approval is only a ceiling, and a person answers every call it
+does not deny. A worker call with no session key has no known spec to check, so
+its binding is not checked and the grant approves it as an unbound one does. That
+is an accepted residual, not a design: a server swapped under the same name is
+approved there until that site passes the session key. The default
 template is never assumed for such a call: it can mount a different server of the
 same name. The
 settings files are parsed as JSONC like the session's own reader, re-read on
