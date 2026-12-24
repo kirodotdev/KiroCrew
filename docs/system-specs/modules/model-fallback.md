@@ -202,7 +202,9 @@ and each error surface must receive the same safe text.
   message that was rewound is sent again unless the person pressed Stop or the caller's gate
   refuses (shutdown). A recorded message the backend did not remove is not sent again, and a
   replacement refused as well is not retried: both raise the first error. The second prompt's
-  `[ACTIVE MODEL]` line names the replacement, and the notice goes out when it answers. No
+  `[ACTIVE MODEL]` line names the replacement. The notice goes out once, right before the first
+  answer text; a replacement turn with no text shows the channel's own line for it, and the
+  swap is in the log only. No
   `TURN_FALLBACK_ATTR` marker is written: the pick is kept, and a later reopen tries it again.
 
 `annotate_model_fallback` redacts model values before rendering and leaves the

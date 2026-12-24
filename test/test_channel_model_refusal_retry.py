@@ -6,20 +6,35 @@ prompt. The refusals here are built through ``_raise_acp_error``, the path a rea
 
 from __future__ import annotations
 
+import asyncio
 import html
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from acp_runtime_helpers import _answering_send_for_answer
 from telegram_helpers import _drop_live_config_snapshot  # noqa: F401
 
+from kiro_crew.acp import session_handle_model_selection as model_selection
 from kiro_crew.acp.client import AcpError, _raise_acp_error
+from kiro_crew.acp.session_handle import AcpSessionHandle
+from kiro_crew.acp.session_provider import AcpSessionProvider
+from kiro_crew.acp.types import ACP_BACKEND_KAS
+from kiro_crew.llm_helpers import retry_refused_model
 from kiro_crew.llm_helpers_parts.model_fallback import ActiveModelLine
 from kiro_crew.messaging import turn_ceiling
+from kiro_crew.messaging.empty_turn_copy import EMPTY_TURN_NOTICE_REFUSAL
+from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.providers.base import LLMEvent
 
 REFUSED = "model-gone"
 NOTICE = f"⚠️ Your account cannot use model '{REFUSED}' — running on 'auto' instead."
 ANSWER = "The answer is 42"
+ANSWERED = (
+    LLMEvent(kind="text_chunk", text=ANSWER),
+    LLMEvent(kind="complete", stop_reason="end_turn"),
+)
+DECLINED = LLMEvent(kind="complete", stop_reason="refusal")
 
 
 def _refusal(model: str = REFUSED) -> AcpError:
@@ -33,11 +48,18 @@ def _refusal(model: str = REFUSED) -> AcpError:
 class _Model:
     """The model half of a provider: prompts are refused until ``set_model`` moves it."""
 
-    def __init__(self, *, before: tuple[LLMEvent, ...] = (), refuse_all: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        before: tuple[LLMEvent, ...] = (),
+        refuse_all: bool = False,
+        after: tuple[LLMEvent, ...] = ANSWERED,
+    ) -> None:
         self.served_model = REFUSED
         self.last_steer_monotonic = 0.0
         self.before = before
         self.refuse_all = refuse_all
+        self.after = after
         self.prompts: list[str] = []
         self.swaps: list[str] = []
         self.discards = 0
@@ -57,15 +79,13 @@ class _Model:
             yield event
         if self.refuse_all or self.served_model == REFUSED:
             raise _refusal(self.served_model)
-        yield LLMEvent(kind="text_chunk", text=ANSWER)
-        yield LLMEvent(kind="complete", stop_reason="end_turn")
+        for event in self.after:
+            yield event
 
 
 async def _collect(
     model: _Model, notices: list[str], message: str = "hello", **kw: Any
 ) -> list[LLMEvent]:
-    from kiro_crew.llm_helpers import retry_refused_model
-
     async def _notify(text: str) -> None:
         notices.append(text)
 
@@ -91,6 +111,42 @@ async def test_a_replacement_refused_as_well_raises_and_never_loops() -> None:
         await _collect(model, notices)
     assert caught.value.rejected_model == REFUSED, "the error names the model the person set"
     assert len(model.prompts) == 2 and model.swaps == ["auto"] and notices == []
+
+
+@pytest.mark.asyncio
+async def test_the_notice_goes_out_once_right_before_the_first_answer_text() -> None:
+    lead = (
+        LLMEvent(kind="thinking_chunk", text="hm"),
+        LLMEvent(kind="tool_call", title="ls"),
+        LLMEvent(kind="text_chunk", text="\n"),
+    )
+    model, order = _Model(after=(*lead, ANSWERED[0], *ANSWERED)), []
+
+    async def _notify(text: str) -> None:
+        order.append(text)
+
+    async for event in retry_refused_model(
+        model.stream, model, "hello", session_key="k", notify=_notify
+    ):
+        order.append(event.text or event.kind)
+    assert order == ["hm", "tool_call", "\n", NOTICE, ANSWER, ANSWER, "complete"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acted", [False, True])
+async def test_a_second_refusal_names_the_first_model_until_the_turn_acted(acted: bool) -> None:
+    class _Moved(_Model):
+        async def stream(self, message: str, *_a: Any, **_k: Any) -> Any:
+            self.prompts.append(message)
+            if acted and len(self.prompts) == 2:
+                yield LLMEvent(kind="tool_call", title="ls")
+            raise _refusal(self.served_model)
+
+    model, notices = _Moved(), []
+    with pytest.raises(AcpError) as caught:
+        await _collect(model, notices)
+    assert caught.value.rejected_model == ("auto" if acted else REFUSED)
+    assert len(model.prompts) == 2 and notices == []
 
 
 @pytest.mark.asyncio
@@ -168,6 +224,105 @@ async def test_the_replacement_is_one_the_account_lists(listed: list, moved_to: 
         with pytest.raises(AcpError):
             await _collect(model, [])
     assert model.swaps == moved_to
+
+
+async def _reopened_kas_session(monkeypatch: pytest.MonkeyPatch, listed: list[str]) -> Any:
+    """The provider a channel holds, around a KAS session reopened on its refused model.
+
+    Only the backend process is a stand-in: provider, session provider and handle are real.
+    """
+    runtime = MagicMock(acp_backend=ACP_BACKEND_KAS)
+    runtime.is_alive.return_value = True
+    runtime.send_request = AsyncMock(return_value=1)
+    runtime.send_notification = AsyncMock()
+    runtime.send_request_for_answer = _answering_send_for_answer()
+    handle = AcpSessionHandle("s1", asyncio.Queue(), runtime)
+    handle._wait_for_response = AsyncMock(return_value={})  # type: ignore[method-assign]
+    handle.refresh_available_models = AsyncMock(return_value=[])  # type: ignore[method-assign]
+    handle.discard_unanswered_prompt = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    catalog = [{"model_id": m} for m in listed]
+    monkeypatch.setattr(model_selection, "recorded_catalog_snapshot", lambda _i: catalog)
+    await model_selection.apply_configured_model(handle, REFUSED, backend=ACP_BACKEND_KAS)
+    with patch("kiro_crew.providers.acp.AcpClient"):
+        provider = AcpProvider(acp_backend=ACP_BACKEND_KAS)
+    provider._client = AcpSessionProvider(handle, runtime, owns_runtime=True)  # type: ignore[assignment]
+    return provider, handle
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "listed, moved_to",
+    [([], "auto"), ([REFUSED, "auto"], "auto"), ([REFUSED, "model-live"], "model-live")],
+)
+async def test_the_swap_works_through_the_provider_a_channel_holds(
+    listed: list[str], moved_to: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider, handle = await _reopened_kas_session(monkeypatch, listed)
+    read: set[str] = set()
+    missing: set[str] = set()
+
+    class _Watched:
+        """Passes every read on, and notes the names the provider does not have."""
+
+        def __getattr__(self, name: str) -> Any:
+            read.add(name)
+            try:
+                return getattr(provider, name)
+            except AttributeError:
+                missing.add(name)
+                raise
+
+    served: list[str] = []
+    inner = provider._client
+
+    async def _turn(_message: str) -> Any:
+        served.append(inner.served_model)
+        if inner.served_model == REFUSED:
+            raise _refusal()
+        for event in ANSWERED:
+            yield event
+
+    async def _notify(text: str) -> None:
+        served.append(text)
+
+    turn = retry_refused_model(_turn, _Watched(), "hello", session_key="k", notify=_notify)
+    try:
+        texts = [e.text async for e in turn if e.kind == "text_chunk"]
+    except AcpError:
+        texts = []
+    # ``_model`` is only the second choice for a provider whose ``served_model`` is blank.
+    assert missing <= {"_model"}, "a name the retry reads is not on the provider"
+    assert texts == [ANSWER]
+    assert served == [REFUSED, moved_to, NOTICE.replace("'auto'", f"'{moved_to}'")]
+    handle.discard_unanswered_prompt.assert_awaited_once()
+    assert read - {"_model"} == {
+        "discard_unanswered_prompt",
+        "kas_auto_judged_ids",
+        "last_steer_monotonic",
+        "served_model",
+        "set_model",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_steer_is_seen_through_the_provider_a_channel_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider, handle = await _reopened_kas_session(monkeypatch, [])
+    prompts: list[str] = []
+
+    async def _turn(message: str) -> Any:
+        prompts.append(message)
+        handle._last_steer_monotonic = 5.0
+        raise _refusal()
+        yield
+
+    with pytest.raises(AcpError):
+        async for _ in retry_refused_model(
+            _turn, provider, "hello", session_key="k", notify=AsyncMock()
+        ):
+            pass
+    assert prompts == ["hello"] and provider.served_model == REFUSED
 
 
 @pytest.mark.asyncio
@@ -315,3 +470,19 @@ async def test_each_channel_answers_or_shows_its_error(
     failed = error in shown and NOTICE not in shown
     answered = not refuse_all
     assert (ANSWER in shown, NOTICE in shown, failed) == (answered, answered, refuse_all)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lead", [None, "thinking_chunk", "tool_call"])
+@pytest.mark.parametrize("channel", [_slack, _telegram, _discord])
+async def test_a_replacement_without_text_shows_the_channels_own_line(
+    channel: Any, lead: str | None, tmp_path: Any
+) -> None:
+    first = (LLMEvent(kind=lead, text="hm", title="ls"),) if lead else ()
+    model = _Model(after=(*first, DECLINED))
+    shown = "\n".join(await channel(model, tmp_path)).replace("\\'", "'")
+    assert len(model.prompts) == 2, "the refused message is sent once more"
+    assert NOTICE not in shown, "a notice in place of the reason hides why nothing came"
+    # Slack's line for a turn that only ran a tool is the tool itself.
+    slack_line = "`ls`" if lead == "tool_call" else "_No response._"
+    assert (slack_line if channel is _slack else EMPTY_TURN_NOTICE_REFUSAL) in shown
