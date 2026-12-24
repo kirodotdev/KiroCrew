@@ -159,3 +159,19 @@ async def test_a_url_across_the_webex_cap_arrives_whole():
     transport = await _send(WEBEX_CAPABILITIES, "webex", text)
     assert len(transport.sent) == 2
     assert any(url in p for p in transport.sent), [p[-60:] for p in transport.sent]
+
+
+@pytest.mark.asyncio
+async def test_a_plain_send_to_discord_keeps_each_code_fence_whole():
+    # Discord renders a plain send as markdown and caps a message at 1900 chars, so
+    # a fixed-width slice through a fence leaves a part with code rendered as prose.
+    from kiro_crew.discord.transport import DISCORD_CAPABILITIES
+
+    code = "\n".join(f"line {i:03d}" for i in range(400))
+    text = f"Log:\n```\n{code}\n```\n"
+    assert len(text) > DISCORD_CAPABILITIES.max_message_chars
+    transport = await _send(DISCORD_CAPABILITIES, "discord", text)
+    assert len(transport.sent) > 1
+    for part in transport.sent:
+        assert len(part) <= DISCORD_CAPABILITIES.max_message_chars
+        assert part.count("```") % 2 == 0, part[:80]

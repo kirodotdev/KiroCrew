@@ -126,6 +126,9 @@ DISCORD_CAPABILITIES = TransportCapabilities(
     # they fit a phone-sized monospace viewport and cards wider tables.
     table_mode=TABLE_POLICY_AUTO,
     max_message_chars=DISCORD_CHUNK_LIMIT,
+    # A plain send_message renders markdown too, so a long plain send is split
+    # without cutting a fence (the proactive own-conversation leg reads this).
+    plain_renders_markdown=True,
     # 125 = TOTAL interactive choices: up to 20 show as buttons, and a longer
     # list as five string selects of 25 (renderer_components.MAX_OPTION_CHOICES,
     # the platform max the renderer ships). Enforced via apply_options_cap in

@@ -40,6 +40,9 @@ ENFORCED = {
     # construction: a byte-capped transport that declares it gets fence-aware
     # byte splitting, and one that does not keeps the 4x-pessimistic char floor.
     "max_message_bytes",
+    # A plain send is rendered as markdown, so the own-conversation proactive leg
+    # (dashboard/messaging_api/channel_delivery.py) splits it fence-aware.
+    "plain_renders_markdown",
     # Gates mirror-link creation (HTTP 400) and the outbound mirror leg.
     "supports_proactive_send",
     # Gates whether a dashboard connect marks the binding as an inbound resume
