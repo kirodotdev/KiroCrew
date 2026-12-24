@@ -185,6 +185,11 @@ class TestEntryHeuristics:
         entry.write_text("#!/usr/bin/env bash\n")
         assert bmod._shebang_argv(entry) == ["/usr/bin/env", "bash"]
 
+    def test_shebang_argv_splits_an_interpreter_flag_from_env(self, tmp_path: Any) -> None:
+        entry = tmp_path / "run"
+        entry.write_text("#!/usr/bin/env bash -e\n")
+        assert bmod._shebang_argv(entry) == ["/usr/bin/env", "bash", "-e"]
+
 
 # Shared interpreter resolution (apps/interpreter.py)
 

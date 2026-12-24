@@ -389,6 +389,16 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "update_chat": Operation(
+        "updateChat",
+        "patch_v1_crew_chats_chat_id",
+        "PATCH",
+        "/v1/crew/chats/{chat_id}",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
     "list_chat_items": Operation(
         "listChatItems",
         "get_v1_crew_chats_chat_id_items",
@@ -2172,6 +2182,44 @@ def create_chat(
             413: m.Error,
             415: m.Error,
             422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def update_chat(
+    t: Transport,
+    chat_id: str,
+    body: m.UpdateChatRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.ChatSummary:
+    """Rename a chat, or change its language model
+
+    Amendment, 2026-12-23, proposed: (1) The machine owner changes one thing about one chat: its title, or its language model (llm). No scope serves it to an app. The agent that runs the chat and the approval mode are not changed here. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, a closed chat's included, is 404 not_found. (3) Each change takes the dashboard's own path, and what the dashboard refuses is refused here. A title is stricter: one over 200 characters or with a control character is 400 invalid_request, not cut. (4) While a turn runs, a change of llm is taken: crew.deferred is true, and the new language model starts with the next turn. (5) The 200 comes only once the change is saved. When the save is not confirmed the answer is 503: the change can already show in the dashboard, and a retry with the same body is safe. (6) Two changes at once are applied one after the other, and the last one stands; the answer to the first can already show the second.
+    """
+    result: m.ChatSummary = t.call(
+        "PATCH",
+        "/v1/crew/chats/{chat_id}",
+        path_params={"chat_id": chat_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.ChatSummary},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            415: m.Error,
             429: m.Error,
             500: m.Error,
             503: m.Error,

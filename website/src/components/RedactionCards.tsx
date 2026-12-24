@@ -1478,7 +1478,7 @@ function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedL
             ? i18nT('components.redaction.link_open_confirm_body', { chars: record.query_chars })
             : i18nT('components.redaction.link_open_confirm_body_plain')}
           <div className="mt-2 flex flex-wrap gap-2">
-            <button ref={confirming === 'open' ? cancelRef : undefined} type="button" className={btnPrimaryCls} onClick={() => setConfirming(null)}>{i18nT('components.redaction.cancel')}</button>
+            <button ref={confirming === 'open' ? cancelRef : undefined} type="button" className={btnPrimaryCls} data-testid="blocked-link-cancel" onClick={() => setConfirming(null)}>{i18nT('components.redaction.cancel')}</button>
             <button type="button" className={btnCls} data-testid="blocked-link-open-confirmed" onClick={openOnce}>{i18nT('components.redaction.link_open')}</button>
           </div>
         </div></>)}
@@ -1487,7 +1487,7 @@ function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedL
           <br />
           <Trans i18nKey="components.redaction.link_allow_confirm_body" components={[<b key="0" />, <b key="1" />]} />
           <div className="mt-2 flex flex-wrap gap-2">
-            <button ref={confirming === 'allow' ? cancelRef : undefined} type="button" className={btnPrimaryCls} onClick={() => setConfirming(null)}>{i18nT('components.redaction.cancel')}</button>
+            <button ref={confirming === 'allow' ? cancelRef : undefined} type="button" className={btnPrimaryCls} data-testid="blocked-link-cancel" onClick={() => setConfirming(null)}>{i18nT('components.redaction.cancel')}</button>
             <button type="button" className={btnWarnCls} data-testid="blocked-link-allow-confirmed" onClick={() => void allow()}>{i18nT('components.redaction.link_allow_short')}</button>
           </div>
         </div></>)}

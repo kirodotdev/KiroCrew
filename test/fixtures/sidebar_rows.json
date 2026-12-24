@@ -1,0 +1,55 @@
+{
+  "$comment": [
+    "ONE fixture for which slot rows the person's session list shows, consumed by BOTH suites:",
+    "  - pytest  test/test_desktop_agent_sessions_sidebar.py  (desktop_agent_sessions._sidebar_rows)",
+    "  - vitest  website/src/lib/sidebarRowsFixture.test.ts   (isChatPageSurface, then crewModeView)",
+    "",
+    "The desktop agent reports the sessions the sidebar lists, so a filter one side has and the",
+    "other lacks fails here. Each filter of the sidebar, in its order:",
+    "  1. isChatPageSurface (website/src/utils/channelOrigin.ts): a plain or a retired Autopilot chat",
+    "  2. slackRowHidden (website/src/lib/crewMode.ts): slack_list_hidden, unless it waits on the person",
+    "  3. mateThreadsHidingSessions and mateRootOf: a live Bot thread's sessions, read over ALL rows",
+    "  4. underListedRoot, only with Crew Mode (crewModeEnabled: every build but LTS)",
+    "A case's `lts` is the edition. Add a row here when the sidebar gains a filter."
+  ],
+  "cases": [
+    {
+      "name": "every filter, with Crew Mode",
+      "lts": false,
+      "rows": [
+        { "key": "chat", "mode": "", "surface": "" },
+        { "key": "no-surface", "mode": "" },
+        { "key": "autopilot", "mode": "orchestrator", "surface": "orchestrator" },
+        { "key": "cron-tab", "mode": "cron", "surface": "cron" },
+        { "key": "slack-hidden", "mode": "", "surface": "", "slack_list_hidden": true },
+        { "key": "slack-approval", "mode": "", "surface": "", "slack_list_hidden": true, "pending_approval": true },
+        { "key": "slack-question", "mode": "", "surface": "", "slack_list_hidden": true, "needs_input": true },
+        { "key": "bot-quiet", "mode": "member", "surface": "member", "bot_sessions_listed": false },
+        { "key": "bot-quiet-work", "mode": "", "surface": "", "mate_root": "bot-quiet" },
+        { "key": "bot-shown", "mode": "member", "surface": "member", "bot_sessions_listed": true },
+        { "key": "bot-shown-work", "mode": "", "surface": "", "mate_root": "bot-shown" },
+        { "key": "bot-gone-work", "mode": "", "surface": "", "mate_root": "closed-bot" },
+        { "key": "conductor", "mode": "", "surface": "", "crew_mode_root": true },
+        { "key": "worker", "mode": "", "surface": "", "crew_root": "conductor" },
+        { "key": "worker-of-closed", "mode": "", "surface": "", "crew_root": "closed-conductor" },
+        { "key": "worker-of-hidden", "mode": "", "surface": "", "crew_root": "slack-hidden" }
+      ],
+      "expected": [
+        "chat", "no-surface", "autopilot", "slack-approval", "slack-question", "bot-shown-work",
+        "bot-gone-work", "conductor", "worker-of-closed", "worker-of-hidden"
+      ]
+    },
+    {
+      "name": "LTS has no Crew Mode, so a worker is a row of its own",
+      "lts": true,
+      "rows": [
+        { "key": "conductor", "mode": "", "surface": "", "crew_mode_root": true },
+        { "key": "worker", "mode": "", "surface": "", "crew_root": "conductor" },
+        { "key": "slack-hidden", "mode": "", "surface": "", "slack_list_hidden": true },
+        { "key": "bot-quiet", "mode": "member", "surface": "member" },
+        { "key": "bot-quiet-work", "mode": "", "surface": "", "mate_root": "bot-quiet" }
+      ],
+      "expected": ["conductor", "worker"]
+    }
+  ]
+}

@@ -17,6 +17,7 @@ from kiro_crew.dashboard.chat_utils import (
     payload_for_replay,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.llm_helpers import (
     TURN_FALLBACK_ATTR,
     FallbackState,
@@ -1627,7 +1628,7 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
                     elif (
                         not _should_suppress_requeue(slot)
                         and not _stop_pressed(turn)
-                        and not bool(getattr(slot, "_pending_steers", None))
+                        and not bool(person_pending_steers(slot))
                         and not _has_user_queued_followup(slot)
                     ):
                         # Snapshot the stop counter, so the drain can drop

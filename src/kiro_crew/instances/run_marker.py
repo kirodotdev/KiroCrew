@@ -883,6 +883,11 @@ def _record_names_another_live_gateway(port: int, pid: int) -> bool:
         return False
     if not platform_compat.pid_exists(recorded_pid):
         return False
+    if platform_compat.pid_is_zombie(recorded_pid) is True:
+        # Exited, not yet reaped: on a host whose PID 1 never reaps (a container
+        # started on a plain command) a crashed pod's gateway stays a zombie with
+        # its start time readable, and it serves no port.
+        return False
     if pid == os.getpid() and platform_compat.is_exec_supervisor_of_this_process(recorded_pid):
         # An in-app restart through a supervising launcher leaves the previous
         # image alive as this gateway's ancestor, token unchanged, now running

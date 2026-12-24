@@ -34,8 +34,9 @@ from kiro_crew.dashboard import token_auth
 APP = "fixture-builtin"
 SHIPPED_API = f"=/api/apps/{APP}/read"
 HELD_API = f"=/api/apps/{APP}/run"
-POD = pods_grant.GRANT_ENTRY
-CONSENT = {"api": [SHIPPED_API, HELD_API], "events": [], pods_grant.GRANT_FAMILY: [POD]}
+#: Both entries a declaration of ``permissions.pods`` declares (reads, lifecycle).
+POD = list(pods_grant.GRANT_ENTRIES)
+CONSENT = {"api": [SHIPPED_API, HELD_API], "events": [], pods_grant.GRANT_FAMILY: POD}
 
 
 def _source(tmp_path, version: str = "1.0.0"):
@@ -73,7 +74,8 @@ def _empty_home(tmp_path, monkeypatch):
 def home(tmp_path, monkeypatch):
     """APP installed under a fresh data home, its stored set approving all it declares."""
     root = _empty_home(tmp_path, monkeypatch)
-    assert manager.install_app(_source(tmp_path)).ok
+    # The trust card listed both pods entries and the owner's click sent them back.
+    assert manager.install_app(_source(tmp_path), held_consent={pods_grant.GRANT_FAMILY: POD}).ok
     assert manager.enable_app(APP).ok
     return root
 
@@ -132,7 +134,7 @@ def test_a_set_stored_before_the_hold_waits_for_the_owner_until_they_approve(
     home, monkeypatch
 ) -> None:
     stored = _stored()
-    assert HELD_API in stored["api"] and stored[pods_grant.GRANT_FAMILY] == [POD]
+    assert HELD_API in stored["api"] and stored[pods_grant.GRANT_FAMILY] == POD
     _ship_as_built_in(monkeypatch)
 
     _waiting()
@@ -156,7 +158,7 @@ def test_a_set_naming_them_again_with_no_approval_still_waits(home, monkeypatch)
     """A writer other than the owner's approval, as a downgraded build's start."""
     _ship_as_built_in(monkeypatch)
     _start()
-    again = {**_stored(), "api": [SHIPPED_API, HELD_API], pods_grant.GRANT_FAMILY: [POD]}
+    again = {**_stored(), "api": [SHIPPED_API, HELD_API], pods_grant.GRANT_FAMILY: POD}
     protected_app_state.write_grants_text(APP, json.dumps(again))
 
     _waiting()
@@ -170,7 +172,7 @@ def test_a_record_of_the_approval_that_cannot_be_read_holds_them_again(home, mon
     path = _record_path()
     assert json.loads(path.read_text(encoding="utf-8")) == {
         "api": [HELD_API],
-        pods_grant.GRANT_FAMILY: [POD],
+        pods_grant.GRANT_FAMILY: sorted(POD),
     }
     path.write_text("{not json", encoding="utf-8")
 
@@ -184,7 +186,7 @@ def test_a_third_party_app_keeps_what_its_install_approved(home, monkeypatch) ->
     approved = manager._read_approved_grants(APP)
 
     assert approved["api"] == [SHIPPED_API, HELD_API]
-    assert approved[pods_grant.GRANT_FAMILY] == [POD]
+    assert approved[pods_grant.GRANT_FAMILY] == POD
     assert pods_grant.PODS.approved(APP) is True
 
 
@@ -194,9 +196,9 @@ def test_a_fresh_install_whose_card_listed_them_asks_the_owner_once(tmp_path, mo
     _ship_as_built_in(monkeypatch)
     # The registry row the card rendered; the click sends back what the card listed.
     row = {"manifest": {"permissions": {"api": [SHIPPED_API, HELD_API], "pods": True}}}
-    sent = {"api": [SHIPPED_API, HELD_API, "=/api/apps/other/run"], pods_grant.GRANT_FAMILY: [POD]}
+    sent = {"api": [SHIPPED_API, HELD_API, "=/api/apps/other/run"], pods_grant.GRANT_FAMILY: POD}
     shown = builtin_owner_held.card_consent(APP, row, sent)
-    assert shown == {pods_grant.GRANT_FAMILY: [POD], "api": [SHIPPED_API, HELD_API]}
+    assert shown == {pods_grant.GRANT_FAMILY: POD, "api": [SHIPPED_API, HELD_API]}
     # A record an earlier install under the name left does not count for this one.
     stale = f"=/api/apps/{APP}/stale"
     protected_app_state.add_owner_held_consent(APP, {"api": frozenset({stale})})
@@ -206,12 +208,12 @@ def test_a_fresh_install_whose_card_listed_them_asks_the_owner_once(tmp_path, mo
 
     assert json.loads(_record_path().read_text(encoding="utf-8")) == {
         "api": [HELD_API],
-        pods_grant.GRANT_FAMILY: [POD],
+        pods_grant.GRANT_FAMILY: sorted(POD),
     }
 
     approved = manager._read_approved_grants(APP)
     assert approved["api"] == [SHIPPED_API, HELD_API]
-    assert approved[pods_grant.GRANT_FAMILY] == [POD]
+    assert approved[pods_grant.GRANT_FAMILY] == POD
     held_back = manager._held_back_entries(approved, grant_source(manager.get_app_manifest(APP)))
     assert not any(held_back.values())
     assert _scope(HELD_API.removeprefix("=")) is None
@@ -237,9 +239,9 @@ def test_the_install_row_the_catalog_builds_lists_what_the_card_shows() -> None:
     (row,) = official_catalog.inventory([entry])
     assert row["manifest"]["permissions"]["pods"] is True
 
-    sent = {"api": [*own, relay, *host], pods_grant.GRANT_FAMILY: [POD]}
+    sent = {"api": [*own, relay, *host], pods_grant.GRANT_FAMILY: POD}
     assert builtin_owner_held.card_consent("dev-fleet", row, sent) == {
-        pods_grant.GRANT_FAMILY: [POD],
+        pods_grant.GRANT_FAMILY: POD,
         "api": [relay, *host],
     }
     # The request only narrows: an entry the click did not send is not recorded.
@@ -306,7 +308,7 @@ def test_a_fresh_install_that_fails_leaves_no_record(tmp_path, monkeypatch) -> N
     _empty_home(tmp_path, monkeypatch)
     _ship_as_built_in(monkeypatch)
     monkeypatch.setattr(manager, "_write_approved_grants", _fail)
-    consent = {pods_grant.GRANT_FAMILY: [POD], "api": [HELD_API]}
+    consent = {pods_grant.GRANT_FAMILY: POD, "api": [HELD_API]}
 
     assert not manager.install_app(_source(tmp_path), held_consent=consent).ok
 

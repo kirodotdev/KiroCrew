@@ -21,9 +21,10 @@ from typing import TYPE_CHECKING, Any, NamedTuple  # noqa: F401
 
 from aiohttp import web
 
-from kiro_crew import members as members_mod  # noqa: F401
+from kiro_crew import chat_names  # noqa: F401 -- chat_api runs on these globals
 from kiro_crew import model_registry  # noqa: F401
 from kiro_crew import turn_timing  # noqa: F401 -- chat_api.chat_send runs on these globals
+from kiro_crew import members as members_mod  # noqa: F401
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.acp.client import AcpModelUnavailable
 from kiro_crew.agent_discovery import (  # noqa: F401

@@ -769,6 +769,7 @@ SHIPPED_PINS = [
                 ],
                 "pods": [
                     "pinnedCheckouts",
+                    "detachedLifecycle",
                 ],
                 "agentTools": [
                     "pod_up@399f04141cbd6151c9bf95d3c0b22042520eaf5019e641c0e28696edce9967e8",

@@ -46,8 +46,8 @@ export async function openClosedSession(
  *  theirs (`activeSlotMoves`), no open of theirs, the active session's
  *  included (`userOpen`), no session they asked for by a link or from another
  *  window and no foreground create they started (`pickedOpens`), no resume
- *  or fork (`requestBurst`), and no request made since that opened
- *  (`activatedRequestSeq`). A background create is not a pick, and neither
+ *  or fork (`requestBurst`), no Crew tab (`instances.pickSeq`), and no
+ *  request made since that opened (`activatedRequestSeq`). A background create is not a pick, and neither
  *  is a move the chat page makes on its own: dropping a session its list
  *  lacks and its automatic switch (`activeSlotAutoMoves`), a re-read of the
  *  session on screen, or its automatic create. */
@@ -58,11 +58,13 @@ export function noLaterPick(getState: () => RootState): () => boolean {
   const picks = at.pickedOpens ?? 0
   const burst = at.requestBurst ?? 0
   const opens = at.userOpen?.seq ?? 0
+  const crews = getState().instances.pickSeq ?? 0
   return () => {
     const now = getState().chat
     return (now.activeSlotMoves ?? 0) === moves && (now.pickedOpens ?? 0) === picks
       && (now.requestBurst ?? 0) === burst
       && (now.userOpen?.seq ?? 0) === opens
+      && (getState().instances.pickSeq ?? 0) === crews
       && (now.activatedRequestSeq ?? 0) <= seq
   }
 }

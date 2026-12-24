@@ -23,7 +23,6 @@ import weakref
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.config import live
 from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery_meta import (  # noqa: F401 -- callers' import path
@@ -55,6 +54,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_META,
     AUTOMATION_STEER_WIRE_KEY,
     TEXT_INJECTED_META_KEY,
+    WIRE_AUTOMATION_META_KEY,
 )
 from kiro_crew.dashboard.deny_override import (
     OUTSIDE_TEXT_META_KEY,
@@ -71,6 +71,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     warn_if_not_durable,
 )
 from kiro_crew.dashboard.steer_supersedes_approval import reject_approvals_superseded_by_steer
+from kiro_crew.dashboard.steer_wire_origin import steer_origin_kwargs  # noqa: F401
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's import path
     DELAYED_DELIVERY_META_KEY,
@@ -388,18 +389,6 @@ def _log_stop_race(slot: Any, stop_gen: int, *, preserved: bool) -> None:
     )
 
 
-def steer_origin_kwargs(slot: Any, message: str) -> dict[str, str]:
-    """The keywords that tell a client's ``steer`` who wrote *message*.
-
-    ``origin`` is automation while the slot holds *message* as an automation steer
-    (a work-ledger wake), so the agent is not told the user wrote it. A user's or a
-    peer's steer passes nothing, so its call is the one every client always took.
-    """
-    if message in getattr(slot, "_steer_automation", {}):
-        return {"origin": STEER_ORIGIN_AUTOMATION}
-    return {}
-
-
 def _steer_target(slot: Any) -> tuple[object, bool, int]:
     """The turn a steer is aimed at: its task, whether it has finished, and the stop count."""
     task = getattr(slot, "task", None)
@@ -437,8 +426,12 @@ async def steer_into_running_turn(
     held_entry: object = None,
     text_injected: bool = False,
     sender_key: str = "",
+    wire_automation: bool = False,
 ) -> str:
     """Inject *message* into the slot's RUNNING turn; return a ``STEER_*`` outcome.
+
+    ``wire_automation`` tells the harness the host wrote the text (KAS's steer
+    ``origin``) and requeues it as a ``cron`` turn: a script cron's steer.
 
     ``held_peer`` marks a peer steer the gateway held for this tool boundary: on a
     harness that can drop an accepted steer it skips the ``peer_steer_loss_recovery``
@@ -844,6 +837,7 @@ async def steer_into_running_turn(
         or relay_meta
         or author
         or text_injected
+        or wire_automation
     ):
         # Retained for the REQUEUE with the attachment lists: a steer the turn
         # ended before consuming is drained as a queued row, and that row is
@@ -879,6 +873,7 @@ async def steer_into_running_turn(
             # on app_actor so a composer steer's requeue meta is unchanged.
             **({COMMANDS_OFF_META_KEY: True} if app_actor else {}),
             **({TEXT_INJECTED_META_KEY: True} if text_injected else {}),
+            **({WIRE_AUTOMATION_META_KEY: True} if wire_automation else {}),
         }
     if automation_origin and nudge_meta is None:
         # A peer's steer requeues with no actor for the drain to read, so the

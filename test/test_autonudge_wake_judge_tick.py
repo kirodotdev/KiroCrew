@@ -11,9 +11,13 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import inspect
+import json
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
+import pytest
 from autonudge_wake_judge_helpers import _restore_judge_process_globals  # noqa: F401 - fixture
 from autonudge_wake_judge_helpers import _loop, answers
 
@@ -25,6 +29,7 @@ from kiro_crew.autonudge import (
     NudgeLoop,
 )
 from kiro_crew.conductor_patrol import PATROL_MESSAGE
+from kiro_crew.decisions import gate
 from kiro_crew.decisions.points import nudge_wake as point
 from kiro_crew.decisions.types import Answer
 from kiro_crew.irq import Outcome, Verdict
@@ -676,6 +681,76 @@ class TestTickVerdicts:
 
         svc._collect_judge_evidence = boom
         assert self._run(svc, loop, answers()) is False
+
+
+class TestTheCardsNoteAboutTheSmallModel:
+    """``decisions_judge_lane_note_auto`` and the watching-loop switch's lapsed line.
+
+    Who judges a loop turns on three things: whether the loop names a wake or quiet
+    condition of its own, whether this point's scope is granted, and the provider. The
+    lane is ``gate.judge_lane``'s answer; the endpoint lane sends only once armed.
+    """
+
+    SMALL, DECISION, NOBODY = gate.LANE_LLM, gate.LANE_ENDPOINT, None
+
+    @pytest.mark.parametrize(
+        ("provider", "granted", "own_conditions", "judged_by"),
+        [
+            ("auto", False, True, SMALL),
+            ("auto", False, False, NOBODY),
+            ("auto", True, True, DECISION),
+            ("auto", True, False, DECISION),
+            ("llm", False, True, SMALL),
+            ("llm", False, False, NOBODY),
+            ("llm", True, True, SMALL),
+            ("llm", True, False, SMALL),
+            ("jev", False, True, NOBODY),
+            ("jev", False, False, NOBODY),
+            ("jev", True, True, DECISION),
+            ("jev", True, False, DECISION),
+        ],
+    )
+    def test_who_judges(self, provider, granted, own_conditions, judged_by) -> None:
+        judge_config = SimpleNamespace(provider=provider)
+        config = SimpleNamespace(decisions=SimpleNamespace(nudge_wake=judge_config))
+        lane = gate.judge_lane(config, endpoint_consented=granted)
+        svc, asked, _ = TestTheDefaultBrief._sees_criteria()
+
+        async def tick(instruction: str, **kwargs: Any) -> Any:
+            asked.append((kwargs.get("wake_when", ""), kwargs.get("quiet_when", "")))
+            return Verdict(outcome=Outcome.QUIET, body="no new evidence")
+
+        with (
+            patch("kiro_crew.decisions.is_enabled", lambda *a, **k: lane == self.SMALL or granted),
+            patch("kiro_crew.decisions.judge_evidence_scope_granted", lambda **k: granted),
+            patch("kiro_crew.decisions.points.nudge_wake.judge_tick", tick),
+        ):
+            asyncio.run(
+                svc._judge_tick_is_quiet(
+                    _loop({"wake_when": "RULING"}) if own_conditions else _loop()
+                )
+            )
+        assert (lane if asked else self.NOBODY) == judged_by
+
+    def test_the_copy_says_so(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        path = root / "website/src/i18n/locales/en.manual.json"
+        copy = json.loads(path.read_text(encoding="utf-8"))["pages"]["developer"][
+            "featurePreviewsTab"
+        ]
+        own = "loop with its own wake or quiet conditions sends"
+        until = (
+            "To stop that, stop the loop in its chat. "
+            "Other loops may wake the assistant on every check."
+        )
+        for key in ("decisions_judge_lane_note", "decisions_judge_lane_note_auto_on"):
+            assert own in copy[key] and copy[key].endswith(until), key
+        assert copy["decisions_nudge_evidence_own_small"] == (
+            "A loop with its own conditions sends the same even while this is off. "
+            "To stop that, stop the loop in its chat."
+        )
+        for key in ("decisions_judge_lane_note_on", "decisions_scope_lapsed_nudge_evidence"):
+            assert "may wake the assistant on every check." in copy[key], key
 
 
 class TestTheDefaultBrief:

@@ -31,6 +31,7 @@ drop stops at the first one that is not a status, a tools snapshot or an options
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.acp import kas_wire
@@ -121,6 +122,14 @@ class SessionFrameQueue(asyncio.Queue):  # type: ignore[type-arg]
         super().__init__()
         #: Whether nothing counts this queue's frames, so a superseded one may go.
         self.parked = False
+        #: Told each frame as it is queued, before anybody reads it, by the session's handle.
+        self.on_queued: Callable[[JsonRpcMessage], None] | None = None
+
+    def put_nowait(self, item: JsonRpcMessage | None) -> None:
+        super().put_nowait(item)
+        # One read ahead and put back has its number: it opens no second turn.
+        if self.on_queued is not None and item is not None and item.live_turn is None:
+            self.on_queued(item)
 
     def drop_superseded_by(self, msg: JsonRpcMessage) -> bool:
         """Remove the unread frame *msg* makes redundant; whether one was removed.

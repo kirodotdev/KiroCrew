@@ -1597,7 +1597,8 @@
       "split_right": "Split right",
       "split_right_d": "Split right ({{shortcut}})",
       "type_to_filter": "Type to filter…",
-      "preparing_catch_up": "Preparing your catch-up…"
+      "preparing_catch_up": "Preparing your catch-up…",
+      "read_only_kept_answer": "Unsent draft in {{name}}'s chat"
     },
     "cliPanel": {
       "copy_selection": "Copy selection"
@@ -3890,7 +3891,19 @@
       "system_created": "{{by}} created #{{channel}}",
       "system_added": "{{by}} added {{member}} to #{{channel}}",
       "system_removed": "{{by}} removed {{member}} from #{{channel}}",
-      "add_reaction": "React"
+      "add_reaction": "React",
+      "working_transcript": "Working transcript",
+      "back_to_messages": "Back to messages",
+      "unread_count_one": "{{count}} unread message",
+      "unread_count_other": "{{count}} unread messages",
+      "retry": "Retry",
+      "needs_answer": "Answer {{name}}",
+      "home_open_failed": "Couldn't open {{name}}'s messages. Showing its working transcript instead.",
+      "stop": "Stop",
+      "unanswered_here": "{{name}} hasn't replied here.",
+      "unanswered_transcript": "See the working transcript.",
+      "home_ready": "{{name}}'s messages are ready.",
+      "open_home": "Open"
     },
     "agentsPage": {
       "failed": "Failed"
