@@ -129,7 +129,7 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 | `config/loader_writeback.py` | Write-back persistence: `_persist_config_migration`, the backup (taken only once the write may go ahead: a pending file is refused by `refuse_save_if_pending` before any `.bak` is copied), and the `_apply_document_migrations` seam that passes `record_adoptions` to the transform. |
 | `config/loader_config.py` | `KiroCrewConfig`: fields, `load`, `to_dict`, `save`, model, effort and credential resolution, and the provider factory. |
 | `config/loader_pipeline.py` | The load pipeline (`ConfigDocument`, `read_config_document`, `build_config`, `persist_write_back`) and the one-call loaders built on the class (`workspace_dir_for`, `default_project_dir`, `load_config_with_content_stamp`, `load_loop_stall_exit_after`). |
-| `config/syntax_report.py` | The person-facing report of a `config.json` / `config.local.json` that does not parse: `find_config_syntax_errors` reads each file as it is on disk (read-only, never repaired or moved, a FIFO or device refused through `loosening_provenance.read_regular_with_retry` as the loader refuses it) and returns the path, the line and column the loader stops at (line ends read as `read_config_text` reads them, so a lone CR ends a line), the parser's reason, one fix (a missing comma names the line it belongs at the end of, or its column when the line goes on; a comma is added only before a next value and removed only before a closing bracket, else the fix names the line and column) and the `<path>.bak` migration copy when one exists. It quotes no text of the file, so a credential on the broken line (quoted or not) never reaches the terminal, the log or the bell. A broken `config.local.json` says `config.json` still applies, since the loader drops only the overlay. Where the sandbox seals these files `loosening_provenance.reconcile` serves a parseable endorsed copy instead of the disk bytes (the report asks `reconcile` itself), so the report says the last approved settings are in effect and the fixed edit must be applied in Settings > Security or with `kirocrew config pending`, not that defaults run. The gateway prints it to stderr and the log once it is ready and keeps one critical `system.agent` bell note keyed `config-syntax-error` (`notifications/config_syntax_note.py`): a restart whose stored note carries the same body rings nothing, and the first start that finds the files parse removes it. The report's "will not save over the file" sentence rests on `save()` and `read_config_for_update()` refusing an unparseable file (above), and names the interactive writer that resets the reported file on purpose (`on_corrupt="reset"`): `kirocrew config set --local` for the overlay, `kirocrew config set --file` for `config.json`. |
+| `config/syntax_report.py` | The person-facing report of a `config.json` / `config.local.json` that does not parse: `find_config_syntax_errors` reads each file as it is on disk (read-only, never repaired or moved, a FIFO or device refused through `loosening_provenance.read_regular_with_retry` as the loader refuses it) and returns the path, the line and column the loader stops at (line ends read as `read_config_text` reads them, so a lone CR ends a line; for a file that is not UTF-8, those of the first byte that does not decode), the parser's reason, one fix (a missing comma names the line it belongs at the end of, or its column when the line goes on; a comma is added only before a next value and removed only before a closing bracket, else the fix names the line and column) and the `<path>.bak` migration copy when one exists. It quotes no text of the file, so a credential on the broken line (quoted or not) never reaches the terminal, the log or the bell. A broken `config.local.json` says `config.json` still applies, since the loader drops only the overlay. Where the sandbox seals these files `loosening_provenance.reconcile` serves a parseable endorsed copy instead of the disk bytes (the report asks `reconcile` itself), so the report says the last approved settings are in effect and the fixed edit must be applied in Settings > Security or with `kirocrew config pending`, not that defaults run. The gateway prints it to stderr and the log once it is ready and keeps one critical `system.agent` bell note keyed `config-syntax-error` (`notifications/config_syntax_note.py`): a restart whose stored note carries the same body rings nothing, and the first start that finds the files parse removes it. The report's "will not save over the file" sentence rests on `save()` and `read_config_for_update()` refusing an unparseable file (above), and names the interactive writer that resets the reported file on purpose (`on_corrupt="reset"`): `kirocrew config set --local` for the overlay, `kirocrew config set --file` for `config.json`. |
 
 **Sandbox-loosening content provenance.** `config/loosening_provenance.py` stores the exact
 bytes of every gateway write of `config.json` / `config.local.json` (at
@@ -179,15 +179,20 @@ running beside this one), and every change is on a short allow list (`_OLDER_WRI
 telemetry acknowledgments (`dashboard.privacy_acked` and the ack versions), and dashboard
 look-and-feel keys such as `dashboard.theme_mode` and `dashboard.language`); any other change,
 a key added later included, stays pending. The third exception:
-a save notes the digest of the copy it replaces in `config-provenance/inflight/config.json.sha256`
+a save of any protected file notes the digest of the copy it replaces in
+`config-provenance/inflight/<file>.sha256`
 before it endorses and removes the note once it is done, so a gateway stopped in between (a
 crash, a kill, a restart or an update mid-save) leaves the version endorsed before plus that
-note; the next start (`adopt_unendorsed`, then `adopt_interrupted_save`) endorses the file again
-when its bytes match the note, and drops the note once decided; all under the config
-writers' lock taken without waiting, so a save running beside the start keeps its own note,
-and a recovery that cannot be written keeps it too. So no restart, update or crash
+note; the next start (`adopt_interrupted_save`, before `cli_server._gateway` checks for or loads the config, and again last in `adopt_unendorsed`) endorses the file again
+when its bytes match the note, and drops the note once decided. A save that found no copy (a
+file's first save) notes the on-disk file or its absence instead, and the start then endorses the
+matching bytes, or removes the copy that save made when the file is missing or not one
+`adopt_unendorsed` takes. All of it runs under that file's
+writers' lock (`<file>.lock`, which every writer of the four holds; beside a link's target, except
+`computer_use.json`, whose save replaces the link) taken without waiting, so a save running beside the start keeps its own note,
+and a file that cannot be read, or a recovery or a failed save's rollback that cannot be written, keeps it too. So no restart, update or crash
 leaves every save refused. The fourth exception: a pod restart re-floors a pod's copy that its
-`config.json` no longer matches (below). Every other leaf and any other content stay pending (the accepted
+`config.json` no longer matches (below). Any other content stays pending (the accepted
 risk is in [security](../modules/security.md)). Any other file that differs from an existing copy is PENDING (`pending_changes`: leaf, on-disk signature,
 a changed-key diff with credential-bearing values withheld): it keeps loading as the endorsed
 copy until the owner applies or discards it in Settings > Security, or with `kirocrew config
@@ -6143,6 +6148,23 @@ add; readers of copies (the pod seed and export bundles) and `agent._load_json` 
 `user_json.strip_utf8_bom` directly. Writers emit plain UTF-8, so a locked write
 removes the mark. `test/test_config_json_bom.py` walks the source by AST and
 allows a direct read of the live files only inside `read_config_text`.
+
+A file that is not UTF-8 raises `resolution.ConfigNotUtf8Error` there, a
+`UnicodeDecodeError` whose text is the path, the line and column of the first byte
+that does not decode, and the fix, and never text of the file. A file saved as UTF-16 or
+UTF-32 (Windows PowerShell 5.1's `>`, Notepad's "Unicode"), which
+`user_json.wide_encoding` recognises by its byte-order mark or its NUL pattern, is
+named as such at line 1, column 1, and the file stays ignored rather than decoded: its
+settings would otherwise take effect unreviewed. A refused save and the
+live watcher repeat that text. The loader and the agent-spec readers log it through
+`resolution.log_unread_config`, once in a process for each such place, and
+`syntax_report` reports the file at start as it reports a JSON syntax error. The loader
+does not know which settings are in effect, so its notice says only that the file is
+ignored, and a gateway's terminal drops it: the start report is the one message there at
+start, and the live watcher's warning when the file breaks later (its warning for a
+tear the gateway booted on and the start report named goes to `gateway.log` only). The
+history-index child drops its own copy. Other failures on the file stay on the terminal,
+their tracebacks in `gateway.log` only.
 
 These rules apply to `KiroCrewConfig.load()`; mutation helpers fail closed on a
 corrupt existing document as described above.

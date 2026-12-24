@@ -128,7 +128,8 @@ sealing it after the gateway's next rename-save, so a prompt-injected agent coul
 write `enabled: true` directly past the seal; where the namespace sandbox seals it,
 `enable_state.load_state` parses the gateway-endorsed copy whenever the on-disk bytes
 differ (whole-file, so every key including `enabled` is covered). `save_state`
-endorses its own serialized bytes before the rename publishes them, and the dashboard
+endorses its own serialized bytes before the rename publishes them (both under
+`computer_use.json.lock`; a save stopped between them is undone at the next start), and the dashboard
 saver's strict read (`_read_state_strict`) reconciles the same way before it mutates,
 so nothing re-endorses a tampered `enabled: true`; while the keystone is pending, an
 ordinary save of it is refused (`file_pending_review`) until the owner applies or discards. Where the
@@ -1245,6 +1246,14 @@ and `policy.check_app` honours an entry that matched by name only when the drive
   checked on its own program file.
 - **macOS and Linux** keep the plain name match for now: the macOS driver will anchor a
   ref on its code signature, and Linux will anchor with the native Linux driver. The
+  macOS bundle id is read from the `Info.plist` of the nearest `.app` above the program.
+  A program with no `.app` above it, such as the administrator sign-in prompt's in
+  `SecurityAgent.bundle`, keeps an empty `bundle_id`; the id of the nearest `.bundle`
+  goes into `AppRef.program_bundle_id`, which only the deny paths read
+  (`policy.denied_rule_for`, and the `extra_denied_apps` step of `check_app`). Name
+  resolution, the launch lookup and the allow-list do not read it, and the app list
+  shows such a program by its name; a program a deny refuses by that id is left out of
+  the list, as any refused app is. So that id can only add a refusal. The
   `verify_anchor` default names those two platforms and refuses every other platform
   and every anchor kind it does not know. A backend with no driver
   (`UnsupportedBackend`, which is also what a built-in driver that fails to load leaves)

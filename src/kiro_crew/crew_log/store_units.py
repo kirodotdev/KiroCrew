@@ -19,6 +19,7 @@ rests on a second look at the store or on a read that failed.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import threading
@@ -130,9 +131,40 @@ def _held_for(kind: str, unit_id: str) -> "_HeldListing | None":
     return held
 
 
-def _unread_listed(unit_id: str, what: str) -> CrewLogError:
-    """The refusal for a listed unit whose *what* will not read again under a held listing."""
-    return CrewLogError(
+class ListedUnitUnreadable(CrewLogError):
+    """A unit a held listing names is leaving or has left: the store changed under the decision.
+
+    Its own type so a holder can tell the store moving under it (retry on a fresh
+    listing) from a store it cannot read at all (permission, I/O), which stays a plain
+    ``CrewLogError`` or ``OSError``.
+    """
+
+
+def _unread_listed(
+    unit_id: str, what: str, cause: "BaseException | None" = None
+) -> "CrewLogError | OSError":
+    """The refusal for a listed unit whose *what* will not read again under a held listing.
+
+    ``ListedUnitUnreadable`` when the read met the unit changing: a file or the unit
+    itself missing (retention unlinks segments in place, then the directory), or the
+    unit failing its own proof (a link, no segment, a header naming another unit). A read
+    that met any other operating-system error (permission, I/O) or the store's own
+    refusal keeps it. A read that reported only "cannot prove" asks the unit once, so
+    an unreadable unit is told apart from a vanishing one.
+    """
+    failure = cause
+    if failure is None:
+        try:
+            os.listdir(_checked_crew_log_root(KIND_SESSION) / _store_name(unit_id))
+        except (CrewLogError, OSError) as probe:
+            failure = probe
+    if isinstance(failure, CrewLogError) or (
+        # No errno marks the reads' own refusals; ENOENT and ENOTDIR a unit leaving.
+        isinstance(failure, OSError)
+        and failure.errno not in (None, errno.ENOENT, errno.ENOTDIR)
+    ):
+        return failure
+    return ListedUnitUnreadable(
         f"session crew log {unit_id!r}: its {what} will not read again, so the listing "
         "this decision holds cannot be relied on",
         code=CODE_BAD_HEADER,
@@ -169,6 +201,9 @@ def _unit_header_object(kind: str, unit_id: str) -> "dict[str, Any] | None":
     if parsed is None:
         parsed = _read_unit_header(kind, unit_id)
         if parsed is None:
+            # The header read keeps no cause; the opening's read of the same segment
+            # raises the one it meets, so a fault no retry clears keeps its own type.
+            _read_opening(kind, unit_id, strict=True)
             raise _unread_listed(unit_id, "header")
         held.headers[unit_id] = parsed
     return parsed
@@ -996,7 +1031,7 @@ def _opening_data(kind: str, unit_id: str) -> "tuple[bool, dict[str, Any] | None
 
     Under a held listing (:func:`held_listing`) a session unit that listing names is read
     once and its answer kept, and a read that fails (an ``OSError``, a refused path, a
-    header that does not prove) raises ``CrewLogError``; a proved header with no line 2
+    header that does not prove) raises as :func:`_unread_listed` decides; a proved header with no line 2
     yet stays ``(False, None)``.
     """
     require_kind(kind)
@@ -1031,9 +1066,9 @@ def _read_opening(kind: str, unit_id: str, *, strict: bool) -> "tuple[bool, dict
         own_id = header.get("id") if header is not None else None
         if not isinstance(own_id, str) or not own_id or _store_name(own_id) != directory.name:
             raise OSError(f"{directory}'s header does not prove it")
-    except (CrewLogError, OSError):
+    except (CrewLogError, OSError) as exc:
         if strict:
-            raise _unread_listed(unit_id, "opening") from None
+            raise _unread_listed(unit_id, "opening", exc) from None
         return False, None
     if entry is None:
         return False, None

@@ -71,7 +71,7 @@ from kiro_crew.crew_log.store_cuts import (  # noqa: F401
     _write_cuts,
     read_cuts,
 )
-from kiro_crew.crew_log.store_handle import CrewLog  # noqa: F401
+from kiro_crew.crew_log.store_handle import CrewLog, _check_gap, _readable_segments  # noqa: F401
 from kiro_crew.crew_log.store_paths import (  # noqa: F401
     _LOCK_FILE,
     _ROOT_DIR,
@@ -80,6 +80,7 @@ from kiro_crew.crew_log.store_paths import (  # noqa: F401
     _SEGMENT_STEM,
     _SEGMENT_SUFFIX,
     LOG_FILE,
+    SEGMENT_ROLL_BYTES,
     _canonical_home,
     _checked_crew_log_root,
     _is_segment_name,
@@ -99,6 +100,7 @@ from kiro_crew.crew_log.store_paths import (  # noqa: F401
     oldest_segment,
     resolved_home_for_pass,
     segment_first_seqs,
+    segment_path_for,
     segment_paths,
 )
 from kiro_crew.crew_log.store_removal import (  # noqa: F401
@@ -174,6 +176,7 @@ from kiro_crew.crew_log.store_segment_reads import (  # noqa: F401
     ConsumedSpan,
     _anchor_exists,
     _Bounded,
+    _check_segment_provenance,
     _frame_digest_update,
     _full_scan_last_seq,
     _has_content,
@@ -195,8 +198,11 @@ from kiro_crew.crew_log.store_segment_writes import (  # noqa: F401
     _append_line,
     _append_lines,
     _note_residue,
+    _publish_segment,
     _rollback_append,
+    _rollback_pending,
     _settle_residue,
+    _sync_residue_unlink,
     _truncate,
     _truncate_now,
     _undo_residue,
@@ -207,6 +213,7 @@ from kiro_crew.crew_log.store_tail_repair import (  # noqa: F401
     STOP_REASON_INTERRUPTED,
     SUBAGENT_OUTCOME_UNKNOWN,
     TOOL_STATUS_UNKNOWN,
+    _check_numbered_provenance,
     _classify_record,
     _close_interrupted_tail,
     _closer_entries,
@@ -225,6 +232,7 @@ from kiro_crew.crew_log.store_units import (  # noqa: F401
     _SLOT_INDEX_BUILD,
     _SLOT_INDEX_LISTED,
     _SLOT_INDEX_TRUST,
+    ListedUnitUnreadable,
     _any_now_provable,
     _header_disproved,
     _held_for,

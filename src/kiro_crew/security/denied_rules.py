@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING
 
 from .denied_rules_catalog import BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES, DeniedCommandRule
 from .denied_rules_tables import (  # noqa: F401
+    _ENV_CRED_SHARED_RULE_IDS,
     _GIT_PUBLISH_FLOOR_BY_ID,
     _GIT_PUBLISH_FLOOR_NOTES,
     _GIT_PUBLISH_RULE_PATTERNS,
@@ -1630,12 +1631,9 @@ _ENV_CRED_PATTERNS: dict[str, re.Pattern[str]] = {
 # parallel constant here that could be edited alone, and the two had already
 # drifted in the dangerous direction once (the keystone covered three full variable
 # names while the catalog covered every secret-bearing prefix, so the tier that
-# cannot be switched off was the weaker of the two).
-_ENV_CRED_SHARED_RULE_IDS: tuple[str, ...] = (
-    "credential-exfil-env-grep-aws",
-    "credential-exfil-env-awk-sed-aws",
-    "credential-exfil-printenv-aws",
-)
+# cannot be switched off was the weaker of the two). The id tuple lives in
+# ``denied_rules_tables`` because it is also part of the floor set Settings
+# renders locked (``floor_enforced_builtin_command_ids``).
 
 # Resolved eagerly and without a default, so a renamed rule id fails loudly at
 # import instead of silently shrinking the tuple and retiring the always-on block.
