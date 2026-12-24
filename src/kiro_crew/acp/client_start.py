@@ -712,11 +712,12 @@ async def _spawn(self: AcpClient) -> None:
             except Exception:
                 logger.warning("Early descendant record failed", exc_info=True)
         if early_descendants:
-            self._child_pids = await _loop.run_in_executor(
+            captured = await _loop.run_in_executor(
                 subprocess_executor(),
                 runtime_process_tree._capture_child_records,
                 early_descendants,
             )
+            self._child_pids = runtime_process_tree._identified_children(captured)
             await _loop.run_in_executor(
                 subprocess_executor(), _track_child_pids, self._child_pids, self._pid or 0
             )
