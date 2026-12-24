@@ -373,10 +373,10 @@ def mcp_candidates(agent_spec: dict) -> list[Candidate]:
             words = [str(element) for element in args]
             for flag, word in zip(words, words[1:]):
                 if flag.startswith("-") and "=" not in flag:
-                    for pair in (
-                        json.dumps(f"{flag}={word}", ensure_ascii=False),
-                        f"{flag} {shlex.quote(word)}",
-                    ):
+                    pairs = [json.dumps(f"{flag}={word}", ensure_ascii=False)]
+                    if any(char.isspace() for char in word):
+                        pairs.append(f"{flag} {shlex.quote(word)}")
+                    for pair in pairs:
                         leaks = leaks or _scan.scan_text(pair, f"mcp/{name}/args")
         blocked = f"contains a credential -- {leaks[0].render()}" if leaks else ""
         out.append(

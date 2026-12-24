@@ -141,6 +141,10 @@ def test_the_two_element_form_is_caught_wherever_the_one_element_form_is(
         ("--title", "My Dog Project", False),
         ("--db-path", "/var/lib/x/y.db", False),
         ("--url", "https://api.example.com/v1", False),
+        ("--ssh-ed25519", "enabled", False),
+        ("--allow-ssh-rsa", "yes", False),
+        ("--api-key", "{env:OPENAI_API_KEY}", False),
+        ("--password", "getpass()", False),
     ],
 )
 def test_an_option_and_its_value_answer_as_their_one_element_form(
@@ -161,7 +165,7 @@ def test_an_option_and_its_value_answer_as_their_one_element_form(
 @pytest.mark.parametrize(
     "args",
     [
-        ["login", _DUMMY],
+        ["SessionToken", _UUID],
         ["token", _DUMMY],
         ["--token=", _DUMMY],
         ["-H", "Authorization", f"Bearer {_DUMMY}"],
