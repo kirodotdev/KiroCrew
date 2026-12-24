@@ -371,12 +371,14 @@ rendered with empty cells.
 
 What differs is who may author one and when it is checked, and that is the part
 this document asks maintainers to accept. The security posture does not move:
-the gateway evaluates no agent-authored expression, and the only agent-authored
-code it runs is a page's own `refresh` scripts,
-each a managed cron that passes the `cron_add` body scan, stays off until the
-owner turns it on and runs only digest-checked bytes. A crewmate supplies typed
+the gateway evaluates no agent-authored expression. A crewmate supplies typed
 VALUES through `dashboard_write`, checked against the manifest's declared types,
 and a template's HTML is inert layout the frame renders with the network blocked.
+The one agent-authored code the gateway runs is a page's own `refresh` scripts, an
+accepted design shipped by #54907 and not on main before it merges (decision:
+Bolin Chen, https://github.com/kirodotdev/KiroCrew/pull/54907#issuecomment-8013897819, Q1): each
+is a managed cron that passes the `cron_add` body scan, stays off until the owner
+turns it on and runs only digest-checked bytes.
 
 ### How the page is drawn
 
