@@ -12,8 +12,8 @@ get warmed:
 * ``load``: absent file, unreadable file, corrupt JSON, non-list records, records
   that are not dicts, a corrupt register, a TTL-expired key, restored totals and
   malformed totals, and the load-time cap;
-* ``top_register_payloads`` ordering (hits, then recency) and its ``count <= 0``
-  guard;
+* ``top_register_payloads`` ordering (hits, then recency), one slot per server
+  across its builds, and its ``count <= 0`` guard;
 * ``prewarm_from_payloads``: the empty/limit guards, a malformed payload being
   skipped, ``acquire`` returning ``None`` (which must NOT be counted as warmed),
   ``acquire`` raising, the pin, and the unreserve callback;
@@ -31,16 +31,19 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from test_mcp_gateway_bluegreen import _make_mock_backend
 
+from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import hazards
 from kiro_crew.mcp_gateway.daemon.warm_pool import _Prewarmer
-from kiro_crew.mcp_gateway.pool import PoolKey
+from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.mcp_gateway.prewarm import (
     HOT_KEYS_FILENAME,
     HotKeyStore,
     default_hot_keys_path,
     prewarm_from_payloads,
 )
+from kiro_crew.mcp_gateway.resource_holder import RESOURCE_HOLDER_FIELD
 
 pytestmark = pytest.mark.xdist_group("mcp_gateway")
 
@@ -66,6 +69,11 @@ def _register(server: str = "test-mcp", agent: str = "test-agent") -> dict[str, 
         "trust_all_tools": False,
         "config_snapshot_hash": "d" * 64,
     }
+
+
+def _build(server: str, version: str) -> dict[str, Any]:
+    """``server``'s register payload for one build of its binary."""
+    return {**_register(server=server), "binary_version": version}
 
 
 def _write(path: Path, records: Any, totals: Any = None) -> None:
@@ -216,6 +224,116 @@ class TestTopRegisterPayloads:
         store.record(_register(server="a"))
         store.record(_register(server="b"))
         assert len(store.top_register_payloads(1)) == 1
+
+    @pytest.mark.parametrize("newest_first", [False, True], ids=["oldest-first", "newest-first"])
+    def test_an_upgraded_server_takes_one_slot_on_the_build_it_registers_now(
+        self, tmp_path: Path, newest_first: bool
+    ) -> None:
+        """An upgrade re-keys a server by ``binary_version``. Its builds share one
+        slot: their hits add up and the payload is the build seen last, so the
+        superseded build is not warmed and its slot goes to the next server. Both
+        record orders: ``flush`` writes the hottest first, so a reload can put
+        either build first."""
+        target = tmp_path / "hot-keys.json"
+        now = time.time()
+        builds = [
+            {"register": _build("a", "1"), "hits": 5, "last_seen": now - 300},
+            {"register": _build("a", "2"), "hits": 2, "last_seen": now - 10},
+        ]
+        if newest_first:
+            builds.reverse()
+        _write(target, [*builds, {"register": _build("b", "1"), "hits": 3, "last_seen": now - 100}])
+        store = HotKeyStore(target)
+        store.load()
+        top = store.top_register_payloads(2)
+        assert [(r["server_name"], r["binary_version"]) for r in top] == [("a", "2"), ("b", "1")]
+
+    def test_an_expired_build_adds_no_hits_to_its_server(self, tmp_path: Path) -> None:
+        """``flush`` and ``load`` drop a key past the TTL, but the live store keeps
+        it until the in-memory prune. Its hits must not lift its server above a
+        hotter one for the rest of the daemon's run."""
+        import kiro_crew.mcp_gateway.prewarm as prewarm_mod
+
+        store = HotKeyStore(tmp_path / "hot-keys.json")
+        for _ in range(10):
+            store.record(_build("a", "1"))
+        store.record(_build("a", "2"))
+        for _ in range(5):
+            store.record(_build("b", "1"))
+        now = time.time()
+        expired = now - (prewarm_mod._MAX_KEY_AGE_SECS + 60)
+        for entry in store._entries.values():
+            old = entry.register["binary_version"] == "1" and entry.register["server_name"] == "a"
+            entry.last_seen = expired if old else now - 10
+        top = store.top_register_payloads(2)
+        assert [(r["server_name"], r["binary_version"]) for r in top] == [("b", "1"), ("a", "2")]
+
+    @pytest.mark.parametrize("old_entry", [True, False], ids=["old-entry", "no-old-entry"])
+    def test_a_resource_holders_register_of_the_older_build_is_not_recorded(
+        self, tmp_path: Path, old_entry: bool
+    ) -> None:
+        """A resource holder replays the Register its session's stub was accepted
+        with, an older build after an upgrade. It is not recorded, so it neither
+        makes that build the one seen last nor creates an entry for it, whether or
+        not the store still holds one (one expired by the TTL is gone)."""
+        target = tmp_path / "hot-keys.json"
+        now = time.time()
+        records = [{"register": _build("a", "2"), "hits": 2, "last_seen": now - 10}]
+        if old_entry:
+            records.insert(0, {"register": _build("a", "1"), "hits": 5, "last_seen": now - 300})
+        _write(target, records)
+        store = HotKeyStore(target)
+        store.load()
+        store.record({**_build("a", "1"), RESOURCE_HOLDER_FIELD: True})
+        assert len(store._entries) == len(records)
+        assert [r["binary_version"] for r in store.top_register_payloads(1)] == ["2"]
+
+    def test_a_saved_resource_holders_register_is_not_loaded(self, tmp_path: Path) -> None:
+        """A file can hold a key whose saved payload is a resource holder's
+        Register of an older build, dated after the newest build. ``load`` skips it
+        as ``record`` would, so it cannot take the server's slot."""
+        target = tmp_path / "hot-keys.json"
+        now = time.time()
+        holder = {**_build("a", "1"), RESOURCE_HOLDER_FIELD: True}
+        _write(
+            target,
+            [
+                {"register": _build("a", "2"), "hits": 2, "last_seen": now - 10},
+                {"register": holder, "hits": 5, "last_seen": now - 5},
+            ],
+        )
+        store = HotKeyStore(target)
+        store.load()
+        assert [r["binary_version"] for r in store.top_register_payloads(5)] == ["2"]
+
+    def test_a_newest_build_served_privately_does_not_fall_back_to_the_older_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``a``'s newest build registered pooled, then its launch retreated to
+        private copies. No stub registers the older build any more, so warming it
+        would only hold a process nobody attaches to."""
+        monkeypatch.setattr(hazards, "_sink", hazards.HazardLedger(hazards.ledger_path(tmp_path)))
+        key = PoolKey.from_register(_build("a", "2"))
+        hazards.record_observed(
+            "a",
+            hazards.HAZARD_UNROUTABLE_SERVER_REQUEST,
+            hazards.launch_identity(
+                key.command_args_hash, key.effective_env_hash, key.binary_version
+            ),
+        )
+        target = tmp_path / "hot-keys.json"
+        now = time.time()
+        _write(
+            target,
+            [
+                {"register": _build("a", "1"), "hits": 5, "last_seen": now - 300},
+                {"register": _build("a", "2"), "hits": 1, "last_seen": now - 10},
+                {"register": _build("b", "1"), "hits": 1, "last_seen": now - 100},
+            ],
+        )
+        store = HotKeyStore(target)
+        store.load()
+        assert [r["server_name"] for r in store.top_register_payloads(1)] == ["b"]
 
 
 class TestLoad:
@@ -472,3 +590,44 @@ class TestPrewarmPass:
         no_resolver: Any = None  # nothing is warmed, so nothing is resolved
         await _Prewarmer(pool, no_resolver, admission, store, 1).run_pass()
         assert backend.pinned is False
+
+    @pytest.mark.asyncio
+    async def test_after_an_upgrade_the_pin_moves_and_the_older_build_idles_out(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``prewarm_count=1``: build 1 of ``a`` was warmed and pinned, then ``a``
+        was upgraded and a chat attached to build 2. The next pass pins build 2,
+        so the idle sweep reaps build 1 and frees its process."""
+        old_key = PoolKey.from_register(_build("a", "1"))
+        new_key = PoolKey.from_register(_build("a", "2"))
+        pool = BackendPool(max_backends=4)
+        old = _make_mock_backend(old_key)
+        old.pinned = True
+        old.last_used_at = time.monotonic() - 3600
+        new = _make_mock_backend(new_key)
+        await pool.add(old_key, old)
+        await pool.add(new_key, new)
+        await new.attach_stub("chat-on-build-2")
+        now = time.time()
+        target = tmp_path / "hot-keys.json"
+        _write(
+            target,
+            [
+                {"register": _build("a", "1"), "hits": 5, "last_seen": now - 300},
+                {"register": _build("a", "2"), "hits": 1, "last_seen": now - 10},
+            ],
+        )
+        store = HotKeyStore(target)
+        store.load()
+
+        async def _reuse(pool_: BackendPool, key: PoolKey, _resolver: Any, **_kw: Any) -> Any:
+            return await pool_.get(key), False
+
+        monkeypatch.setattr(gw, "_acquire_backend", _reuse)
+        admission: Any = SimpleNamespace(gate=SimpleNamespace(queued=0))
+        await _Prewarmer(pool, None, admission, store, 1).run_pass()
+
+        assert (old.pinned, new.pinned) == (False, True)
+        assert await pool.evict_idle(300) == 1
+        assert await pool.get(old_key) is None
+        old.stdin.close.assert_called()

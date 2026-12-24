@@ -2711,6 +2711,7 @@
         "pods_heading": "Cette app accède aussi à tes pods",
         "pods_desc": "Elle lit l'API d'un pod et écrit dans ses chats en ton nom, pour qu'un agent les pilote sans clic de ta part : activer YOLO, ouvrir des chats, envoyer des messages. Ses appels à l'API ne voient jamais les identifiants du pod ; quand tu ouvres un pod, tu reçois un lien de connexion. Chaque appel est journalisé. Uniquement pour un pod de cet ordinateur qui exécute le checkout qu'elle indique.",
         "pods_lifecycle_desc": "Sur un hôte Linux sans systemd, elle peut aussi lister les pods, lire l'état et les journaux de n'importe quel pod, démarrer un pod pour un checkout qu'elle indique, et redémarrer et supprimer un pod qui exécute le checkout qu'elle indique.",
+        "pods_lifecycle_files": "Le pod exécute le code de ce checkout hors du bac à sable, donc ce code peut lire et modifier tes fichiers.",
         "pull_requests_heading": "Cette app lit aussi tes pull requests",
         "pull_requests_desc": "Elle peut lire toute pull request que ta connexion à GitHub, GitLab ou à un autre site de code peut voir, avec ses vérifications et ses commentaires de revue. Elle ne peut pas modifier une pull request, ne voit jamais ta connexion, et chaque lecture est journalisée.",
         "hosts_heading": "Cette app lance aussi des machines dans ton compte AWS",
@@ -11463,6 +11464,7 @@
       "sessionSummary": {
         "empty_body": "Le résumé est écrit à la fin d'un tour. Envoyez un message pour en obtenir un pour cette session.",
         "empty_generate_body": "Cette session n'a pas encore été résumée.",
+        "empty_private": "Les discussions incognito et temporaires ne sont pas résumées.",
         "empty_title": "Pas encore de résumé",
         "empty_too_few": "Envoyez d'abord quelques messages — il n'y a pas encore assez de matière à résumer.",
         "failed": "Réessayez, ou rechargez la page si l'échec persiste.",

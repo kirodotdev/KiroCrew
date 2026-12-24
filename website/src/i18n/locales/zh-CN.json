@@ -2607,6 +2607,7 @@
         "pods_heading": "此应用还会访问你的 Pod",
         "pods_desc": "它以你的身份读取 Pod 的 API 并写入其聊天，让智能体无需你点击就能操作聊天：开启 YOLO、新建聊天、发送消息。其 API 调用永远看不到 Pod 凭证；你打开 Pod 时会拿到登录链接。每次调用都会记入审计日志。仅限本机上运行其所指定检出的 Pod。",
         "pods_lifecycle_desc": "在没有 systemd 的 Linux 主机上，它还能为其指定的检出启动、重启和删除 Pod，列出 Pod，并读取其状态和日志。",
+        "pods_lifecycle_files": "Pod 在沙箱之外运行该检出中的代码，因此这些代码可以读取和修改你的文件。",
         "pull_requests_heading": "此应用还会读取你的拉取请求",
         "pull_requests_desc": "它可以读取你在 GitHub、GitLab 或其他代码站点的登录身份能看到的任何拉取请求，包括其检查和审查评论。它不能更改拉取请求，永远看不到你的登录凭证，每次读取都会记入审计日志。",
         "hosts_heading": "此应用还会在你的 AWS 账户中启动机器",
@@ -10961,6 +10962,7 @@
       "sessionSummary": {
         "empty_body": "摘要在一轮对话结束时生成。发送一条消息即可为此会话生成摘要。",
         "empty_generate_body": "此会话尚未生成摘要。",
+        "empty_private": "隐身聊天和临时聊天不会生成摘要。",
         "empty_title": "还没有摘要",
         "empty_too_few": "先发送几条消息，目前内容太少，无法生成摘要。",
         "failed": "请重试；如果持续失败，请重新加载页面。",

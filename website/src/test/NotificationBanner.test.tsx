@@ -326,6 +326,15 @@ describe('shouldBannerNote / targetsCurrentView (pure)', () => {
     // Away from the window: nothing is on screen.
     expect(targetsCurrentView(died, { pathname: '/chat', activeSlot: 'chat-A', windowFocused: false })).toBe(false)
   })
+  it("treats a Bot's stopped-chat alert as on screen while its DM thread is open", () => {
+    const died = mkN({ channel: STOPPED_CHAT_CHANNEL, kind: 'agent', slot: 'member-ada', url: '/members?member=Ada' })
+    const onMembers = { pathname: '/members', activeSlot: null, windowFocused: true }
+    expect(targetsCurrentView(died, { ...onMembers, viewedThread: 'member-ada' })).toBe(true)
+    // Another Bot's thread, or no thread open: the stop is elsewhere.
+    expect(targetsCurrentView(died, { ...onMembers, viewedThread: 'member-bo' })).toBe(false)
+    expect(targetsCurrentView(died, { ...onMembers, viewedThread: null })).toBe(false)
+    expect(targetsCurrentView(died, { ...onMembers, viewedThread: 'member-ada', windowFocused: false })).toBe(false)
+  })
 })
 
 describe("NotificationBanner: a mate's message", () => {

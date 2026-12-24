@@ -2425,6 +2425,7 @@
         "on_close_desktop_unsupported": "Burada bir güven kararı gerekmiyor: “{{app}}” yüklenmedi ve hiçbir şey değiştirilmedi; bu nedenle kapatmak geride hiçbir şey bırakmaz.",
         "pods_desc": "Sizin adınıza bir pod'un API'sini okur ve sohbetlerine yazar, böylece bir ajan sohbetleri sizin tıklamanız olmadan yönetir: YOLO'yu açmak, sohbet açmak, mesaj göndermek. API çağrıları pod'un kimlik bilgisini asla görmez; bir pod'u açtığınızda size bir oturum açma bağlantısı verilir. Her çağrı denetim kaydına alınır. Yalnızca bu bilgisayardaki, belirttiği çalışma kopyasını çalıştıran bir pod için.",
         "pods_lifecycle_desc": "systemd olmayan bir Linux ana makinesinde ayrıca pod'ları listeleyebilir, herhangi bir pod'un durumunu ve günlüklerini okuyabilir, belirttiği bir çalışma kopyası için pod başlatabilir ve belirttiği çalışma kopyasını çalıştıran bir pod'u yeniden başlatıp silebilir.",
+        "pods_lifecycle_files": "Pod, o çalışma kopyasındaki kodu korumalı alanın dışında çalıştırır; bu yüzden o kod dosyalarınızı okuyabilir ve değiştirebilir.",
         "pods_heading": "Bu uygulama pod'larınıza da erişir",
         "pull_requests_desc": "GitHub, GitLab veya başka bir kod sitesi oturumunuzun görebildiği her çekme isteğini, denetimleri ve inceleme yorumlarıyla birlikte okuyabilir. Bir çekme isteğini değiştiremez, oturum açma bilgilerinizi asla görmez ve her okuma denetim kaydına işlenir.",
         "hosts_heading": "Bu uygulama AWS hesabınızda makine de başlatır",
@@ -12100,6 +12101,7 @@
       "sessionSummary": {
         "empty_body": "Özet, bir tur bittiğinde yazılır. Bu oturumun özetini almak için bir mesaj gönderin.",
         "empty_generate_body": "Bu oturum henüz özetlenmedi.",
+        "empty_private": "Gizli ve geçici sohbetler özetlenmez.",
         "empty_title": "Henüz özet yok",
         "empty_too_few": "Önce birkaç mesaj gönderin — burada özetlenecek kadar içerik yok.",
         "failed": "Yeniden deneyin; sorun sürerse sayfayı yeniden yükleyin.",

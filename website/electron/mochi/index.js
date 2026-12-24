@@ -17,7 +17,7 @@ const Store = require("electron-store");
 const { seedRenamedStore } = require("../store-rename");
 const { STORE_FILE_MODE, tightenStoreFileMode } = require("../store-file-mode");
 const { openLocalImage } = require("../app-local-files");
-const { sessionCookieHeader } = require("../mochi-session-token");
+const { sessionCookieHeader, sessionPortShared } = require("../mochi-session-token");
 const { linkTokenIsStale } = require("../link-token-age");
 const {
   MOCHI_APP,
@@ -128,6 +128,8 @@ let cachedGatewayAuth = { value: "" };
 let cachedGatewayAuthAt = 0;
 
 async function gatewayToken() {
+  // A shared `localhost` port sends no credential of any kind, cached or new.
+  if (sessionPortShared(BACKEND_URL)) return { value: "" };
   if (cachedGatewayAuth.value && !linkTokenIsStale(cachedGatewayAuth, cachedGatewayAuthAt, Date.now())) {
     return cachedGatewayAuth;
   }
@@ -135,6 +137,8 @@ async function gatewayToken() {
   const resolvedAt = Date.now();
   cachedGatewayAuth = (await fetchGatewayAuth()) || { value: "" };
   cachedGatewayAuthAt = resolvedAt;
+  // Asked again: the port can become shared while the mint is in flight.
+  if (sessionPortShared(BACKEND_URL)) return { value: "" };
   return cachedGatewayAuth;
 }
 

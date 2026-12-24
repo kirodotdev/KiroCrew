@@ -300,7 +300,7 @@ def _memory_backup_cmd(action: str, args: argparse.Namespace) -> None:
 
         keep = getattr(args, "keep", None)
         if keep is None:
-            keep = KiroCrewConfig.load().memory.backup_keep
+            keep = memory_backup.configured_keep()
         only = getattr(args, "store", None)
         path = None
         if only is not None:
@@ -314,7 +314,7 @@ def _memory_backup_cmd(action: str, args: argparse.Namespace) -> None:
         # ``force``: the interval guard is for the heartbeat sweep. An operator typing
         # this verb wants a copy of the store as it is NOW, as the dashboard's
         # "back up now" and the pre-update snapshot do.
-        result = memory_backup.back_up_all_stores(int(keep), force=True, only=path)
+        result = memory_backup.back_up_all_stores(keep, force=True, only=path)
         # With the guard bypassed, ``skipped`` means the store was never opened or its
         # file is empty, so a pass that copied nothing says so.
         print(

@@ -344,7 +344,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "cancel_native_child": ("function", True, "c809563db429", "client_native_children"),
     "native_child_requests": ("function", False, "eaf9ac925104", "client_native_children"),
     "cancel_pending_elicitations": ("function", True, "fa6cfecd5574", "client_elicitation"),
-    "cancel_session": ("function", True, "0e6ce85f9f06", "client_turn_control"),
+    "cancel_session": ("function", True, "5701a93aeaef", "client_turn_control"),
     "capability_projection_gaps": ("property", False, "9d5ab4ea1828", "client_class"),
     "command_result": ("function", True, "ef1b0634d9c5", "client_turn_control"),
     "confirm_member_projection": ("function", True, "b60c5fea256e", "client_class"),

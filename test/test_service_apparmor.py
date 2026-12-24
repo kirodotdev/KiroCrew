@@ -886,6 +886,8 @@ class TestProfileLoadsBeforeTheServiceStarts:
         # sudo password on non-Linux hosts (macOS). The function is best-effort
         # and not under test here — patch it to a no-op.
         monkeypatch.setattr(svc_linux, "_seed_env_file", lambda: None)
+        monkeypatch.setattr(svc_linux, "_running_gateway_refusal", lambda _user: None)
+        monkeypatch.setattr(svc_linux, "_require_privilege", lambda: None)  # needs no sudo
 
         outcome = svc_linux.install()
 

@@ -158,7 +158,12 @@ def _retire_crew_log_eager_fold() -> "BaseException | None":
     retire = getattr(mod, "retire_for_tests", None)
     if retire is None:
         return None
-    return retire()
+    failure = retire()
+    # The stall bookkeeping is module-level state of the worker's last batch: a test that
+    # stopped it inside a batch must not hand the next test a stale timestamp.
+    mod._batch_since = None
+    mod._stall_reported = None
+    return failure
 
 
 def _cancel_session_tree_checkpoints() -> None:

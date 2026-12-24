@@ -155,6 +155,10 @@ class Roster:
     private: int = 0
     #: Sidebar sessions left out as an app's.
     app: int = 0
+    #: Sidebar sessions left out because their transcript's first line cannot be read.
+    unreadable: int = 0
+    #: The gateway was still opening its saved tabs and channels as the rows were taken.
+    opening: bool = False
 
 
 @dataclass(frozen=True)
@@ -382,21 +386,21 @@ def slot_identity(slot: Any) -> str:
 
 def open_files(
     log: "ConversationLog | None", keys: Iterable[str], shared: frozenset[str]
-) -> tuple[dict[str, str], set[str]]:
+) -> tuple[dict[str, str], dict[str, str]]:
     """BLOCKING. The transcript file (its stem, as the search names it) that each of *keys*
     reads, for those whose own first line lets them be read: not a private mode, and a store
-    of *shared*. One that cannot be read, or names no such store, is private. Another gateway
+    of *shared*. One that names no such store is private. Another gateway
     on the same data home can have written that line since, which this one's slot does not
     show. The roster and the find's search both ask this, so they mean the same file. Beside
-    them, the keys left out only because the file is an app's: a resume from the history opens
-    it under a tab that names no app."""
+    them, the keys left out for another reason: ``app`` when the file is an app's, which a
+    resume from the history opens under a tab that names no app, and ``unreadable``."""
     from kiro_crew.history_derivation import is_incognito_transcript
     from kiro_crew.history_files import transcript_stem
 
     if log is None:
-        return {key: transcript_stem(key) for key in keys}, set()
+        return {key: transcript_stem(key) for key in keys}, {}
     files: dict[str, str] = {}
-    apps: set[str] = set()
+    left: dict[str, str] = {}
     for key in keys:
         # An older Slack thread keeps the file it had: ``_path`` tells which one is read.
         file = log._path(key).stem
@@ -404,35 +408,37 @@ def open_files(
         # No store named is the default one; any other value that is no name is not known.
         store = line.get("memory_store")
         store = "" if store is None else store
-        if (
-            readable
-            and not is_incognito_transcript(line.get("memory_mode"))
+        if not readable:
+            left[key] = "unreadable"
+        elif (
+            not is_incognito_transcript(line.get("memory_mode"))
             and isinstance(store, str)
             and store in shared
         ):
             if line.get("app") in (None, ""):
                 files[key] = file
             else:
-                apps.add(key)
-    return files, apps
+                left[key] = "app"
+    return files, left
 
 
 async def _listed(
     state: "DashboardState", rows: list[dict[str, Any]]
-) -> tuple[list[tuple[dict[str, Any], Any, str, str]], int, int]:
+) -> tuple[list[tuple[dict[str, Any], Any, str, str]], Roster]:
     """The rows of *rows* that the panel may name, each with its slot and with the transcript
-    file and the identity that slot has as the row is checked, and how many it leaves
-    out as private and as an app's. The one eligibility rule: the roster and every later
+    file and the identity that slot has as the row is checked, and a roster with no entry
+    that counts what it leaves out. The one eligibility rule: the roster and every later
     check of it ask this. Raises :class:`RosterUnavailable` as :func:`read_roster` does."""
     from kiro_crew.dashboard.chat_utils import slot_history_key
 
     try:
         shared = await asyncio.to_thread(shared_stores)
+        opening = getattr(state, "slot_list_rebuilding", False) is True
         rows += await state.serialize_slots_yielding(dashboard_user=True)
         shown = _sidebar_rows(rows)
         slots = [state.get_slot(str(row.get("key") or "")) for row in shown]
         # The last wait: below, each slot is judged and named in one go.
-        files, apps = await asyncio.to_thread(
+        files, left = await asyncio.to_thread(
             open_files, state.conversation_log, {slot_history_key(s) for s in slots if s}, shared
         )
     except RosterUnavailable:
@@ -441,7 +447,7 @@ async def _listed(
         logger.warning("desktop agent roster unreadable: %s", type(exc).__name__)
         raise RosterUnavailable("the session list could not be read") from exc
     listed: list[tuple[dict[str, Any], Any, str, str]] = []
-    private_count = app_count = 0
+    private_count = app_count = unreadable = 0
     for row in shown:
         key = str(row.get("key") or "")
         slot = state.get_slot(key) if key else None
@@ -457,23 +463,25 @@ async def _listed(
         if (
             _is_ephemeral(slot, row.get("memory_mode"))
             or (getattr(slot, "memory_store", "") or "") not in shared
-            or not (history_key in files or history_key in apps)
+            or not (history_key in files or history_key in left)
         ):
             private_count += 1
-        elif row.get("app") or getattr(slot, "_app", "") or history_key in apps:
+        elif row.get("app") or getattr(slot, "_app", "") or left.get(history_key) == "app":
             app_count += 1
+        elif history_key in left:
+            unreadable += 1
         else:
             listed.append((row, slot, files[history_key], slot_identity(slot)))
-    return listed, private_count, app_count
+    return listed, Roster([], private_count, app_count, unreadable, opening)
 
 
 async def still_roster(state: "DashboardState", entries: list[Entry]) -> Roster:
     """The ones of *entries* that the panel may name now and that show the same conversation
     as when the roster was read, with the counts of what this same read left out. Raises as
     :func:`read_roster` does."""
-    listed, private, app = await _listed(state, [])
+    listed, left = await _listed(state, [])
     now = {(row["key"], identity) for row, _slot, _file, identity in listed}
-    return Roster([e for e in entries if (e.slot, e.identity) in now], private, app)
+    return replace(left, entries=[e for e in entries if (e.slot, e.identity) in now])
 
 
 async def still_listed(state: "DashboardState", entries: list[Entry]) -> list[Entry]:
@@ -487,7 +495,7 @@ async def read_roster(state: "DashboardState") -> Roster:
     are not counted. Raises :class:`RosterUnavailable` when the roster cannot be read
     whole."""
     rows: list[dict[str, Any]] = []
-    listed, private_count, app_count = await _listed(state, rows)
+    listed, left = await _listed(state, rows)
     entries: list[Entry] = []
     names = _tag_names(state)
     state_of = session_states(state, rows)
@@ -514,7 +522,7 @@ async def read_roster(state: "DashboardState") -> Roster:
             )
         )
     entries.sort(key=lambda e: (*newest_first(e.last_activity), e.title))
-    return Roster(entries, private_count, app_count)
+    return replace(left, entries=entries)
 
 
 def _summary_of(payload: dict[str, Any] | None) -> tuple[str, str]:
@@ -600,6 +608,9 @@ def _left_out(n: int, kind: str = "", *, noun: str = "session", nouns: str = "se
     return f"{what} {'was' if n == 1 else 'were'} not read."
 
 
+#: Said while the gateway still opens its saved tabs and channels after a start.
+STILL_OPENING: Final = "Kiro Crew is still opening its sessions, so some may be missing."
+
 #: How many of the sessions that wait for the person the spoken line names.
 _SAID_WAITING: Final = 3
 _SAID_TITLE_CHARS: Final = 60
@@ -623,6 +634,8 @@ def say_overview(
     waiting: list[str] | None = None,
     private: int = 0,
     app: int = 0,
+    unreadable: int = 0,
+    opening: bool = False,
     listed: int = 0,
     unread: int = 0,
 ) -> str:
@@ -633,13 +646,16 @@ def say_overview(
     The sidebar also lists the sessions left out, so the line says how many there are.
     *listed*, when not 0, is how many of *total* the answer holds; *unread* is how many of
     those have a summary that could not be read."""
+    broken = f"{_count_phrase(unreadable, 'session')} could not be read." if unreadable else ""
     left_out = (
         _left_out(private, "private"),
         _left_out(app, "app"),
+        broken if total else "",
         _left_out(unread, noun="summary", nouns="summaries"),
     )
     if total == 0:
-        said = "No open sessions."
+        # One that could not be read is open, so then nobody hears that none is.
+        said = broken or ("No open sessions yet." if opening else "No open sessions.")
     else:
         named = _waiting_words(waiting or [])
         # Named one and all, the waiting sessions need no count: the line stays short.
@@ -656,7 +672,7 @@ def say_overview(
         if listed:
             which = "the ones waiting for you first" if counts.get(STATE_WAITING) else "the newest"
             said += f" This report names {listed} of them, {which}."
-    return " ".join(filter(None, (said, *left_out)))
+    return " ".join(filter(None, (said, STILL_OPENING if opening else "", *left_out)))
 
 
 def overview_rows(entries: list[Entry]) -> list[Entry]:
@@ -693,6 +709,8 @@ def _overview_of(roster: Roster, shown: list[Entry]) -> dict[str, Any]:
             waiting=[e.title for e in entries if e.state == STATE_WAITING],
             private=roster.private,
             app=roster.app,
+            unreadable=roster.unreadable,
+            opening=roster.opening,
             listed=len(shown) if len(shown) < len(entries) else 0,
             unread=sum(entry.summary_unread for entry in shown),
         ),

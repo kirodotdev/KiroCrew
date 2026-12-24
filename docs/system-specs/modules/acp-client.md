@@ -2961,7 +2961,8 @@ That answer is captured once, and a lookup racing a token refresh can return the
 free tier. Two paths heal it through the runtime's `probe_advertised_models`,
 which opens a throwaway minimal session (no MCP servers, no mode) on the same
 process and ends it before returning (or, when its `session/new` outlives the
-probe's budget, once the late answer lands): `refresh_available_models` before an
+probe's budget or its caller is cancelled, once the late answer lands):
+`refresh_available_models` before an
 explicit `set_model` pick is refused, and `maybe_refresh_available_models(catalog_ids)`
 on the model-picker read path. The read-path call probes only when the snapshot
 would drop a catalog row by `catalog_row_would_drop` (the dashboard filter's own
@@ -4545,11 +4546,11 @@ limitation is tracked as kirodotdev/Kiro#12231.
 Errors name the required server and sanitize backend failure text. On failure,
 runtime death, or cancellation, no handle escapes. A failed fresh `session/new`
 is terminated through the bounded per-session teardown, freeing its resident state
-and MCP children without touching siblings. A failed `session/load` is only
-unregistered locally because KAS's delete verb would destroy the existing native
-history; that history remains available to a later resume. No first prompt is
-sent on these paths. Harnesses without this opt-in retain their existing
-initialization drain.
+and MCP children without touching siblings. A failed `session/load` is closed with
+`session/close` (`evict_session`), which frees the same, because KAS's delete verb
+would destroy the existing native history; that history remains available to a
+later resume. No first prompt is sent on these paths. Harnesses without this
+opt-in retain their existing initialization drain.
 
 ### Crew's own servers under an MCP registry (`kas_registry_loopback.py`)
 

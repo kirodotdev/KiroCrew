@@ -2711,6 +2711,7 @@
         "pods_heading": "Esta app también accede a tus pods",
         "pods_desc": "Lee la API de un pod y escribe en sus chats en tu nombre, así un agente los maneja sin que hagas clic: activar YOLO, abrir chats, enviar mensajes. Sus llamadas a la API nunca ven la credencial del pod; al abrir un pod recibes un enlace de inicio de sesión. Cada llamada queda registrada. Solo para un pod de este equipo que ejecute el checkout que indica.",
         "pods_lifecycle_desc": "En un host Linux sin systemd también puede listar pods, leer el estado y los registros de cualquier pod, iniciar un pod para un checkout que indica, y reiniciar y eliminar un pod que ejecute el checkout que indica.",
+        "pods_lifecycle_files": "El pod ejecuta el código de ese checkout fuera del sandbox, así que ese código puede leer y cambiar tus archivos.",
         "pull_requests_heading": "Esta app también lee tus pull requests",
         "pull_requests_desc": "Puede leer cualquier pull request que tu inicio de sesión en GitHub, GitLab u otro sitio de código pueda ver, con sus comprobaciones y comentarios de revisión. No puede cambiar una pull request, nunca ve tu inicio de sesión, y cada lectura queda registrada.",
         "hosts_heading": "Esta app también inicia máquinas en tu cuenta de AWS",
@@ -11463,6 +11464,7 @@
       "sessionSummary": {
         "empty_body": "El resumen se escribe cuando termina un turno. Envía un mensaje para obtener uno de esta sesión.",
         "empty_generate_body": "Esta sesión aún no se ha resumido.",
+        "empty_private": "Los chats de incógnito y temporales no se resumen.",
         "empty_title": "Aún no hay resumen",
         "empty_too_few": "Envía un par de mensajes primero — aquí no hay suficiente para resumir.",
         "failed": "Inténtalo de nuevo o recarga la página si sigue fallando.",

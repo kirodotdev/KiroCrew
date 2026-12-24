@@ -752,6 +752,12 @@ COMPOSER_SEND_META = "composer_send"
 #: durable queue keeps it across a restart, where the entry loses its kind.
 TEXT_INJECTED_META_KEY = "textInjected"
 
+#: Steer and queue-entry meta key: a script cron's ``steer=True`` text, which the
+#: host wrote. Its steer and any resend name the automation origin
+#: (``steer_wire_origin``); requeued unread, it drains as a ``cron`` turn whose
+#: ``user`` row replaces the steer's, never as a second cron card.
+WIRE_AUTOMATION_META_KEY = "steerWireAutomation"
+
 #: Queue-entry meta key: the words typed beside an @mention whose prompt body is
 #: context (a package's prompt), as a string. A recovery requeue of
 #: such a turn writes it, because the entry's expanded text does not identify

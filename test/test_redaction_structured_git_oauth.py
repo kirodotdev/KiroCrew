@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from redaction_structured_cases import B64URL, HEX, assert_linear_work, aws_key_id, synth
+from redaction_structured_cases import ALNUM, B64URL, HEX, assert_linear_work, aws_key_id, synth
 
 from kiro_crew.security.redaction_structured import (
     TAG,
@@ -224,12 +224,135 @@ def test_key_is_percent_decoded_and_case_insensitive(key: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "key", ["code", "state", "client_id", "key", "secret", "access-token",
+    "key", ["code", "state", "client_id", "key", "secret",
             "access_token_x", "xaccess_token", "access%5", "access%ZZtoken"],
 )  # fmt: skip
 def test_other_keys_stay(key: str) -> None:
     text = f"https://h.example.test/cb?{key}={synth(30, B64URL, 3)}&a=1"
     assert redact(text)[0] == text
+
+
+#: Spellings of a listed key the URL reader takes, each with its row: the key as a row
+#: writes it in another case, its words joined by ``-`` or ``_`` or written in camel case,
+#: and any of them percent-encoded.
+_SPELLINGS = [
+    ("auth_token", "url.secret_param.auth_token"),
+    ("AUTH_TOKEN", "url.secret_param.auth_token"),
+    ("authToken", "url.secret_param.auth_token"),
+    ("AuthToken", "url.secret_param.auth_token"),
+    ("auth-token", "url.secret_param.auth_token"),
+    ("%61uth_token", "url.secret_param.auth_token"),
+    ("auth%5Ftoken", "url.secret_param.auth_token"),
+    ("auth%2Dtoken", "url.secret_param.auth_token"),
+    ("accessToken", "url.oauth_param.access_token"),
+    ("access-token", "url.oauth_param.access_token"),
+    ("Access-Token", "url.oauth_param.access_token"),
+    ("refreshToken", "url.oauth_param.refresh_token"),
+    ("refresh-token", "url.oauth_param.refresh_token"),
+    ("idToken", "url.oauth_param.id_token"),
+    ("id-token", "url.oauth_param.id_token"),
+    ("codeVerifier", "url.oauth_param.code_verifier"),
+    ("code-verifier", "url.oauth_param.code_verifier"),
+    ("clientSecret", "url.oauth_param.client_secret"),
+    ("client-secret", "url.oauth_param.client_secret"),
+    ("api-key", "url.secret_param.api_key"),
+    ("privateToken", "url.secret_param.private_token"),
+    ("private-token", "url.secret_param.private_token"),
+]
+#: Where a parameter sits in a URL: first, in the middle, last, and first in a fragment.
+_POSITIONS = [
+    "https://h.example.test/cb?{key}={v}",
+    "https://h.example.test/cb?{key}={v}&a=1",
+    "https://h.example.test/cb?a=1&{key}={v}&b=2",
+    "https://h.example.test/cb?a=1&{key}={v}",
+    "https://h.example.test/cb#{key}={v}",
+    "https://h.example.test/cb?a=1#{key}={v}&b=2",
+]
+
+
+@pytest.mark.parametrize(("key", "row"), _SPELLINGS)
+def test_a_spelling_of_a_listed_key_is_read_wherever_it_sits(key: str, row: str) -> None:
+    v = synth(30, ALNUM, 11)
+    for shape in _POSITIONS:
+        text = shape.format(key=key, v=v)
+        assert redact(text)[0] == text.replace(v, TAG), shape
+    # First in the query no other row reads the value: the hit is the key's own row.
+    first = _POSITIONS[0].format(key=key, v=v)
+    hits = [h for h in redact_hits(first)[1] if h.tier == "secret"]
+    assert [(first[h.start : h.end], h.rule_id) for h in hits] == [(v, row)]
+
+
+@pytest.mark.parametrize("key", ["auth_token", "authToken", "access-token"])
+def test_a_spelled_key_keeps_the_text_after_its_value(key: str) -> None:
+    v = synth(30, ALNUM, 12)
+    for tail in ("#section", ". Then", '" quoted', "&next=1", " trailing"):
+        text = f"Open https://h.example.test/cb?{key}={v}{tail}"
+        assert redact(text)[0] == f"Open https://h.example.test/cb?{key}={TAG}{tail}", tail
+
+
+def test_a_short_or_flag_like_value_of_a_spelled_key_is_masked_as_a_listed_one_is() -> None:
+    for key in ("access_token", "auth_token", "accessToken"):
+        for value in ("1", "true", "abc"):
+            text = f"https://h.example.test/cb?{key}={value}&a=1"
+            assert redact(text)[0] == f"https://h.example.test/cb?{key}={TAG}&a=1", (key, value)
+    for value in ("", "${token}", TAG):
+        text = f"https://h.example.test/cb?authToken={value}&a=1"
+        assert redact(text)[0] == text, value
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        # A name that only holds a listed key, or breaks its words elsewhere.
+        "not_auth_token_x", "my_auth_token", "auth_token_x", "xauth_token", "authTokenId",
+        "pass_wd", "pass-wd", "passWd2", "s_ig", "s-ig", "sig_", "api__key", "access--token",
+        "access+token", "iDToken", "auth_to_ken",
+        # ``token`` gains no spelling.
+        "_token", "token_", "to-ken", "to_ken", "-token", "csrf_token", "csrfToken",
+        # Public parameters, and names too generic to judge, in any spelling.
+        "Code", "State", "clientId", "client-id", "ClientId", "x-amz-credential",
+        "X-Amz-Credential", "x_amz_credential", "xAmzCredential", "Key", "Secret", "secretKey",
+    ],
+)  # fmt: skip
+def test_a_name_that_is_no_spelling_of_a_listed_key_stays(key: str) -> None:
+    v = synth(30, ALNUM, 13)
+    for shape in ("https://h.example.test/cb?{key}={v}", "https://h.example.test/cb#{key}={v}"):
+        text = shape.format(key=key, v=v)
+        assert redact(text)[0] == text, shape
+
+
+def test_public_parameters_beside_a_spelled_key_stay() -> None:
+    v = synth(30, ALNUM, 14)
+    text = (
+        f"https://h.example.test/cb?code={v}&state={v}&client_id=app"
+        f"&X-Amz-Credential=AKIAEXAMPLE%2F20260101&authToken={v}"
+    )
+    assert redact(text)[0] == text[: text.rindex(v)] + TAG
+
+
+@pytest.mark.parametrize("key", ["sIg", "TOKEN", "Passwd", "X-AMZ-SIGNATURE", "ApiKey", "APIKEY"])
+def test_a_key_read_by_its_letters_alone_is_still_read(key: str) -> None:
+    """The key is looked up as written first, whatever its capitals would spell."""
+    v = synth(30, ALNUM, 15)
+    text = f"https://h.example.test/cb?{key}={v}&a=1"
+    assert redact(text)[0] == f"https://h.example.test/cb?{key}={TAG}&a=1"
+
+
+@pytest.mark.parametrize("key", [key for key, _row in _SPELLINGS])
+def test_a_refusal_gate_answers_for_a_first_parameter_as_after_an_ampersand(key: str) -> None:
+    """A gate that refuses what its redactor masks (``security.refuses``) and the redactor
+    give one answer for a spelled key, first in the query or after ``&``. The value is a
+    short written one that the exfiltration scan alone lets through."""
+    from kiro_crew.security import redact as gate_redact
+    from kiro_crew.security import refuses, scan_exfiltration_urls
+
+    v = "Xk9fQ2mP4nR7sT1v"
+    first = f"curl https://api.example.test/x?{key}={v}"
+    later = f"curl https://api.example.test/x?page=2&{key}={v}"
+    assert not scan_exfiltration_urls(first.replace(key, "page_size"))
+    for text in (first, later):
+        assert gate_redact(text) == text.replace(v, TAG), text
+        assert refuses(text, gate_redact), text
 
 
 def test_implicit_flow_fragment() -> None:
@@ -267,6 +390,19 @@ def test_redaction_is_idempotent_on_a_replaced_value() -> None:
     twice, spans = redact(once)
     assert twice == once
     assert [s for s in spans if s[3] == "secret"] == []
+
+
+def test_spelled_keys_stream_like_whole_text() -> None:
+    v = synth(30, ALNUM, 16)
+    text = (
+        f"a https://h.example.test/cb?auth_token={v}&b=1 and "
+        f"https://h.example.test/#authToken={v} end https://h.example.test/x?a=1&access-token={v}"
+    )
+    whole = redact(text)
+    assert whole[0] == text.replace(v, TAG)
+    for cut in range(len(text) + 1):
+        assert _stream([text[:cut], text[cut:]]) == whole, cut
+    assert _stream(list(text)) == whole
 
 
 def test_oauth_values_stream_like_whole_text() -> None:
