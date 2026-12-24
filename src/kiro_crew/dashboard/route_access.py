@@ -1067,6 +1067,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # dashboard's own Stop: the machine owner only, never an app credential.
     # Contract test: test_crew_api_chat_cancel.py.
     ("POST", crew_api_chat_names.CANCEL_PATH): RouteAccess("crew_api.chats.turn.cancel", PREVIEW),
+    # Lists, takes back and runs the messages that wait in one of those chats
+    # (crew_api_chat_queue), through the dashboard's own queue handlers: the machine owner
+    # only, never an app credential. Contract test: test_crew_api_chat_queue.py.
+    ("GET", crew_api_chat_names.QUEUE_PATH): RouteAccess("crew_api.chats.queue.list", PREVIEW),
+    ("DELETE", crew_api_chat_names.QUEUED_PATH): RouteAccess(
+        "crew_api.chats.queue.delete", PREVIEW
+    ),
+    ("POST", crew_api_chat_names.RUN_QUEUED_PATH): RouteAccess("crew_api.chats.queue.run", PREVIEW),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.

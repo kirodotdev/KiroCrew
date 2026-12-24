@@ -3968,7 +3968,8 @@ paths:
                       request_id: req_01JBXQ4K7Y2M
         '409':
           description: '409: chat_read_only, the chat shows a finished record and takes no message.
-            idempotency_key_in_use, the first request with this key still runs. Any other code is the
+            chat_busy (amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it), when_busy is queue and a scheduled job
+            holds the chat''s session; send it again after Retry-After seconds. idempotency_key_in_use, the first request with this key still runs. Any other code is the
             dashboard''s own refusal of the message. This request sent nothing.'
           headers:
             X-Request-Id:
@@ -3991,6 +3992,16 @@ paths:
                       message: The chat shows a finished record and takes no message.
                       param: null
                       request_id: req_01JBXQ4K7Y2M
+                chat_busy:
+                  summary: A scheduled job holds the chat's session. The message was not sent.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: chat_busy
+                      message: A scheduled job holds the chat's session. The message was not sent.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                      retry_after: 5
                 idempotency_key_in_use:
                   summary: A request with this Idempotency-Key is still running. Retry after it ends.
                   value:
@@ -4089,7 +4100,7 @@ paths:
         another client of the owner''s own, such as an editor or a terminal, continues a chat the owner opened in the
         dashboard. For the machine owner only; no scope reaches it yet. (1) The message takes the path a message typed
         in the dashboard takes: the chat''s own agent, model and approval mode apply, and the request sets none of
-        them. A body whose Content-Type is not JSON is 415 unsupported_media_type. The body takes text and files only; any other field is 400 invalid_request, and a body over 1 MiB is 413
+        them. A body whose Content-Type is not JSON is 415 unsupported_media_type. The body takes text, files and when_busy only; any other field is 400 invalid_request, and a body over 1 MiB is 413
         payload_too_large. (2) A chat the list does not show the machine owner, one closed while the message is sent
         included, is 404 not_found, and no chat is ever created. A chat that closes just after it took the message, before
         the wait of (4), is 404 too: the message is in the chat, and no turn answers it. When the chat is reset while the message is sent, the
@@ -4143,12 +4154,12 @@ paths:
         the 24 hours each retry looks again and sends nothing, and 202 says that the chat holds the message, waiting
         or not. After the 24 hours the key is new: a request with it sends the message, and the
         agent can get it twice. While the retry is 404,
-        nothing in this API shows whether the message waits; the dashboard shows the messages that wait in a chat.
+        GET /v1/crew/chats/{chat_id}/queue shows whether the message waits, when the client knows its id or its text; the dashboard shows the messages that wait in a chat too.
         Send it with a new key only once the owner has seen there that the chat neither shows the message nor has it
         waiting. Even then the agent can have read it, just before the gateway stopped. When the key cannot be kept, the request is
         503 instance_unavailable and nothing is sent. (7) The 202 comes only once the message is saved with the chat,
         so the chat still has it after the gateway stops. A message still queued then does not run by itself after the
-        restart: it waits in the chat until the owner sends it in the dashboard, as a message typed there does, and a
+        restart: it waits in the chat until the owner sends it in the dashboard, as a message typed there does, or runs it with POST /v1/crew/chats/{chat_id}/queue/{message_id}/run, and a
         retry of (6) is still accepted. The one exception is a Shared Crew gateway with Fair Admission on.
         There a message that waited in the queue normally runs after the restart, whatever it waited for, such as
         the running turn or a waiting message that was open for editing. On any gateway, when Pause all had stopped the
@@ -4171,7 +4182,288 @@ paths:
         is sent. The message takes a copy of each file, so a refused message uses nothing up, one file can go with
         several messages, and deleting an upload later changes no message already sent. The files travel with their
         message when it joins a running turn or waits in the queue. A retry of (6) attaches nothing again, and is
-        answered as the first request was even when a file has gone since.'
+        answered as the first request was even when a file has gone since.
+        (9) when_busy: queue asks that the message wait while a turn runs. It never joins the running turn, never stops it and
+        never declines or answers what it waits on, in a Bot''s own chat too. A later turn takes it. When no turn runs and nothing
+        holds the queue, it starts a turn at once, as without the field. A scheduled job can hold the
+        chat''s session while the chat has no turn of its own. The message cannot wait for that run, so the answer is
+        409 chat_busy and nothing is sent. The gateway looks for such a job once, when it takes the send, and can miss
+        one that starts during the send. The message is then sent, and while that job has the session the message''s turn
+        waits for the job''s run to end, so the answer can be accepted. A refusal is not kept: the same Idempotency-Key sends the message later,
+        and a retry of a send that was accepted still gets its first answer. steer, the default, is (3).'
+  /v1/crew/chats/{chat_id}/queue:
+    get:
+      operationId: get_v1_crew_chats_chat_id_queue
+      summary: List the messages that wait in a chat
+      tags:
+      - chats
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: chat_id
+        in: path
+        required: true
+        description: A chat id GET /v1/crew/chats lists to the machine owner.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The waiting messages, in the order of the queue.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChatQueue
+              example:
+                object: list
+                data:
+                - id: msg_0123456789abcdef0123456789abcdef
+                  object: chat.queued_message
+                  text: Then run the tests.
+                  held: false
+                  deletable: true
+                other_waiting: 1
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          description: '403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: public
+      x-crew-scope: []
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - The dashboard's own view of a chat's queue.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: Lists the messages that wait in a chat for a later turn, in the order of the queue. For the machine owner only; no scope reaches it yet. data holds the messages sent with POST /v1/crew/chats/{chat_id}/messages, each under the id that call answered, the id crew.message_ids uses too. other_waiting counts everything else that waits there: a message typed in the dashboard, another person''s message, a report of a scheduled job or a sub-agent. The answer says nothing more of those. The list has no pages. A message a turn has taken no longer waits, also when that turn itself still waits for a free place on a Shared Crew gateway.'
+  /v1/crew/chats/{chat_id}/queue/{message_id}:
+    delete:
+      operationId: delete_v1_crew_chats_chat_id_queue_message_id
+      summary: Take back a message that waits in a chat
+      tags:
+      - chats
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: chat_id
+        in: path
+        required: true
+        description: A chat id GET /v1/crew/chats lists to the machine owner.
+        schema:
+          type: string
+      - name: message_id
+        in: path
+        required: true
+        description: The id POST /v1/crew/chats/{chat_id}/messages answered.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: No turn will take the message.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Deleted
+              example:
+                id: msg_0123456789abcdef0123456789abcdef
+                object: chat.queued_message
+                deleted: true
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          description: '403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. Nothing was changed.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '404':
+          description: '404: not_found, no chat the list shows the machine owner has that id. message_not_waiting, no message sent with POST /v1/crew/chats/{chat_id}/messages waits there under that id: a turn took it, it was taken back, or it was never there. Nothing was changed.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '409':
+          description: 'message_already_in_chat: the chat already shows the message (deletable: false), so it can no longer be taken back. It still waits and runs in its turn. The gateway looks among the messages it holds in memory: after a restart it can miss one far back in a long chat, and then takes the message back although the chat still shows it. chat_busy: POST /v1/crew/chats/{chat_id}/queue/{message_id}/run is running this message, so it was not taken back. Retry-After says when to send the request again.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            Retry-After:
+              $ref: ./components.yaml#/components/headers/Retry-After
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: public
+      x-crew-scope: []
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - The dashboard's own cancel of a queued message.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: Takes back a message that waits in a chat, for the machine owner only. The message is either taken back or run, never both: 200 means no turn will take it, one after a restart of the gateway included. A message that does not wait is 404 message_not_waiting and nothing changes, so a second delete is 404 too. In a Bot''s own chat a message sent without when_busy: queue is shown in the chat while it waits; it is 409 message_already_in_chat, as the dashboard refuses it. The gateway looks among the messages it holds in memory: after a restart it can miss one far back in a long chat, and then takes the message back although the chat still shows it. While POST /v1/crew/chats/{chat_id}/queue/{message_id}/run runs this message, the answer is 409 chat_busy and it is not taken back. When the removal is not confirmed as saved within 5 seconds, the answer is 503 instance_unavailable: the message no longer waits, but a gateway that stops then can have it waiting again after its restart. The 5 seconds are proposed, a number we chose and did not measure.'
+  /v1/crew/chats/{chat_id}/queue/{message_id}/run:
+    post:
+      operationId: post_v1_crew_chats_chat_id_queue_message_id_run
+      summary: Run a message that waits in a chat now
+      tags:
+      - chats
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      - name: chat_id
+        in: path
+        required: true
+        description: A chat id GET /v1/crew/chats lists to the machine owner.
+        schema:
+          type: string
+      - name: message_id
+        in: path
+        required: true
+        description: The id POST /v1/crew/chats/{chat_id}/messages answered.
+        schema:
+          type: string
+      responses:
+        '202':
+          description: The message was moved to the front. status says what became of it.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChatMessage
+              example:
+                id: msg_0123456789abcdef0123456789abcdef
+                object: chat.message
+                chat: chat_0123456789abcdef0123456789abcdef
+                status: started
+                response_id: resp_0123456789abcdef0123456789abcdef
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          description: '403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. Nothing was changed.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '404':
+          description: '404: not_found, no chat the list shows the machine owner has that id. message_not_waiting, no message sent with POST /v1/crew/chats/{chat_id}/messages waits there under that id: a turn took it, it was taken back, or it was never there. Nothing was changed.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '409':
+          description: 'chat_busy: the chat compacts, a typed /compact included, a stop is already under way, or the chat changed during the request; the request stops no turn of the chat, though a scheduled or channel run in the chat can already be stopped. The list shows whether the message still waits. Retry-After says when to send it again. chat_read_only: the chat shows a finished record and runs nothing. idempotency_key_in_use: the first request with this key still runs. Any other code is the dashboard''s own refusal.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            Retry-After:
+              $ref: ./components.yaml#/components/headers/Retry-After
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '415':
+          description: '415: unsupported_content_encoding, the body is compressed. Nothing was changed.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '422':
+          $ref: ./components.yaml#/components/responses/UnprocessableNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: public
+      x-crew-scope: []
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - The dashboard's own Run now of a queued message.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: Runs one waiting message now, for the machine owner only, as the dashboard''s Run now does. (1) When a turn is running, that turn is stopped: its stream ends with response.incomplete, what it wrote stays in the chat, and an approval or a question it waits on is closed. The other messages stay in the queue. (2) When no turn runs, the message starts one, also while sub-agents of the chat still work, and also when it is held. (3) The answer is 202 with the ChatMessage of the send: started, with the turn''s response_id; queued, when the message still waits because the stopped turn has not ended or another message goes first; accepted, when it was taken and no turn is known. The answer waits for the turn at most 30 seconds, as the send does. (4) The turn can take the messages that wait behind this one too, as in the dashboard; its crew.message_ids name them all. In a Bot''s own chat a message sent without when_busy: queue goes before one sent with it, a run included. (5) A message that does not wait is 404 message_not_waiting and stops nothing, so a message never runs twice. (6) The body is empty or {}. A retry with the same Idempotency-Key within 24 hours gets the first 202 again and stops nothing; a refusal is not kept, so the same key can be sent again after it.'
   /v1/crew/chats/{chat_id}/cancel:
     post:
       operationId: post_v1_crew_chats_chat_id_cancel
