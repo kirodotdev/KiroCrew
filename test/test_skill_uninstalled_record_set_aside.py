@@ -24,7 +24,7 @@ _UNREADABLE = {
     "not-a-list": b'{"alpha": true}',
     "not-utf8": b'["alph\xe9"]',
 }
-_GAMMA_ONLY = b'[\n  "gamma"\n]\n'
+_GAMMA_ONLY = '[\n  "gamma"\n]\n'  # read as text: the writer's newline is the platform's
 
 
 def _record(base: Path) -> Path:
@@ -44,7 +44,7 @@ def test_a_delete_keeps_an_unreadable_record_beside_the_new_one(
     with caplog.at_level("WARNING", logger=su.__name__):
         su.mark_uninstalled(tmp_path, "gamma")
 
-    assert _record(tmp_path).read_bytes() == _GAMMA_ONLY
+    assert _record(tmp_path).read_text(encoding="utf-8") == _GAMMA_ONLY
     (kept,) = _others(tmp_path)
     assert kept.name.startswith(su.UNINSTALLED_RECORD + ".corrupt-")
     assert kept.read_bytes() == raw
@@ -105,7 +105,7 @@ def test_a_record_another_process_moved_first_does_not_fail_the_delete(
     monkeypatch.setattr(su, "replace_with_retry", _moved)
     _record(tmp_path).write_bytes(_UNREADABLE["cut-json"])
     su.mark_uninstalled(tmp_path, "gamma")
-    assert _record(tmp_path).read_bytes() == _GAMMA_ONLY
+    assert _record(tmp_path).read_text(encoding="utf-8") == _GAMMA_ONLY
     assert _others(tmp_path) == []
 
 
@@ -119,7 +119,7 @@ def test_a_linked_record_is_replaced_as_before_and_its_target_is_untouched(tmp_p
     su.mark_uninstalled(base, "gamma")
 
     assert not _record(base).is_symlink()
-    assert _record(base).read_bytes() == _GAMMA_ONLY
+    assert _record(base).read_text(encoding="utf-8") == _GAMMA_ONLY
     assert _others(base) == []
     assert outside.read_bytes() == _UNREADABLE["utf16-le-bom"]
     after = outside.stat()
