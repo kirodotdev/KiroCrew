@@ -257,8 +257,9 @@ class TestDoctorFlagsSpecPins:
         from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 
         agents_dir = tmp_path / "agents"
-        self._spec(agents_dir, "reviewer", "global.anthropic.claude-opus-5-6[1m]")
-        (agents_dir / "reviewer.json").rename(agents_dir / "Pkg-reviewer.json")
+        agents_dir.mkdir()
+        spec = {"name": "reviewer", "model": "global.anthropic.claude-opus-5-6[1m]"}
+        (agents_dir / "Pkg-reviewer.json").write_text(json.dumps(spec), encoding="utf-8")
         monkeypatch.setattr(loader, "kiro_agents_dir", lambda: agents_dir)
         cfg = KiroCrewConfig()
         cfg.agent.acp_backend = "kas"
