@@ -1516,7 +1516,13 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                     "or start a new thread if this keeps happening."
                 )
             else:
-                answer.accumulated = f"❌ {e}"
+                # Call-time import: the dashboard package imports much of the gateway.
+                from kiro_crew.dashboard.host_sandbox_refusal import channel_text
+
+                sandbox_text = channel_text(e)
+                if sandbox_text:  # the reply names no cause and points at this log
+                    logger.exception("The agent's sandbox refused or failed the turn")
+                answer.accumulated = f"❌ {sandbox_text or e}"
             task.fail(str(e))
             await sessions.record_failure(session_key)
             Stats().inc_message_failed()
@@ -1533,10 +1539,16 @@ async def _run_turn(turn: _SlackTurn) -> bool:
     except SessionClosingError:  # shutdown began before a refused message's second send
         await turn.clear_working_indicators()
         return False
-    except Exception:
+    except Exception as exc:
+        # Call-time import: the dashboard package imports much of the gateway.
+        from kiro_crew.dashboard.host_sandbox_refusal import channel_text
+
         _had_error = True
         logger.exception("Unexpected error handling message")
-        answer.accumulated = answer.accumulated or "🔧 Something went wrong. Please try again."
+        sandbox_text = channel_text(exc)
+        answer.accumulated = answer.accumulated or (
+            f"❌ {sandbox_text}" if sandbox_text else "🔧 Something went wrong. Please try again."
+        )
         task.fail("unexpected")
         await sessions.record_failure(session_key)
         Stats().inc_message_failed()

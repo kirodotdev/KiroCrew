@@ -126,6 +126,73 @@ def test_a_transient_refusal_whose_userns_cap_reads_zero_is_not_retryable() -> N
     assert "retryable" not in meta
 
 
+def test_a_channel_reply_names_the_hosts_fix_and_no_host_detail(monkeypatch) -> None:
+    from kiro_crew.sandbox import REMEDY_APPARMOR_USERNS
+
+    monkeypatch.setattr("kiro_crew.sandbox.is_docker_container", lambda: False)
+    monkeypatch.setattr("kiro_crew.beacon._BAKED_DISTRIBUTION", "wheel")
+    apparmor = SandboxUnavailableError(
+        _DIAGNOSTIC, kind="no_backend", detail="unshare failed", remedy=REMEDY_APPARMOR_USERNS
+    )
+    try:
+        try:
+            raise apparmor
+        except SandboxUnavailableError as inner:
+            raise RuntimeError("session start failed") from inner
+    except RuntimeError as outer:
+        assert hsr.channel_text(outer) == hsr.CHANNEL_APPARMOR_TEXT
+    assert "kirocrew service install" in hsr.CHANNEL_APPARMOR_TEXT
+    assert hsr.channel_text(_refusal()) == hsr.CHANNEL_TEXT
+    assert "kirocrew doctor" in hsr.CHANNEL_TEXT
+    for text in (hsr.CHANNEL_TEXT, hsr.CHANNEL_APPARMOR_TEXT):
+        assert not _has_detail(text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("crew_wrap", [True, False], ids=["crew", "harness"])
+async def test_a_channel_reply_to_a_failed_sandbox_start_does_not_blame_the_host(crew_wrap) -> None:
+    from kiro_crew.acp.transport_errors import sandbox_init_failure
+
+    failed = await sandbox_init_failure("sandbox_apply: denied", crew_wrap=crew_wrap)
+    text = hsr.channel_text(failed)
+    assert text == hsr.CHANNEL_INIT_FAILED_TEXT
+    assert "host" not in text
+    assert "`kirocrew" not in text
+    assert "`gateway.log`" in text and "dashboard" not in text
+    assert not _has_detail(text)
+
+
+@pytest.mark.parametrize("remedy", ["apparmor_userns", "userns_cap_zero", ""])
+@pytest.mark.parametrize(
+    "kind, dist, container",
+    [
+        ("no_backend", "appimage", False),
+        ("no_backend", "nsis", False),
+        ("no_backend", "wheel", True),
+        ("foreign_sandbox", "wheel", False),
+    ],
+    ids=["appimage", "windows-desktop", "container", "outer-sandbox"],
+)
+def test_a_channel_reply_names_no_command_that_does_not_fix_this_launch(
+    monkeypatch, kind, dist, container, remedy
+) -> None:
+    monkeypatch.setattr("kiro_crew.sandbox.is_docker_container", lambda: container)
+    monkeypatch.setattr("kiro_crew.beacon._BAKED_DISTRIBUTION", dist)
+    refusal = SandboxUnavailableError(_DIAGNOSTIC, kind=kind, detail="probe", remedy=remedy)
+    text = hsr.channel_text(refusal)
+    assert text == hsr.CHANNEL_LAUNCH_TEXT
+    assert "`kirocrew" not in text
+    assert "`gateway.log`" in text and "dashboard" not in text
+    assert "AppImage" not in text
+    assert not _has_detail(text)
+
+
+def test_a_channel_reply_keeps_the_retry_wording_for_a_momentary_refusal() -> None:
+    assert hsr.channel_text(_refusal("transient")) is None
+    assert hsr.channel_text(RuntimeError("something else")) is None
+    assert hsr.channel_text(None) is None
+
+
 def test_the_background_start_stop_row_is_typed_and_loses_its_detail_for_a_non_owner() -> None:
     from kiro_crew.dashboard.chat_turn.eager_spawn import (
         _EAGER_SPAWN_FAILURE_CAP,

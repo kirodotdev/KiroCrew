@@ -692,6 +692,14 @@ class TestTransportErrorText:
             transport_dispatch._TRANSPORT_ERROR_TEXT
         )
 
+    def test_host_sandbox_refusal_names_the_hosts_fix(self, monkeypatch):
+        from kiro_crew.dashboard.host_sandbox_refusal import CHANNEL_TEXT
+        from kiro_crew.sandbox import SandboxUnavailableError
+
+        monkeypatch.setattr("kiro_crew.sandbox.is_docker_container", lambda: False)
+        err = SandboxUnavailableError("Sandbox backend unavailable.", "no_backend", "probe")
+        assert transport_dispatch._transport_error_text(err) == f"❌ {CHANNEL_TEXT}"
+
     def test_rate_limited_process_death_keeps_generic_text(self):
         err = AcpRegistrationRateLimited("registration throttled")
         assert err.transient is True

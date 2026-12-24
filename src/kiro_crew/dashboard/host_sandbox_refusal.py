@@ -58,6 +58,39 @@ NON_OWNER_TEXT = (
     f"{_PREFIX} This Crew's host can't start chats right now. Ask the Crew's owner to check it."
 )
 
+#: A chat channel's reply (Telegram, Slack) to a turn the host's sandbox refused.
+#: Fixed text: it names the cause and the command that fixes the host, never the
+#: probe's errno or a path, since a channel's allowed users need not own the host.
+CHANNEL_TEXT = (
+    "This Crew's host can't start the agent: it can't build the OS sandbox agents "
+    "run in, and trying again won't change that. On the host, run `kirocrew doctor` "
+    "to see the cause and its fix."
+)
+#: The same reply when the host restricts unprivileged user namespaces (Ubuntu
+#: 23.10 or newer), whose fix is the AppArmor profile the service install adds.
+CHANNEL_APPARMOR_TEXT = (
+    "This Crew's host can't start the agent: the host restricts unprivileged user "
+    "namespaces, so Kiro Crew's AppArmor profile must be installed first, and trying "
+    "again won't change that. On the host, run `kirocrew service install` (it asks "
+    "for sudo and also runs Kiro Crew as a service)."
+)
+#: The same reply when neither command helps: the desktop app or a container, whose CLI
+#: the host's shell may not have, or an outer sandbox around the gateway. The
+#: refusal's own text names the fix. Each channel's failure path logs it, and
+#: ``gateway.log`` is there on a headless gateway too, which serves no dashboard.
+CHANNEL_LAUNCH_TEXT = (
+    "This Crew's host can't start the agent, and trying again won't change that. The "
+    "Crew's owner can find the cause and its fix in `gateway.log`, in Kiro Crew's "
+    "data folder."
+)
+#: The reply when a sandbox failed as the agent started (``AcpSandboxInitFailed``).
+#: It may be the agent's own sandbox, which ``kirocrew doctor`` does not probe, so
+#: it blames no host setting and sends the owner to the error's own text.
+CHANNEL_INIT_FAILED_TEXT = (
+    "The agent's sandbox failed to start, so the agent couldn't run. The Crew's owner "
+    "can find the cause in `gateway.log`, in Kiro Crew's data folder."
+)
+
 #: Row meta keys that may carry the diagnostic: a gateway notice's token and its
 #: interpolation values (the background-start stop row names the last error there).
 _DETAIL_META_KEYS = (GATEWAY_NOTICE_META_KEY, GATEWAY_NOTICE_ARGS_KEY)
@@ -103,6 +136,33 @@ def row_meta(refusal: Any) -> dict[str, object]:
     ):
         meta["retryable"] = True
     return meta
+
+
+def channel_text(exc: BaseException | None) -> str | None:
+    """A chat channel's reply for a turn *exc* failed, when a sandbox refused or failed
+    it; None for any other failure and for a momentary refusal a retry can clear."""
+    from kiro_crew.agent_sdk.drivers.acp_vocab import is_sandbox_init_failure
+    from kiro_crew.sandbox import REMEDY_APPARMOR_USERNS
+
+    refusal = host_sandbox_refusal(exc)
+    if refusal is None or row_meta(refusal).get("retryable"):
+        return None
+    if is_sandbox_init_failure(refusal):
+        return CHANNEL_INIT_FAILED_TEXT
+    if getattr(refusal, "kind", "") == "foreign_sandbox" or not _host_shell_has_cli():
+        return CHANNEL_LAUNCH_TEXT
+    if getattr(refusal, "remedy", "") == REMEDY_APPARMOR_USERNS:
+        return CHANNEL_APPARMOR_TEXT
+    return CHANNEL_TEXT
+
+
+def _host_shell_has_cli() -> bool:
+    """Whether a ``kirocrew`` command run on the host reaches this launch: not in a
+    container nor in the desktop app, each of which carries the CLI inside itself."""
+    from kiro_crew.platform.update_capability import bundled_by_desktop_app
+    from kiro_crew.sandbox import is_docker_container
+
+    return not is_docker_container() and not bundled_by_desktop_app()
 
 
 def row_text(text: str) -> str:

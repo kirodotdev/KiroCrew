@@ -4561,7 +4561,11 @@ about what happened, never as the same `…` the live frame showed while it was
 running under a "Finished in" footer. The bare `…` survives only for a close the
 driver did not judge (a cancel), and a close after an exception (the dispatcher's
 `finally` reaching `close()` with the turn unfinished) keeps the explicit
-`⚠️ Error — please try again`; a stream that ended with no terminal is not that
+`⚠️ Error — please try again`, except that Telegram shows the reason
+`_user_safe_failure_reason` returns when there is one: a turn whose sandbox
+refused it (unless momentarily) or failed to start gets the fixed text of
+`host_sandbox_refusal.channel_text`, as on Slack
+([error-handling](../common/error-handling.md)); a stream that ended with no terminal is not that
 case — the dispatcher dispatches the `DONE` the driver could not, verdict
 attached, so the bubble reads the same sentence as the transcript. Any stop that
 `classify_stop_reason` does not class as succeeded or cancelled, the `error:`
