@@ -21,7 +21,7 @@ from test_kas_engine_loader import _Gate
 from kiro_crew import agent_discovery
 from kiro_crew.acp import chat_runtime_sharing_fabric
 from kiro_crew.acp import kas_deferral_share_fabric as share
-from kiro_crew.acp import kas_engine_loader, kas_secret_storage
+from kiro_crew.acp import kas_engine_loader, kas_file_servers_fabric, kas_secret_storage
 from kiro_crew.acp.chat_runtime_sharing import agent_pins_tool_surface
 from kiro_crew.acp.harness import kas as kas_harness
 from kiro_crew.acp.runtime import AcpRuntime
@@ -273,6 +273,7 @@ class TestTheAdmission(_Specs):
     ):
         """It would defer, with the same list, and still gets no key: the engine runs one
         process of an ``mcp.json`` server for every chat on it."""
+        monkeypatch.setattr(kas_file_servers_fabric, "_entries", lambda *a: None)
         self.specs["agent-native"] = {**self.spec(), **opts_in}
         assert self.surface("agent-native") == self.surface("agent-a") != ""
         assert self._resolved(monkeypatch, tmp_path, "agent-native", 1) is None
@@ -283,6 +284,7 @@ class TestTheAdmission(_Specs):
         placed = self._resolved(monkeypatch, tmp_path, "agent-a", 1)
         other = self._resolved(monkeypatch, tmp_path, "agent-same", 2)
         self.specs["agent-a"] = {**self.spec(), "includeMcpJson": True}
+        monkeypatch.setattr(kas_file_servers_fabric, "_entries", lambda *a: None)
         first, own, second = (self.engine("agent-a", 7001 + n) for n in range(3))
 
         async def go():

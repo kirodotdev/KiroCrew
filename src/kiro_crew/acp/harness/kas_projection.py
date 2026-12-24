@@ -580,6 +580,19 @@ def project(req: ProjectionRequest) -> ProjectionResult:
             custom_agents = without_engine_servers(
                 custom_agents, agent, spec, session_cwd or work_dir
             )
+        else:
+            from kiro_crew.acp.kas_file_servers_fabric import declared_by_crew  # noqa: PLC0415
+
+            # The mcp.json servers the engine would start get this session's own copy.
+            custom_agents = declared_by_crew(
+                custom_agents,
+                session_cwd or work_dir,
+                stub_server_names=frozenset(stubbed),
+                session_key=session_key,
+                engine_features=engine_features,
+                forward_ssh_auth_sock=forward_ssh_auth_sock,
+                scope_muted=scope_muted,
+            )
     custom_agents = with_managed_stub(custom_agents, agent, spec, prompt_unread)
     custom_agents = with_rendered_prompt(custom_agents, agent, session_key, PROVIDER_LABEL_KAS)
     # Resolved HERE, in this thread, for the runtime's hoist: the managed

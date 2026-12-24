@@ -500,7 +500,8 @@ engine that asks for the same server in the same folder, so two chats on one eng
 would drive one browser. `acp.kas_engine_native.engine_native` answers YES when
 `ASBX_KIRO_MANDATORY_MCPS` names a server; when the session's agent opts in to
 `mcp.json` or its file keeps the earlier behaviour (the `optedIn` and `legacy` fields of
-its settings stamp); or when an agent its native sub-agent tool can start does. A target
+its settings stamp) and Crew cannot declare the servers it reaches there itself (next
+paragraph); or when an agent its native sub-agent tool can start does. A target
 Crew registers is judged by its own stamp fields. With no `availableAgents` list the
 engine's own roster answers: an agent it loads from disk carries no stamp, and the engine
 starts the `mcp.json` servers for it whatever its file states, so one such agent on disk
@@ -512,6 +513,22 @@ does not start it while the opt-in is off. None of the agents Crew ships answers
 The spec is read at the admission and again after the acquisition; the agent budget
 charges such a session one slot, not an engine's weight, because the claim is granted
 before the agent file is read.
+
+**Crew declares an agent's `mcp.json` servers** (`acp/kas_file_servers_fabric.py`). For an
+opted-in or legacy agent the projection puts each file server the agent's `tools` reach in
+the agent's own block, through Crew's launcher, and the entry then reads as not opted in.
+Each server so gets its session's scope as any declared one does, one process per chat, and
+the engine starts none. The tools are the ones the engine's own start gives (compared on
+0.66.179): a file server the `tools` do not reach gave the agent none, and a file's
+`disabledTools` go into `excludedTools`. An agent that reaches no file server shares with
+nothing declared. It is all or nothing: when one reached server is not Crew's to declare the
+entry stays as it is and the verdict is YES. Those are a server with a `cwd` or with a
+reference in `command`, `args` or `url`; a remote one the header bridge would not carry the
+same way, one that signs in among them; a registry entry; one of Crew's app servers; one the
+chat's own folder states, which is held until the person approves it there; and any server
+when a settings file cannot be read or declares `powers`. The verdict and the projection ask
+one rule. An edit of the file reaches the chat at its next session or MCP re-injection.
+Pinned by `test_kas_file_servers.py`.
 
 A sub-agent and a workflow step take their parent chat's engine without a placement of
 their own. When other chats may be on that engine, `child_may_ride` refuses it when

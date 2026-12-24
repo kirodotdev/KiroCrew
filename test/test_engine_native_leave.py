@@ -64,6 +64,8 @@ _LISTS = {"toolsSettings": {"subagent": {"availableAgents": ["target"]}}}
 @pytest.fixture
 def agents(monkeypatch):
     """The agents folder; the list of files from before the opt-in rule is recorded empty."""
+    # A file server Kiro Crew cannot declare itself (``acp.kas_file_servers_fabric``).
+    monkeypatch.setattr("kiro_crew.acp.kas_file_servers_fabric._entries", lambda *a: None)
     monkeypatch.delenv("ASBX_KIRO_MANDATORY_MCPS", raising=False)
     folder = paths_mod.kiro_agents_dir()
     folder.mkdir(parents=True, exist_ok=True)
