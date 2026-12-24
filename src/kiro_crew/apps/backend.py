@@ -274,19 +274,19 @@ def _is_asgi_entry(entry: Any) -> bool:
 def _is_shell_entry(entry: Path) -> bool:
     """Heuristic: is this entry point a shell launcher script?
 
-    True for a ``.sh`` file, or an extensionless executable whose first line
+    True for a ``.sh`` file, or an extensionless file whose first line
     is a non-Python shebang (e.g. ``bin/<name>`` with
     ``#!/usr/bin/env bash``). Files with any other extension (``.py``,
     ``.js``, ...) and python-shebang launchers are NOT shell entries — they
-    keep their existing interpreter branches.
+    keep their existing interpreter branches. The execute bit does not count:
+    a launcher without it (lost in transit, or a noexec mount) is still a shell
+    script, and the exec branch runs it through its shebang interpreter.
     """
     name = entry.name
     if name.endswith(".sh"):
         return True
     if "." in name:
         return False  # some other extension — not a bare launcher
-    if not os.access(entry, os.X_OK):
-        return False
     try:
         with open(entry, "rb") as fh:
             first_line = fh.readline(256)
@@ -1067,7 +1067,7 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # --- Exec (shell-launcher) backend ---
     # Explicit `backend.type: "exec"` (exec the entry point file as-is — also
     # the escape hatch for compiled/binary launchers the auto-detect can't
-    # identify), a `.sh` entry point, or an extensionless executable with a
+    # identify), a `.sh` entry point, or an extensionless file with a
     # non-Python shebang (e.g. `bin/<name>` with `#!/usr/bin/env bash` — the
     # common launcher-script pattern) is executed directly rather than
     # falling through to the Python branch (which would run bash source under
