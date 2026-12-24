@@ -12331,6 +12331,7 @@
       "remote_instances_list_unavailable": "リモートクルーを一覧取得できなかったため、それらのセッションは表示されません。",
       "model_list_failed": "モデル一覧を読み込めませんでした。表示中の内容は不完全または古い可能性があります。",
       "hidden_folder_count_other": "非表示フォルダー {{count}} 件",
+      "folder_workers_elsewhere_other": "このフォルダーのほかの {{n}} 件のセッションは <names/> の中にあります",
       "sort_filter_sessions_hidden_other": "セッションの並べ替えと絞り込み — 非表示フォルダー {{count}} 件は表示されません",
       "show_hidden_folders_from_board_other": "非表示フォルダー {{count}} 件は表示されません。並べ替えと絞り込みから元に戻せます。",
       "hide_all_source_links_stopped_retry": "{{n}} 件中 {{done}} 件を非表示にしたところで停止しました。一覧に残っているチップは非表示になっていません。やり直すには、このメニューから残りを非表示にしてください。",

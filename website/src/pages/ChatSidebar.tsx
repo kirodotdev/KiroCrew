@@ -76,6 +76,7 @@ import { useUnreadFirst } from './chat-sidebar/unreadSort'
 import { useRowAnimSettled } from './chat-sidebar/rowAnimSettle'
 import { useStaleCollapse, useStaleMoveWatcher, useStaleNarrowBridge } from './chat-sidebar/stale'
 import { useFolderSort, useFolderVisibility, useFolderFilterReveal, useFolderFilterRows, useFolderMutations, useFolderTree, useRootFolderLanes, useUnfiledAboveFolders } from './chat-sidebar/folders'
+import { NO_FOLDER_WORKERS, indexFolderWorkers } from './chat-sidebar/folderWorkers'
 import { unreadFolderLatest, unreadFirstComparator } from './chat-sidebar/unreadFolderFloat'
 import FolderCleanupPanel from './chat-sidebar/FolderCleanupPanel'
 import { useSidebarResize } from './chat-sidebar/resize'
@@ -673,6 +674,11 @@ function ChatSidebarBody({
     rows: creatorFilterRows, activeRows: activeCreatorRows, counts: sidebarRows.creatorCounts, toggle: toggleCreator, clear: clearCreators,
   }), [creatorFilterRows, activeCreatorRows, sidebarRows.creatorCounts, toggleCreator, clearCreators])
   const { listNarrowed, pinnedExemptNarrowing, revealBlockingFilters, laneOrder, isRowFolderHidden, isRowStatusHidden } = sidebarRows
+  // Off while the list is narrowed: no filter judged these rows, so "N more" under a filtered count would mislead.
+  // The folder filter does not narrow the list: it only takes away the conductors in the folders it hides.
+  const folderWorkers = useMemo(
+    () => (listNarrowed ? NO_FOLDER_WORKERS : indexFolderWorkers(slotsProp, localSlots.filter(s => !isRowFolderHidden(s)))),
+    [listNarrowed, slotsProp, localSlots, isRowFolderHidden])
   // "Group by kind" (the filter menu's view option). Off while a search ranks the
   // list: the ranking is the answer, and splitting it would bury the best match.
   const kindSections = useMemo<KindSections | null>(
@@ -1152,7 +1158,7 @@ function ChatSidebarBody({
     folderCompare, folderConductorPin, countSubfolderContents, folderCreateError, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef,
     folderFilterRows, folderModeCompare, folderNameMatchIds, folderReorderable, folderReorderHint, folderReorderHintRef,
     folderRowsDrawn, folders, allFolders, foldersError, foldersFailed, folderSortMode, folderSortMut, folderSortRead,
-    foldersShelved, foldersUnreadFirst, groupByKind, kindSections, toggleGroupByKind, folderSubtrees, foldersHoldingSessions, foldersWithActiveSubtree, pinnedFolderSubtree, pinnedFolderAncestors, handleSidebarDragCancel, handleSidebarDragEnd,
+    foldersShelved, foldersUnreadFirst, groupByKind, kindSections, toggleGroupByKind, folderSubtrees, folderWorkers, foldersHoldingSessions, foldersWithActiveSubtree, pinnedFolderSubtree, pinnedFolderAncestors, handleSidebarDragCancel, handleSidebarDragEnd,
     handleSidebarDragOver, handleSidebarDragStart, hasRemoteExecutedRow, heldDisplacedRef, heldLane,
     hiddenByContainer, hiddenFilters, hiddenFolderCount, hideEmptyFolderBody, hideEmptyFolders, history, historyDragging,
     historyFilter, historyHasMore, historyHeight, historyOpen, historyResize, historySearchFailed, historySearchResults,

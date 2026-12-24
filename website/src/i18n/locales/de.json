@@ -12646,6 +12646,8 @@
       "model_list_failed": "Die Modellliste konnte nicht geladen werden. Die Anzeige ist möglicherweise unvollständig oder veraltet.",
       "hidden_folder_count_one": "{{count}} ausgeblendeter Ordner",
       "hidden_folder_count_other": "{{count}} ausgeblendete Ordner",
+      "folder_workers_elsewhere_one": "{{n}} weitere Sitzung in diesem Ordner, zu finden in <names/>",
+      "folder_workers_elsewhere_other": "{{n}} weitere Sitzungen in diesem Ordner, zu finden in <names/>",
       "sort_filter_sessions_hidden_one": "Sitzungen sortieren & filtern — {{count}} ausgeblendeter Ordner wird nicht angezeigt",
       "sort_filter_sessions_hidden_other": "Sitzungen sortieren & filtern — {{count}} ausgeblendete Ordner werden nicht angezeigt",
       "show_hidden_folders_from_board_one": "{{count}} ausgeblendeter Ordner wird nicht angezeigt — über Sortieren & Filtern zurückholen.",

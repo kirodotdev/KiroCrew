@@ -12646,6 +12646,8 @@
       "model_list_failed": "मॉडल सूची लोड नहीं हो सकी। जो दिख रहा है वह अपूर्ण या पुराना हो सकता है।",
       "hidden_folder_count_one": "{{count}} छिपा फ़ोल्डर",
       "hidden_folder_count_other": "{{count}} छिपे फ़ोल्डर",
+      "folder_workers_elsewhere_one": "इस फ़ोल्डर में {{n}} और सत्र, <names/> के अंदर",
+      "folder_workers_elsewhere_other": "इस फ़ोल्डर में {{n}} और सत्र, <names/> के अंदर",
       "sort_filter_sessions_hidden_one": "सत्र क्रमित और फ़िल्टर करो — {{count}} छिपा फ़ोल्डर नहीं दिखाया जाता",
       "sort_filter_sessions_hidden_other": "सत्र क्रमित और फ़िल्टर करो — {{count}} छिपे फ़ोल्डर नहीं दिखाए जाते",
       "show_hidden_folders_from_board_one": "{{count}} छिपा फ़ोल्डर नहीं दिखाया जाता — इसे वापस लाने के लिए क्रमित और फ़िल्टर खोलो।",

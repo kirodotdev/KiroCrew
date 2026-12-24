@@ -31,6 +31,7 @@ import { detectFolderConductor } from './folderConductor'
 import { crewSignalsFrom, foldCodeChannelCrews } from './codeChannelCrew'
 import { CodeChannelCrewWorkers } from './CodeChannelCrewWorkers'
 import { sessionRowIdentity } from './rowIdentity'
+import { FolderWorkersNote, conductorsOfFolder } from './folderWorkers'
 import { DisclosureChevron, FOLDER_BODY_CLS, FOLDER_BODY_OPEN_PADDING, FOLDER_ROW_STICKY_Z, PinnedSessionDivider, createTabModeForClick, folderNameTitle } from './chrome'
 import type { LaneRows } from './laneRows'
 import type { SidebarScope } from './scope'
@@ -43,7 +44,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
   const { activeDrag, armHold, boardLaneActive, connected, gatewayConnecting, createChatInFolder, deleteFolderWithConfirm,
     disarmHold, dispatch, editName, editScope, editingId, filterHiddenFolders, folderCompare, folderModeCompare,
     folderConductorPin, countSubfolderContents, folderCreateError, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef, folderNameMatchIds,
-    folderReorderable, folderSortMode, folderSubtrees, folders, foldersHoldingSessions, foldersWithActiveSubtree, heldLane,
+    folderReorderable, folderSortMode, folderSubtrees, folderWorkers, folders, foldersHoldingSessions, foldersWithActiveSubtree, heldLane,
     hiddenByContainer, hideEmptyFolderBody, hideEmptyFolders, ime, instantCloseId, isFolderFilteredOut, keepCrewWorkerShown,
     isFolderHidden, listNarrowed, moveFolderTo, onMenuCloseAutoFocus, onOpenSlotInNewTab, onSelectSlot,
     pinned, pinnedFolderAncestors, pinnedFolderSubtree, renameCommit, renderSessionRow, renderStaleSection, revealFlash, revealedContainers,
@@ -1098,6 +1099,10 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
         </button>
       </div>
     )
+    // The workers filed here that the list leaves out. Not `drawableChildFolders`: a subfolder
+    // holding only such workers counts as empty and may be hidden, and they still have to be said.
+    const workerConductors = conductorsOfFolder(folder, folderWorkers, countSubfolderContents
+      ? f => folders.filter(cf => cf.parent_id === f.id && !isFolderFilteredOut(cf)) : undefined)
     // Outer container wraps header + body so the entire folder block is a
     // single drag-drop target. Dropping anywhere inside (header, children,
     // empty space) assigns the dragged session to this folder.
@@ -1113,6 +1118,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
           // them instead of behind them (`scroll-margin-top` in index.css).
           <div ref={setNodeRef} data-folder-drop={folder.id} style={{ '--folder-pin-stack': `calc(var(--folder-row-sticky-h) * ${depth + 1})` } as React.CSSProperties} className={`rounded-md transition-all mb-0.5${isOver ? ' ring-1 ring-accent' : ''}`}>
             {renderFolderHeader(folder, dragHandleProps, emptyBody, depth, forceCollapsed)}
+            <FolderWorkersNote conductors={workerConductors} className="pl-[33px]" shell={shell} />
             {renderFolderCreateError(folder.id)}
             {wrapped && <FolderBody key={`folder-body-${folder.id}`} padding={FOLDER_BODY_OPEN_PADDING} open={!folder.collapsed && !forceCollapsed} instantClose={instantCloseId === folder.id}>{wrapped}</FolderBody>}
           </div>

@@ -7387,6 +7387,8 @@
       "model_list_failed": "Couldn't load the model list. What's shown may be incomplete or out of date.",
       "hidden_folder_count_one": "{{count}} hidden folder",
       "hidden_folder_count_other": "{{count}} hidden folders",
+      "folder_workers_elsewhere_one": "{{n}} more session in this folder, inside <names/>",
+      "folder_workers_elsewhere_other": "{{n}} more sessions in this folder, inside <names/>",
       "sort_filter_sessions_hidden_one": "Sort & filter sessions — {{count}} hidden folder not shown",
       "sort_filter_sessions_hidden_other": "Sort & filter sessions — {{count}} hidden folders not shown",
       "show_hidden_folders_from_board_one": "{{count}} hidden folder is not shown — open sort & filter to bring it back.",

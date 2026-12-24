@@ -397,6 +397,16 @@ function underListedRoot(row: { crew_root?: string }, listed: (key: string) => b
   return !!root && listed(root)
 }
 
+/** The workers of `rows` that the person's list (`listed`, what `crewModeView`
+ *  returned for them) leaves out, each with the listed root whose Board has it. */
+export function workersUnderListedRoots<T extends { key: string; crew_root?: string }>(rows: readonly T[], listed: readonly T[]): { worker: T; root: T }[] {
+  const byKey = new Map(listed.map(r => [r.key, r]))
+  return rows.flatMap(worker => {
+    const root = byKey.get(crewRootOf(worker))
+    return root && !byKey.has(worker.key) ? [{ worker, root }] : []
+  })
+}
+
 /** Whether opening `row` in the main pane hides the sessions list on a narrow
  *  desktop: only a Crew Mode worker the person's list does NOT show (its root is
  *  in `rows`), since that root's Crew panel is where it is listed and the two side

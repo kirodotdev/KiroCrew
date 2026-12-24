@@ -13207,6 +13207,8 @@
       "hidden_because_parent_hidden": "{{name}}, bir üst klasör gizli olduğu için gizli",
       "hidden_folder_count_one": "{{count}} gizli klasör",
       "hidden_folder_count_other": "{{count}} gizli klasör",
+      "folder_workers_elsewhere_one": "Bu klasörde {{n}} oturum daha var, bulunduğu yer: <names/>",
+      "folder_workers_elsewhere_other": "Bu klasörde {{n}} oturum daha var, bulundukları yer: <names/>",
       "hide_all_source_links_stopped_retry": "{{n}} çipten {{done}} tanesi gizlendikten sonra durduruldu. Hâlâ listelenen çipler gizlenmedi. Yeniden denemek için kalanları bu menüden gizleyin.",
       "hide_folder": "Klasörü gizle",
       "hide_linked_items": "Bağlı öğeleri gizle",

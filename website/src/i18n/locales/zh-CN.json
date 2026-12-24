@@ -12331,6 +12331,7 @@
       "remote_instances_list_unavailable": "无法列出远程 Crew，因此不显示其会话。",
       "model_list_failed": "无法加载模型列表。当前显示的内容可能不完整或已过期。",
       "hidden_folder_count_other": "{{count}} 个隐藏的文件夹",
+      "folder_workers_elsewhere_other": "此文件夹中还有 {{n}} 个会话，位于 <names/> 中",
       "sort_filter_sessions_hidden_other": "排序和筛选会话 — {{count}} 个隐藏的文件夹未显示",
       "show_hidden_folders_from_board_other": "{{count}} 个隐藏的文件夹未显示，可在排序和筛选中恢复。",
       "hide_all_source_links_stopped_retry": "已隐藏 {{n}} 个中的 {{done}} 个后停止。列表中剩余的标签未被隐藏。如需重试，请从此菜单隐藏其余标签。",

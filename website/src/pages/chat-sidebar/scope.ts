@@ -22,6 +22,7 @@ import type { NewChatNotice, useFolderChatCreate, useSessionCreate } from './cre
 import type { useFolderDropOps, useNativeSessionDrag, useSidebarDragHandlers, useSidebarMoveUndo } from './dnd/useSidebarDrag'
 import type { useSessionFilterState, useSessionStatusFilters } from './filters'
 import type { useFolderFilterReveal, useFolderFilterRows, useFolderMutations, useFolderSort, useFolderTree, useFolderVisibility, useRootFolderLanes, useUnfiledAboveFolders } from './folders'
+import type { FolderWorkers } from './folderWorkers'
 import type { useHistoryPane } from './history'
 import type { useHoverHold } from './hoverHold'
 import type { useLaneCycle, useSidebarLane } from './lanes'
@@ -484,6 +485,8 @@ export interface SidebarScope {
   /** Every folder that a live session of the full slot store is filed in,
    *  including the sessions this list leaves out (`selectFoldersHoldingSessions`). */
   foldersHoldingSessions: ReadonlySet<string>
+  /** Per folder, the conductors of the workers filed in it that this list leaves out. */
+  folderWorkers: FolderWorkers
 
   // From `useFolderVisibility`
   slotFolders: ReturnType<typeof useFolderVisibility>['slotFolders']
