@@ -346,7 +346,7 @@ async def _alert_cron_failure(
     *pin* is a script run's launch ``(channel_type, target_id)``: its reason
     carries that run's output, so it goes where the run's grant bound it.
 
-    *changed_script* is a denial of a script whose bytes no longer match the ones the
+    *changed_script* is a denial of a script whose bytes differ from the ones the
     owner approved (a page refresh script changed or gone on disk): a sign someone else
     wrote it, so it is told whatever ``silent`` says, once per reminder window.
 
