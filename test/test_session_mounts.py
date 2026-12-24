@@ -647,8 +647,13 @@ async def test_a_session_open_frame_checks_the_working_directory_as_it_is_writte
     def _lock() -> None:
         raise _ReachedTheWrite
 
-    def _stub(**key: Any) -> SimpleNamespace:
-        return SimpleNamespace(
+    class _Stub(SimpleNamespace):
+        """Usable as a weak dictionary key, as a runtime is; a bare SimpleNamespace is not."""
+
+        __hash__ = object.__hash__
+
+    def _stub(**key: Any) -> _Stub:
+        return _Stub(
             _process=SimpleNamespace(stdin=MagicMock()),
             _stdin_write_lock=_lock,
             _bound_workspace_fd=None,
