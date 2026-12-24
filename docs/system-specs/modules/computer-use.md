@@ -8851,9 +8851,11 @@ runner's display.
 The desktop agent is a chat the owner starts from a small panel over the app they are
 using on a Mac. The agent runs the same eleven tools through the same chokepoint; the
 desktop agent adds a hold on its own run, a screenshot switch, a hands-free voice
-session, and nine owner-only routes. There is no Realtime path and no structured
-dispatch. Its one decision point is `voice.addressed`, on the strict `desktop_text`
-scope ([The hands-free voice session](#the-hands-free-voice-session)).
+session, ten owner-only routes, and three session tools for its own chat
+([Sessions and places in Kiro Crew](#sessions-and-places-in-kiro-crew)). There is no
+Realtime path and no structured dispatch. Its one decision point is `voice.addressed`,
+on the strict `desktop_text` scope
+([The hands-free voice session](#the-hands-free-voice-session)).
 
 **A feature preview, off by default.** The switch is
 `dashboard.feature_previews.ask_kiro_crew` (Settings > Developer > Feature Previews >
@@ -8866,8 +8868,9 @@ read before, since what cannot be read may hold the owner's `false`
 when the file is repaired. Settings draws the same answer from its next read of the config.
 Neither moves the stored switch, so nothing that follows the previews in the config runs
 (`dashboard/server_runtime/config_watch.py` stops the turns of installed Apps on such a change), and the
-desktop app hears it at its own next read. Its one check is in `_gate`: while it is off, summon, ask and addressed answer 409 `desktop_agent_off`, so
-no run starts. The other routes still answer, so a run that was going when the switch
+desktop app hears it at its own next read. `_gate` checks it: while it is off, summon, ask and addressed answer 409 `desktop_agent_off`, so
+no run starts, and the desktop chat has no session tools
+([Sessions and places in Kiro Crew](#sessions-and-places-in-kiro-crew)). The other routes still answer, so a run that was going when the switch
 went off keeps Pause, Resume and Stop until it ends. The `State` carries the switch as
 `preview`, and the shell's `readOffered` (`runtime/desktop-agent/index.js`) counts the
 agent as offered only while this app runs the gateway and that read says `preview` is
@@ -9572,7 +9575,7 @@ app and key, and the same mark) are one row with a count such as `×6`
 (`desktopAgentSteps.stepRows`), which keeps its first step's id, so six clicks in
 one app take one row; a step still out is its own row until it returns. The feed
 keeps its newest row in view as steps, the
-reply and the run's end arrive, unless the person scrolled up more than 24 px from
+reply and the run's end arrive (a reply already finished when the island opens shows from its top instead), unless the person scrolled up more than 24 px from
 the bottom; it then stays put until they scroll back down, and an empty feed follows
 again. The reply, about three lines and then it scrolls, follows its newest words the
 same way. Both hide their scrollbars at rest and fade the edge that hides more of
@@ -10098,7 +10101,8 @@ line under the row (`desktopAgent.open_ask_app_failed`), which the next click cl
 **The routes** (`dashboard/handlers/computer_use_desktop_agent.py`): `GET
 /api/computer-use/desktop-agent` (`desktop_agent.read`) and `POST .../summon`,
 `.../ask`, `.../stop`, `.../pause`, `.../resume`, `.../panel-input`, `.../addressed`,
-each `unstable`. Every refusal body is `{"error": code, "code": code}` with a
+and `.../opened` (in `dashboard/handlers/desktop_agent_sessions_routes.py`, the
+panel's answer to an open), each `unstable`. Every refusal body is `{"error": code, "code": code}` with a
 lower_snake `code`. The order: 403
 `internal_secret_required` for the internal secret, 403 `dashboard_user_required`
 for an app token, then `require_owner_for_dashboard_caller` (a Shared Crew teammate
@@ -10727,6 +10731,221 @@ never reopens by itself. Pinned by `website/electron/test/permission-guide.test.
 `PermissionGuidePage.test.tsx`, `App.permissionGuideHandoff.test.tsx` and
 `PermissionsCard.test.tsx`.
 
+### Sessions and places in Kiro Crew
+
+The desktop agent's chat answers questions about the person's own sessions, and takes
+them to a session or a place in the app, with three `kirocrew-core` tools no other
+session lists: `sessions_overview`, `sessions_find` and `open_in_app`
+(`mcp_tools/catalog/desktop_sessions.py`, handlers in `mcp_tools/desktop_sessions.py`).
+They read and navigate. None sends to a session, changes a setting or asks for
+approval; acting on a session and changing a setting are not part of them. The panel's
+UI is unchanged: the tools answer the model, and the model answers in its usual reply,
+which the panel shows and speaks as any other.
+
+**Which session gets them.** `GET /api/session-tool-policy` answers `desktop_tools: true`
+for a session whose slot is a desktop agent chat: origin `desktop_agent` and no app
+(`dashboard/desktop_agent_sessions.py` `desktop_chat_of`, `with_desktop_tools`). Any
+other value gives nothing (`ToolPolicy.desktop_tools`), and one in an agent's own file is dropped.
+While the Ask Kiro Crew feature preview is off the chat is answered as a plain one, with no such entry, and a
+chat that listed the tools before gets 409 `desktop_agent_off` from each route. `within_policy` adds the three
+from the server's own catalog, as the agent's own spec narrows them (`ToolPolicy.gives_desktop_tool`): an exclude
+withholds one, and so does an include list that does not name it, an empty one included.
+The full list skips the domain (`mcp_tools.GIVEN_DOMAINS`), so no other session's list holds them or loads their module. The
+chat keeps every tool a plain chat has: `list_sessions`, `search_chat_history` and
+`get_chat_session` answer it as they answer any chat (history.md), so it still finds a
+closed chat, which the three do not read. Each
+handler calls a strict internal route, and the route checks the caller again: an
+internally authenticated request whose session key the transport attests
+(`session_key_is_attested`, else 403 `session_unattested`), and that key a desktop agent
+chat's (else 403 `not_desktop_agent`); off macOS, 404. A session that calls a tool by
+name without it in its list gets that 403 and no data. A desktop chat that runs as a crew
+member gets 403 `member_scope_denied`, as that member's tools get from the owner's
+session list, and a session a Slack shared user drives gets that gate's 403 on the whole
+prefix (`shared_turn._OWNER_DATA_AREAS`). `test_session_reading_route_guards.py` holds
+every session-reading route to the same guards. The two 403 caller refusals, the 409 with the preview off
+and each outcome of an open whose target was read (404 `unknown_target`, 409, 504,
+opened), are audited through SEL (`log_api_access`, source `mcp`); a 400, the 503 and
+the 404 off macOS are not.
+
+**The first list.** A client reads `tools/list` once for a session, while the session is
+still starting. The panel's chat names no agent, so in that window the gateway knows the
+agent only as the one the start recorded (`SessionManager.starting_agent`). For a desktop
+agent chat alone the policy route answers in full there, for the relayed listing and for a
+plain policy read, so the first list holds the three tools on a packaged install and on
+any other. Any other session keeps its 404 in that window. A desktop chat takes no process
+from the warm pool (`bypass_desktop_agent`), because a pooled process listed its tools for
+no session. Pinned by `test_desktop_agent_first_listing.py`, which starts each session with
+no agent set and asks from inside the start.
+
+**The roster** (`read_roster`) is the owner's sidebar:
+`serialize_slots_yielding(dashboard_user=True)` through the sidebar's own filter (a
+chat-page surface only, a Slack row the list setting hides unless it waits on the
+person, a mate thread's session while that thread hides them, and in every edition but
+LTS, which has no Crew Mode, a worker whose root is listed). One fixture,
+`test/fixtures/sidebar_rows.json`, holds that filter and the sidebar's own to one answer. It then leaves out an app-scoped session, an incognito or temporary
+one (by the row, the slot, or a stricter mode a save thread folded that the loop has
+not applied yet, `_pending_memory_mode`), one bound to a crew member's private store (`owner_member`, `owner_member_id` or
+`former_owner` on the row, or a store `_store_is_member_owned` names, or one the config has no record of) and the desktop
+agent's own chats. A row whose key another session took while the rows were read is left out
+(`incarnation`), and so is a session that this same rule leaves out, or that shows another conversation, when the answer
+or the open is made (`still_roster`; both ask `_listed`, and the counts are that last read's). Each such read asks every session's transcript on disk too (`open_files`: which file it is, its mode, its memory store and its app): one that another gateway on the same data home made private or bound to a member's store, or that cannot be read, is left out and counted as private, and an app's that a resume opened under a plain tab is counted with the app sessions. A config that cannot be read, so a member's store cannot be told
+apart, refuses the whole read with 503 `roster_unavailable`, never a partial list. Each
+row has no slot key (a session is named by whoever makes it, and the stored key can hold a credential in a spelling no redaction knows). It has `target` (what an open names), title, `untitled`, state, last activity, folder, tags and summary. Each is what the person
+sees: a tag is its name from the tag vocabulary, never the id the row carries, and a tag
+with no entry is left out; the time is the sidebar's ladder (last prompt or finished turn,
+else the newest row, else the start). The
+summary is the side panel's cached one (`read_intent_summary_or_busy`), one line, read
+only while `session_summary.enabled` is on and never generated here; one the session has moved on from since is marked `summary_stale`. Every text is
+redacted as the session search shows a text (`search_shown_text.installed_text`: the core and the edition's rules, withheld when one fails), as it came and again once it is on one line, since that can join a value to its label, and then cut: title and folder 120 characters,
+summary 160, at most 8 tags of 40 (`more_tags` counts the rest). The cut is the
+answer's: the find matches the whole texts, every goal of the summary included. The title is the one the sidebar shows
+(`sidebar_title`): a row the sidebar shows with its untitled label (`isUntitledSession`:
+no title, the slot key as the title, or `NEW_SESSION_TITLE` in either ellipsis
+spelling) has an empty title and `untitled: true`, so the placeholder is never matched
+or spoken, and the find's `say` line names such a session "an untitled session".
+The roster also counts the sidebar's sessions it left out: `private` (incognito,
+temporary, or a crew member's store) and `app`. It counts and never names them; the
+desktop agent's own chats are not counted.
+
+The state (`running`, `waiting`, `interrupted`, `idle`) is the sidebar's lane rule over the
+same row (`desktop_agent_sessions_state.state_of_row`, the sidebar's `inferLane`): an
+approval, a question, a choice at the end of the newest reply (`has_options`, between turns
+only and not while a conductor's crew still moves) and a crew's wait on the person are all
+`waiting`; a turn, a sub-agent, a workflow, a queued message, a loop or a running crew is
+`running`. `test/fixtures/session_lanes.json` holds both sides to one answer for every row
+field and signal the rule reads, the crew's (`crew_signals`, the sidebar's `crewLaneSets`)
+included. Two words differ from the lanes: a cut-off turn, which the sidebar puts in
+Waiting, is `interrupted`, and a card only the full chat draws (`needs_full_chat`) is
+`waiting`. What the row does not carry (a spawn approval, a workflow, a loop or watch, one with no limit too) is read from
+the live stores, and work that cannot be read counts as `running`, never `idle`.
+
+Rows are newest first by instant (`newest_first`, `history_schema.transcript_sort_key`):
+the stamps carry UTC, the host's offset or none, so their text does not order them. A
+row whose stamp names no instant is last, and the find breaks a tie the same way.
+
+**`sessions_overview`** (`GET /api/desktop-agent-sessions/overview`,
+`desktop_agent.sessions.overview`) answers `{ok, say, counts, sessions, more}`: one
+spoken line (`5 sessions, 4 idle. Waiting for you: "Fix login page". 1 private
+session was not read.`), the
+count per state, at most 50 rows and how many more there are. Of more than 50 sessions the
+rows are those that wait for the person, then the newest, and the line says so ("This
+report names 50 of them, ..."). For an engine that cuts a long tool result (`kas_read_budget`) the answer holds the whole rows that fit, in that same order, and the line and `more` count them. A row's `state` is the line's own word (`waiting for you`).
+The line names up to three sessions that wait for the person right after the counts,
+because the panel's small bubble cuts its end. When it names them all it does not count them too. The last sentences are the left-out count, so the line agrees with the sidebar, and the number of named sessions whose saved summary could not be read, each there only when it is not zero; such a row has `summary_unread`. The
+tool's description asks for the line in the person's language with titles unchanged, titles in quotes and a blank line between sessions the reply names: the open
+panel then shows one per line, and the mark's caption, which joins paragraphs with
+` · `, does not run them together.
+
+**`sessions_find(query)`** (`GET .../find?q=`, `desktop_agent.sessions.find`; 1 to 200
+characters, else 400 `invalid_query`) scores every session of the roster and answers the best 5,
+and `more` for the matches past them. A match in the summary, folder, tags or chat has a
+`reason`, one sentence (`Its summary has the words Fix, login and page.`, the field's own
+words and not the person's); one the title shows has none
+(`dashboard/desktop_agent_sessions_find.py`). The words of the ask, less the words that
+only frame it (English, Chinese, Japanese, Korean and Thai) and at most 12, are matched
+against title, summary, folder and tags (`dashboard/desktop_agent_sessions_words.py`), each
+field weighted, by the kind of word:
+
+| Word | What it matches |
+|---|---|
+| Plain (`login`; a script with word spaces) | the same word, its stem, a word it begins (three letters or more) or one spelled nearly like it (`difflib`); one of two letters or fewer only itself |
+| With a digit, or signs between short parts (`v2`, `1.2.3`, `R&D`) | as written, with no letter or digit running on |
+| Chinese, Japanese, Korean, Thai | inside the text, whole or by at least half of the word's overlapping character pairs |
+
+That only ranks. Whether a session is the one the person asked for is one rule (`is_whole`): its title has the words as
+they were asked, whole and in their order. Both are folded and split on white space, the same for every script, and a word is equal to the one there or it is not: `42` is not `42,`, `登录` is not
+`登录页面`. The ask is read as given, words that only frame it included ("open the session about"): the tool asks for the query without them. In every doubt a title is the nearest.
+Nothing in a summary, folder, tag or chat makes a session the one. It ranks above every other and `say` is `Found "Fix login page".`; without one,
+`say` is `Nothing matches exactly. Nearest: "Fix login page".` and the agent asks before it opens it.
+`test_desktop_agent_sessions_rules.py` is this rule as a table. One function (`_runs`) splits the query and the text, and a letter
+keeps its combining marks and joiners in it (`search_fold.is_mark`); no cut of a title, summary or snippet parts them. The
+scripts are read as the session search reads them: `search_fold.fold_text` (so full-width letters match plain ones),
+`cjk_script.script_runs`, and the gateway's Chinese dictionary. A lone character of a
+longer ask counts for little. A lone character is never searched for in the chats;
+when the ask has nothing else, the `hint` says that they were not searched. The dashboard's own content search
+(`history_reads._search_excluding_incognito`, the `GET /api/sessions/search` arm that
+judges each row under the transcript lock and leaves out incognito and temporary
+sessions; here `open_files` is asked again in that same hold, so a hit comes only from the one file
+the session reads now, with its meaning leg while `session.semantic_search` is on) adds the sessions
+whose chat holds the words; when the whole ask finds fewer than 5, its three longest
+words of four letters or more are searched one by one, and the others too while nothing
+matched. A long word of an unspaced script is also searched by parts, and counts once. The search is narrowed to the roster's transcripts (`_roster_scope`, a
+`FolderScope`) before its scan window (`session.search_scan_window`) is counted and before
+the meaning leg ranks, so the find never reaches past the sidebar and no closed or left-out
+transcript takes a roster chat's place. Only the reads that cost a file have a limit: 500
+summaries (`SUMMARY_READS`, a gateway's whole set of live sessions) and that window. What a
+limit, a fault or another writer's lock left unread is counted and said in
+`say` and `hint` ("Not read: 1 summary and the text of 3 chats."; "the meaning of some chats" while the meaning index is still being built), so a miss is not
+reported as proof. A search that filled its 20 rows makes the count of matches "at least",
+and a query of more than 12 words has a `hint` that names the ones left out (lone characters first). The
+field match and the content search each run in a worker thread, off the event loop, one after the other. A snippet is redacted as the search route
+redacts it, then cut like every other text. A failed content search keeps
+the field matches and says that the chats' text was not read.
+The first search of a large history with no index yet can take longer than the tool's 30 s, so
+an answer waits 15 s for its reads, the summaries and then the chats (`CONTENT_WAIT_S`): a summary not read by then is counted as unread, and past it the answer gives the field matches
+and a `hint` to find again in a minute, while the one search goes on.
+
+**Closed chats.** The find reads open sessions only, and a miss repeats the person's words (`No open session matches "login page".`). When nothing matches, or no title
+has the ask, the answer carries a `hint` (`OLDER_CHATS_HINT`) that sends the agent to
+`search_chat_history` before it says there is no such chat. The
+request entry and the skill say the same.
+
+**`open_in_app(target)`** (`POST .../open` `{"target"}`, `desktop_agent.sessions.open`,
+4 KiB body, target at most 290 characters, else 400 `invalid_target`) takes
+a row's `target` (`session:<identity>`), a session of the roster and so never a closed chat nor another session that took its key since, or `location:<id>`, a UI index location
+that has a page (its first placement route that starts with `/`; the shell judges the
+route); anything else is 404 `unknown_target`. A place opens without a read of the sessions. The identity (`slot_identity`) covers the session, its transcript and its memory store, so a tab that a scheduled job took over is another one. The open raises the main window, so it
+passes the latch the mutating `computer_*` verbs pass (`desktop_agent.open_refusal`,
+`Hold.run_refusal`): while the person has paused the run, taken the app back or stopped it,
+and once the run that asked has ended (the route reads which one before its first wait), it answers 409 `run_held` with that latch's own words and sends
+no frame. The two reads have no latch. The route pushes a `desktop_agent_open` frame
+`{id, route, expires_at}` to the host owner's sockets; `route` is a place's page or a session's
+own, `/chat?sid=<slot>&live=<identity>`. Only the panel listens
+for it (`website/src/pages/desktop-agent/useDesktopAgentOpen.ts`): it calls
+`desktopAgentAPI.openInApp({id, route, expiresAt})`, and the shell checks the route again
+(`runtime/desktop-agent/open-in-app.js` `isDashboardRoute`: it stays on the
+dashboard's origin, never `//`, a backslash, a fragment, a control character or an API
+path) and opens it in the focused window while that shows this gateway's dashboard, else
+in the main one (`dashboard-session.js` `dashboardWindowFor`, which the Crew Companion and
+the app windows use too; `openDashboardRoute`). The panel then
+posts `POST /api/computer-use/desktop-agent/opened` `{id, opened}`
+(`desktop_agent.opened`, the desktop agent's gate; only the panel answers: a browser tab on
+`/desktop-agent` has no bridge, and the shell answers null to any other window of the app; 400 `invalid_id` or
+`invalid_opened`, 404 `unknown_open` for an id no open waits on or one already
+answered). An open can wait in the panel's queue until `expires_at`. When its turn comes the shell asks the gateway (`run-stop.js` `mayOpen`,
+`GET /api/computer-use/desktop-agent?open=<id>`, answered `open`; `may_still_open`), which makes the route's checks again: the run that asked is
+still going, by the hold's generation that every ask and every Resume moves on, the feature preview is still on, and the session is the same one, listed and not private. Anything but a yes opens nothing. The
+page then asks for that very conversation (`identity` on `GET /api/chat/slots/{slot}`, 404 for another one or a closed session, asked once the answer is
+rendered), first with one row before anything moves and then on every page the switch reads. After the first read the page on screen is asked whether it may be left, and a refusal changes nothing. So a session closed or replaced since is said to be closed and never brought back, and the page stays as it is when the first read says so; a Remote Crew in front gives way to the local Crew, where the notice is (`openInAppPath.ts`). The open answers `{ok, title}` once the window came forward and was sent the route, and the
+tool says `Asked Kiro Crew to show "Fix login page".`, not that it opened: a page there with unsaved work
+may keep the window (`NavigationLeaveGuard`), which no answer carries. It is 409
+`not_opened` when the shell could not or no owner socket took the frame, and 504
+`panel_unanswered` when no answer came within 5 s of the push, however slow another tab is to take the frame. The window may have moved then, so for that
+code and for a lost gateway answer the tool says that it does not know. `expires_at` (epoch ms) is 4 s after the
+frame is sent: the panel gives no answer to a later one and the shell raises nothing, so no
+window comes up after a `panel_unanswered`. A main window that is minimised is restored,
+one closed to the tray or on another Space is shown where it is, and one still loading or
+reloading, or whose page has not mounted its `navigate` listener yet (`installNavigateReady`), on another origin or destroyed is `not_opened` and does not move. It adds no element: the window comes
+forward on a screen it already has.
+
+**Routing.** The request entry's last line (`DESKTOP_AGENT_SESSIONS_ROUTING`), on every ask of
+the panel, tells the model to use these tools, never the `computer_*` tools on the Kiro Crew
+window, and to tell the person in their own language with session titles unchanged, since the
+tools answer in English. The tool descriptions do not repeat it; the bundled skill's section
+on the entry has one line. A message typed to the desktop chat in the main window has no entry of its own: the
+rule is in the conversation from the ask that made the chat. The addressee question
+of `voice.addressed` says that a question about the person's sessions or a place in
+Kiro Crew is `reply` and a request to be taken to one is `act`, so hands-free voice
+sends both to the agent. The 11 `computer_*` tools and their refusal of Kiro Crew's own
+window are unchanged. The chat's approval mode decides on a card, as for every tool: Normal
+asks for each of the three; Reads runs the two reads
+(`hooks._FIRST_PARTY_READ_ONLY_MCP_TOOLS`) and asks for `open_in_app`, which moves a window;
+Approve for me leaves each to the runtime's classifier; Trust and YOLO ask for none.
+Pinned by `test_desktop_agent_sessions.py`, `test_desktop_agent_sessions_state.py`,
+`test_desktop_agent_sessions_find.py`, `test_desktop_agent_sessions_routes.py`,
+`test_mcp_tools_desktop_sessions.py`, `test_mcp_shared_caller_identity.py`,
+`desktop-agent-open-in-app.test.js` and `useDesktopAgentOpen.test.ts`.
+
 ---
 
 ## Files
@@ -10845,6 +11064,10 @@ never reopens by itself. Pinned by `website/electron/test/permission-guide.test.
 | `dashboard/handlers/computer_use_live.py` | The live stream's two owner-only routes, visibility and ack, and the hub's binding to the dashboard |
 | `dashboard/handlers/computer_use_desktop_agent.py` | The desktop agent panel's eight owner-only routes, its `State`, the identity lookups it installs and the state frame it pushes |
 | `dashboard/handlers/computer_use_settings_window.py` | The desktop agent's ninth route, System Settings' window frame for the permission guide, behind the same gate and the keystone |
+| `dashboard/desktop_agent_sessions.py` | The desktop agent chat's session tools: which chat they answer (`desktop_chat_of`, `with_desktop_tools`), the roster from the owner's sidebar less the rows they never read, the overview and what an open names |
+| `dashboard/desktop_agent_sessions_find.py` | `sessions_find`: the field match over title, summary, folder and tags, and the dashboard's content search, ranked and given a reason |
+| `dashboard/handlers/desktop_agent_sessions_routes.py` | The three strict internal routes of the session tools, the `desktop_agent_open` frame and the desktop agent's tenth owner route, `.../opened`, the panel's answer |
+| `mcp_tools/catalog/desktop_sessions.py`, `mcp_tools/desktop_sessions.py` | The session tools' declarations, loaded only for a chat that has the tools (`mcp_tools.GIVEN_DOMAINS`), and their handlers |
 | `computer_use/settings_window_macos.py` | System Settings' largest on-screen layer-0 window, from one window-list pass that reads owner pid, layer and bounds only |
 | `computer_use/cursor_motion.py` | Cursor Motion PATH MODEL — pure geometry (Bezier + arc + progress spring), plus `drag_points` for a multi-point drag. No ctypes, no AppKit, no config |
 | `computer_use/overlay.py` | Gateway-side overlay SUPERVISOR: the `cursor_motion` opt-in (macOS and Windows), the platform's child (`OVERLAY_WIN_MODULE` on Windows) and its lifecycle, motion commands naming the target window, and the live child's own window number or handle (`overlay_window`). Never raises, never blocks the loop |
@@ -10872,6 +11095,8 @@ never reopens by itself. Pinned by `website/electron/test/permission-guide.test.
 | `website/electron/native/ask-app/` | the Ask app: `main.m`, its decisions in plain C (`handoff.h`), its `Info.plist` and the symbols it may import (`allowed-symbols.txt`) |
 | `website/electron/scripts/ask-app-stage.js` | the `beforePack` hook that stages the Ask app for every macOS pack with the id, name, icon and version the build uses |
 | `website/electron/runtime/desktop-agent/ask-app.js` | the Ask app's path in this app's bundle and its opener for `desktop-agent:open-ask-app` |
+| `website/electron/runtime/desktop-agent/open-in-app.js` | `desktop-agent:open-in-app`: the target checked again and opened through the Crew Companion's "Open session" paths |
+| `website/src/pages/desktop-agent/useDesktopAgentOpen.ts` | The panel's listener for the `desktop_agent_open` frame: the bridge call and the answer to the gateway; it draws nothing |
 | `packaging/desktop-ask-app.sh` | builds the Ask app for a channel and refuses an import outside the allowlist |
 | `website/electron/scripts/mac-sign.js` | the local signing lane's hook that signs the nested app with its own entitlements, then verifies it on its own (`verifyNestedApps`) |
 | `packaging/signing/verify-nested-apps.sh` | the release lane's own check of each nested app, which `sign.sh` fails the job on |

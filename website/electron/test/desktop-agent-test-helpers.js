@@ -186,20 +186,20 @@ function fakeGlobalShortcut({ taken = [], throws = [] } = {}) {
 
 /**
  * The gateway the shell's own requests reach (run-stop.js), as a `fetch`
- * double. Unheld, a stop answers with a stopped run and a state read with an
- * idle one. `hold()` makes every later request wait for the test: `next()`
+ * double. Unheld, a stop answers with a stopped run and a state read with a
+ * *run* one, idle unless the test says otherwise. `hold()` makes every later request wait for the test: `next()`
  * resolves with the next request, which the test answers with
  * `respond({ ok, status, body })` or `fail()`.
  */
-function fakeGatewayFetch() {
+function fakeGatewayFetch(run = "idle") {
   const calls = [];
   const unclaimed = [];
   const waiting = [];
   let held = false;
-  let read = "idle";
+  let read = run;
   const answer = (call) => (call.method === "POST"
     ? { body: { run: { state: "stopped", reason: "person", target_app: "" } } }
-    : { body: { run: { state: read, reason: "", target_app: "" } } });
+    : { body: { run: { state: read, reason: "", target_app: "" }, open: read === "running" } });
   function fetchFn(url, init = {}) {
     const call = { url: new URL(url), method: init.method || "GET", signal: init.signal };
     calls.push(call);
@@ -324,6 +324,8 @@ function harness({
   storeValues = {},
   taken = [],
   throws = [],
+  run,
+  openInApp,
   micStatus = "not-determined",
   askAnswer = true,
   openAskApp,
@@ -352,7 +354,7 @@ function harness({
   // `probe`, when set, stands in for the port probe the registrar's gate awaits
   // after its other checks: a test holds a call at the gate with it.
   const state = { ownership, listener, micStatus, askAnswer, preview, token: "minted-token", probe: null };
-  const gateway = fakeGatewayFetch();
+  const gateway = fakeGatewayFetch(run);
   let mints = 0;
   const { FakeBrowserWindow, made } = fakeBrowserWindowClass();
   const screen = fakeScreen();
@@ -434,6 +436,7 @@ function harness({
     inputWatch,
     parseRecordedHotkey,
     reservations,
+    openInApp,
     refreshTrayMenu: () => { trayRebuilds += 1; },
     trayFace: createTrayFace({ getTray: () => menuBar.tray, nativeImage: images, dir: "/virtual/electron", platform }),
     openAskApp,

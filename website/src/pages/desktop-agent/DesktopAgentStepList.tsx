@@ -7,7 +7,8 @@
  * that read the same are one row with a count, such as six clicks in the
  * same app. A new step fades in, at once
  * under reduced motion. The reply shows about three lines and scrolls; both
- * keep their newest line in view unless the person scrolled up. Their
+ * keep their newest line in view unless the person scrolled up. A reply that
+ * was finished when the island opened shows from its top. Their
  * scrollbars are hidden at rest, so each fades the edge that hides more of
  * it (`edgeMask`): at its newest line, the top, where the start is hidden.
  */
@@ -57,9 +58,10 @@ const FOLLOW_SLACK_PX = 24
 
 /** Keeps the newest row of *box* in view whenever *change* moves (a step, the
  *  reply, the run's end), unless the person scrolled up: it then stays where
- *  they put it until they scroll back down. An empty box follows again. */
-function useFollowNewest(box: RefObject<HTMLElement | null>, change: string, empty: boolean) {
-  const follow = useRef(true)
+ *  they put it until they scroll back down. A *fresh* box, one with nothing in it
+ *  yet, follows again. *start* is whether it follows from the first render. */
+function useFollowNewest(box: RefObject<HTMLElement | null>, change: string, fresh: boolean, start = true) {
+  const follow = useRef(start)
   useEffect(() => {
     const el = box.current
     if (!el) return
@@ -69,9 +71,9 @@ function useFollowNewest(box: RefObject<HTMLElement | null>, change: string, emp
   }, [box])
   useLayoutEffect(() => {
     const el = box.current
-    if (empty) follow.current = true
+    if (fresh) follow.current = true
     if (el && follow.current) el.scrollTop = el.scrollHeight
-  }, [box, change, empty])
+  }, [box, change, fresh])
 }
 
 /** A box that keeps its newest line in view (`useFollowNewest`) and says
@@ -79,12 +81,12 @@ function useFollowNewest(box: RefObject<HTMLElement | null>, change: string, emp
  *  `data-more-below`). The cue is measured again once the box has followed,
  *  so it never shows the edge the box just left; the content is watched too,
  *  since a box at its cap does not resize as rows or words come. */
-function useCuedFollow(change: string, empty: boolean) {
+function useCuedFollow(change: string, fresh: boolean, start = true) {
   const box = useRef<HTMLDivElement | null>(null)
   const [attach, edges, remeasure, contentRef] = useScrollEdgesY<HTMLDivElement>()
   const ref = useCallback((node: HTMLDivElement | null) => { box.current = node; attach(node) }, [attach])
-  useFollowNewest(box, change, empty)
-  useLayoutEffect(() => { remeasure() }, [change, empty, remeasure])
+  useFollowNewest(box, change, fresh, start)
+  useLayoutEffect(() => { remeasure() }, [change, fresh, remeasure])
   return { ref, contentRef, mask: edgeMask(edges), attrs: edgeAttrs(edges) }
 }
 
@@ -125,9 +127,13 @@ export function StepList({ feed, live, run, still }: { feed: DesktopAgentFeed; l
   )
 }
 
-/** The run's reply: about three lines, then it scrolls. */
+/** The run's reply: about three lines, then it scrolls. A finished reply is read from its
+ *  start, so the box opens at its top; one still streaming, or a new one that starts to
+ *  stream in the open box, follows its newest line. */
 export function Reply({ feed, slot }: { feed: DesktopAgentFeed; slot: string }) {
-  const cued = useCuedFollow(String(feed.reply.length), !feed.reply)
+  const opened = useRef(feed.streaming)
+  const cued = useCuedFollow(String(feed.reply.length), feed.streaming && !opened.current, feed.streaming)
+  useLayoutEffect(() => { if (feed.streaming) opened.current = true }, [feed.streaming])
   return (
     <div ref={cued.ref} className={`max-h-15 shrink-0 overflow-y-auto pr-3.5 pb-2.5 pl-18 text-[13px] text-text ${cued.mask}`} {...cued.attrs} aria-live="polite" data-testid="desktop-agent-reply">
       <div ref={cued.contentRef}>

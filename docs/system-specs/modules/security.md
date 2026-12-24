@@ -7253,7 +7253,8 @@ the call's trusted `(server, tool)` pair is in `hooks._FIRST_PARTY_READ_ONLY_MCP
 (`hook_runtime/tool_identity._is_first_party_read_only_mcp_tool`), a closed,
 code-owned set of the core server's read-only tools --
 `@kirocrew-core/memory_recall`, `search_chat_history`, `get_chat_session`,
-`skill_search` and `local_knowledge_search`, each of whose handlers reads the
+`skill_search`, `local_knowledge_search` and the desktop agent chat's
+`sessions_overview` and `sessions_find`, each of whose handlers reads the
 user's own Kiro Crew data and calls nothing beyond this gateway. "Read-only" is
 a claim about the user's world, which is what the card guards, not about the
 gateway's disk: on a cold cache these handlers reach the gateway's own

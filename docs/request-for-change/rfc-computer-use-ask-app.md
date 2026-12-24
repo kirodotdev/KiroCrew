@@ -22,17 +22,18 @@ superseded-by: []
 
 The person clicks **Ask {{productName}}** ("Ask Kiro Crew" on the public build): the Open button beside the Computer Use switch in Settings, or the app in the Dock, in Spotlight or in Finder. A separate Mac app opens the desktop agent's panel over the app they were using. The Ask app has its own name, icon, bundle id, Dock tile, Cmd-Tab entry and Quit. It ships inside the desktop app and updates with it.
 
-There are five parts:
+There are six parts:
 
 - **A. The Ask app.** A small native app nested in `KiroCrew.app`. It never captures, never sends input, never asks macOS for a permission and never starts the gateway. It hands off to the running desktop app through one payload-free link. All grants stay with Kiro Crew.
 - **B. Permissions.** One card lists Accessibility and Screen Recording, with an Allow button on each row. A prompt appears only after that click. A small guide then sits under System Settings' list. It holds a tile of the app that the person can drag into the list. It closes when the grant is given or when System Settings closes. We never click, type or toggle anything in System Settings.
 - **C. Writing on the screen.** A click-through drawing layer owned by the gateway. Rings and arrows are pinned above the target window, and short notes sit on a full-display layer. New **Show** and **Note** moves in the desktop agent's own closed move set draw them. No LLM-facing tool is added.
 - **D. Voice.** Hands-free, full-duplex voice across the whole computer, through the speech provider seam (the providers an edition registers and the built-in ones). The panel keeps listening while it speaks, and the person can talk over a reply to stop it. Each utterance that ends is first judged as meant for the agent or not, so people talking to each other get no answer and no action. This RFC also adds an optional provider prewarm, a stable-partial signal computed in core, early planning while the person speaks, and spoken replies streamed one sentence at a time.
 - **E. Decision model fast path.** Realtime from the desktop RFC (its Phase 2), with four additions: edition decision models declare their speed, the decision model is warmed at summon, Auto sends long asks to Plan early, and the browser and desktop loops share one set of thresholds.
+- **H. The person's sessions.** The desktop agent reports on the person's sessions, finds one from a loose description and opens it in the main window. The panel does not change.
 
 What this RFC does not add or change:
 
-- no 12th tool, no new LLM-facing tool, no new MCP server, and no change to the 11 `computer_*` tools;
+- no 12th tool, no new MCP server, and no change to the 11 `computer_*` tools. No new LLM-facing tool, with one exception (Part H). The desktop agent's own chat gets three read-and-open tools: `sessions_overview`, `sessions_find` and `open_in_app`. They are not a 12th `computer_*` tool and not an MCP server. Every other chat refuses them, and they add no listener;
 - no `computer_use.*` scope, capability row or approval ordinal;
 - no prompt except from the person's click on a step;
 - no read or write of the TCC database, and no input event sent to System Settings;
@@ -57,6 +58,7 @@ Decided by the owner on 2026-12-22, not signed off on this page yet: Ask {{produ
 | D9 | Settings, Computer Use holds an Ask {{productName}} row with an Open button, beside the Computer Use switch and not in its place. |
 | D10 | Voice is full duplex and fast: it keeps listening while it speaks, and the person can talk over it. |
 | D11 | It tells speech meant for it (to act or to answer) from people talking to each other, and stays silent and still for the latter. |
+| D12 | It reports on all of the person's sessions, finds one from a fuzzy description and opens it in the app. The UI does not change: a report is spoken or written in the chat, not shown in a new view. |
 
 ## Rules this design keeps
 
@@ -329,7 +331,7 @@ Product copy is minimal (D8): short imperative labels and no explanatory paragra
 - A **ring** around one element, and one **caption pill** with an arrow to it.
 - They come from a **Show** move in the desktop agent's closed move set. The decision model picks the element from the same `target` Choice over accessibility elements. The caption is the plan's optional `say` line.
 - Nothing else draws. A Plan turn draws nothing new: its reply is in the panel and the agent cursor shows its actions.
-- There is no LLM-facing tool. The model supplies no colors, fonts, shapes, images or URLs.
+- Drawing adds no LLM-facing tool. The model supplies no colors, fonts, shapes, images or URLs. The one LLM-facing addition in this RFC is Part H's three read-and-open tools for the desktop agent's own chat (`sessions_overview`, `sessions_find` and `open_in_app`). They are not a 12th `computer_*` tool and not an MCP server, every other chat refuses them, and they add no listener.
 
 #### C.2 Show and Guide runs
 
@@ -620,6 +622,109 @@ The parts not built yet (C, D.2 to D.4, and E) add and change these modules. The
 7. **Voice:** a hands-free, full-duplex voice session with the addressee check (D.6 to D.8) is added, and the decision points gain `voice.addressed`.
 8. **Entry:** Settings, Computer Use gains the Ask row (A.1).
 
+### H. The person's sessions from the panel
+
+The person asks the panel "report on all my sessions" or "take me to the session that was fixing the login page" (D12). Without this part the agent cannot answer it in one call. `list_sessions` and `search_chat_history` carry no run state, folder or summary; `chat_folder_tree` lists the live sessions by folder with a running mark, and `session_summary` reads one session's summary at a time. None says which session waits for the person, and none opens one. The `computer_*` tools refuse Kiro Crew's own window. Part H is built in the pull request that adds it. [`computer-use.md`, "Sessions and places in Kiro Crew"](../system-specs/modules/computer-use.md#sessions-and-places-in-kiro-crew) owns the shipped behaviour.
+
+#### H.1 Who gets the tools
+
+- The three tools are on the existing `kirocrew-core` server. No MCP server, process or config entry is added.
+- `GET /api/session-tool-policy` gives them (`desktop_tools`) only to a desktop agent chat: a slot with origin `desktop_agent` and no app. Every other session's tool list holds none of them.
+- The chat keeps the session tools every chat has (`list_sessions`, `search_chat_history`, `get_chat_session`), unchanged. They answer for a closed chat, which the three tools do not read.
+- Each tool calls a strict internal route under `/api/desktop-agent-sessions` on the existing listener. The route checks the caller again:
+  - the transport attests the session key (else 403 `session_unattested`);
+  - the key is a desktop agent chat's (else 403 `not_desktop_agent`);
+  - off macOS, the routes answer 404;
+  - while the Ask Kiro Crew feature preview is off, no chat lists the tools and the routes answer 409 `desktop_agent_off`.
+- The request entry that every ask seats tells the agent to use these tools for questions about Kiro Crew, never to use the `computer_*` tools on the Kiro Crew window, and to answer in the person's language with session titles unchanged. The tools answer in English. The tool descriptions do not repeat the rule; the `computer-use` skill's section on the request entry names it in one line.
+
+#### H.2 What each tool reads and returns
+
+- **`sessions_overview`** reads the sessions the person's sidebar lists, through the sidebar's own filter, less the sessions of H.3. Each row has the title, the state, the last activity, the cached summary, the folder and the tags. The state is running, waiting for the person, interrupted or idle, by the sidebar's own rule, so a session that waits only for a choice is waiting. The answer holds one line to speak ("5 sessions, 4 idle. Waiting for you: "Fix login page". 1 private session was not read."), which names the waiting sessions first and last counts the sessions of H.3 the sidebar lists, never by name, and the count per state. It also holds at most 50 rows, those that wait for the person first when there are more, and the number of the rest.
+- **`sessions_find(query)`** matches the words of a loose description against the title, summary, folder and tags of every session of the roster. It matches Chinese, Japanese, Korean and Thai words inside a text, as the session search does. What it could not read it counts and says. It adds the sessions whose chat holds those words, from the dashboard's own content search. It answers the best 5, with a reason where the title does not show the match ("Its summary has the words Fix, login and page."). A content search row that names no session of the roster is dropped, so a find never reaches past the sidebar. It reads open sessions only: with no match, or none that has every word, the answer points the agent to `search_chat_history` for a closed chat.
+- **`open_in_app(target)`** takes a session of the roster, so not a closed chat, or a place of the dashboard's location index, and asks the main window to show it (H.5). The answer says that much and no more: a page there with unsaved work asks the person before it leaves, and they may keep it. It sends nothing to a session and changes no setting. It is refused while the person has paused or stopped the run, or taken the app back, as the acting `computer_*` tools are.
+- **Approval.** The desktop chat's own approval mode decides, as for every tool. Normal asks for each of the three. Reads runs `sessions_overview` and `sessions_find` and asks for `open_in_app`, which moves a window and so is no read. Approve for me leaves each to the agent runtime's classifier, with a card for what it does not approve. Trust and YOLO ask for none. The card is the panel's own.
+- The title is the one the sidebar shows. A session the sidebar shows as untitled has an empty title and `untitled: true`, and the find's spoken line names it "an untitled session". The gateway keeps no second copy of the sidebar's label.
+- The summary is the side panel's cached one, read only while session summaries are on. These tools never generate one.
+- Every text is redacted as `GET /api/sessions/search` redacts it, put on one line and cut (title 120 characters, summary 160).
+
+#### H.3 Sessions left out
+
+- **A crew member's private store.** It is that member's work, not the person's, and a reply can be spoken to a room. The main window still lists it for the owner.
+- **An incognito or temporary session.** The person asked that it leave no record. A report would copy it into the desktop chat's transcript.
+- **An app-scoped session.** It is an app's working state, and the app opens it.
+- **The desktop agent's own chats.** They are the asker. A report on them would describe the report itself, and an open would put the panel's chat in the main window.
+
+When the config cannot be read, a member's store cannot be told apart. The whole read then fails with 503 `roster_unavailable`, never a partial list.
+
+#### H.4 The panel does not change
+
+The owner asked that a report is spoken or written in the chat, not shown in a new view (D12). The tools answer the model, and the model answers in its usual reply, which the panel shows and speaks as any other. No row, card, list or layout is added to the panel, the island or the mark. One thing about the opened reply changes: a finished one opens at its top, where a report says what waits, and one that streams follows its newest line as before. A real-Mac proof found the same panel test ids before and after.
+
+#### H.5 What a jump does to the main window
+
+- The route pushes a `desktop_agent_open` frame to the owner's sockets. Only the panel listens for it, and it hands the route, a page or a session's own, to the shell.
+- The shell checks the route again (it must stay on the dashboard's origin). It opens it in the focused window while that shows this gateway's dashboard, else in the main one, so another gateway's window in front does not stop it. The gateway opens only the very session the agent named: one the person closed meanwhile is refused, even when another session has its key now.
+- The window is restored if it is minimized, shown and focused, so Kiro Crew becomes the front app. The dashboard then routes to the session or the page in place, as a click on a sidebar row does. A main window closed to the tray is only hidden, so it is shown again. One on another Space stays there, and macOS switches to it. While the main window still loads or reloads, or once it is gone, nothing moves and the answer is `not_opened`.
+- The frame carries an end, 4 s after it is sent. The panel and the shell drop a request past it, so an open that the agent was told did not happen never raises the window later. An answer has 1 s more to arrive. When the open's turn comes, the shell asks the gateway again: when the person has paused or stopped the run, started another or closed the session since then, it opens nothing. An answer that is lost after the window may have moved is told as unknown, not as "not opened".
+- The window comes forward on a screen it already has. Nothing new is drawn, and the panel shows its reply and hides as after any run.
+
+#### H.6 Failure and empty cases
+
+| Case | Answer |
+|---|---|
+| No session in the roster | "No open sessions.", with the count of those left out, if any. |
+| No exact match | "Nothing matches exactly. Nearest: "Fix login page".", and the agent asks before it opens it. |
+| No match | "No open session matches "login page".", with the person's own words, and with the hint to search closed chats. |
+| Content search fails | The field matches stay, and the line says that the chats' text was not read. |
+| Config unreadable | 503 `roster_unavailable` (H.3). |
+| Query empty or over 200 characters | 400 `invalid_query`. |
+| Target not in the roster or the location index | 404 `unknown_target`. |
+| The shell refuses the target, or the dashboard is not loaded | 409 `not_opened`. Nothing moves. |
+| No panel socket, or no answer within 5 s | 504 `panel_unanswered`. |
+| A caller other than a desktop agent chat | 403, and no data. |
+
+#### H.7 Security
+
+- **Whose data.** The three tools read only the person's own sessions: the rows of the owner's sidebar, less H.3. A find never reaches past them. The session tools every chat has keep their own reach in this chat too.
+- **What leaves the Mac.** Nothing goes to a new place. A result goes only into the desktop chat's own turn, to the model that chat already uses, redacted and cut as in H.2. No summary is generated, so no model call is added.
+- **Scope.** No `computer_use.*` scope, capability row, consent or approval ordinal is added. The tools read and navigate only.
+- **Exposure.** No listener, port or ingress is added. The routes are on the existing listener, the frame uses the owner's existing sockets, and the shell takes the open over its own IPC.
+- **Shared and crew callers.** A session a Slack shared user drives and a desktop chat that runs as a crew member are refused, as they are for the owner's session list.
+- **Audit.** The 403 caller refusals and each outcome of an open whose target was read are audited (`log_api_access`, source `mcp`). A 400, the 503 and the 404 off macOS are not.
+- **Residual.** A session title or summary can steer the agent's reply. This is bounded by: read and navigate only, an open only to a target of the roster or the location index, and no send.
+
+#### H.8 Self-grill
+
+- **Choice: three tools, not the `computer_*` tools on the Kiro Crew window.**
+  - Objection: the RFC adds no LLM-facing tool, and the agent could read the sidebar from the screen.
+  - Why it survives: the `computer_*` tools refuse Kiro Crew's own window. Lifting that refusal would let the model click in the app that holds the grants. The screen shows only the rows in view and no summaries. The three tools are listed for one chat only and only read and navigate, and the 11 `computer_*` tools stay frozen.
+- **Choice: the existing `kirocrew-core` server, not a new MCP server.**
+  - Objection: a server of their own would keep them apart.
+  - Why it survives: a server adds a process, a config entry and an `agent.py` change. The policy give is checked twice instead: in the tool list and again at the route.
+- **Choice: the answer stays in the chat.**
+  - Objection: a list of 20 sessions is hard to hear.
+  - Why it survives: the owner asked for it (D12). The overview gives a one-line count to speak, the model sums up the rows, and the sidebar is one `open_in_app` away.
+- **Choice: a find of its own, not only the overview.**
+  - Objection: the overview already gives the model the titles and summaries to match.
+  - Why it survives: the overview names at most 50 sessions and cuts each summary to one line, and it holds nothing that was said in a chat. A person who remembers a word from the chat, or a session past the 50, is found only by a search over the whole roster.
+- **Choice: a matcher of its own beside the session search.**
+  - Objection: the session search exists, and a plain match on the titles could stand next to it.
+  - Why it survives: that search does not hold the summaries, folders and tags, which are what a person remembers of a session. The ask is a loose sentence in any of many scripts, over a roster that can pass 50, so its words are weighed one by one and the best sessions come first.
+- **Choice: the gateway matches, not the model.**
+  - Objection: `sessions_overview` could answer compact rows for the whole roster, the model could match them, and the existing content search could cover the chats. That needs no matcher. And the gateway has one already, `ui_index_match`, for the questions of `find_ui`.
+  - Why it loses: the rows cost the model about 37,000 tokens at 500 sessions and 7,400 at 100 (149 KB and 30 KB of JSON at four characters a token), on each ask and again in every later turn of that chat; the find's five rows are about 1.5 KB. The content search wants every word of the ask in the chat: for the 32 loose sentences of the language tests, in every shipped language and 10 more, it finds the chat for none, and `sessions_find` puts it first for all 32. The model could pick better words and search again, one more round for each try.
+  - Why not `ui_index_match`: it answers "is this label what the question is about", so it wants the question and a short label to explain each other. A loose sentence and a summary do not. On 122 asks of the language tests (title, one word, loose sentence, signed terms such as `R&D`, stems and typos) this matcher puts the right title first, alone, for 122, `ui_index_match` for 48, and for 76 without its cut-off. In a summary it is 122, 0 and 65. The rules are few, one per kind of word, and stand as one table in the system spec. Its tokenizer alone (stop words, CJK phrases, stems, character pairs) with a plain count of shared words gives 102 and 100: it drops the signs of `R&D` and `C++`, knows no typos, and has no word borders for Thai. These are the tests' own asks, so they show what would be lost, not how the find does on a person's words.
+- **Choice: private stores are left out, even for the owner.**
+  - Objection: the owner may want a report on everything on the host.
+  - Why it survives: a spoken reply reaches whoever is in the room, and the main window still lists those sessions for the owner.
+- **Choice: an open follows the approval mode, and is no read in Reads mode.**
+  - Objection: the person asked to be taken there, so the card in Normal and Reads is one press too many.
+  - Why it survives: the open changes what the main window shows, and the list of reads that skip the card is closed to tools that change nothing. The person who does not want the card has Trust. An exception for one tool would make the mode's promise ("act on reads, ask before changes") untrue.
+- **Choice: an untitled session has an empty title, not the sidebar's label.**
+  - Objection: the agent could say "Untitled session" as the sidebar does.
+  - Why it survives: the label is in the website's translation catalog, and a copy in the gateway would drift from it. The gateway applies the sidebar's rule with the one constant that the rule reads.
+
 ## Migration plan
 
 **Proof rules for every phase**
@@ -761,7 +866,7 @@ The parts not built yet (C, D.2 to D.4, and E) add and change these modules. The
 
 ## Spec and doc updates (same commits as the code)
 
-- `docs/system-specs/modules/computer-use.md`: the desktop agent section, the grant section (Screen Recording asked from a click in main), a new "Drawing layer" section, and module-table rows.
+- `docs/system-specs/modules/computer-use.md`: the desktop agent section, the grant section (Screen Recording asked from a click in main), a new "Drawing layer" section, the "Sessions and places in Kiro Crew" section (Part H), and module-table rows.
 - `docs/system-specs/modules/platform-context.md`: the new `DecisionModelEntry` fields and `SttProvider.prewarm`.
 - `docs/system-specs/modules/stt-streaming.md` and `voice-streaming.md`: prewarm, `stable` frames, spoken replies, the hands-free session, barge-in and the self-echo guard.
 - `docs/system-specs/modules/route-access.md`: the frame read.

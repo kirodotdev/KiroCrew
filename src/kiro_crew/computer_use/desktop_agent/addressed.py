@@ -60,7 +60,9 @@ def questions() -> list[Question]:
             f"answer {ANSWER_REPLY} if it is a question or a remark for the assistant; "
             f"answer {ANSWER_NONE} if it was not meant for the assistant, such as "
             "people talking to each other, a radio or a video, or the assistant's "
-            "own voice.",
+            "own voice. The person's Kiro Crew sessions and places in Kiro Crew are "
+            f"the assistant's to answer: a question about them is {ANSWER_REPLY}, and a "
+            f"request to be taken to one is {ANSWER_ACT}.",
             options=list(ANSWERS),
         )
     ]
