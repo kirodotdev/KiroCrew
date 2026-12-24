@@ -418,6 +418,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _dir_identity,
         _handle_workspace,
         _locked_config_write,
+        _workspace_copy_function,
         _ws_dir_composed,
         _ws_dir_error,
         _ws_dir_in_use,
