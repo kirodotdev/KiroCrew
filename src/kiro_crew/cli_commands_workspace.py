@@ -256,11 +256,11 @@ def _workspace_copy_function(source, refused: list[str]):
     """The ``copy_function`` a workspace copy hands to ``copytree``.
 
     ``copy2`` opens each entry by name after the screen judged that name, so an entry
-    replaced by a link in between is copied as the link target's bytes. This one opens
-    the entry by walking the resolved *source* folder without following a link at any
-    component, judges the path it walked with the sensitive-path gate, and copies the bytes and
-    ``copy2``'s metadata from that descriptor. A hardlinked file is copied as before:
-    its other names cannot be read from the descriptor. A refused entry raises
+    replaced by a link in between is copied as the link target's bytes. This one walks
+    from the resolved *source* folder to the entry without following a link at any
+    step, judges the path it walked with the sensitive-path gate, and copies the bytes
+    and ``copy2``'s metadata from that descriptor. A hardlinked file is copied as
+    before: its other names cannot be read from the descriptor. A refused entry raises
     ``OSError`` naming its path relative to *source*, which fails the whole copy, and
     that path is appended to *refused*.
     """
@@ -280,44 +280,47 @@ def _workspace_copy_function(source, refused: list[str]):
     root = os.path.realpath(source)
     flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
 
-    class _FolderChanged(OSError):
-        pass
-
     def _refuse(relative: str, why: str) -> OSError:
         refused.append(relative)
         return OSError(f"refusing to copy {relative!r}: {why}")
 
+    def _open(relative: str) -> int:
+        # From the source folder down, one open per step, each refusing a link.
+        *folders, name = relative.split(os.sep)
+        at = os.open(root, pinned_fs.dir_flags())
+        try:
+            for folder in folders:
+                below = os.open(folder, pinned_fs.dir_flags(), dir_fd=at)
+                os.close(at)
+                at = below
+            return os.open(name, flags, dir_fd=at)
+        finally:
+            os.close(at)
+
     def _copy(src: str, dst: str) -> str:
         relative = os.path.relpath(src, source)
-        walked = os.path.join(root, relative)
         try:
-            fd = pinned_fs.open_in_pinned_parent(
-                os.path.dirname(walked),
-                os.path.basename(walked),
-                flags=flags,
-                mode=0,
-                what="workspace entry",
-                refusal=_FolderChanged,
-            )
-        except _FolderChanged:
-            raise _refuse(relative, "a folder on the way to it changed during the copy") from None
+            fd = _open(relative)
         except OSError as exc:
-            if exc.errno in (errno.ELOOP, errno.EMLINK):
-                raise _refuse(relative, "it became a link during the copy") from None
+            if exc.errno in (errno.ELOOP, errno.EMLINK, errno.ENOTDIR):
+                why = "it, or a folder on the way to it, became a link during the copy"
+                raise _refuse(relative, why) from None
             raise
-        with os.fdopen(fd, "rb") as fsrc:
+        try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 # copy2 raises the same type for a named pipe.
                 raise shutil.SpecialFileError(f"{relative!r} is not a regular file")
-            # The walk followed no link, so *walked* is this file's real path: the
-            # gate for a path its caller resolved judges it with no second resolve.
-            if is_sensitive_canonical_path(walked):
+            # The walk followed no link, so this is the file's real path: the gate
+            # for a path its caller resolved judges it with no second resolve.
+            if is_sensitive_canonical_path(os.path.join(root, relative)):
                 raise _refuse(relative, "it is a protected path")
-            with open(dst, "wb") as fdst:
+            with os.fdopen(fd, "rb", closefd=False) as fsrc, open(dst, "wb") as fdst:
                 shutil.copyfileobj(fsrc, fdst)
             # copystat reads its source with os.stat and os.listxattr, which take a
             # descriptor: the metadata comes from the file the bytes came from.
             shutil.copystat(fd, dst)  # type: ignore[arg-type]
+        finally:
+            os.close(fd)
         return dst
 
     return _copy
