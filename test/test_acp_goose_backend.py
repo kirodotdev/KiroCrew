@@ -1789,18 +1789,20 @@ def test_a_keyring_only_goose_is_told_how_to_store_its_key_where_it_can_read_it(
     """The one goose sign-in that ``goose configure`` alone cannot fix.
 
     The sandboxed child cannot reach the OS keyring (frame from goose 1.52.0), so the
-    message names the file-storage switch; ``goose configure`` alone keeps the keyring.
+    POSIX message names the file-storage switch; ``goose configure`` alone keeps the keyring.
     """
     from kiro_crew.acp.client import _format_acp_error
 
     text = _format_acp_error({"code": -32000, "message": "Authentication required"}, backend=GOOSE)
 
     if os.name == "nt":
-        assert "$env:GOOSE_DISABLE_KEYRING='true'; goose configure` in PowerShell" in text
+        assert "`goose configure` in PowerShell" in text
+        assert "GOOSE_DISABLE_KEYRING unset" in text
+        assert "secrets.yaml" not in text
     else:
         assert "GOOSE_DISABLE_KEYRING=true goose configure` in a terminal" in text
         assert "keyring" in text
-    assert "secrets.yaml" in text
+        assert "secrets.yaml" in text
 
 
 # ── Reasoning effort, per model ──────────────────────────────────────────────

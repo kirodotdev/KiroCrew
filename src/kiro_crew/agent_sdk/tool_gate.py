@@ -617,8 +617,7 @@ WINDOWS_MASK_STATE_FOLDERS: dict = {
     # Crew's own session store for goose. KIROCREW_GOOSE_STATE_DIR names that folder
     # itself: the junctions sit in scratch, where a Low process could point one
     # elsewhere before the launcher reads it. goose's own data folder is never
-    # labelled, and in its config folder only secrets.yaml is
-    # (``WINDOWS_MASK_SPARED_LEAVES``).
+    # labelled.
     ACP_BACKEND_GOOSE: ({"env": "KIROCREW_GOOSE_STATE_DIR", "home": None, "leaf": ""},),
 }
 
@@ -641,67 +640,7 @@ WINDOWS_MASK_STATE_FOLDERS: dict = {
 WINDOWS_MASK_UNHIDDEN_LEAVES = ("browser-harness", "pi-gate")
 
 
-#: The sign-in files a masked harness reads that sit outside its own state folders,
-#: each as ``(leaf, variable, spelling)``: a leaf of its ``credential_leaves`` that is
-#: not one of its ``adapter_own_leaves``, the variable that moves it where the harness
-#: reads one, and its spelling under that variable.
-#:
-#: Every other masked harness hides the whole credential floor, and a hide label
-#: stays on the file after that session. A sign-in file inside a state folder gets
-#: the Low label back when its own launcher walks the folder. One outside gets
-#: nothing back: off its own harness's hide list, no launcher of that harness ever
-#: visits it, so the label another session left keeps the harness from reading it.
-#: Each file here is therefore on its harness's hide list AND exposed by it
-#: (:func:`windows_mask_spared_files`): its own launcher labels it readable at start
-#: and on every tick, and every other launcher keeps it readable while that plan is
-#: live (``sandbox_windows_launcher.exposed_by_plans``), then hides it again.
-#:
-#: Never a leaf inside the harness's state folder: there the exposed label would
-#: replace the Low one, and the harness could not rewrite its own sign-in. Only the
-#: variable the harness reads is named: the floor also anchors goose's leaf under
-#: ``XDG_CONFIG_HOME``, which goose does not read on Windows, and that copy stays
-#: hidden. A harness here reads none of its ``adapter_own_leaves`` on Windows, so its
-#: plan hides those too.
-WINDOWS_MASK_SPARED_LEAVES: dict = {
-    ACP_BACKEND_GOOSE: (
-        (
-            "AppData/Roaming/Block/goose/config/secrets.yaml",
-            "APPDATA",
-            "Block/goose/config/secrets.yaml",
-        ),
-    ),
-}
-
-
-def windows_mask_spared_files(backend: str) -> tuple:
-    """*backend*'s :data:`WINDOWS_MASK_SPARED_LEAVES` where it reads them.
-
-    The one spelling the harness reads: under its variable when that is absolute,
-    under the home when it is unset, and none when it is relative, which the floor
-    does not anchor. A path the credential floor does not name is dropped: exposing
-    it would open a file the mask never hid, and a kept one is returned in the floor's
-    own spelling, which every other launcher's hide list carries. Read from the
-    gateway's environment, as the floor is. Blocking: resolves the floor's roots, as
-    :func:`adapter_hidden_credential_dirs` does.
-    """
-    spared = WINDOWS_MASK_SPARED_LEAVES.get(backend, ())
-    if not spared:
-        return ()
-    from kiro_crew.security import sandbox_credential_targets
-
-    floor = {
-        os.path.normcase(os.path.realpath(path)): path for path in sandbox_credential_targets()
-    }
-    home = os.path.expanduser("~")
-    files = []
-    for leaf, variable, spelling in spared:
-        root = os.environ.get(variable, "")
-        if not root:
-            files.append(os.path.join(home, *PurePosixPath(leaf).parts))
-        elif os.path.isabs(root):
-            files.append(os.path.join(root, *PurePosixPath(spelling).parts))
-    found = (floor.get(os.path.normcase(os.path.realpath(path))) for path in files)
-    return tuple(dict.fromkeys(path for path in found if path))
+WINDOWS_MASK_HIDDEN_OWN_LEAVES = frozenset({ACP_BACKEND_GOOSE})
 
 
 def windows_mask_hidden(hidden: tuple) -> tuple:
@@ -1514,7 +1453,7 @@ __all__ = [
     "ENFORCED_ROUTINGS",
     "HARNESS_SANDBOX_FLOORS",
     "UNENFORCED_CONTROLS",
-    "WINDOWS_MASK_SPARED_LEAVES",
+    "WINDOWS_MASK_HIDDEN_OWN_LEAVES",
     "WINDOWS_MASK_STATE_FOLDERS",
     "WINDOWS_MASK_UNHIDDEN_LEAVES",
     "ToolGateUnroutable",
@@ -1538,6 +1477,5 @@ __all__ = [
     "windows_mask_expose_files",
     "windows_mask_hidden",
     "windows_mask_other_state",
-    "windows_mask_spared_files",
     "windows_mask_state",
 ]

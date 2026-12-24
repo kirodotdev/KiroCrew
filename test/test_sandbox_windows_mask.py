@@ -1266,66 +1266,6 @@ def test_a_masked_child_cannot_read_a_planted_secret(masked_home, tmp_path) -> N
     assert _label(outside) is None, "the junction's target was labelled"
 
 
-_SPARED_READER = """
-import sys
-def attempt(name, action):
-    try:
-        action()
-        print(name, "OK")
-    except OSError:
-        print(name, "DENIED")
-attempt("read-spared", lambda: open(sys.argv[1]).read())
-attempt("write-spared", lambda: open(sys.argv[1], "a").write("x"))
-attempt("read-secret", lambda: open(sys.argv[2]).read())
-"""
-
-
-def test_a_spared_file_another_session_hid_is_read_through_its_other_name(
-    masked_home, tmp_path, monkeypatch
-) -> None:
-    """goose reads its key through a hard link in its scratch home, and another session
-    left the hide label on it. A plan that leaves the file off its hide list, as a
-    plan that only spares the leaf does, cannot read it. A plan that hides and exposes what
-    ``windows_mask_spared_files`` names reads it and cannot write it. A later launcher
-    that does not read the file starts with it readable while a live plan exposes it,
-    and hidden once none does."""
-    home, project = str(masked_home), str(masked_home / "project")
-    monkeypatch.setenv("USERPROFILE", home)
-    monkeypatch.setenv("APPDATA", str(masked_home / "AppData" / "Roaming"))
-    secrets = masked_home / "AppData" / "Roaming" / "Block" / "goose" / "config" / "secrets.yaml"
-    secrets.parent.mkdir(parents=True)
-    secrets.write_text("GOOSE-KEY", encoding="utf-8")
-    _set_label(secrets, launcher.HIDE)
-    spared = list(gate.windows_mask_spared_files(ACP_BACKEND_GOOSE))
-    assert os.path.normcase(str(secrets)) in {os.path.normcase(path) for path in spared}
-    alias = masked_home / "project" / "config" / "secrets.yaml"
-    alias.parent.mkdir()
-    os.link(secrets, alias)
-    script = masked_home / "project" / "reader.py"
-    script.write_text(_SPARED_READER, encoding="utf-8")
-    argv = [sys.executable, str(script), str(alias), str(masked_home / ".aws" / "credentials")]
-    common = {"write": [project], "grant": [home], "project": project, "home": home}
-    aws = [str(masked_home / ".aws")]
-
-    def reads(plan) -> list[str]:
-        code, out, err = _run_masked(plan, argv, project)
-        assert code == 0, err
-        return out.split("\n")[:-1]
-
-    assert reads(_plan(tmp_path, hide=aws, **common))[0] == "read-spared DENIED"
-    own = _plan(tmp_path, hide=[*aws, *spared], expose=spared, **common)
-    assert reads(own) == ["read-spared OK", "write-spared DENIED", "read-secret DENIED"]
-    assert _label(secrets)[:2] == launcher.EXPOSE
-    other = _plan(tmp_path, hide=[*aws, str(secrets)], **common)
-    live = tmp_path / f"{launcher.PLAN_PREFIX}1_goose{launcher.PLAN_SUFFIX}"
-    live.write_text(json.dumps({"expose": spared}), encoding="utf-8")
-    assert reads(other)[0] == "read-spared OK"
-    live.unlink()
-    assert reads(other)[0] == "read-spared DENIED"
-    assert _label(secrets)[:2] == launcher.HIDE
-    assert secrets.read_text(encoding="utf-8") == "GOOSE-KEY"
-
-
 _WATCHER = """
 import os, sys, time
 home, project, budget = sys.argv[1], sys.argv[2], float(sys.argv[3])

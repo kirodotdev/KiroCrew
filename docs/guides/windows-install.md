@@ -552,20 +552,17 @@ What to know before you rely on it:
   chat. OpenCode's own sign-in file stays readable to it. While a Codex session is
   running, `.aws\config` is readable to OpenCode too, because these sessions share
   one set of labels.
-- goose's `%APPDATA%\Block\goose\config\secrets.yaml`, where goose keeps its
-  provider key when it stores keys in a file, is readable to a goose session's
-  shell. While a goose session runs, every other masked session can read it too.
-  With goose as the default harness, Kiro Crew keeps a background goose session
-  running, so that lasts as long as the gateway runs. If a goose session's launcher
-  is killed, its plan stays behind, and other masked sessions keep the file readable
-  until the gateway's run-folder sweep removes the plan, up to an hour later. Once
-  no goose session runs, the next masked session hides the file again. Until one
-  starts (after the gateway stops, for example), the file stays readable from Low.
-  No masked session can write it. Each goose session reads it through a hard link
-  in its scratch folder, so that folder and `%APPDATA%` must be on one drive, or
-  the session is refused. A link a killed session left behind is removed with its
-  scratch folder, by the gateway's hourly scratch sweep once the folder has been
-  idle for an hour.
+- A goose chat on Windows is refused while goose's
+  `%APPDATA%\Block\goose\config\secrets.yaml` exists. Move the file out of that
+  folder. Then use a locally served model, or
+  run `goose configure` with `GOOSE_DISABLE_KEYRING` unset so goose keeps the key in
+  Windows Credential Manager. Kiro Crew has not checked whether a masked goose
+  session can read a key from there.
+  Each goose session reads the other files in goose's config folder through hard
+  links in its scratch folder, so that folder and `%APPDATA%` must be on one
+  drive, or the session is refused. A link a killed session left behind is removed
+  with its scratch folder, by the gateway's hourly scratch sweep once the folder
+  has been idle for an hour.
 - The sign-in of GitHub Copilot CLI lives in Windows Credential Manager, which a
   Low-integrity process of your account can read. The mask does not cover it.
 - A program that reads the Windows certificate store, such as a credential

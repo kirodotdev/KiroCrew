@@ -364,7 +364,8 @@ class GooseLaunch(ProcessAdapter):
         :func:`build_session_goose_root`. FAIL CLOSED: a session with no scratch
         window, or on a host where no home can be built, is refused, never started
         on the user's own home, where ``permission.yaml`` can pre-approve a tool and
-        ``delegate`` runs a sub-agent whose calls name no tool.
+        ``delegate`` runs a sub-agent whose calls name no tool. On Windows a goose
+        whose config folder holds ``secrets.yaml`` is refused too.
         """
         self.apply_spawn_env(env)
         if self._session_scratch is None:
@@ -376,6 +377,16 @@ class GooseLaunch(ProcessAdapter):
             raise AcpError(
                 f"{what} needs its own scratch directory for a separate goose home, "
                 f"and none was allocated; {refused}."
+            )
+        secrets = goose_config_dir(env) / "secrets.yaml"
+        if platform_compat.IS_WINDOWS and await to_thread(secrets.is_file):
+            raise AcpError(
+                f"on Windows {what} cannot start while goose's secrets.yaml "
+                f"({secrets}) exists; {refused}. Move secrets.yaml out of that folder. "
+                "Then use a locally served model, or run `goose configure` with "
+                "GOOSE_DISABLE_KEYRING unset, and start a new chat.",
+                transient=False,
+                user_worded=True,
             )
         if self._side_read_only:
             root = await to_thread(build_side_goose_root, goose_config_dir(env), Path(scratch))

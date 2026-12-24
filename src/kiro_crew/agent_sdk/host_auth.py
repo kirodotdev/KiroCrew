@@ -655,8 +655,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # secret from this file. The read gate still refuses the same leaf to the
         # AGENT's file tools, so the two controls cover different readers. On
         # Windows every spelling of goose's two credential leaves stays on its hide
-        # list, and the Windows harness mask exposes only the copy goose reads
-        # (``tool_gate.WINDOWS_MASK_SPARED_LEAVES``).
+        # list (``tool_gate.WINDOWS_MASK_HIDDEN_OWN_LEAVES``).
         adapter_own_leaves=(".config/goose/secrets.yaml",),
         # Action only, and no state, because for this harness there may be no state
         # to assert: a model served locally on the operator's own machine needs no
@@ -682,15 +681,16 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         signed_out_message=(
             (
                 "goose has no provider it can use here: none is configured, or goose "
-                "cannot read its key. Run `$env:GOOSE_DISABLE_KEYRING='true'; goose "
-                "configure` in PowerShell"
+                "cannot read its key. Run `goose configure` in PowerShell on the gateway "
+                "host with GOOSE_DISABLE_KEYRING unset"
                 if os.name == "nt"
                 else "goose has no provider it can use here: none is configured, or its "
                 "key is in the system keyring, which Kiro Crew's sandbox cannot open. Run "
-                "`GOOSE_DISABLE_KEYRING=true goose configure` in a terminal"
+                "`GOOSE_DISABLE_KEYRING=true goose configure` in a terminal on the gateway "
+                "host so the key is saved to goose's secrets.yaml"
             )
-            + " on the gateway host so the key is saved to goose's secrets.yaml, or "
-            f"configure a locally served model, then start a new chat. {HOST_TERMINAL_NOTE}"
+            + ", or configure a locally served model, then start a new chat. "
+            f"{HOST_TERMINAL_NOTE}"
         ),
         # Excluded deliberately: it resolves its own provider secret, so a
         # ``kiro-cli logout`` says nothing about whether a running goose session can

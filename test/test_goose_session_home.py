@@ -151,7 +151,15 @@ class _Session:
         return None
 
 
-async def _spawn_env(monkeypatch, tmp_path: Path, scratch: Path | None) -> dict[str, str]:
+async def _spawn_env(
+    monkeypatch,
+    tmp_path: Path,
+    scratch: Path | None,
+    *,
+    appdata: Path | None = None,
+    side: bool = False,
+    goose_root: Path | None = None,
+) -> dict[str, str]:
     from kiro_crew.acp.harness.base import SpawnContext
 
     async def _resolved(backend):
@@ -164,7 +172,9 @@ async def _spawn_env(monkeypatch, tmp_path: Path, scratch: Path | None) -> dict[
     monkeypatch.setattr(goose_mod.launch_mod, "_run_preflight_bounded", _no_mask)
     adapter = goose_mod.GooseLaunch()
     ctx = SpawnContext.__new__(SpawnContext)
-    object.__setattr__(ctx, "session", _Session(scratch))
+    session = _Session(scratch)
+    session._side_read_only = side
+    object.__setattr__(ctx, "session", session)
     object.__setattr__(ctx, "sandbox_mode", "off")
     await adapter.resolve_spawn(ctx)
 
@@ -172,6 +182,10 @@ async def _spawn_env(monkeypatch, tmp_path: Path, scratch: Path | None) -> dict[
         return fn(*args)
 
     env = _user_home(tmp_path)
+    if appdata is not None:
+        env["APPDATA"] = str(appdata)
+    if goose_root is not None:
+        env["GOOSE_PATH_ROOT"] = str(goose_root)
     await adapter.prepare_spawn_env(env, to_thread=_to_thread)
     return env
 
@@ -217,11 +231,51 @@ def test_a_windows_chat_session_names_its_state_folder_to_the_mask(monkeypatch, 
     monkeypatch.setattr(goose_mod.platform_compat, "IS_WINDOWS", True)
     scratch = tmp_path / "scratch"
     scratch.mkdir()
-    env = asyncio.run(_spawn_env(monkeypatch, tmp_path, scratch))
+    env = asyncio.run(_spawn_env(monkeypatch, tmp_path, scratch, appdata=tmp_path / "Roaming"))
     unrooted = {key: value for key, value in env.items() if key != "GOOSE_PATH_ROOT"}
     assert env["KIROCREW_GOOSE_STATE_DIR"] == str(goose_mod._goose_xdg_dir(unrooted, "data"))
     assert env["KIROCREW_GOOSE_STATE_DIR"].endswith("kirocrew-data")
     assert Path(env["GOOSE_PATH_ROOT"]).parent == scratch
+
+
+@pytest.mark.parametrize("rooted", [False, True], ids=["appdata", "path-root"])
+@pytest.mark.parametrize("side", [False, True], ids=["chat", "side"])
+def test_a_windows_goose_whose_config_holds_secrets_yaml_is_refused(
+    monkeypatch, tmp_path, side, rooted
+) -> None:
+    monkeypatch.setattr(goose_mod.platform_compat, "IS_WINDOWS", True)
+    appdata = tmp_path / "Roaming"
+    root = tmp_path / "goose-root"
+    config = root / "config" if rooted else appdata / "Block" / "goose" / "config"
+    config.mkdir(parents=True)
+    (config / "secrets.yaml").write_text("", encoding="utf-8")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    with pytest.raises(AcpError, match="secrets.yaml") as refused:
+        asyncio.run(
+            _spawn_env(
+                monkeypatch,
+                tmp_path,
+                scratch,
+                appdata=appdata,
+                side=side,
+                goose_root=root if rooted else None,
+            )
+        )
+    assert f"cannot start while goose's secrets.yaml ({config / 'secrets.yaml'})" in str(
+        refused.value
+    )
+    assert "locally served model" in str(refused.value)
+    assert refused.value.user_worded and refused.value.transient is False
+    assert list(scratch.iterdir()) == []
+
+
+@_posix
+def test_a_posix_goose_keeping_its_key_in_secrets_yaml_runs(monkeypatch, tmp_path) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    env = asyncio.run(_spawn_env(monkeypatch, tmp_path, scratch))
+    assert (Path(env["GOOSE_PATH_ROOT"]) / "config" / "secrets.yaml").is_symlink()
 
 
 def test_a_windows_home_hard_links_files_and_links_folders(monkeypatch, tmp_path) -> None:
