@@ -34,8 +34,9 @@ name a reader could group its events under, so it is told ``recording: false`` a
 inbox is deleted unread. When an app the gateway named loses or changes its name, the
 epoch is stale (:func:`app_consent.note_app_names`, which keeps the names in the epoch
 file, so a move while no gateway ran is seen too), so nothing queued under one name is
-counted under another. While personal ids were just turned on and not read yet, a pass
-leaves an app with no name alone: it may be a personal one.
+counted under another. While personal ids are on and no read of the install records has
+succeeded since (a failed one too), a pass leaves an app with no name alone: it may be a
+personal one, so its files wait.
 A personal app (``personal.<id>``) is recorded, and a destination that does not see
 personal ids drops these two metrics' points for it (``destination_filter``), since
 its event names would otherwise describe an app nobody can name.
@@ -868,8 +869,9 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
         _published(inbox, run)
         return 0
     if state[0] and _label(app) is None and not feature_usage.personal_app_ids_known():
-        # Personal ids were just turned on (the recorder this pass built) and not read yet:
-        # this app may be a personal one, so its files wait for the next pass.
+        # Personal ids are on and no read of the install records has succeeded since (the
+        # recorder this pass built, or the read failed): this app may be a personal one, so
+        # its files wait, bounded by the queue cap.
         _published(inbox, run)
         return 0
     if not state[0] or _label(app) is None:

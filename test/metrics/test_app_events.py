@@ -1342,19 +1342,54 @@ def test_an_epoch_issued_while_moved_names_publish_is_replaced(monkeypatch):
     assert app_consent._stale is False
 
 
-def test_a_failed_personal_id_read_ends_the_wait(monkeypatch):
+def test_a_failed_personal_id_read_keeps_the_apps_files(tmp_path, spec, rec, monkeypatch, caplog):
+    """A restart with lines queued for a personal app, then a personal scan that fails:
+    the app's identity is unknown, not private, so its files wait for a scan that reads."""
     from kiro_crew.metrics import personal_app_ids
 
-    def unreadable(_public):
-        raise OSError("install records unreadable")
-
+    named = {"experiment-loop": "personal.0123456789abcdef"}
     monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: {})
-    monkeypatch.setattr(personal_app_ids, "personal_installs", unreadable)
     monkeypatch.setattr(fu, "_personal_ids_wanted", True)
-    monkeypatch.setattr(fu, "_personal_app_ids_filled", False)
+    monkeypatch.setattr(fu, "_personal_app_ids_filled", True)
+    monkeypatch.setattr(fu, "_personal_app_ids", dict(named))
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    told = _told(tmp_path)
+    _publish(tmp_path, _line("el.run_started"))
+    monkeypatch.setattr(fu, "_personal_app_ids_filled", False)  # a restart: nothing read yet
+    monkeypatch.setattr(fu, "_personal_app_ids", {})
+
+    def unreadable(_public):
+        raise OSError("apps folder not listed")
+
+    monkeypatch.setattr(personal_app_ids, "personal_installs", unreadable)
+    with caplog.at_level("WARNING", logger=fu.logger.name):
+        fu.refresh_public_app_ids()
+        fu.refresh_public_app_ids()  # the same streak: one warning
     assert fu.personal_app_ids_known() is False
+    held = [
+        r
+        for r in caplog.records
+        if r.name == fu.logger.name and "install records could not be read" in r.getMessage()
+    ]
+    assert len(held) == 1
+    monkeypatch.setattr(fu, "_personal_ids_wanted", False)  # turned off, then on: a new streak
     fu.refresh_public_app_ids()
+    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    with caplog.at_level("WARNING", logger=fu.logger.name):
+        fu.refresh_public_app_ids()
+    held = [
+        r
+        for r in caplog.records
+        if r.name == fu.logger.name and "install records could not be read" in r.getMessage()
+    ]
+    assert len(held) == 2
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
+    assert len(_inbox(tmp_path)) == 1 and _told(tmp_path) == told
+    monkeypatch.setattr(personal_app_ids, "personal_installs", lambda _public: {"x": "t"})
+    monkeypatch.setattr(personal_app_ids, "ids_for", lambda _installs: dict(named))
+    fu.refresh_public_app_ids()  # the scan reads again
     assert fu.personal_app_ids_known() is True
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
 
 
 def test_an_unreadable_epoch_file_counts_as_a_name_move(monkeypatch):

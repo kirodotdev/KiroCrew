@@ -28,6 +28,7 @@ def _reset_personal_app_ids():
             module._personal_ids_wanted = False
             module._personal_ids_ever_wanted = False
             module._personal_app_ids_filled = False
+            module._personal_read_warned = False
             module._personal_app_ids = {}
 
     clear()

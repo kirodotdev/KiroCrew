@@ -330,6 +330,9 @@ _personal_ids_ever_wanted = False
 #: were last turned on; until then a personal app reads ``private`` though it is not.
 _personal_app_ids_filled = False
 
+#: The last read of the install records failed and said so (one warning per streak).
+_personal_read_warned = False
+
 #: Serializes the personal-install scan, record update, and in-memory publication.
 _personal_app_ids_refresh_lock = threading.Lock()
 
@@ -370,8 +373,9 @@ def personal_ids_wanted() -> bool:
 
 def personal_app_ids_known() -> bool:
     """Whether :func:`app_public_id` names each personal app as it will: personal ids are
-    off, or a read of the install records was tried since they were turned on (one that
-    failed too, so an unreadable record cannot hold an app's files for good)."""
+    off, or a read of the install records succeeded since they were turned on. A failed
+    read leaves it unknown, so an app with no name yet keeps its files (the inbox cap
+    bounds them) instead of losing them as private."""
     return not _personal_ids_wanted or _personal_app_ids_filled
 
 
@@ -381,17 +385,28 @@ def personal_ids_ever_wanted() -> bool:
 
 
 def _read_personal_app_ids(public: dict[str, str]) -> dict[str, str] | None:
-    """The personal app ids from the install records; ``None`` while they are not wanted,
-    the last ones when the read fails. Call under the refresh lock, off the loop."""
+    """The personal app ids from the install records; ``None`` while they are not wanted
+    or when the read fails (unknown, never an empty map). Call under the refresh lock,
+    off the loop."""
+    global _personal_read_warned
     if not _personal_ids_wanted:
+        _personal_read_warned = False  # a later streak after turning them on warns again
         return None
     try:
         from kiro_crew.metrics import personal_app_ids
 
-        return personal_app_ids.ids_for(personal_app_ids.personal_installs(public))
+        ids = personal_app_ids.ids_for(personal_app_ids.personal_installs(public))
     except Exception:
-        logger.debug("personal app ids refresh failed", exc_info=True)
-        return _personal_app_ids
+        if not _personal_read_warned:
+            _personal_read_warned = True
+            logger.warning(
+                "personal app ids: the install records could not be read; app usage events "
+                "of apps with no public name wait until they can",
+                exc_info=True,
+            )
+        return None
+    _personal_read_warned = False
+    return ids
 
 
 def refresh_public_app_ids() -> dict[str, str] | None:
@@ -430,10 +445,12 @@ def refresh_public_app_ids() -> dict[str, str] | None:
             moved = True  # whether a name moved is unknown: the epoch goes
         with app_consent.publishing(moved):
             _public_app_ids = ids
-            if personal is not None or _personal_app_ids:
-                _personal_app_ids = personal or {}
             if personal is not None:
+                _personal_app_ids = personal
                 _personal_app_ids_filled = True
+            elif not _personal_ids_wanted and _personal_app_ids:
+                _personal_app_ids = {}
+            # A failed read keeps the last ids, read or not: an unread app stays unknown.
     if moved:
         # The stale mark reaches the file now; the names alone ride the next pass's write.
         app_consent.persist()  # never raises; writes only in the process that drains

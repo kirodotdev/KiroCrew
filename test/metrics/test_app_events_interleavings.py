@@ -7,7 +7,8 @@ consent worker finding recording or export moved on disk, a config write no cons
 rebuild, a withdrawal that arrives while the drain is recording, a transient read error,
 a file another process holds open, a gateway restart (plain, with recording pinned off or
 on again by the environment, or with consent flipped and back while no gateway ran, and
-rows queued across it), an app install and an app uninstall (a store app with a public
+rows queued across it, or with the personal-app scan failing for a few refreshes after
+it), an app install and an app uninstall (a store app with a public
 name or a personal app), a store app turned to dev mode (private) and back, a flood of
 files past the queue cap, rows with a wide non-ASCII undeclared attribute, a same-consent
 rebuild between two holds of one file, and rows of many shapes. The real drain
@@ -122,6 +123,7 @@ OPS = (
     ("wide_write", 4),
     ("rebuild_mid_file", 4),
     ("shapes", 3),
+    ("scan_fails", 3),
 )
 
 #: A transient read error, by the errno its OS reports. A Windows sharing violation (a
@@ -196,6 +198,7 @@ class _World:
         self.process = 0  # moves at every gateway stop
         self.shapes: dict[tuple[str, int], set[tuple]] = {}
         self.armed_rebuild = False
+        self.armed_scan = 0  # refreshes whose personal-app scan fails (an I/O error)
         self.lazy = False  # this process has built no recorder: its first metric call does
         self.holds = 0  # epoch holds taken for the file being counted
 
@@ -285,6 +288,12 @@ class _World:
             provider._consent_worker(provider._build_generation)
         if old is not provider._recorder and isinstance(old, _Rec):
             old.detached = True
+
+    def personal_installs(self, _public: object) -> dict[str, str]:
+        if self.armed_scan:
+            self.armed_scan -= 1
+            raise OSError(errno.EIO, "apps folder not listed")
+        return {app: "2026-12-01T00:00:00Z" for app in self.personal_ids}
 
     def get_recorder(self) -> object:
         """``provider.get_recorder``: the first call of a process builds its recorder."""
@@ -618,6 +627,24 @@ class _World:
             self.armed_rebuild = True
             self.counted_once(app, before, "wide row put back")
             self.armed_rebuild = False
+        elif op == "scan_fails":
+            # A restart with rows queued, then the personal-app scan fails for a few
+            # refreshes: what is still steady is counted once the scan reads again.
+            before = set(self.rows)
+            if self.rng.random() < 0.5:
+                self.write(app)
+                self.armed_scan = self.rng.randint(1, 3)
+                self.restart()
+                op = "scan_fails:restart"
+            else:
+                # Ids were read before; then an app is installed while the scan fails.
+                self.armed_scan = self.rng.randint(2, 4)
+                self.install()
+                app = sorted(self.apps, key=lambda a: int(a.rsplit("-", 1)[1]))[-1]
+                self.write(app)
+                op = "scan_fails:install"
+            self.counted_once(app, before, "row queued over a failed personal scan")
+            self.armed_scan = 0
         elif op == "shapes":
             self.noisy.add(app)
             for row in self.rows.values():
@@ -642,6 +669,7 @@ class _World:
         """Steady state at the end: no armed fault, a live recorder, a few passes."""
         self.armed_off = self.pending_off = self.armed_unlink = self.armed_rebuild = False
         self.armed_read = None
+        self.armed_scan = 0
         if provider._recorder is None:
             self.rebuild()
         for _ in range(40):  # a few files per pass: until every inbox is empty
@@ -762,10 +790,12 @@ def run_seed(seed: int, root: Path, spec) -> list[tuple[str, str]]:
         patch.object(ae, "MAX_SERIES_PER_APP", MODEL_SERIES_PER_APP),
         patch.object(ae, "_SHAPES", {}),
         patch("kiro_crew.apps.store_origin.public_app_ids", lambda: dict(world.public)),
-        patch.object(
-            fu,
-            "_read_personal_app_ids",
-            lambda public: dict(world.personal_ids) if fu._personal_ids_wanted else None,
+        # The install records the real personal-id read scans; an armed failure raises
+        # where the real scan can (listing the apps folder).
+        patch("kiro_crew.metrics.personal_app_ids.personal_installs", world.personal_installs),
+        patch(
+            "kiro_crew.metrics.personal_app_ids.ids_for",
+            lambda installs: {app: world.personal_ids[app] for app in installs},
         ),
     ]
     with contextlib.ExitStack() as stack:

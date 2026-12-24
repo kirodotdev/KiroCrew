@@ -19127,8 +19127,9 @@ window shrinks each pass and keeps its oldest files
 (`shortcut:` an app publishing thousands of files a pass still grows it, as it can any file
 in its data folder). A private app (no public name: dev mode, or a personal app no
 destination names) is told `recording: false` and its inbox is deleted unread; while
-personal ids were just turned on and not yet read (`feature_usage.personal_app_ids_known`)
-such an app is left alone that pass, since it may be a personal one. Before
+personal ids were turned on and no read of the install records has succeeded since
+(`feature_usage.personal_app_ids_known`; a failed read keeps it so) such an app is left
+alone, its files kept for a read that succeeds, since it may be a personal one. Before
 `feature_usage.refresh_public_app_ids` publishes new app names it hands them to
 `app_consent.note_app_names`, which makes the epoch stale when an app it had named loses or
 changes its name (an uninstall too: the app's data, inbox and all, is kept by default) and
