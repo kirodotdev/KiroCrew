@@ -1281,7 +1281,7 @@ class TestSoft:
     async def test_soft_resolves_configured_startup_allowances_off_loop(
         self, cfg, monkeypatch
     ) -> None:
-        from kiro_crew.config import load_memo
+        from kiro_crew.config import live, load_memo
 
         loop_thread = threading.get_ident()
         loaded_on: list[int] = []
@@ -1296,6 +1296,8 @@ class TestSoft:
             mgr.set_compaction_seed_probe(_SeedProbe())
             await _live_session(mgr)
             load_memo.forget("skills.allowances")
+            # The watcher holds the config in force, as in a gateway that serves.
+            live.watch().prime(cfg)
             monkeypatch.setattr(KiroCrewConfig, "load", classmethod(tracked_load))
 
             assert await mgr.compact_if_needed(KEY) == "recycled"
