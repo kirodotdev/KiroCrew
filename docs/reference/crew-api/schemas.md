@@ -1790,6 +1790,12 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `stall_after_seconds` | integer | yes | How long a turn may go without progress before stalled is true. |
 | `turn` | object or null | yes | null when no turn runs. |
 
+## OwnerBotMcpPendingWorkers
+
+The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends.
+
+Type: integer (at least 0).
+
 ## OwnerBotMcpServer
 
 | Field | Type | Required | Description |
@@ -1803,6 +1809,33 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `url` | string | no | Only on a URL server. |
 | `headers` | object | no | Only on a URL server. |
 | `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+
+## OwnerBotMcpServerCreate
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes | Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox. |
+| `revision` | string | yes |  |
+| `command` | string or null | no |  |
+| `args` | array or null | no |  |
+| `env` | object or null | no | Write only. No answer carries a value. |
+| `url` | string or null | no |  |
+| `headers` | object or null | no | Write only. No answer carries a value. |
+| `disabled` | boolean or null | no |  |
+| `disabledTools` | array or null | no |  |
+| `timeout` | number or null | no |  |
+| `autoApprove` | array or null | no | The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays. |
+
+## OwnerBotMcpServerDeleted
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `deleted` | `true` | yes |  |
+| `revision` | string | yes |  |
+| `stopped` | boolean | yes | Whether nothing runs the server any more. True exactly when the status is 200. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
 
 ## OwnerBotMcpServerList
 
@@ -1819,6 +1852,39 @@ What is known about the server. No route tries it, so nothing here says that it 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `state` | string | yes | Open enum: values will be added, and a client must treat one it does not know as not known. disabled: the Bot's file turns the server off. not_checked: nothing has checked the server; it does not mean the server works. |
+
+## OwnerBotMcpServerUpdate
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `revision` | string | yes |  |
+| `command` | string or null | no |  |
+| `args` | array or null | no |  |
+| `env` | object or null | no | Write only. No answer carries a value. |
+| `url` | string or null | no |  |
+| `headers` | object or null | no | Write only. No answer carries a value. |
+| `disabled` | boolean or null | no |  |
+| `disabledTools` | array or null | no |  |
+| `timeout` | number or null | no |  |
+| `autoApprove` | array or null | no | The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays. |
+
+## OwnerBotMcpServerWritten
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `revision` | string | yes | The agent file's revision; a write sends it back. |
+| `command` | string | no | Only on a command server. |
+| `args` | array of string | no | Only on a command server. |
+| `env` | object | no | Only on a command server. |
+| `url` | string | no | Only on a URL server. |
+| `headers` | object | no | Only on a URL server. |
+| `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+| `newly_auto_approved` | array of string | yes | Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it. |
+| `withheld_approvals` | array of string | yes | Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
+| `gateway_restart_required` | boolean | yes | Whether a server the MCP gateway shares changes only when the gateway restarts. |
 
 ## OwnerBotRegister
 

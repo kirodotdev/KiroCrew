@@ -109,6 +109,7 @@ from kiro_crew.dashboard import (
     crew_api_idempotency,
     crew_api_owner_artifacts,
     crew_api_owner_bot_mcp,
+    crew_api_owner_bot_mcp_write,
     crew_api_questions,
     handlers,
 )
@@ -328,6 +329,18 @@ def register(app: web.Application) -> None:
     app.router.add_get(
         "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
         crew_api_owner_bot_mcp.read_route(api_member_capabilities),
+    )
+    app.router.add_post(
+        "/v1/crew/owner/bots/{slug}/mcp-servers",
+        crew_api_owner_bot_mcp_write.create_route(api_member_capabilities),
+    )
+    app.router.add_patch(
+        "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
+        crew_api_owner_bot_mcp_write.update_route(api_member_capabilities),
+    )
+    app.router.add_delete(
+        "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
+        crew_api_owner_bot_mcp_write.delete_route(api_member_capabilities),
     )
     # Twins of the Goals tab's /api/members/{slug}/goals routes, for the machine owner
     # alone (crew_api_owner_goals).

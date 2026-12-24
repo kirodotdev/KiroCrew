@@ -139,7 +139,10 @@ Endpoints for the owner of this Kiro Crew, never for an app. Every path starts w
 | [`GET /v1/crew/owner/bots/{slug}/health`](owner-bots.md#get-v1crewownerbotsslughealth) | Whether a Bot's own chat is moving (Owner view) | Available now: owner only | experimental |
 | [`POST /v1/crew/owner/bots/{slug}/restart`](owner-bots.md#post-v1crewownerbotsslugrestart) | Give a Bot's own chat another engine process (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/bots/{slug}/mcp-servers`](owner-bots.md#get-v1crewownerbotsslugmcp-servers) | A Bot's own MCP servers (Owner view) | Available now: owner only | experimental |
+| [`POST /v1/crew/owner/bots/{slug}/mcp-servers`](owner-bots.md#post-v1crewownerbotsslugmcp-servers) | Add an MCP server to a Bot (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/bots/{slug}/mcp-servers/{server}`](owner-bots.md#get-v1crewownerbotsslugmcp-serversserver) | One of a Bot's MCP servers (Owner view) | Available now: owner only | experimental |
+| [`PATCH /v1/crew/owner/bots/{slug}/mcp-servers/{server}`](owner-bots.md#patch-v1crewownerbotsslugmcp-serversserver) | Change one of a Bot's MCP servers (Owner view) | Available now: owner only | experimental |
+| [`DELETE /v1/crew/owner/bots/{slug}/mcp-servers/{server}`](owner-bots.md#delete-v1crewownerbotsslugmcp-serversserver) | Remove one of a Bot's MCP servers (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/bots/{slug}/goals`](owner-bots.md#get-v1crewownerbotssluggoals) | A Bot's goal record (Owner view) | Available now: owner and remote owner credential | experimental |
 | [`PUT /v1/crew/owner/bots/{slug}/goals/long-term`](owner-bots.md#put-v1crewownerbotssluggoalslong-term) | Add or change one of a Bot's goals (Owner view) | Available now: owner only | experimental |
 | [`DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}`](owner-bots.md#delete-v1crewownerbotssluggoalsitemsgoal_id) | Remove one of a Bot's goals (Owner view) | Available now: owner only | experimental |
