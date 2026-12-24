@@ -326,8 +326,13 @@ longer its parent.
   app's post starts a turn in the Bot's ordinary channel session, which reads and
   writes the Bot's memory, and no channel session runs in the grant's own mode yet. Its posts go through `post_as_app`, never
   `post_as_person`, so no owner lead is announced and every Bot reads them as
-  untrusted. `POST .../conversations/{id}/external-messages` (an app only; the
-  owner gets 403 `app_only`) takes `{text, sender_name, origin}` and answers 201,
+  untrusted. A message the app posted is asked again with membership, before routing
+  and at delivery (`bot_messaging_boot.app_sender_admitted`): its grant must still be
+  active, hold `bots:chat` and `read_write` and give the Bot, so one that waited in a
+  busy Bot's queue while the owner paused or revoked the grant is taken with no turn,
+  the channel keeping it; an unreadable grant answers no. `POST
+  .../conversations/{id}/external-messages` (an app only; any other caller gets 403
+  `app_only` before the server is asked, so never a retryable 503) takes `{text, sender_name, origin}` and answers 201,
   or 200 with the first message for an origin posted already. A message row an
   app or the owner reads names `senderKind`, `senderName` and `origin` when it has
   them, so a bridge that forwards only rows with no `origin` never loops.

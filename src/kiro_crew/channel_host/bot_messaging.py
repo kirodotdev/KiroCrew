@@ -39,8 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.channel_host.deliver import _token
-from kiro_crew.channel_host.deliver import _unheadered
+from kiro_crew.channel_host.deliver import _token, _unheadered
 from kiro_crew.channel_host.deliver import event_text as _event_text
 from kiro_crew.channel_host.routing import PENDING_PREFIX, Routes
 from kiro_crew.channel_host.settings import BotSpec, ServerSpec, valid_bot_id

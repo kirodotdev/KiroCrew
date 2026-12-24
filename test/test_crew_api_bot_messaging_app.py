@@ -260,6 +260,20 @@ async def test_the_owner_cannot_relay_an_outside_message(client: Any) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_owner_is_refused_the_relay_even_while_the_server_starts(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Never eligible, so never a retryable 503: the caller is asked before the server.
+    client.who["credential"] = None
+    monkeypatch.setattr(client.chat, "running", lambda: False)
+    r = await client.post(
+        f"{BASE}/conversations/room/external-messages",
+        json={"text": "hi", "sender_name": "Ana", "origin": "o-1"},
+    )
+    assert await _code(r) == (403, "app_only")
+
+
+@pytest.mark.asyncio
 async def test_an_app_makes_a_channel_only_with_the_bots_ticked_for_it(client: Any) -> None:
     r = await client.post(f"{BASE}/channels", json={"name": "Talk", "members": ["rusty"]})
     assert await _code(r) == (404, "not_found")

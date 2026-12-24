@@ -81,7 +81,14 @@ def bots_of(credential: LocalCredential, cfg: KiroCrewConfig | None = None) -> l
     again in it gets the same Bots the grant's member-id check named."""
     if not credential.allows(BOTS_CHAT):
         return []
-    return list(_may_run(credential.grant_id, None, cfg))
+    return grant_bots(credential.grant_id, cfg)
+
+
+def grant_bots(grant_id: str, cfg: KiroCrewConfig | None = None) -> list[str]:
+    """The Bot names grant *grant_id* may run a turn with now, as the grant's record
+    reads (no token): none while it is paused, revoked, run out, its App is off, or it
+    lost ``bots:chat``. Raises when the roster or the record cannot be read."""
+    return list(_may_run(grant_id, None, cfg))
 
 
 def gives_folder(grant_id: str, workspace: session_mounts.SessionWorkspace) -> bool:
