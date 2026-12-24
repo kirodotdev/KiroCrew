@@ -1305,7 +1305,8 @@ Each draws nothing, or the surface main draws, unless the engine probe answers
   (`KasRunControls.tsx`, `KasParityControls.tsx`); a click on a step opens the
   run's chat. The switch in Customize > Workflows from Crew scripts to Kiro Agent
   asks before it closes a script with unsaved text, with the question the page's
-  side menu asks (`WorkflowLibraryTab.tsx`).
+  side menu asks (`WorkflowLibraryTab.tsx`). While a save runs, text that differs
+  from what it stores counts as unsaved too. Cancel puts the focus on the switch.
 
 A row holds at most two controls, its menu's trigger counted as one (`splitRow`
 in `kasModel.ts`): a run's controls, in the order `runControlIds` gives, or an
