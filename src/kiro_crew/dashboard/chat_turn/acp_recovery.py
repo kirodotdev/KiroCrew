@@ -40,6 +40,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.llm_helpers import (
     CREDENTIAL_RELOAD_RETRY_NOTICE,
@@ -189,9 +190,7 @@ async def _recover_posttoken_transient(
         # have it resume the abandoned turn on a LATER drain, when the
         # intervention signal is gone. Dropping costs nothing: the partial
         # stands and the give-up row's Continue affordance is the way on.
-        _posttoken_took_over = bool(
-            _has_user_queued_followup(slot) or getattr(slot, "_pending_steers", None)
-        )
+        _posttoken_took_over = bool(_has_user_queued_followup(slot) or person_pending_steers(slot))
         if _should_suppress_requeue(slot) or _stop_pressed() or _posttoken_took_over:
             # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- the rule matches the word "token" in "Post-token" (this arm runs on `_turn_emitted`, i.e. after the turn streamed its first token); the format string holds no secret and every interpolated value is non-sensitive: a session slot key, a float delay and a bool  # noqa: E501
             logger.info(
@@ -260,7 +259,7 @@ async def _binding_rebuild_allowed(turn) -> bool:
             not _should_suppress_requeue(slot)
             and not _stop_pressed(turn)
             and not _has_user_queued_followup(slot)
-            and not getattr(slot, "_pending_steers", None)
+            and not person_pending_steers(slot)
         )
 
     if (

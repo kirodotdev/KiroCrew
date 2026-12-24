@@ -22,6 +22,7 @@ from kiro_crew.dashboard.state import (
     TOOL_STALL_RECOVERY_PREFIX,
     build_tool_stall_recovery_prompt,
 )
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.recovery.ladder import L1_TOOL_CALL, SESSION_RECOVERY_MAX_ATTEMPTS, default_ladder
 from kiro_crew.timed_out_call import is_silence_timeout
@@ -90,7 +91,7 @@ def _user_intent_blocks_replay(turn: _ChatTurn) -> bool:
     return (
         _should_suppress_requeue(slot)
         or _stop_pressed(turn)
-        or bool(getattr(slot, "_pending_steers", None))
+        or bool(person_pending_steers(slot))
         or turn._person_steered_turn
         or _has_user_queued_followup(slot)
     )

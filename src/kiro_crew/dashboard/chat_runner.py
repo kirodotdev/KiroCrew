@@ -1730,7 +1730,7 @@ async def _run_chat(
                     # counter, so only this read sees it (see _on_process_died).
                     and not _stop_pressed(turn)
                     and not _has_user_queued_followup(slot)
-                    and not getattr(slot, "_pending_steers", None)
+                    and not _person_pending_steers(slot)
                 )
             )
         ):
@@ -1922,3 +1922,10 @@ def _note_kas_wake(state: Any, slot: Any, turn: Any, client: Any) -> None:
             _bg_dash.wake_turn_started(state, slot.key, session_id)
     except Exception:  # noqa: BLE001 -- the turn still reads as an agent-started one
         logger.debug("KAS wake turn not marked", exc_info=True)
+
+
+def _person_pending_steers(slot):
+    """``steer_wire_origin.person_pending_steers``, imported where it is read."""
+    from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+
+    return person_pending_steers(slot)

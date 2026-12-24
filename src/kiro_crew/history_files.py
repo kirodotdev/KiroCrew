@@ -216,13 +216,25 @@ def _resolve_retention_days() -> int:
     """Read session.archive_retention_days from config.
 
     Returns the configured retention window in days, or ``-1`` when cleanup is
-    disabled.  Falls back to the hardcoded default if config can't be loaded
-    (e.g. during early init or in a stripped test environment).
+    disabled. Also ``-1`` when the setting cannot be read: the load failed, or
+    ``config.json`` or ``config.local.json`` did not read or parse and the load answered
+    with defaults (:func:`~kiro_crew.config.unparsed.read_as_defaults`). The
+    owner's value is unknown then and may be ``-1``, so the sweep deletes no
+    expired segment and no crew log, and the first sweep after the file is fixed
+    catches up.
     """
+    # Deferred: mcp-core loads this module and test_mcp_helper_after_first_calls_budget pins that.
+    from kiro_crew.config.unparsed import read_as_defaults
+
     try:
-        return int(KiroCrewConfig.load().session.archive_retention_days)
+        cfg = KiroCrewConfig.load()
+        if read_as_defaults(cfg):
+            logger.info("Archive retention sweep skipped: a config file does not read or parse")
+            return -1
+        return int(cfg.session.archive_retention_days)
     except Exception:
-        return ARCHIVE_RETENTION_DAYS
+        logger.warning("Archive retention sweep skipped: config unreadable", exc_info=True)
+        return -1
 
 
 def _cleanup_old_archives(retention_days: int | None = None, base: Path | None = None) -> int:
