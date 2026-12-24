@@ -196,8 +196,10 @@ its own user namespace gets `Permission denied` from them too, and
 gateway, which holds the host bus, and `pod_up` returns the `{base_url, port,
 checkout}` handle directly, with no token. `pod_provision_start` /
 `pod_provision_status` do the work of `pod provision`, and `pod_api` sends one
-authenticated GET or HEAD to a pod without handing you its token; a write is the
-owner's own `kirocrew pod api ... --allow-write`. They need the Dev Fleet app enabled.
+authenticated request to a pod without handing you its token: a GET or HEAD, or
+a write that only drives the pod's chats (send a message, retitle a chat, set its
+approval mode, turn on YOLO for the pod). Any other write is the owner's own
+`kirocrew pod api ... --allow-write`. They need the Dev Fleet app enabled.
 `pod ls`, `status`, `logs`, `provision`, `prune`, `exec` and `api` cover inspection,
 provisioning, removal of gone worktrees, in-pod commands and HTTP probes.
 Without a service manager, or for a foreground debugger, run `./dev-backend.sh`
