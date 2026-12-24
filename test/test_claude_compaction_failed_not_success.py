@@ -64,7 +64,7 @@ async def _run(cfg, events: list[AcpEvent], trigger: str):
     mgr._sessions[KEY].provider = provider
     calls: list[tuple[str, float, bool]] = []
 
-    async def cb(key, pct, *, success, outcome="compacted"):
+    async def cb(key, pct, *, success, outcome="compacted", method="native"):
         calls.append((key, pct, success))
 
     mgr.set_compact_callback(cb)

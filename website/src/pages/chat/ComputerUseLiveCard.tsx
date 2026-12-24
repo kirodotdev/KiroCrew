@@ -5,13 +5,12 @@ import { AppWindow, Maximize2 } from 'lucide-react'
 import type { ChatMessage } from '../../types'
 import { Btn, IconButton } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
-import { fmtTimeNumeric } from '../../i18n/format'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useComputerUseLive, type ComputerUseLiveView } from '../../hooks/useComputerUseLive'
 import { useTurnRelayedPicture } from '../../hooks/useComputerUseFrame'
 import { stepFromRow } from '../desktop-agent/desktopAgentSteps'
 import { frameBoxStyle, useFrameFit } from './browserLiveFit'
-import { cardCaption } from './computerUseLiveCaption'
+import { REFUSED_AS, cardCaption } from './computerUseLiveCaption'
 import { AppPill, CaptionLine, ComputerUseLiveSheet, DesktopPicture, EmptyPicture, appLabel } from './ComputerUseLiveParts'
 import { LiveBadge, LiveCardRow, liveCardClass, liveCardTransition } from './liveCardShell'
 
@@ -66,7 +65,7 @@ function cardState(live: ComputerUseLiveView, hasPicture: boolean, running: bool
   if (!running) return 'ended'
   if (live.live) return 'live'
   if (live.status) return 'paused'
-  if (live.refusal === 'live_off') return 'off'
+  if (live.refusal !== null && REFUSED_AS[live.refusal]) return 'off'
   return hasPicture ? 'relay' : 'waiting'
 }
 
@@ -105,7 +104,6 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running }: Compu
   const shown = running || hasPicture || expanded
   // The frame leaves room for what follows the card in the chat.
   const fit = useFrameFit(rootRef, boxRef, { fitBelow: true, shown })
-  const liveOff = !caption.canvas && live.status === null && live.refusal === 'live_off'
   // Waiting for another chat's stream with nothing to show yet: that line alone, in
   // the picture's place.
   const busyWait = !hasPicture && live.status?.reason === 'busy'
@@ -170,14 +168,14 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running }: Compu
     )
   } else if (done) {
     const meta = [i18nT('components.computerUseLiveView.ended')]
-    if (caption.at !== null) meta.push(`${i18nT('components.computerUseLiveView.updated')} ${fmtTimeNumeric(caption.at)}`)
+    if (caption.taken !== null) meta.push(caption.taken)
     head = (
       <div className="order-last min-w-0 flex-1 flex flex-col justify-center gap-1 py-1" data-testid="cu-live-done">
         <div className="flex items-center gap-2 text-[14px] font-semibold text-text-strong">
           <AppWindow size={15} aria-hidden="true" className="text-muted shrink-0" />
           <span className="truncate" data-testid="cu-live-app">{label}</span>
         </div>
-        <div className="text-[12px] text-muted truncate" data-testid="cu-live-done-meta">{meta.join(' · ')}</div>
+        <div className="text-[12px] text-muted" data-testid="cu-live-done-meta">{meta.join(' · ')}</div>
         {hasPicture && (
           <div className="mt-1 flex items-center gap-2">
             <Btn ref={expandRef} onClick={expand} data-testid="cu-live-expand">
@@ -241,11 +239,11 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running }: Compu
                 fit={done ? 'cover' : 'contain'}
                 empty={done
                   ? <div className="absolute inset-0 grid place-items-center text-muted"><AppWindow size={22} aria-hidden="true" /></div>
-                  : <EmptyPicture line={busyWait ? caption.line : undefined} />}
+                  : <EmptyPicture line={busyWait ? caption.line ?? undefined : undefined} />}
               />
             </div>
           </div>
-          {!done && !expanded && !busyWait && <CaptionLine caption={caption} liveOff={liveOff} />}
+          {!done && !expanded && !busyWait && <CaptionLine caption={caption} />}
         </div>
       </motion.div>
       {expanded && (
@@ -256,7 +254,6 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running }: Compu
           caption={caption}
           relayFrame={relay.frame}
           live={state === 'live'}
-          liveOff={liveOff}
           oneLine={busyWait}
         />
       )}

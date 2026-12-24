@@ -2366,6 +2366,10 @@
               "background": {
                 "type": "boolean"
               },
+              "chat_create": {
+                "description": "Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).",
+                "type": "boolean"
+              },
               "client_tools": {
                 "type": "boolean"
               },
@@ -3494,6 +3498,7 @@
           "grant_request_already_resolved",
           "resync_required",
           "payload_too_large",
+          "unsupported_media_type",
           "capability_unavailable",
           "entitlement_not_requested",
           "entitlement_not_held",
@@ -7706,7 +7711,7 @@
     }
   },
   "info": {
-    "description": "The 92 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 93 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -11664,6 +11669,439 @@
         "x-crew-phase": "1b",
         "x-crew-scope": "chats:list",
         "x-crew-spec-operation-id": "get_v1_crew_chats",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      },
+      "post": {
+        "description": "Amendment, 2026-12-23, proposed: Creates an empty chat in the user's own dashboard, so another client of the owner's own, such as an editor or a terminal, can open one. For the machine owner only; no scope reaches it yet. When the gateway cannot tell that a request comes from the machine owner, so that GET /v1/crew/chats would leave the chat out, the answer is 403 owner_only and nothing is made. For example, with dashboard.tailscale.trust_identity on, the gateway does not currently recognize the owner on a request Tailscale names as the owner's own login. A request made on the gateway's own computer, directly to its loopback address, works. While Shared Crew is on, a create is 422 capability_unavailable and makes nothing; the owner can open a chat in the dashboard. When Shared Crew is turned on later, an empty chat made here before stays in the dashboard's chat list, but GET /v1/crew/chats can leave it out, and its id is then 404 until Shared Crew is off again. (1) The chat is made as the dashboard makes one: it shows in the owner's chat list, and its id works at once on every route that takes a chat id. It holds no message and starts no turn. The default folder, approval mode, memory mode, Crew Mode, previous chat's working directory and default color the owner set for new chats are not applied. The chat starts on Normal, the strictest approval mode. It is a persistent chat, whatever default memory mode the owner set. It reads and writes memory. (2) The body is empty or {}. Any field is 400 invalid_request, so a request picks neither the chat's key nor its working directory. A body over 64 KiB is 413 payload_too_large, a number we chose. A body whose Content-Type is not JSON is 415 unsupported_media_type; a request with no body needs no Content-Type. (3) While the gateway opens the saved chats after a start, a create is 503 instance_unavailable and makes nothing. When the gateway cannot save the list of open chats and read it back, a create is 503 too, and works again once it can; no restart is needed. While the gateway tidies the Bot roster after a start, a create waits, and after 60 seconds it is 503 prune_in_progress and makes nothing. A client that disconnects does not stop the create. (4) With an Idempotency-Key, a retry gets the chat the first request made only within 24 hours of that request's arrival and while the gateway has not stopped. After 24 hours the same key makes another chat. A gateway that stops before it keeps the answer can leave an empty chat, and a retry after the restart makes another. So can a create that ends in 404, 409 session_rebound or 5xx after the chat was made. A request without a key is never matched to an earlier one.",
+        "operationId": "createChat",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSummary"
+                }
+              }
+            },
+            "description": "The chat was created. The answer is its row in GET /v1/crew/chats.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "invalid_request": {
+                    "summary": "The body is not empty and not {}, or the Idempotency-Key is not valid.",
+                    "value": {
+                      "error": {
+                        "code": "invalid_request",
+                        "message": "The body is not empty and not {}, or the Idempotency-Key is not valid.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "400: invalid_request, for a body that is not empty and not {}, or an Idempotency-Key that is not valid. A caller that comes through a relay or a private network can get another code from it. Nothing was created.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "invalid_token": {
+                    "summary": "No credential, or one that does not verify.",
+                    "value": {
+                      "error": {
+                        "code": "invalid_token",
+                        "message": "No credential, or one that does not verify.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  },
+                  "stale_session_reauth": {
+                    "summary": "This session signed in before an owner was configured. Sign in again.",
+                    "value": {
+                      "error": {
+                        "code": "stale_session_reauth",
+                        "message": "This session signed in before an owner was configured. Sign in again.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  },
+                  "token_revoked": {
+                    "summary": "The grant was revoked.",
+                    "value": {
+                      "error": {
+                        "code": "token_revoked",
+                        "message": "The grant was revoked.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "401: invalid_token, token_revoked, stale_session_reauth. Nothing was created.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "WWW-Authenticate": {
+                "$ref": "#/components/headers/WWW-Authenticate"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "lts_gate_closed": {
+                    "summary": "Kiro Crew is locked until the owner signs in to Kiro.",
+                    "value": {
+                      "error": {
+                        "code": "lts_gate_closed",
+                        "message": "Kiro Crew is locked until the owner signs in to Kiro.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  },
+                  "origin_not_allowed": {
+                    "summary": "The Host or Origin header is not allowed.",
+                    "value": {
+                      "error": {
+                        "code": "origin_not_allowed",
+                        "message": "The Host or Origin header is not allowed.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  },
+                  "owner_only": {
+                    "summary": "The caller is not the machine owner.",
+                    "value": {
+                      "error": {
+                        "code": "owner_only",
+                        "message": "The caller is not the machine owner.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller; or an owner credential on a request the gateway cannot tell comes from the machine owner, so that the chat list would leave the chat out. lts_gate_closed, an LTS build whose Kiro sign-in was lost while it runs. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. A caller that comes through a relay or a private network can get another code from it. On the web address of an app or of a relayed Crew, and for a request the HTTP server itself refuses, the answer is not this error object. Nothing was created.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "not_found": {
+                    "summary": "The chat closed as it was created.",
+                    "value": {
+                      "error": {
+                        "code": "not_found",
+                        "message": "The chat closed as it was created.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "not_found_error"
+                      }
+                    }
+                  },
+                  "slot_not_found": {
+                    "summary": "The chat closed as it was created.",
+                    "value": {
+                      "error": {
+                        "code": "slot_not_found",
+                        "message": "The chat closed as it was created.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "not_found_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "404: not_found, or slot_not_found when the dashboard's create saw it first. The chat was closed before the answer.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "agent_choice_unavailable": {
+                    "summary": "The default agent is not available.",
+                    "value": {
+                      "error": {
+                        "code": "agent_choice_unavailable",
+                        "message": "The default agent is not available.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "conflict_error"
+                      }
+                    }
+                  },
+                  "idempotency_key_in_use": {
+                    "summary": "A request with this Idempotency-Key is still running. Retry after it ends.",
+                    "value": {
+                      "error": {
+                        "code": "idempotency_key_in_use",
+                        "message": "A request with this Idempotency-Key is still running. Retry after it ends.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "conflict_error"
+                      }
+                    }
+                  },
+                  "session_rebound": {
+                    "summary": "The chat was replaced as it was created.",
+                    "value": {
+                      "error": {
+                        "code": "session_rebound",
+                        "message": "The chat was replaced as it was created.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "conflict_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "409: idempotency_key_in_use, the first request with this key still runs. agent_choice_unavailable, the default agent cannot be used now. session_rebound, the chat was replaced as it was created. No chat is open from this request.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeNoQuota"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "unsupported_content_encoding": {
+                    "summary": "The body is compressed.",
+                    "value": {
+                      "error": {
+                        "code": "unsupported_content_encoding",
+                        "message": "The body is compressed.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  },
+                  "unsupported_media_type": {
+                    "summary": "The body is not declared as JSON.",
+                    "value": {
+                      "error": {
+                        "code": "unsupported_media_type",
+                        "message": "The body is not declared as JSON.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "415: unsupported_media_type, the Content-Type of a body is not JSON. unsupported_content_encoding, the body is compressed. Nothing was created.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "capability_unavailable": {
+                    "summary": "Shared Crew is on.",
+                    "value": {
+                      "error": {
+                        "code": "capability_unavailable",
+                        "message": "Shared Crew is on.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "capability_error"
+                      }
+                    }
+                  },
+                  "idempotency_key_reused": {
+                    "summary": "The same Idempotency-Key was sent with a different request.",
+                    "value": {
+                      "error": {
+                        "code": "idempotency_key_reused",
+                        "message": "The same Idempotency-Key was sent with a different request.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "422: capability_unavailable, Shared Crew is on; open the chat in the dashboard. idempotency_key_reused, this caller sent the same Idempotency-Key to another route. Nothing was created.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "rate_limited": {
+                    "summary": "Too many Idempotency-Key results are kept for this caller.",
+                    "value": {
+                      "error": {
+                        "code": "rate_limited",
+                        "message": "Too many Idempotency-Key results are kept for this caller.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "rate_limit_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "429: rate_limited, too many Idempotency-Key results are kept for this caller. Nothing was created.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Create an empty chat in the owner's dashboard",
+        "tags": [
+          "chats"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "post_v1_crew_chats",
         "x-crew-stability": "preview",
         "x-crew-status": "available",
         "x-crew-tier": "public"

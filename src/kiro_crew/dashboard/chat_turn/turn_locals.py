@@ -202,6 +202,8 @@ class _ChatTurn:
     _crew_log_turn_open: "bool"
     _current_recovery_provenance: "RecoveryProvenance | None"
     _current_replay_message: "dict[Any, Any] | None"
+    #: Rotation method named by the mid-turn notice, else ``""`` (set at admission).
+    _rotation_method: "str"
     _declined_grant_notices: "dict[str, str]"
     _deferred_cut_text: "str"
     died_notice: "_TurnDiedNote | None"

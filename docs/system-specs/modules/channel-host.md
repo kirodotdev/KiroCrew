@@ -128,7 +128,8 @@ own (`channel_host/slack_relay.py`; RFC
 - The gateway serves one door on `127.0.0.1` (`BotRelay`), and hands each entry its
   address and a random key of its own (`CHANNEL_SLACK_RELAY_URL`,
   `CHANNEL_SLACK_RELAY_KEY`). The server takes the door as its Web API base and the key as
-  its token, opens no Socket Mode, and offers no file tools.
+  its token, opens no Socket Mode, and offers no file tools. The door answers any other
+  key, one that is not valid UTF-8 included, 401 `invalid_auth`.
 - A channel is an entry's when one of its Bots lists it in `allow_conversations`; an empty
   list claims none, and a `D…` id is never claimed. An entry that claims no channel
   is not started; a warning names it and asks for a channel in its Bot's conversation list.

@@ -10,7 +10,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_batch_rejected_cause``, ``_carried_ttft_clock``, ``_compact_command_turn``,
 ``_compaction_continue_retries``,
 ``_compaction_fail_cooldown_until``, ``_compaction_fail_streak``,
-``_compaction_failed_retries``, ``_empty_episode_productive``,
+``_compaction_failed_retries``, ``_empty_episode_productive``, ``_empty_episode_refused``,
 ``_empty_response_retries``, ``_end_wait_by``, ``_end_wait_request``,
 ``_fallback_candidate_idx``, ``_fallback_client_pick_epoch``, ``_fallback_pick_gen``,
 ``_fallback_primary_model``, ``_fallback_slot_model``, ``_fallback_walk_refused``,
@@ -297,6 +297,8 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     self._empty_response_retries = 0
     # True once any turn of the CURRENT empty-turn episode was productive.
     self._empty_episode_productive = False
+    # True once a turn of that episode had a tool call blocked and was told why.
+    self._empty_episode_refused = False
     # First-token clock of the last top-level turn, reused by its recovery
     # turns until one saves the row (``chat_turn.turn_stats._turn_clock``).
     self._carried_ttft_clock = None

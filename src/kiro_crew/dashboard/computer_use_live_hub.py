@@ -39,8 +39,11 @@ from kiro_crew.computer_use import live_source
 from kiro_crew.computer_use.live_source import (
     LIVE_RECHECK_SECS,
     LIVE_SLOW_CALL_SECS,
+    REASON_DISABLED,
+    REASON_NOT_ALLOWED,
     REASON_WINDOW_UNAVAILABLE,
     DrivingRegistry,
+    DrivingView,
     LiveFacts,
     LiveFrame,
     LiveSource,
@@ -75,6 +78,17 @@ def computer_use_on() -> bool:
         return enable_state.is_enabled()
     except Exception:
         logger.debug("computer use live: the enable state could not be read", exc_info=True)
+        return False
+
+
+def computer_use_locked() -> bool:
+    """Whether a policy or this edition keeps Computer Use off whatever its switch says."""
+    try:
+        from kiro_crew.computer_use import enable_state
+
+        return enable_state.locked_by_policy()
+    except Exception:
+        logger.debug("computer use live: the policy could not be read", exc_info=True)
         return False
 
 
@@ -120,6 +134,10 @@ class ComputerUseLiveHub:
         self._send_frame: "SendFrame | None" = None
         self._tasks: set[asyncio.Future[Any]] = set()
         self._facts_lock = threading.Lock()
+        #: Held while the facts are read, so an older read never replaces a newer one.
+        self._facts_reading = threading.Lock()
+        #: Counts the ticks that found Computer Use off, each newer than what is cached.
+        self._facts_epoch = 0
         self._facts: "LiveFacts | None" = None
         self._facts_at = float("-inf")
         self._run_lock = threading.Lock()
@@ -127,7 +145,12 @@ class ComputerUseLiveHub:
         self._stop = threading.Event()
         extra = {"new_stream_id": new_stream_id} if new_stream_id is not None else {}
         self._source = LiveSource(
-            sink=self, facts=self.current_facts, registry=self._registry, clock=clock, **extra
+            sink=self,
+            facts=self.current_facts,
+            registry=self._registry,
+            clock=clock,
+            blocked=self._blocked,
+            **extra,
         )
         self._wait = wait or self._source.woken.wait
         #: Runs a call that many seconds from now, off this thread: the tick holds it.
@@ -163,24 +186,53 @@ class ComputerUseLiveHub:
     def current_facts(self) -> LiveFacts:
         """The start and stop facts, read again once LIVE_RECHECK_SECS passed.
 
-        Blocking (it reads the keystone and asks the backend), so a route calls it
-        off the event loop.
+        Also read again once a tick found Computer Use off (:meth:`_facts_are_older`), so
+        a panel's post is never let through on what was true before that tick. Blocking
+        (it reads the keystone and asks the backend), so a route calls it off the event
+        loop.
         """
-        cached = self.cached_facts()
-        if cached is not None:
-            return cached
-        live = live_setting()
-        backend = self._backend()
-        facts = LiveFacts(
-            computer_use_enabled=computer_use_on(),
-            live_enabled=live.enabled is True,
-            max_fps=live.max_fps,
-            consent_ready=self._consent_ready(backend),
-            backend_streams=_streams(backend),
-        )
+        with self._facts_reading:
+            while True:
+                cached = self.cached_facts()
+                if cached is not None:
+                    return cached
+                epoch = self._facts_epoch
+                live = live_setting()
+                backend = self._backend()
+                enabled = computer_use_on()
+                facts = LiveFacts(
+                    computer_use_enabled=enabled,
+                    live_enabled=live.enabled is True,
+                    max_fps=live.max_fps,
+                    consent_ready=self._consent_ready(backend),
+                    backend_streams=_streams(backend),
+                    computer_use_locked=not enabled and computer_use_locked(),
+                )
+                with self._facts_lock:
+                    if epoch == self._facts_epoch:
+                        self._facts, self._facts_at = facts, self._clock()
+                        return facts
+
+    def _facts_are_older(self) -> None:
+        """Drop the facts, and what a read under way brings: a tick saw a newer state."""
         with self._facts_lock:
-            self._facts, self._facts_at = facts, self._clock()
-        return facts
+            self._facts = None
+            self._facts_epoch += 1
+
+    def _blocked(self, view: DrivingView) -> str:
+        """What keeps *view*'s frames back whatever it drives (``live_block``), or ``""``."""
+        from kiro_crew.computer_use import desktop_agent
+
+        key = view.scope_key or view.session_key
+        try:
+            # As the session's last call was judged: its key may not have been attested.
+            with desktop_agent.calling(key, attested=view.attested):
+                return self._service().live_block(
+                    session_key=key, agent=view.agent, scope_app=view.scope_app
+                )
+        except Exception:
+            logger.debug("computer use live: a session could not be asked about", exc_info=True)
+            return ""
 
     def close(self) -> None:
         """End any stream and stop the thread, for a gateway that is stopping."""
@@ -210,6 +262,8 @@ class ComputerUseLiveHub:
         started = self._clock()
         self._later(HELD_CHECK_SECS, self._source.held_check)
         frame = self._capture(action)
+        if frame.reason in (REASON_DISABLED, REASON_NOT_ALLOWED):
+            self._facts_are_older()
         self._source.tick_done(action, frame, self._clock() - started)
         return True
 
@@ -253,14 +307,19 @@ class ComputerUseLiveHub:
             return True
 
     def _capture(self, tick: Tick) -> LiveFrame:
+        from kiro_crew.computer_use import desktop_agent
+
+        key = tick.scope_key or tick.session_key
         try:
-            frame = self._service().live_frame(
-                tick.app,
-                tick.request,
-                session_key=tick.scope_key or tick.session_key,
-                agent=tick.agent,
-                scope_app=tick.scope_app,
-            )
+            # Judged as the session's last call was, on every frame.
+            with desktop_agent.calling(key, attested=tick.attested):
+                frame = self._service().live_frame(
+                    tick.app,
+                    tick.request,
+                    session_key=key,
+                    agent=tick.agent,
+                    scope_app=tick.scope_app,
+                )
         except Exception:
             logger.debug("computer use live: a frame could not be taken", exc_info=True)
             return held(REASON_WINDOW_UNAVAILABLE)
@@ -399,6 +458,7 @@ __all__ = [
     "LIVE_STATE_EVENT",
     "THREAD_NAME",
     "ComputerUseLiveHub",
+    "computer_use_locked",
     "computer_use_on",
     "get_computer_use_live_hub",
     "live_setting",

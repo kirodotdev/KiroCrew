@@ -346,6 +346,9 @@ class CdpRelay:
         #: A close does not cancel one: its request then fails ``RelayClosed`` instead.
         self._naming: set[asyncio.Task[str]] = set()
         self._own_sessions: dict[str, EventCallback] = {}
+        #: The helper call that each attach on its way (by id) and its session are for.
+        self._attached_for: dict[int | str, int] = {}
+        self._ended_calls: set[int] = set()
         #: Child sessions a relay-owned session auto-attached (out-of-process iframes).
         self._children: dict[str, set[str]] = {}
         #: Child sessions dropped with their parent: Chrome's late detach events for
@@ -918,6 +921,8 @@ class CdpRelay:
             return
         if msg.get("method") == "Target.setDiscoverTargets":
             self._client_discovers = bool((msg.get("params") or {}).get("discover"))
+        params = msg.get("params")
+        call = params.pop("kcCall", None) if isinstance(params, dict) else None
         if "id" in msg:
             if msg.get("method") == "Target.createTarget":
                 # Only the gateway opens an agent tab (:meth:`open_agent_tab`), in the
@@ -928,6 +933,8 @@ class CdpRelay:
                 return
             gid = next(self._down_ids)
             self._routes[gid] = (ws, msg["id"])
+            if isinstance(call, int):
+                self._attached_for[gid] = call
             msg["id"] = gid
             raw = json.dumps(msg)
         if self._up is None or self._closed:
@@ -1032,6 +1039,8 @@ class CdpRelay:
         if not sid and msg.get("method") == "Fetch.requestPaused" and self.on_browser_paused:
             self._spawn_callback(self.on_browser_paused(msg), "cdp-relay-browser-paused")
             return
+        if msg.get("method") == "Target.detachedFromTarget":
+            self._attached_for.pop(str((msg.get("params") or {}).get("sessionId")), None)
         await self._observe_event(msg)
         if msg.get("method") in _DISCOVERY_EVENTS and not sid and not self._client_discovers:
             return
@@ -1042,7 +1051,20 @@ class CdpRelay:
                 pass
         self.forwarded_down += 1
 
+    def end_call(self, call: int) -> None:
+        """Detach what the helper call *call* attached, now or by a reply still on its way:
+        its worker was stopped before it could."""
+        self._ended_calls.add(call)
+        for sid in [k for k, c in self._attached_for.items() if c == call and isinstance(k, str)]:
+            del self._attached_for[sid]
+            self._spawn_callback(self.detach(sid), "relay-ended-call")
+
     async def _route_reply(self, gid: int, msg: dict[str, Any]) -> None:
+        call, sid = self._attached_for.pop(gid, None), (msg.get("result") or {}).get("sessionId")
+        if call is not None and isinstance(sid, str):
+            self._attached_for[sid] = call
+            if call in self._ended_calls:
+                self.end_call(call)
         await self._deliver_reply(self._routes.pop(gid, None), msg)
 
     async def _deliver_reply(

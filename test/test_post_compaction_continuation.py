@@ -299,6 +299,7 @@ def test_fires_even_when_the_turn_made_tool_calls() -> None:
         # there is nothing pending to continue, and injecting a prompt would
         # start work the user never asked for.
         ("user_requested_compaction", True, "user asked only to compact"),
+        ("taken", True, "another path owns the end of this turn"),
         # The turn DID answer after compacting -- it self-healed (kiro-cli does
         # exactly this). Continuing would double-prompt.
         ("final_segment_text", "Here is the answer.", "turn produced a final answer"),

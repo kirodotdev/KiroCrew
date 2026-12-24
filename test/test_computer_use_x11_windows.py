@@ -15,8 +15,15 @@ from pathlib import Path
 from typing import Callable
 
 import pytest
-from computer_use_x11_fake import DEFAULT_RID_BASE, DEFAULT_XRES_OPCODE, FakeDisplay, FakeXServer
+from computer_use_x11_fake import (
+    DEFAULT_RID_BASE,
+    DEFAULT_XRES_OPCODE,
+    FakeDisplay,
+    FakeRequest,
+    FakeXServer,
+)
 from computer_use_x11_fake import connect_fake as _connect
+from computer_use_x11_fake import error as x11_error
 
 from kiro_crew.computer_use import x11_windows as xwin
 from kiro_crew.computer_use import x11_wire as xw
@@ -745,6 +752,203 @@ def test_is_obscured_fails_closed_for_a_window_that_is_not_stacked() -> None:
     d.windows[CALC].map_state = xw.MAP_UNMAPPED
     with FakeXServer(display=d) as server, _connect(server) as conn:
         assert xwin.is_obscured(conn, _window(conn, CALC))
+
+
+# A virtual root: one child of the root that holds every app's window.
+
+VROOT = WM | 1
+CALC_BOUNDS = (10, 20, 360, 400)
+OVER_CALC = (300, 300, 200, 200)
+BESIDE_CALC = (400, 0, 50, 50)
+
+
+def _vroot_display(
+    other: tuple[int, int, int, int] | None = None,
+    *,
+    above: bool = True,
+    origin: tuple[int, int] = (0, 0),
+    **other_attrs: object,
+) -> FakeDisplay:
+    """The calculator inside a virtual root, and *other* above or beneath it there.
+
+    *other* is ``(x, y, width, height)`` inside the virtual root, which sits at
+    *origin* on the root.
+    """
+    d = FakeDisplay()
+    d.add_window(VROOT, x=origin[0], y=origin[1], width=1600, height=1000)
+
+    def add_other() -> None:
+        if other is not None:
+            x, y, w, h = other
+            d.add_window(OTHER, parent=VROOT, x=x, y=y, width=w, height=h, **other_attrs)
+
+    if not above:
+        add_other()
+    x, y, w, h = CALC_BOUNDS
+    d.add_window(CALC, parent=VROOT, x=x, y=y, width=w, height=h)
+    if above:
+        add_other()
+    return d
+
+
+@pytest.mark.parametrize(
+    ("display", "obscured"),
+    [
+        (lambda: _vroot_display(), False),
+        (lambda: _vroot_display(OVER_CALC), True),
+        (lambda: _vroot_display(BESIDE_CALC), False),
+        (lambda: _vroot_display(OVER_CALC, above=False), False),
+        (lambda: _vroot_display(OVER_CALC, map_state=xw.MAP_UNMAPPED), False),
+        (lambda: _vroot_display(OVER_CALC, klass=xw.CLASS_INPUT_ONLY), False),
+        (lambda: _vroot_display((370, 0, 50, 50)), False),
+        # Calc starts at y 20. The border is part of what the other window draws.
+        (lambda: _vroot_display((100, 0, 50, 18), border_width=1), False),
+        (lambda: _vroot_display((100, 0, 50, 19), border_width=1), True),
+        # Calc is at root x 410 to 770. Only the place on the root tells these apart.
+        (lambda: _vroot_display((380, 100, 50, 50), origin=(400, 0)), False),
+        (lambda: _vroot_display((0, 100, 50, 50), origin=(400, 0)), True),
+    ],
+    ids=[
+        "alone",
+        "covered",
+        "apart",
+        "beneath",
+        "unmapped",
+        "input-only",
+        "touching",
+        "border-short",
+        "border-reaches",
+        "moved-root-apart",
+        "moved-root-covered",
+    ],
+)
+def test_is_obscured_counts_a_window_above_inside_the_same_root_child(
+    display: Callable[[], FakeDisplay], obscured: bool
+) -> None:
+    with FakeXServer(display=display()) as server, _connect(server) as conn:
+        calc = _window(conn, CALC, frame=VROOT)
+        assert xwin.toplevel_of(conn, CALC) == VROOT
+        assert xwin.is_obscured(conn, calc) is obscured
+
+
+def _nested_display() -> FakeDisplay:
+    """The calculator two levels down: virtual root, then its frame, then the client."""
+    d = FakeDisplay()
+    d.add_window(VROOT, width=1600, height=1000)
+    d.add_window(WM | 2, parent=VROOT, x=10, y=20, width=368, height=430)
+    d.add_window(CALC, parent=WM | 2, x=4, y=24, width=360, height=400)
+    return d
+
+
+def test_is_obscured_walks_every_level_between_the_window_and_its_root_child() -> None:
+    def obscured(d: FakeDisplay) -> bool:
+        with FakeXServer(display=d) as server, _connect(server) as conn:
+            calc = _window(conn, CALC, frame=VROOT)
+            assert calc.bounds == (14, 44, 360, 400)
+            return xwin.is_obscured(conn, calc)
+
+    assert not obscured(_nested_display())
+    # Another app's frame above the calculator's frame, inside the virtual root.
+    d = _nested_display()
+    d.add_window(WM | 4, parent=VROOT, x=300, y=300, width=200, height=200)
+    d.add_window(OTHER, parent=WM | 4, x=4, y=24, width=190, height=170)
+    assert obscured(d)
+    # The same frame clear of the calculator.
+    d = _nested_display()
+    d.add_window(WM | 4, parent=VROOT, x=400, y=500, width=200, height=200)
+    assert not obscured(d)
+    # A window above the client inside the calculator's own frame.
+    d = _nested_display()
+    d.add_window(WM | 6, parent=WM | 2, x=100, y=100, width=50, height=50)
+    assert obscured(d)
+
+
+def test_is_obscured_is_unchanged_for_one_frame_per_root_child() -> None:
+    # A reparenting window manager: a frame on the root holding one client and a
+    # title bar beside it. The frame has nothing drawn over the client.
+    d = FakeDisplay()
+    _framed(d, WM | 1, CALC, CALC_PID, x=100, y=50)
+    d.add_window(WM | 3, parent=WM | 1, x=0, y=0, width=368, height=24)
+    with FakeXServer(display=d) as server, _connect(server) as conn:
+        calc = _window(conn, CALC, frame=WM | 1)
+        assert not xwin.is_obscured(conn, calc)
+    _framed(d, WM | 5, OTHER, OTHER_PID, x=300, y=300)
+    with FakeXServer(display=d) as server, _connect(server) as conn:
+        assert xwin.is_obscured(conn, _window(conn, CALC, frame=WM | 1))
+
+
+def test_is_obscured_asks_nothing_more_about_a_window_that_is_its_own_frame() -> None:
+    d = _calc_display()
+    with FakeXServer(display=d) as server, _connect(server) as conn:
+        calc = _window(conn, CALC)
+        before = len(server.requests)
+        assert not xwin.is_obscured(conn, calc)
+        asked = server.opcodes()[before:]
+    assert asked == [xw.OP_QUERY_TREE, xw.OP_GET_WINDOW_ATTRIBUTES, xw.OP_GET_GEOMETRY]
+
+
+@pytest.mark.parametrize(
+    ("opcode", "window", "code"),
+    [
+        (xw.OP_QUERY_TREE, CALC, 3),
+        (xw.OP_TRANSLATE_COORDINATES, VROOT, 3),
+        (xw.OP_QUERY_TREE, VROOT, 3),
+        (xw.OP_GET_WINDOW_ATTRIBUTES, OTHER, 3),
+        (xw.OP_GET_GEOMETRY, OTHER, 9),
+    ],
+    ids=["parent", "origin", "siblings", "attributes", "geometry"],
+)
+def test_is_obscured_counts_an_x_error_inside_the_root_child_as_covered(
+    opcode: int, window: int, code: int
+) -> None:
+    # The other window is clear of the calculator, so only the error says covered.
+    d = _vroot_display(BESIDE_CALC)
+    with FakeXServer(display=d) as server, _connect(server) as conn:
+        calc = _window(conn, CALC, frame=VROOT)
+        assert not xwin.is_obscured(conn, calc)
+        failed: list[int] = []
+
+        def fail(req: FakeRequest) -> object:
+            if req.unpack("I")[0] != window:
+                return d.handle(req, {})
+            failed.append(req.seq)
+            return x11_error(req.seq, code, major=opcode, resource=window)
+
+        server.on(opcode, fail)
+        assert xwin.is_obscured(conn, calc)
+        assert len(failed) == 1
+
+
+def test_is_obscured_fails_closed_when_the_frame_no_longer_holds_the_window() -> None:
+    # The listing named a root child the window has left since.
+    d = _vroot_display()
+    d.add_window(FIXTURE, x=900, y=900, width=10, height=10)
+    with FakeXServer(display=d) as server, _connect(server) as conn:
+        assert xwin.is_obscured(conn, _window(conn, CALC, frame=FIXTURE))
+
+
+def test_is_obscured_fails_closed_when_the_tree_changes_under_the_walk() -> None:
+    d = _vroot_display()
+    d.children[VROOT].remove(CALC)
+    with FakeXServer(display=d) as server, _connect(server) as conn:
+        assert xwin.is_obscured(conn, _window(conn, CALC, frame=VROOT))
+
+
+@pytest.mark.parametrize(
+    ("between", "obscured"),
+    [(xwin.MAX_TOPLEVEL_HOPS - 1, False), (xwin.MAX_TOPLEVEL_HOPS, True)],
+    ids=["at-the-limit", "past-the-limit"],
+)
+def test_is_obscured_fails_closed_past_the_hop_limit(between: int, obscured: bool) -> None:
+    d = FakeDisplay()
+    d.add_window(VROOT, width=1600, height=1000)
+    parent = VROOT
+    for i in range(between):
+        d.add_window(WM | (0x100 + i), parent=parent, width=1600, height=1000)
+        parent = WM | (0x100 + i)
+    d.add_window(CALC, parent=parent, x=10, y=20, width=360, height=400)
+    with FakeXServer(display=d) as server, _connect(server) as conn:
+        assert xwin.is_obscured(conn, _window(conn, CALC, frame=VROOT)) is obscured
 
 
 def test_post_target_descends_to_the_apps_deepest_window_under_the_point() -> None:
