@@ -80,6 +80,7 @@ from typing import Callable, Literal
 from aiohttp import web
 
 from kiro_crew import platform_compat
+from kiro_crew.browser_harness.retiring_lock import RetiringLock, lock_for
 from kiro_crew.dashboard.chat_handlers import deny_non_dashboard_caller
 from kiro_crew.dashboard.handlers import worktree_leftovers as leftovers
 from kiro_crew.dashboard.handlers import worktree_listing
@@ -90,7 +91,6 @@ from kiro_crew.git_dubious_ownership import (
     GIT_DUBIOUS_OWNERSHIP_MESSAGE,
 )
 from kiro_crew.git_worktree_scope import git_path_output, worktree_probe_failure_is_empty_scope
-from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform import redact_via_context
 from kiro_crew.sandbox import LAUNCHER_EXEC_FAILURE_RE, run_limited, sandboxed_spawn_argv
 from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
@@ -201,21 +201,17 @@ class SandboxUnavailable(RuntimeError):
 # but it removes the same-destination window between the "does dest exist" probe
 # and `worktree add`, which is what lets `_cleanup_partial` treat an unregistered
 # leftover directory as its own.
-_REPO_LOCKS: dict[str, LoopBoundLock] = {}
-_MAX_REPO_LOCKS = 64
+_REPO_LOCKS: dict[str, RetiringLock] = {}
 
 
-def _repo_lock(root: str) -> LoopBoundLock:
-    """Return (creating if needed) the serialization lock for ``root``."""
-    lock = _REPO_LOCKS.get(root)
-    if lock is None:
-        if len(_REPO_LOCKS) >= _MAX_REPO_LOCKS:
-            # Drop idle entries so a long-lived gateway that has seen many repos
-            # does not accumulate locks forever. Held locks are kept.
-            for key in [k for k, v in _REPO_LOCKS.items() if not v.locked()]:
-                del _REPO_LOCKS[key]
-        lock = _REPO_LOCKS[root] = LoopBoundLock()
-    return lock
+def _repo_lock(root: str) -> RetiringLock:
+    """Return (creating if needed) the serialization lock for ``root``.
+
+    The lock leaves the registry once nobody holds or awaits it, so a gateway that
+    has seen many repos does not accumulate locks, and a lock a waiter is queued on
+    stays registered.
+    """
+    return lock_for(_REPO_LOCKS, root)
 
 
 def _run_git(

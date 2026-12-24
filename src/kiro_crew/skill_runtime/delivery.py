@@ -14,8 +14,9 @@ opted out. Matching itself (``SkillsLoader.get_triggered_skills``) lives in
 from __future__ import annotations
 
 import logging
+import re
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from kiro_crew.skill_runtime import listing as _listing
@@ -107,6 +108,57 @@ def _namespace_groups(skills: list[dict]) -> list[tuple[str, int]]:
         ((label, count) for label, count in counts.items() if count > 1),
         key=lambda pair: (-pair[1], pair[0]),
     )
+
+
+def _is_package_key(key: str) -> bool:
+    """Whether *key* names a package's skill an agent maps: ``mapped/<digest>/<leaf>``."""
+    return re.fullmatch(r"mapped/[0-9a-f]{16}/[^/]+", key) is not None
+
+
+def _index_header(by_key: bool) -> str:
+    """The startup index's instructions, offering the exact-key read when *by_key*.
+
+    Measured wording: saying what a row starts with, and "the key, not the path", is what
+    stops the model passing the path as the key. A shorter form that only said "bold key"
+    did not.
+    """
+    if by_key:
+        rows = "`key: when to use it -> file`"
+        load = (
+            ": read the file, or skill_search(action='read', key='<key>') "
+            "with the key, not the path"
+        )
+    else:
+        rows, load = "`name: when to use it -> how to load it`", ""
+    return (
+        f"## Available Skills\n\nRows are {rows}. Before acting on a request that matches a "
+        f"row, load it and follow it{load}. Run scripts from its directory. "
+        "skill_search(query) searches; action='list' pages through all.\n\n"
+    )
+
+
+def _index_row(skill: dict, description: str) -> str:
+    """One startup index line: the key ``skill_search`` reads, then how to load the skill.
+
+    The key is shown because a row with only a name and a path makes the model pass the
+    path as the key and get refused. The path stays because it is what makes the model
+    open the skill at all: rows without it had the user's own skills loaded less often,
+    and an agent may have no ``skill_search``. A package's key carries a digest that says
+    nothing to the model, so its row keeps the name.
+    """
+    key, name = str(skill["key"]), str(skill["name"])
+    if _is_package_key(key):
+        label = f"**{name}**"
+    else:
+        label = f"**{key}**" + ("" if name in (key, PurePosixPath(key).name) else f" ({name})")
+    # A checkout's path is never offered: a direct read would skip the trust gate.
+    # Spelled as a read: a bare argument is a search, which can miss the skill it names.
+    load = (
+        f"skill_search(action='read', key={key!r})"
+        if skill.get("confine_root")
+        else f"`{skill['path']}`"
+    )
+    return f"- {label}: {description} -> {load}"
 
 
 def _family_line(skills: list[dict]) -> str:
@@ -476,13 +528,8 @@ def get_context(
             index_counts_out["total"] = len(on_demand)
     elif on_demand:
         ranked = loader._user_first(sorted(on_demand, key=loader._rank_key, reverse=True))
-        header = (
-            "## Available Skills\n\n"
-            "Search this agent's scope with skill_search(query). "
-            "Browse all pages with skill_search(action='list', offset=0); "
-            "load instructions with skill_search(action='read', key='full/key'). "
-            "Read instructions before use; run scripts from the skill directory.\n\n"
-        )
+        # The key read is offered only when every row shows its key (see _index_row).
+        header = _index_header(by_key=not any(_is_package_key(str(s["key"])) for s in ranked))
 
         def summary(lines: list[str], hidden: list[dict]) -> str:
             # *hidden* is passed in rather than derived from the row count: the
@@ -500,11 +547,12 @@ def get_context(
                     footer.append(f"- _Families not shown: {families}._")
             return header + "\n".join(lines + footer)
 
-        candidates = [
-            f"- **{s['name']}**: {loader._short_desc(s['description'])} -> "
-            + (f"skill_search('{s['key']}')" if s.get("confine_root") else f"`{s['path']}`")
-            for s in ranked
-        ]
+        candidates = [_index_row(s, loader._short_desc(s["description"])) for s in ranked]
+        # An allowance the instructions would fill on their own gets the shorter form,
+        # so it still lists a skill.
+        one_row = len(wrap([summary([], ranked)])) + min(map(len, candidates)) + 1
+        if min(one_row, len(wrap([summary(candidates, [])]))) > optional_budget:
+            header = _index_header(by_key=False)
         lines: list[str] = []
         admitted: list[int] = []
         hidden: list[dict] = []

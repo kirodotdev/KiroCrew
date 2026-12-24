@@ -204,9 +204,10 @@ def test_a_secret_that_is_not_a_token_is_dropped(
     assert _REAL_KEYRING_TOKEN("github.com", {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/b"}) == ""
 
 
-def test_no_bus_means_no_token(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("error", ["DBusConnectError", "DBusNoListener"])
+def test_no_bus_means_no_token(error: str, monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(address: str, **kw: Any) -> Any:
-        raise dbus_client.DBusConnectError("nothing")
+        raise getattr(dbus_client, error)("nothing")
 
     monkeypatch.setattr(dbus_client, "connect", refuse)
     assert _REAL_KEYRING_TOKEN("github.com", {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/b"}) == ""

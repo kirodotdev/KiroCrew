@@ -87,6 +87,14 @@ FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
 #: ``permissions.crewApi`` gets no grant, so it changes nothing for one).
 FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("installed_app_crew_api",)
 
+#: Feature previews that read as off while a config layer cannot be read, since it may
+#: hold the owner's ``false`` (``edition_locks.effective_previews``): each default-on one,
+#: and ``ask_kiro_crew``, whose desktop app holds a global shortcut on this answer.
+FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG: tuple[str, ...] = (
+    *FEATURE_PREVIEW_DEFAULT_ON,
+    "ask_kiro_crew",
+)
+
 
 def previews_replacing_non_object(previews: dict) -> dict:
     """*previews* as it replaces a stored ``dashboard.feature_previews`` that is not an object.
@@ -147,6 +155,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # and every permissions.browser verb.
     "app_browser_sdk",
     "artifact_deploy",
+    # Has server behavior: dashboard.handlers.computer_use_desktop_agent refuses a new
+    # ask while it is off, and its State tells the desktop app whether to offer the panel.
+    "ask_kiro_crew",
     # Has server behavior: dashboard.handlers.automations answers GET /api/automations
     # (the read-only Automations tab of Customize) only while it is on.
     "automations",
@@ -429,10 +440,9 @@ class DashboardConfig:
             "Session-less internal calls",
             "What the gateway does with an internal call that names no session and comes "
             "from a process it cannot place outside the agent sandbox. 'log' admits it and "
-            "writes a security log row (one per caller and path every 10 minutes; an "
-            "'unchecked' row means the check was skipped while busy, so that caller is "
-            "not yet shown clear); "
-            "'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of "
+            "writes a security log row (one per caller and path every 10 minutes); "
+            "'enforce' refuses it. A caller whose process cannot be identified at all is "
+            "refused in both. Stays 'log' until the log shows no Kiro Crew tool of "
             "this shape. Takes effect on the next call; no restart.",
             enum=["log", "enforce"],
         ),

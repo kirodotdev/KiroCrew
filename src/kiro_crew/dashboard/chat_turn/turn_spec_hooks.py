@@ -57,9 +57,11 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     MCP_SIGN_IN_UNSUPPORTED_NOTICE_KIND,
     SPEC_HOOKS_RUN_NOWHERE_NOTICE,
+    TOOLS_WITHHELD_NOTICE_KIND,
 )
 from kiro_crew.dashboard.engine_fallback import hook_session_model
 from kiro_crew.dashboard.project_hooks_last_shown import click_lands_on
+from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.session_notice_marks import (
     _session_notice_is_new,
     notice_row_shown,
@@ -99,6 +101,7 @@ if TYPE_CHECKING:
         SYNTHETIC_RECOVERY_KIND,
         DashboardState,
         KiroCrewConfig,
+        ReplayFamily,
         _ChatSlot,
         agent_welcome_message,
         append_and_surface,
@@ -117,6 +120,12 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.host_refusals import _owed_refusal_reasons
     from kiro_crew.dashboard.chat_turn.mcp_oauth_notice import _notice_dropped_mcp_oauth
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import _stop_mirror_stream_renewal
+    from kiro_crew.dashboard.chat_turn.project_hook_texts import (
+        _project_hooks_blocked_text,
+        _project_hooks_notice_text,
+        _project_hooks_record_text,
+        _project_hooks_saved_text,
+    )
     from kiro_crew.dashboard.chat_turn.recipient import (
         _cross_surface_images,
         _cross_surface_reply_text,
@@ -444,69 +453,6 @@ PROJECT_HOOKS_NOTICE_BLOCKED = "blocked"
 #: the .kiro/hooks files), so "Turn on" never enables a hook the owner was not shown.
 _PROJECT_HOOK_COMMAND_CHARS = 500
 _PROJECT_HOOK_ROWS = 2 * _MAX_SPEC_HOOKS
-
-
-def _project_hooks_notice_text(agent: str, state_: str, path: str) -> str:
-    # State first, then who supplies the checks, where they live and what they
-    # do, in one term, "project hooks", so the owner can decide before choosing.
-    # *path* is the agent file, .kiro/hooks, or both joined by " and " (a plural subject).
-    verb = "give" if path.endswith(" and .kiro/hooks") else "gives"
-    source = (
-        f"This repo's {path} {verb} agent {agent} checks that run as "
-        "commands on this computer before and after its tool calls and around your messages."
-    )
-    if state_ == PROJECT_HOOKS_NOTICE_KIRO_CLI:
-        return (
-            f"ℹ Project hooks are running because you trusted this folder in kiro-cli. {source} "
-            "Turn off stops them in Kiro Crew only; kiro-cli's trust is unchanged."
-        )
-    if state_ == PROJECT_HOOKS_NOTICE_ON:
-        return f"ℹ Project hooks are running because you turned them on for this folder. {source}"
-    return (
-        f"ℹ Project hooks are off for this folder. {source} Open Show commands to read them first."
-    )
-
-
-def _project_hooks_blocked_text(path: str, reason: str = "") -> str:
-    """The row for a folder that is on but blocked: *path* (relative to the folder)
-    could not be read, for *reason* (the operating system's own short reason, or
-    ``""``), so its tool calls are refused until the file reads again."""
-    from kiro_crew.project_hooks_consent import CONSENT_RECORD
-
-    if path == CONSENT_RECORD:
-        return _project_hooks_record_text()
-    cause = f": {reason}" if reason else ""
-    return (
-        f"ℹ Kiro Crew can't read {path}{cause}. Tool calls here are blocked until it can. "
-        "kiro-cli is not affected."
-    )
-
-
-def _project_hooks_record_text() -> str:
-    """The row for a block whose cause is Crew's own consent record: no click can
-    save while it does not read (``set_choice`` reads it first), so the row names
-    the file to delete and what a delete does, and offers no Turn on or off.
-
-    After the delete every folder has no Crew choice: one trusted in kiro-cli runs
-    its hooks again (``_decide`` falls back to that trust), every other one is off
-    and asks for a Turn on.
-    """
-    from kiro_crew import project_hooks_consent
-
-    return (
-        "ℹ Blocked: Kiro Crew can't read its record of your hook choices. "
-        f"Delete {project_hooks_consent.project_hooks_consent_path()} to start over. Each folder asks again, "
-        "and a folder you trusted in kiro-cli runs its hooks again."
-    )
-
-
-def _project_hooks_saved_text(agent: str, state_: str, path: str) -> str:
-    """The notice text for the state a successful click on a *state_* row leads to:
-    Turn on from ``off`` leads to ``on``; Turn off from ``on`` or ``kiro_cli`` to ``off``."""
-    after = (
-        PROJECT_HOOKS_NOTICE_ON if state_ == PROJECT_HOOKS_NOTICE_OFF else PROJECT_HOOKS_NOTICE_OFF
-    )
-    return _project_hooks_notice_text(agent, after, path)
 
 
 #: Each hook event in plain words, for the row's command list.
@@ -1120,7 +1066,12 @@ def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: An
                 continue
         elif not _session_notice_is_new(slot, text, folder) and notice_row_shown(slot, text):
             continue
-        append_and_surface(state, slot, "notice", text, "msg msg-info")
+        # A refused tool stays in view: the page folds a turn's untagged rows.
+        refused = name == "withheld_credentials_notice" and (
+            getattr(client, "withheld_notice_names_refusal", False) is True
+        )
+        meta = {"kind": TOOLS_WITHHELD_NOTICE_KIND} if refused else None
+        append_and_surface(state, slot, "notice", text, "msg msg-info", meta=meta)
 
 
 async def _notice_seed_declined(state: "DashboardState", slot: "_ChatSlot", client: Any) -> None:
@@ -1607,40 +1558,43 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
         # subtract continuations already sitting in the queue from an earlier
         # multi-reason event: they will run and add depth, and ignoring them
         # lets each event recompute room from depth alone and overshoot.
-        _pending = sum(
-            1
+        _pending = [
+            _it["content"]
             for _it in slot._queue
             if is_synthetic_recovery_item(_it)
             and _it["content"].startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)
-        )
+        ]
+        # A hook that asks again before its instruction ran has asked once.
+        _asked = [f"{HOOK_CONTINUATION_RECOVERY_PREFIX}\n{_r}" for _r in _hook_reasons]
+        _hook_nudges = [_nudge for _nudge in _asked if _nudge not in _pending]
         _room = (
-            len(_hook_reasons)
+            len(_hook_nudges)
             if not _nudge_cap
-            else max(0, _nudge_cap - slot._hook_continuation_depth - _pending)
+            else max(0, _nudge_cap - slot._hook_continuation_depth - len(_pending))
         )
-        # A provider-budget recovery may already be queued at the head. It
-        # finishes the interrupted answer before Stop-hook instructions.
+        # A provider-budget or no-reply recovery may already be queued at the head. It
+        # finishes the interrupted answer before Stop-hook instructions, and an
+        # instruction asked for again keeps its place ahead of the new ones.
         _hook_insert_index = 0
+        _no_reply_id = replays_of(slot).entry_id(ReplayFamily.NO_REPLY)
         for _index, _item in enumerate(slot._queue):
-            if has_recovery_provenance(_item, RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT):
+            if (
+                _item["id"] == _no_reply_id
+                or has_recovery_provenance(_item, RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT)
+                or (is_synthetic_recovery_item(_item) and _item["content"] in _asked)
+            ):
                 _hook_insert_index = _index + 1
-                break
         # queue_insert at one fixed position prepends, so insert in reverse to
         # keep several hooks' instructions in firing order.
-        for _reason in reversed(_hook_reasons[:_room]):
-            _queue_recovery(
-                turn,
-                _hook_insert_index,
-                f"{HOOK_CONTINUATION_RECOVERY_PREFIX}\n{_reason}",
-                kind=SYNTHETIC_RECOVERY_KIND,
-            )
-        if _hook_reasons and _room < len(_hook_reasons):
+        for _nudge in reversed(_hook_nudges[:_room]):
+            _queue_recovery(turn, _hook_insert_index, _nudge, kind=SYNTHETIC_RECOVERY_KIND)
+        if _room < len(_hook_nudges):
             # The run reached the cap: some (or all) reasons were refused.
             # Surface an inject row (renders as a halt card carrying the
             # reached depth) but dispatch nothing for the excess. This is the
             # backstop against a buggy always-block hook looping an
             # unattended session. `0` disables the cap entirely.
-            _dropped = len(_hook_reasons) - _room
+            _dropped = len(_hook_nudges) - _room
             slot.append(
                 "inject",
                 f"{HOOK_HALTED_RECOVERY_PREFIX} #{slot._hook_continuation_depth}\n"

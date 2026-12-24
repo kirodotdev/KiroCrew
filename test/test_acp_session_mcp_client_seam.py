@@ -1586,7 +1586,7 @@ class TestClientSeam:
         def _unresolvable():
             raise RuntimeError("roots could not be canonicalised")
 
-        monkeypatch.setattr(client_mod, "sandbox_credential_targets", _unresolvable)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", _unresolvable)
         side = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE, side_read_only=True)
         with pytest.raises(client_mod.AcpError, match="could not be built"):
             await side._prepare_claude_side_read_denies()

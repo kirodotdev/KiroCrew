@@ -445,6 +445,7 @@ from conftest_resets_channel_host import (  # noqa: E402,F401 -- bound for pytes
 )
 from conftest_resets_channel_settings import _forget_channel_settings_build  # noqa: E402,F401
 from conftest_resets_chat_slot_crew_log import _fresh_chat_slot_crew_log_budgets  # noqa: E402,F401
+from conftest_resets_claude_program import _forget_found_claude  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
     _fresh_command_line_unread_warnings,
 )
@@ -861,9 +862,49 @@ def _cold_sessionless_log_window(_floor_monkeypatch):
     if module is not None:
         _floor_monkeypatch.setattr(module, "_SESSIONLESS_COUNTS", Counter())
         _floor_monkeypatch.setattr(module, "_sessionless_log_last", {})
-        _floor_monkeypatch.setattr(module, "_SESSIONLESS_UNCHECKED", Counter())
-        _floor_monkeypatch.setattr(module, "_sessionless_unchecked_last", {})
-        _floor_monkeypatch.setattr(module, "_log_lookups_in_flight", 0)
+
+
+@per_test_guard
+def _connectionless_internal_calls_are_the_hosts(_floor_monkeypatch):
+    """Place an internal call built without a connection on the host, as this process is.
+
+    The gateway refuses a session-less internal call whose peer process it cannot
+    identify. A mocked request has no transport, so there is no peer to identify. A
+    request with a real transport keeps the real answer. Patched only when the module
+    is already imported.
+    """
+    import asyncio
+
+    module = sys.modules.get("kiro_crew.dashboard.token_auth_sessionless")
+    if module is None or not hasattr(module, "_caller_placement"):
+        return
+    placement = module._caller_placement
+
+    def _placement(request):
+        answer = placement(request)
+        if answer is None and not isinstance(
+            getattr(request, "transport", None), asyncio.BaseTransport
+        ):
+            return True
+        return answer
+
+    _floor_monkeypatch.setattr(module, "_caller_placement", _placement)
+
+
+@per_test_guard
+def _empty_spawned_child_attribution(_floor_monkeypatch):
+    """Give each test an empty record of spawned backend children.
+
+    A fake child one test spawned (whose ``poll()`` never reports an exit) must not
+    be attributed in a later test. Patched only when the module is already imported.
+    """
+    import weakref
+
+    module = sys.modules.get("kiro_crew.apps.backend_runtime.ports")
+    if module is not None and hasattr(module, "_spawned_children"):
+        _floor_monkeypatch.setattr(module, "_spawned_children", weakref.WeakKeyDictionary())
+        _floor_monkeypatch.setattr(module, "_spawned_sessions", {})
+        _floor_monkeypatch.setattr(module, "_spawned_job_roots", {})
 
 
 @per_test_guard

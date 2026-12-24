@@ -31,7 +31,7 @@ from kiro_crew.cron_service.schedule import (
     job_zone_name,
     never_fires,
 )
-from kiro_crew.loopback_http import loopback_urlopen
+from kiro_crew.loopback_http import gateway_socket_kwargs, loopback_urlopen
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.port_resolution import resolve_serving_port
 
@@ -239,6 +239,7 @@ def _fetch_history_stats(
         return {}, "no gateway credential on this host, so run history cannot be read"
 
     headers = {**(identity_headers or {}), "X-Internal-Secret": secret}
+    over = {} if identity_headers else gateway_socket_kwargs(port)
     stats: dict[str, dict[str, Any]] = {}
     refused: list[str] = []
     started = time.time()
@@ -248,7 +249,7 @@ def _fetch_history_stats(
         url = f"http://127.0.0.1:{port}/api/crons/{jid}/history?limit={_JSON_HISTORY_LIMIT}"
         req = urllib.request.Request(url, method="GET", headers=headers)
         try:
-            with loopback_urlopen(req, timeout=_JSON_HISTORY_TIMEOUT_SECS) as resp:
+            with loopback_urlopen(req, timeout=_JSON_HISTORY_TIMEOUT_SECS, **over) as resp:
                 body = json.loads(resp.read())
         except urllib.error.HTTPError as exc:
             # The gateway answered for THIS job (a one-shot job that removed itself

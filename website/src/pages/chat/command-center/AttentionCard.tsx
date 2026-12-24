@@ -10,7 +10,7 @@ import { restoreToComposer } from '../../../utils/composerRestore'
 import { sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import { memberThreadTitle } from '../../../lib/memberThreadTitle'
 import type { OpenMateSessionsState } from '../../../lib/crewMode'
-import { answerFailureKey, answerRejectionReason, answerRestoredCommandCenterNotice, answersAsText, questionName } from '../../../utils/questionAnswers'
+import { answerFailureKey, answerRejectionReason, answerRestoredCommandCenterNotice, answersAsText, questionName, type DraftAnswers } from '../../../utils/questionAnswers'
 import { sendTurn } from '../../../chat-core/transport/sendTurn'
 import { announceSentIn } from '../../../hooks/useTranscriptAnnouncement'
 import { slotBusySteer } from '../../../components/chat-input/busySend'
@@ -141,7 +141,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
   item: AttentionItem
   title: string
   context?: string
-  onDraftChange?: (answers: Record<string, string>) => void
+  onDraftChange?: (answers: DraftAnswers) => void
   /** How to leave for this item's session, when the HOST must be asked first.
    *  Open session sits in this card's own header, one line above the composer
    *  holding the unsent answer, so it is the likeliest way to lose one -- and a

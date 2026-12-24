@@ -246,6 +246,8 @@ jobs:
               - 'website/electron/runtime/update/**'
               # Loaded by both update lanes: the pre-swap stop's refusal code.
               - 'website/electron/gateway-stop.js'
+              # gateway-stop.js loads it to ask over the gateway's unix socket.
+              - 'website/electron/gateway-socket.js'
               # Loaded by the feed lane: a Restart now is a relaunch, not a Quit.
               - 'website/electron/relaunch-intent.js'
               # gateway-stop.js loads it to pick the shutdown secret.
@@ -3333,10 +3335,10 @@ jobs:
   # The leaf-test path (LEAF_REPEAT loop) already repeats changed test files
   # on leaf PRs (test-only, modify-only diffs).  This job closes the gap for
   # non-leaf PRs -- where source changes land alongside new or modified test
-  # files -- by running those test files LEAF_REPEAT times on both hosted
-  # platforms.  GitHub-hosted runners only: the CodeBuild fleet is saturated
-  # by the eight-shard backend-test matrix.  Each leg's hosted runner is its
-  # own platform's larger-runner group rather than the enterprise-shared
+  # files -- by running those test files LEAF_REPEAT times on Linux and on
+  # Windows.  Each leg takes the CodeBuild fleet when `changes` admitted the
+  # run and the pull request changes fewer than 100 files.  Otherwise it takes
+  # its own platform's larger-runner group rather than the enterprise-shared
   # standard pool; a fork cannot reach an organization group and stays
   # standard.
   new-test-stability:
@@ -3348,10 +3350,16 @@ jobs:
       && needs.lint-gate.result == 'success'
       && needs.changes.outputs.leaf_tests != 'true' }}
     # Keep matrix.os stable: the check name uses it, and each leg's
-    # pytest_timeout is keyed to it. Resolve the destination per leg instead,
-    # each leg on its own platform's larger-runner group by LABEL, hosted in a
-    # fork that cannot reach an organization group.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest') || matrix.os == 'windows-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' || 'windows-latest') || matrix.os }}
+    # pytest_timeout is keyed to it. Resolve the destination per leg instead:
+    # the fleet, then each leg's own platform's larger-runner group by LABEL,
+    # hosted in a fork that cannot reach an organization group.
+    #
+    # The file bound is the fleet's own cap. A CodeBuild project ends every build
+    # at its 60-minute timeout, whatever `timeout-minutes` says, and this job's
+    # length follows the pull request's test files: about 400 of them need about
+    # 96 minutes on Windows (below). At that rate fewer than 100 changed files
+    # need under 25; a larger pull request keeps the group and its longer limit.
+    runs-on: ${{ github.event.pull_request.changed_files < 100 && (matrix.os == 'ubuntu-latest' && startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || matrix.os == 'windows-latest' && startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && format('codebuild-kirocrew-gha-windows-{0}-{1} instance-size:large', github.run_id, github.run_attempt)) || matrix.os == 'ubuntu-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest') || matrix.os == 'windows-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' || 'windows-latest') || matrix.os }}
     # The job runs three passes. On a PR modifying about 400 test files one
     # Windows pass took about 32 minutes (about 18 of them collecting), and one
     # Ubuntu pass on a slow runner took 22-24 minutes (about 15 of them
@@ -3371,6 +3379,11 @@ jobs:
     env:
       KIROCREW_TMP_RESIDUE_STRICT: "1"
       LEAF_REPEAT: "3"
+    # Linux tests run unprivileged through ci-shell, as in backend-test. The
+    # steps before the hand-over name bash themselves.
+    defaults:
+      run:
+        shell: ${{ matrix.os == 'ubuntu-latest' && '/usr/local/bin/ci-shell {0}' || 'bash' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3382,6 +3395,10 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
+      - uses: ./.github/actions/setup-windows-tests
+        if: runner.os == 'Windows'
+
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -3394,7 +3411,13 @@ jobs:
             setup.cfg
 
       - name: Install dependencies
+        shell: bash
         run: uv pip install --system -e ".[voice,desktop]" --group dev
+
+      - name: Verify Windows test prerequisites
+        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+        shell: bash
+        run: python .github/actions/setup-windows-tests/probe.py
 
       - name: Select test files to repeat
         id: scope
@@ -3420,12 +3443,16 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # After the scope step, which reads git and writes GITHUB_OUTPUT as the
+      # runner's own user.
+      - uses: ./.github/actions/run-as-runner
+        if: runner.os == 'Linux' && steps.scope.outputs.skip != 'true'
+
       - name: Run test files ${{ env.LEAF_REPEAT }}x (stability check)
         if: steps.scope.outputs.skip != 'true'
         env:
           PYTHONPATH: ${{ github.workspace }}
           TARGETS_FILE: ${{ runner.temp }}/stability-targets.txt
-        shell: bash
         run: |
           set -euo pipefail
           echo "::remove-matcher owner=python::"
@@ -6282,19 +6309,21 @@ jobs:
   # stay under the 120 s per-test timeout on a loaded CodeBuild shard.
   # This job runs the one real-subprocess test
   # (TestBuildChildEnvironment.test_build_and_verify_a_real_shadow_venv)
-  # on a plain ubuntu-latest runner -- no file-sharding, no shard contention --
+  # on a runner of its own -- no file-sharding, no shard contention --
   # behind KIROCREW_REAL_VENV_TESTS=1, with a 300 s per-test cap that is safely
-  # above the 120 s venv-create timeout even on a slow runner.
+  # above the 120 s venv-create timeout even on a slow runner. The runner is the
+  # default Linux fleet when `changes` admitted the run, else ubuntu-latest.
   wheel-engine-real-venv:
     name: Wheel Engine (real venv build)
     needs: [changes, await-fast-gate, lint-gate]
     if: ${{ !cancelled() && needs.lint-gate.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ startsWith(needs.changes.outputs.linux_runner, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -6306,7 +6335,11 @@ jobs:
             setup.cfg
       - name: Install dependencies
         run: uv pip install --system -e ".[voice,desktop]" --group dev
+      # The test starts the venv's Python in a child with LD_LIBRARY_PATH
+      # dropped; this action registers the tool cache's libpython for it.
+      - uses: ./.github/actions/run-as-runner
       - name: Run real venv build test
+        shell: /usr/local/bin/ci-shell {0}
         run: |
           echo "::remove-matcher owner=python::"
           python -m pytest -v -n0 --no-cov --timeout=300 -m real_venv \
