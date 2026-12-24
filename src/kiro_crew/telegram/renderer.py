@@ -170,7 +170,10 @@ def _telegram_shown_reading(text: str) -> str:
     text whose shown form it changes is answered with that shown form, redacted and
     settled as the shared helper settles every sink.
     """
-    if "`" not in text:
+    # Text with no backtick and no redaction tag has no pairing for the HTML pass to get
+    # wrong. Text a pass has already redacted is rendered again, because its markup can
+    # pair differently now that the redacted part is plain text.
+    if "`" not in text and "[REDACTED" not in text:
         return text
     shown = html.unescape(re.sub(r"<[^>]+>", "", _md_to_telegram_html(text)))
     return text if _default_redactor(shown) == shown else shown

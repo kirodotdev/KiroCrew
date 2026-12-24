@@ -7,14 +7,12 @@ import re
 
 import pytest
 
-from kiro_crew.messaging.display_safety import settled_display_form
 from kiro_crew.telegram.renderer import (
     _default_redactor,
     _md_to_telegram_html,
     _strip_md,
-    _telegram_shown_reading,
+    md_to_telegram_html_safe,
 )
-from kiro_crew.telegram.renderer_display import _display_safe
 from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
 
@@ -35,11 +33,8 @@ def test_multi_line_fence_is_still_a_pre_block() -> None:
 
 
 def _on_screen(source: str) -> str:
-    """What Telegram shows for *source* after display redaction and the HTML pass."""
-    safe = settled_display_form(
-        _display_safe(source), _default_redactor, reading=_telegram_shown_reading
-    )
-    shown = _md_to_telegram_html(safe)
+    """What Telegram shows for *source* on the real seal path (screen, settle, HTML)."""
+    shown = md_to_telegram_html_safe(source)
     return html.unescape(re.sub(r"<[^>]+>", "", shown))
 
 
@@ -171,7 +166,7 @@ def test_the_settling_bound_redacts_again_after_it_strips_markup(monkeypatch) ->
     a = github_classic()
     key = f"M{synth(24)}.{synth(6)}.{synth(27)}"
     fires = f"```\nx`y``` `{a[:12]}```{a[12:16]}```{a[16:20]}`{a[20:]}"
-    source = f"{fires}\nother {key[:10]}({key[10:]}"
+    source = f"{fires}\nother {key[:10]}[{key[10:]}"
     assert _default_redactor(source) == source
     assert key not in _on_screen(source)
 
@@ -181,3 +176,25 @@ def test_a_span_that_holds_a_multi_line_fence_shows_its_source_not_a_placeholder
     out = _md_to_telegram_html(source)
     assert "\x00" not in out
     assert html.unescape(out) == source
+
+
+def test_a_backtick_free_redacted_shown_form_is_not_joined_by_the_second_render() -> None:
+    s = github_classic()
+    first = f"[x](https://example.com/**) ** {s[:12]}`**`{s[12:]}"
+    second = f"``````\nx\n``````\n`{s[:12]}```{s[12:16]}```{s[16:20]}`{s[20:]}"
+    source = f"{first}\n{second}"
+    assert _default_redactor(source) == source
+    assert s not in _on_screen(source)
+
+
+def test_both_seal_paths_settle_the_two_line_source() -> None:
+    from kiro_crew.telegram.renderer import TelegramRenderer
+
+    s = github_classic()
+    first = f"[x](https://example.com/**) ** {s[:12]}`**`{s[12:]}"
+    second = f"```\nx`y``` `{s[:12]}```{s[12:16]}```{s[16:20]}`{s[20:]}"
+    source = f"{first}\n{second}"
+    renderer = object.__new__(TelegramRenderer)
+    renderer._sent_tail = ""
+    sealed = renderer._seam_safe(source)
+    assert s not in html.unescape(re.sub(r"<[^>]+>", "", _md_to_telegram_html(sealed)))
