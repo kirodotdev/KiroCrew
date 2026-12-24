@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import os
+import stat
 import traceback
 from datetime import datetime
 from fnmatch import fnmatch, fnmatchcase
@@ -388,6 +389,25 @@ def estimate_scan_cost(discovered: list[tuple[str, float]], *,
             "llm_calls": chunks + len(ordered)}
 
 
+def _note_returned(not_found: Collection[str], unlisted: set[str],
+                   unlisted_real: set[str]) -> None:
+    """Add each path in *not_found* that exists again to the walk's unseen sets."""
+    for path in not_found:
+        if os.path.exists(path):
+            unlisted.add(path)
+            unlisted_real.add(
+                os.path.normcase(strip_extended_length_prefix(os.path.realpath(path))))
+
+
+def _dir_identity(path: str) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of the directory at *path*, or ``None`` if it is not one."""
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino) if stat.S_ISDIR(st.st_mode) else None
+
+
 class FolderWatcher:
     """Recursively scans a directory source, tracks file state, triggers ingestion."""
 
@@ -483,7 +503,8 @@ class FolderWatcher:
 
         # A knowledge folder can sit on a slow or network mount, so even this
         # existence check runs in a worker thread.
-        if not await asyncio.to_thread(Path(uri).is_dir):
+        root_identity = await asyncio.to_thread(_dir_identity, uri)
+        if root_identity is None:
             logger.warning("Folder source %s path missing: %r", source_id, uri)
             return {"error": f"Directory not found: {uri}"}
 
@@ -508,10 +529,29 @@ class FolderWatcher:
         pattern_ignored: set[str] = set()
         unlisted: set[str] = set()
         unseen_real: set[str] = set()
+        not_found: set[str] = set()
         discovered = await asyncio.to_thread(
             self._walk, uri, screened_out=screened, tracked=set(existing),
             pattern_ignored=pattern_ignored, unlisted=unlisted,
-            unlisted_real=unseen_real, **filters)
+            unlisted_real=unseen_real, not_found=not_found, **filters)
+        # A root that vanished during the walk (a drive unplugged, a share
+        # dropped, the folder renamed) reads as not found for every directory
+        # still to be listed, which the walk takes as gone. Checked again here,
+        # the scan ends as one that starts without its root does, and keeps
+        # every row and item. The identity is compared, not only the existence:
+        # an unmount leaves the empty mount-point directory behind at the same
+        # path. shortcut: a nested volume that vanishes while the root stays is
+        # not covered; re-list the parent of each not-found directory if that
+        # case is reported.
+        if await asyncio.to_thread(_dir_identity, uri) != root_identity:
+            logger.warning("Folder source %s path vanished during the scan: %r", source_id, uri)
+            return {"error": f"Directory not found: {uri}"}
+        # A path the walk found missing that is there now (its root moved away
+        # and back mid-walk) was not deleted: it counts as unseen, as an
+        # unlistable one does. ``exists`` follows links, so a symlink whose
+        # target is gone is still removed.
+        if not_found:
+            await asyncio.to_thread(_note_returned, not_found, unlisted, unseen_real)
 
         # Capture all discovered paths before cap (for accurate deletion detection)
         all_discovered_paths = {fp for fp, _ in discovered}
@@ -878,7 +918,8 @@ class FolderWatcher:
               tracked: Collection[str] = (),
               pattern_ignored: set[str] | None = None,
               unlisted: set[str] | None = None,
-              unlisted_real: set[str] | None = None) -> list[tuple[str, float]]:
+              unlisted_real: set[str] | None = None,
+              not_found: set[str] | None = None) -> list[tuple[str, float]]:
         """Walk directory, return [(file_path, mtime)] for supported files.
 
         ``unlisted``, when given, receives each directory the walk could not list
@@ -887,6 +928,12 @@ class FolderWatcher:
         ``unlisted_real``, when given, receives the same paths resolved,
         normcased and without Windows' extended-length prefix, the form an
         include record names its targets in.
+
+        ``not_found``, when given, receives each directory below *root* whose
+        listing and each file whose ``stat`` answered not found. The walk takes
+        those as gone; the caller checks them again before deleting, because a
+        root moved away and back mid-walk answers not found for a file that is
+        still there.
 
         ``screened_out``, when given, receives the resolved path each returned
         file was screened under (``is_sensitive_path``, ``confine_to_root``).
@@ -938,8 +985,16 @@ class FolderWatcher:
         def _unlistable(err: OSError) -> None:
             # A directory that vanished after its parent was listed is gone, not
             # unseen; only a listing that failed for another reason keeps its files.
-            if err.filename and not isinstance(err, (FileNotFoundError, NotADirectoryError)):
-                _note_unseen(os.fspath(err.filename))
+            # The root has no listed parent: a root that fails to list, for any
+            # reason, leaves every file unseen, even if it is back by the time
+            # the scan checks the root again.
+            if not err.filename:
+                return
+            failed = os.fspath(err.filename)
+            if failed == root or not isinstance(err, (FileNotFoundError, NotADirectoryError)):
+                _note_unseen(failed)
+            elif not_found is not None:
+                not_found.add(failed)
 
         for dirpath, dirnames, filenames in os.walk(root, onerror=_unlistable):
             rel_dir = os.path.relpath(dirpath, root)
@@ -1002,6 +1057,8 @@ class FolderWatcher:
                 except (FileNotFoundError, NotADirectoryError):
                     # Deleted since the listing, or a symlink whose target (or a
                     # directory on its path) is gone.
+                    if not_found is not None:
+                        not_found.add(full_path)
                     continue
                 except OSError:
                     _note_unseen(full_path)

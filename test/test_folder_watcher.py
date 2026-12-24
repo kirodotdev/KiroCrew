@@ -1116,7 +1116,14 @@ class TestAsyncToThread:
             vault.mkdir()
         fw = FolderWatcher(store, pipeline)
         source_id = store.add_source("test", "local_folder", str(vault))
-        calls = self._record_path_calls(monkeypatch, "is_dir")
+        calls: list[tuple[str, int]] = []
+        original = folder_watcher._dir_identity
+
+        def recording(path):
+            calls.append((str(path), threading.get_ident()))
+            return original(path)
+
+        monkeypatch.setattr(folder_watcher, "_dir_identity", recording)
 
         stats = await fw.scan_source(
             {"id": source_id, "uri": str(vault), "source_type": "local_folder",
@@ -1126,7 +1133,7 @@ class TestAsyncToThread:
         threads = [t for p, t in calls if p == str(vault)]
         assert threads, "the source dir was never checked; the test is vacuous"
         assert threading.get_ident() not in threads, (
-            "the source dir's is_dir() ran on the event-loop thread")
+            "the source dir's existence check ran on the event-loop thread")
 
     @pytest.mark.asyncio
     async def test_ingest_time_path_recheck_runs_off_the_event_loop(
