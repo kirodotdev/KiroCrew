@@ -365,7 +365,7 @@ def _queue_recovery(
     # even on a turn whose channel-origin flag a restart removed.
     stamp_source_channels(slot, _recovery_qid, getattr(turn, "_directive_source_channels", ()))
     # And a retry of the creator's send is still the creator's.
-    stamp_live_sender(slot, _recovery_qid, turn._live_sender_key)
+    stamp_live_sender(slot, _recovery_qid, turn._vouched_sender)
     if _restamp:
         for _entry in slot._queue:
             if _entry.get("id") == _recovery_qid:
