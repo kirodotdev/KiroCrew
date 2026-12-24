@@ -7416,10 +7416,25 @@ approver, a channel turn outside `interactive` mode or whose user gets no
 buttons), `classifier_only` (the side chat's
 `READ_ONLY`), `defer_reads_to_approver` (heartbeat), `REJECT_ALL` and the deny rows
 that consult `_command_is_read_only` give the verdicts they gave before.
-Residuals: a share named through an expansion (`%VAR%`, `$env:X`, `$var`) or
-through a device-namespace name a driver links to a redirector is not followed; an approved card still opens the share; and the OS controls (blocking
-outbound TCP 445, the *Network security: Restrict NTLM: Outgoing NTLM traffic to
-remote servers* policy with an exception list) are what cover every program. Off
+What asks is a share written out in the call. Two known limits let a read reach
+another machine with no card, so Windows may send the user's sign-in to it: a
+command that builds the share path from a variable (`%VAR%`, `$env:X`, `$var`),
+since the test reads the text as written and does not follow an expansion; and a
+path that names a host with no share (`\\host`, `//host/`, `\\?\UNC\host`), which
+is not a share under the rule above although a read that lists it signs in to the
+host. They are documented, not closed: following every expansion means
+emulating three shells and still misses text a command computes (see *A regex
+spelling-chase is a review smell* in `AGENTS.md`), and a card for either would be
+a new card, which only the owner adds
+([2026-12-22](../../decisions/2026-12-22-only-the-owner-adds-an-approval-card.md)).
+Other residuals: a share named through a device-namespace name a driver links to
+a redirector is not followed; and an approved card still opens the share. The OS
+controls sit outside Kiro Crew: the *Network security: Restrict NTLM: Outgoing
+NTLM traffic to remote servers* policy with an exception list limits which
+servers get an NTLM sign-in, not which shares open, and outbound TCP 445 and 139
+blocked with the WebClient service off stops SMB over TCP and WebDAV, not SMB
+over QUIC (UDP 443); the user's steps are under *Where the layers stop* in
+`src/kiro_crew/docs/security-model.md`. Off
 Windows `//x/y` is a local path and nothing changes. Pinned by
 `test_hooks_windows_share_read_card.py`.
 
