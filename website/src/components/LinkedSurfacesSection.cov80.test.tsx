@@ -666,13 +666,19 @@ describe('LinkedSurfacesSection', () => {
       await waitFor(() => expect(notifications(store)).toEqual([
         `error:${L('connect_failed', {
           label: 'zzq-slack-dm',
-          reason: L('conductor_target_not_owner_dm', { target: 'zzq-slack-dm' }),
+          reason: L('conductor_origin_no_unlink', {
+            label: 'zzq-origin-dm',
+            target: 'Slack · Direct Message',
+          }),
         })}`,
       ]))
       const rowError = await screen.findByTestId('linked-surfaces-error-discord')
       expect(rowError).toHaveTextContent(L('connect_failed', {
         label: 'zzq-slack-dm',
-        reason: L('conductor_target_not_owner_dm', { target: 'zzq-slack-dm' }),
+        reason: L('conductor_origin_no_unlink', {
+          label: 'zzq-origin-dm',
+          target: 'Slack · Direct Message',
+        }),
       }))
       expect(slotOf(store).slack_linked).toBeUndefined()
     })
@@ -704,7 +710,7 @@ describe('LinkedSurfacesSection', () => {
       await waitFor(() => expect(notifications(store)).toEqual([
         `error:${L('connect_failed', {
           label: 'zzq-target-label',
-          reason: L('conductor_already_mirrored', { label: 'zzq-target-label' }),
+          reason: L('conductor_mirror_use_owner_dm', { target: 'zzq-target-label' }),
         })}`,
       ]))
       expect(notifications(store)[0]).not.toContain('already lives on another surface')
@@ -729,19 +735,13 @@ describe('LinkedSurfacesSection', () => {
       await waitFor(() => expect(notifications(store)).toEqual([
         `error:${L('connect_failed', {
           label: 'zzq-target-label',
-          reason: L('conductor_origin_no_unlink', {
-            label: 'zzq-origin-tg',
-            target: 'zzq-target-label',
-          }),
+          reason: L('conductor_mirror_use_owner_dm', { target: 'zzq-target-label' }),
         })}`,
       ]))
       const rowError = await screen.findByTestId('linked-surfaces-error-telegram')
       expect(rowError).toHaveTextContent(L('connect_failed', {
         label: 'zzq-target-label',
-        reason: L('conductor_origin_no_unlink', {
-          label: 'zzq-origin-tg',
-          target: 'zzq-target-label',
-        }),
+        reason: L('conductor_mirror_use_owner_dm', { target: 'zzq-target-label' }),
       }))
     })
 

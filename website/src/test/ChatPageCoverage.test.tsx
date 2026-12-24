@@ -1277,7 +1277,7 @@ describe('ChatPage URL prompt hand-off', () => {
     await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.message).toBe(
       i18next.t('pages.chatPage.slack_link_conductor_target_not_owner_dm'),
     ))
-    expect(store.getState().chat.agentSwitchNotice?.message).toContain('does not need to be removed')
+    expect(store.getState().chat.agentSwitchNotice?.message).toContain('can stay')
     expect(store.getState().chat.agentSwitchNotice).toMatchObject({ error: true })
     expect(prefillWrites().at(-1)).toMatchObject({ slotKey: 'chat-9', prompt: 'look into this' })
   })

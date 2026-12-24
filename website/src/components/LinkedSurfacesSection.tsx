@@ -326,7 +326,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
   // would send the user to unlink something that is not connected.
   const conductorElsewhere = async (
     label: string,
-    ownerDmTarget: boolean,
+    targetKind: 'owner-dm' | 'slack-named' | 'mirror',
   ): Promise<{ reason: string; errorKey?: string }> => {
     let freshLinks: SessionLink[] = []
     try {
@@ -337,15 +337,44 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
     }
     const origin = freshLinks.find(link => link.direction === 'origin')
     const existing = freshLinks.find(link => link.channel === 'slack') ?? freshLinks[0]
-    if (!ownerDmTarget) {
-      // A named channel or an existing thread is not made eligible by
-      // removing another audience: only a new owner-DM anchor is. Say so
-      // instead of sending the user to sever a connection that works.
+    if (targetKind === 'mirror') {
+      // A non-Slack target is not proved to be the owner's DM here, so do not
+      // advise removing a working connection to reach it. A new dashboard
+      // Conductor chat is the safe route to the owner's Direct Message.
+      return {
+        reason: i18nT('components.linkedSurfacesSection.conductor_mirror_use_owner_dm', {
+          target: label,
+        }),
+        errorKey: origin?.channel ?? existing?.channel,
+      }
+    }
+    if (targetKind === 'slack-named') {
+      // A named channel is not made eligible by removing another audience:
+      // only a new owner-DM anchor is. Point at the Direct Message row rather
+      // than the channel that cannot be linked.
+      const ownerDm = 'Slack · Direct Message'
+      if (origin) {
+        return {
+          reason: i18nT('components.linkedSurfacesSection.conductor_origin_no_unlink', {
+            label: origin.label || channelBrandLabel(origin.channel),
+            target: ownerDm,
+          }),
+          errorKey: origin.channel,
+        }
+      }
+      if (existing) {
+        return {
+          reason: i18nT('components.linkedSurfacesSection.conductor_unlink_first', {
+            label: existing.label || channelBrandLabel(existing.channel),
+            target: ownerDm,
+          }),
+          errorKey: existing.channel,
+        }
+      }
       return {
         reason: i18nT('components.linkedSurfacesSection.conductor_target_not_owner_dm', {
           target: label,
         }),
-        errorKey: origin?.channel ?? existing?.channel,
       }
     }
     if (origin) {
@@ -435,7 +464,10 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       let reason = failure(e)
       let failureKey = offerKey(target)
       if (code === 'conductor_already_mirrored') {
-        const elsewhere = await conductorElsewhere(label, target.target_id === 'dm')
+        const elsewhere = await conductorElsewhere(
+          label,
+          target.target_id === 'dm' ? 'owner-dm' : 'slack-named',
+        )
         reason = elsewhere.reason
         // The refreshed row is keyed by channel. Keep the refusal on that row
         // when the refresh replaces this offer with the bound row.
@@ -472,7 +504,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       const conductorMirrored = e instanceof ApiError
         && parseErrorCode(e.body) === 'conductor_already_mirrored'
       if (conductorMirrored) {
-        void conductorElsewhere(target.label, true).then(({ reason, errorKey }) => failRow(
+        void conductorElsewhere(target.label, 'mirror').then(({ reason, errorKey }) => failRow(
           errorKey ?? offerKey(target),
           i18nT('components.linkedSurfacesSection.connect_failed', { label: target.label, reason }),
         ))
