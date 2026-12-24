@@ -320,6 +320,49 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
   // Optimistic updates go through `patchSlotLink`, which touches ONE channel's row
   // against whatever is in the store at dispatch time. Rebuilding the array from a
   // captured snapshot is what made two toggles unsafe together.
+  // A Conductor already on another surface cannot take a second audience. The
+  // blocking link may have committed after this menu rendered, so re-read the
+  // slots and name it only when the fresh row actually has it; a stale guess
+  // would send the user to unlink something that is not connected.
+  const conductorElsewhere = async (
+    label: string,
+  ): Promise<{ reason: string; slackBound: boolean }> => {
+    let freshLinks: SessionLink[] = []
+    try {
+      const rows = await dispatch(fetchSlots()).unwrap()
+      freshLinks = rows.find((row: ChatSlot) => row.key === slotKey)?.links ?? []
+    } catch {
+      // The localized fallback below still explains the refusal.
+    }
+    const origin = freshLinks.find(link => link.direction === 'origin')
+    if (origin) {
+      // A channel-born Conductor's own conversation is not a binding the user
+      // can sever, so no Unlink row exists for it. The only way to another
+      // surface is a new dashboard Conductor chat.
+      return {
+        reason: i18nT('components.linkedSurfacesSection.conductor_origin_no_unlink', {
+          label: origin.label || channelBrandLabel(origin.channel),
+          target: label,
+        }),
+        slackBound: false,
+      }
+    }
+    const existing = freshLinks.find(link => link.channel === 'slack') ?? freshLinks[0]
+    if (existing) {
+      return {
+        reason: i18nT('components.linkedSurfacesSection.conductor_unlink_first', {
+          label: existing.label || channelBrandLabel(existing.channel),
+          target: label,
+        }),
+        slackBound: existing.channel === 'slack',
+      }
+    }
+    return {
+      reason: i18nT('components.linkedSurfacesSection.conductor_already_mirrored', { label }),
+      slackBound: false,
+    }
+  }
+
   const setSlackDelivery = useMutation({
     mutationFn: (paused: boolean) => api.pauseSlack(slotKey, paused),
     onSuccess: (_r, paused) => dispatch(patchSlotLink({
@@ -378,43 +421,15 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       // blocking link may have committed after this menu rendered, so re-read
       // the slots and name it only when the fresh row actually has it; a stale
       // guess would send the user to unlink something that is not connected.
-      const elsewhere = code === 'conductor_already_mirrored'
       let reason = failure(e)
       let failureKey = offerKey(target)
-      if (elsewhere) {
-        let freshLinks: SessionLink[] = []
-        try {
-          const rows = await dispatch(fetchSlots()).unwrap()
-          freshLinks = rows.find((row: ChatSlot) => row.key === slotKey)?.links ?? []
-        } catch {
-          // The localized fallback below still explains the refusal.
-        }
-        const origin = freshLinks.find(link => link.direction === 'origin')
-        if (origin) {
-          // A channel-born Conductor's own conversation is not a binding the
-          // user can sever, so no Unlink row exists for it. The only way to a
-          // Slack DM is a new dashboard Conductor chat.
-          reason = i18nT('components.linkedSurfacesSection.conductor_origin_no_unlink', {
-            label: origin.label || channelBrandLabel(origin.channel),
-            target: label,
-          })
-        } else {
-          const existing = freshLinks.find(link => link.channel === 'slack') ?? freshLinks[0]
-          if (existing) {
-            reason = i18nT('components.linkedSurfacesSection.conductor_unlink_first', {
-              label: existing.label || channelBrandLabel(existing.channel),
-              target: label,
-            })
-            // The refresh can replace this offer with the bound Slack row.
-            // Its inline error reads only the `slack` key, so keep the refusal
-            // visible there instead of leaving it on the vanished offer.
-            if (existing.channel === 'slack') failureKey = 'slack'
-          } else {
-            reason = i18nT('components.linkedSurfacesSection.conductor_already_mirrored', {
-              label,
-            })
-          }
-        }
+      if (code === 'conductor_already_mirrored') {
+        const elsewhere = await conductorElsewhere(label)
+        reason = elsewhere.reason
+        // The refresh can replace this offer with the bound Slack row. Its
+        // inline error reads only the `slack` key, so keep the refusal visible
+        // there instead of leaving it on the vanished offer.
+        if (elsewhere.slackBound) failureKey = 'slack'
       }
       if (conductorUnattended) {
         reason = i18nT('components.linkedSurfacesSection.conductor_unattended', { label })
@@ -446,13 +461,17 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
         && parseErrorCode(e.body) === 'conversation_occupied'
       const conductorMirrored = e instanceof ApiError
         && parseErrorCode(e.body) === 'conductor_already_mirrored'
+      if (conductorMirrored) {
+        void conductorElsewhere(target.label).then(({ reason }) => failRow(
+          offerKey(target),
+          i18nT('components.linkedSurfacesSection.connect_failed', { label: target.label, reason }),
+        ))
+        return
+      }
       failRow(offerKey(target), occupied
         ? i18nT('components.linkedSurfacesSection.held_elsewhere', { label: target.label })
         : i18nT('components.linkedSurfacesSection.connect_failed', {
-          label: target.label,
-          reason: conductorMirrored
-            ? i18nT('components.linkedSurfacesSection.conductor_already_mirrored', { label: target.label })
-            : failure(e),
+          label: target.label, reason: failure(e),
         }))
     },
   })

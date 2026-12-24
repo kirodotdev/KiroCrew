@@ -696,6 +696,7 @@ describe('LinkedSurfacesSection', () => {
         })),
       )
       channelTargets.mockResolvedValue([target()] as never)
+      chatSlots.mockRejectedValue(new Error('offline'))
       const { store } = mount()
       fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-target-label' })))
       await waitFor(() => expect(notifications(store)).toEqual([
@@ -705,6 +706,33 @@ describe('LinkedSurfacesSection', () => {
         })}`,
       ]))
       expect(notifications(store)[0]).not.toContain('already lives on another surface')
+    })
+
+    it('a channel-born Conductor refused a mirror connect is told to start a new chat, not to unlink', async () => {
+      linkMirror.mockRejectedValue(
+        new ApiError(409, 'conflict', JSON.stringify({
+          code: 'conductor_already_mirrored',
+          error: 'already linked',
+        })),
+      )
+      channelTargets.mockResolvedValue([target()] as never)
+      chatSlots.mockResolvedValue([{
+        key: SLOT,
+        links: [link({ channel: 'telegram', direction: 'origin', label: 'zzq-origin-tg' })],
+      }] as never)
+      const { store } = mount({
+        links: [link({ channel: 'telegram', direction: 'origin', label: 'zzq-origin-tg' })],
+      })
+      fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-target-label' })))
+      await waitFor(() => expect(notifications(store)).toEqual([
+        `error:${L('connect_failed', {
+          label: 'zzq-target-label',
+          reason: L('conductor_origin_no_unlink', {
+            label: 'zzq-origin-tg',
+            target: 'zzq-target-label',
+          }),
+        })}`,
+      ]))
     })
 
     it('a 409 with a different code stays an ordinary connect failure', async () => {
