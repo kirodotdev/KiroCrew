@@ -175,7 +175,8 @@ class TestDoctorFlagsSpecPins:
         assert problems is not None, "the check must have run"
         assert sorted(name for name, _pin, _fix in problems) == ["global-reviewer", "proj-reviewer"]
 
-    def test_unreadable_specs_report_unchecked_not_clean(self, tmp_path):
+    @pytest.mark.parametrize("backend", ["", "kas", "claude", "codex"])
+    def test_unreadable_specs_report_unchecked_not_clean(self, tmp_path, backend):
         """A diagnostic must not print green for a check it never performed."""
         from kiro_crew import cli_doctor
 
@@ -183,7 +184,7 @@ class TestDoctorFlagsSpecPins:
         agents_dir.mkdir()
         (agents_dir / "broken.json").write_text("{not json", encoding="utf-8")
 
-        result = cli_doctor._agent_spec_model_problems(agents_dir=agents_dir)
+        result = cli_doctor._agent_spec_model_problems(agents_dir=agents_dir, backend=backend)
 
         assert result is None, "an unrunnable check must be distinguishable from a clean one"
 
