@@ -906,11 +906,12 @@ refusal as best-effort work, so after the first refusal every later acquire in t
 same rebuild refuses at once (`one_spec_lock_wait`). A stuck holder therefore
 delays boot by one ceiling rather than one per site.
 
-Unlike the Windows branch, POSIX keeps polling on the event-loop thread instead
-of degrading to a single shot. A spin-sleep on the loop is bad, but refusing a
-contended on-loop acquire outright would deny callers that legitimately take the
-lock on the loop (`bridges._mcp_lock` during app enable). Bounding the wait does
-not change which caller wins it.
+That polling happens only off the event-loop thread. On the loop, POSIX does
+what Windows does: it makes one non-blocking attempt and refuses at once when the
+lock is held, because a poll-sleep there would freeze chat and heartbeat. Off the
+loop the two branches differ only in the poll interval: Windows polls every
+`_LOCK_POLL_SECS` (10ms), and POSIX backs off from 10ms to `_LOCK_POLL_MAX_SECS`
+(250ms). Bounding the wait does not change which caller wins it.
 
 Failing closed is what makes the failure *reportable*: the gateway boot path logs
 an install failure at ERROR, prints the repair command and verifies what landed
