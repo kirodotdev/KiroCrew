@@ -3269,7 +3269,8 @@
       "type_to_filter": "Zum Filtern tippen…",
       "earlier_conversation_show": "Neu anfangen um {{time}} · Frühere Nachrichten zeigen ({{count}})",
       "earlier_conversation_hide": "Neu anfangen um {{time}} · Frühere Nachrichten ausblenden (nicht mehr erinnert)",
-      "preparing_catch_up": "Zusammenfassung wird vorbereitet…"
+      "preparing_catch_up": "Zusammenfassung wird vorbereitet…",
+      "read_only_kept_answer": "Nicht gesendeter Entwurf im Chat von {{name}}"
     },
     "cliPanel": {
       "copied": "Kopiert",
@@ -21791,7 +21792,19 @@
       "system_created": "{{by}} hat #{{channel}} erstellt",
       "system_added": "{{by}} hat {{member}} zu #{{channel}} hinzugefügt",
       "system_removed": "{{by}} hat {{member}} aus #{{channel}} entfernt",
-      "add_reaction": "Reagieren"
+      "add_reaction": "Reagieren",
+      "working_transcript": "Arbeitsprotokoll",
+      "back_to_messages": "Zurück zu den Nachrichten",
+      "unread_count_one": "{{count}} ungelesene Nachricht",
+      "unread_count_other": "{{count}} ungelesene Nachrichten",
+      "retry": "Erneut versuchen",
+      "needs_answer": "{{name}} antworten",
+      "home_open_failed": "Die Nachrichten von {{name}} ließen sich nicht öffnen. Stattdessen siehst du das Arbeitsprotokoll.",
+      "stop": "Stoppen",
+      "unanswered_here": "{{name}} hat hier nicht geantwortet.",
+      "unanswered_transcript": "Sieh im Arbeitsprotokoll nach.",
+      "home_ready": "Die Nachrichten von {{name}} sind bereit.",
+      "open_home": "Öffnen"
     },
     "automationsPage": {
       "group_time": "Zeit",

@@ -3269,7 +3269,8 @@
       "type_to_filter": "फ़िल्टर करने के लिए टाइप करें…",
       "earlier_conversation_show": "{{time}} पर नई शुरुआत · पिछले मैसेज दिखाओ ({{count}})",
       "earlier_conversation_hide": "{{time}} पर नई शुरुआत · पिछले मैसेज छिपाओ (अब याद नहीं)",
-      "preparing_catch_up": "तुम्हारे लिए सार तैयार हो रहा है…"
+      "preparing_catch_up": "तुम्हारे लिए सार तैयार हो रहा है…",
+      "read_only_kept_answer": "{{name}} की चैट में न भेजा गया ड्राफ़्ट"
     },
     "cliPanel": {
       "copied": "कॉपी हो गया",
@@ -21791,7 +21792,19 @@
       "system_created": "{{by}} ने #{{channel}} बनाया",
       "system_added": "{{by}} ने {{member}} को #{{channel}} में जोड़ा",
       "system_removed": "{{by}} ने {{member}} को #{{channel}} से हटाया",
-      "add_reaction": "प्रतिक्रिया दो"
+      "add_reaction": "प्रतिक्रिया दो",
+      "working_transcript": "कार्य लॉग",
+      "back_to_messages": "संदेशों पर वापस जाओ",
+      "unread_count_one": "{{count}} अपठित संदेश",
+      "unread_count_other": "{{count}} अपठित संदेश",
+      "retry": "फिर से कोशिश करो",
+      "needs_answer": "{{name}} को जवाब दो",
+      "home_open_failed": "{{name}} के संदेश नहीं खुल सके। इसकी जगह उसका कार्य लॉग दिख रहा है।",
+      "stop": "रोको",
+      "unanswered_here": "{{name}} ने यहाँ जवाब नहीं दिया।",
+      "unanswered_transcript": "कार्य लॉग देखो।",
+      "home_ready": "{{name}} के संदेश तैयार हैं।",
+      "open_home": "खोलो"
     },
     "automationsPage": {
       "group_time": "समय",

@@ -292,6 +292,22 @@ vi.mock('./MembersPageThread', async (orig) => {
   return { ...actual, MembersPageThreadColumn: (p: Parameters<typeof actual.MembersPageThreadColumn>[0]) => { renders.column += 1; return createElement(actual.MembersPageThreadColumn, p) } }
 })
 
+/* A Bot's home channel, for the read cases below: off (the real hook, which
+ * answers "no home" with the preview off) unless a case turns it on. On, the
+ * page shows the home stream (a stub) in place of the Bot's chat, or the
+ * loader while the open is out. */
+const homeStub = vi.hoisted(() => ({ on: false, pending: false, transcript: false }))
+vi.mock('./botMessaging/BotHomeStream', async (orig) => {
+  const actual = await orig<typeof import('./botMessaging/BotHomeStream')>()
+  return {
+    ...actual,
+    useBotHomeStream: (bot: string) => (homeStub.on
+      ? { channel: homeStub.pending ? null : `home-${bot}`, pending: homeStub.pending, transcript: !homeStub.pending && homeStub.transcript, error: null, retry: () => {} }
+      : actual.useBotHomeStream(bot)),
+    BotHomeStream: ({ channelId }: { channelId: string }) => <div data-testid="bot-home-stream-stub">{channelId}</div>,
+  }
+})
+
 /** Records every navigate() call AND performs it against the MemoryRouter, so
  *  the history tests below drive real entries (push/replace/pop) instead of
  *  asserting on a spy alone. */
@@ -356,6 +372,9 @@ beforeEach(() => {
   // Module-level "thread on screen" registration; a case that unmounted
   // mid-effect would otherwise leave its slot registered for the next one.
   _resetViewedThreadForTests()
+  homeStub.on = false
+  homeStub.pending = false
+  homeStub.transcript = false
 })
 
 // Real timers back after every case: the status-strip and bounded-create cases
@@ -456,6 +475,44 @@ describe('MembersPage viewed-thread registration', () => {
     unmount()
     expect(getViewedThreadSlot()).toBeNull()
     expect(getMountedMemberThreadSlot()).toBeNull()
+  })
+})
+
+describe('MembersPage read rule with a home channel', () => {
+  // The Bot's own chat is read only while it is on screen (its chat or its
+  // Working transcript). The home stream does not draw the chat's rows, so
+  // viewing it leaves the chat's unread flag for the roster's dot.
+  it('the home stream on screen leaves the Bot chat\'s unread flag', async () => {
+    homeStub.on = true
+    const { store } = await renderPage()
+    fireEvent.click(await rosterRow('oncall'))
+    await screen.findByTestId('bot-home-stream-stub', undefined, PANE_READY)
+    act(() => { store.dispatch(markSlotUnread('member-oncall')) })
+    await act(async () => {})
+    expect(store.getState().dashboard.unreadSlots).toContain('member-oncall')
+  })
+
+  it('the Working transcript on screen drains it', async () => {
+    homeStub.on = true
+    homeStub.transcript = true
+    const { store } = await renderPage()
+    fireEvent.click(await rosterRow('oncall'))
+    await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    act(() => { store.dispatch(markSlotUnread('member-oncall')) })
+    await waitFor(() => expect(store.getState().dashboard.unreadSlots).not.toContain('member-oncall'))
+  })
+
+  it('the loader while the home open is out reads nothing', async () => {
+    homeStub.on = true
+    homeStub.pending = true
+    const { store } = await renderPage()
+    act(() => { store.dispatch(markSlotUnread('member-oncall')) })
+    fireEvent.click(await rosterRow('oncall'))
+    await screen.findByText(i18next.t('pages.membersPage.opening_thread'), undefined, PANE_READY)
+    // Settle the page's effects: the flag must still be there after them.
+    await act(async () => {})
+    expect(store.getState().dashboard.unreadSlots).toContain('member-oncall')
+    expect(screen.queryByTestId('chat-pane-stub')).toBeNull()
   })
 })
 

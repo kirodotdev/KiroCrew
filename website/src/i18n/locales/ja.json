@@ -3207,7 +3207,8 @@
       "type_to_filter": "フィルタリングするには入力…",
       "earlier_conversation_show": "{{time}} にリセットして再開 · 以前のメッセージを表示 ({{count}})",
       "earlier_conversation_hide": "{{time}} にリセットして再開 · 以前のメッセージを隠す (もう覚えていません)",
-      "preparing_catch_up": "まとめを準備しています…"
+      "preparing_catch_up": "まとめを準備しています…",
+      "read_only_kept_answer": "{{name}} のチャットの未送信の下書き"
     },
     "cliPanel": {
       "copied": "コピーしました",
@@ -21274,7 +21275,18 @@
       "system_created": "{{by}} が #{{channel}} を作成しました",
       "system_added": "{{by}} が {{member}} を #{{channel}} に追加しました",
       "system_removed": "{{by}} が {{member}} を #{{channel}} から外しました",
-      "add_reaction": "リアクション"
+      "add_reaction": "リアクション",
+      "working_transcript": "作業記録",
+      "back_to_messages": "メッセージに戻る",
+      "unread_count_other": "未読メッセージ {{count}} 件",
+      "retry": "再試行",
+      "needs_answer": "{{name}} に回答",
+      "home_open_failed": "{{name}} のメッセージを開けませんでした。代わりに作業記録を表示しています。",
+      "stop": "停止",
+      "unanswered_here": "{{name}} はここではまだ返信していません。",
+      "unanswered_transcript": "作業記録を見てください。",
+      "home_ready": "{{name}} のメッセージの準備ができました。",
+      "open_home": "開く"
     },
     "automationsPage": {
       "group_time": "時間",

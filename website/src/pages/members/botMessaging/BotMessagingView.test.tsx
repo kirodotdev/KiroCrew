@@ -4,7 +4,7 @@
  * row, and the details drawer fits a narrow pane.
  */
 import { useState } from 'react'
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, onTestFinished, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, act, waitFor, cleanup, fireEvent, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -81,6 +81,57 @@ async function typeInBox(text: string) {
 }
 
 describe('Bot messaging channel pane', () => {
+  it('with Ctrl/Cmd+Enter as the send key, a plain Return posts nothing; Ctrl+Enter posts', async () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ sendOnEnter: 'ctrl-enter' }))
+    onTestFinished(() => { localStorage.removeItem('mc-chat-config') })
+    const post = vi.spyOn(botMessagingApi, 'postMessage').mockResolvedValue({ id: 9, by: 'owner', ts: 2, text: 'draft', reacts: {} })
+    renderPane()
+    await screen.findByText('hi')
+    const box = await typeInBox('draft')
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    expect(post).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true }) })
+    expect(post).toHaveBeenCalledWith('team', 'draft')
+    // The reads the send starts again settle before the test ends.
+    await act(async () => {})
+  })
+
+  it('posts a channel message as typed: an indented first line keeps its indentation', async () => {
+    const post = vi.spyOn(botMessagingApi, 'postMessage').mockResolvedValue({ id: 9, by: 'owner', ts: 2, text: 'x', reacts: {} })
+    renderPane()
+    await screen.findByText('hi')
+    const box = await typeInBox('    npm run build')
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    expect(post).toHaveBeenCalledWith('team', '    npm run build')
+    await act(async () => {})
+  })
+
+  it('with Ctrl/Cmd+Enter as the new-line key, Ctrl+Enter adds a line and posts nothing; Return posts', async () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ sendOnEnter: 'enter-ctrl-newline' }))
+    onTestFinished(() => { localStorage.removeItem('mc-chat-config') })
+    const post = vi.spyOn(botMessagingApi, 'postMessage').mockResolvedValue({ id: 9, by: 'owner', ts: 2, text: 'draft', reacts: {} })
+    renderPane()
+    await screen.findByText('hi')
+    const box = await typeInBox('draft')
+    box.setSelectionRange(5, 5)
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true }) })
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter', metaKey: true }) })
+    expect(post).not.toHaveBeenCalled()
+    expect(box.value).toBe('draft\n\n')
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    expect(post).toHaveBeenCalledWith('team', 'draft')
+    await act(async () => {})
+  })
+
+  it('the composer follows the Settings > Chat spellcheck switch', async () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ spellcheck: false }))
+    onTestFinished(() => { localStorage.removeItem('mc-chat-config') })
+    renderPane()
+    await screen.findByText('hi')
+    const box = await screen.findByTestId('bot-messaging-input')
+    expect(box.getAttribute('spellcheck')).toBe('false')
+  })
+
   it('a picked mention inserts the Bot id, which is what the server matches', async () => {
     renderPane()
     await screen.findByText('hi')
@@ -649,6 +700,18 @@ describe('Bot messaging channel pane', () => {
     const box = await typeInBox('nihao')
     fireEvent.compositionStart(box)
     await act(async () => { fireEvent.keyDown(box, { key: 'Enter', keyCode: 229, isComposing: true }) })
+    expect(post).not.toHaveBeenCalled()
+    expect(box.value).toBe('nihao')
+  })
+
+  it('a Ctrl+Enter that commits an IME candidate in the new-line mode leaves the draft to the IME', async () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ sendOnEnter: 'enter-ctrl-newline' }))
+    onTestFinished(() => { localStorage.removeItem('mc-chat-config') })
+    const post = vi.spyOn(botMessagingApi, 'postMessage').mockResolvedValue(msg({}))
+    renderPane()
+    const box = await typeInBox('nihao')
+    fireEvent.compositionStart(box)
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true, keyCode: 229, isComposing: true }) })
     expect(post).not.toHaveBeenCalled()
     expect(box.value).toBe('nihao')
   })

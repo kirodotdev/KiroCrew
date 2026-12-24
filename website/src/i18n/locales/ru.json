@@ -3393,7 +3393,8 @@
       "type_to_filter": "Введи для фильтрации...",
       "earlier_conversation_show": "Начать заново в {{time}} · Показать прошлые сообщения ({{count}})",
       "earlier_conversation_hide": "Начать заново в {{time}} · Скрыть прошлые сообщения (он их больше не помнит)",
-      "preparing_catch_up": "Готовлю сводку..."
+      "preparing_catch_up": "Готовлю сводку...",
+      "read_only_kept_answer": "Неотправленный черновик в чате {{name}}"
     },
     "cliPanel": {
       "copied": "Скопировано",
@@ -22825,7 +22826,21 @@
       "system_created": "{{by}} создаёт #{{channel}}",
       "system_added": "{{by}} добавляет {{member}} в #{{channel}}",
       "system_removed": "{{by}} удаляет {{member}} из #{{channel}}",
-      "add_reaction": "Реакция"
+      "add_reaction": "Реакция",
+      "working_transcript": "Рабочая запись",
+      "back_to_messages": "Назад к сообщениям",
+      "unread_count_one": "{{count}} непрочитанное сообщение",
+      "unread_count_few": "{{count}} непрочитанных сообщения",
+      "unread_count_many": "{{count}} непрочитанных сообщений",
+      "unread_count_other": "{{count}} непрочитанного сообщения",
+      "retry": "Повторить",
+      "needs_answer": "Ответить {{name}}",
+      "home_open_failed": "Не удалось открыть сообщения {{name}}. Вместо них показана рабочая запись.",
+      "stop": "Остановить",
+      "unanswered_here": "Ответа от {{name}} здесь нет.",
+      "unanswered_transcript": "Смотри рабочую запись.",
+      "home_ready": "Сообщения {{name}} готовы.",
+      "open_home": "Открыть"
     },
     "automationsPage": {
       "group_time": "Время",

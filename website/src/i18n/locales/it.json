@@ -3331,7 +3331,8 @@
       "type_to_filter": "Digita per filtrare…",
       "earlier_conversation_show": "Ricomincia da capo alle {{time}} · Mostra i messaggi precedenti ({{count}})",
       "earlier_conversation_hide": "Ricomincia da capo alle {{time}} · Nascondi i messaggi precedenti (non più ricordati)",
-      "preparing_catch_up": "Preparo il tuo riepilogo…"
+      "preparing_catch_up": "Preparo il tuo riepilogo…",
+      "read_only_kept_answer": "Bozza non inviata nella chat di {{name}}"
     },
     "cliPanel": {
       "copied": "Copiato",
@@ -22308,7 +22309,20 @@
       "system_created": "{{by}} ha creato #{{channel}}",
       "system_added": "{{by}} ha aggiunto {{member}} a #{{channel}}",
       "system_removed": "{{by}} ha rimosso {{member}} da #{{channel}}",
-      "add_reaction": "Reagisci"
+      "add_reaction": "Reagisci",
+      "working_transcript": "Trascrizione di lavoro",
+      "back_to_messages": "Torna ai messaggi",
+      "unread_count_one": "{{count}} messaggio non letto",
+      "unread_count_many": "{{count}} messaggi non letti",
+      "unread_count_other": "{{count}} messaggi non letti",
+      "retry": "Riprova",
+      "needs_answer": "Rispondi a {{name}}",
+      "home_open_failed": "Impossibile aprire i messaggi di {{name}}. Al loro posto è mostrata la sua trascrizione di lavoro.",
+      "stop": "Interrompi",
+      "unanswered_here": "{{name}} non ha risposto qui.",
+      "unanswered_transcript": "Vedi la trascrizione di lavoro.",
+      "home_ready": "I messaggi di {{name}} sono pronti.",
+      "open_home": "Apri"
     },
     "automationsPage": {
       "group_time": "Tempo",

@@ -3331,7 +3331,8 @@
       "type_to_filter": "Saisir pour filtrer…",
       "earlier_conversation_show": "Repartir à zéro à {{time}} · Afficher les messages précédents ({{count}})",
       "earlier_conversation_hide": "Repartir à zéro à {{time}} · Masquer les messages précédents (plus en mémoire)",
-      "preparing_catch_up": "Je prépare ton récapitulatif…"
+      "preparing_catch_up": "Je prépare ton récapitulatif…",
+      "read_only_kept_answer": "Brouillon non envoyé dans le chat de {{name}}"
     },
     "cliPanel": {
       "copied": "Copié",
@@ -22308,7 +22309,20 @@
       "system_created": "{{by}} a créé #{{channel}}",
       "system_added": "{{by}} a ajouté {{member}} à #{{channel}}",
       "system_removed": "{{by}} a retiré {{member}} de #{{channel}}",
-      "add_reaction": "Réagir"
+      "add_reaction": "Réagir",
+      "working_transcript": "Transcription de travail",
+      "back_to_messages": "Retour aux messages",
+      "unread_count_one": "{{count}} message non lu",
+      "unread_count_many": "{{count}} messages non lus",
+      "unread_count_other": "{{count}} messages non lus",
+      "retry": "Réessayer",
+      "needs_answer": "Répondre à {{name}}",
+      "home_open_failed": "Impossible d'ouvrir les messages de {{name}}. Sa transcription de travail s'affiche à la place.",
+      "stop": "Arrêter",
+      "unanswered_here": "{{name}} n'a pas répondu ici.",
+      "unanswered_transcript": "Voir la transcription de travail.",
+      "home_ready": "Les messages de {{name}} sont prêts.",
+      "open_home": "Ouvrir"
     },
     "automationsPage": {
       "group_time": "Heure",

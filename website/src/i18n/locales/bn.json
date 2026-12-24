@@ -3269,7 +3269,8 @@
       "type_to_filter": "ফিল্টার করতে লিখুন…",
       "earlier_conversation_show": "{{time}}-এ নতুন করে শুরু · আগের মেসেজ দেখাও ({{count}})",
       "earlier_conversation_hide": "{{time}}-এ নতুন করে শুরু · আগের মেসেজ লুকাও (আর মনে নেই)",
-      "preparing_catch_up": "তোমার জন্য সারাংশ তৈরি হচ্ছে…"
+      "preparing_catch_up": "তোমার জন্য সারাংশ তৈরি হচ্ছে…",
+      "read_only_kept_answer": "{{name}}-এর চ্যাটে না পাঠানো খসড়া"
     },
     "cliPanel": {
       "copied": "কপি হয়েছে",
@@ -21791,7 +21792,19 @@
       "system_created": "{{by}} #{{channel}} বানিয়েছে",
       "system_added": "{{by}} {{member}}-কে #{{channel}}-এ যোগ করেছে",
       "system_removed": "{{by}} {{member}}-কে #{{channel}} থেকে সরিয়েছে",
-      "add_reaction": "প্রতিক্রিয়া দাও"
+      "add_reaction": "প্রতিক্রিয়া দাও",
+      "working_transcript": "কাজের ট্রান্সক্রিপ্ট",
+      "back_to_messages": "বার্তায় ফিরে যান",
+      "unread_count_one": "{{count}}টি অপঠিত বার্তা",
+      "unread_count_other": "{{count}}টি অপঠিত বার্তা",
+      "retry": "আবার চেষ্টা করো",
+      "needs_answer": "{{name}}-কে উত্তর দিন",
+      "home_open_failed": "{{name}}-এর বার্তাগুলো খোলা যায়নি। তার বদলে এর কাজের ট্রান্সক্রিপ্ট দেখানো হচ্ছে।",
+      "stop": "থামাও",
+      "unanswered_here": "{{name}} এখানে উত্তর দেয়নি।",
+      "unanswered_transcript": "কাজের ট্রান্সক্রিপ্ট দেখো।",
+      "home_ready": "{{name}}-এর বার্তাগুলো প্রস্তুত।",
+      "open_home": "খোলো"
     },
     "automationsPage": {
       "group_time": "সময়",

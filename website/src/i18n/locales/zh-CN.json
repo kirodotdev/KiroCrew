@@ -3207,7 +3207,8 @@
       "type_to_filter": "输入以筛选…",
       "earlier_conversation_show": "{{time}} 重新开始 · 显示之前的消息（{{count}}）",
       "earlier_conversation_hide": "{{time}} 重新开始 · 隐藏之前的消息（已不再记得）",
-      "preparing_catch_up": "正在整理你的进展摘要…"
+      "preparing_catch_up": "正在整理你的进展摘要…",
+      "read_only_kept_answer": "{{name}} 的聊天中未发送的草稿"
     },
     "cliPanel": {
       "copied": "已复制",
@@ -21274,7 +21275,18 @@
       "system_created": "{{by}} 创建了 #{{channel}}",
       "system_added": "{{by}} 将 {{member}} 加入了 #{{channel}}",
       "system_removed": "{{by}} 将 {{member}} 移出了 #{{channel}}",
-      "add_reaction": "回应"
+      "add_reaction": "回应",
+      "working_transcript": "工作记录",
+      "back_to_messages": "返回消息",
+      "unread_count_other": "{{count}} 条未读消息",
+      "retry": "重试",
+      "needs_answer": "回复 {{name}}",
+      "home_open_failed": "无法打开 {{name}} 的消息。改为显示它的工作记录。",
+      "stop": "停止",
+      "unanswered_here": "{{name}} 没有在这里回复。",
+      "unanswered_transcript": "查看工作记录。",
+      "home_ready": "{{name}} 的消息已就绪。",
+      "open_home": "打开"
     },
     "automationsPage": {
       "group_time": "时间",
