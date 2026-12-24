@@ -229,7 +229,11 @@ class TestLatchNarrowingPolicy:
             self.calls = 0
 
         async def retire_kiro_identity_sessions(
-            self, fingerprint: str = "", *, spare_children: bool = False
+            self,
+            fingerprint: str = "",
+            *,
+            spare_children: bool = False,
+            settle_flagged: bool = False,
         ):
             self.calls += 1
             return ([], self._complete)
@@ -464,7 +468,11 @@ class TestReturnToBaselineAfterIncompleteSweep:
             self.pending_identity_sweep_fingerprint = ""
 
         async def retire_kiro_identity_sessions(
-            self, fingerprint: str = "", *, spare_children: bool = False
+            self,
+            fingerprint: str = "",
+            *,
+            spare_children: bool = False,
+            settle_flagged: bool = False,
         ):
             self.calls += 1
             self.swept_with.append(fingerprint)

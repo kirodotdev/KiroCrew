@@ -215,6 +215,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _MAX_REGISTRY_LINK_HOPS _registry_chain_end
         _default_kiro_hooks_dirs _resolved_kiro_hooks_targets _materialize_kiro_hooks_dirs
         _linked_kiro_hook_files _LINK_WARNED _LINK_WARNED_MAX _warn_link_once
+        _broken_hook_link_seals
         """.split()),
     "kiro_crew.sandbox_aliases": tuple("""
         _CREW_ALIAS_TOLERATED_LEAVES _CREW_ALIAS_CHAIN_DEGRADE_LEAVES _CREW_HARDLINK_REFUSED_LEAVES

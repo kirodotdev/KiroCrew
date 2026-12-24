@@ -5,10 +5,9 @@ import { localCovered, prefillCrewAddForm, setActiveId } from '../../store/insta
 import { useCrewDeepLink } from '../../lib/crewDeepLink'
 import { REMOTE_CREW_SETTINGS_PATH, remoteCrewAddFromPath } from '../../lib/remoteCrewAddLink'
 import { api } from '../../api/client'
-import { setAgentSwitchNotice, switchSlot } from '../../store/chatSlice'
-import { noLaterPick, openClosedSession } from '../../lib/openClosedSession'
+import { setAgentSwitchNotice } from '../../store/chatSlice'
+import { noLaterPick, switchOrResumeLinkedSession } from '../../lib/openClosedSession'
 import { i18nT } from '../../i18n/t'
-import { sessionKeyFrom } from '../../utils/sessionKeys'
 import { isMissingSlotError } from '../../utils/thunkError'
 import { applyNavIntentInMain, chatDeepLinkSlot } from '../../utils/navIntent'
 import { useGuardedLeave, useMayLeaveForNavigation } from '../../components/NavigationLeaveGuard'
@@ -63,26 +62,8 @@ export function useOpenInAppPath(): (path: string) => void {
       const sayClosed = () => showActionError(i18nT('store.chatSlice.session_closed_find_in_older_sessions'))
       // Switch first: the roster can lag a session that was just opened (the
       // Crew Companion's "Open session"), so only the server's 404 says the
-      // slot is not open. A full key that 404s may still be a closed session on
-      // disk, so it is resumed as a closed-session chip does: probe the one key
-      // and tell a failed lookup from a confirmed deletion.
-      const switchOrResume = (key: string) => {
-        const closedKey = sessionKeyFrom(key)
-        const switching = dispatch(switchSlot({ key, announceOnMissing: true, quietOnMissing: closedKey !== null || live !== '', leaveSplit: true, pick: true, ...(live ? { identity: live } : {}) }))
-        // Taken once the link's own switch has started, so that pick is the baseline.
-        const noLater = noLaterPick(appStore.getState)
-        void switching.then(action => {
-          if ((!closedKey && !live) || !switchSlot.rejected.match(action) || !action.payload || !isMissingSlotError(action.payload)) return
-          // A later pick supersedes the link. The chat page's own moves do not.
-          if (!noLater()) return
-          if (live || !closedKey) { sayClosed(); return }
-          void openClosedSession({ key: closedKey, title: closedKey, leaveSplit: true }, dispatch, showActionError, noLater).then(outcome => {
-            if (outcome === 'failed' && noLater()) {
-              showActionError(i18nT('components.markdownRenderer.closed_session_open_failed', { name: closedKey }))
-            }
-          })
-        })
-      }
+      // slot is not open; a closed one is resumed (switchOrResumeLinkedSession).
+      const switchOrResume = (key: string) => { switchOrResumeLinkedSession(key, dispatch, appStore.getState, { identity: live }) }
       const go = () => {
         // The session lives in the local Crew. Over a Remote Crew pane, bring
         // the local Crew forward first (as the notification banner does), so
