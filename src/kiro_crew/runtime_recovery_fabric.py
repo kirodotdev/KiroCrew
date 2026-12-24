@@ -59,6 +59,24 @@ STREAK_KEEP_SECS = 3600.0
 AIMED_MAX = 256
 
 
+#: How the death reason of an engine ended as stuck begins (``acp.engine_stuck_fabric``).
+STUCK_REASON = "engine stuck: "
+
+
+def recovery_text(client: object, text: str) -> str:
+    """*text*, the prompt that continues a turn its process's death cut off, for a turn on an
+    engine ended as stuck: it says that the commands ended with it."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import (
+        _CONN_RECOVER_MSG,
+        _ENGINE_ENDED_RECOVER_MSG,
+    )
+
+    death = runtime_death.death_of(client)
+    if text == _CONN_RECOVER_MSG and death is not None and death.reason.startswith(STUCK_REASON):
+        return _ENGINE_ENDED_RECOVER_MSG
+    return text
+
+
 class _Wait(enum.Enum):
     """The one answer of :func:`place` that is no engine."""
 

@@ -83,6 +83,7 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.mcp_work_grant_mcp": "L5b-2",
     "kiro_crew.platform_compat_fdwait": "L5a",
     "kiro_crew.platform_compat_stopped": "L5a",
+    "kiro_crew.platform_compat_tree_end": "L6b",
     "kiro_crew.proc_walk_shared": "L7b",
     "kiro_crew.runtime_spare": "L6b",
     "kiro_crew.runtime_spread": "L6b",

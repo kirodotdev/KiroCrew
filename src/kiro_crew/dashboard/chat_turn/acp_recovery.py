@@ -379,6 +379,10 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             # would run its tools twice. Resume from restored state instead.
             ambiguous_delivery=getattr(exc, "ambiguous_delivery", False),
         )
+        if runtime_fabric_on():
+            from kiro_crew import runtime_recovery_fabric  # noqa: PLC0415
+
+            _requeue_text = runtime_recovery_fabric.recovery_text(client, _requeue_text)
         _queue_recovery(
             turn,
             0,

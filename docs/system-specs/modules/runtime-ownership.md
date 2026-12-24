@@ -155,16 +155,33 @@ once (`PROBE_METHOD`), and has two verdicts:
 - **What the verdict does.** It declares the runtime dead (`_mark_dead`), so each chat takes
   the recovery of a killed engine ("A death is a process event"): a running turn is queued
   again, a start in flight starts again, a stopped turn stays stopped.
-  `FabricRuntimeOwnership.end_stuck` then drops the entry and ends the process tree, MCP
-  servers included, at once ("A dead runtime whose process still runs"). A chat waits for
-  that end before it is placed, so no two engines hold one session, which is what the
-  return to the old engine protects; that record lapses with the engine.
+  Its process tree, MCP servers included, is ended in the same step (next point), and
+  `FabricRuntimeOwnership.end_stuck` drops the entry. A chat waits for the process's end
+  before it is placed ("A dead runtime whose process still runs"), so no two engines hold
+  one session, which is what the return to the old engine protects; that record lapses with
+  the engine.
+- **No command in the tree reaches its next step** (`platform_compat_tree_end`). KAS runs a
+  command as `bash -c` in a session of its own, which no signal to the engine's group
+  reaches, and a chat's teardown ends what is left one pid at a time, the innermost first
+  (`_kill_escaped_children`): the `sleep` of `test; publish` ended, and the shell was
+  already on `publish` when its own turn came (60 of 60 with one busy thread in the gateway,
+  none of 60 without). So there is no SIGTERM and no grace here. The whole tree is stopped
+  from the outside in, whatever group or session a process is in, with what a shell left in
+  the runtime's session; then the death is declared, the kill gate is asked, and SIGKILL
+  goes out from the inside out, all in one step of the loop, before any chat hears of the
+  death. A stopped shell cannot act on its child's end. One group SIGKILL each would not do:
+  a command may hold groups of its own, and an engine that ends first makes the kernel
+  continue the stopped groups it orphans. Each signal is bound to a pid and its start id. On
+  Windows the tree is suspended and the runtime's own drain ends it. An ordinary shutdown
+  keeps its grace and its order.
+- **The retried turn is told.** Its prompt adds that a command without a result was stopped
+  partway (`runtime_recovery_fabric.recovery_text`). The model may run the command again.
 - **Every way back to an engine is covered by the ask it makes**: a return after an
   unconfirmed close, the sticky placement, a new chat, a warm spare, a wake from
   hibernation, a watchdog's reset, and an MCP change that reloads the session each send it a
   request, and the first of them left unanswered starts the watch.
 
-Pinned by `test_engine_stuck_fabric.py`.
+Pinned by `test_engine_stuck_fabric.py` and `test_engine_stuck_kill.py`.
 
 **Long turns spread by count.** A session that runs one long turn, a workflow step (`wf-pool:`, `wf:`, `wf-unpooled:`) or a spawn_run sub-agent (`subagent:`), counts against its engine for as long as it holds its lease (`runtime_spread`): an engine takes `BUSY_PER_ENGINE` (2) of them before the next founds another, up to `cpus // 4` engines of a key, and past that each joins the engine holding the fewest. 100 workers dispatched one after another otherwise landed 64 to an engine, whose node thread then left the next workers' MCP servers unconnected past the 180-270 s readiness bound.
 

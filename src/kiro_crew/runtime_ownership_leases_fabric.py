@@ -1179,7 +1179,9 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         or the bound runs out.
         """
         deadline = _now() + REAP_BOUND_SECS
-        while getattr(process, "returncode", 0) is None and _now() < deadline:
+        # Asked once even of a process that exited meanwhile: the kill also releases what
+        # the runtime held for it.
+        while _now() < deadline:
             try:
                 await runtime.kill(  # type: ignore[attr-defined]
                     expected=True, reason="dead runtime reaped before its sessions move"

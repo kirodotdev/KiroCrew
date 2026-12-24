@@ -143,6 +143,13 @@ _CONN_RECOVER_MSG = (
     "without appearing above, so check the current state (files, commands, "
     "external systems) before repeating any step."
 )
+#: The same after an engine that answered nothing was ended with all it ran
+#: (``runtime_recovery_fabric.recovery_text``).
+_ENGINE_ENDED_RECOVER_MSG = (
+    f"{_CONN_RECOVER_MSG} Every command still running was ended with that "
+    "process: one without a result above was stopped partway and its later "
+    "steps never ran, so do not report it as finished."
+)
 _BUSY_RECOVER_MSG = (
     f"{BUSY_RECOVERY_PREFIX}\n"
     "Your previous turn was interrupted because the backend session was still "
@@ -239,6 +246,7 @@ _COMPACTION_CONTINUE_MSG = (
 )
 _SYNTHETIC_RECOVERY_MSGS = (
     _CONN_RECOVER_MSG,
+    _ENGINE_ENDED_RECOVER_MSG,
     _BUSY_RECOVER_MSG,
     _POSTTOKEN_RECOVER_MSG,
     _EMPTY_AUTO_CONTINUE_MSG,

@@ -749,6 +749,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _COMPACTION_CONTINUE_MSG,
         _CONN_RECOVER_MSG,
         _EMPTY_AUTO_CONTINUE_MSG,
+        _ENGINE_ENDED_RECOVER_MSG,
         _POSTTOKEN_RECOVER_MSG,
         _PROMISE_ONLY_CONTINUE_MSG,
         _QUIET_END_REFUSED_CONTINUE_MSG,

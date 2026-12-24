@@ -75,14 +75,14 @@ def lease_table(monkeypatch):
 async def engine() -> AsyncIterator[Any]:
     made: list[tuple[AcpRuntime, Any]] = []
 
-    async def start(backend: str = ACP_BACKEND_KAS) -> AcpRuntime:
+    async def start(backend: str = ACP_BACKEND_KAS, prelude: str = "") -> AcpRuntime:
         options: dict[str, Any] = {"start_new_session": True}
         if sys.platform == "win32":
             options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         child = await asyncio.create_subprocess_exec(
             sys.executable,
             "-c",
-            _ENGINE,
+            prelude + _ENGINE,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             **options,
