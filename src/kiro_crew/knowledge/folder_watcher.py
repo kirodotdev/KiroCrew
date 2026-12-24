@@ -1564,6 +1564,7 @@ class FolderWatcher:
             await self.pipeline.ingest_file(
                 resolved, source_id=source_id, namespace=namespace,
                 original_name=Path(file_path).name,
+                **({"expected_real": resolved} if confined else {}),
                 old_item_ids=old_item_ids,
                 on_committed=_record_committed,
                 on_duplicate=_record_refused,
