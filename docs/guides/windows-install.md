@@ -1397,9 +1397,10 @@ is `desktop-update.log` in the data home.
   defensive second signal. If it still finds nothing while the dashboard answers,
   locate the PID by hand with `netstat -ano | findstr :5476` and stop it with
   `taskkill /F /PID <pid>`.
-- **Interactive SSO login panels** — unavailable on Windows (they need
-  `pty`/`fork`/`termios`); they return a clear "not supported on Windows"
-  response instead of crashing. The web terminal itself works here on a
+- **Interactive SSO login panels** — not part of the open-source build on any
+  platform, so this is not a Windows limit: `/api/sso-login` answers
+  `{"error": "not available in OSS"}` unless an edition supplies its own
+  handler. The web terminal itself works here on a
   ConPTY shell; only its tab title, completions and the live cwd handed to chat are POSIX-only (see
   the per-feature table).
 
