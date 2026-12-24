@@ -26,7 +26,12 @@ from kiro_crew.dashboard.handlers._shared import (
 )
 from kiro_crew.dashboard.host_sandbox_refusal import plan_error_text
 from kiro_crew.dashboard.request_priority import owner_start_priority
-from kiro_crew.dashboard.slot_ownership import TASK_REVIEW_SLOT_PREFIX, task_review_session_key
+from kiro_crew.dashboard.slot_ownership import (
+    APP_ISOLATION_SOURCE,
+    TASK_REVIEW_SLOT_PREFIX,
+    _record_isolation_denial,
+    task_review_session_key,
+)
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.execution_context import ExecutionContext, bind_session_execution
 from kiro_crew.hooks import FileTooLargeError, validate_file_path
@@ -245,6 +250,57 @@ async def _gate_auto_approve(
             )
             return False
     return granted
+
+
+def _foreign_agent_reason(agent: object, app: str, operation: str) -> str:
+    """Why *app* may not name *agent*, or ``""`` for one of its own. Blocking; fails closed.
+
+    Either answer files one app-isolation SEL row here: the refusal as a refused
+    spawn's is filed, the allow with the agent it names. A log fault changes neither.
+    """
+    from kiro_crew.subagent import _validate_app_agent_ownership
+
+    if isinstance(agent, str):
+        reason = _validate_app_agent_ownership(agent, app)
+    else:
+        reason = f"app {app!r} named an agent that is not a string"
+    if reason:
+        _record_isolation_denial(app, operation, "agent=", reason)
+        return reason
+    try:
+        _sel().log_api_access(
+            caller=app,
+            operation=operation,
+            outcome="allowed",
+            source=APP_ISOLATION_SOURCE,
+            resources=f"agent={agent}",
+        )
+    except Exception:  # noqa: BLE001 - a log fault must not refuse the app's own agent
+        logger.warning("failed to record an app-isolation allow", exc_info=True)
+    return ""
+
+
+async def _foreign_agent_refusal(
+    request: web.Request, agent: object, endpoint: str
+) -> web.Response | None:
+    """403 for an app caller that names an agent that is not one of its own.
+
+    The proof is the one a spawn passes (``_validate_app_agent_ownership``). It
+    lists the agents directory, so it runs off the loop. A request that names no
+    agent (absent, ``null`` or ``""``) is not judged here, and neither is a caller
+    with no app claim: the owner's dashboard (``request["app"] == ""``) and an
+    internal caller acting as the person (no claim at all) may name any agent.
+    """
+    app = request.get("app")
+    if not app or agent is None or agent == "":
+        return None
+    operation = f"taskrunner.{endpoint}"
+    if not await asyncio.to_thread(_foreign_agent_reason, agent, app, operation):
+        return None
+    return web.json_response(
+        {"error": f"an app may name only its own agents ({app}--*)", "code": "not_own_agent"},
+        status=403,
+    )
 
 
 # ── Task Runner ──
@@ -488,6 +544,9 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    foreign = await _foreign_agent_refusal(request, body.get("agent", ""), "start")
+    if foreign is not None:
+        return foreign
     spec_path = body.get("spec", "")
     if not spec_path:
         return web.json_response({"error": "spec path required"}, status=400)
@@ -1167,6 +1226,8 @@ async def api_taskrunner_plan(request: web.Request) -> web.Response:
     spec_path = body.get("spec", "")
     agent = body.get("agent", "")
     workspace_dir = body.get("workspace_dir", "")
+    if (foreign := await _foreign_agent_refusal(request, agent, "plan")) is not None:
+        return foreign
     if source == "file":
         validated, failure = await asyncio.to_thread(_validate_spec_path, spec_path)
         if validated is None:
@@ -1326,6 +1387,8 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
     agent = body.get("agent", "")
+    if (foreign := await _foreign_agent_refusal(request, agent, "execute")) is not None:
+        return foreign
     # bool("false") is True: the shared reader maps the usual spellings, and any
     # other value keeps the plain ``bool()`` truth test.
     fresh = body.get("fresh", False)

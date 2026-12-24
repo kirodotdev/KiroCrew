@@ -927,6 +927,16 @@ screens it through `_validate_spec_path` (`hooks.validate_file_path`, off the ev
 loop): a traversal, a missing file or a UNC/laundered link answers
 `400 invalid_spec_path`, and a sensitive credential path answers `403 access_denied`.
 
+An app caller (a non-empty `app` claim) that names an `agent` on `POST /api/taskrunner`,
+`POST /api/taskrunner/plan` or `POST /api/taskrunner/{task_id}/execute` must name one of
+its own agents: `_foreign_agent_refusal` runs the proof a spawn passes
+(`_validate_app_agent_ownership`, off the event loop), and any other name, a value that
+is not a string, or a proof that cannot run answers `403 not_own_agent` before fair
+admission, the inline spec write and the runner. Either answer files one `app_isolation`
+row in the SEL (`taskrunner.start`, `taskrunner.plan` or `taskrunner.execute`): `denied`
+as a refused spawn's is, `allowed` with the agent named. A request that names no agent
+(absent, `null` or `""`) is not judged there, and neither is a caller with no app claim.
+
 Task Runner is off by default (`taskrunner.enabled` defaults to `false`, and only a
 literal `true` turns it on), so a new install shows no Task Runner. An upgraded
 install keeps the state it had: the gateway, off the event loop once the dashboard

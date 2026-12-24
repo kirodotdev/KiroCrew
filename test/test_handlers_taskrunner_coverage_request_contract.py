@@ -12,6 +12,8 @@ it names, not another run whose name collides. Shared helpers live in
 from __future__ import annotations
 
 import asyncio
+import json
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -247,3 +249,217 @@ async def test_start_keeps_the_missing_or_blank_spec_answer(tmp_path, body):
     resp = await api_taskrunner_start(_request(_state(_runner(tmp_path)), json_body=body))
     assert resp.status == 400
     assert _body(resp) == {"error": "spec path required"}
+
+
+# ── An app caller names only its own agents ──
+
+_OWN_AGENT = "exampleapp--helper"
+#: The body ``task_run`` posts: it never names an agent.
+_TASK_RUN_BODY = {"spec": "__inline__:# t", "name": "", "source": "mcp", "memory_default": True}
+#: Handler, its match info, the rest of a good body, and the runner method it reaches.
+_AGENT_ROUTES = [
+    pytest.param(api_taskrunner_start, {}, {"spec": "__inline__:# t"}, "start_background"),
+    pytest.param(api_taskrunner_plan, {}, {"input": "plan"}, "plan"),
+    pytest.param(api_taskrunner_execute_plan, {"task_id": "p1"}, {}, "execute_plan"),
+]
+_agent_routes = pytest.mark.parametrize(
+    "handler,match_info,body,method", _AGENT_ROUTES, ids=["start", "plan", "execute"]
+)
+
+
+def _operation(method: str) -> str:
+    """The SEL operation a route's decision is filed under, from its runner method."""
+    return "taskrunner." + method.split("_")[0]
+
+
+@pytest.fixture
+def denials():
+    """The SEL sink an app-isolation refusal is filed through, as a recorder."""
+    with patch("kiro_crew.dashboard.slot_ownership.sel") as sel:
+        yield sel.return_value.log_api_access
+
+
+@pytest.fixture
+def allows():
+    """The SEL sink an app's allowed agent is filed through, as a recorder."""
+    with patch("kiro_crew.dashboard.handlers.taskrunner._sel") as sel:
+        yield sel.return_value.log_api_access
+
+
+@pytest.fixture
+def app_agents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denials) -> Path:
+    """A temporary agent registry: the host default, ``exampleapp``'s agent, another app's.
+
+    Read back through the real ``list_agents``, so the proof under test is the
+    shipped one, not a stand-in.
+    """
+    from kiro_crew import agent as agent_mod
+    from kiro_crew import agent_discovery
+
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    monkeypatch.setattr(agent_mod, "KIRO_AGENTS_DIR", agents)
+    monkeypatch.setattr(agent_discovery, "_KIRO_AGENTS_DIR", agents)
+    for name in ("kirocrew", _OWN_AGENT, "otherapp--x"):
+        (agents / f"{name}.json").write_text(
+            json.dumps({"name": name, "description": name}), encoding="utf-8"
+        )
+    return agents
+
+
+def _app_route_request(
+    tmp_path: Path, match_info: dict[str, str], body: dict[str, Any], **request: Any
+) -> tuple[Any, Any]:
+    """A request carrying *body*, and the runner its handler would reach."""
+    runner = _runner(tmp_path)
+    runner.plan.return_value = TaskRun("", "", task_id="new-plan")
+    req = _request(_state(runner), match_info=match_info, json_body=body, **request)
+    return req, runner
+
+
+@pytest.mark.asyncio
+@_agent_routes
+@pytest.mark.parametrize(
+    "agent",
+    ["otherapp--x", "kirocrew", "no-such-agent", f" {_OWN_AGENT}", [_OWN_AGENT], False, 0, []],
+    ids=repr,
+)
+async def test_an_app_that_names_an_agent_that_is_not_its_own_is_refused(
+    tmp_path, app_agents, denials, allows, handler, match_info, body, method, agent
+):
+    req, runner = _app_route_request(
+        tmp_path, match_info, {**body, "agent": agent}, request_app="exampleapp"
+    )
+    resp = await handler(req)
+    assert resp.status == 403
+    assert _body(resp) == {
+        "error": "an app may name only its own agents (exampleapp--*)",
+        "code": "not_own_agent",
+    }
+    getattr(runner, method).assert_not_awaited()
+    assert not list(tmp_path.rglob("TASK_*.md"))
+    denials.assert_called_once()
+    row = denials.call_args.kwargs
+    assert (row["caller"], row["operation"], row["outcome"], row["source"]) == (
+        "exampleapp",
+        _operation(method),
+        "denied",
+        "app_isolation",
+    )
+    allows.assert_not_called()
+
+
+@pytest.mark.asyncio
+@_agent_routes
+async def test_an_app_that_names_its_own_agent_is_served(
+    tmp_path, app_agents, denials, allows, handler, match_info, body, method
+):
+    req, runner = _app_route_request(
+        tmp_path, match_info, {**body, "agent": _OWN_AGENT}, request_app="exampleapp"
+    )
+    resp = await handler(req)
+    assert resp.status == 200
+    assert getattr(runner, method).await_args.kwargs["agent"] == _OWN_AGENT
+    denials.assert_not_called()
+    allows.assert_called_once_with(
+        caller="exampleapp",
+        operation=_operation(method),
+        outcome="allowed",
+        source="app_isolation",
+        resources=f"agent={_OWN_AGENT}",
+    )
+
+
+@pytest.mark.asyncio
+@_agent_routes
+@pytest.mark.parametrize("named", [{}, {"agent": ""}, {"agent": None}], ids=["absent", "", "null"])
+async def test_an_app_that_names_no_agent_is_served_as_before(
+    tmp_path, app_agents, handler, match_info, body, method, named
+):
+    req, runner = _app_route_request(
+        tmp_path, match_info, {**body, **named}, request_app="exampleapp"
+    )
+    resp = await handler(req)
+    assert resp.status == 200
+    assert getattr(runner, method).await_args.kwargs["agent"] == named.get("agent", "")
+
+
+@pytest.mark.asyncio
+@_agent_routes
+@pytest.mark.parametrize("internal", [False, True], ids=["dashboard-owner", "internal-as-person"])
+async def test_a_caller_with_no_app_claim_names_any_agent(
+    tmp_path, app_agents, handler, match_info, body, method, internal
+):
+    """The owner's dashboard holds an empty claim; an internal caller acting as the person holds none."""
+    req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": "otherapp--x"})
+    if internal:
+        del req["app"]
+        req["internal_auth"] = True
+    resp = await handler(req)
+    assert resp.status == 200
+    assert getattr(runner, method).await_args.kwargs["agent"] == "otherapp--x"
+
+
+@pytest.mark.asyncio
+async def test_task_run_from_an_app_session_starts_as_before(tmp_path, app_agents):
+    """``task_run`` posts no agent, so a derived app claim on its call refuses nothing."""
+    req, runner = _app_route_request(tmp_path, {}, dict(_TASK_RUN_BODY), request_app="exampleapp")
+    req["internal_auth"] = True
+    resp = await api_taskrunner_start(req)
+    assert resp.status == 200
+    assert runner.start_background.await_args.kwargs["agent"] == ""
+
+
+@pytest.mark.asyncio
+@_agent_routes
+async def test_an_app_agent_that_cannot_be_verified_is_refused(
+    tmp_path, app_agents, handler, match_info, body, method
+):
+    from kiro_crew import subagent
+
+    req, runner = _app_route_request(
+        tmp_path, match_info, {**body, "agent": _OWN_AGENT}, request_app="exampleapp"
+    )
+    with patch.object(subagent, "list_agents", side_effect=OSError("unreadable")):
+        resp = await handler(req)
+    assert resp.status == 403
+    assert _body(resp)["code"] == "not_own_agent"
+    getattr(runner, method).assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@_agent_routes
+@pytest.mark.parametrize("agent,status", [("otherapp--x", 403), (_OWN_AGENT, 200)])
+async def test_an_audit_sink_that_raises_changes_no_answer(
+    tmp_path, app_agents, denials, allows, handler, match_info, body, method, agent, status
+):
+    denials.side_effect = allows.side_effect = RuntimeError("sink down")
+    req, runner = _app_route_request(
+        tmp_path, match_info, {**body, "agent": agent}, request_app="exampleapp"
+    )
+    resp = await handler(req)
+    assert resp.status == status
+    assert getattr(runner, method).await_count == (status == 200)
+
+
+@pytest.mark.asyncio
+@_agent_routes
+async def test_the_app_agent_proof_runs_off_the_event_loop(
+    tmp_path, monkeypatch, handler, match_info, body, method
+):
+    """The proof lists the agents directory, which must not happen on the gateway loop."""
+    from kiro_crew import subagent
+
+    threads: list[int] = []
+
+    def _proof(agent: str, app: str) -> str:
+        threads.append(threading.get_ident())
+        return ""
+
+    monkeypatch.setattr(subagent, "_validate_app_agent_ownership", _proof)
+    req, _runner_mock = _app_route_request(
+        tmp_path, match_info, {**body, "agent": _OWN_AGENT}, request_app="exampleapp"
+    )
+    resp = await handler(req)
+    assert resp.status == 200
+    assert threads and threading.get_ident() not in threads
