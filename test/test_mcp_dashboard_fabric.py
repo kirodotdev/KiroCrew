@@ -103,3 +103,13 @@ def test_on_a_create_whose_reply_is_lost_is_not_posted_again() -> None:
     out, dash = _call("session_create", {"title": "t", "agent": "kirocrew-worker"}, _routes(lost))
     assert len(dash.sent(_CREATE)) == 1
     assert "after 1 try" in out and "Do NOT create it again" in out
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_on_a_lost_create_reply_leaves_the_item_to_the_gateways_handover() -> None:
+    """The gateway binds and seeds the worker it opened, for an open item only."""
+    lost = {"error": "timed out", "transport_error": True}
+    out, dash = _call("work_dispatch", dict(_ARGS), _routes(lost))
+    assert [r.body["action"] for r in dash.sent(_RECORD)] == ["create"]
+    assert "step=session_create outcome=outcome_unknown" in out
+    assert f"Item `{_ITEM}` stays open" in out and "abandoned" not in out

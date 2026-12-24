@@ -169,7 +169,7 @@ async def test_prepare_refuses_a_foreign_sender_a_bad_launch_or_one_it_cannot_re
 ) -> None:
     good = _frame({"browser": []}, launch=dict(_LAUNCH_WIRE))
     monkeypatch.setattr(per_chat_copy, "reproducible", lambda launch: True)
-    monkeypatch.setattr(per_chat_copy, "declares_a_secret", lambda name, argv: name == "vault")
+    monkeypatch.setattr(per_chat_copy, "keeps_its_stub", lambda name, argv: name == "vault")
     assert await http_front.prepare_per_chat(good, ME + 1, ME) == {}
     bad = dict(good, launch={"wrap": {"mode": "standard", "seal": True}})
     assert "launch" not in await http_front.prepare_per_chat(bad, ME, ME)
@@ -428,7 +428,7 @@ async def test_an_engine_env_naming_a_vault_secret_keeps_every_stub(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(per_chat_copy, "reproducible", lambda launch: True)
-    monkeypatch.setattr(per_chat_copy, "declares_a_secret", lambda name, argv: False)
+    monkeypatch.setattr(per_chat_copy, "keeps_its_stub", lambda name, argv: False)
     wire = dict(_LAUNCH_WIRE, env={"PATH": "/usr/bin", "TOKEN": "secret://vault/x"})
     frame = _frame({"browser": []}, launch=wire)
     assert "launch" not in await http_front.prepare_per_chat(frame, ME, ME)

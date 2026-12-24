@@ -181,6 +181,27 @@ def test_a_declined_rewrite_puts_no_tab_id_in_the_index(tmp_path):
     assert _kept_index(log) == _fresh_index(tmp_path)
 
 
+def test_a_save_under_the_same_tab_id_heals_an_index_that_missed_a_file(tmp_path, monkeypatch):
+    """Two segments of one tab, one unreadable at the rebuild: the next save of the other
+    drops the index, as on main, so the next read finds both."""
+    first, second = "dashboard:chat-t-1", "dashboard:chat-t-2"
+    log = ConversationLog(tmp_path)
+    log.append(first, "user", "older", tab_id="tab-t")
+    log.append(second, "user", "newer", tab_id="tab-t")
+    real = log._read_metadata_status
+    stem = log._path(first).stem  # the spelling the rebuild reads by
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            log, "_read_metadata_status", lambda k, *a: ({}, False) if k == stem else real(k, *a)
+        )
+        log._tab_id_by_key.clear()
+        with log._lock:
+            log._rebuild_tab_id_index()
+        assert log._tab_id_index == {"tab-t": [second]}
+    log.update_metadata(second, {"tab_id": "tab-t"})
+    assert [m["content"] for m in log.read_messages_chained(second)] == ["older", "newer"]
+
+
 @pytest.mark.parametrize("raises", [False, True])
 @pytest.mark.parametrize("write", ["append", "birth", "save"])
 def test_a_transcript_unreadable_at_the_rebuild_is_not_left_out(

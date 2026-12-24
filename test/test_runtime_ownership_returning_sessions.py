@@ -16,6 +16,8 @@ import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import cpu_lane
 from kiro_crew.acp.session_provider_shared import close_after_unconfirmed_close
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.providers.chat_share_fabric import ChatSharePlacement
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
@@ -163,3 +165,26 @@ def test_an_unconfirmed_session_places_normally_when_its_engine_cannot_take_it(t
 
     engine, back = asyncio.run(scenario())
     assert back.runtime is not engine
+
+
+@pytest.mark.parametrize("answer", ["confirmed", "unanswered", "raised"])
+def test_a_failed_start_whose_close_went_unanswered_goes_back_to_its_engine(table, spawn, answer):
+    """The engine may still hold the session, and KAS refuses its prompt anywhere else."""
+
+    async def evict(_session_id: str) -> bool:
+        if answer == "raised":
+            raise RuntimeError("the engine's stdin is stalled")
+        return answer == "confirmed"
+
+    async def scenario():
+        _other, mine = await _settled(table, spawn, [_key("other"), _key("a")])
+        mine.runtime.acp_backend = ACP_BACKEND_KAS
+        mine.runtime.evict_session = evict
+        if answer != "confirmed":
+            mine.runtime._unconfirmed_teardowns.add("sid-a")
+        share = object.__new__(ChatSharePlacement)
+        share.session_key, share.joined, share.lease = _key("a"), True, mine.lease
+        await share.abandon(mine.runtime, "sid-a")
+        return table.goes_back("k", _key("a"), 64)
+
+    assert asyncio.run(scenario()) is (answer != "confirmed")

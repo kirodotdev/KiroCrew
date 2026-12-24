@@ -28,6 +28,7 @@ from mcp_http_front_helpers import (
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import http_front, http_per_chat, socketsec
 from kiro_crew.mcp_gateway.daemon import audit, control
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # The daemon answers these frames only with the runtime fabric on (off: not control frames).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -120,8 +121,10 @@ async def test_a_grant_from_a_sender_that_is_not_the_owner_is_one_row_per_window
     front, rows, monkeypatch
 ):
     for _ in range(50):
-        assert (await _send(_grant(), 4242, monkeypatch))["type"] == "http-refused"
-    assert _front_rows(rows) == [("mcp-gateway.http-grant", "denied", "pid:4242", "not the owner")]
+        assert (await _send(_grant(), UNALLOCATABLE_PID, monkeypatch))["type"] == "http-refused"
+    assert _front_rows(rows) == [
+        ("mcp-gateway.http-grant", "denied", f"pid:{UNALLOCATABLE_PID}", "not the owner")
+    ]
     audit.flush_front_refusals(force=True)
     assert rows[-1]["resources"] == "repeated=49"
 
@@ -161,10 +164,10 @@ async def test_refusals_counted_in_an_open_window_are_written_when_the_front_sto
     await start_front(echo_daemon)
     try:
         for _ in range(5):
-            assert (await _send(_grant(), 4242, monkeypatch))["type"] == "http-refused"
+            assert (await _send(_grant(), UNALLOCATABLE_PID, monkeypatch))["type"] == "http-refused"
         assert len(_front_rows(rows)) == 1
-        await http_front.stop()
     finally:
+        await http_front.stop()
         release()
     assert rows[-1]["error"] == "not the owner" and rows[-1]["resources"] == "repeated=4"
 
@@ -173,7 +176,7 @@ async def test_refusals_counted_in_an_open_window_are_written_when_the_front_sto
 async def test_a_failed_audit_write_never_turns_a_refusal_into_a_pass(front, monkeypatch):
     monkeypatch.setattr(gw, "SecurityEventLog", lambda: _Log([], fail=True))
     monkeypatch.setattr(audit, "_FRONT_REFUSALS", {})
-    assert (await _send(_grant(), 4242, monkeypatch))["type"] == "http-refused"
+    assert (await _send(_grant(), UNALLOCATABLE_PID, monkeypatch))["type"] == "http-refused"
     port = front
     init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
     async with aiohttp.ClientSession() as http:
@@ -230,9 +233,11 @@ async def test_with_no_front_a_non_owner_is_named_by_its_pid_whatever_it_claims(
     assert http_front.http_port() == 0
     victim = _grant(caller={"session_key": "dashboard:victim-chat"})
     for _ in range(10_000):
-        answer = await _send(victim, 4242, monkeypatch)
+        answer = await _send(victim, UNALLOCATABLE_PID, monkeypatch)
         assert answer == {"type": "http-refused", "reason": "no listener"}
-    assert _front_rows(rows) == [("mcp-gateway.http-grant", "denied", "pid:4242", "no listener")]
+    assert _front_rows(rows) == [
+        ("mcp-gateway.http-grant", "denied", f"pid:{UNALLOCATABLE_PID}", "no listener")
+    ]
     audit.flush_front_refusals(force=True)
     assert rows[-1]["resources"] == "repeated=9999"
     assert all("victim" not in json.dumps(r) for r in rows)

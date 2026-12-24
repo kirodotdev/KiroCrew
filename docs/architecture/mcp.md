@@ -2219,7 +2219,8 @@ gateway start). With it off each is main's:
   The items already judged are taken in a new order each call, after the ones with no
   verdict, so a repeated call that runs out of time reaches each of them.
   On, a `pr_checks` bar with no `repo` is `refused` like a relative `file` path: `gh` would
-  take the repository from the shared backend's own folder.
+  take the repository from the shared backend's own folder. So is a Windows `git_commit`
+  `repo` with no drive, which would be read on the server's own.
   On, a code channel's conductor is refused `settle`, whose bars only the gateway reads,
   with nothing evaluated or recorded.
   A ledger-fed reply over its budget also cuts the lists that name what was left out,
@@ -2954,7 +2955,8 @@ the token, and the token never enters an env that holds an inherited one. Some
 installs start only with such a key, for example a shared `libpython` found through
 `LD_LIBRARY_PATH`. So when a key other than `PYTHONUNBUFFERED` was dropped, the stub
 first runs the vetted command with `--help`, without the token, for at most 10 s
-(`startable_env`). `--help` imports the whole CLI, which holds what the servers
+(`startable_env`). The stub's loop runs meanwhile, so a stop during the trial ends it and
+starts no server (`serve`). `--help` imports the whole CLI, which holds what the servers
 import, and writes nothing. If it fails, the server starts with its inherited env
 and no token, as with the switch off, and a warning names the keys. If it is still
 running at 10 s, the host is slow, and the clean start goes ahead. A session left
@@ -3175,8 +3177,9 @@ stub token it was asked to revoke (at most 65536, the oldest dropped first;
 mints its own stub token and a re-grant names only a live session's, so no live grant
 is refused; a restarted gatewayd starts with an empty note, as with an empty table. The
 gateway sends a revoke without waiting for it, and keeps each one until a gatewayd
-answers it (`http_session._UNREVOKED`, by stub token, at most 65536, the oldest dropped
-first): a revoke that met a full accept queue, timed out or found no daemon is sent
+answers `http-revoked` (`http_session._UNREVOKED`, by stub token, at most 65536, the oldest
+dropped first): a revoke that met a full accept queue, timed out, was refused (the kernel
+did not name the gateway as the peer) or found no daemon is sent
 again, oldest first, at the start of the next re-grant pass, before any grant, so on that
 daemon's next liveness pong or to the next daemon; the first not delivered stops that
 resend until the next pass, and the re-grants go on. The pass reads each record again
@@ -3196,8 +3199,13 @@ same socket, and on a liveness pong from that daemon; never to another daemon. W
 turning sharing off stops gatewayd and starts none (no server left routed), every open
 chat that re-sends its MCP projection (KAS) is marked to do so at its next turn
 (`mcp_broker._apply_mcp_gateway_enabled`): its `http` elements name a port nothing
-serves, and the re-sent projection gets no grant, so it keeps its stubs. After a
-spawn the restarted daemon learns from a session's claim alone the token binding a stub's
+serves, and the re-sent projection gets no grant, so it keeps its stubs.
+When a served server leaves the set, with others still served or not, KAS chats are marked
+the same way, and a session of another harness runs a stub whose every call would fail:
+one that relaunches for an MCP change
+is marked too, and any other is reset, a busy one when its turn ends
+(`mcp_broker_fabric.leave_ended_stubs`).
+After a spawn the restarted daemon learns from a session's claim alone the token binding a stub's
 identity rests on, the session's confinement and its folder (which a third-party server's
 paths are scoped to), while a grant names its own caller and the restarted front holds
 requests only for one grant frame's timeout from listen, moved by each re-grant it takes.
@@ -3213,7 +3221,11 @@ start or by the claim (`test_mcp_gateway_claim_order_after_restart.py`,
 `test_mcp_gateway_regrant_before_claims.py`, `test_manager_http_regrant_lanes.py`,
 `test_mcp_gateway_restart_replay_side_by_side.py`). The pass sends one frame after another, sessions a person waits
 on first (the grant's `caller.origin` is `person`), then a conductor's, then the rest,
-each group in its old order (`_pass_rank`, `test_mcp_http_regrant_order.py`). A projection a
+each group in its old order (`_pass_rank`, `test_mcp_http_regrant_order.py`). A re-grant
+that takes longer than `_SLOW_GRANT_SECS` (1 s; gatewayd reads the server's files, which
+may be on a mount that hangs) holds no other up: the next starts beside it, at most
+`_MAX_SLOW_GRANTS` (8) at once. One that runs out of time stays pending and goes last on
+later pongs, where the first to run out again ends the pass. A projection a
 person's turn re-sends (`apply_pending_mcp_reinjection`) loads with that turn's priority
 (`cpu_lane.PRIORITY`), so the grant its load mints is a person's too. A conductor's own
 turn, which its budget claim raises to the person's lane (`session_parts.claims._budget_claim`),
@@ -3233,7 +3245,7 @@ pipelined behind it is parsed and answered only after it, in order, and a client
 away during the hold is not seen until the hold ends. It is parked under its bearer's digest
 (`_STATE["held"]`, an entry it removes as it leaves) and judged again once parked, when its
 own token's grant is recorded (`_wake_held(digest)`: another token's grant wakes nothing, so
-held requests cost a grant nothing), when the gateway says the pass is over
+held requests cost a grant nothing), when the gateway says the pass is over, each record granted or dropped
 (an owner-checked `http_grant` frame with `regrant_done`, sent once per daemon that
 answers `http-regrant-done`, and again at the next ping when refused; it carries no grant,
 and a frame with both is taken as the marker only), when
@@ -3353,7 +3365,8 @@ restart goes on; it logs one warning (`handshakes not carried`) when an answer c
 could not be read or used, and only a debug line when no daemon answered at all or the
 daemon runs no HTTP front (`no listener`), where nothing could have been carried. The
 answer also names, per grant, each MCP session with a digest of the handshake result its
-client was given (`http_front_carry.SESSIONS_FIELD`), and the new daemon does not resume
+client was given and whether a call that can hold state ran on its per-chat copy
+(`http_front_carry.SESSIONS_FIELD`), and the new daemon does not resume
 one whose server now answers its handshake differently, as a stdio stub does not on its
 reconnect (`stub_link._replay_initialize`), nor a third-party session the gateway had not
 heard of: the request meets the `404` and the engine opens the server again.
@@ -3363,7 +3376,8 @@ written down before it takes effect. A session its client deleted, and one that 
 resource subscription (it dies with the daemon, and a stub refuses to reconnect for the
 same reason), are appended to `<socket>.mcp-ended` (owner-only, digests only,
 `http_front_carry.end_rebuilds`) before the DELETE is answered or the subscribe is sent on;
-when that write fails the DELETE is answered `500` and the subscribe with an error, unsent.
+when that write fails the DELETE is answered `500` with the session left open, so a retry
+writes it first, and the subscribe is answered with an error, unsent.
 The next daemon reads the file before its front serves (`open_ended`) and, when it cannot,
 resumes nothing. The file outranks what the gateway carries, and past 16,384 ids it forgets
 those of grants that are gone. A live chat that still loses one to that bound is marked
@@ -3399,7 +3413,8 @@ is handed to the client under an id of the session's own, which names that run o
 server (`http_front_events.OpenAsks`): when the server is lost the client is told its
 questions are void, and a late answer to one never reaches the server that replaced it. A
 close answers every question still open, read by the client or not, and the daemon hands a
-server's cancel of its own request to the stub it asked (`connection_fabric.note_ask`).
+server's cancel of its own request to the stub it asked (`connection_fabric.note_ask`; the
+client's answer drops that route, `note_answered`).
 A daemon stop closes a request that waits for its verdict unanswered, as every other
 (`test_mcp_http_front_ownership.py`).
 Responses return on the POST that asked; notifications
@@ -8905,7 +8920,8 @@ tool=<name> age_s=<run time> join_s=<wait>`, with no arguments, request id or
 result; a call that ends inside the wait is settled as any finished call is
 and logs nothing new. On a server that offloads its calls (`offload_calls`, the runtime
 fabric on) the same wait, answers and line cover the calls running whole on the step pool
-(`LoopFabric.finish_at_eof`).
+(`LoopFabric.finish_at_eof`); a call parked past that step takes no further one
+(`LoopFabric.client_gone`).
 
 **The progress heartbeat.** A parked call whose `tools/call` carried a
 `_meta.progressToken` (a string or an integer; `request_progress_token`) gets an
@@ -8954,7 +8970,8 @@ queue and grants nothing. With the Runtime Fabric on, a session that owns a work
 ledger is `conductor` too (`turn_class`), and a session resumed with `session/load`
 is stamped as a new one is (`call_origin.stamp_session_origin`). Off, as on main,
 only a new session's stubs carry its start priority, and a resumed one is not
-stamped.
+stamped. A stub keeps its origin, a person's start included, for the Register frame it sends after
+a reconnect.
 
 **The in-flight report.** A backend whose long calls are all deferred can prove
 they are healthy. When the client's `initialize` declared
@@ -8978,7 +8995,10 @@ call, where main holds those servers to the hard ceiling. On `kirocrew-core`, wh
 offloads with the fabric on, a whole call still waiting for a pool thread is the
 queue's wait, as a call queued behind main's worker is, and stays named
 (`LoopFabric.service_deferred`); a call holding its thread past the bound is dropped,
-so a call that never ends still recycles the backend, as on main. A server that
+so a call that never ends still recycles the backend, as on main. The gateway keeps no
+age for a call its client cancelled, so a call that waits for what a stuck one holds, its
+session's turn or (where every thread is stuck) a pool thread, is not named either and
+recycles the backend (`LoopFabric._stuck`). A server that
 did not opt in neither advertises the key nor sends the frame, even to a client
 that declared it. An opted-in loop advertises the key in its
 `initialize` result on every platform; the relayed one (`mcp_listing_gateway`) reads the same `StdioServer.reports_inflight`. The gateway asks for the report on every `initialize`

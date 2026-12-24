@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,6 +32,9 @@ from kiro_crew.acp.fabric_liveness_owner import read_shell_session_id
 logger = logging.getLogger(__name__)
 
 _PROC = "/proc"
+_LISTINGS = 5
+#: How long a process may take to leave after its SIGKILL before it is called running.
+_KILL_SETTLE_SECS = 2.0
 
 #: A process by pid and start id, so a pid used again is never taken for it.
 Identity = tuple[int, str]
@@ -74,17 +78,26 @@ def shell_calls(provider: Any) -> ShellCalls | None:
 
 
 def capture(calls: ShellCalls) -> list[Identity]:
-    """The process trees of *calls*, leaf first. Blocking: walks ``/proc``."""
+    """The process trees of *calls*, leaf first. OSError when a live engine's children cannot
+    be told, as on a host with no ``/proc``. Blocking: walks ``/proc``."""
     if not os.path.isdir(_PROC):
-        return []
-    engine = _engine_of(calls)
+        raise OSError("this host has no /proc to read the engine's children from")
+    try:
+        children = _children(_engine_of(calls))
+    except OSError:
+        if liveness.read_pid_stat(_PROC, calls.runtime_pid) is None:
+            return []  # it ended, and its commands with it
+        raise
     found: dict[int, str] = {}
-    for pid in liveness.strict_direct_children(_PROC, engine) or [] if engine else []:
+    for pid in children:
         stat = liveness.read_pid_stat(_PROC, pid)
         started = liveness.process_start_boot_secs(stat[1]) if stat is not None else None
         if started is None or started < calls.since or _owner(pid) != calls.session_id:
             continue
-        found.update(_tree(pid))
+        tree = _tree(pid)
+        # Asked again after the walk: a pid used again since names another process.
+        if _owner(pid) == calls.session_id:
+            found.update(tree)
     return list(reversed(found.items()))
 
 
@@ -92,29 +105,44 @@ def _owner(pid: int) -> str | None:
     return read_shell_session_id(pid, _PROC, None)
 
 
-def _engine_of(calls: ShellCalls) -> int | None:
-    """The engine under its launchers, or None when it cannot be told.
+def _children(pid: int) -> list[int]:
+    """*pid*'s direct children; OSError when they cannot be read. A thread of *pid* that ends
+    during a listing spoils only that one, so it is listed again."""
+    for _ in range(_LISTINGS):
+        found = liveness.strict_direct_children(_PROC, pid)
+        if found is not None:
+            return found
+    raise OSError(f"the children of process {pid} could not be read")
+
+
+def _engine_of(calls: ShellCalls) -> int:
+    """The engine under its launchers; OSError when it cannot be told.
 
     A process a command detached is adopted by the outermost launcher; it names a
     session, which the engine and the launchers never do.
     """
     pid = calls.runtime_pid
     for _ in range(calls.launchers):
-        below = [p for p in liveness.strict_direct_children(_PROC, pid) or [] if _owner(p) is None]
+        below = [p for p in _children(pid) if _owner(p) is None]
         if len(below) != 1:
-            return None
+            raise OSError(f"{len(below)} processes under launcher {pid} may be the engine")
         pid = below[0]
     return pid
 
 
 def _tree(root: int) -> dict[int, str]:
-    """*root* and its descendants with their start ids, parents first."""
+    """*root* and its descendants with their start ids, parents first.
+
+    One that is not under *root* any more after its start id was read is left out: its pid
+    may have been used again in between, for a process that is none of *root*'s.
+    """
     ids: dict[int, str] = {}
     for pid in liveness.iter_descendants(_PROC, root):
         start = platform_compat.get_process_start_id(pid)
         if isinstance(start, str) and start:
             ids[pid] = start
-    return ids
+    under = set(liveness.iter_descendants(_PROC, root))
+    return {pid: start for pid, start in ids.items() if pid in under}
 
 
 def end(engine_pid: int, tree: list[Identity]) -> list[int]:
@@ -124,8 +152,12 @@ def end(engine_pid: int, tree: list[Identity]) -> list[int]:
     """
     left: dict[int, str] = {}
     for pid, start in reversed(tree):
+        if platform_compat.get_process_start_id(pid) != start:
+            continue
+        # Found under *pid* only while it is still the process that was captured.
+        below = _tree(pid)
         if platform_compat.get_process_start_id(pid) == start:
-            left.update({pid: start, **_tree(pid)})
+            left.update({pid: start, **below})
     if not left:
         return []
     targets = list(reversed(left.items()))
@@ -137,7 +169,13 @@ def end(engine_pid: int, tree: list[Identity]) -> list[int]:
         engine_pid,
         ended,
     )
-    return [pid for pid, start in targets if _runs(pid, start)]
+    # A process that took the SIGKILL is gone within moments, not at once.
+    deadline = time.monotonic() + _KILL_SETTLE_SECS
+    while running := [pid for pid, start in targets if _runs(pid, start)]:
+        if not ended or time.monotonic() >= deadline:
+            break
+        time.sleep(0.02)
+    return running
 
 
 def _runs(pid: int, start: str) -> bool:

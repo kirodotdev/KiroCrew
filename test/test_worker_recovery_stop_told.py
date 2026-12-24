@@ -61,7 +61,7 @@ def _world(tmp_path, monkeypatch, *, dead: bool = True):
     async def nothing(*_a):
         return None
 
-    async def record(_state, _wk, conductor_key, item_id, summary, *, apply, operation):
+    async def record(_state, _wk, conductor_key, item_id, summary, *, apply, operation, **_kw):
         got = apply(conductor_key, item_id, summary=summary)
         filed.append(summary)
         return item_id if got is not None else ""

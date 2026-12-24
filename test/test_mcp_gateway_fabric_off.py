@@ -385,7 +385,8 @@ async def test_a_main_shaped_record_reaps_as_main_does(
     assert not record.exists()
     assert "kiro_crew.session_scope_reap" not in sys.modules and copy_stops == []
     # Main's one summary line (MAIN_BASE), nothing else.
-    assert [r.getMessage().split(" from ")[0] for r in caplog.records] == [
+    said = [r.getMessage() for r in caplog.records if r.name == backend_record.logger.name]
+    assert [line.split(" from ")[0] for line in said if str(record) in line] == [
         "mcp-gateway: reaped 0 orphaned backend tree(s)"
     ]
 

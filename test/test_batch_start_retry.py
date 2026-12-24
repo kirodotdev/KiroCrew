@@ -279,7 +279,7 @@ def _retry_reply(monkeypatch, key: str = CONDUCTOR, retried: Any = None) -> dict
     monkeypatch.setattr(fabric, "retry_unbound_as", queue)
     monkeypatch.setattr(shared, "member_request_scope", AsyncMock(return_value=None))
     wl.ensure_conductor(key, goal="drive the fleet")
-    request = SimpleNamespace(app={"state": SimpleNamespace()}, headers={})
+    request = SimpleNamespace(app={"state": SimpleNamespace(_slots={})}, headers={})
     return json.loads(asyncio.run(fabric.api_work_dispatch_batch(request)).text)
 
 
@@ -460,3 +460,50 @@ def test_the_tool_text_masks_a_credential_in_a_reason() -> None:
         {"retried": 0, "queued_before": 0, "unfinished_total": 1, "unfinished": reason}
     )
     assert "- it_001: bind refused: api_key=" in text and value not in text
+
+
+def _needs(item: str) -> list[str]:
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_read as read
+
+    items, record = [wl.read_work_item(CONDUCTOR, item)], wl.read_conductor(CONDUCTOR)
+    state = SimpleNamespace(_slots={}, sessions=None)
+    tails = read.open_tails(CONDUCTOR, items)
+    page = read.summary_page(
+        state, CONDUCTOR, record, items, items, [items[0].to_dict()], tails, {}
+    )
+    return page["needs_you"][0]["needs"] if page["needs_you"] else []
+
+
+def test_a_question_a_person_answered_in_the_worker_is_not_asked_again() -> None:
+    (item,) = _items(1)
+    wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item, worker_session_key="chat-7-w")
+    wl.apply_worker_report(CONDUCTOR, item, status="question", summary="which?")
+    assert "question" in _needs(item)
+    wl.apply_person_steer(CONDUCTOR, item, "that one")
+    assert "question" not in _needs(item) and "steer" in _needs(item)
+
+
+@pytest.mark.parametrize("answered", [False, True])
+def test_a_decision_filed_before_a_question_in_one_second_does_not_hide_it(answered) -> None:
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_read as read
+
+    (item,) = _items(1)
+    wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item, worker_session_key="chat-7-w")
+
+    def decide() -> None:
+        wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item, decision="go on")
+
+    def ask() -> None:
+        wl.apply_worker_report(CONDUCTOR, item, status="question", summary="which?")
+
+    for step in (ask, decide) if answered else (decide, ask):
+        step()
+    stamped = wl.read_work_item(CONDUCTOR, item)
+    stamped.decided_at = stamped.last_report_at  # one second holds both
+    items, record = [stamped], wl.read_conductor(CONDUCTOR)
+    rows = [stamped.to_dict()]
+    tails = read.open_tails(CONDUCTOR, items)
+    state = SimpleNamespace(_slots={}, sessions=None)
+    page = read.summary_page(state, CONDUCTOR, record, items, items, rows, tails, {})
+    listed = [row["needs"][0] for row in page["needs_you"]]
+    assert listed == ([] if answered else ["question"])

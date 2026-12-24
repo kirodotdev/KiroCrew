@@ -85,6 +85,7 @@ class _Gateway:
     def __init__(self, monkeypatch) -> None:
         self.slots: dict[str, _Slot] = {CONDUCTOR: _Slot(CONDUCTOR)}
         self.sent: list[str] = []
+        self.outside: list[Any] = []
         self.closed: list[str] = []
         self.live_unit = UNIT
         sc = routes.session_control
@@ -106,8 +107,9 @@ class _Gateway:
         self.slots[worker] = _Slot(worker, created_by=caller_session_key)
         return {"target": worker}
 
-    async def send(self, state, *, target: str, **_kw) -> None:
+    async def send(self, state, *, target: str, outside_text: Any = None, **_kw) -> None:
         self.sent.append(target)
+        self.outside.append(outside_text)
 
     async def close(self, state, *, caller_session_key: str, target: str) -> None:
         self.closed.append(target)
@@ -635,3 +637,72 @@ def test_a_starts_late_step_leaves_a_worker_that_moved_on(monkeypatch, step) -> 
         assert gateway.closed == ["chat-102-w"]
     else:
         assert asyncio.run(batch_fabric.tell_unsent(*args, "x", record)) is True and told == []
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+@pytest.mark.parametrize("outside", [False, True])
+def test_a_batchs_seeds_keep_the_dispatching_turns_answer(monkeypatch, outside, restarted) -> None:
+    """A start sends its seed after the turn that dispatched it may have ended, so whose
+    words it is was asked then and is stored with the batch."""
+    gateway = _Gateway(monkeypatch)
+    with monkeypatch.context() as turn:
+        turn.setattr(batch_fabric, "sender_is_outside", lambda _state, _key: outside)
+        _dispatch(gateway, 1, stop=restarted)
+    if restarted:
+        assert _restart(gateway) == 1
+    assert gateway.outside == [outside]
+
+
+def test_a_retry_an_outside_turn_asks_for_sends_outside_text(monkeypatch) -> None:
+    gateway = _Gateway(monkeypatch)
+    _dispatch(gateway, 1)
+    shutdown_event.clear()
+
+    async def retry() -> None:
+        await batch_fabric.retry_unbound_as(
+            gateway.state, CONDUCTOR, None, "retry", outside_text=True
+        )
+        await asyncio.gather(*list(batch._TASKS))
+
+    asyncio.run(retry())
+    assert gateway.outside == [True]
+
+
+def test_the_seeds_are_on_disk_before_the_first_item_is(monkeypatch) -> None:
+    gateway = _Gateway(monkeypatch)
+    steps: list[Any] = []
+    write, sync, record = batch.atomic_write, batch.fsync_dir, batch_fabric._batch_record
+
+    def written(path, content, **kw) -> None:
+        write(path, content, **kw)
+        steps.append(("plan", kw.get("fsync")))
+
+    def synced(path, **kw) -> None:
+        sync(path, **kw)
+        steps.append(path.name)
+
+    async def recorded(state, key, body, **kw):
+        steps.append(body["action"])
+        return await record(state, key, body, **kw)
+
+    monkeypatch.setattr(batch, "atomic_write", written)
+    monkeypatch.setattr(batch, "fsync_dir", synced)
+    monkeypatch.setattr(batch_fabric, "_batch_record", recorded)
+    _dispatch(gateway, 1)
+    board = wl.conductor_dir(CONDUCTOR).name
+    assert steps[:4] == [("plan", True), batch.BATCH_DIR, board, "create"]
+
+
+def test_a_session_whose_binding_cannot_be_read_is_named_not_forgotten(monkeypatch) -> None:
+    gateway = _Gateway(monkeypatch)
+    real = wl.read_binding
+
+    def unreadable(key: str, *, strict: bool = False):
+        if strict and key != CONDUCTOR:
+            raise OSError(5, "Input/output error")
+        return real(key)
+
+    monkeypatch.setattr(wl, "read_binding", unreadable)
+    with pytest.raises(OSError):
+        asyncio.run(batch_fabric.close_unused(gateway.state, CONDUCTOR, "chat-101-w"))
+    assert gateway.closed == []

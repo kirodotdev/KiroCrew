@@ -41,7 +41,7 @@ from collections import Counter, deque
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable
 
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +68,15 @@ SESSION_FIELDS: tuple[str, ...] = (
     "skills",
     "mcp_servers",
 )
+
+#: Whether the owner's crew did not write the seed (``outside_text.sender_is_outside`` of
+#: the dispatching turn). Kept with the batch: a start sends it after that turn may have
+#: ended, when the conductor's idle chat answers for no turn.
+OUTSIDE_FIELD = "outside_text"
+
+#: What a stored batch's session holds: its :data:`SESSION_FIELDS`, the harness and folder
+#: a one-item dispatch picked, and whose words its seeds are.
+STORED_FIELDS: tuple[str, ...] = (*SESSION_FIELDS, "backend", "folder_id", OUTSIDE_FIELD)
 
 #: A retried item's session from an earlier start, beside its stored spec (:func:`last_made`).
 MADE_FIELD = "made"
@@ -108,11 +117,13 @@ def last_made(starts: Counter[str]) -> dict[str, str]:
     return {item: worker for item, _, worker in (k.partition(" ") for k in starts) if worker}
 
 
-def start_counts(board: Path) -> Counter[str]:
+def start_counts(board: Path, *, damaged_ok: bool = False) -> Counter[str]:
     """How many starts *board*'s record holds per item, in the order first recorded (a
-    :func:`note_made` line is a key of its own). BLOCKING."""
+    :func:`note_made` line is a key of its own). BLOCKING. A record that is not UTF-8
+    raises, or with *damaged_ok* loses only its damaged lines."""
+    errors = "replace" if damaged_ok else "strict"
     try:
-        text = (board / BATCH_DIR / STARTS_FILE).read_text(encoding="utf-8")
+        text = (board / BATCH_DIR / STARTS_FILE).read_text(encoding="utf-8", errors=errors)
     except FileNotFoundError:
         return Counter()
     return Counter(line for line in text.splitlines() if line)
@@ -427,26 +438,27 @@ def store_specs(
     Read again only by ``retry_unbound``: the queue is in memory, so after a gateway
     restart this file is where an unstarted item's seed still is. A seed no item
     records is never started. The acceptance is not kept: the item holds it, and a
-    start reads none. *started* is :func:`redacted`'s.
+    start reads none. *started* is :func:`redacted`'s. Synced to disk with its name, so
+    no item outlives its seed.
     """
     directory = board / BATCH_DIR
     directory.mkdir(parents=True, exist_ok=True)
-    session = {k: template[k] for k in SESSION_FIELDS if k in template}
+    session = {k: template[k] for k in STORED_FIELDS if k in template}
     kept = {i: {k: v for k, v in s.items() if k != "acceptance"} for i, s in started.items()}
     payload = {"session": session, "items": kept}
-    path = directory / f"{batch_id}.json"
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload), encoding="utf-8")
-    replace_with_retry(tmp, path)
+    atomic_write(directory / f"{batch_id}.json", json.dumps(payload), fsync=True)
+    fsync_dir(directory)
+    fsync_dir(board)
 
 
 def stored_specs(
-    board: Path, closed: frozenset[str] = frozenset()
+    board: Path, closed: frozenset[str] = frozenset(), unreadable: list[str] | None = None
 ) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
     """Every stored item spec of the batches under *board* (the conductor's ledger
     directory): ``{item_id: (session, spec)}``. BLOCKING. A batch whose every item is
     in *closed* is removed instead: nothing starts a closed item, while a bound one can
-    start again once its worker is released, and an id not yet created may be next."""
+    start again once its worker is released, and an id not yet created may be next.
+    The id of a batch whose file cannot be read is added to *unreadable*."""
     found: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     directory = board / BATCH_DIR
     if not directory.is_dir():
@@ -454,19 +466,23 @@ def stored_specs(
     for path in sorted(directory.glob("*.json")):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
+            session, items = payload.get("session") or {}, payload.get("items") or {}
+            if not all(isinstance(v, dict) for v in (session, items, *items.values())):
+                raise ValueError("not a stored batch")
         except FileNotFoundError:  # another pass removed a finished batch
             continue
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError):
             logger.warning("batch dispatch: unreadable batch file %s", path)
+            if unreadable is not None:
+                unreadable.append(path.stem)
             continue
-        session = payload.get("session") or {}
-        if set(payload.get("items") or {}) <= closed:
+        if set(items) <= closed:
             try:
                 path.unlink(missing_ok=True)  # another pass may have removed it
             except OSError:
                 logger.warning("batch dispatch: could not remove finished batch %s", path)
             continue
-        for item_id, spec in (payload.get("items") or {}).items():
+        for item_id, spec in items.items():
             found[str(item_id)] = (session, spec)
     return found
 
@@ -509,7 +525,8 @@ class _Starts:
         return frozenset(self._queued.get(key, ()))
 
     def add(self, key: str, item_ids: list[str]) -> None:
-        self._queued.setdefault(key, set()).update(item_ids)
+        if item_ids:  # an empty entry would never be dropped (:meth:`done`)
+            self._queued.setdefault(key, set()).update(item_ids)
         for item_id in item_ids:
             self.forget(key, item_id)
 
@@ -938,8 +955,10 @@ async def _start_one(
         worker = ""
     if not _unseeded_slot(state, worker):
         worker = ""
+    picked = folder = str(session.get("folder_id") or "")
     try:  # filed in the caller's folder, as a one-item create is; a failed read files none
-        folder = str(getattr(state.get_slot(sc.caller_slot_key(state, key)), "folder_id", "") or "")
+        caller = None if picked else state.get_slot(sc.caller_slot_key(state, key))
+        folder = picked or str(getattr(caller, "folder_id", "") or "")
     except Exception:  # noqa: BLE001
         folder = ""
     try:
@@ -951,11 +970,12 @@ async def _start_one(
                 agent=str(session.get("agent") or ""),
                 agent_kind=str(session.get("agent_kind") or ""),
                 folder_id=folder,
-                folder_inherited=bool(folder),
+                folder_inherited=bool(folder) and not picked,
                 model=str(session.get("model") or ""),
                 reasoning_effort=session.get("reasoning_effort"),
                 trigger_skills=session.get("skills"),
                 mcp_servers=session.get("mcp_servers"),
+                backend=session.get("backend"),
                 caller_fenced=fence,
                 ledger_item_id=item_id,
             )
@@ -1007,7 +1027,10 @@ async def _start_one(
         return
     try:
         seed = str(spec.get("seed") or "")
-        if not await fabric.send_seed(state, key, item_id, worker, seed, fence):
+        outside = session.get(OUTSIDE_FIELD)
+        if not await fabric.send_seed(
+            state, key, item_id, worker, seed, fence, outside_text=outside
+        ):
             logger.info("batch dispatch: item %r closed before its seed; not sent", item_id)
     except Exception as exc:  # noqa: BLE001 - the bound item carries it
         text = f"its seed was not delivered ({_say(exc)})"
@@ -1356,8 +1379,16 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
                 return "its start could not be recorded on the board"
             try:
                 message = prefaced if len(prefaced) <= MAX_SEND_MESSAGE_CHARS else seed
+                outside = stored[0].get(OUTSIDE_FIELD)
                 if not await fabric.send_seed(
-                    state, conductor_key, item_id, worker, message, fence, again=True
+                    state,
+                    conductor_key,
+                    item_id,
+                    worker,
+                    message,
+                    fence,
+                    again=True,
+                    outside_text=outside,
                 ):
                     return ""  # closed, or at work already: nothing is owed on it
             except Exception as exc:  # noqa: BLE001 - named on the item's report

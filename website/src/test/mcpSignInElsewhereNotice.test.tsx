@@ -37,6 +37,9 @@ describe('the rows naming a sign-in in another chat', () => {
     expect(text('mcp_sign_in_in_line')).toBe(
       'The sign-in to jira starts by itself after the sign-in to figma in the chat “Release {{notes}}” ends.',
     )
+    expect(text('mcp_sign_in_unnamed')).toBe(
+      'jira needs a sign-in, and its sign-in card is in another chat. Calls to jira from this chat wait until that sign-in is done.',
+    )
     expect(text('mcp_sign_in_queued')).toBe(
       "The sign-in to jira starts by itself once another MCP server's sign-in or reconnect ends.",
     )

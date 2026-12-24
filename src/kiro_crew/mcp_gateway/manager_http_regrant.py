@@ -162,7 +162,8 @@ def note_http_start(
     if runtime_fabric_on():
         from kiro_crew.mcp_gateway.http_session import note_http_session  # noqa: PLC0415
 
-        note_http_session(runtime, getattr(handle, "session_id", ""), stub_token, sent_at)
+        session_id = getattr(handle, "session_id", "")
+        note_http_session(runtime, session_id, stub_token, handle, sent_at)
 
 
 def revoked_on_failed_start(start: Any) -> Any:

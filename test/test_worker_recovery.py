@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,12 +23,23 @@ from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import chat_recovery_fabric
 from kiro_crew.dashboard import setup_failure_report as sfr
 from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import finished
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 _isolated_home = work_ledger_helpers._isolated_home
+
+
+def is_setup_failure_write(apply: Any) -> bool:
+    """Whether *apply* writes ``apply_setup_failure_report``: bound with its arguments, or
+    called by ``record_setup_failure``'s own step."""
+    write = getattr(apply, "func", apply)
+    return (
+        write is wl.apply_setup_failure_report
+        or write.__module__ == "kiro_crew.dashboard.setup_failure_report"
+    )
 
 
 def _bound_item() -> str:
@@ -176,7 +188,9 @@ def test_past_the_bound_the_item_is_blocked_with_the_error(monkeypatch) -> None:
     )
     calls: list[tuple[str, Any]] = []
 
-    async def fake_record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def fake_record(
+        state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw
+    ):
         calls.append((summary, apply))
         return item
 
@@ -197,6 +211,7 @@ def test_past_the_bound_the_item_is_blocked_with_the_error(monkeypatch) -> None:
 def test_a_throttled_worker_holds_its_retry_outside_the_turn(monkeypatch) -> None:
     _bound_item()
     monkeypatch.setattr(wr, "_track", lambda *_a: None)
+    ManualClock().install(monkeypatch, wr)  # the hold is as fresh when it is read
     turn = _turn(WORKER)
     person = _turn("dashboard:a-person")
 
@@ -217,7 +232,7 @@ def test_a_bound_start_failure_goes_to_the_recovery_not_blocked(monkeypatch) -> 
     _bound_item()
     seen: list[str] = []
 
-    async def fake_record(state: Any, key: str, text: str) -> str:
+    async def fake_record(state: Any, key: str, text: str, owes: Any = None) -> str:
         seen.append(key)
         return ""
 
@@ -270,8 +285,8 @@ def test_a_sign_out_sends_one_canary_then_resumes_the_rest(monkeypatch) -> None:
     monkeypatch.setattr(rec, "_resume", fake_resume)
     rec.signed_out.update("abc")
     asyncio.run(finished(rec._run(), "rec._run()"))
-    # a twice as the canary (signed out, then fine), then b and c together.
-    assert resumed == ["a", "a", "b", "c"]
+    # a comes back signed out, b is the next canary and fine, then the rest together.
+    assert resumed == ["a", "b", "a", "c"]
     assert not _parked(rec)
 
 
@@ -283,7 +298,9 @@ def test_an_item_whose_worker_session_is_gone_after_a_restart_is_told(monkeypatc
     wl.apply_conductor_action(CONDUCTOR, "bind", item_id=kept, worker_session_key="dashboard:alive")
     calls: list[tuple[str, str, Any]] = []
 
-    async def fake_record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def fake_record(
+        state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw
+    ):
         got = await asyncio.to_thread(apply, conductor_key, item, summary=summary)
         calls.append((item, summary, got))
         return item
@@ -319,7 +336,9 @@ def test_a_bound_worker_whose_seed_never_ran_is_told(monkeypatch) -> None:
     )
     calls: list[tuple[str, str]] = []
 
-    async def fake_record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def fake_record(
+        state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw
+    ):
         calls.append((item, summary))
         return item
 
@@ -357,11 +376,13 @@ def _resume_harness(monkeypatch, slots: dict[str, Any]) -> tuple[list[str], list
     resumed: list[str] = []
     filed: list[str] = []
 
-    async def fake_record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def fake_record(
+        state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw
+    ):
         # As the real one answers: the item id when the write landed, "" when refused.
         got = await asyncio.to_thread(apply, conductor_key, item, summary=summary)
         # A person's Stop binds reason needs_human onto the same write.
-        if getattr(apply, "func", apply) is wl.apply_setup_failure_report:
+        if is_setup_failure_write(apply):
             filed.append(summary)
         return item if got is not None else ""
 
@@ -487,7 +508,7 @@ def test_after_the_update_boots_own_resume_the_recovery_starts_no_second_turn(
     resumed, filed = _resume_harness(monkeypatch, slots)
     traces: list[str] = []
 
-    async def record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def record(state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw):
         traces.append(summary)
 
     monkeypatch.setattr(mgr, "record_gateway_report", record)
@@ -707,7 +728,7 @@ def test_a_remotely_dispatched_worker_keeps_its_bell(monkeypatch) -> None:
     filed: list[str] = []
     import kiro_crew.dashboard.memory_guard_report as mgr
 
-    async def record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def record(state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw):
         filed.append(summary)
         return item
 
@@ -790,7 +811,7 @@ def test_a_stop_during_the_throttle_hold_drops_the_held_retry(monkeypatch) -> No
     monkeypatch.setattr(wr, "_track", lambda *_a: None)
     started: list[str] = []
 
-    async def start_next(state, slot):
+    async def start_next(state, slot, **_kw):
         started.append(slot.key)
 
     monkeypatch.setattr(ch, "_start_next_queued_turn", start_next)
@@ -831,7 +852,7 @@ def _trace_fails(monkeypatch) -> None:
 
     real = mgr.record_gateway_report
 
-    async def record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def record(state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw):
         if summary.startswith(wr.TRACE_PREFIX):
             raise OSError("transient ledger failure")
         return await real(
@@ -880,7 +901,7 @@ def test_a_signed_out_release_whose_trace_fails_waits_with_the_signed_out(monkey
     rec.state.push_slots_update = lambda: None
     released: list[str] = []
 
-    async def start_next(_state, slot):
+    async def start_next(_state, slot, **_kw):
         released.append(slot.key)
 
     monkeypatch.setattr(ch, "_start_next_queued_turn", start_next)
@@ -1030,6 +1051,48 @@ def test_a_restored_worker_whose_seed_left_its_window_is_seeded(tmp_path, monkey
     slot = _rehydrate_slot_from_history(state, key)
     assert slot is not None and slot._disk_older_count > 0
     assert not any(r.get("role") == "user" for r in slot.messages)
+    assert wr._never_seeded(slot) is False
+
+
+def test_a_conductor_whose_tab_waits_for_its_restore_is_not_gone() -> None:
+    state = SimpleNamespace(_slots={}, unrestored_slot_keys={"chat-1"})
+    assert wr._conductor_live(state, "dashboard:chat-1") is True
+    assert wr._conductor_live(state, "chat-2") is False
+
+
+def test_a_binding_another_handle_holds_for_a_moment_is_still_swept(monkeypatch) -> None:
+    """Windows refuses a read while a writer replaces the file: a pass that skipped it
+    would leave the item with no worker and no word."""
+    from kiro_crew import atomic_write
+
+    _bound_item()
+    held = [PermissionError(13, "sharing violation")]
+    real = atomic_write._read_bytes
+
+    def read(path: Any, cap: Any) -> bytes:
+        if held and path.parent == wl.bindings_dir():
+            raise held.pop()
+        return real(path, cap)
+
+    monkeypatch.setattr(atomic_write, "_read_bytes", read)
+    monkeypatch.setattr(Path, "read_text", lambda self, **_kw: read(self, None).decode())
+    monkeypatch.setattr(atomic_write, "retry_read_sharing_window", _twice)
+    assert len(wr.orphaned_items({wr._worker_key(CONDUCTOR)})) == 1 and not held
+
+
+def _twice(read: Any, _path: Any) -> Any:
+    try:
+        return read()
+    except PermissionError:
+        return read()
+
+
+def test_a_worker_that_holds_only_a_note_was_never_seeded() -> None:
+    """A ``/note`` row shows text and starts no turn; the seed's own row does."""
+    slot = _Slot("w")
+    slot.messages = [{"role": "inject", "content": "a note", "meta": {"injectKind": "note"}}]
+    assert wr._never_seeded(slot) is True
+    slot.messages.append({"role": "user", "content": "the seed"})
     assert wr._never_seeded(slot) is False
 
 

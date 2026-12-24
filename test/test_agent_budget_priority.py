@@ -115,7 +115,7 @@ async def test_a_throttled_account_holds_new_agent_turns_and_lets_a_person_throu
     person's first reply took 20-63 s. While a throttle is fresh, no new agent turn
     starts, so the account's rate falls; a person's turn still starts at once."""
     clock = Clock()
-    budget = AgentBudget(read_free=lambda: 64, floor=0, clock=clock)
+    budget = AgentBudget(read_free=lambda: 64, read_machine=lambda: 0, floor=0, clock=clock)
     await _fill(budget, 4, "running")
     budget.note_throttle()
     worker = asyncio.create_task(budget.acquire("worker-new", priority=PRIORITY_BACKGROUND))
@@ -140,16 +140,20 @@ def test_a_persons_throttled_retry_skips_the_cooldown_agents_share(monkeypatch):
 
     from kiro_crew.dashboard import chat_recovery_fabric
     from kiro_crew.taskq import dependency
+    from kiro_crew.testing.clock import ManualClock
 
+    clock = ManualClock()
+    clock.install(monkeypatch, chat_recovery_fabric)
     signal = SimpleNamespace(
         terminal=False,
         kind=dependency.KIND_RATE_LIMITED,
         retry_at=None,
         dependency_scope="model:acct",
     )
+    due = chat_recovery_fabric.time.time() + 60
     monkeypatch.setattr(dependency, "classify_exception", lambda exc: signal)
-    monkeypatch.setattr(dependency, "shared_retry_at", lambda scope: __import__("time").time() + 60)
-    budget = AgentBudget(read_free=lambda: 64, floor=0)
+    monkeypatch.setattr(dependency, "shared_retry_at", lambda scope: due)
+    budget = AgentBudget(read_free=lambda: 64, read_machine=lambda: 0, floor=0)
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
     budget._person_keys.add("dashboard:chat-1-1")  # the key a chat claim is recorded under
     person = chat_recovery_fabric.shared_dependency_delay(
@@ -180,7 +184,7 @@ def test_a_persons_retry_waits_out_the_providers_own_retry_after(monkeypatch):
         dependency_scope="model:acct",
     )
     monkeypatch.setattr(dependency, "classify_exception", lambda exc: signal)
-    budget = AgentBudget(read_free=lambda: 64, floor=0)
+    budget = AgentBudget(read_free=lambda: 64, read_machine=lambda: 0, floor=0)
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
     budget._person_keys.add("dashboard:chat-1-1")
     delay = chat_recovery_fabric.shared_dependency_delay(
@@ -196,16 +200,20 @@ def test_a_persons_retry_arm_asks_the_budget_under_the_session_key(monkeypatch):
 
     from kiro_crew.dashboard import chat_recovery_fabric, chat_runner
     from kiro_crew.taskq import dependency
+    from kiro_crew.testing.clock import ManualClock
 
+    clock = ManualClock()
+    clock.install(monkeypatch, chat_recovery_fabric)
     signal = SimpleNamespace(
         terminal=False,
         kind=dependency.KIND_RATE_LIMITED,
         retry_at=None,
         dependency_scope="model:acct",
     )
+    due = chat_recovery_fabric.time.time() + 60
     monkeypatch.setattr(dependency, "classify_exception", lambda exc: signal)
-    monkeypatch.setattr(dependency, "shared_retry_at", lambda scope: __import__("time").time() + 60)
-    budget = AgentBudget(read_free=lambda: 64, floor=0)
+    monkeypatch.setattr(dependency, "shared_retry_at", lambda scope: due)
+    budget = AgentBudget(read_free=lambda: 64, read_machine=lambda: 0, floor=0)
     monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
     budget._person_keys.add("dashboard:chat-1-1")
     delays: list[float] = []

@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import pytest_asyncio
 from handlers_messaging_coverage_helpers import _Req, _run, _state
 from test_continue_mcp_route import _mgr
 from test_continue_mcp_route import grants as _grants_fixture  # noqa: F401 - by name below
@@ -26,6 +27,7 @@ from test_work_grant_mcp import (  # noqa: F401 - the world and its fixtures
     _call,
     _grant,
     _granted,
+    _in_the_gap,
     _open_item,
     _plant,
     _record_route,
@@ -38,7 +40,7 @@ from test_work_grant_mcp import (  # noqa: F401 - the world and its fixtures
 
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard.handlers import work_grant_mcp as grant
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished, wait_until
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "delivered")
 
@@ -57,7 +59,7 @@ class _Gate:
 
     def hold(self) -> None:
         self._loop.call_soon_threadsafe(self._entered.set)
-        self.release.wait(_WAIT)
+        assert self.release.wait(FALLBACK_TIMEOUT_SECS), "the test never let the write go"
 
     def leave(self) -> None:
         self._loop.call_soon_threadsafe(self._left.set)
@@ -67,6 +69,14 @@ class _Gate:
 
     async def gone(self) -> None:
         await asyncio.wait_for(self._left.wait(), _WAIT)
+
+
+@pytest_asyncio.fixture
+async def gate():
+    """A :class:`_Gate`, opened however the test ends."""
+    held = _Gate()
+    yield held
+    held.release.set()
 
 
 # ── the continue route: the grant's other caller ──────────────────────
@@ -118,11 +128,10 @@ def test_with_the_switch_off_a_cancelled_continue_grants_and_undoes_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_repeated_cancel_does_not_cut_the_continues_put_back(monkeypatch):
+async def test_a_repeated_cancel_does_not_cut_the_continues_put_back(monkeypatch, gate):
     import kiro_crew.dashboard.handlers.messaging as mod
     from kiro_crew.dashboard import continue_mcp_grant
 
-    gate = _Gate()
     undone: list[str] = []
 
     from kiro_crew import mcp_grant_record
@@ -300,13 +309,23 @@ async def test_a_close_and_a_rebind_after_the_read_refuse_the_grant(recs, monkey
 
 
 def _close_during_the_write(monkeypatch, loop, item_id: str) -> list:
-    """A close sent while the grant writes: it waits for the board lock, then clears."""
+    """A close sent while the grant writes: it waits for the board lock, then clears.
+
+    The write goes on once the close waits there, next in line for the lock: a second
+    grant of the item is still behind the item's own lock, so it comes after the close.
+    """
+    from kiro_crew.dashboard.handlers import work_ledger as routes
+
     real, closes = grant._grant_record, []
+
+    def at_the_board_lock() -> bool:
+        return routes._BOARD_LOCKS._locks[CONDUCTOR][1] == 2  # the grant, and the close
 
     def write(*a: Any, **k: Any):
         if not closes:
             body = {"action": "close", "item_id": item_id, "state": "abandoned"}
             closes.append(asyncio.run_coroutine_threadsafe(_record_route(monkeypatch, body), loop))
+            wait_until(at_the_board_lock, describe=lambda: "the close is not at the board lock")
         return real(*a, **k)
 
     monkeypatch.setattr(grant, "_grant_record", write)
@@ -347,13 +366,15 @@ async def test_two_grants_and_a_close_leave_no_grant(recs, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_cancel_during_the_record_write_still_lets_a_close_clear_it(recs, monkeypatch):
+async def test_a_cancel_during_the_record_write_still_lets_a_close_clear_it(
+    recs, monkeypatch, gate
+):
     """PC (r35b check): cancelled while its record write runs in a thread under the
     board lock, the grant keeps the lock until the write lands, so the close after it
     finds the grant and drops it."""
     _with_github(monkeypatch)
     item_id = _open_item()
-    gate, real = _Gate(), grant._grant_record
+    real = grant._grant_record
 
     def held(*a: Any, **k: Any):
         gate.hold()
@@ -378,12 +399,12 @@ async def test_a_cancel_during_the_record_write_still_lets_a_close_clear_it(recs
 
 
 @pytest.mark.asyncio
-async def test_a_cancel_during_the_in_lock_read_writes_nothing(recs, monkeypatch):
+async def test_a_cancel_during_the_in_lock_read_writes_nothing(recs, monkeypatch, gate):
     from kiro_crew.dashboard.handlers import fabric_work_ledger_grant as grant_routes
 
     _with_github(monkeypatch)
     item_id = _open_item()
-    gate, real, reads = _Gate(), grant_routes.read_own_item, []
+    real, reads = grant_routes.read_own_item, []
 
     def read(key: str, item: str):
         reads.append(item)
@@ -432,7 +453,7 @@ def _ok_rows(rows: list[tuple]) -> list[tuple]:
 
 
 @pytest.mark.asyncio
-async def test_a_cancel_during_the_write_still_audits_the_grant(recs, monkeypatch):
+async def test_a_cancel_during_the_write_still_audits_the_grant(recs, monkeypatch, gate):
     """L4 (r35b5 check): the ``ok`` row lands with the record write, so a cancel that
     the drain lets finish the write cannot skip it; a normal grant writes one row."""
     _with_github(monkeypatch)
@@ -441,7 +462,7 @@ async def test_a_cancel_during_the_write_still_audits_the_grant(recs, monkeypatc
     assert (await _call({"item_id": item_id, "servers": ["github"]}))[0] == 200
     assert len(_ok_rows(rows)) == 1, rows
     rows.clear()
-    gate, real = _Gate(), grant._grant_record
+    real = grant._grant_record
 
     def held(*a: Any, **k: Any):
         gate.hold()
@@ -525,7 +546,25 @@ async def test_a_grant_asked_again_after_a_failed_reload_is_delivered_again(recs
     third = (await _grant(asked))[1]
     assert (first["delivery"], again["delivery"]) == (grant.NOT_DELIVERED, grant.NOW)
     assert again["servers_added"] == [] and again["already_granted"] == ["puppeteer"]
+    assert again["delivered_again"] == ["puppeteer"] and "delivered_again" not in first
     assert "delivery" not in third and told == [grant.granted_text(["puppeteer"])] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_second_failed_grant_keeps_the_first_ones_retry(recs, monkeypatch):
+    item_id = _open_item()
+    told: list[str] = []
+
+    async def deliver(state, slot, session_key, backend, notice, *, reload_row):
+        told.append(notice)
+        return grant.NOT_DELIVERED
+
+    monkeypatch.setattr(grant, "deliver", deliver)
+    state = SimpleNamespace(_slots={WORKER_KEY: object()})
+    monkeypatch.setattr(grant, "_undelivered", lambda _s, real=grant._undelivered: real(state))
+    for server in ("puppeteer", "slack", "puppeteer"):
+        await _grant({"item_id": item_id, "servers": [server]})
+    assert told[1:] == [grant.granted_text(["puppeteer", "slack"])] * 2
 
 
 @pytest.mark.parametrize(
@@ -561,3 +600,17 @@ async def test_a_failed_delivery_ends_with_the_items_grant(recs, monkeypatch):
     await grant.drop_grants(state, WORKER_KEY)
     await asyncio.gather(*state._background_tasks)
     assert grant._undelivered(state) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_persons_steer_is_not_answered_by_a_grant(records, monkeypatch):  # noqa: F811
+    """A steer sent while the grant is delivered moves no field of the item, and a decision
+    after it would read as the conductor's answer to it."""
+    item_id = _open_item()
+    _in_the_gap(monkeypatch, lambda: wl.apply_person_steer(CONDUCTOR, item_id, text="use blue"))
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 200 and "steer waits" in body["note"], body
+    assert _granted(records) == ("puppeteer",)
+    assert not wl.read_work_item(CONDUCTOR, item_id).decision

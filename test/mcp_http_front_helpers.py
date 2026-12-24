@@ -22,6 +22,8 @@ from kiro_crew.mcp_gateway import (
     http_rule,
     per_chat_record,
 )
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 #: A second front on one held listener is a gatewayd restart on the socket the gateway
 #: handed it. Only Linux and macOS hand one (``http_listener.spawn_args``); elsewhere no
@@ -81,6 +83,36 @@ def release() -> None:
     http_listener._HELD.clear()
 
 
+async def rpc_answer(resp: Any) -> Any:
+    """The JSON-RPC message a POST was answered with, or ``None`` for an empty body.
+
+    The front answers a call it held past ``_CALL_AS_JSON_SECS`` as an event stream whose
+    last message is the reply, so a client reads whichever of the two came.
+    """
+    body = await resp.text()
+    if not body:
+        return None
+    if resp.content_type == "text/event-stream":
+        body = [ln[5:] for ln in body.splitlines() if ln.startswith("data:")][-1]
+    return json.loads(body)
+
+
+async def next_message(stream: Any, what: str = "a message on the event stream") -> dict[str, Any]:
+    """The next message on an event stream, all under one lost-run bound.
+
+    Keepalives and an event with no data are passed over and extend nothing; a stream that
+    ends first fails at once.
+    """
+
+    async def read() -> dict[str, Any]:
+        while line := await stream.content.readline():
+            if line.startswith(b"data:") and line[5:].strip():
+                return json.loads(line[5:])
+        raise AssertionError(f"the event stream ended before {what}")
+
+    return await finished(read(), what)
+
+
 async def name_no_rule(stub_session_token: str, session_id: str = "kas-session") -> None:
     """Name "no organization sandbox rule in force" for a granted session, as a gateway does.
 
@@ -102,10 +134,59 @@ def _held_listeners():
     release()
 
 
+def start_takes_as_long_as_it_needs(patch: pytest.MonkeyPatch) -> None:
+    """A copy's start keeps its call until the lists are checked, however slow the host:
+    past the product's own budget the call is answered first, and what the start still
+    owes the chat comes after it. A test of that budget sets its own."""
+    patch.setattr(http_per_chat, "_START_ANSWER_SECS", FALLBACK_TIMEOUT_SECS)
+
+
+class WindowEnd:
+    """The re-grant window's clock and its timer, both in the test's hand.
+
+    ``http_front`` reads a clock that stands still, and each wait of a parked request is
+    noted with the bound it was given (:attr:`waits`) and runs out at :meth:`reach` only.
+    """
+
+    def __init__(self, patch: pytest.MonkeyPatch) -> None:
+        self.clock = ManualClock()
+        self.clock.install(patch, http_front)
+        self.waits: list[float] = []
+        self._over = asyncio.Event()
+        patch.setattr(http_front, "asyncio", self)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio, name)
+
+    async def wait_for(self, waited: Any, timeout: float) -> Any:
+        self.waits.append(timeout)
+        inner = asyncio.ensure_future(waited)
+        over = asyncio.ensure_future(self._over.wait())
+        try:
+            await asyncio.wait({inner, over}, return_when=asyncio.FIRST_COMPLETED)
+            if inner.done():
+                return inner.result()
+            raise asyncio.TimeoutError
+        finally:
+            inner.cancel()
+            over.cancel()
+
+    async def parked(self, count: int) -> list[float]:
+        """The bounds of the first *count* waits, once that many requests are parked."""
+        await async_wait_until(lambda: len(self.waits) >= count, describe=lambda: self.waits)
+        return self.waits[:count]
+
+    def reach(self, secs: float) -> None:
+        """The clock moves by *secs*, and every parked wait's timer fires."""
+        self.clock.advance(secs)
+        self._over.set()
+
+
 @pytest.fixture
 def record_dir(tmp_path, monkeypatch):
     """The per-chat record folder in *tmp_path*; every copy a test opened is closed."""
     monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
+    start_takes_as_long_as_it_needs(monkeypatch)
     yield tmp_path
     for copy in list(http_per_chat._COPIES.values()):
         copy.close()

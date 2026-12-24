@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import Any
 
 import pytest
 from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp import runtime_session_load, session_handle_mcp
+from kiro_crew.acp._dispatch import attach_kas_custom_agents
 from kiro_crew.acp.mcp_session_report import (
     STATUS_CAP,
     McpSessionReport,
@@ -1380,3 +1382,21 @@ def test_a_conductors_start_requires_its_work_and_dashboard_servers() -> None:
     params = {"sessionId": "s", "mcpServers": servers}
     required = required_managed_servers(params, "kirocrew-conductor")
     assert {"kirocrew-core", "kirocrew-work", "kirocrew-dashboard"} <= set(required)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tools", [[], ["@web"]])
+async def test_a_tool_free_one_liner_waits_for_no_report(runtime, monkeypatch, tools):
+    """On an engine chats share, a chat title waited the whole six-second ceiling."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    handle = _handle()
+    params: dict[str, Any] = {"mcpServers": []}
+    attach_kas_custom_agents(params, [{"id": "kirocrew-lite", "prompt": "p", "tools": tools}])
+    ceilings: list[float | None] = []
+
+    async def drain_init(**kwargs: Any) -> None:
+        ceilings.append(kwargs["no_report_ceiling"])
+
+    monkeypatch.setattr(handle, "drain_init", drain_init)
+    await runtime._wait_managed_mcp(handle, params, "kirocrew-lite", 1.0, 0)
+    assert ceilings == [None if tools else 0.0]

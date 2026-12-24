@@ -26,6 +26,7 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 def _conn(stub: str, token: str) -> object:
     conn = gw._StubConn(stub, [PID], "pool", None, stub_session_token=token)
+    conn.attested_pids = (PID,)  # as an HTTP session's grant attests its engine
     gw._conn_index_add(conn)
     return conn
 

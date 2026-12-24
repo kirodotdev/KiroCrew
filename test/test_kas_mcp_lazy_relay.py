@@ -23,7 +23,7 @@ from typing import Any, Callable
 import pytest
 
 from kiro_crew import kas_mcp_lazy
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout, wait_until
 
 _INIT = {
     "jsonrpc": "2.0",
@@ -239,6 +239,7 @@ class _Relay:
                 relay.servers.append(server)
                 self.proc = _Proc(server)  # type: ignore[assignment]
                 self.stopping = False
+                self.stopped = threading.Event()
                 self.write_broken = False
                 self._write_lock = threading.Lock()
                 self._writes = queue.SimpleQueue()
@@ -318,7 +319,7 @@ def test_the_handshake_is_relayed_and_written_to_the_cache(relay: _Relay, tmp_pa
     wait_until(lambda: relay.server().methods() == expected, describe=relay.server().methods)
     assert relay.asker.opened == 1
     record = json.loads((tmp_path / "k1.json").read_text())
-    assert record["init"]["result"] == {"answered": "initialize"}
+    assert record["init"]["result"] == kas_mcp_lazy.digest({"answered": "initialize"})
     assert record["init"]["key"] == kas_mcp_lazy.list_key("initialize", _INIT["params"])
 
 
@@ -701,7 +702,9 @@ def test_a_closed_output_ends_the_launcher(relay: _Relay) -> None:
     assert relay.lazy.backend is None
 
 
-def test_run_reads_lines_until_stdin_ends(relay: _Relay) -> None:
+def test_run_reads_lines_until_stdin_ends(relay: _Relay, monkeypatch) -> None:
+    # The lines are read to the last one, however late the relay's thread is scheduled.
+    monkeypatch.setattr(kas_mcp_lazy, "_STOP_GRACE_SECS", default_timeout())
     stdin = io.BytesIO(_line(_INIT) + b"\n\n" + _line(_request(2, "ping")) + b"\n")
     assert relay.lazy.run(stdin) == 0
     assert relay.answer(1)["result"] == {"answered": "initialize"}
@@ -758,7 +761,7 @@ def test_a_server_that_pings_during_a_replayed_handshake_gets_its_answer(relay: 
     stdin.send(_call(5, "count"))
     wait_until(lambda: len(relay.servers) == 2 and "initialize" in relay.server().methods())
     server = relay.server()
-    stdin.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 5}})
+    stdin.send({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
     server.reply(_request("s1", "ping"))
     wait_until(
         lambda: any(m.get("method") == "ping" for m in relay.out.messages()),
@@ -772,9 +775,9 @@ def test_a_server_that_pings_during_a_replayed_handshake_gets_its_answer(relay: 
     replay = next(m for m in server.received if m.get("method") == "initialize")
     server.reply({"jsonrpc": "2.0", "id": replay["id"], "result": {}})
     assert "result" in relay.answer(5)
-    wait_until(lambda: "notifications/cancelled" in server.methods())
-    order = [m for m in server.methods() if m in ("tools/call", "notifications/cancelled")]
-    assert order == ["tools/call", "notifications/cancelled"]
+    wait_until(lambda: "notifications/roots/list_changed" in server.methods())
+    order = [m for m in server.methods() if m in ("tools/call", "notifications/roots/list_changed")]
+    assert order == ["tools/call", "notifications/roots/list_changed"]
     stdin.close()
     running.join(FALLBACK_TIMEOUT_SECS)
     assert not running.is_alive()

@@ -284,10 +284,13 @@ def test_off_a_failed_shared_start_abandons_with_mains_two_arguments(monkeypatch
 def test_off_the_reset_survivor_check_loads_no_spare_count(monkeypatch):
     import sys
 
+    import kiro_crew
     from kiro_crew.session_lifecycle_parts.teardown import _pid_is_still_held
     from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
     monkeypatch.setenv(_SWITCH, "0")
+    # Both names of the module: a leftover attribute would answer ``from kiro_crew import``.
+    monkeypatch.delattr(kiro_crew, "runtime_spare", raising=False)
     monkeypatch.delitem(sys.modules, "kiro_crew.runtime_spare", raising=False)
     assert _pid_is_still_held(UNALLOCATABLE_PID) is False
     assert "kiro_crew.runtime_spare" not in sys.modules

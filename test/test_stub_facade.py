@@ -654,8 +654,8 @@ def test_only_the_family_imports_an_owner() -> None:
         f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py"
         for name in (stub.__name__, *owners)
     }
-    # Runtime Fabric on only: it reads the owners' names on their modules at call time.
-    family.add("mcp_gateway/stub_connect_fabric.py")
+    # Runtime Fabric on only: they read the owners' names on their modules at call time.
+    family |= {"mcp_gateway/stub_connect_fabric.py", "mcp_gateway/stub_fallback_fabric.py"}
     sources = source_corpus.iter_candidate_sources(
         require_any=tuple(name.rpartition(".")[2] for name in owners)
     )
@@ -665,3 +665,24 @@ def test_only_the_family_imports_an_owner() -> None:
     # The facade importing its owners proves the scan reads real imports.
     assert "mcp_gateway/stub.py" in importers
     assert importers - family == set()
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_follows_the_capabilities_of_the_daemon_that_took_over(
+    run: _Run, monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None
+) -> None:
+    """The next daemon charged the exec to its budget until this socket reaches EOF."""
+    from kiro_crew.mcp_gateway import stub_connect_fabric
+
+    run.registered = {"capabilities": ["poolable_ack", "ensure_backend"]}
+    run.admission = (stub._ADMIT_CLOSED, None)
+    taken = {"capabilities": [*run.registered["capabilities"], "spawn_queue"]}
+    refusal = {"class": "compat", "reason": "too old"}
+
+    async def hold_connect(*_args: Any, **_kwargs: Any) -> tuple[Any, ...]:
+        return ("reader-2", "writer-2", "uuid-2", taken, stub._ADMIT_REJECTED, refusal)
+
+    monkeypatch.setattr(stub_connect_fabric, "hold_connect", hold_connect)
+    assert await run() == "exec"
+    assert ("keep_socket", "writer-2") in run.events
+    assert ("close", "writer-2") not in run.events

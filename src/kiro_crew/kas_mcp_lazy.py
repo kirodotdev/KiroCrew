@@ -52,7 +52,8 @@ this launcher stops the server first. On Windows a job object holds each run (``
 and ends its whole tree, however this launcher ends. Where no job can be made, ``taskkill
 /T`` ends the tree, by the full path ``--taskkill PATH`` names, never a bare name.
 
-Standard library only, and run as a file with ``-I -S``, one per session per server.
+Standard library only, and run as a file with ``-I -S``, one per session per server; the
+files beside it are loaded by their path (:func:`_load_beside`).
 
 While its server runs, a launcher with a cache also listens on a socket under
 ``DIR/live`` (POSIX only). A connection there asks the server every list again now and is
@@ -78,6 +79,17 @@ import sys
 import threading
 import time
 from typing import Any, Callable
+
+
+def _load_beside(name: str, file: str) -> Any:
+    """The module in *file* beside this one, since ``-I -S`` leaves the package out."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), file)
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
 
 #: Requests whose answer depends only on the server's code and launch, not on any
 #: call a session made, so a recorded answer can stand in for a stopped process.
@@ -117,18 +129,36 @@ _SOCKET_PATH_MAX = 100
 _ASK_ANSWER_SECS = 5.0
 
 
-def _names_unknown_tool(msg: dict[str, Any]) -> bool:
-    """Whether a server's answer says the called tool does not exist."""
-    error = msg.get("error")
-    if isinstance(error, dict) and "unknown tool" in str(error.get("message", "")).lower():
-        return True
-    result = msg.get("result")
-    if isinstance(result, dict) and result.get("isError") is True:
-        for part in result.get("content") or ():
-            if isinstance(part, dict) and "unknown tool" in str(part.get("text", "")).lower():
-                return True
-    return False
+if not __package__:  # run as a file: the package cannot be imported (``-I -S``)
+    _RECORDS = "kiro_crew.kas_mcp_lazy_records"
+    sys.modules[_RECORDS] = _load_beside(_RECORDS, "kas_mcp_lazy_records.py")
+from kiro_crew.kas_mcp_lazy_records import (  # noqa: E402 -- once it is loaded
+    MAX_ANSWER_BYTES,
+    MAX_LIST_KEY_BYTES,
+    MAX_LISTS,
+    MAX_RECORD_BYTES,
+    _key,
+    _list_key,
+    _names_unknown_tool,
+    _same_json,
+    digest,
+    list_key,
+    with_handshake,
+    with_list,
+    within_bounds,
+)
 
+#: What other modules read through this one.
+__all__ = [
+    "MAX_ANSWER_BYTES",
+    "MAX_LISTS",
+    "MAX_LIST_KEY_BYTES",
+    "MAX_RECORD_BYTES",
+    "list_key",
+    "with_handshake",
+    "with_list",
+    "within_bounds",
+]
 
 _CANCELLED = "notifications/cancelled"
 _LISTEN = "subscriptions/listen"
@@ -147,14 +177,6 @@ _WRITE_QUEUE_CAP = 8 << 20
 #: What a held client line costs beside its own bytes, so a flood of short ones is
 #: bounded too (:class:`_Lines`).
 _LINE_COST = 256
-#: What a launcher keeps of its server's list answers, in memory and in its file: how
-#: many (KAS asks four lists; paging adds one per page), a key's length, and the JSON
-#: bytes of one answer and of all of them. The values of
-#: ``mcp_gateway.per_chat_record``, which this file cannot import (a test pins them).
-#: An answer past one of them is relayed and not kept, so it is never asked again.
-MAX_LISTS = 32
-MAX_LIST_KEY_BYTES = 4 << 10
-MAX_ANSWER_BYTES, MAX_RECORD_BYTES = 1 << 20, 2 << 20
 _SHIM_ID_PREFIX = "kirocrew-lazy-"
 #: What an answer owed to this launcher's own list request is for, before the list key.
 _REFRESH = "\0refresh\0"
@@ -211,17 +233,9 @@ _JOB_FILE = "kas_mcp_lazy_windows_job.py"
 
 def _new_job() -> Any:
     """A new empty Windows job (``kas_mcp_lazy_windows_job._WindowsJob``), or ``None``
-    where one cannot be made: containment only, the server still runs.
-
-    Loaded from the file beside this one, since ``-I -S`` leaves the package out.
-    """
+    where one cannot be made: containment only, the server still runs."""
     try:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), _JOB_FILE)
-        spec = importlib.util.spec_from_file_location("_kas_mcp_lazy_windows_job", path)
-        assert spec is not None and spec.loader is not None
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module._WindowsJob.make()
+        return _load_beside("_kas_mcp_lazy_windows_job", _JOB_FILE)._WindowsJob.make()
     except Exception:
         return None
 
@@ -274,13 +288,13 @@ def _cancelled_id(msg: dict[str, Any]) -> str:
     return _key(params.get("requestId") if isinstance(params, dict) else None)
 
 
-def _is_reply(line: bytes) -> bool:
-    """Whether a client's line answers a request of the server's."""
+def _parsed(line: bytes) -> dict[str, Any]:
+    """A line's message, empty when it is no JSON object."""
     try:
         msg = json.loads(line)
     except (ValueError, RecursionError):
-        return False
-    return isinstance(msg, dict) and "id" in msg and "method" not in msg
+        return {}
+    return msg if isinstance(msg, dict) else {}
 
 
 class _DiskCache:
@@ -289,10 +303,13 @@ class _DiskCache:
     def __init__(self, directory: str | None, key: str | None) -> None:
         valid = bool(directory and key and len(key) <= 128 and key.isalnum())
         self.path = os.path.join(directory, key + ".json") if valid and directory and key else None
+        #: The last :meth:`save` failed: the file is older than what it was given.
+        self.stale = False
 
     def save(self, data: dict[str, Any]) -> None:
         if self.path is None:
             return
+        self.stale = True
         tmp = f"{self.path}.{os.getpid()}.tmp"
         try:
             os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
@@ -302,8 +319,8 @@ class _DiskCache:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(data, f, separators=(",", ":"))
-            # Windows refuses the rename while a session start reads the file. Nothing writes
-            # this answer again, so a refusal is waited out, for 0.2 s: the caller holds the lock.
+            # Windows refuses the rename while a session start reads the file. The next write
+            # may be far off, so a refusal is waited out, for 0.2 s: the caller holds the lock.
             for left in range(10, -1, -1):
                 try:
                     os.replace(tmp, self.path)  # rename-ok: -I -S script, imports no kiro_crew
@@ -312,59 +329,10 @@ class _DiskCache:
                     if os.name != "nt" or not left:
                         raise
                     time.sleep(0.02)
+            self.stale = False
         except (OSError, TypeError, ValueError):
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
-
-
-def list_key(method: str, params: Any) -> str:
-    """The key a handshake or list answer is recorded under (:func:`_list_key`)."""
-    return _list_key(method, params)
-
-
-def _same_json(a: Any, b: Any) -> bool:
-    """JSON equality: ``1``, ``true`` and ``1.0`` differ, as they do to a client."""
-    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
-
-
-def with_handshake(data: dict[str, Any], init_key: str, result: Any) -> tuple[dict[str, Any], bool]:
-    """*data* with the handshake answer *result*, and whether it was already the record.
-
-    A new handshake answer may come with other lists, so it keeps none of the old.
-    """
-    entry = {"key": init_key, "result": result}
-    if _same_json(data.get("init"), entry):
-        return data, True
-    return {"init": entry, "lists": {}}, False
-
-
-def with_list(data: dict[str, Any], list_key: str, result: Any) -> bool:
-    """Record the list answer *result* in *data*; whether that changed it."""
-    lists = data.setdefault("lists", {})
-    if not isinstance(lists, dict) or _same_json(lists.get(list_key), result):
-        return False
-    lists[list_key] = result
-    return True
-
-
-def _json_size(value: Any) -> int:
-    return len(json.dumps(value, separators=(",", ":")))
-
-
-def within_bounds(lists: dict[str, Any], list_key: str, result: Any) -> bool:
-    """Whether *lists* may hold *result* under *list_key* (:data:`MAX_LISTS` and the rest).
-
-    A new key is refused when the table is full and nothing is dropped for it: the first
-    page of each list, which every session asks for, is there before any later page.
-    """
-    others = {k: v for k, v in lists.items() if k != list_key}
-    size = len(list_key) + _json_size(result)
-    return (
-        len(others) < MAX_LISTS
-        and len(list_key) <= MAX_LIST_KEY_BYTES
-        and size <= MAX_ANSWER_BYTES
-        and size + sum(len(k) + _json_size(v) for k, v in others.items()) <= MAX_RECORD_BYTES
-    )
 
 
 class _AskSocket:
@@ -392,8 +360,9 @@ class _AskSocket:
         """Listen, answering each connection with ``on_ask()``. Idempotent."""
         if self.path is None or self.sock is not None:
             return
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock: socket.socket | None = None
         try:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
             with contextlib.suppress(OSError):
                 os.unlink(self.path)
@@ -401,8 +370,11 @@ class _AskSocket:
             sock.listen(16)
             sock.setblocking(False)
             self.closing, closed = socket.socketpair()
-        except OSError:
-            sock.close()
+        except OSError:  # no descriptor left, say: the server is used without a listener
+            if sock is not None:
+                sock.close()
+                with contextlib.suppress(OSError):
+                    os.unlink(self.path)
             return
         self.sock = sock
         if _started(self._accept, sock, closed, on_ask) is None:
@@ -555,17 +527,6 @@ def _home_collapsed(path: str) -> str:
     return path
 
 
-def _key(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"))
-
-
-def _list_key(method: str, params: Any) -> str:
-    """The recorded-answer key of a list request: its method and params, without ``_meta``."""
-    if isinstance(params, dict):
-        params = {k: v for k, v in params.items() if k != "_meta"}
-    return method + "\0" + _key(params)
-
-
 def _exit_status(code: int) -> int:
     """The status this process ends with for a server that ended with *code*.
 
@@ -630,6 +591,8 @@ class _Backend:
             self.release_slot()
             raise
         self.stopping = False
+        #: Set once its stop is over: the port or file it held is free.
+        self.stopped = threading.Event()
         self.write_broken = False
         self._write_lock = threading.Lock()
         self._writes: queue.SimpleQueue[Any] = queue.SimpleQueue()
@@ -732,7 +695,8 @@ class _Backend:
                 self.proc.wait(_STOP_GRACE_SECS)
             except subprocess.TimeoutExpired:
                 self._signal_group(kill=True)
-                self.proc.wait(_STOP_GRACE_SECS)
+                with contextlib.suppress(subprocess.TimeoutExpired):  # the rest is still ended
+                    self.proc.wait(_STOP_GRACE_SECS)
         self.end_job()
         if os.name != "nt":
             # The server ended first, but a grandchild (``npx``'s node) may live on in
@@ -834,6 +798,8 @@ class LazyServer:
         self.owed: dict[str, str] = {}
         #: Server request ids the client still owes an answer to.
         self.asked: set[str] = set()
+        #: Client request ids whose cancellation is read and still waits its turn in line.
+        self.cancelled: set[str] = set()
         self.pinned = False
         #: The client's open ``subscriptions/listen`` request (its line and id key).
         self.listen: tuple[bytes, str] | None = None
@@ -859,13 +825,8 @@ class LazyServer:
                 self.finish(0)
 
     def _error(self, req_id: Any, message: str) -> None:
-        self.send(
-            {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {"code": _JSONRPC_INTERNAL_ERROR, "message": message},
-            }
-        )
+        error = {"code": _JSONRPC_INTERNAL_ERROR, "message": message}
+        self.send({"jsonrpc": "2.0", "id": req_id, "error": error})
 
     # -- the server process ---------------------------------------------------
     def _start(self, slot: int | None = None, taken: bool = False) -> _Backend:
@@ -881,22 +842,52 @@ class LazyServer:
             raise OSError("no thread could be started for it")
         return backend
 
+    def _wait_unlocked(self, event: threading.Event, secs: float | None = None) -> None:
+        """Wait for *event* with the lock released. Holds the lock."""
+        self.lock.release()
+        try:
+            event.wait(secs)
+        finally:
+            self.lock.acquire()
+
     def _await_ready(self, backend: _Backend) -> bool:
         """Wait, lock released, for *backend*'s handshake answer. Holds the lock."""
         if not backend.ready.is_set():
-            self.lock.release()
-            try:
-                backend.ready.wait(_REPLAY_TIMEOUT_SECS)
-            finally:
-                self.lock.acquire()
+            self._wait_unlocked(backend.ready, _REPLAY_TIMEOUT_SECS)
+            if not backend.ready.is_set() and "\0replay" in self.owed.values():
+                self._drop(backend)  # it lives and does not answer: the next request restarts it
         return backend.ready.is_set() and backend.ready_ok and self.backend is backend
+
+    def _drop(self, backend: _Backend) -> None:
+        """Give up on a server whose handshake failed: what it owes and asked goes with it,
+        and the next request starts another. Holds the lock."""
+        if self.backend is not backend:
+            return
+        self.backend, backend.stopping = None, True
+        for key in [k for k, purpose in self.owed.items() if purpose.startswith("\0")]:
+            del self.owed[key]
+        self.asked.clear()
+        self._no_server()
+        backend.mark_ready(False)
+        if _started(self._stop_backend, backend) is None:
+            self._stop_backend(backend)
 
     def _ensure(self, slot: int | None = None, taken: bool = False) -> _Backend | None:
         """The running server, started and re-handshaken when none runs. Holds the lock."""
-        if self.backend is not None:
+        running = self.backend
+        if running is not None and running.ready.is_set() and not running.ready_ok:
+            if running.write_broken or running._writer is None:
+                self._drop(running)  # alive, and the handshake never reached it
+                running = None
+        if running is not None:
             _release(slot)
-            running = self.backend
             return running if self._await_ready(running) else None
+        if left := [b for b in self.running if b.stopping and not b.stopped.is_set()]:
+            self._wait_unlocked(left[0].stopped)  # what it holds, the next one may need
+            if self.exit_code is None:
+                return self._ensure(slot, taken)
+            _release(slot)
+            return None
         try:
             backend = self._start(slot, taken)
         except OSError as exc:
@@ -916,8 +907,7 @@ class LazyServer:
             return backend
         self._ask_server(backend, self.init_request, "\0replay")
         if backend._writer is None:  # nothing was ever written to it: the next request starts one
-            self.backend = None
-            self._stop_backend(backend)
+            self._drop(backend)
             return None
         return backend if self._await_ready(backend) else None
 
@@ -927,15 +917,9 @@ class LazyServer:
         if self.initialized_seen:
             backend.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}')
         if self.log_level is not None:
-            self._ask_server(
-                backend,
-                {
-                    "jsonrpc": "2.0",
-                    "method": "logging/setLevel",
-                    "params": {"level": self.log_level},
-                },
-                "\0quiet",
-            )
+            level = {"jsonrpc": "2.0", "method": "logging/setLevel"}
+            level_params = {"params": {"level": self.log_level}}
+            self._ask_server(backend, {**level, **level_params}, "\0quiet")
         self._replay_listen(backend)
         # Every list served from memory is asked again too, the server may have
         # changed its tools while it was stopped: after the request it was started
@@ -960,13 +944,17 @@ class LazyServer:
             or declared.get("listChanged") is not True
         )
 
+    def _known_lists(self) -> list[str]:
+        """The lists it answered: one it said changed is in the file until it is answered."""
+        return sorted({*self.lists, *self.disk.get("lists", {})})
+
     def _recheck_lists(self, backend: _Backend, list_keys: list[str] | None = None) -> None:
         """Ask the running server *list_keys*, or every list it answered, again.
 
         Holds the lock.
         """
         self.lists_checked_at = self.clock()
-        list_keys = sorted(self.lists) if list_keys is None else list_keys
+        list_keys = self._known_lists() if list_keys is None else list_keys
         if list_keys:
             self._refresh_lists(backend, list_keys, self.last_meta if self._stateless() else None)
 
@@ -979,17 +967,17 @@ class LazyServer:
         waiting = {p for p in self.owed.values() if p.startswith(_REFRESH)}
         if not waiting:
             self.refresh_asked_at = self.clock()
-        for list_key in list_keys:
-            if _REFRESH + list_key in waiting:
+        for key in list_keys:
+            if _REFRESH + key in waiting:
                 continue  # asked and not answered yet: one request per list is enough
-            method, _, params = list_key.partition("\0")
+            method, _, params = key.partition("\0")
             request: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
             body = json.loads(params) if params != "null" else None
             if isinstance(meta, dict):
                 body = {**(body if isinstance(body, dict) else {}), "_meta": meta}
             if body is not None:
                 request["params"] = body
-            self._ask_server(backend, request, _REFRESH + list_key)
+            self._ask_server(backend, request, _REFRESH + key)
 
     def _ask_server(self, backend: _Backend, request: dict[str, Any], purpose: str) -> None:
         """Send this launcher's own *request*, its answer owed for *purpose*. Holds the lock.
@@ -1007,6 +995,7 @@ class LazyServer:
                 if purpose == "\0replay":
                     backend.mark_ready(False)
                 self.unsent += 1
+                self.recheck_due = True  # the next request asks what this one could not
                 self._wake_asks()
                 self._watch_sooner()
 
@@ -1034,18 +1023,16 @@ class LazyServer:
             self.capabilities = declared if isinstance(declared, dict) else {}
             if not self.init_key:
                 return
-            self.disk, same = with_handshake(self.disk, self.init_key, result)
-            if same:
-                return
+            self.disk, same = with_handshake(self.disk, self.init_key, digest(result))
         else:
             lists = self.disk.setdefault("lists", {})
-            if _same_json(lists.get(list_key), result):
-                return
-            if within_bounds(lists, list_key, result):
+            same = _same_json(lists.get(list_key), result)
+            if not same and within_bounds(lists, list_key, result):
                 lists[list_key] = result
-            elif lists.pop(list_key, None) is None:
-                return
-        self.cache.save(self.disk)
+            elif not same:
+                same = lists.pop(list_key, None) is None
+        if not same or self.cache.stale:
+            self.cache.save(self.disk)
 
     def _replay_listen(self, backend: _Backend) -> None:
         if self.listen is not None:
@@ -1094,6 +1081,7 @@ class LazyServer:
             # What it left in its group or job goes first: nothing else knows of it.
             self._stop_backend(backend)
             self.finish(_exit_status(code))
+            self.end_running()
             os._exit(self.exit_code or 0)
 
     def _from_server(self, backend: _Backend, line: bytes) -> None:
@@ -1108,6 +1096,8 @@ class LazyServer:
         method = msg.get("method")
         has_id = "id" in msg
         with self.lock:
+            if backend.stopping and self.exit_code is None:
+                return  # let go: its last words end no stream and ask nobody anything
             if method == _LISTEN_ACK and backend.replayed_listen:
                 backend.replayed_listen = False
                 return
@@ -1119,12 +1109,9 @@ class LazyServer:
                     if "result" in msg:
                         self._record(None, msg["result"])
                         self._after_handshake(backend)
-                    elif self.backend is backend:
-                        self.backend, backend.stopping = None, True  # the next request restarts it
-                        self._no_server()
-                        if _started(self._stop_backend, backend) is None:
-                            self._stop_backend(backend)
-                    self._mark_ready(backend, "result" in msg)
+                        self._mark_ready(backend, True)
+                    else:
+                        self._drop(backend)
                     return
                 if purpose == "\0quiet":
                     self._watch_sooner()
@@ -1151,8 +1138,8 @@ class LazyServer:
                 self.asked.discard(_cancelled_id(msg))  # the client owes no answer now
             elif method in _LIST_CHANGED:
                 stale = [k for k in self.lists if k.split("\0", 1)[0] in _LIST_CHANGED[method]]
-                for list_key in stale:
-                    self.lists.pop(list_key, None)
+                for key in stale:
+                    self.lists.pop(key, None)
                 if stale and self.backend is backend:
                     # The client may not ask again, and a new session is declared by the file.
                     self._recheck_lists(backend, stale)
@@ -1200,7 +1187,7 @@ class LazyServer:
         done = threading.Event()
         with self.lock:
             running = self.backend
-            if running is None or not running.ready_ok or not self.lists:
+            if running is None or not running.ready_ok or not self._known_lists():
                 return False
             self.ask_waiters.append(done)
             unsent = self.unsent
@@ -1210,7 +1197,8 @@ class LazyServer:
         with self.lock:
             if done in self.ask_waiters:
                 self.ask_waiters.remove(done)
-        return answered and self.exit_code is None and self.unsent == unsent
+            written = not self.cache.stale
+        return answered and written and self.exit_code is None and self.unsent == unsent
 
     # -- input from KAS -------------------------------------------------------
     def from_client(self, line: bytes) -> None:
@@ -1235,11 +1223,13 @@ class LazyServer:
                     # The server owes no answer now, and most send none. A handshake
                     # (its purpose starts with NUL) is not the client's to cancel.
                     request = _cancelled_id(msg)
+                    self.cancelled.discard(request)
                     if not self.owed.get(request, "\0").startswith("\0"):
                         del self.owed[request]
                         capped = False  # one per request the server took: it must hear it
                     if self.listen is not None and self.listen[1] == request:
                         self.listen = None  # closed: no later server is sent it
+                        capped = False
                 self._client_notification(method, line, capped)
             else:
                 self._client_request(msg, method, line)
@@ -1266,7 +1256,7 @@ class LazyServer:
         """Start the server behind a list answered from memory."""
         slot = self.slots.acquire()
         with self.lock:
-            if self.done.is_set():
+            if self.exit_code is not None:
                 _release(slot)
                 return
             running = self._ensure(slot, taken=True)
@@ -1294,6 +1284,8 @@ class LazyServer:
             if not backend.write(line, lambda: self._unwritten(req_id)):
                 self._unwritten(req_id)
             return
+        if _key(req_id) in self.cancelled:
+            return
         starting = self.backend is not None and not self.backend.ready.is_set()
         if (self.backend is None or starting) and method == "ping":
             self.send({"jsonrpc": "2.0", "id": req_id, "result": {}})
@@ -1303,15 +1295,6 @@ class LazyServer:
             if self.backend is None:
                 self.send({"jsonrpc": "2.0", "id": req_id, "result": {}})
                 return
-        if method == _LISTEN:
-            # Open until the stream ends; held here, not owed, so it pins nothing.
-            running = self._ensure()
-            if running is None:
-                self._error(req_id, "the MCP server did not start again")
-                return
-            self.listen = (line, _key(req_id))
-            self._write_listen(running, *self.listen)
-            return
         list_key = _list_key(method, params) if method in LIST_METHODS else ""
         if list_key and (self.backend is None or starting) and list_key in self.lists:
             self.send({"jsonrpc": "2.0", "id": req_id, "result": self.lists[list_key]})
@@ -1321,16 +1304,26 @@ class LazyServer:
                 self.lists_checked_at = self.clock()
                 _started(self._warm)
             return
-        if method not in _STATELESS_REQUESTS:
-            self.pinned = True
+        # Owed from here, so the server is not stopped as idle between its handshake and this.
+        self.owed[_key(req_id)] = list_key
         running = self._ensure()
+        if running is None or _key(req_id) in self.cancelled or method == _LISTEN:
+            self.owed.pop(_key(req_id), None)
+        if _key(req_id) in self.cancelled:
+            return  # its stop came during the wait: the server never sees it
         if running is None:
             self._error(req_id, "the MCP server did not start again")
             return
-        self.owed[_key(req_id)] = list_key
+        if method == _LISTEN:
+            # Open until the stream ends; held here, not owed, so it pins nothing.
+            self.listen = (line, _key(req_id))
+            self._write_listen(running, *self.listen)
+            return
         if not running.write(line, lambda: self._unwritten(req_id)):
             self._unwritten(req_id)
             return
+        if method not in _STATELESS_REQUESTS:
+            self.pinned = True
         if self.recheck_due:
             self.recheck_due = False
             self._recheck_lists(running)
@@ -1446,7 +1439,10 @@ class LazyServer:
         self.wake.set()
 
     def _stop_backend(self, backend: _Backend) -> None:
-        backend.stop()
+        try:
+            backend.stop()
+        finally:
+            backend.stopped.set()
         if backend in self.running:
             self.running.remove(backend)
 
@@ -1506,9 +1502,12 @@ class LazyServer:
                 break
             if not line.strip():
                 continue
-            if _is_reply(line):
-                self.from_client(line)
-            elif not lines.put(line):
+            if (msg := _parsed(line)) and "id" in msg and "method" not in msg:
+                self.from_client(line)  # an answer to a request of the server's
+                continue
+            if msg and msg.get("method") == _CANCELLED:
+                self.cancelled.add(_cancelled_id(msg))  # ahead of its turn in line
+            if not lines.put(line):
                 self._refuse_line(line, lines)
         lines.close()
         relay.join(_STOP_GRACE_SECS)  # one still waiting for a server is not waited for

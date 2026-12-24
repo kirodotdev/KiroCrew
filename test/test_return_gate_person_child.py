@@ -124,7 +124,13 @@ async def test_an_off_cap_waiter_keeps_its_place():
     """A turn back from its own retry sleep (``off_cap``) shares the list: it keeps
     its place, and only the held return ahead of it moves back."""
     clock = Clock()
-    budget = AgentBudget(read_free=lambda: 64, floor=0, clock=clock, cap_enabled=lambda: True)
+    budget = AgentBudget(
+        read_free=lambda: 64,
+        read_machine=lambda: 64,
+        floor=0,
+        clock=clock,
+        cap_enabled=lambda: True,
+    )
     for key, priority in (("w-0", PRIORITY_BACKGROUND), ("subagent:p", PRIORITY_PERSON_CHILD)):
         await finished(budget.acquire(key, priority=priority), "acquire")
         budget.note_in_tool(key, True)

@@ -21,7 +21,7 @@ from runtime_fabric_fakes import Clock
 
 from kiro_crew import executors
 from kiro_crew.edition_locks import runtime_fabric_on
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("runtime_fabric_on")]
 
@@ -46,7 +46,7 @@ async def test_on_a_timed_out_reserved_admission_logs_mains_warning(monkeypatch,
 
     def held_build() -> str:
         started.set()
-        gate.wait()
+        assert gate.wait(FALLBACK_TIMEOUT_SECS), "the build was never let go"
         return "built"
 
     build = asyncio.ensure_future(executors.run_in_embed_pool(held_build, _admission_held=oldest))
@@ -57,14 +57,24 @@ async def test_on_a_timed_out_reserved_admission_logs_mains_warning(monkeypatch,
             lambda: _admission().waiting == 1, describe=lambda: "the queued call never waited"
         )
         clock.now += 30.0
-        reserving = asyncio.ensure_future(executors.acquire_embed_admission(0.01))
-        await async_wait_until(
-            lambda: _admission().waiting == 2 or reserving.done(),
-            describe=lambda: "the reserved wait was never counted",
-        )
-        assert _admission().waiting == 2
-        with pytest.raises(executors.EmbedAdmissionTimeout):
-            await reserving
+        expire = asyncio.Event()
+
+        async def ends_when_told(futures, timeout=None):
+            await expire.wait()
+            return set(), set(futures)
+
+        with monkeypatch.context() as patched:
+            window = SimpleNamespace(**{**vars(asyncio), "wait": ends_when_told})
+            patched.setattr("kiro_crew.executors_fabric.asyncio", window)
+            reserving = asyncio.ensure_future(executors.acquire_embed_admission(0.01))
+            await async_wait_until(
+                lambda: _admission().waiting == 2 or reserving.done(),
+                describe=lambda: "the reserved wait was never counted",
+            )
+            assert _admission().waiting == 2
+            expire.set()
+            with pytest.raises(executors.EmbedAdmissionTimeout):
+                await await_until(reserving, what="the reserved wait")
         assert _admission().waiting == 1
     finally:
         gate.set()
@@ -121,7 +131,7 @@ async def test_on_a_cancelled_reserved_build_gives_its_holder_back():
 
     def held_build() -> str:
         started.set()
-        gate.wait()
+        assert gate.wait(FALLBACK_TIMEOUT_SECS), "the build was never let go"
         return "built"
 
     slot = await executors.acquire_embed_admission(1.0)

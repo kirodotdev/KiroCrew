@@ -158,6 +158,8 @@ class _Granted:
         #: holds a request for the organization rule: set and read by :mod:`http_rule`.
         self.granted_at = time.monotonic()
         self.start_outlasted_rule_wait = False
+        #: When its re-grant last ran out of time, 0 for never: it then goes last.
+        self.stalled_at = 0.0
 
 
 #: stub session token -> its live grant. Ended by :func:`revoke_http_session`; a
@@ -209,6 +211,10 @@ _START_GRANTS: contextvars.ContextVar[Optional[list[str]]] = contextvars.Context
 #: answer: gatewayd may apply a grant whose answer timed out or was cancelled.
 _START_SENT: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
     "http_start_sent", default=None
+)
+#: The sessions the running start registered, each with its handle (:func:`_close_noted`).
+_START_NOTED: contextvars.ContextVar[Optional[list[tuple[str, Any]]]] = contextvars.ContextVar(
+    "kirocrew_http_start_noted", default=None
 )
 
 
@@ -305,8 +311,8 @@ class KeptStubs:
         self.servers = servers
         #: Whether a turn of the session has begun since that start.
         self.turned = False
-        #: The first server not Kiro Crew's own that the session called since that start.
-        self.called = ""
+        #: Whether the session called a server not Kiro Crew's own since that start.
+        self.called = False
         #: What gatewayd would serve when a move was last tried and changed nothing.
         self.tried: frozenset[str] = frozenset()
         #: Whether the re-send this turn makes is a move, not a config change.
@@ -330,6 +336,21 @@ def kept_stubs_of(runtime: Any, session_id: Any) -> Optional[KeptStubs]:
     if not _KEPT_STUBS or not tokens or not isinstance(session_id, str):
         return None
     return _KEPT_STUBS.get(tokens.get(session_id, ""))
+
+
+def kept_stubs_called(runtime: Any, session_id: str) -> list[KeptStubs]:
+    """The kept stubs a server call of *session_id* counts for: its own session's and those
+    of the chat on *runtime* whose copies of the servers it uses."""
+    handles = getattr(runtime, "__dict__", {}).get(_SESSION_HANDLES) or {}
+    if not _KEPT_STUBS:
+        return []
+    sessions = [session_id]
+    if key := getattr(handles.get(session_id), "_session_key", ""):
+        from kiro_crew.agent_sdk.kas_mcp_sessions import scope_owner
+
+        if (owner := scope_owner(key)) != key:
+            sessions += [s for s, h in handles.items() if getattr(h, "_session_key", "") == owner]
+    return [kept for one in sessions if (kept := kept_stubs_of(runtime, one)) is not None]
 
 
 async def ready_on_front(kept: KeptStubs) -> list[str]:
@@ -483,26 +504,39 @@ async def _serve_over_http(
 
 #: The runtime attribute mapping a session id to its stub token, for revocation.
 _SESSION_STUB_TOKENS = "_http_grant_stub_tokens"
+#: The runtime attribute mapping a session id to its handle, whose session key a warm
+#: claim can change (:func:`kept_stubs_called`).
+_SESSION_HANDLES = "_http_session_handles"
 #: Revocations in flight, so the loop keeps a reference to each until it lands.
 _REVOKES: set[asyncio.Task[Any]] = set()
 #: stub session token -> the socket its revoke goes to, oldest first: every revoke no
-#: gatewayd has answered yet. A revoke that met a full accept queue, timed out or found
-#: no daemon is sent again before the next re-grant pass sends any grant
+#: gatewayd has taken yet. A revoke that met a full accept queue, timed out, was refused
+#: or found no daemon is sent again before the next re-grant pass sends any grant
 #: (:func:`regrant_after_restart`, on each liveness pong and after each spawn), so it
-#: reaches the live daemon or the next one; a daemon's answer forgets it.
+#: reaches the live daemon or the next one; ``http-revoked`` forgets it.
 _UNREVOKED: dict[str, str] = {}
 #: The most revokes kept unanswered, the oldest dropped first (``http_front._MAX_GRANTS``).
 _MAX_UNREVOKED = 65536
 
 
 def note_http_session(
-    runtime: Any, session_id: str, stub_session_token: str, sent_at: float | None = None
+    runtime: Any,
+    session_id: str,
+    stub_session_token: str,
+    handle: Any = None,
+    sent_at: float | None = None,
 ) -> None:
     """Remember *session_id*'s stub token on *runtime*, to revoke its grant at its end.
 
     With the runtime fabric off no grant is minted, so nothing is noted and a session's
     end sends gatewayd no revoke, as on main."""
-    if not session_id or not stub_session_token or not runtime_fabric_on():
+    if not session_id or not runtime_fabric_on():
+        return
+    if handle is not None:
+        runtime.__dict__.setdefault(_SESSION_HANDLES, {})[session_id] = handle
+        if (started := _START_NOTED.get()) is not None:
+            started.append((session_id, handle))
+    if not stub_session_token:
         return
     tokens = runtime.__dict__.setdefault(_SESSION_STUB_TOKENS, {})
     tokens[session_id] = stub_session_token
@@ -519,6 +553,7 @@ def revoke_http_session(runtime: Any, session_id: str) -> None:
     """
     tokens = getattr(runtime, "__dict__", {}).get(_SESSION_STUB_TOKENS)
     stub = tokens.pop(session_id, "") if isinstance(tokens, dict) else ""
+    (getattr(runtime, "__dict__", {}).get(_SESSION_HANDLES) or {}).pop(session_id, None)
     _GRANTED.pop(stub, None)
     _KEPT_STUBS.pop(stub, None)
     http_rule.forget(runtime, session_id)
@@ -540,6 +575,19 @@ def _revoke_all_unnoted(runtime: Any, stubs: list[str]) -> None:
         _revoke_unnoted(runtime, stub)
 
 
+async def _close_noted(runtime: Any, noted: list[tuple[str, Any]]) -> None:
+    """Close, with its record kept, each session of *noted* that a failed start left
+    registered: a resume stopped after its answer has no holder. That ends its grant too."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SESSION_EVICTION
+    from kiro_crew.agent_sdk.kas_mcp_sessions import close_left
+
+    held = getattr(runtime, "__dict__", {}).get(_SESSION_HANDLES) or {}
+    if getattr(runtime, "acp_backend", None) in ACP_BACKENDS_SESSION_EVICTION:
+        for sid, handle in noted:
+            if held.get(sid) is handle:
+                await asyncio.shield(close_left(runtime, sid, handle._session_key or ""))
+
+
 _Start = TypeVar("_Start", bound=Callable[..., Awaitable[Any]])
 
 
@@ -558,8 +606,10 @@ def revoke_on_failed_start(start: _Start) -> _Start:
     async def wrapper(runtime: Any, *args: Any, **kwargs: Any) -> Any:
         minted: list[str] = []
         sent: list[str] = []
+        noted: list[tuple[str, Any]] = []
         reset = _START_GRANTS.set(minted)
         reset_sent = _START_SENT.set(sent)
+        reset_noted = _START_NOTED.set(noted)
         try:
             return await start(runtime, *args, **kwargs)
         except BaseException as exc:
@@ -568,8 +618,10 @@ def revoke_on_failed_start(start: _Start) -> _Start:
                 task.add_done_callback(lambda _t: _revoke_all_unnoted(runtime, sent))
             else:
                 _revoke_all_unnoted(runtime, sent)
+                await _close_noted(runtime, noted)
             raise
         finally:
+            _START_NOTED.reset(reset_noted)
             _START_SENT.reset(reset_sent)
             _START_GRANTS.reset(reset)
 
@@ -606,7 +658,7 @@ def _spawn_revoke(socket_path: str, stub: str) -> None:
 
 
 async def _deliver_revoke(socket_path: str, stub: str) -> bool:
-    """Send *stub*'s owed revoke once; whether a daemon answered it (then it is forgotten)."""
+    """Send *stub*'s owed revoke once; whether a daemon took it (then it is forgotten)."""
     try:
         await _revoke(socket_path, stub)
     except (OSError, ValueError, asyncio.TimeoutError):
@@ -618,11 +670,12 @@ async def _deliver_revoke(socket_path: str, stub: str) -> bool:
 
 
 async def _revoke(socket_path: str, stub_session_token: str) -> None:
-    """Send gatewayd the revoke of *stub_session_token*'s grants; raises when none answered."""
+    """Send gatewayd the revoke of *stub_session_token*'s grants; raises unless it says done."""
     frame = {"type": "http_revoke", "stub_session_token": stub_session_token}
     answer = await asyncio.wait_for(_ask(socket_path, frame), _GRANT_TIMEOUT_SECS)
-    if not isinstance(answer, dict) or not answer:
-        raise ConnectionError("gatewayd closed the revoke's connection unanswered")
+    if not isinstance(answer, dict) or answer.get("type") != "http-revoked":
+        # Closed unanswered, or refused: the kernel did not name this gateway as the peer.
+        raise ConnectionError("gatewayd did not take the revoke")
 
 
 async def _resend_revokes(socket_path: str) -> None:
@@ -636,16 +689,22 @@ async def _resend_revokes(socket_path: str) -> None:
             return
 
 
-def _pass_rank(item: tuple[str, _Granted]) -> int:
+#: How long the pass waits for one re-grant before it starts the next beside it.
+_SLOW_GRANT_SECS = 1.0
+#: The re-grants one pass has on the wire at most.
+_MAX_SLOW_GRANTS = 8
+
+
+def _pass_rank(item: tuple[str, _Granted]) -> tuple[float, int]:
     """A session a person waits on is re-granted first, then a conductor's, then the rest.
 
-    The pass is serial and can outlast a held request's patience; ``sorted`` keeps the
+    One whose re-grant ran out of time goes behind them all, the longest untried first. The pass is serial and can outlast a held request's patience; ``sorted`` keeps the
     order within each group.
     """
     caller = item[1].frame.get("caller")
     origin = caller.get("origin") if isinstance(caller, dict) else None
     first = (ORIGIN_PERSON, ORIGIN_CONDUCTOR)
-    return first.index(origin) if origin in first else len(first)
+    return item[1].stalled_at, first.index(origin) if origin in first else len(first)
 
 
 async def keep_handshakes(socket_path: str) -> None:
@@ -699,6 +758,43 @@ async def keep_handshakes(socket_path: str) -> None:
         _HEARD[socket_path] = (daemon, answer["seq"])
 
 
+async def _regrant(
+    socket_path: str,
+    daemon_pid: int,
+    held: int,
+    stub: str,
+    record: _Granted,
+    before: Optional[Callable[[str], Awaitable[Any]]],
+) -> bool:
+    """Grant *record* again; whether the daemon took it. Raises when it did not answer."""
+    if before is not None:
+        await before(stub)
+        if _GRANTED.get(stub) is not record:
+            return False
+    frame = dict(record.frame, regrant=True)
+    try:
+        port, now_pid, _, _ = await asyncio.wait_for(
+            _grant(socket_path, frame), _GRANT_TIMEOUT_SECS
+        )
+    except asyncio.TimeoutError:
+        record.stalled_at = time.monotonic()
+        raise
+    record.stalled_at = 0.0
+    if _GRANTED.get(stub) is not record:
+        # The session ended while the grant was on the wire: its revoke may have
+        # reached the daemon before this grant did, so it is sent again, and owed
+        # until a daemon answers it.
+        _spawn_revoke(socket_path, stub)
+        return False
+    if port != held or now_pid != daemon_pid:
+        _GRANTED.pop(stub, None)
+        return False
+    record.daemon_pid = now_pid
+    record.rule_taken = frame.get("rule")
+    http_rule.resend_if_changed(stub, record, frame.get("rule"))
+    return True
+
+
 async def regrant_after_restart(
     socket_path: str,
     daemon_pid: Any,
@@ -718,6 +814,12 @@ async def regrant_after_restart(
     arrive in, on every daemon: each revoke still owed is sent first, a record is read
     again right before its grant is sent, and a session that ended while its grant
     was on the wire is revoked again.
+
+    One slow re-grant (gatewayd reads a server's files, which may be on a mount that
+    hangs) holds no other up: past :data:`_SLOW_GRANT_SECS` the next starts beside it. One
+    that ran out of time is tried again on later passes, behind the rest, and the first
+    of those to run out again ends the pass. The pass's end is told only when each
+    record was granted or dropped.
     """
     from kiro_crew.platform_compat import pid_exists
 
@@ -726,50 +828,53 @@ async def regrant_after_restart(
     if daemon_pid != http_listener.serving_daemon(socket_path):
         return 0
     held = http_listener.held_port(socket_path)
-    granted = 0
+    sent: list[asyncio.Task[bool]] = []
+    over = False
     await _resend_revokes(socket_path)
     await http_rule.resend_owed(socket_path, daemon_pid)
-    for stub, record in sorted(_GRANTED.items(), key=_pass_rank):
-        if _GRANTED.get(stub) is not record:
-            # The session ended after the pass took its list; its revoke is owed.
-            continue
-        if record.socket_path != socket_path:
-            continue
-        if not pid_exists(int(record.frame.get("pid") or 0)):
-            # Its engine exited without ending the session: nothing else drops the row.
-            _GRANTED.pop(stub, None)
-            continue
-        if record.daemon_pid == daemon_pid:
-            continue
-        if record.port != held:
-            _GRANTED.pop(stub, None)
-            continue
-        if before is not None:
-            await before(stub)
+    try:
+        for stub, record in sorted(_GRANTED.items(), key=_pass_rank):
             if _GRANTED.get(stub) is not record:
+                # The session ended after the pass took its list; its revoke is owed.
                 continue
-        frame = dict(record.frame, regrant=True)
-        try:
-            port, now_pid, _, _ = await asyncio.wait_for(
-                _grant(socket_path, frame), _GRANT_TIMEOUT_SECS
+            if record.socket_path != socket_path:
+                continue
+            if not pid_exists(int(record.frame.get("pid") or 0)):
+                # Its engine exited without ending the session: nothing else drops the row.
+                _GRANTED.pop(stub, None)
+                continue
+            if record.daemon_pid == daemon_pid:
+                continue
+            if record.port != held:
+                _GRANTED.pop(stub, None)
+                continue
+            again = record.stalled_at > 0
+            task = asyncio.ensure_future(
+                _regrant(socket_path, daemon_pid, held, stub, record, before)
             )
-        except (OSError, ValueError, asyncio.TimeoutError) as exc:
-            logger.info("http MCP re-grant failed (%s); retried next ping", type(exc).__name__)
-            return granted
-        if _GRANTED.get(stub) is not record:
-            # The session ended while the grant was on the wire: its revoke may have
-            # reached the daemon before this grant did, so it is sent again, and owed
-            # until a daemon answers it.
-            _spawn_revoke(socket_path, stub)
-            continue
-        if port != held or now_pid != daemon_pid:
-            _GRANTED.pop(stub, None)
-            continue
-        record.daemon_pid = now_pid
-        record.rule_taken = frame.get("rule")
-        granted += 1
-        http_rule.resend_if_changed(stub, record, frame.get("rule"))
-    if _PASS_TOLD.get(socket_path) != daemon_pid:
+            sent.append(task)
+            await asyncio.wait({task}, timeout=None if again else _SLOW_GRANT_SECS)
+            failure = task.exception() if task.done() else None
+            if failure is not None and (again or not isinstance(failure, asyncio.TimeoutError)):
+                break  # no daemon to ask, or the rest ran out of time before as well
+            if sum(not t.done() for t in sent) >= _MAX_SLOW_GRANTS:
+                break
+        else:
+            over = True
+        if sent:
+            await asyncio.wait(sent)
+    finally:
+        for task in sent:
+            task.cancel()
+    failures = [exc for t in sent if (exc := t.exception()) is not None]
+    granted = sum(t.result() for t in sent if t.exception() is None)
+    for exc in failures:
+        if not isinstance(exc, (OSError, ValueError, asyncio.TimeoutError)):
+            raise exc
+        logger.info("http MCP re-grant failed (%s); retried next ping", type(exc).__name__)
+    if any(not isinstance(exc, asyncio.TimeoutError) for exc in failures):
+        return granted
+    if over and not failures and _PASS_TOLD.get(socket_path) != daemon_pid:
         # The daemon holds the requests of tokens it does not know until this pass is
         # over (``http_front._authorized_or_held``); told once per daemon.
         try:

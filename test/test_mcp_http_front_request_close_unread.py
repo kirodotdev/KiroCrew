@@ -23,7 +23,7 @@ def test_a_session_closed_during_a_failing_write_leaves_no_unread_future() -> No
         asyncio.get_running_loop().set_exception_handler(lambda _loop, ctx: reported.append(ctx))
         session = http_front._VirtualSession(http_front._Grant(None, 1, None, "", {}), "fetch")
 
-        async def write(_msg: dict[str, Any]) -> None:
+        async def write(_msg: dict[str, Any], asker: Any = None) -> None:
             session.close()
             raise OSError("the stub connection is gone")
 

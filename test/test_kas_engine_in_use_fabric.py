@@ -56,7 +56,12 @@ def test_rf_row_63_the_count_is_the_tenants_of_engines_under_that_folder(
         module, "read_session_pid_mapping", lambda _pid: SimpleNamespace(tenant_count=6)
     )
     assert module.sessions_on(home) == 6
+    monkeypatch.setattr(
+        module, "read_session_pid_mapping", lambda _pid: SimpleNamespace(tenant_count=0)
+    )
+    assert module.sessions_on(home) == 0, "an engine with no session yet has no count to name"
     monkeypatch.setattr(module, "tracked_session_roots", lambda: None)
     assert module.sessions_on(home) == 0, "an unreadable record counts nothing"
     monkeypatch.setattr(module, "sessions_on", lambda _home: 0)
-    assert "chats and background sessions share" in module.in_use_hint(home)
+    # Nothing known to run it: the folder may be held by something else, or be read-only.
+    assert module.in_use_hint(home).startswith("if chats share a running engine")

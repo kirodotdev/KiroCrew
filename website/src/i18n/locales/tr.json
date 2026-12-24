@@ -11737,6 +11737,7 @@
         "mcp_sign_in_elsewhere": "{{server}} için oturum açılması gerekiyor; oturum açma kartı “{{chat}}” sohbetinde. Oturum açma bitene kadar bu sohbetten {{server}} için yapılan çağrılar bekler.",
         "mcp_sign_in_in_line": "“{{chat}}” sohbetindeki {{other}} oturum açma işlemi bitince {{server}} için oturum açma kendiliğinden başlar.",
         "mcp_sign_in_queued": "Başka bir MCP sunucusunun oturum açması veya yeniden bağlanması bitince {{server}} için oturum açma kendiliğinden başlar.",
+        "mcp_sign_in_unnamed": "{{server}} için oturum açılması gerekiyor; oturum açma kartı başka bir sohbette. Oturum açma bitene kadar bu sohbetten {{server}} için yapılan çağrılar bekler.",
         "mcp_sign_in_worker": "“{{chat}}” çalışan sohbeti {{server}} için oturum açılmasını gerektiriyor. Oturum açmak için o sohbeti açın.",
         "mcp_organization_sign_in_needed_several": "Eklediğiniz şu MCP sunucuları bağlı değil: {{names}}. Bunlar kuruluşunuzun oturum açma yöntemini kullanıyor ve bir {{productName}} sohbeti bunu başlatamaz. Burada kullanmak için MCP yapılandırmanızda her sunucunun girdisinden oauth.mode değerini kaldırın ve bunun yerine her sunucuda oturum açın.",
         "mcp_organization_sign_in_needed_several_idp": "Eklediğiniz şu MCP sunucuları bağlı değil: {{names}}. Bunlar kuruluşunuzun oturum açma yöntemini ({{idp}}) kullanıyor ve bir {{productName}} sohbeti bunu başlatamaz. Burada kullanmak için MCP yapılandırmanızda her sunucunun girdisinden oauth.mode değerini kaldırın ve bunun yerine her sunucuda oturum açın.",

@@ -555,6 +555,9 @@ class _FakeClient:
     def mcp_session_report(self) -> McpSessionReport:
         return self._report
 
+    def is_process_alive(self) -> bool:
+        return True
+
     async def wait_for_declared_mcp(self, timeout: float) -> tuple[str, ...]:
         self.waits.append(timeout)
         if self._slow_reports:

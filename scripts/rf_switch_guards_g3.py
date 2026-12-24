@@ -66,6 +66,18 @@ def modified_test_files(base: str) -> list[str]:
     return sorted(files)
 
 
+def selected_test_files(paths: Sequence[str], modified: Sequence[str]) -> list[str]:
+    """*paths* with each directory replaced by the *modified* test files under it."""
+    files: list[str] = []
+    for path in paths:
+        rel = Path(os.path.relpath(REPO / path, REPO)).as_posix()
+        if (REPO / rel).is_dir():
+            files += [m for m in modified if rel == "." or m.startswith(f"{rel}/")]
+        else:
+            files.append(rel)
+    return list(dict.fromkeys(files))
+
+
 def runnable_main_tests(files: Sequence[str], base: str) -> tuple[list[str], list[tuple[str, str]]]:
     """Split *files* into main test files Guard 3 can run and the rest, with why: only a
     ``test/**/test_*.py`` that exists at *base* has a main copy to run."""
@@ -144,6 +156,10 @@ def private_tree(repo: Path = REPO) -> Iterator[Path]:
         )
         if index.is_file():  # what is staged in *repo* is staged here
             shutil.copyfile(index, own)
+            # A split index names a second file beside it, which holds most entries.
+            shared = _git(repo, "rev-parse", "--path-format=absolute", "--shared-index-path")
+            if shared := shared.strip():
+                shutil.copyfile(shared, own.with_name(Path(shared).name))
         listed = _git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
         for rel in dict.fromkeys(r for r in listed.split("\0") if r):
             src = repo / rel
@@ -237,6 +253,9 @@ def read_junit(junit: Path, root: Path = REPO) -> JunitReport:
     return JunitReport(failing, ran, skipped)
 
 
+#: How pytest's junit words a fixture that raised around a test (its ``<error>`` rows).
+FIXTURE_ERRORS = ("failed on setup", "failed on teardown")
+
 #: The Guard 3 class of an id that is red only as main's renamed copy and green with
 #: main's bytes under the real name (a name-keyed conftest list, a file census).
 RUN_ARTIFACT = "COPY-NAME"
@@ -267,7 +286,11 @@ def judge_main_tests(
     }
     for tid in sorted(failing):
         row = by_id.get(tid) or by_id.get(_family(tid))
-        if row is None:
+        said = failing[tid] if isinstance(failing, dict) else ""
+        if said.startswith(FIXTURE_ERRORS):
+            # The test's own assertion gave no answer, which is what a row reviews.
+            out["new"].append(f"{tid} [{said.splitlines()[0][:300]}]")
+        elif row is None:
             out["new"].append(tid)
         elif row[1] == RUN_ARTIFACT:
             # Red only because main's copy runs under another file name: counted, not
@@ -427,27 +450,19 @@ def shown(path: Path, root: Path) -> str:
     return path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)
 
 
-def write_artifact(out: Path, root: Path, record: dict[str, object]) -> Path:
-    """Write ``run.json`` beside the run's ``junit.xml`` in *out*: *record* (the main
-    compared with and why, the files, pytest's exit, the verdict) plus the head it ran
-    on and whether tracked files differed from it."""
-
-    def git(*args: str) -> str:
-        return subprocess.run(
-            ["git", "-C", str(root), *args],
-            env=_git_env(),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=True,
-            timeout=120,
-        ).stdout.strip()
-
-    head = {
-        "head": git("rev-parse", "HEAD"),
-        "head_dirty": bool(git("status", "--porcelain", "-z", "-uno")),
-    }
-    out.mkdir(parents=True, exist_ok=True)
+def write_artifact(out: Path, record: dict[str, object]) -> Path:
+    """Add *record* to ``run.json`` in *out*, beside the run's ``junit.xml``. The run
+    writes the head it copied there before pytest starts (:func:`note_head`); the caller
+    adds the main compared with and why, the files, pytest's exit and the verdict."""
     path = out / "run.json"
-    path.write_text(json.dumps({**record, **head}, indent=2, sort_keys=True) + "\n", "utf-8")
+    held = json.loads(path.read_text("utf-8")) if path.is_file() else {}
+    out.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({**held, **record}, indent=2, sort_keys=True) + "\n", "utf-8")
     return path
+
+
+def note_head(out: Path, tree: Path) -> None:
+    """Note the commit *tree* is at and whether its files, untracked ones too, differ from
+    it: read from the private checkout, so a commit made meanwhile is never the one credited."""
+    dirty = bool(_git(tree, "status", "--porcelain", "-z", "-unormal"))
+    write_artifact(out, {"head": _git(tree, "rev-parse", "HEAD").strip(), "head_dirty": dirty})

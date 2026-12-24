@@ -44,6 +44,7 @@ _SRC = Path(__file__).resolve().parents[1] / "src"
         "kiro_crew.kas_env_shim",
     ],
 )
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_off_importing_a_launch_module_loads_no_fabric_module(module, tmp_path):
     code = (
         "import importlib, json, sys\n"

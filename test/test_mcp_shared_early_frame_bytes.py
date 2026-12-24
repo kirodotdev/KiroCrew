@@ -2,7 +2,7 @@
 existed (the Windows early pump, started while the server answered its first list) is
 charged its wire bytes like any later frame: past the 128 MiB held-bytes bound such a
 call gets the busy answer. Each case runs in a fresh process started with the switch on,
-as a shared backend starts.
+as a shared backend starts; the bound there is lowered to 1 MiB, so the frames are small.
 """
 
 from __future__ import annotations
@@ -17,23 +17,27 @@ import pytest
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
+#: The children start one after the other, on one worker.
+pytestmark = pytest.mark.xdist_group("mcp_shared_early_frame_bytes")
+
 _ROOT = Path(__file__).resolve().parent.parent
 
 #: Four calls, all read by the real pump before the loop is built: a slow one the loop
-#: runs first, then three of 45 MiB, then a ping. Two fit under 128 MiB; the third is
+#: runs first, then three of 360 KiB, then a ping. Two fit under 1 MiB; the third is
 #: refused busy, at once: before the ping is answered and before any call is released.
 _SCRIPT = r"""
 import io, json, os, sys, threading
 import pytest
 from mcp_shared_helpers import _LoopHarness
-from kiro_crew import mcp_shared, mcp_shared_wire, mcp_shared_listing as listing
+from kiro_crew import mcp_shared, mcp_shared_dispatch_fabric as fab
+from kiro_crew import mcp_shared_wire, mcp_shared_listing as listing
 from kiro_crew.testing.wait import wait_until
 
 WAIT_SECS = float(sys.argv[2])
 offload = sys.argv[1] == "parked"
 rfd, wfd = os.pipe()
 pump = mcp_shared_wire._start_stdin_pump(io.TextIOWrapper(io.open(rfd, "rb")))
-blob = "x" * (45 * 1024 * 1024)
+blob = "x" * (360 * 1024)
 frames = [{"jsonrpc": "2.0", "id": i, "method": "tools/call",
            "params": {"name": "slow", "arguments": {"blob": blob if i > 1 else ""}}}
           for i in (1, 2, 3, 4)]
@@ -57,6 +61,8 @@ early.pump = pump
 state = listing._EarlyState()
 state.served, state.frames = True, early
 mp = pytest.MonkeyPatch()
+assert fab.FABRIC_HELD_ARGS_BYTES_MAX == 128 * 1024 * 1024
+mp.setattr(fab, "FABRIC_HELD_ARGS_BYTES_MAX", 1024 * 1024)
 mp.setattr(mcp_shared, "_EARLY", state)
 started, release = threading.Event(), threading.Event()
 

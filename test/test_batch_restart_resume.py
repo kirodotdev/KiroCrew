@@ -466,7 +466,8 @@ def test_a_board_the_tool_gate_refuses_is_left_unstarted_and_said_once(monkeypat
     assert gateway.created == [] and [a for a, _f in writes.writes] == ["decide", "decide"]
     assert all("(needs a person)" in f["decision"] for _a, f in writes.writes)
     assert audits == [("denied", "restart 2", "needs a person")]
-    said = [r.getMessage() for r in caplog.records if "left unstarted" in r.getMessage()]
+    said = [r.getMessage() for r in caplog.records if r.name == batch.__name__]
+    said = [line for line in said if "left unstarted" in line]
     assert said == ["batch dispatch: 2 item(s) of a board left unstarted: needs a person"]
 
 
@@ -584,7 +585,11 @@ def test_a_board_with_nothing_to_start_asks_and_records_nothing(
     wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item, worker_session_key="chat-9-w")
     calls, audits = _quiet_pass(monkeypatch, caplog, verdict)
     assert calls == [] and audits == []
-    noted = [r.getMessage() for r in caplog.records if "board" in r.getMessage()]
+    noted = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == batch.__name__ and "board" in r.getMessage()
+    ]
     assert noted == []
 
 
@@ -734,3 +739,44 @@ def test_a_refused_owed_decide_is_logged(monkeypatch, caplog) -> None:
         "decide on item" in r.getMessage() and "crew_log_unit_unknown" in r.getMessage()
         for r in caplog.records
     )
+
+
+def test_a_damaged_start_record_stops_the_start_pass_but_not_a_retry(monkeypatch) -> None:
+    gateway, writes = _Gateway(monkeypatch), _Writes()
+    ids = _items(2)
+    _stored_batch(ids)
+    record = wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR / batch.STARTS_FILE
+    record.write_bytes(b"it_\xff\xfe\n")
+    assert _start_pass(monkeypatch, _live(CONDUCTOR), writes) == 0
+
+    async def retry() -> tuple[int, int]:
+        got = await batch_fabric.retry_unbound_as(_live(CONDUCTOR), CONDUCTOR, None, "retry")
+        await asyncio.gather(*list(batch._TASKS))
+        return got
+
+    assert asyncio.run(retry()) == (2, 0)
+    assert sorted(gateway.created) == sorted(ids)
+
+
+def test_a_retry_names_the_stored_plan_it_could_not_read(monkeypatch) -> None:
+    _Gateway(monkeypatch)
+    _stored_batch(_items(1))
+    (wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR / "b_torn.json").write_text("{", "utf-8")
+    unreadable: list[str] = []
+    got = asyncio.run(
+        batch_fabric.retry_unbound_as(
+            SimpleNamespace(), CONDUCTOR, None, "retry", dry_run=True, unreadable=unreadable
+        )
+    )
+    assert got == (1, 0) and unreadable == ["b_torn"]
+
+
+@pytest.mark.parametrize("text", ["null", "[]", '{"items": [1]}', '{"items": {"i": 1}}'])
+def test_a_plan_of_the_wrong_shape_hides_no_other(text) -> None:
+    (item,) = _items(1)
+    _stored_batch([item])
+    board = wl.conductor_dir(CONDUCTOR)
+    (board / batch.BATCH_DIR / "a_bad.json").write_text(text, "utf-8")
+    unreadable: list[str] = []
+    assert set(batch.stored_specs(board, unreadable=unreadable)) == {item}
+    assert unreadable == ["a_bad"]

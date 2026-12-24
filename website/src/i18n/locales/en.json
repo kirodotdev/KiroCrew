@@ -4975,6 +4975,7 @@
         "mcp_sign_in_elsewhere": "{{server}} needs a sign-in, and its sign-in card is in the chat “{{chat}}”. Calls to {{server}} from this chat wait until that sign-in is done.",
         "mcp_sign_in_in_line": "The sign-in to {{server}} starts by itself after the sign-in to {{other}} in the chat “{{chat}}” ends.",
         "mcp_sign_in_queued": "The sign-in to {{server}} starts by itself once another MCP server's sign-in or reconnect ends.",
+        "mcp_sign_in_unnamed": "{{server}} needs a sign-in, and its sign-in card is in another chat. Calls to {{server}} from this chat wait until that sign-in is done.",
         "mcp_sign_in_worker": "The worker chat “{{chat}}” needs a sign-in to {{server}}. Open that chat to sign in.",
         "harness_mode_changed": "This session switched to {{mode}} mode.",
         "harness_task_completed": "Background task completed: {{task}}{{detail}}",

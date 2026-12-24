@@ -54,7 +54,7 @@ async def test_the_limit_adds_back_the_slots_held_and_keeps_its_floor_and_the_ma
     # This reader sees every grant resident at once, so nothing is warm-charged.
     monkeypatch.setattr("kiro_crew.agent_budget.WARM_SECS", 0.0)
     free = [10]
-    budget = AgentBudget(read_free=lambda: free[0], floor=0)
+    budget = AgentBudget(read_free=lambda: free[0], read_machine=lambda: 0, floor=0)
     monkeypatch.setattr(agent_budget, "LIMIT_TTL_SECS", -1.0)  # flake-ok: a cache age, not a wait
     for n in range(8):
         await finished(
@@ -333,7 +333,9 @@ async def test_a_full_line_moves_when_the_limit_grows_and_nobody_releases(monkey
     # This reader sees every grant resident at once, so nothing is warm-charged.
     monkeypatch.setattr("kiro_crew.agent_budget.WARM_SECS", 0.0)
     capacity = [2]  # slots the host's memory buys in all; each holder uses one
-    budget = AgentBudget(read_free=lambda: capacity[0] - budget.in_use, floor=0)
+    budget = AgentBudget(
+        read_free=lambda: capacity[0] - budget.in_use, read_machine=lambda: 0, floor=0
+    )
     monkeypatch.setattr(agent_budget, "LIMIT_TTL_SECS", -1.0)  # flake-ok: a cache age, not a wait
     monkeypatch.setattr(
         agent_budget, "_RECHECK_MIN_SECS", 0.0, raising=False

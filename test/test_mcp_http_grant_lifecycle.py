@@ -20,6 +20,7 @@ from mcp_http_front_helpers import grant_frame
 
 from kiro_crew.mcp_gateway import http_front as hf
 from kiro_crew.mcp_gateway import http_session
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import finished
 
 ME = os.getpid()
@@ -100,7 +101,10 @@ def test_revoking_a_stub_token_ends_its_grants_and_closes_their_sessions():
     assert hf.apply_revoke({"stub_session_token": "stub-a"}, ME, ME)["type"] == "http-revoked"
     assert a not in hf._GRANTS and b in hf._GRANTS
     assert session.closed
-    assert hf.apply_revoke({"stub_session_token": "stub-b"}, 4242, ME)["type"] == "http-refused"
+    assert (
+        hf.apply_revoke({"stub_session_token": "stub-b"}, UNALLOCATABLE_PID, ME)["type"]
+        == "http-refused"
+    )
     assert b in hf._GRANTS
 
 

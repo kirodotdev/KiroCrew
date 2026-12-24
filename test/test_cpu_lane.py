@@ -122,6 +122,8 @@ async def _background_build(order: list[str], name: str, gate: asyncio.Event) ->
 
 @pytest.mark.asyncio
 async def test_a_persons_turn_holds_new_background_builds_to_the_width(monkeypatch):
+    # Only the person's turn ending lets a held build go.
+    monkeypatch.setattr(cpu_lane, "THREAD_HOLD_MAX_SECS", 3600.0)  # flake-ok: never waited out
     started: list[str] = []
     gate = asyncio.Event()
     cpu_lane.person_turn_started()
@@ -132,7 +134,11 @@ async def test_a_persons_turn_holds_new_background_builds_to_the_width(monkeypat
             )
             for i in range(6)
         ]
-        await async_wait_until(lambda: len(started) == cpu_lane.BACKGROUND_WIDTH_UNDER_PERSON)
+        waiting = cpu_lane._background_gate()._waiters
+        await async_wait_until(
+            lambda: len(waiting) == len(tasks) - cpu_lane.BACKGROUND_WIDTH_UNDER_PERSON,
+            describe=lambda: f"{len(waiting)} held, started {started}",
+        )
 
         async def person() -> None:
             cpu_lane.set_priority(StartPriority.FOREGROUND)

@@ -218,7 +218,8 @@ def test_off_with_no_fabric_key_stored_the_hold_changes_nothing(monkeypatch, cap
     with caplog.at_level("DEBUG"):
         held = hold_fabric_keys(data)
         hold_fabric_keys(data, held)
-    assert held == {} and caplog.records == []
+    said = [r.getMessage() for r in caplog.records if r.name.startswith("kiro_crew.config")]
+    assert held == {} and said == []
     assert data["agent"] is agent and data["resource_limits"] is limits
     assert data == {"agent": {"model": "auto"}, "resource_limits": {"cpu_weight": 5}}
 

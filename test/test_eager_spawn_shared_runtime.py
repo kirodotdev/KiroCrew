@@ -24,8 +24,8 @@ from kiro_crew.acp.types import ACP_BACKEND_CODEX, ACP_BACKEND_KAS, ACP_BACKEND_
 from kiro_crew.dashboard import chat_eager_spawn_fabric, chat_runner
 from kiro_crew.dashboard.chat_runner import _eager_spawn
 from kiro_crew.dashboard.state import _ChatSlot
-from kiro_crew.start_priority import PrioritySemaphore
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.start_priority import PrioritySemaphore, StartPriority
+from kiro_crew.testing.wait import async_wait_until, finished
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``); with it off a
 #: pre-warm past the permits is skipped, as on main
@@ -337,3 +337,37 @@ async def test_a_pre_warm_asks_for_a_place_in_its_own_folder():
             slot.project = project
             await asyncio.wait_for(_eager_spawn(state, slot), _BOUND_SECS)
     assert asked == [str(Path("/work/b")), str(Path("/home/u/workspace"))]
+
+
+@pytest.mark.asyncio
+async def test_a_start_replaced_as_its_shared_place_opens_ends_there():
+    """The cancel is its own, not the queued permit's: going on, a replaced reload would
+    report an end nobody waits for."""
+    fab = chat_eager_spawn_fabric
+    asked: list[None] = []
+
+    def free(**_known) -> bool:
+        asked.append(None)
+        if len(asked) < 2:
+            return False
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        return True
+
+    sem = fab.place_sem()
+    held = sem._value
+    for _ in range(held):
+        await sem.acquire(StartPriority.BACKGROUND)
+    try:
+        with (
+            patch.object(ro.table(), "join_place_free", side_effect=free),
+            patch.object(ro.table(), "wait_for_place_change", new=AsyncMock()),
+        ):
+            start = asyncio.create_task(fab._start_place(StartPriority.BACKGROUND))
+            with pytest.raises(asyncio.CancelledError):
+                await finished(start, "the replaced start")
+        assert sem.queued == 0
+    finally:
+        for _ in range(held):
+            sem.release(StartPriority.BACKGROUND)

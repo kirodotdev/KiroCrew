@@ -251,12 +251,14 @@ _FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
 def _scope_chain(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> list[ast.AST]:
+    """The defs and classes *node* runs in, outermost first. A default, a decorator or a
+    base class runs where the definition does, not in its body."""
     chain: list[ast.AST] = []
-    cur = parents.get(node)
+    child, cur = node, parents.get(node)
     while cur is not None:
-        if isinstance(cur, _SCOPES):
+        if isinstance(cur, _SCOPES) and isinstance(child, ast.stmt):
             chain.append(cur)
-        cur = parents.get(cur)
+        child, cur = cur, parents.get(cur)
     return list(reversed(chain))
 
 
@@ -287,6 +289,19 @@ def _stored_into_global(node: ast.AST, fn: ast.AST, parents: dict[ast.AST, ast.A
             return any(isinstance(t, ast.Name) and t.id in declared for t in targets)
         cur = parents.get(cur)
     return False
+
+
+def repo_paths(given: Iterable[str], root: Path) -> list[str]:
+    """*given* as repo-relative paths with no trailing slash, the spelling every guard
+    matches on; :class:`ValueError` for one outside *root* or that is not there, which
+    would select nothing and read as a clean run."""
+    found = []
+    for path in given:
+        rel = Path(os.path.relpath(root / path, root)).as_posix()
+        if rel.split("/", 1)[0] == ".." or not (root / rel).exists():
+            raise ValueError(f"no file or directory {path} under {root}")
+        found.append(rel)
+    return found
 
 
 def iter_sources(paths: Iterable[str] | None, root: Path = REPO) -> Iterator[tuple[str, str]]:
@@ -433,15 +448,20 @@ def _is_type_checking(test: ast.AST) -> bool:
 
 
 def _on_locals(fn: ast.AST | None, tree: ast.Module, names: _Names) -> set[str]:
-    """Names assigned straight from a switch read in this function (``fabric = ...``)."""
+    """Names assigned straight from a switch read in this function (``fabric = ...``) and
+    from nothing else: a name that may hold another value guards nothing."""
     scope = fn if fn is not None else tree
-    out: set[str] = set()
+    reads: list[ast.AST] = []
     for node in ast.walk(scope):
         if isinstance(node, ast.Assign) and names.is_switch_call(node.value):
-            out.update(t.id for t in node.targets if isinstance(t, ast.Name))
+            reads += [t for t in node.targets if isinstance(t, ast.Name)]
         if isinstance(node, ast.NamedExpr) and names.is_switch_call(node.value):
-            out.add(node.target.id)
-    return out
+            reads.append(node.target)
+    stores = [
+        n for n in ast.walk(scope) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+    ]
+    other = {n.id for n in stores if not any(n is r for r in reads)}
+    return {_dotted(r) for r in reads} - other
 
 
 def _exits(body: list[ast.stmt]) -> bool:
@@ -713,6 +733,7 @@ def run_main_tests(
         _g3.exit_on_sigterm(),
         _g3.private_tree(REPO) as tree,
     ):
+        _g3.note_head(out, tree)
         base = Path(tmp)
         extract_base(rev, base, list(files))
         for rel in files:
@@ -851,7 +872,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     cut = raw.index("--") if "--" in raw else len(raw)
     args = parser.parse_args(raw[:cut])
     args.pytest_args = [*args.pytest_args, *raw[cut + 1 :]]
-    data = load_data()
+    pins_root = args.root and args.guard in {"off-projection", "pin"}
+    data = load_data(Path(args.root).resolve() / _rows.DATA_FILE) if pins_root else load_data()
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import rf_switch_guards_settings as gs
 
@@ -871,7 +893,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if rev is not None and (refused := gs.refuse_without_main(rev, REPO, _gm.SPEC)) is not None:
         return refused
     is_fabric = fabric_predicate(data)
-    paths = list(args.paths or [])
+    try:
+        # Guard 3 takes a path this tree no longer holds: it says why it runs no copy of it.
+        gone_ok = args.guard == "main-tests"
+        at = Path(args.root).resolve() if args.root else REPO
+        paths = list(args.paths or []) if gone_ok else repo_paths(args.paths or [], at)
+    except ValueError as exc:
+        print(f"{args.guard}: {exc}")
+        return 2
     if not paths and args.lane and args.guard in _LANE_GUARDS:
         paths = _lane_paths(data, args.lane)
         if not paths:  # an empty list would read as every file
@@ -931,8 +960,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.guard == "off-settings":
         return gs.off_settings_cli(SRC, REPO, held, data.OFF_SETTINGS_EXTRA, extract_base, _gm.SPEC)
-    files = list(args.paths or [])
-    if not files:
+    files = _g3.selected_test_files(paths, modified_test_files(held)) if paths else []
+    if not paths:
         files = modified_test_files(held)
         if args.lane:
             mine = {k[0].split("::", 1)[0] for k in data.GUARD3_KNOWN if k[2] == args.lane}
@@ -943,7 +972,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"Guard 3 main-tests: main {held[:12]} ({held_why})")
     if not files:
         print("Guard 3 main-tests: no file to run")
-        return 0
+        return 2 if paths else 0  # files were named and none was checked
     out = _g3.artifact_dir(REPO, held)
     extra = list(args.pytest_args)
     report, code = run_main_tests(files, held, args.workers, extra, out)
@@ -957,7 +986,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(hint)
     red = main_tests_red(verdict)
     record = {"main": held, "main_why": held_why, "files": files, "pytest_exit": code}
-    _g3.write_artifact(out, REPO, {**record, "pytest_args": extra, "verdict": verdict, "red": red})
+    _g3.write_artifact(out, {**record, "pytest_args": extra, "verdict": verdict, "red": red})
     print(
         "Guard 3 main-tests: "
         + json.dumps({k: len(v) for k, v in verdict.items()})

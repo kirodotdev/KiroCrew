@@ -128,9 +128,9 @@ async def _start_place(priority: StartPriority, **known: str | None) -> bool:
                 change.cancel()
             if not acquire.done() and ownership.join_place_free(**known):
                 acquire.cancel()
-                try:
-                    await acquire
-                except asyncio.CancelledError:
+                # Gathered, so a cancel of this start itself is never read as the permit's.
+                await asyncio.gather(acquire, return_exceptions=True)
+                if acquire.cancelled():
                     return True
     except BaseException:
         acquire.cancel()

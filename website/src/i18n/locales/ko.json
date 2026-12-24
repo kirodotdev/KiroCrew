@@ -10790,6 +10790,7 @@
         "mcp_sign_in_elsewhere": "{{server}}에 로그인해야 하며, 로그인 카드는 ‘{{chat}}’ 채팅에 있습니다. 로그인이 끝날 때까지 이 채팅의 {{server}} 호출은 대기합니다.",
         "mcp_sign_in_in_line": "‘{{chat}}’ 채팅에서 진행 중인 {{other}} 로그인이 끝나면 {{server}} 로그인이 자동으로 시작됩니다.",
         "mcp_sign_in_queued": "다른 MCP 서버의 로그인 또는 재연결이 끝나면 {{server}} 로그인이 자동으로 시작됩니다.",
+        "mcp_sign_in_unnamed": "{{server}}에 로그인해야 하며, 로그인 카드는 다른 채팅에 있습니다. 로그인이 끝날 때까지 이 채팅의 {{server}} 호출은 대기합니다.",
         "mcp_sign_in_worker": "작업자 채팅 ‘{{chat}}’에서 {{server}} 로그인이 필요합니다. 해당 채팅을 열어 로그인하세요.",
         "harness_mode_changed": "이 세션이 {{mode}} 모드로 전환되었습니다.",
         "harness_task_completed": "백그라운드 작업이 완료되었습니다: {{task}}{{detail}}",

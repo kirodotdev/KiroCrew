@@ -630,6 +630,8 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
 
     stop_event = asyncio.Event()
     _install_signal_handlers(asyncio.get_running_loop(), stop_event)
+    if runtime_fabric_on():
+        args.stop_event = stop_event  # what ends a fallback's trial start
 
     try:
         reader, writer, stub_uuid, registered = await asyncio.wait_for(
@@ -734,6 +736,8 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             if held is not None:
                 reader, writer, stub_uuid, registered, outcome, ready = held
                 payload["stub_uuid"] = stub_uuid
+                capabilities = registered.get("capabilities")
+                queue_aware = isinstance(capabilities, list) and "spawn_queue" in capabilities
             elif stop_event.is_set():
                 return 0
         if outcome in (_ADMIT_TIMEOUT, _ADMIT_CLOSED):
@@ -1150,8 +1154,15 @@ def main() -> None:
     # The stub can start its server itself (the fallback): a SIGTERM ignore
     # it inherited must not reach it.
     release_inherited_ignores()
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     try:
-        rc = asyncio.run(_amain())
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway import stub_fallback_fabric
+
+            rc = asyncio.run(stub_fallback_fabric.serve(_amain))
+        else:
+            rc = asyncio.run(_amain())
     except KeyboardInterrupt:
         rc = 0
     _hard_exit(rc)

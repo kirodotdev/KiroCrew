@@ -23,6 +23,8 @@ from kiro_crew.work_ledger import WorkLedgerError
 logger = logging.getLogger(__name__)
 
 _OPERATION = "memory_guard_report"
+#: The reason ``work_ledger.cache_dirty`` gives when its marker cannot be read.
+_DIRTY_UNREAD = "the dirty marker could not be read"
 
 
 def bound_item(worker_slot_key: str) -> str | None:
@@ -83,6 +85,7 @@ async def record_gateway_report(
     apply: Any,
     operation: str,
     label: str = "",
+    unread_raises: bool = False,
 ) -> str:
     """Commit *apply*'s report on a worker's item and record it as the worker's own.
 
@@ -90,7 +93,8 @@ async def record_gateway_report(
     ``apply_setup_failure_report``), called as ``apply(conductor_key, item_id,
     summary=...)``. Returns the item id, or ``""`` when nothing was written.
     *label* starts this function's log lines (*operation* when empty); the memory
-    guard passes ``"memory guard"``, main's prefix.
+    guard passes ``"memory guard"``, main's prefix. With *unread_raises* a dirty marker
+    that cannot be read raises ``OSError``: the board may be clean at the next try.
     """
     label = label or operation
     unit, refusal = await asyncio.to_thread(
@@ -101,7 +105,10 @@ async def record_gateway_report(
     acting_unit: str = unit
 
     async with wlh._board_lock(conductor_key):
-        if await wlh._refuse_if_dirty(conductor_key, worker_key, operation) is not None:
+        dirty = await wlh._refuse_if_dirty(conductor_key, worker_key, operation)
+        if dirty is not None:
+            if unread_raises and _DIRTY_UNREAD in (dirty.text or ""):
+                raise OSError(_DIRTY_UNREAD)
             return ""
 
         # Commit then record as one drained transaction, as the worker's report does,

@@ -465,7 +465,7 @@ def test_m1_off_projection_after_the_landing_needs_no_pinned_main(
     rows = g.read_rows(repo / gm.ROWS_FILE)
     monkeypatch.setattr(g, "load_data", lambda: data)
     monkeypatch.setattr(g, "fabric_predicate", lambda _data: lambda _module: False)
-    monkeypatch.setattr(g, "read_rows", lambda: rows)
+    monkeypatch.setattr(g, "read_rows", lambda *_a: rows)
     code = g.main(["off-projection"])
     out = capsys.readouterr().out
     assert code == 0 and "Guard 4 off-projection: 0 finding(s)" in out, out
@@ -792,3 +792,36 @@ def test_d6_repin_where_no_main_is_named_refuses_and_once_landed_has_nothing_to_
     code = gr.repin(g, _r_data(landing.m0), repo, repo / gm.ROWS_FILE, repo / _R_DATA, None)
     out = capsys.readouterr().out
     assert code == 0 and "nothing to re-pin, landed:" in out, out
+
+
+def test_repin_is_red_on_a_row_whose_function_is_gone(repinning, capsys, monkeypatch) -> None:
+    """The old row stays, and ``off-projection`` calls it stale on the next run."""
+    repo = repinning.clone("pr_merged")
+    monkeypatch.setattr(gr, "_guard3", lambda *_a: ([], 0))
+    data = _r_data(repinning.r0)
+    _repin(repo, data, capsys, "4")
+    data.SWITCH_SEAMS = frozenset({*data.SWITCH_SEAMS, ("kiro_crew.m", "renamed_away")})
+    rows = g.read_rows(repo / gm.ROWS_FILE)
+    rows[("kiro_crew.m", "s")].reason = "ruled again"
+    g.write_rows(rows, repo / gm.ROWS_FILE)
+    code, out = _repin(repo, data, capsys)
+    assert "skip   kiro_crew.m:renamed_away: function not found" in out, out
+    assert code == 1 and "1 item(s) need a person" in out, out
+
+
+def test_pin_with_a_root_writes_that_checkouts_rows(repinning, monkeypatch, capsys) -> None:
+    repo = repinning.clone("pr_merged_k")
+    here = repo.parent / "invoking.tsv"
+    before = (repo / gm.ROWS_FILE).read_text(encoding="utf-8")
+    here.write_text(before, encoding="utf-8")
+    monkeypatch.setattr(g._projection_cli.__globals__["read_rows"], "__defaults__", (here,))
+    monkeypatch.setattr(g._projection_cli.__globals__["write_rows"], "__defaults__", (here,))
+    asked: list[Path] = []
+    data = SimpleNamespace(**{**vars(_r_data(repinning.r0)), "FILE_LANE": {}})
+    monkeypatch.setattr(g, "load_data", lambda path=None: asked.append(path) or data)
+    monkeypatch.setattr(g, "fabric_predicate", lambda _data: lambda _module: False)
+    code = g.main(["pin", "--root", str(repo), "--main", repinning.r0])
+    assert code == 0, capsys.readouterr().out
+    assert asked == [repo / "test/runtime_fabric_guard_data.py"]
+    assert here.read_text(encoding="utf-8") == before
+    assert (repo / gm.ROWS_FILE).read_text(encoding="utf-8") != before

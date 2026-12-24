@@ -20,7 +20,7 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import needs_listener_handoff
+from mcp_http_front_helpers import needs_listener_handoff, rpc_answer
 from test_mcp_http_front_rejoin import OLD, TOKEN, _Daemon, _headers, _post
 from test_mcp_http_rejoin_carry import daemon  # noqa: F401 - a fixture
 from test_mcp_http_rejoin_carry import _TOLD, ME, _front, _open, _record
@@ -72,7 +72,7 @@ class _Gateway:
         async with aiohttp.ClientSession() as http:
             url = f"http://127.0.0.1:{self.port}/mcp/time"
             async with http.post(url, json=msg, headers=_headers(sid=sid)) as resp:
-                return await resp.json()
+                return await rpc_answer(resp)
 
     async def delete(self, sid: str, server: str = "time") -> int:
         async with aiohttp.ClientSession() as http:
@@ -192,9 +192,14 @@ async def test_the_next_pong_takes_a_deleted_session_off_the_gateways_record(gat
 @pytest.mark.asyncio
 async def test_a_delete_that_cannot_be_recorded_is_not_acknowledged(gateway):
     sid = await _open(gateway.port, "time")
+    await gateway.pong()
     gateway.path.mkdir()
-    assert await gateway.delete(sid) == 500
+    for _ in range(2):  # a retry that cannot be recorded either is no more done
+        assert await gateway.delete(sid) == 500
     gateway.path.rmdir()
+    assert await gateway.delete(sid) == 200
+    await gateway.crash()
+    assert await gateway.call(sid) == 404
 
 
 @pytest.mark.asyncio
@@ -228,14 +233,16 @@ async def test_a_session_rebuilt_while_its_delete_is_written_is_ended_by_it(gate
 
     def _slow(path: Path, key: tuple[str, str]) -> None:
         loop.call_soon_threadsafe(writing.set)
-        written.wait(FALLBACK_TIMEOUT_SECS)
+        assert written.wait(FALLBACK_TIMEOUT_SECS), "the write was never let go"
         append(path, key)
 
     monkeypatch.setattr(http_front_carry, "_append", _slow)
     delete = asyncio.ensure_future(gateway.delete(sid))
-    await finished(asyncio.ensure_future(writing.wait()), "the write starting")
-    assert await gateway.call(sid) == 200  # not acknowledged yet
-    written.set()
+    try:
+        await finished(writing.wait(), "the write starting")
+        assert await gateway.call(sid) == 200  # not acknowledged yet
+    finally:
+        written.set()
     assert await finished(delete, "the DELETE") == 200
     assert await gateway.call(sid) == 404
     assert not any(grant.sessions for grant in http_front._GRANTS.values())
@@ -314,6 +321,21 @@ async def test_past_its_bound_the_file_forgets_the_grants_that_are_gone(gateway,
     (grant,) = http_front._GRANTS.values()
     kept = [http_front_carry._ended_key(grant, s) for s in (sid, last)]
     assert list(http_front_carry._ENDED) == kept == http_front_carry._read(gateway.path)
+
+
+def test_a_grant_that_comes_while_the_file_is_compacted_keeps_its_mark(tmp_path, monkeypatch):
+    path, mark = tmp_path / "ended", ("a" * 32, "b" * 32)
+    grants: dict[str, Any] = {}
+    http_front_carry._append(path, mark)
+    read = http_front_carry._read
+
+    def read_as_it_comes(at: Path) -> list[tuple[str, str]]:
+        grants["a" * 64] = None
+        return read(at)
+
+    monkeypatch.setattr(http_front_carry, "_read", read_as_it_comes)
+    http_front_carry._compact(path, grants)
+    assert read(path) == [mark]
 
 
 @pytest.mark.asyncio

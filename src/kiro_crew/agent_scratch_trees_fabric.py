@@ -21,15 +21,27 @@ runtime fabric on its three seams call here instead:
   only the parse is reused, and each reader gets its own top-level copy (no caller
   edits a nested row).
 
+Beside the index, in a file of its own (:data:`FILES_FILENAME`), is where each chat's
+scratch files still are (``session_scratch_fabric``).
+
 Names of ``agent_scratch_trees`` are read through that module at call time, so a
 test's patch of one reaches this code.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import stat
+import threading
+from collections.abc import Mapping
 from pathlib import Path
+from typing import NamedTuple
+
+from kiro_crew import agent_scratch
+from kiro_crew.bounded_read import bounded_read_regular_file
+
+logger = logging.getLogger(__name__)
 
 #: Rows the last prune kept; the next write prunes once the index has doubled past it.
 _ROWS_AT_LAST_PRUNE = 0
@@ -127,3 +139,149 @@ def read_index_document(root: Path, *, strict: bool = False) -> dict[str, object
         return unusable("is not a JSON object")
     _INDEX_PARSED = (identity, rows)
     return dict(rows)
+
+
+class Place(NamedTuple):
+    """One directory that holds files of a chat, beside its ``chat-<digest>`` folder there.
+
+    *loose*: the directory's own entries are the chat's too. *owed_since*: when a move out
+    of it that has not finished began, else 0.
+    """
+
+    loose: bool = False
+    owed_since: float = 0.0
+
+
+#: The record of where chats' scratch files are: ``{session key: {tree name: [loose,
+#: owed_since]}}``. A file of its own in the data home's ``run`` folder, which no sandbox can
+#: write and no file tool can open, so an index write with the fabric off cannot drop it and
+#: it cannot fill the index. An entry goes when its files have moved or its directory is gone.
+FILES_FILENAME = "scratch-files.json"
+_FILES_MAX_BYTES = 4 << 20
+_FILES_LOCK = threading.Lock()
+#: What this process wants of the record and has not written: ``{(session key, tree name):
+#: place, or None for no entry}``. Every read and write lays it over what the file says.
+_FILES_UNSAVED: dict[tuple[str, str], Place | None] = {}
+
+
+def _files_path() -> Path:
+    return agent_scratch.config_dir() / "run" / FILES_FILENAME
+
+
+def gone(path: Path) -> bool:
+    """Whether nothing is at *path*. A host that cannot say does not mean gone."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _files() -> dict[str, dict[str, Place]]:
+    """Every key's places; OSError when the record cannot be read. Lock held."""
+    from kiro_crew import agent_scratch_trees as trees
+
+    try:
+        data = bounded_read_regular_file(str(_files_path()), _FILES_MAX_BYTES + 1)
+        rows = trees.json.loads(data)
+        files = {
+            str(key): {
+                name: Place(bool(loose), float(owed))
+                for name, (loose, owed) in places.items()
+                if trees._is_tree_name(name)
+            }
+            for key, places in rows.items()
+        }
+    except FileNotFoundError:
+        files = {}
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise OSError("the record of scratch files is not one this module wrote") from exc
+    return _laid_over(files, _FILES_UNSAVED)
+
+
+def _added(known: Place | None, place: Place) -> Place:
+    """*place* with what *known* already says of the same directory."""
+    known = known or Place()
+    return Place(place.loose or known.loose, known.owed_since or place.owed_since)
+
+
+def _laid_over(
+    files: dict[str, dict[str, Place]], wanted: Mapping[tuple[str, str], Place | None]
+) -> dict[str, dict[str, Place]]:
+    """*files* with *wanted*. What an entry already says of a directory stays said: only the
+    end of a move, None, takes it back."""
+    for (key, name), place in wanted.items():
+        places = files.setdefault(key, {})
+        known = places.pop(name, None)
+        if place is not None:
+            places[name] = _added(known, place)
+    return {key: places for key, places in files.items() if places}
+
+
+def places_of(key: str) -> dict[str, Place]:
+    """The directories that hold files of *key*; those this process knows of when the record
+    cannot be read. Blocking."""
+    with _FILES_LOCK:
+        try:
+            files = _files()
+        except OSError:
+            logger.warning(
+                "agent-scratch: the record of scratch files is unreadable", exc_info=True
+            )
+            files = _laid_over({}, _FILES_UNSAVED)
+        return files.get(key, {})
+
+
+def set_places(wanted: dict[tuple[str, str], Place | None]) -> bool:
+    """Record *wanted* (as :data:`_FILES_UNSAVED` holds it); whether it is on disk. Blocking.
+
+    A write that fails leaves the file as it is and *wanted* in this process.
+    """
+    from kiro_crew import agent_scratch_trees as trees
+
+    root = agent_scratch.scratch_root()
+    with _FILES_LOCK:
+        pending = {at: p and _added(_FILES_UNSAVED.get(at), p) for at, p in wanted.items()}
+        try:
+            if not _FILES_UNSAVED and _laid_over(_files(), wanted) == _files():
+                return True
+            _FILES_UNSAVED.update(pending)
+            files = {
+                key: live
+                for key, places in _files().items()
+                if (live := {n: p for n, p in places.items() if not gone(root / n)})
+            }
+            payload = trees.json.dumps(files)
+            if len(payload) > _FILES_MAX_BYTES:
+                raise OSError("the record of scratch files is full")
+            trees.atomic_write(_files_path(), payload)
+        except OSError:
+            _FILES_UNSAVED.update(pending)
+            logger.warning(
+                "agent-scratch: could not record where a chat's scratch files are; this "
+                "process remembers it until it ends",
+                exc_info=True,
+            )
+            return False
+        _FILES_UNSAVED.clear()
+        return True
+
+
+def held_trees(keys: frozenset[str], owed_after: float) -> set[Path]:
+    """The directories bound to or holding files of *keys*, and those a move is owed from
+    since *owed_after*. OSError when the index or the record cannot be read. Blocking."""
+    from kiro_crew import agent_scratch_trees as trees
+
+    root = agent_scratch.scratch_root()
+    with trees._TREE_INDEX_LOCK:
+        read_index_document(root, strict=True)
+        names = {name for key, name in trees._read_tree_index(root).items() if key in keys}
+    with _FILES_LOCK:
+        files = _files()
+    for key, places in files.items():
+        names |= {n for n, p in places.items() if key in keys or p.owed_since > owed_after}
+    with trees._TREE_INDEX_LIVE_LOCK:
+        live = {tree for key, tree in trees._TREE_INDEX_LIVE.items() if key in keys}
+    return {root / name for name in names} | live

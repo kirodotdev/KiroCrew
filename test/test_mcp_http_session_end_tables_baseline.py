@@ -108,6 +108,7 @@ async def _gateway(tmp_path: Path, sock: Path) -> tuple[asyncio.Task[Any], async
     await async_wait_until(
         lambda: transport.endpoint_exists(sock), off_loop=True, describe=lambda: "no endpoint"
     )
+    await async_wait_until(lambda: http_front.http_port() == held.getsockname()[1])
     return task, stop
 
 

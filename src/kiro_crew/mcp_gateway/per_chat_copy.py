@@ -532,6 +532,27 @@ def live_scopes() -> list[tuple[int, Optional[str], str]]:
     return [(pid, start, unit) for unit, (pid, start) in _LIVE_SCOPES.items()]
 
 
+#: How often a process is asked whether it exited while its pipes are still open.
+_EXIT_POLL_SECS = 1.0
+
+
+async def _exited(process: Any) -> None:
+    """Return once *process* has exited, whoever still holds its pipes.
+
+    ``Process.wait`` also waits for each pipe's end, and a child the server left running
+    keeps its stderr open: that child is what the scope stop ends, so it cannot be waited
+    for. ``returncode`` is set at the exit itself.
+    """
+    import asyncio
+
+    waited = asyncio.ensure_future(process.wait())
+    try:
+        while not waited.done() and process.returncode is None:
+            await asyncio.wait({waited}, timeout=_EXIT_POLL_SECS)
+    finally:
+        waited.cancel()
+
+
 def discard_wrap_on_exit(backend: Any, path: str | None, unit: str | None = None) -> None:
     """Once the copy's process has exited: remove its wrap file and stop its scope.
 
@@ -545,7 +566,7 @@ def discard_wrap_on_exit(backend: Any, path: str | None, unit: str | None = None
 
     async def _after_exit() -> None:
         try:
-            await backend.process.wait()
+            await _exited(backend.process)
         finally:
             _discard(path)
             if unit:
@@ -615,23 +636,25 @@ def names_the_copys_call(backend: Any, msg: dict[str, Any]) -> dict[str, Any]:
     return msg if pending is None else named_by_copy(backend, msg, pending.original_id)
 
 
-def declares_a_secret(server_name: str, stub_argv: list[str]) -> bool:
-    """Whether the server's declared env names a vault secret (or that cannot be read).
+def keeps_its_stub(server_name: str, stub_argv: list[str]) -> bool:
+    """Whether the server's declared env rules out a per-chat copy (or cannot be read).
 
-    Only gatewayd resolves a ``secret://`` value, so such a server keeps its stub.
+    It names a vault secret, which only gatewayd resolves, or opts out of a start at the
+    first call (``KIROCREW_MCP_LAZY=off``): a server that pushes while nobody calls it.
     Blocking (reads the declared-env sidecar): call off the loop.
     """
     try:
+        from kiro_crew.agent_sdk.kas_mcp_sessions import opted_out
         from kiro_crew.mcp_gateway import gatewayd as facade
         from kiro_crew.mcp_gateway import stub as stub_mod
         from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX
 
         args = stub_mod._parse_args(stub_argv)
         name = facade.env_sidecar_name(str(args.agent or ""), server_name)
-        pairs = facade._load_env_sidecar(facade._env_sidecar_dir_for_config() / name)
+        pairs = facade._load_env_sidecar(facade._env_sidecar_dir_for_config() / name) or {}
     except (SystemExit, OSError, ValueError, AttributeError):
         return True
-    return any(str(v).startswith(SECRET_URI_PREFIX) for v in (pairs or {}).values())
+    return opted_out(pairs) or any(str(v).startswith(SECRET_URI_PREFIX) for v in pairs.values())
 
 
 def secret_reference_names(env: Mapping[str, str]) -> list[str]:

@@ -394,3 +394,67 @@ async def test_the_stub_writer_closes_the_connection_behind_what_was_queued(
 async def test_a_server_that_dies_with_no_stop_fails_its_connect(runtime_fabric_on) -> None:
     assert not gatewayd_fabric.leaves_to_next_daemon("initialize")
     assert sorted(await _answers_when_the_server_dies()) == [1, 2, 3]
+
+
+def test_a_reconnecting_persons_stub_keeps_its_queue_priority(monkeypatch, tmp_path) -> None:
+    from kiro_crew.start_priority import START_PRIORITY_ENV, StartPriority
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    monkeypatch.setenv(START_PRIORITY_ENV, StartPriority.FOREGROUND.value)
+    argv = ["--server", "echo-mcp", "--agent", "a", "--target-command", sys.executable]
+    args = stub._parse_args([*argv, "--work-dir", str(tmp_path)])
+    first, again = stub.build_register_payload(args), stub.build_register_payload(args)
+    assert first["start_priority"] == StartPriority.FOREGROUND.value
+    assert again["origin"] == "person"
+
+
+def test_a_reconnecting_conductors_stub_keeps_its_queue_priority(monkeypatch, tmp_path) -> None:
+    """The Register frame is built again for the next gatewayd, from the same start."""
+    from kiro_crew.call_origin import ORIGIN_ENV
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    monkeypatch.setenv(ORIGIN_ENV, "conductor")
+    argv = ["--server", "echo-mcp", "--agent", "a", "--target-command", sys.executable]
+    args = stub._parse_args([*argv, "--work-dir", str(tmp_path)])
+    first, again = stub.build_register_payload(args), stub.build_register_payload(args)
+    assert first["origin"] == again["origin"] == "conductor"
+    assert ORIGIN_ENV not in os.environ, "a server the stub starts inherits none"
+
+
+# -- what is kept to be sent again ----------------------------------------------
+def _list(req_id: int, pad: int = 0) -> tuple[bytes, dict[str, Any]]:
+    msg = {"id": req_id, "method": "tools/list", "params": {"cursor": "c" * pad}}
+    return json.dumps(msg).encode(), msg
+
+
+def _connected() -> stub_connect_fabric.ConnectSession:
+    session = stub_connect_fabric.ConnectSession()
+    session.captured_init = {"id": 0, "method": "initialize"}
+    session.reason = "socket_eof"
+    return session
+
+
+@pytest.mark.parametrize("pad", [0, stub_connect_fabric.LISTS_KEPT_BYTES_MAX // 8])
+def test_unanswered_lists_are_kept_within_a_count_and_a_size(pad: int) -> None:
+    session = _connected()
+    ids = range(stub_connect_fabric.LISTS_KEPT_MAX * 2)
+    for n in ids:
+        session.note_outbound(*_list(n, pad))
+    kept = session.unanswered_lists
+    assert 0 < len(kept) <= stub_connect_fabric.LISTS_KEPT_MAX
+    assert sum(map(len, kept.values())) <= stub_connect_fabric.LISTS_KEPT_BYTES_MAX
+    again = set(kept)
+    # One past the bound fails as any other call the lost connection left unanswered.
+    assert stub_connect_fabric.resend_lists(session, list(ids)) == [
+        n for n in ids if n not in again
+    ]
+
+
+def test_a_list_is_sent_again_once_and_its_mark_goes_with_it() -> None:
+    session = _connected()
+    session.note_outbound(*_list(1))
+    assert stub_connect_fabric.resend_lists(session, [1]) == []
+    session.note_outbound(*_list(1))
+    session.note_outbound(*_list(2))
+    assert stub_connect_fabric.resend_lists(session, [1, 2]) == [1]
+    assert session.resent == {2}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -397,7 +398,7 @@ async def test_a_start_cancelled_while_its_wrap_is_made_leaves_no_wrap_file(
 
     def wrap(launch: Any, cmd: str, args: list[str], **kw: Any) -> tuple[list[str], str]:
         wrapping.set()
-        may_finish.wait(FALLBACK_TIMEOUT_SECS)
+        assert may_finish.wait(FALLBACK_TIMEOUT_SECS), "the wrap was never let go"
         wrap_file.write_text("")
         return [cmd, *args], str(wrap_file)
 
@@ -645,6 +646,7 @@ async def test_when_a_copys_process_ends_its_own_scope_is_stopped(
     monkeypatch.setattr(per_chat_copy, "stop_scope", _stop)
     ended = asyncio.Event()
     backend = MagicMock()
+    backend.process.returncode = None
     backend.process.wait = AsyncMock(side_effect=ended.wait)
     wrap_file = tmp_path / "launcher.sh"
     wrap_file.write_text("")
@@ -657,6 +659,39 @@ async def test_when_a_copys_process_ends_its_own_scope_is_stopped(
     await task
     assert stopped == ["kirocrew-pc-0123456789abcdef.scope"]
     assert not wrap_file.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="a copy's scope is Linux's")
+async def test_a_scope_stops_when_its_server_exits_though_a_child_holds_its_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """That child is what the stop ends: ``Process.wait`` waits for it too."""
+    read, write = os.pipe()  # the child lives until the test closes *write*
+    stopped = asyncio.Event()
+
+    async def _stop(unit: str) -> bool:
+        stopped.set()
+        return True
+
+    monkeypatch.setattr(per_chat_copy, "stop_scope", _stop)
+    monkeypatch.setattr(per_chat_copy, "_EXIT_POLL_SECS", 0)
+    code = (
+        "import subprocess, sys; subprocess.Popen([sys.executable, '-c',"
+        " 'import sys; sys.stdin.read()'], stdin=0)"
+    )
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", code, stdin=read, stderr=asyncio.subprocess.PIPE
+    )
+    os.close(read)
+    try:
+        backend = MagicMock(process=process)
+        per_chat_copy.discard_wrap_on_exit(backend, None, "kirocrew-pc-0123456789abcdef.scope")
+        await finished(stopped.wait(), "the scope's stop")
+        assert process.stderr is not None and not process.stderr.at_eof()
+    finally:
+        os.close(write)
+        await finished(process.wait(), "the child's end")
 
 
 async def _respawn_asks(monkeypatch: pytest.MonkeyPatch, old: Any, conn: Any) -> dict[str, Any]:
@@ -795,11 +830,14 @@ def test_a_declared_env_that_cannot_be_read_counts_as_naming_a_secret() -> None:
     sidecars.mkdir(parents=True, exist_ok=True)
     sidecar = sidecars / env_sidecar_name("a", "browser")
     sidecar.write_text(json.dumps({"A": "1"}), encoding="utf-8")
-    assert per_chat_copy.declares_a_secret("browser", argv) is False
+    assert per_chat_copy.keeps_its_stub("browser", argv) is False
     sidecar.write_text(json.dumps({"A": "secret://vault/a"}), encoding="utf-8")
-    assert per_chat_copy.declares_a_secret("browser", argv) is True
+    assert per_chat_copy.keeps_its_stub("browser", argv) is True
+    # A server that pushes while nobody calls it starts with its session.
+    sidecar.write_text(json.dumps({"KIROCREW_MCP_LAZY": "off"}), encoding="utf-8")
+    assert per_chat_copy.keeps_its_stub("browser", argv) is True
     # A stub entry this daemon cannot read is answered as naming one.
-    assert per_chat_copy.declares_a_secret("browser", argv[:-2]) is True
+    assert per_chat_copy.keeps_its_stub("browser", argv[:-2]) is True
 
 
 @pytest.mark.asyncio
@@ -875,46 +913,63 @@ async def test_scope_stops_in_flight_hold_no_shared_worker_thread(
 
     release = threading.Event()
     ended = asyncio.Event()
+    stopping: list[str] = []
 
     def _blocking_stop(unit: str) -> bool:
-        assert release.wait(30), "release was never set"
+        stopping.append(unit)
+        assert release.wait(FALLBACK_TIMEOUT_SECS), "release was never set"
         return True
 
     class _Proc:
-        async def wait(self) -> int:
-            await ended.wait()
-            return 0
+        returncode = None
 
-        def kill(self) -> None:
-            ended.set()
+        def __init__(self, unit: str) -> None:
+            self.unit = unit
+
+        async def communicate(self) -> tuple[bytes, None]:
+            stopping.append(self.unit)
+            await ended.wait()
+            self.returncode = 0
+            return b"", None
 
     async def _exec(*argv: str, **kwargs: Any) -> _Proc:
-        return _Proc()
+        assert argv[1:3] == ("--user", "stop")
+        return _Proc(argv[3])
 
     monkeypatch.setattr(session_scope_reap, "_systemctl_stop", _blocking_stop)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _exec)
     from kiro_crew import platform_compat
 
     monkeypatch.setattr(platform_compat, "trusted_system_bin_quiet", lambda name: "/usr/bin/x")
+    monkeypatch.setattr(per_chat_copy, "_SCOPE_STOP_SECS", None)  # the test ends the stops
     loop = asyncio.get_running_loop()
     pool = ThreadPoolExecutor(max_workers=2)
     loop.set_default_executor(pool)
+    units = [f"kirocrew-pc-{n:016x}.scope" for n in range(4)]
+    before = set(per_chat_copy._WRAP_REAPS)
+    reaps: set[Any] = set()
     try:
-        for _ in range(4):
+        for unit in units:
+            monkeypatch.setitem(per_chat_copy._LIVE_SCOPES, unit, (0, None))
             backend = MagicMock()
             backend.process.wait = AsyncMock(return_value=0)
-            per_chat_copy.discard_wrap_on_exit(backend, None, "kirocrew-pc-0123456789abcdef.scope")
-        await asyncio.sleep(0)
+            per_chat_copy.discard_wrap_on_exit(backend, None, unit)
+        reaps = set(per_chat_copy._WRAP_REAPS) - before
+        assert len(reaps) == 4
+        # Every stop is in flight: on a worker thread, two would hold the whole pool.
+        await async_wait_until(lambda: len(stopping) >= 2, describe=lambda: stopping)
         # Bounded: a stop that holds a worker makes this time out instead of hang.
         assert (
             await finished(asyncio.to_thread(lambda: 7), "a to_thread call during the stops") == 7
         )
+        await async_wait_until(lambda: len(stopping) == 4, describe=lambda: stopping)
+        assert sorted(stopping) == units and not any(task.done() for task in reaps)
     finally:
         release.set()
         ended.set()
-        for task in list(per_chat_copy._WRAP_REAPS):
-            await task
+        await finished(asyncio.gather(*reaps), "the scope stops")
         pool.shutdown(wait=True)
+    assert not set(units) & set(per_chat_copy._LIVE_SCOPES), "a stop was not taken as done"
 
 
 def test_an_unscoped_launch_on_a_scoping_host_gets_a_named_unit(

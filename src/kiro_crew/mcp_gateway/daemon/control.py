@@ -696,12 +696,12 @@ def _audit_http_grant(frame: dict[str, Any], peer_pid: Optional[int], answer: An
             if frame.get("type") == "http_grant"
             else "mcp-gateway.http-revoke"
         )
-        _audit_front(op, "denied", who, reason.split(":")[0])
+        facade._audit_front(op, "denied", who, reason.split(":")[0])
     elif kind == "http-regrant-done":
         # The restart's re-grant pass ends: one row naming how many it re-granted,
         # since a row each would hold the pass up (about 0.15 ms a row on this loop).
         count, _REGRANTED[0] = _REGRANTED[0], 0
-        _audit_front(
+        facade._audit_front(
             "mcp-gateway.http-grant", "allowed", "gatewayd", resources=f"regrant pass={count}"
         )
     elif kind == "http-granted" and answer.get("served") and frame.get("regrant") is True:
@@ -709,7 +709,7 @@ def _audit_http_grant(frame: dict[str, Any], peer_pid: Optional[int], answer: An
     elif kind == "http-granted" and answer.get("served"):
         served = ",".join(answer["served"])[:256]
         per_chat = ",".join(answer.get("per_chat") or [])[:256]
-        _audit_front(
+        facade._audit_front(
             "mcp-gateway.http-grant",
             "allowed",
             key,

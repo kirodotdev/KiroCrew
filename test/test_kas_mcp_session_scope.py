@@ -386,14 +386,9 @@ async def test_a_step_on_its_chats_process_joins_the_chats_scope(_parent_scopes)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sends", [False, True])
-async def test_a_reload_that_sends_nothing_keeps_what_a_child_joins(
-    monkeypatch, _parent_scopes, sends
-):
-    """The lists were recorded after the parent declared ``--gen 0``. A config write that
-    changed no server composes a load and drops it: the parent still runs its first copy."""
-    from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged
-
+async def test_a_reload_that_is_sent_declares_what_a_child_joins(monkeypatch, _parent_scopes):
+    """The lists were recorded after the parent declared ``--gen 0``. One that sends nothing
+    is the re-send's to put back (``test_kas_mcp_reinject_unchanged_set``)."""
     parent = "dashboard:chat-a"
     rt, _, _ = _make_runtime()
     rt._can_load_session = True
@@ -407,7 +402,7 @@ async def test_a_reload_that_sends_nothing_keeps_what_a_child_joins(
         return {"modes": {"currentModeId": "kirocrew"}, "models": []}
 
     async def _before_send(_fingerprint: str) -> bool:
-        return sends
+        return True
 
     monkeypatch.setattr(rt, "_kas_custom_agents", _agents_of)
     monkeypatch.setattr(rt, "_send_and_await", _answer)
@@ -419,12 +414,8 @@ async def test_a_reload_that_sends_nothing_keeps_what_a_child_joins(
     await _load()
     (key,) = _parent_scopes.owner_generations(parent)
     _parent_scopes.note_owner_generations(parent, {key: "0"})
-    if sends:
-        await _load(before_send=_before_send)
-    else:
-        with pytest.raises(McpProjectionUnchanged):
-            await _load(before_send=_before_send)
-    assert _parent_scopes.owner_generations(parent) == {key: "new" if sends else "0"}
+    await _load(before_send=_before_send)
+    assert _parent_scopes.owner_generations(parent) == {key: "new"}
 
 
 _REMOTE = {"url": "https://example.invalid/mcp?team=1", "headers": {"X-Team": "1"}}

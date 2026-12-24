@@ -36,6 +36,7 @@ from kiro_crew.dashboard.gateway_notice import (
     GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE,
     GATEWAY_NOTICE_MCP_SIGN_IN_IN_LINE,
     GATEWAY_NOTICE_MCP_SIGN_IN_QUEUED,
+    GATEWAY_NOTICE_MCP_SIGN_IN_UNNAMED,
     GATEWAY_NOTICE_MCP_SIGN_IN_WORKER,
     gateway_notice_meta,
 )
@@ -65,6 +66,10 @@ _TEXTS = {
         "⚠ The sign-in to {server} starts by itself once another MCP server's sign-in or "
         "reconnect ends."
     ),
+    GATEWAY_NOTICE_MCP_SIGN_IN_UNNAMED: (
+        "⚠ {server} needs a sign-in, and its sign-in card is in another chat. "
+        "Calls to {server} from this chat wait until that sign-in is done."
+    ),
     GATEWAY_NOTICE_MCP_SIGN_IN_WORKER: (
         "⚠ The worker chat “{chat}” needs a sign-in to {server}. Open that chat to sign in."
     ),
@@ -79,13 +84,29 @@ def _tell(
     holder: _ChatSlot | None,
     other: str,
 ) -> None:
-    from kiro_crew.dashboard.state import append_and_surface
+    from kiro_crew.dashboard.state import SlotOrigin, append_and_surface
     from kiro_crew.security import redact
 
+    if holder is not None and (
+        slot._app != holder._app
+        # An app granted ``slots:user`` reads a person's chats, and not a chat of the gateway's.
+        # A worker's conductor holds its title already.
+        or (slot._origin == SlotOrigin.USER != holder._origin)
+        and token != GATEWAY_NOTICE_MCP_SIGN_IN_WORKER
+    ):
+        # An app that reads this chat may not read the other one: its title and its
+        # server's name stay out.
+        holder = None
+        if token == GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE:
+            token = GATEWAY_NOTICE_MCP_SIGN_IN_UNNAMED
+        elif token == GATEWAY_NOTICE_MCP_SIGN_IN_IN_LINE:
+            token = GATEWAY_NOTICE_MCP_SIGN_IN_QUEUED
+        else:
+            return
     args = {
         "server": redact(server),
         "chat": redact(holder.display_title) if holder is not None else "",
-        "other": redact(other),
+        "other": redact(other) if holder is not None else "",
     }
     append_and_surface(
         state,
@@ -118,7 +139,7 @@ def _card(slot: _ChatSlot, server: str) -> str:
     The id is the row id of the first card of that sign-in: a link the engine sends again
     draws a new card and retires the one before it (``superseded``), and is still the
     sign-in a waiting chat was told of. A server a Connections card owns has its sign-in
-    there, for every chat, so its row here counts as no card.
+    there, for every chat, so its row here counts as no card while Connections is shown.
     """
     from kiro_crew.security import redact
 
@@ -135,8 +156,12 @@ def _card(slot: _ChatSlot, server: str) -> str:
 
 
 def _is_open(meta: dict[str, Any]) -> bool:
-    ended = ("completed", "failed", "superseded", "expired", "card_owned")
-    return bool(meta.get("oauth_url")) and not any(meta.get(flag) for flag in ended)
+    from kiro_crew.config import live
+
+    ended = ("completed", "failed", "superseded", "expired")
+    if not meta.get("oauth_url") or any(meta.get(flag) for flag in ended):
+        return False
+    return not (meta.get("card_owned") and live.adopted().connections_ui)
 
 
 def _tell_elsewhere(state: DashboardState, slot: _ChatSlot, server: str, holder: _ChatSlot) -> None:
@@ -267,9 +292,12 @@ def worker_needs(
 
 
 async def _tell_worker_needs(state: DashboardState, slot: _ChatSlot, servers: list[str]) -> None:
+    from kiro_crew.dashboard.state import load_window_off_loop
+
     try:
         told = [server for server in servers if await _tell_conductor(state, slot, server, "")]
         if told:
+            await load_window_off_loop(slot)
             _say_how(state, slot, told)
     except Exception:  # noqa: BLE001 - an informational row
         logger.warning("Failed to tell a conductor of a sign-in", exc_info=True)
@@ -309,11 +337,17 @@ async def _tell_conductor(
     from kiro_crew import session_ledger, work_ledger
     from kiro_crew.dashboard.handlers.work_ledger import _worker_slot
     from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
+    from kiro_crew.dashboard.state import load_window_off_loop
+    from kiro_crew.dashboard.work_dispatch_batch import _conductor_slot
 
     binding = await asyncio.to_thread(work_ledger.read_binding, session_ledger.ledger_key(slot.key))
     key = binding[0] if binding is not None else str(slot._created_by or "")
-    conductor = _worker_slot(state, key) if key else None
+    # A channel conductor's tab has another name than the key its board is under.
+    conductor = (_worker_slot(state, key) or _conductor_slot(state, key)) if key else None
     if conductor is None or conductor is slot:
+        return None
+    await load_window_off_loop(conductor)  # the row below is appended to its messages
+    if state._slots.get(conductor.key) is not conductor:
         return None
     # Kept on the worker: a conductor of many workers would drop its oldest marks.
     marks = {

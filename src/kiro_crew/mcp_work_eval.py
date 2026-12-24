@@ -20,9 +20,11 @@ from __future__ import annotations
 import contextvars
 import functools
 import json
+import os
 import random
 import subprocess
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 from kiro_crew import mcp_work_once, work_verify
@@ -141,7 +143,7 @@ class LedgerEval(DeferredTool):
         while self._queue:
             item, refused, stored = self._queue.pop(0)
             # A held item costs a read too, so it meets the same slice and budget.
-            if not (self._settle and refused is None and self._held(item)):
+            if not (self._settle and self._held(stored)):
                 began = self._clock()
                 result = refused if refused is not None else self._measure(item)
                 if result is None:
@@ -285,7 +287,8 @@ class LedgerEval(DeferredTool):
             if left:
                 document["not_evaluated"] = left[:NOT_EVALUATED_NAMED]
                 document["not_evaluated_why"] = (
-                    "the call reached its time budget; call accept_eval again for these"
+                    "the call reached its time budget; call accept_eval with item_id=<id> for "
+                    "each of these (without it the call starts at the first item again)"
                 )
             return self._finish(document, self._board)
         facts = work_verify.row_facts(self._board)
@@ -321,7 +324,10 @@ class LedgerEval(DeferredTool):
             )
         if self._workers_open:
             document["worker_open"] = self._workers_open
-            document["worker_open_why"] = "closed accepted, chat left open; session_close it"
+            why = "closed accepted, chat left open; session_close it"
+            if any(w["code"] == "worker_rebound" for w in self._workers_open):
+                why += ", except where code is worker_rebound: that chat works on another item now"
+            document["worker_open_why"] = why
         document["left"] = len(left)
         if left:
             document["not_evaluated"] = left[:NOT_EVALUATED_NAMED]
@@ -478,19 +484,19 @@ def write_deadline() -> float:
 
 
 def refuse_relative_path(item: Any, field: str, path: str) -> dict[str, str] | None:
-    """A ``file`` bar's relative path, refused before any probe, or ``None``.
+    """A bar's path (*field*) that is not absolute, refused before any probe, or ``None``.
 
     It would be judged against this process's folder, which on a backend several chats
     share is ``<workspace>/_default`` and can hold another session's file of that name.
     """
-    import os
-
-    if field == "path" and not os.path.isabs(os.path.expanduser(path)):
+    # ``Path``, not ``os.path.isabs``: on Windows a rooted path with no drive takes this
+    # process's drive, and ``isabs`` accepts one before Python 3.13.
+    if not Path(os.path.expanduser(path)).is_absolute():
         return {
             "id": str(item.get("id", "")),
             "verdict": "refused",
-            "evidence": "a relative path is not checked: it would resolve against the "
-            "tool server's own folder, not yours; pass an absolute path",
+            "evidence": f"a relative {field} is not checked: it would resolve against the "
+            "tool server's own folder or drive, not yours; pass an absolute path",
         }
     return None
 

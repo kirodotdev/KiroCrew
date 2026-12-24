@@ -55,6 +55,7 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.dashboard.ws_quiet_scope": "L9",
     "kiro_crew.eventlog.activity_index": "L7a",
     "kiro_crew.kas_mcp_lazy": "L5b-1",
+    "kiro_crew.kas_mcp_lazy_records": "L5b-1",
     "kiro_crew.kas_mcp_lazy_windows_job": "L5b-1",
     "kiro_crew.learned_throttle_cap": "L3",
     "kiro_crew.limits_off": "L0",
@@ -428,6 +429,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.backend_record", "reap"),
         ("kiro_crew.mcp_gateway.backend_liveness", "_broadcast_backend_gone"),
         ("kiro_crew.mcp_gateway.backend_routing", "_route_backend_message"),
+        ("kiro_crew.mcp_gateway.backend_stubs", "forward_from_stub"),
         ("kiro_crew.mcp_gateway.claim", "_evict_dead_bindings_over_cap"),
         ("kiro_crew.mcp_gateway.claim", "_remember_claim"),
         ("kiro_crew.mcp_gateway.claim", "send_claim"),
@@ -473,6 +475,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.manager_http_regrant", "spawn_args"),
         ("kiro_crew.mcp_gateway.shutdown_budget", "copy_scope_stops_secs"),
         ("kiro_crew.mcp_gateway.stub", "_amain"),
+        ("kiro_crew.mcp_gateway.stub", "main"),
         ("kiro_crew.mcp_gateway.stub_fallback", "fallback_exec"),
         ("kiro_crew.mcp_gateway.stub_register", "build_register_payload"),
         # L5a-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
@@ -485,6 +488,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_discovery_remote", "_probe_remote"),
         ("kiro_crew.mcp_secrets", "run_mcp_server"),
         ("kiro_crew.mcp_shared_dispatch", "_run_stdio_dispatch_loop"),
+        ("kiro_crew.mcp_shared_dispatch", "_run_stdio_dispatch_loop._maybe_report_inflight"),
         ("kiro_crew.mcp_shared_policy", "_resolve_tool_policy"),
         ("kiro_crew.mcp_shared_wire", "_frame_within"),
         ("kiro_crew.mcp_shared_wire", "_start_stdin_pump._pump"),
@@ -592,6 +596,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # A shell call's scratch binding: the chat's own folder on (session_scratch_fabric).
         ("kiro_crew.acp.client_permissions", "_build_permission_event"),
         ("kiro_crew.acp.session_handle_permissions", "_build_permission_event"),
+        # A sign-in that waits in line takes its hold when it starts.
+        ("kiro_crew.acp.session_handle_mcp", "_offer_mcp_sign_in"),
         ("kiro_crew.acp.runtime_session_create", "_finish_create_session"),
         ("kiro_crew.acp.runtime_session_create", "create_session"),
         ("kiro_crew.mcp_gateway.manager_http_regrant", "revoked_on_failed_start.wrapper"),
@@ -645,7 +651,11 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # L7b, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.adaptive.controller", "probe_host"),
         ("kiro_crew.agent_parts.spec_lookup", "_scanned_name"),
+        ("kiro_crew.dashboard.crewmate_worker_reload", "reload_if_idle"),
         ("kiro_crew.agent_scratch_trees", "_admit_tree_binding"),
+        # Where a chat's scratch files still are: its writer and its hold.
+        ("kiro_crew.session_allocation_parts.scratch_ownership", "_settle_ownership"),
+        ("kiro_crew.slack.gateway_runtime.process_entry", "run_gateway._run_agent_scratch_sweep"),
         ("kiro_crew.agent_scratch_trees", "_read_index_document"),
         ("kiro_crew.agent_scratch_trees", "record_tree"),
         ("kiro_crew.auth.bridge", "vault_identity_claims"),
@@ -778,6 +788,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.ready_worker", "take"),
         ("kiro_crew.dashboard.session_control_parts.session_create", "create_session"),
         ("kiro_crew.dashboard.session_control_parts.session_handoff", "_move_tree_edge"),
+        ("kiro_crew.dashboard.session_control_parts.session_handoff", "handoff_target"),
         ("kiro_crew.dashboard.session_control_parts.session_revive", "revive_session"),
         ("kiro_crew.dashboard.session_control_parts.session_revive", "revive_session._containment"),
         ("kiro_crew.dashboard.session_control_parts.session_revive", "revive_session._final_check"),

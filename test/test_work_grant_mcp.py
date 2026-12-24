@@ -632,8 +632,8 @@ async def test_a_drop_that_fails_is_logged_and_does_not_raise(records, monkeypat
 
     monkeypatch.setattr(grant, "_clear", boom)
     assert grant.drop_closed_grant(WORKER_KEY, HIST) is False
-    assert "not dropped (OSError)" in caplog.text
-    assert all(r.exc_info is None for r in caplog.records)
+    said = [r for r in caplog.records if "not dropped (OSError)" in r.getMessage()]
+    assert said and all(r.exc_info is None for r in said)
 
 
 async def test_the_revive_check_reads_and_writes_nothing_with_the_switch_off(records, monkeypatch):

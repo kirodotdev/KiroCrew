@@ -717,6 +717,7 @@ async def test_a_stop_for_good_marks_no_chat_with_the_fabric_off(monkeypatch) ->
     calls = await _flip_sharing(orch, monkeypatch)
     assert calls == [("stop",)]
     kas.mark_mcp_config_changed.assert_not_called()
+    orch.sessions.reset_after_turns.assert_not_called()
 
 
 # The gateway's own start keeps one value: an inherited variable is dropped first.
@@ -1327,6 +1328,7 @@ def worker_spec(tmp_path, monkeypatch):
     monkeypatch.setattr(
         execution_context, "read_session_execution", lambda k, **kw: record["value"]
     )
+    monkeypatch.setattr(worker_mcp_selection, "_grant_stands", lambda _key: True)
     return SimpleNamespace(write=write, record=record, file=spec_file)
 
 
@@ -1358,13 +1360,14 @@ def test_a_server_added_to_the_spec_mid_session_is_known_at_the_next_call(
     worker_spec, monkeypatch
 ) -> None:
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
-    assert not _refused("github")
     folder = worker_spec.file.parent
-    before = folder.stat().st_mtime_ns
+    # The swap moves the folder's mtime; set here, so no filesystem's tick decides it.
+    first, second = 1_700_000_000 * 10**9, 1_700_000_005 * 10**9
+    os.utime(folder, ns=(first, first))
+    assert not _refused("github")
     worker_spec.write(["slack", "jira", "github"])
-    # The swap moves the folder's mtime; on a coarse clock, move it as a later tick would.
-    if folder.stat().st_mtime_ns == before:
-        os.utime(folder, ns=(before, before + 1))
+    os.utime(folder, ns=(second, second))
+    assert folder.stat().st_mtime_ns == second != first
     assert _refused("github")
 
 

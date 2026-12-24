@@ -31,6 +31,7 @@ from kiro_crew import work_verify
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.platform_compat import symlink_or_junction
 from kiro_crew.testing.wait import default_timeout
 from kiro_crew.work_vocab import verdict_after_report
 
@@ -1239,7 +1240,7 @@ def _bar_as_written(tmp_path, monkeypatch, written: str) -> dict[str, Any]:
     real, link = tmp_path / "real", tmp_path / "link"
     (real / "x").mkdir(parents=True)
     (real / "notes.md").write_text("ok")
-    link.symlink_to(real, target_is_directory=True)
+    symlink_or_junction(real, link)
     # ``~`` is the profile folder: HOME on POSIX, USERPROFILE on Windows
     # (``os.path.expanduser`` reads that one there).
     monkeypatch.setenv("HOME", str(link))

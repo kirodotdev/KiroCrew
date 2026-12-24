@@ -15,6 +15,8 @@ import sys
 
 import pytest
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 _FABRIC_ONLY = (
     "kiro_crew.cpu_lane",
     "kiro_crew.worker_mcp_selection",
@@ -23,6 +25,7 @@ _FABRIC_ONLY = (
 
 
 @pytest.mark.parametrize("module", ["kiro_crew.acp.harness.kas"])
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_off_the_import_loads_no_fabric_only_module(module, tmp_path):
     probe = (
         "import json, sys, importlib; importlib.import_module(%r); "
@@ -41,6 +44,7 @@ def test_off_the_import_loads_no_fabric_only_module(module, tmp_path):
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert json.loads(out.stdout.strip().splitlines()[-1]) == []
 
@@ -161,15 +165,18 @@ def test_off_the_stub_set_is_mains_and_reads_no_fabric_module(monkeypatch):
     from kiro_crew.config.integration_sections import _resolve_stub_servers
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    monkeypatch.delitem(sys.modules, "kiro_crew.config.integration_sections_fabric", raising=False)
+    fabric = "kiro_crew.config.integration_sections_fabric"
     inputs = ({}, {"enabled": True}, {"stub_overrides": {"kirocrew-core": True}})
-    # MAIN_BASE value: [_resolve_stub_servers(d) for d in inputs]
-    assert [_resolve_stub_servers(d) for d in inputs] == [
-        [],
-        [],
-        _CORE_AND_FOLLOWERS[1:] + ["kirocrew-core"],
-    ]
-    assert "kiro_crew.config.integration_sections_fabric" not in sys.modules
+    # Put back before the switch goes on, so that no second copy of it is ever loaded.
+    with monkeypatch.context() as unloaded:
+        unloaded.delitem(sys.modules, fabric, raising=False)
+        # MAIN_BASE value: [_resolve_stub_servers(d) for d in inputs]
+        assert [_resolve_stub_servers(d) for d in inputs] == [
+            [],
+            [],
+            _CORE_AND_FOLLOWERS[1:] + ["kirocrew-core"],
+        ]
+        assert fabric not in sys.modules
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     assert _resolve_stub_servers({"enabled": True}) == _CORE_AND_FOLLOWERS
 
@@ -229,6 +236,7 @@ def _cli(tmp_path, argv, stored_on, env_value=None):
         text=True,
         encoding="utf-8",
         check=False,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     lines = out.stdout.splitlines()
     answer = next((json.loads(x[7:]) for x in lines if x.startswith("ANSWER ")), None)
@@ -236,11 +244,13 @@ def _cli(tmp_path, argv, stored_on, env_value=None):
     return answer, gateway, out.stderr
 
 
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_a_command_no_gateway_started_gives_one_answer_with_the_preview_stored_on(tmp_path):
     answer, _gw, err = _cli(tmp_path, ["config", "get", "agent.model"], stored_on=True)
     assert answer == [True, 100, True, "1"], err[-2000:]
 
 
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_off_a_command_no_gateway_started_reads_mains_answers_and_sets_nothing(tmp_path):
     answer, _gw, err = _cli(tmp_path, ["config", "get", "agent.model"], stored_on=False)
     # MAIN_BASE value: the clamp reads a stored 100 as 64 and no stub is added
@@ -248,6 +258,7 @@ def test_off_a_command_no_gateway_started_reads_mains_answers_and_sets_nothing(t
 
 
 @pytest.mark.parametrize("stored_on, exported", [(False, "1"), (True, "0")])
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_the_gateway_drops_an_inherited_value_before_its_own_freeze(tmp_path, stored_on, exported):
     _answer, gateway, err = _cli(
         tmp_path, ["gateway", "--port", "47911"], stored_on=stored_on, env_value=exported
@@ -303,6 +314,7 @@ def test_on_the_settings_schema_serves_the_fabrics_keys(monkeypatch):
 
 
 @pytest.mark.parametrize("fabric", ["0", "1"], ids=["off", "on"])
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_the_served_help_is_mains_off_and_the_fabrics_on(fabric, tmp_path):
     probe = (
         "import json, sys\n"
@@ -326,6 +338,7 @@ def test_the_served_help_is_mains_off_and_the_fabrics_on(fabric, tmp_path):
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     mains, names_fabric, loaded = json.loads(out.stdout.strip().splitlines()[-1])
     if fabric == "0":
@@ -370,12 +383,14 @@ def _config_set(tmp_path, fabric, key, value):
         text=True,
         encoding="utf-8",
         check=False,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     written = json.loads((home / "config.json").read_text(encoding="utf-8"))
     return out.returncode, out.stdout, out.stderr, written.get("work_ledger", {})
 
 
 @pytest.mark.parametrize("key", ["work_ledger.auto_resume", "dashboard.session_create_rate"])
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_off_config_set_of_a_fabric_key_is_refused_as_mains_unknown_key(key, tmp_path):
     rc, stdout, stderr, ledger = _config_set(tmp_path, "0", key, "5" if "rate" in key else "true")
     # MAIN_BASE value: `kirocrew config set <key> <value>` on this file
@@ -388,6 +403,7 @@ def test_off_config_set_of_a_fabric_key_is_refused_as_mains_unknown_key(key, tmp
     assert (rc, stdout, stderr, ledger) == (1, "", said, {"auto_resume": False})
 
 
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_on_config_set_of_a_fabric_key_writes_it(tmp_path):
     rc, stdout, stderr, ledger = _config_set(tmp_path, "1", "work_ledger.auto_resume", "true")
     assert (rc, stdout, ledger.get("auto_resume")) == (

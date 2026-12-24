@@ -13,9 +13,13 @@ import threading
 from typing import Any
 
 import pytest
+from test_kas_mcp_lazy_parts import _reply
 
 from kiro_crew import kas_mcp_lazy as lazy
 from kiro_crew.testing.wait import wait_until
+
+#: Each case starts real children (a launcher, a server): one worker, so one case's at a time.
+pytestmark = pytest.mark.xdist_group("kas_mcp_lazy")
 
 _SERVER = r"""
 import json, sys
@@ -81,7 +85,8 @@ def test_a_call_at_the_limit_is_answered_and_the_next_one_reaches_the_server(
     limit.add(thread)
     server.from_client(_line(2))
     assert "error" in out.answers[2]
-    assert server.backend is None and not server.running, "a half-started server was left"
+    assert server.backend is None, "a half-started server was left"
+    wait_until(lambda: not server.running, describe=lambda: server.running)
     limit.clear()
     server.from_client(_line(3))
     wait_until(lambda: 3 in out.answers, describe=lambda: "the next call's answer")
@@ -96,7 +101,6 @@ def test_a_write_refused_for_want_of_a_thread_is_asked_again(launched, limit) ->
         assert backend.write(_line(1)) is False
         limit.clear()
         assert backend.write(_line(2)) is True
-        assert backend.proc.stdout is not None
-        assert json.loads(backend.proc.stdout.readline())["id"] == 2
+        assert json.loads(_reply(backend))["id"] == 2
     finally:
         backend.stop()

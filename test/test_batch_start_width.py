@@ -127,7 +127,9 @@ class _Verbs:
             self.on_create()
         return {"target": f"chat-{ledger_item_id}-w"}
 
-    async def seed(self, state: Any, key: str, item_id: str, worker: str, *_a: Any) -> bool:
+    async def seed(
+        self, state: Any, key: str, item_id: str, worker: str, *_a: Any, **_k: Any
+    ) -> bool:
         self.sent.append(worker)
         return True
 

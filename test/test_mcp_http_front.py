@@ -19,8 +19,10 @@ from mcp_http_front_helpers import (  # noqa: F401
     _held_listeners,
     grant_frame,
     hold,
+    next_message,
     registers_name_only,
     release,
+    rpc_answer,
     start_front,
 )
 
@@ -98,7 +100,10 @@ async def test_the_endpoint_listens_on_loopback_and_refuses_anyone_without_the_t
 
 @pytest.mark.asyncio
 async def test_only_the_owning_gateway_may_grant_and_only_its_own_servers(front):
-    assert http_front.apply_grant(_grant_frame(), 4242, os.getpid())["type"] == "http-refused"
+    assert (
+        http_front.apply_grant(_grant_frame(), UNALLOCATABLE_PID, os.getpid())["type"]
+        == "http-refused"
+    )
     assert http_front.apply_grant(_grant_frame(), None, os.getpid())["type"] == "http-refused"
     # A person's server whose backend is not up (no probe here) is not served: the
     # session keeps its stub and no grant is kept.
@@ -128,14 +133,12 @@ async def test_a_granted_session_reaches_its_server_as_the_granted_caller(front)
         ) as events:  # flake-ok: bounds the event stream read
             call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "x"}}
             async with http.post(url, json=call, headers=auth_sid) as resp:
-                assert (await resp.json())["result"] == {
+                assert (await rpc_answer(resp))["result"] == {
                     "caller": "dashboard:chat-a",
                     "method": "tools/call",
                 }
-            line = await finished(events.content.readline(), "a line")
-            while not line.startswith(b"data:"):
-                line = await finished(events.content.readline(), "a line")
-            assert json.loads(line[5:])["method"] == "notifications/message"
+            note = await next_message(events)
+            assert note["method"] == "notifications/message"
         # Another grant's token does not reach this session.
         async with http.post(url, json=call, headers={"Mcp-Session-Id": sid}) as resp:
             assert resp.status == 401
@@ -355,14 +358,14 @@ async def test_a_held_call_gets_its_headers_at_once_keepalives_while_held_and_it
                 keepalives = 0
                 while keepalives < 5:
                     line = await finished(resp.content.readline(), "a line")
+                    assert line, "the held call's stream ended"
                     keepalives += line.startswith(b": keepalive")
                 _HOLD.set()
-                line = await finished(resp.content.readline(), "a line")
-                while not line.startswith(b"data:"):
-                    line = await finished(resp.content.readline(), "a line")
-                answer = json.loads(line[5:])
+                answer = await next_message(resp, "the held call's answer")
             assert answer == {"jsonrpc": "2.0", "id": 2, "result": {"method": "tools/call"}}
-            # A quick call still answers as plain JSON.
+            # A call answered inside the plain-JSON window is plain JSON.
+            for window in ("_ANSWER_AS_JSON_SECS", "_CALL_AS_JSON_SECS"):
+                monkeypatch.setattr(http_front, window, 3600.0)  # flake-ok: never waited out
             quick = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "x"}}
             async with http.post(url, json=quick, headers=headers) as resp:
                 assert resp.headers["Content-Type"].startswith("application/json")

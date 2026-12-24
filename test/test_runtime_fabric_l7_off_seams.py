@@ -118,10 +118,12 @@ def _fresh(tmp_path: Path, name: str, fabric: str) -> dict:
 
 
 @pytest.mark.parametrize("name", sorted(_SCRIPTS))
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_off_the_seam_answers_main_and_loads_no_fabric(tmp_path, name) -> None:
     assert _fresh(tmp_path, name, "0") == {"answer": _MAIN_ANSWER[name], "loaded": False}
 
 
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_on_a_lone_new_file_joins_the_built_index(tmp_path) -> None:
     got = _fresh(tmp_path, "tab_index", "1")
     assert got == {
@@ -134,5 +136,6 @@ def test_on_a_lone_new_file_joins_the_built_index(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("name", ["stateless_keys", "paging", "heartbeat"])
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_on_the_seam_loads_its_fabric_module(tmp_path, name) -> None:
     assert _fresh(tmp_path, name, "1")["loaded"] is True

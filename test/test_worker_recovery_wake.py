@@ -105,7 +105,7 @@ def test_two_restarts_over_one_death_file_one_report_and_wake_once(monkeypatch) 
     from kiro_crew.dashboard import chat_handlers as ch
     from kiro_crew.dashboard import state as dstate
 
-    async def record(state, worker_key, conductor_key, item, summary, *, apply, operation):
+    async def record(state, worker_key, conductor_key, item, summary, *, apply, operation, **_kw):
         return item if apply(conductor_key, item, summary=summary) is not None else ""
 
     async def window(_slot: Any) -> None:

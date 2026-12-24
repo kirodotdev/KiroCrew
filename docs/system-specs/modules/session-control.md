@@ -1407,12 +1407,16 @@ to a peer's slot, whose key can equal a local worker's); the session is
 brought back the same way, and on claude, codex and pi its reload row says servers
 were removed (`WITHDRAWN_ROW`), where a grant's says they were added (`GRANTED_ROW`).
 A close or bind holds the board lock only, and its `drop_grants` takes no grant lock.
-The clear writes once on a fresh read. This is a stated limit: when the read fails or
-the write loses, the close or bind still answers 200 and the worker keeps the granted
-MCP servers. The tool gate honours them and a loaded session keeps them mounted, until
-a new item is bound to that worker or the chat is resumed from History or revived; a
-gateway restart's restore of open tabs does not clear it. The trace is a warning log
-line and an `error` audit row naming `grants_not_dropped` and the record's key.
+The clear writes on a fresh read, and once more on another when that fails. When both
+fail, the close or bind still answers 200 and the names stay on the record, but they give
+nothing: a worker's grant is honoured, by the tool gate and by a session start, only while
+the worker's binding names an open item (`worker_mcp_selection._grant_stands`; a binding
+or item that cannot be read gives nothing, and `spawn_continue`'s grant, on a
+`subagent:` record, has no item and lasts for its conversation). A loaded session keeps
+the server mounted until its next start. The trace is a warning log line and an `error`
+audit row naming `grants_not_dropped` and the record's key. A grant or a clear that lands
+while the worker's session is starting marks the session that start registers
+(`_mark_once_started`), since that start may have read the record before the change.
 The check that the item is still open and bound to the same worker, and the record
 write, run as one step under the board lock a close and a bind hold (after the item
 lock, never the other way): a close or bind lands either before it, and the grant is

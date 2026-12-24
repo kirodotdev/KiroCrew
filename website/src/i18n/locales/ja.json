@@ -10790,6 +10790,7 @@
         "mcp_sign_in_elsewhere": "{{server}} にはサインインが必要です。サインインカードはチャット「{{chat}}」にあります。サインインが完了するまで、このチャットから {{server}} への呼び出しは待機します。",
         "mcp_sign_in_in_line": "チャット「{{chat}}」での {{other}} へのサインインが終わると、{{server}} へのサインインが自動的に始まります。",
         "mcp_sign_in_queued": "別の MCP サーバーのサインインまたは再接続が終わると、{{server}} へのサインインが自動的に始まります。",
+        "mcp_sign_in_unnamed": "{{server}} にはサインインが必要です。サインインカードは別のチャットにあります。サインインが完了するまで、このチャットから {{server}} への呼び出しは待機します。",
         "mcp_sign_in_worker": "ワーカーのチャット「{{chat}}」で {{server}} へのサインインが必要です。そのチャットを開いてサインインしてください。",
         "harness_mode_changed": "このセッションは {{mode}} モードに切り替わりました。",
         "harness_task_completed": "バックグラウンドタスクが完了しました：{{task}}{{detail}}",

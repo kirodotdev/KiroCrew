@@ -14,7 +14,7 @@ tab id it lacks. Only a file put in the directory by something else can, and
 :func:`_only_new_file` sends that to a rebuild.
 
 The set of transcript names the built index covers rides on the log as
-``_tab_index_names`` (``None`` until a fabric rebuild records it), under the log's
+``_tab_index_names`` (``None`` until a fabric rebuild read every one of them), under the log's
 lock.
 """
 
@@ -43,18 +43,20 @@ def _index_key_filename(key: str) -> str:
 
 
 def rebuild_tab_id_index(proj: "TranscriptReadProjection") -> None:
-    """Main's rebuild, recording the names whose tab id (or none) it read. A file it could
-    not read stays out of them, so no chain is amended in place until a rebuild reads it.
-    Under the owner lock."""
+    """Main's rebuild, recording the names whose tab id (or none) it read, or None when it
+    could not read one of them: no write then keeps or amends the index in place. Under the owner lock.
+    """
     log = proj._log
     facade = _facade()
     index: dict[str, list[str]] = {}
     names: set[str] = set()
+    unread = False
     for path in sorted(log._dir.glob(facade._TAB_ID_INDEX_GLOB)):
         key = facade._index_key_for_stem(path.stem)
         try:
             stat = path.stat()
         except OSError:
+            unread = True
             continue
         stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
         cached = log._tab_id_by_key.get(key)
@@ -67,8 +69,10 @@ def rebuild_tab_id_index(proj: "TranscriptReadProjection") -> None:
                 metadata, readable = log._read_metadata_status(path.stem)
             except Exception:
                 # A read that raises skips the key, as one reporting unreadable does below.
+                unread = True
                 continue
             if not readable:
+                unread = True
                 continue
             raw = metadata.get("tab_id")
             tab_id = raw if isinstance(raw, str) else ""
@@ -77,7 +81,7 @@ def rebuild_tab_id_index(proj: "TranscriptReadProjection") -> None:
         names.add(path.name)
         if tab_id:
             index.setdefault(tab_id, []).append(key)
-    setattr(log, _NAMES, names)
+    setattr(log, _NAMES, None if unread else names)
     log._tab_id_index = index
 
 
@@ -175,7 +179,7 @@ def index_new_tab_id(log: "ConversationLog", key: str, before: Any, after: Any) 
     its chain in place, as a new file's does. A tab id that moves from one value to
     another, or one the in-place add cannot prove, drops the index.
     """
-    if before == after:
+    if before == after and (log._tab_id_index is None or getattr(log, _NAMES, None) is not None):
         return
     if not before and isinstance(after, str) and after:
         if note_created_tab_key(log._read_projection, key, after):

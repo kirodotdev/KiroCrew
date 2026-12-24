@@ -502,9 +502,8 @@ async def test_off_a_watched_patrol_with_open_items_stands_down_as_main(
     assert [ev for ev, _id in events if ev in ("expired", "backing_off")] == ["expired"]
     assert svc._ledger_backoff_paid == {}
     stood_down = f"AutoNudge: loop {loop.id} stood down — 5 consecutive cycles failed"
-    assert [r.levelname for r in caplog.records if r.getMessage().startswith(stood_down)] == [
-        "WARNING"
-    ]
+    said = [r for r in caplog.records if r.name == "kiro_crew.autonudge"]
+    assert [r.levelname for r in said if r.getMessage().startswith(stood_down)] == ["WARNING"]
     push = await svc.fire_now(loop.id, defer_if_firing=True, delay=5.0)
     assert push[1:] == ("loop is not active", 409)
     await _stop_and_drain(svc)

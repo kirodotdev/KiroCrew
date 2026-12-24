@@ -6984,7 +6984,9 @@ The mechanism is one extra window plus one env value, applied at three seams:
   the fabric off) keeps the directory itself, so its files stay where it left them:
   `open_folder(recorded=True)`, asked by its own process's launch or its join of one on
   that directory, puts a plain file at the
-  folder's name, and every later start reads that. A session that stays on the directory is
+  folder's name, and every later start reads that. It also records the files at the top of
+  the directory as the chat's, before another chat can join the process; they move only
+  once no session is on that process, whose temporary files are there too. A session that stays on the directory is
   sent it by name too, since the process's own environment holds the folder of the chat that
   started it (the ownership check below still hands back no directory two chats'
   trees recorded). A chat placed on a process that does not mount the directory it was
@@ -6994,9 +6996,34 @@ The mechanism is one extra window plus one env value, applied at three seams:
   AWS helper's folder. So a gateway restart, which hands a shared engine's directory back to
   none of its chats, does not empty their folders. The resume says which directory it was
   (`note_earlier`, from `_recorded_tree_of_own_session_tree`); loose files in a directory
-  several chats recorded go to nobody. The moves follow no link. A chat that started a
-  sub-agent since the gateway started leaves its folder, which a child on its own process
-  may still use. An absolute path into the old directory, written down before the move, no
+  several chats recorded go to nobody. A chat that works in the new window itself (the plain
+  file at its folder's name) gets the files at the top of that window. Each entry moves by a
+  rename that follows no link, into a directory made for it: the chat's folder, or, when that
+  has files already, `earlier-<directory>` inside it, so no file is replaced. One durable
+  record says where a chat's files are: `scratch-files.json` in the data home's `run` folder (session key
+  to the directories that hold its files, `agent_scratch_trees_fabric.Place`), in a folder no
+  sandbox can write and no file tool can open. It is a file of its own, so an index write,
+  with the fabric off too, never drops it, and it never fills the index. It is written for
+  every owner with a folder before a shared directory's bindings are retired (`note_owners`;
+  while that cannot be written they stay, and the resume starts in a fresh directory),
+  so the first chat to resume does not hide the others' folders, and before the first rename
+  of a move, with the move as owed; when that write fails nothing moves. The entry goes only
+  once every file has moved, or when the host says the directory does not exist, so a move
+  that was interrupted or refused (a file held open on Windows) is finished by the chat's next
+  start. Only names of directories in the scratch root are read from it. The gateway
+  rewrites none of git's files: a linked worktree of a repository elsewhere keeps working, and
+  git renews that repository's way back itself, but a repository that moved with its
+  worktrees, or away from them, needs `git worktree repair <worktree>` run in it.
+  A directory a session of the chat, a
+  second start of it or a sub-agent it started may be using now (`_in_use`: the live
+  processes its owner marker names) is left as it is and recorded the same way; a
+  sub-agent whose process has ended holds nothing back, but on Linux a program that outlived
+  its engine and still works in the folder does (`agent_scratch_users`). Before each scratch sweep
+  `sweep_scratch` marks in use the directories of hibernated chats, until their idle
+  timeout passes, and those a move is still owed from, for seven days; when they cannot be
+  told, that pass sweeps nothing. A record that cannot be read is never taken for an empty
+  one: what a chat's start wants recorded waits in the process and is laid over the file
+  by the next write that lands. No entry is dropped for size. An absolute path into the old directory, written down before the move, no
   longer resolves; `$KIROCREW_SCRATCH` does. A folder that cannot be made (a link at its name, a window that
   is gone) leaves the session on the window. Limits: only the Kiro engine takes a
   value per session, so chats sharing a process of another harness still share one

@@ -247,3 +247,23 @@ async def test_only_time_the_engine_waited_hands_its_servers_back(
         )
     rule = http_session._GRANTED[handle.stub_session_token].frame["rule"]
     assert rule == (http_rule.HAND_BACK if engine_waited else http_rule.NOT_IN_FORCE)
+
+
+@pytest.mark.asyncio
+async def test_an_immediate_reconnect_keeps_the_sessions_server_limit():
+    """The limit the turn start keeps: a server past it waits, one already counted goes on."""
+    from kiro_crew.acp.mcp_reattempt import reattempt_front_now
+    from kiro_crew.acp.mcp_session_report import BUCKET_CAP
+
+    begun: list[str] = []
+    handle = SimpleNamespace(
+        _session_id="sid",
+        _runtime=SimpleNamespace(begin_mcp_reattempt=lambda _sid, name: not begun.append(name)),
+        _mcp_reattempt_counts={},
+        _mcp_reattempt_phase={},
+    )
+    names = [f"server-{n}" for n in range(BUCKET_CAP + 1)]
+    reattempt_front_now(handle, names)
+    assert begun == names[:-1]
+    reattempt_front_now(handle, [names[0], names[-1]])
+    assert begun == [*names[:-1], names[0]]

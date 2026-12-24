@@ -450,3 +450,32 @@ def test_a_signed_out_release_after_a_stop_that_found_no_wait_starts_nothing(
     asyncio.run(main())
     assert started == [] and worker._last_turn_auth_required is True
     assert rung == ["chat_stopped_error"]
+
+
+def test_a_send_during_a_signed_out_release_keeps_the_worker_to_one_turn(monkeypatch) -> None:
+    """A person's send started the held retry while the release recorded its trace or
+    waited in its drain: the release starts nothing beside that turn."""
+    from kiro_crew.dashboard import chat_handlers as ch
+
+    _bound_item()
+    rec, _resumed, _filed = _counting_harness(monkeypatch)
+    worker = _signed_out_worker(rec, [{"kind": "", "id": "b", "content": "their message"}])
+    started: list[str] = []
+
+    async def drain(_state, slot, *, before_dispatch=None, **_kw) -> bool:
+        slot.running = True  # the send's own drain, during this one's await
+        if before_dispatch is not None and not before_dispatch():
+            return False
+        started.append(slot._queue.pop(0)["content"])
+        return True
+
+    monkeypatch.setattr(ch, "_start_next_queued_turn", drain)
+
+    async def main() -> None:
+        picked = rec.due["w"] = (float("inf"), "signed_out", "")
+        await rec._send_due("w", picked)
+        if rec.task:
+            rec.task.cancel()
+
+    asyncio.run(main())
+    assert started == [] and len(worker._queue) == 1 and "w" not in rec.due

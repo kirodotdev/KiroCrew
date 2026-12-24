@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew.acp import fabric_liveness_proc, liveness
+from kiro_crew.acp import fabric_liveness_proc, liveness, liveness_proc
 from kiro_crew.acp.liveness import (
     VERDICT_DEAD,
     VERDICT_STUCK_INPUT,
@@ -31,7 +31,7 @@ from kiro_crew.acp.liveness import (
 from kiro_crew.acp.liveness_tool_state import ToolCallState
 from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
 pytestmark = [
     pytest.mark.skipif(not sys.platform.startswith("linux"), reason="walks /proc"),
@@ -42,16 +42,17 @@ pytestmark = [
 ]
 
 _IDLE_TARGETS = 16
+_NEVER = 3600.0
 
 #: The module's one interpreter child (testing-conventions: a real interpreter child is
 #: started once per module). It forks the walk targets itself: 16 idle ones and one busy
-#: one, each ending by itself after 120 s, writes their pids as one JSON line, then reaps
+#: one, each ending by itself after 900 s (past the module's last test), writes their pids as one JSON line, then reaps
 #: them; on SIGTERM it kills and reaps what is left.
 _TARGETS = """
 import json, os, signal, sys, time
 
 def target(busy):
-    end = time.time() + 120
+    end = time.time() + 900
     while time.time() < end:
         if not busy:
             time.sleep(end - time.time())
@@ -116,6 +117,12 @@ def _fresh_samples(_floor_monkeypatch):
     _floor_monkeypatch.setattr(fabric_liveness_proc, "_running_walks", {}, raising=False)
 
 
+@pytest.fixture
+def consults_wait(monkeypatch):
+    """A consult's own deadline never passes: the walk it waits for is held by the test."""
+    monkeypatch.setattr(liveness, "OFFLOADED_CONSULT_TIMEOUT_SECS", _NEVER)  # flake-ok: not waited
+
+
 def _handle(pid: int, *, tool: ToolCallState | None = None) -> AcpSessionHandle:
     rt = MagicMock()
     rt._last_activity = time.monotonic()
@@ -142,7 +149,7 @@ def _threads_in(function_name: str) -> int:
 
 @pytest.mark.asyncio
 async def test_consults_leave_the_subprocess_pool_to_claims_spawns_and_teardowns(
-    monkeypatch, walk_targets
+    monkeypatch, walk_targets, consults_wait
 ):
     """The bar: a claim, a spawn and a teardown each get a subprocess-pool thread and
     finish while sixteen consults are still stuck in their walks."""
@@ -158,7 +165,7 @@ async def test_consults_leave_the_subprocess_pool_to_claims_spawns_and_teardowns
             walking[0] += 1
             if walking[0] == 8:  # every worker of an eight-thread pool is walking
                 loop.call_soon_threadsafe(eight_walking.set)
-        assert release.wait(30), "release was never set"
+        assert release.wait(_NEVER), "release was never set"  # flake-ok: set in a finally
         return real(proc_root, root_pid)
 
     monkeypatch.setattr(liveness, "iter_descendants", held_walk)
@@ -183,7 +190,7 @@ async def test_consults_leave_the_subprocess_pool_to_claims_spawns_and_teardowns
 
 @pytest.mark.asyncio
 async def test_consults_on_one_runtime_wait_for_its_walk_holding_no_thread(
-    monkeypatch, walk_targets
+    monkeypatch, walk_targets, consults_wait
 ):
     pid = walk_targets["busy"]
     loop = asyncio.get_running_loop()
@@ -193,7 +200,7 @@ async def test_consults_on_one_runtime_wait_for_its_walk_holding_no_thread(
 
     def held_walk(proc_root, root_pid):
         loop.call_soon_threadsafe(walking.set)
-        assert release.wait(30), "release was never set"
+        assert release.wait(_NEVER), "release was never set"  # flake-ok: set in a finally
         return real(proc_root, root_pid)
 
     monkeypatch.setattr(liveness, "iter_descendants", held_walk)
@@ -219,16 +226,22 @@ async def test_consults_on_one_runtime_wait_for_its_walk_holding_no_thread(
         await await_until(walking, what="the first walk")
         await await_until(entered, what="every consult at the walk")
         # A consult that found the walk running has left its thread, or is leaving it.
-        deadline = time.monotonic() + 5.0
-        while _threads_in("shared_tree_sample") > 1 and time.monotonic() < deadline:
-            await asyncio.sleep(0.01)  # flake-ok: a bounded poll on the thread table
-        assert _threads_in("shared_tree_sample") == 1
+        await async_wait_until(
+            lambda: _threads_in("shared_tree_sample") == 1,
+            describe=lambda: f"{_threads_in('shared_tree_sample')} threads at the walk",
+        )
     finally:
         release.set()
     verdicts = await await_until(asyncio.gather(*consults), what="every consult")
     # Each one took its baseline from the one walk.
     assert {v for v, _ in verdicts} == {liveness.VERDICT_UNKNOWN}
     assert all(e == liveness.EVIDENCE_SAMPLING for _, e in verdicts)
+
+
+def _cpu_ticks(pid: int) -> int:
+    stat = liveness_proc.read_pid_stat("/proc", pid)
+    assert stat is not None, f"process {pid} is gone"
+    return stat[2]
 
 
 @pytest.mark.asyncio
@@ -252,21 +265,26 @@ async def test_a_full_liveness_pool_makes_a_verdict_late_never_wrong(monkeypatch
         hold.set()
         for blocker in blockers:
             blocker.result(timeout=30)
-    monkeypatch.setattr(  # flake-ok: restores a generous bound for the next ticks
-        liveness, "OFFLOADED_CONSULT_TIMEOUT_SECS", 30.0
+    monkeypatch.setattr(  # flake-ok: the next ticks wait for their walks
+        liveness, "OFFLOADED_CONSULT_TIMEOUT_SECS", _NEVER
     )
 
-    async def settled(handle: AcpSessionHandle) -> tuple[str, str]:
-        """The first verdict from a real two-sample delta (the watchdog's next ticks)."""
+    async def settled(handle: AcpSessionHandle, busy: int | None = None) -> tuple[str, str]:
+        """The first verdict from a real two-sample delta (the watchdog's next ticks);
+        *busy* names a process the kernel charged a CPU tick between the two samples."""
         while True:
             verdict = await handle._consult_oracle_offloaded(model_wait=False)
             if verdict[0] == VERDICT_WORKING or " cpu " in verdict[1]:
                 return verdict
-            await asyncio.sleep(0.05)  # flake-ok: the next tick
+            if busy is None:
+                await asyncio.sleep(0.05)  # flake-ok: the next tick
+            else:
+                seen = _cpu_ticks(busy)
+                await async_wait_until(lambda: _cpu_ticks(busy) > seen, describe=lambda: seen)
 
-    moved = await asyncio.wait_for(settled(busy_handle), timeout=30)
+    moved = await finished(settled(busy_handle, moving), "the moving tool's verdict")
     assert moved[0] == VERDICT_WORKING
-    still = await asyncio.wait_for(settled(flat_handle), timeout=30)
+    still = await finished(settled(flat_handle), "the flat tool's verdict")
     assert still[0] not in (VERDICT_WORKING, VERDICT_DEAD) and "flat" in still[1]
 
 

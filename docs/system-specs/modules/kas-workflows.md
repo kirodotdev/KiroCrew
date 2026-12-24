@@ -937,7 +937,7 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   reconnect turn the pass reads the claimer from the run's `run.beat`
   (`kas_workflow_reconnect_fabric.aim`), and the chat's start is placed on that engine. A
   chat that already sits on another engine is refused there, so the pass runs once more
-  `CLAIM_LAPSE_SECS` (125 s) later (a second `_death_listener`), when KAS reads the unrenewed claim as stale (135 s) and
+  `CLAIM_LAPSE_SECS` (180 s) later (a second `_death_listener`), when KAS reads the unrenewed claim as stale (135 s) and
   any engine may take the run; a chat whose run has a process again gets no second turn.
 - A chat's approval-mode change (`POST /api/chat/mode`, and the Trust, Trust reads
   and YOLO presses on a chat's permission request) judges the held step approvals

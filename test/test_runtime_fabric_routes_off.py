@@ -154,6 +154,7 @@ print(any(getattr(h, "__module__", "") == "kiro_crew.dashboard.quiet_workers" fo
 
 
 @pytest.mark.parametrize("on", [False, True], ids=["off", "on"])
+@pytest.mark.xdist_group(name="subprocess_spawn")
 def test_route_registration_imports_and_hooks_no_fabric_work_off(on, tmp_path):
     """Off, registering the table imports no fabric handler module and appends no
     fabric startup hook: both are boot work main does not have. On, the watch route's

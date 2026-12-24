@@ -36,8 +36,7 @@ def test_a_parked_ask_does_mains_per_call_wait_off(monkeypatch):
             lambda: any(r[0] == 2 for r in harness.responses), timeout=FALLBACK_TIMEOUT_SECS
         )
     finally:
-        for done in gateway.answered.values():
-            done.set()
+        gateway.release()
         harness.close()
     waits = [peek for path, peek in posted if path.endswith("/wait")]
     assert not any(path == "/api/agent-ask/watch" for path, _peek in posted)

@@ -138,3 +138,25 @@ async def test_rf_row_29_the_daemon_asks_its_spawn_check(
     )
     assert await probes[0]({"server_name": "kirocrew-core"}) is own
     assert asked == ([] if running is not None else ["kirocrew-core"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", ["regrant", "http_rule"])
+async def test_a_regrant_prepared_late_keeps_the_newer_verdict(front, newer):
+    """A re-grant whose answer timed out is still being prepared when the rule changes."""
+    front._STATE["backend_up"] = lambda _register: True
+    me = os.getpid()
+    old = _frame("third", regrant=True, rule=http_rule.NOT_IN_FORCE)
+    late = await http_front.prepare_per_chat(old, me, me)
+    await _granted(old)
+    (grant,) = front._GRANTS.values()
+    if newer == "regrant":
+        await _granted(dict(old, rule=http_rule.STOPPED))
+    else:
+        changed = {"stub_session_token": "stub-29", "rule": http_rule.STOPPED}
+        assert http_rule.apply_rule(changed, me, me)["grants"] == 1
+    assert http_front.apply_grant(old, me, me, late)["type"] == "http-granted"
+    assert grant.rule == http_rule.STOPPED
+    # One that arrived after it is taken.
+    await _granted(old)
+    assert grant.rule == http_rule.NOT_IN_FORCE

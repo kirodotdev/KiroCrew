@@ -485,6 +485,10 @@ async def _create(request: web.Request) -> web.Response:
             from kiro_crew import fabric_session_create as session_create_fabric
 
             session_create_fabric.refuse_mcp_servers_elsewhere(body, crew_routes.has_crew)
+            from kiro_crew.dashboard import dispatch_handover_fabric
+
+            # Asked while the dispatching turn runs: the hand-over sends after it.
+            outside = dispatch_handover_fabric.outside_of(state, _read_session_key(request), body)
         # A `crew` create, or (Wave 5) a work item with no crew, placed on one by
         # the hub; decided once with the replay record (`routed_to_crew`).
         if await session_control_replay.routed_to_crew("create", body):
@@ -638,14 +642,18 @@ async def _create(request: web.Request) -> web.Response:
         if runtime_fabric_on():
             from kiro_crew.dashboard import dispatch_handover_fabric
 
-            await dispatch_handover_fabric.watch(
+            unkept = await dispatch_handover_fabric.watch(
                 state,
                 _read_session_key(request),
                 body,
                 result,
                 fence=_carried_fence(request),
                 attested=attested,
+                outside_text=outside,
+                backend=backend,
             )
+            if unkept:
+                result = {**result, "dispatch_note": unkept}
         result = {**result, "patrol": patrol, "patrol_reason": reason}
         note = conductor_patrol.patrol_note(state, caller, reason, has_ledger=ledger)
         if note:

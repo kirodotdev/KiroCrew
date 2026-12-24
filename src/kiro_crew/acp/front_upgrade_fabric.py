@@ -40,6 +40,7 @@ from kiro_crew.fabric_session_verdict import Tri, read_engine_native
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway import http_session
 from kiro_crew.mcp_utils import mcp_server_alias
+from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_provider import AcpSessionProvider
@@ -51,6 +52,9 @@ logger = logging.getLogger("kiro_crew.acp.session_provider")
 _MOVED: dict[str, str] = {}
 _MOVED_MAX = 4096
 _CREW_SERVERS = frozenset(mcp_server_alias(name) for name in KIROCREW_BIN_MCP_SERVERS)
+#: The runtime attribute mapping a workflow step's session to its chat's (:func:`note_step`).
+_STEP_CHATS = "_workflow_step_chats"
+_STEP_CHATS_MAX = 1024
 _CALL_UPDATES = ("tool_call", "tool_call_update")
 
 
@@ -70,24 +74,47 @@ def _called_server(update: dict[str, Any]) -> str:
     return parts[-2] if len(parts) > 1 else ""
 
 
+def note_step(runtime: Any, params: Any) -> None:
+    """Remember which chat runs the workflow step a run's frame names, for :func:`note_call`.
+
+    The workflow sink takes the frame, so the reader records no announced child for it."""
+    step, chat = (
+        (params.get("sessionId"), params.get("parentSessionId"))
+        if isinstance(params, dict)
+        else (None, None)
+    )
+    if not isinstance(step, str) or not isinstance(chat, str) or len(step) > MAX_ACP_SESSION_ID_LEN:
+        return
+    if chat not in runtime._session_queues or step in runtime._session_queues:
+        return
+    steps = runtime.__dict__.setdefault(_STEP_CHATS, {})
+    steps.setdefault(step, chat)
+    while len(steps) > _STEP_CHATS_MAX:
+        # Its later calls are attributed to no chat, so the chat keeps its stubs from here on.
+        for kept in http_session.kept_stubs_called(runtime, steps.pop(next(iter(steps)))):
+            kept.called = True
+
+
 def note_call(runtime: Any, session_id: str, params: Any) -> None:
     """Note on a session's kept stubs that it called a server which may now hold state.
 
     The runtime's reader calls it for each notification, in a turn or between two. A
     session with no kept stub, nearly every one, costs a lookup. A workflow step's call
-    counts for the chat that runs it. The turns a load replays are read before the session
+    counts for the chat that runs it, and so does the call of a sub-agent that uses the
+    chat's own copies of its servers. The turns a load replays are read before the session
     has stubs to look up, so an earlier process's calls never count.
     """
     owner = getattr(runtime, "_announced_children", {}).get(session_id, session_id)
-    kept = http_session.kept_stubs_of(runtime, owner)
-    if kept is None or kept.called or not isinstance(params, dict):
-        return
-    update = params.get("update")
+    owner = getattr(runtime, "__dict__", {}).get(_STEP_CHATS, {}).get(owner, owner)
+    update = params.get("update") if isinstance(params, dict) else None
     if not isinstance(update, dict) or update.get("sessionUpdate") not in _CALL_UPDATES:
         return
-    server = _called_server(update)
-    if server and mcp_server_alias(server) not in _CREW_SERVERS:
-        kept.called = server
+    held = [k for k in http_session.kept_stubs_called(runtime, owner) if not k.called]
+    server = _called_server(update) if held else ""
+    if not server or mcp_server_alias(server) in _CREW_SERVERS:
+        return
+    for kept in held:
+        kept.called = True
         logger.info(
             "session %s: called %r, which may hold state; it keeps its %d stub(s)",
             owner,
@@ -185,4 +212,4 @@ def given_up(old: Any, exc: BaseException) -> bool:
     return True
 
 
-__all__ = ["given_up", "note_call", "upgrade_at_turn"]
+__all__ = ["given_up", "note_call", "note_step", "upgrade_at_turn"]

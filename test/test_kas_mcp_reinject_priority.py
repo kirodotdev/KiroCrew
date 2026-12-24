@@ -164,7 +164,8 @@ def test_the_grant_line_names_the_session_its_origin_and_a_re_grant(monkeypatch,
     finally:
         for digest in list(http_front._GRANTS):
             http_front._drop(digest)
-    [line] = [r.getMessage() for r in caplog.records if "grant recorded" in r.getMessage()]
+    said = [r.getMessage() for r in caplog.records if r.name == http_front.logger.name]
+    [line] = [text for text in said if "grant recorded" in text]
     assert "session='dashboard:chat\\nforged' origin='person' regrant=True" in line
 
 

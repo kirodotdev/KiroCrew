@@ -785,6 +785,10 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 and msg.method
                 and _sink.claims_notification(msg.method)
             ):
+                if runtime_fabric_on():
+                    from kiro_crew.acp import front_upgrade_fabric
+
+                    front_upgrade_fabric.note_step(self, msg.params)
                 try:
                     _sink.on_notification(
                         msg.method, msg.params if isinstance(msg.params, dict) else {}

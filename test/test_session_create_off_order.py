@@ -28,6 +28,7 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
 from kiro_crew.dashboard import chat_fork
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.session_control_parts import session_create, session_tree
+from kiro_crew.testing.wait import await_until
 
 _FABRIC = "kiro_crew.fabric_session_create"
 
@@ -130,12 +131,17 @@ def test_off_a_cancel_during_a_forks_birth_save_cancels_it(tmp_path, monkeypatch
     caller.messages.extend(
         [{"role": "user", "content": "m0"}, {"role": "assistant", "content": "m1"}]
     )
-    finished: list[str] = []
+    saving, saw = asyncio.Event(), []
 
     async def _save(state_, slot, *a, **kw):
         if slot is not caller and getattr(slot, "_lineage_minted", False):
-            await asyncio.Event().wait()  # cancelled; nothing sets it
-            finished.append(slot.key)
+            saving.set()
+            try:
+                await asyncio.Event().wait()  # cancelled; nothing sets it
+            except asyncio.CancelledError:
+                saw.append("cancelled")
+                raise
+            saw.append("finished")
 
     monkeypatch.setattr(chat_fork, "save_slot_off_loop", _save)
 
@@ -143,18 +149,18 @@ def test_off_a_cancel_during_a_forks_birth_save_cancels_it(tmp_path, monkeypatch
         task = asyncio.ensure_future(
             sc.fork_session(state, caller_session_key=_key(caller), source=caller.key)
         )
-        for _ in range(200):
-            await asyncio.sleep(0)
+        await await_until(saving, what="the fork's birth save")
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 30)
+            await await_until(task, what="the cancelled fork")
 
     asyncio.run(_run())
-    assert finished == []
+    assert saw == ["cancelled"]
 
 
 def _withdrawn_logs(caplog) -> list[str]:
-    return [r.getMessage() for r in caplog.records if "withdrawn" in r.getMessage()]
+    mine = [r for r in caplog.records if r.name == "kiro_crew.dashboard.session_control"]
+    return [r.getMessage() for r in mine if "withdrawn" in r.getMessage()]
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")

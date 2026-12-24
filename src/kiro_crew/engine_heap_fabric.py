@@ -17,7 +17,7 @@ The engine's heap flag is not raised: 64 text chats use a tenth of the default, 
 higher limit left up to 1.3 GiB more resident after a burst.
 
 A history is the part of the engine's own ``messages.jsonl`` a compaction has not replaced
-(:class:`_History`); the whole file can be ten times that. Every file read is off the loop
+(:class:`_History`); the whole file can be ten times that. Every history is read off the loop
 (:meth:`EngineHeap.measure`, awaited before a placement), so the placement itself reads
 memory only. Fabric-only: main's path never imports this module.
 """
@@ -25,6 +25,7 @@ memory only. Fabric-only: main's path never imports this module.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import threading
@@ -93,10 +94,10 @@ def _engine_memory_mib(pid: object) -> float:
 
 
 def _heap_bytes(value: object) -> int:
-    """What the strings of a parsed row take in V8: one byte a character, two each once
-    a string holds one outside ASCII."""
+    """What the strings of a parsed row take in V8: one byte a character, UTF-16 once a
+    string holds one outside ASCII."""
     if isinstance(value, str):
-        return len(value) * (1 if value.isascii() else 2)
+        return len(value if value.isascii() else value.encode("utf-16-le", "surrogatepass"))
     if isinstance(value, dict):
         return sum(_heap_bytes(v) for v in value.values())
     if isinstance(value, list):
@@ -109,7 +110,7 @@ def _voids_what_came_before(row: bytes) -> bool:
         return False
     try:
         payload = json.loads(row).get("payload")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return False
     return (
         isinstance(payload, dict)
@@ -149,7 +150,7 @@ class _History:
                     continue
                 try:
                     self.live += _heap_bytes(json.loads(row))
-                except ValueError:
+                except (ValueError, RecursionError):  # not JSON, or nested too deep to walk
                     self.live += 2 * len(row)
 
     @property
@@ -224,6 +225,13 @@ class EngineHeap:
             else:
                 self.histories[sid] = history
         self._all_mib = sum(h.mib for h in self.histories.values())
+
+    def note_engine(self, runtime: Any) -> None:
+        """Read a new engine's heap limit, before any start can join it. No wait, so nothing
+        comes between its launch and its place in the table: a few lines of ``/proc``."""
+        if _is_kas(runtime) and (pid := _pid(runtime)):
+            with contextlib.suppress(OSError, ValueError):
+                self.limits[pid] = default_heap_mib(_engine_memory_mib(pid))
 
     def _read(
         self, known: dict[str, _History | None], pids: set[int]

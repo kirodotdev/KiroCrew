@@ -201,7 +201,13 @@ async def test_the_return_gate_holds_a_persons_sub_agent_as_it_holds_a_child(pri
     """Back from a park under a learned cap it is held at its return, the person's
     pause holds it, and a stuck line lets it go: the same as any child."""
     clock = Clock()
-    budget = AgentBudget(read_free=lambda: 4000, floor=0, clock=clock, cap_enabled=lambda: True)
+    budget = AgentBudget(
+        read_free=lambda: 4000,
+        read_machine=lambda: 0,
+        floor=0,
+        clock=clock,
+        cap_enabled=lambda: True,
+    )
     keys = [f"subagent:s{i}" for i in range(3)]
     for key in keys:
         await finished(budget.acquire(key, priority=priority), "acquire")

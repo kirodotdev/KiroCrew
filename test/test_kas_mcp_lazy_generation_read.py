@@ -3,16 +3,19 @@
 ``<data home>/cache/mcp-lazy`` is writable from inside the agent sandbox, and
 ``kas_mcp_lazy_launch.list_generation`` runs on the gateway's event loop. A FIFO, a
 link to an endless file, an oversized file or a directory at ``<key>.json`` must
-give generation ``"0"`` at once. Each case runs in a child interpreter under a
-deadline, so a read that blocks loses that child, never the pytest worker.
+give generation ``"0"`` at once. The cases share one child interpreter and each has a
+deadline there, so a read that blocks loses that child, never the pytest worker.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -21,36 +24,95 @@ from kiro_crew.testing.wait import default_timeout
 
 _KEY = "c" * 64
 _CHILD = r"""
-import sys
+import json, os, sys
 # A memory ceiling, so a read that slurps an endless file fails here, not the host. The
 # test is POSIX-only (pytestmark); macOS refused this RLIMIT_AS in CI (``current limit
 # exceeds maximum limit``), so there the child has no memory ceiling and the run's
 # deadline bounds it in time only.
 if sys.platform not in ("win32", "darwin"):
     import resource
-    resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+    # Only the soft limit, and never above one the host set lower.
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    cap = min([1 << 30] + [n for n in (soft, hard) if n != resource.RLIM_INFINITY])
+    resource.setrlimit(resource.RLIMIT_AS, (cap, hard))
 from kiro_crew.acp.kas_mcp_lazy_launch import list_generation
-print(list_generation(sys.argv[1]))
+for line in sys.stdin:
+    os.environ["KIROCREW_HOME"], key = json.loads(line)
+    print(json.dumps(list_generation(key)), flush=True)
 """
 
 pytestmark = [
     pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs and RLIMIT_AS"),
     pytest.mark.usefixtures("runtime_fabric_on"),
+    pytest.mark.xdist_group("kas_mcp_lazy_generation_read"),  # one child for the module
 ]
 
 
+class _Reader:
+    """The module's child: it reads each record it is asked about, one at a time."""
+
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen[str] | None = None
+
+    def _start(self) -> subprocess.Popen[str]:
+        self.answers: queue.Queue[str] = queue.Queue()
+        self.proc = proc = subprocess.Popen(
+            [sys.executable, "-c", _CHILD],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        answers = self.answers
+
+        def _pass_on() -> None:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                answers.put(line)
+            answers.put("")
+
+        self.thread = threading.Thread(target=_pass_on, daemon=True)
+        self.thread.start()
+        return proc
+
+    def ask(self, home: Path, key: str) -> str:
+        proc = self.proc or self._start()
+        assert proc.stdin is not None
+        proc.stdin.write(json.dumps([str(home), key]) + "\n")
+        proc.stdin.flush()
+        try:
+            line = self.answers.get(timeout=default_timeout())
+        except queue.Empty:
+            line = ""
+        if not line:
+            self.close()  # the next case gets a child of its own
+            pytest.fail(f"the child did not answer for {key} (exit {proc.returncode})")
+        return json.loads(line)
+
+    def close(self) -> None:
+        if (proc := self.proc) is None:
+            return
+        self.proc = None
+        proc.kill()
+        proc.wait(default_timeout())
+        self.thread.join(default_timeout())
+        assert proc.stdin is not None and proc.stdout is not None
+        with contextlib.suppress(OSError):
+            proc.stdin.close()
+        proc.stdout.close()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _reader():
+    yield
+    _READER.close()
+
+
+_READER = _Reader()
+
+
 def _generation(home: Path, key: str = _KEY) -> str:
-    env = {**os.environ, "KIROCREW_HOME": str(home)}
-    done = subprocess.run(
-        [sys.executable, "-c", _CHILD, key],
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=default_timeout(),
-    )
-    assert done.returncode == 0, done.stderr[-2000:]
-    return done.stdout.strip()
+    return _READER.ask(home, key)
 
 
 def _record_path(home: Path, key: str = _KEY) -> Path:
@@ -253,6 +315,16 @@ def test_a_launcher_that_never_answers_does_not_hold_the_shared_ask(tmp_path, mo
     monkeypatch.setattr(kas_mcp_lazy, "_ASK_ANSWER_SECS", 0.05)  # flake-ok: the bound under test
     monkeypatch.setattr(kas_mcp_list_ask, "running_launchers", lambda key: [Path("a"), Path("b")])
 
+    real_ask_one = kas_mcp_list_ask._ask_one
+
+    async def _ask_one(path: Path):
+        if path.name == "b":
+            # The silent one was given up on; this one may take as long as the host needs.
+            monkeypatch.setattr(kas_mcp_lazy, "_ASK_ANSWER_SECS", 3600.0)  # flake-ok: never reached
+        return await real_ask_one(path)
+
+    monkeypatch.setattr(kas_mcp_list_ask, "_ask_one", _ask_one)
+
     async def _silent(reader, writer) -> None:
         await reader.read()  # until the asker hangs up; never answers
 
@@ -289,7 +361,7 @@ def test_a_launcher_that_answers_inside_its_own_wait_is_heard(tmp_path, monkeypa
 
     monkeypatch.chdir(tmp_path)  # short socket paths
     monkeypatch.setattr(kas_mcp_list_ask, "ASK_WAIT_SECS", 0.05)  # flake-ok: a start's wait
-    monkeypatch.setattr(kas_mcp_lazy, "_ASK_ANSWER_SECS", 5.0)  # flake-ok: the launcher's
+    monkeypatch.setattr(kas_mcp_lazy, "_ASK_ANSWER_SECS", 3600.0)  # flake-ok: never reached
     monkeypatch.setattr(kas_mcp_list_ask, "running_launchers", lambda key: [Path("a")])
 
     async def _slow(reader, writer) -> None:

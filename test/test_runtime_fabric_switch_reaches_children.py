@@ -29,9 +29,14 @@ import pytest
 from kiro_crew import edition_locks
 from kiro_crew.config.schema import KiroCrewConfig
 
-pytestmark = pytest.mark.timeout(240)
+pytestmark = [
+    pytest.mark.timeout(240),
+    # Each case starts a whole server: one at a time, on one worker.
+    pytest.mark.xdist_group(name="subprocess_spawn"),
+]
 
-_SLIM = [sys.executable, "-X", "utf8", "-m", "kiro_crew", "mcp-core"]
+#: ``-B``: a child started without the suite's environment writes no bytecode here.
+_SLIM = [sys.executable, "-B", "-X", "utf8", "-m", "kiro_crew", "mcp-core"]
 _FULL_CLI = [
     sys.executable,
     "-X",

@@ -54,7 +54,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if key in _arrived:
             _arrived[key].set()
         if key in _held:
-            _held[key].wait(FALLBACK_TIMEOUT_SECS)
+            assert _held[key].wait(FALLBACK_TIMEOUT_SECS), "the answer was never let go"
         if _delay["seconds"]:
             _released.wait(_delay["seconds"])
         status = _status_by_key.get(key, _status["code"])
@@ -113,6 +113,8 @@ def gateway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     def short_when_slow(req, timeout, **kwargs):
         if _delay["seconds"]:
             timeout = min(timeout, _SLOW_READ_TIMEOUT)
+        elif req.get_header("X-session-key") in _held:
+            timeout = FALLBACK_TIMEOUT_SECS  # the test ends this read, by its answer
         return real_urlopen(req, timeout, **kwargs)
 
     # Through the facade: it forwards the patch to every member that binds the name.

@@ -287,6 +287,10 @@ async def load_session(
         raise AcpRuntimeError("Runtime not initialized — call spawn() first")
     if not self._can_load_session:
         raise AcpRuntimeError("Backend does not advertise session/load support")
+    if runtime_fabric_on():
+        from kiro_crew.acp import abandoned_load_fabric  # noqa: PLC0415
+
+        await abandoned_load_fabric.wait_closed(self, resume_sid)
     # A Bot chat's load (``current_start_key``) first waits out a close of an
     # abandoned load of this id still in flight, so its teardown cannot end the
     # session this load restores; any other load runs as it does without them.
@@ -410,9 +414,8 @@ async def load_session(
             launch_spec,
             session_key or "",
         )
-        # As create: one answer for both halves of the array, and the start's
-        # priority and origin (``call_origin``). With the runtime fabric off a load
-        # stamps nothing, as on main.
+        # As create: one answer for both halves of the array, and the start's priority
+        # and origin (``call_origin``). Off, a load stamps nothing, as on main.
         if runtime_fabric_on():
             from kiro_crew.acp.fabric_runtime_session_create import (  # noqa: PLC0415
                 placed_pooled_servers,
@@ -620,9 +623,7 @@ async def load_session(
             # The scope create_session gave this session (``kas_mcp_session_scope``), with
             # each server's lists now (``kas_mcp_list_ask``).
             from kiro_crew.acp.kas_mcp_list_ask import scoped_current  # noqa: PLC0415
-            from kiro_crew.acp.kas_mcp_session_scope import owner_generations  # noqa: PLC0415
 
-            resident_generations = owner_generations(session_key)
             kas_agents, mcp_servers = await scoped_current(kas_agents, mcp_servers, session_key)
         # REBIND, not just re-assign the param: the hoist changes the array, and
         # wire_servers is what the stall diagnostic and the session report read.
@@ -762,13 +763,6 @@ async def load_session(
             helper_parent=helper_parent,
         )
         if before_send is not None and not await before_send(mcp_fingerprint):
-            if self.acp_backend == ACP_BACKEND_KAS and runtime_fabric_on() and resident_generations:
-                # Nothing is sent: a child still joins the servers the resident session runs.
-                from kiro_crew.acp.kas_mcp_session_scope import (  # noqa: PLC0415
-                    note_owner_generations,
-                )
-
-                note_owner_generations(session_key, resident_generations)
             raise McpProjectionUnchanged([*launch_snapshots, *crew_bridged], prereg_clients)
     if runtime_fabric_on():
         from kiro_crew.session_scratch_fabric import with_session_scratch  # noqa: PLC0415
@@ -826,7 +820,15 @@ async def load_session(
         # triggers MCP re-initialization") — so it gets the same budget.
         capture_start_snapshot(session_key)  # this load's own app snapshot
         request_sent_at = time.time()
-        if harness_state is None and not current_start_key():
+        if (
+            runtime_fabric_on()
+            and self.acp_backend in ACP_BACKENDS_SESSION_EVICTION
+            and harness_state is None
+            and not current_start_key()
+        ):
+            sent = self._send_and_await(restore_method, load_params, timeout=budget)
+            resp = await abandoned_load_fabric.load_or_close(self, resume_sid, session_key, sent)
+        elif harness_state is None and not current_start_key():
             resp = await self._send_and_await(restore_method, load_params, timeout=budget)
         else:
             # A per-session host's load, and a Bot chat's, is kept to its end: a load
@@ -1415,6 +1417,10 @@ async def _wait_managed_mcp(
                 and self._host_sends_mcp_init
                 and not self._mcp_switched_off
             )
+            if expects_report and runtime_fabric_on():
+                from kiro_crew.acp import fabric_runtime_session_setup  # noqa: PLC0415
+
+                expects_report = fabric_runtime_session_setup.starts_a_server(params, wire_agent)
             await handle.drain_init(
                 stale_report_frames=stale_report_frames,
                 no_report_ceiling=None if expects_report else 0.0,
@@ -1459,21 +1465,17 @@ async def _wait_managed_mcp(
         # read it and run the served-default check on it before any prompt.
         await handle.settle_kas_model_select()
     except BaseException as failure:
-        # No handle escapes on failure. A fresh session/new has no history
-        # to preserve, so it is deleted from the host and its MCP children reaped.
-        # A session/load is closed with ``session/close``, which keeps the stored
-        # record for a later resume. Left resident, the engine keeps owning the
-        # session and refuses a prompt from any other engine ("loaded in another
-        # program"); a shared engine outlives this start, so that lasts until its
-        # last tenant leaves. On a host whose close is not proved to free the
-        # session the load is only unregistered locally. The id is the sandbox
-        # rule's retry too: the engine takes a new array only for a session it
-        # does not hold.
+        # No handle escapes a failure: a new session is deleted, a load closed with its record kept.
         if "sessionId" in params and (
             isinstance(failure, SandboxRuleRefusal)
             or (self.acp_backend in ACP_BACKENDS_SESSION_EVICTION and runtime_fabric_on())
         ):
-            await asyncio.shield(self.evict_session(handle.session_id))
+            if runtime_fabric_on():
+                from kiro_crew.acp.abandoned_load_fabric import close_left  # noqa: PLC0415
+
+                await asyncio.shield(close_left(self, handle.session_id, handle._session_key))
+            else:
+                await asyncio.shield(self.evict_session(handle.session_id))
         elif "sessionId" in params:
             self.unregister_session(handle.session_id)
         else:

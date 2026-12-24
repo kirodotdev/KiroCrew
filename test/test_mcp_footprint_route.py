@@ -353,3 +353,38 @@ def test_a_settings_launch_is_kept_beside_an_agent_override(
     assert set(specs["docs"].launches) == {("/opt/docs", "serve"), ("/opt/docs", "serve", "--ro")}
     # Two env blocks (the override's and the settings one): no forecast.
     assert specs["docs"].one_identity is False
+
+
+@pytest.mark.asyncio
+async def test_the_overlay_folder_is_read_off_the_loop(
+    monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None
+) -> None:
+    """A config load stats its files even on a cache hit; main's one load stays as it is."""
+    import threading
+
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.mcp_gateway import rewriter_fabric
+
+    loads: list[bool] = []
+    real, loop_thread = KiroCrewConfig.load, threading.get_ident()
+
+    def load(*args: Any, **kw: Any) -> Any:
+        loads.append(threading.get_ident() == loop_thread)
+        return real(*args, **kw)
+
+    class _Manager:
+        is_running = True
+        _spec = SimpleNamespace(mcp_target_env={"KIROCREW_MCP_TARGET_DOCS_MCP": "x"})
+
+        async def stats(self) -> dict:
+            return {"backends": []}
+
+    monkeypatch.setattr(KiroCrewConfig, "load", load)
+    monkeypatch.setattr(rewriter_fabric, "mounted_stems", lambda _dir: frozenset({"DOCS_MCP"}))
+    monkeypatch.setattr(mcp_footprint, "refused_servers", dict)
+    monkeypatch.setattr(mcp_footprint, "_specs", lambda *_a, **_k: {})
+    monkeypatch.setattr(footprint, "measure", lambda *a, **k: footprint.Footprint(0, 0, 0, []))
+    app = _claims_app(user=OWNER, app_claim="")
+    app["state"]._mcp_gateway_manager = _Manager()
+    status, _ = await _get(app)
+    assert status == 200 and loads == [True, False]

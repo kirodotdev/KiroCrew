@@ -52,7 +52,9 @@ class _Cut:
         slot = self.state.get_or_create_slot(CONDUCTOR)
         slot.messages.append({"role": "user", "content": "run it"})
         self.key = _key(slot)
+        self.lead = slot
         self.delivered: list[tuple[str, str]] = []
+        self.outside: list[bool] = []
         monkeypatch.setattr(session_deliver, "deliver", self._deliver)
         monkeypatch.setattr(
             routes,
@@ -64,6 +66,7 @@ class _Cut:
 
     async def _deliver(self, state: Any, slot: Any, text: str, origin: Any, **_kw: Any) -> str:
         self.delivered.append((slot.key, text.rsplit("\n", 1)[-1]))  # past the sender line
+        self.outside.append(origin.outside_text)
         slot.messages.append({"role": "user", "content": text})
         return session_deliver.DELIVERED_TURN
 
@@ -154,6 +157,9 @@ async def test_the_restart_passes_carry_it_on_when_the_gateway_died_too(
     with monkeypatch.context() as patched:
         patched.setattr(batch, "spawn", lambda coro: coro.close())  # the watch dies here
         await handover.watch(cut.state, cut.key, body, {"target": worker}, fence=None, attested="")
+    batch.STARTS.done(CONDUCTOR, item_id)  # the queue is in memory: it dies with the gateway
+    # The worker is in the plan's own write, so no stop between two writes loses it.
+    assert not (wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR / batch.STARTS_FILE).exists()
     if bound:
         await cut.record("bind", item_id=item_id, worker_session_key=worker)
         assert await batch.carry_on(cut.state, worker, CONDUCTOR, item_id) == ""
@@ -195,3 +201,119 @@ async def test_only_a_create_that_carries_an_item_and_its_seed_is_looked_after(
         await handover.watch(object(), "chat-lead", body, result, fence=None, attested="")
     await asyncio.gather(*list(batch._TASKS))
     assert looked == [("it_1", "chat-1", SEED)]
+
+
+def _body(item_id: str, **picks: Any) -> dict[str, Any]:
+    return {
+        "title": "w",
+        "agent": "kirocrew-worker",
+        "ledger_item_id": item_id,
+        "dispatch_seed": SEED,
+        **picks,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("card", [False, True], ids=["the-crews-turn", "a-cards-turn"])
+@pytest.mark.parametrize("path", ["hand-over", "restart-unbound", "restart-bound"])
+async def test_a_late_seed_keeps_the_dispatching_turns_answer(
+    cut: _Cut, path: str, card: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The seed goes out after the turn that wrote it ended; what that turn may lend the
+    worker is asked while it runs, never of the conductor's idle chat."""
+    item_id, worker = await cut.open()
+    body = _body(item_id)
+    lead = cut.lead
+    lead._turn_admission_reserved, lead._turn_mode_opener = True, True
+    lead._turn_foreign_steered = card
+    outside = handover.outside_of(cut.state, cut.key, body)
+    lead._turn_admission_reserved = lead._turn_mode_opener = lead._turn_foreign_steered = False
+    if path == "hand-over":
+        monkeypatch.setattr(handover, "HANDOVER_SECS", 0)
+    await handover.watch(
+        cut.state, cut.key, body, {"target": worker}, fence=None, attested="", outside_text=outside
+    )
+    if path != "hand-over":
+        for task in list(batch._TASKS):  # the gateway stops inside the window
+            task.cancel()
+        await asyncio.gather(*list(batch._TASKS), return_exceptions=True)
+        batch.STARTS.done(CONDUCTOR, item_id)  # and its memory with it
+    if path == "restart-bound":
+        await cut.record("bind", item_id=item_id, worker_session_key=worker)
+        assert await batch.carry_on(cut.state, worker, CONDUCTOR, item_id) == ""
+    elif path == "restart-unbound":
+        assert await batch.restart_unstarted(cut.state) == 1
+    await asyncio.gather(*list(batch._TASKS))
+    assert (cut.delivered, cut.outside) == ([(worker, SEED)], [card])
+
+
+@pytest.mark.asyncio
+async def test_a_retry_leaves_an_item_to_its_own_dispatch(cut: _Cut) -> None:
+    """Between its create and its bind the dispatch's item is open, unbound and stored."""
+    item_id, worker = await cut.open()
+    await handover.watch(
+        cut.state, cut.key, _body(item_id), {"target": worker}, fence=None, attested=""
+    )
+    assert await fabric.retry_unbound_as(cut.state, CONDUCTOR, None, "retry") == (0, 1)
+    await cut.record("bind", item_id=item_id, worker_session_key=worker)  # the dispatch's own
+    for task in list(batch._TASKS):
+        task.cancel()
+    await asyncio.gather(*list(batch._TASKS), return_exceptions=True)
+    assert batch.queued_item_ids(CONDUCTOR) == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_a_worker_opened_again_keeps_the_dispatchs_harness_and_folder(
+    cut: _Cut, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item_id, worker = await cut.open()
+    body = _body(item_id, folder_id="f-picked")
+    with monkeypatch.context() as patched:
+        patched.setattr(batch, "spawn", lambda coro: coro.close())
+        await handover.watch(
+            cut.state,
+            cut.key,
+            body,
+            {"target": worker},
+            fence=None,
+            attested="",
+            backend="picked-harness",
+        )
+    batch.STARTS.done(CONDUCTOR, item_id)
+    cut.state._slots.pop(worker)  # left in History by the restart
+    asked: list[dict[str, Any]] = []
+
+    async def create(state: Any, **kw: Any) -> dict[str, Any]:
+        asked.append(kw)
+        raise sc.SessionControlError("no", code="refused")
+
+    monkeypatch.setattr(sc, "create_session", create)
+    assert await batch.restart_unstarted(cut.state) == 1
+    await asyncio.gather(*list(batch._TASKS))
+    ((kw),) = asked
+    assert (kw["backend"], kw["folder_id"], kw["folder_inherited"]) == (
+        "picked-harness",
+        "f-picked",
+        False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_seed_that_could_not_be_saved_is_told_to_its_conductor(
+    cut: _Cut, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item_id, worker = await cut.open()
+
+    def full(*_a: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(batch, "spawn", lambda coro: coro.close())
+    saved = await handover.watch(
+        cut.state, cut.key, _body(item_id), {"target": worker}, fence=None, attested=""
+    )
+    monkeypatch.setattr(batch, "store_specs", full)
+    unsaved = await handover.watch(
+        cut.state, cut.key, _body(item_id), {"target": worker}, fence=None, attested=""
+    )
+    batch.STARTS.done(CONDUCTOR, item_id)
+    assert saved == "" and item_id in unsaved and worker in unsaved

@@ -330,9 +330,12 @@ def require_live_engine(client: LLMProvider) -> None:
     A scheduled turn opens its session, then builds its context, which takes a minute
     or more with hundreds of chats busy. An engine that died in between has received
     nothing of the turn, and a death raised before the dispatch is one the schedule
-    runs once more on a new engine (``cron_dispatch._cron_turn_reloads``).
+    runs once more on a new engine (``cron_dispatch._cron_turn_reloads``). The process
+    is asked, as the claim asks it: an engine that was only quiet for long still runs.
     """
-    if getattr(client, "is_alive", lambda: True)():
+    from kiro_crew.session_parts.provider_probes import _provider_effectively_alive
+
+    if _provider_effectively_alive(client):
         return
     from kiro_crew.agent_sdk.drivers.acp_vocab import AcpProcessDied
 

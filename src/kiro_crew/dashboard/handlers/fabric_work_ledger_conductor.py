@@ -28,6 +28,7 @@ from kiro_crew import conductor_patrol, session_ledger
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import session_managers
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.dashboard.outside_text import sender_is_outside
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.ledger_writes_fabric import PRESET_ITEM_ID
 from kiro_crew.mcp_work_eval import JUDGED_REPORT_FIELD
@@ -94,11 +95,13 @@ def _serves(key: str, item_id: str, worker: str) -> bool:
 
 async def close_unused(state: DashboardState, key: str, worker: str) -> None:
     """Close *worker*, the session a start opened and did not bind, while it serves no
-    item: one the conductor bound meanwhile is that item's. Raises as ``close_target``."""
+    item: one the conductor bound meanwhile is that item's. Raises as ``close_target``,
+    and when its binding cannot be read."""
     from kiro_crew.dashboard import session_control as sc
 
     async with worker_act(worker):
-        if await asyncio.to_thread(serves_none, worker):
+        lk = session_ledger.ledger_key
+        if await asyncio.to_thread(work_ledger.read_binding, lk(worker), strict=True) is None:
             await sc.close_target(state, caller_session_key=key, target=worker)
 
 
@@ -126,12 +129,15 @@ async def send_seed(
     fence: bool | None,
     *,
     again: bool = False,
+    outside_text: bool | None = None,
 ) -> bool:
     """Send *item_id*'s seed to *worker* while it still serves that open item.
 
     ``False``, with nothing sent, once the item closed or the worker took another one:
     the seed would tell it to do work its ``work_brief`` does not name. *again*: a seed
     sent after a restart, which a worker that has had a message since does not need.
+    *outside_text* is the dispatching turn's answer (``work_dispatch_batch.OUTSIDE_FIELD``);
+    without one the conductor's chat as it is now answers.
     """
     from kiro_crew.dashboard import session_control as sc
     from kiro_crew.dashboard import work_dispatch_batch as batch
@@ -147,7 +153,12 @@ async def send_seed(
         if again and not batch._unseeded_slot(state, session_ledger.ledger_key(worker)):
             return False
         await sc.send_to_target(
-            state, caller_session_key=key, target=worker, message=message, caller_fenced=fence
+            state,
+            caller_session_key=key,
+            target=worker,
+            message=message,
+            caller_fenced=fence,
+            outside_text=outside_text,
         )
     return True
 
@@ -171,11 +182,12 @@ async def drop_item_grants(state: DashboardState, action: str, item: Any) -> Non
 
 
 def note_bind(state: DashboardState, action: str, worker_slot: str, remote: bool) -> None:
-    """Note a local ``bind``'s worker as quiet (``quiet_workers``)."""
-    if action == "bind" and worker_slot and not remote:
-        from kiro_crew.dashboard.quiet_workers import note_bound
+    """Note a local ``bind``'s worker as quiet, a ``release``'s as not (``quiet_workers``)."""
+    if action in ("bind", "release") and worker_slot and not remote:
+        from kiro_crew.dashboard import quiet_workers
 
-        note_bound(state, worker_slot)
+        note = quiet_workers.note_bound if action == "bind" else quiet_workers.note_released
+        note(state, worker_slot)
 
 
 async def _batch_record(
@@ -302,6 +314,8 @@ async def retry_unbound_as(
     max_starts: int | None = None,
     dry_run: bool = False,
     attested_caller: str = "",
+    outside_text: bool = False,
+    unreadable: list[str] | None = None,
 ) -> tuple[int, int]:
     """Queue a start for every unstarted item of *key*'s stored batches, audited as *label*.
 
@@ -309,17 +323,27 @@ async def retry_unbound_as(
     batch, no start queued. The one rule for the route's ``retry_unbound`` and the
     start pass after a restart (``work_dispatch_batch.restart_unstarted``).
     ``(items queued, queued before)``.
+
+    Each seed goes with its own dispatching turn's ``outside_text``, and with
+    *outside_text* (the turn asking for this retry) as outside text whatever that was.
+    *unreadable* gets the id of each stored batch whose file cannot be read.
     """
     from kiro_crew.dashboard import work_dispatch_batch as batch
 
     write, bind = _batch_writers(state, key, attested_caller)
     board = await asyncio.to_thread(work_ledger.conductor_dir, key)  # resolves paths: a stat
-    items = await asyncio.to_thread(work_ledger.list_work_items, key)
-    # Read after the items: a batch whose items are all closed is removed by this read.
-    closed = frozenset(item.item_id for item in items if item.is_terminal)
-    batch.unfinished(key, closed=closed)  # a closed item's goes
-    stored = await asyncio.to_thread(batch.stored_specs, board, closed)
-    starts = await asyncio.to_thread(batch.start_counts, board)
+    # Under the board's lock: a close whose record is still on its way may be undone, and a
+    # batch whose items are all closed is removed by the second read. A dirty board refuses
+    # every bind, so a start there would only open and close a session.
+    async with routes._board_lock(key):
+        if await asyncio.to_thread(work_ledger.cache_dirty, key):
+            return 0, len(batch.queued_item_ids(key))
+        items = await asyncio.to_thread(work_ledger.list_work_items, key)
+        closed = frozenset(item.item_id for item in items if item.is_terminal)
+        batch.unfinished(key, closed=closed)  # a closed item's goes
+        stored = await asyncio.to_thread(batch.stored_specs, board, closed, unreadable)
+    # A damaged record stops the restart pass, whose bound it is, not a retry asked for.
+    starts = await asyncio.to_thread(batch.start_counts, board, damaged_ok=not max_starts)
     made = batch.last_made(starts)
     # Read after the last await and added before the next, so two choosers running
     # together never both queue one item.
@@ -332,6 +356,9 @@ async def retry_unbound_as(
         and not item.retired_bindings
         and item.item_id in stored
         and item.item_id not in queued
+        # Reported on: a worker had it and its chat was deleted since. Only a conductor
+        # that asks has the work done again.
+        and not (max_starts and item.last_report_at)
     ]
     # The restart pass's bound on starts; the route's own retry has none.
     spent = {i for i in retry if max_starts and starts.get(i, 0) >= max_starts}
@@ -357,9 +384,12 @@ async def retry_unbound_as(
     sessions: dict[str, dict[str, Any]] = {}
     for item_id in retry:
         stored_session, stored_spec = stored[item_id]
+        if outside_text:
+            stored_session = {**stored_session, batch.OUTSIDE_FIELD: True}
         tag = json.dumps(stored_session, sort_keys=True)
         sessions[tag] = stored_session
-        stored_spec = {**stored_spec, batch.MADE_FIELD: made.get(item_id, "")}
+        if item_id in made:  # else the one a one-item dispatch is stored with
+            stored_spec = {**stored_spec, batch.MADE_FIELD: made[item_id]}
         by_session.setdefault(tag, []).append((item_id, stored_spec))
     batch.STARTS.add(key, retry)
     for tag, queue in by_session.items():
@@ -478,6 +508,8 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
         return routes._refuse_403(
             "code_channel", "a code channel's conductor dispatches one item per call"
         )
+    # Asked while the dispatching turn runs: its seeds are sent after it may have ended.
+    outside = sender_is_outside(state, request.headers.get("X-Session-Key", ""))
     try:
         header = await asyncio.to_thread(work_ledger.read_conductor, key, strict=True)
     except OSError:
@@ -504,18 +536,31 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     attested = await conductor_patrol.attested_caller_slot(request, state)
     _write, _bind = _batch_writers(state, key, attested)
     if body.get("retry_unbound") is True:
+        dirty = await routes._refuse_if_dirty(key, key, "work_dispatch_batch")
+        if dirty is not None:
+            return dirty
         # Read before this call queues them, which drops them; current items only.
         items = await asyncio.to_thread(work_ledger.list_work_items, key)
         kept = batch.unfinished(key, {i.item_id for i in items if not i.is_terminal})
+        unreadable: list[str] = []
         retried, queued_before = await retry_unbound_as(
-            state, key, fence, "retry", attested_caller=attested
+            state,
+            key,
+            fence,
+            "retry",
+            attested_caller=attested,
+            outside_text=outside,
+            unreadable=unreadable,
         )
+        if unreadable:
+            kept["unreadable_batches"] = unreadable
         return web.json_response({"retried": retried, "queued_before": queued_before} | kept)
 
     try:
         template, specs = batch.plan(body)
     except batch.BatchError as exc:
         return routes._refuse_400(exc.code, str(exc))
+    template[batch.OUTSIDE_FIELD] = outside
     # The one-item create's guidance check, once for the batch's one agent: a refusal
     # creates nothing, and every item records the same guidance.
     guided: dict[str, Any] = {}
@@ -592,7 +637,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
         except OSError:  # the untrimmed plan holds no item that does not exist: harmless
             logger.warning("batch dispatch: the stored plan was not trimmed", exc_info=True)
     if created:
-        session = {k: template[k] for k in batch.SESSION_FIELDS if k in template}
+        session = {k: template[k] for k in batch.STORED_FIELDS if k in template}
         batch.STARTS.add(key, list(created))
         batch.spawn(
             batch.start_items(

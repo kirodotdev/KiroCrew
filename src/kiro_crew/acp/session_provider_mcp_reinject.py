@@ -272,6 +272,11 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     # What the resident session's start recorded for background jobs, which the load
     # rewrites as it composes: put back while that session runs on (kept or refused).
     jobs_before = background_tasks.session_jobs_record(self._session_key or "")
+    if runtime_fabric_on():
+        # So are the generations its servers were declared with, which its children take.
+        from kiro_crew.acp import kas_mcp_session_scope  # noqa: PLC0415
+
+        generations_before = kas_mcp_session_scope.owner_generations(self._session_key or "")
     try:
         # The same rule as the provider layer's ``_member_session_key``: a member
         # DM, or a Bot worker that conducts, on a dispatch-capable backend re-mounts
@@ -354,12 +359,19 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
                 )
             except McpProjectionUnchanged as unchanged:
                 background_tasks.restore_session_jobs(self._session_key or "", jobs_before)
+                if runtime_fabric_on():
+                    kas_mcp_session_scope.restore_owner_generations(
+                        self._session_key or "", generations_before
+                    )
                 await _keep_resident_session(self, old, unchanged)
                 return
     except BaseException as exc:
         if not closed:
             background_tasks.restore_session_jobs(self._session_key or "", jobs_before)
         if runtime_fabric_on() and not closed:
+            kas_mcp_session_scope.restore_owner_generations(
+                self._session_key or "", generations_before
+            )
             from kiro_crew.acp.front_upgrade_fabric import given_up  # noqa: PLC0415
 
             if given_up(old, exc):

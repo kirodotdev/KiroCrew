@@ -348,6 +348,18 @@ async def _settle_ownership(
             tree.name,
         )
         return False
+    if runtime_fabric_on():
+        # The retirement unbinds every owner: where each one's folder is comes first.
+        from kiro_crew.session_scratch_fabric import note_owners  # noqa: PLC0415 -- on only
+
+        if not await run_to_completion(asyncio.to_thread(note_owners, tree, owners)):
+            logger.warning(
+                "%s: starting in a fresh directory; the bindings to work directory %r stay "
+                "until its owners' folders are recorded",
+                who,
+                tree.name,
+            )
+            return False
     # One shielded unit: a cancelled resume still finishes the retirement and, if
     # its index write failed, the mark, so a restart never finds the mark gone
     # while a binding to the directory stays.

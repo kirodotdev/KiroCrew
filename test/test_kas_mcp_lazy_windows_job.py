@@ -7,8 +7,10 @@ are checked against fakes on any platform; the last tests run the real ones on W
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -29,6 +31,8 @@ from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 _WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="Windows job objects")
+#: Real children: one worker for every launcher case that starts them.
+_REAL_CHILDREN = pytest.mark.xdist_group("kas_mcp_lazy")
 
 
 # -- the copy of the package's job struct --------------------------------------
@@ -285,7 +289,8 @@ def test_rf_row_27_windows_starts_are_taken_in_turns(monkeypatch, tmp_path: Path
     )
     turns = tmp_path / "starts"
     turns.mkdir()
-    (turns / "4321.0").write_text("")
+    left_behind = turns / f"{UNALLOCATABLE_PID}.0"  # never this worker's own parent
+    left_behind.write_text("")
     slots = kas_mcp_lazy._StartSlots(str(tmp_path), 2)
     first, second = slots.acquire(), slots.acquire()
     assert first is not None and second is not None
@@ -295,17 +300,19 @@ def test_rf_row_27_windows_starts_are_taken_in_turns(monkeypatch, tmp_path: Path
     assert third is not None
     kas_mcp_lazy._release(second)
     kas_mcp_lazy._release(third)
-    assert not (turns / "4321.0").exists()
+    assert not left_behind.exists()
     assert signalled == [], "os.kill(pid, 0) ends the process it names on Windows"
 
 
-def test_a_command_that_is_not_found_gives_its_start_turn_back(windows, monkeypatch) -> None:
+def test_a_command_that_is_not_found_gives_its_start_turn_back(windows) -> None:
     _calls, starts = windows()
     released: list[int | None] = []
-    monkeypatch.setattr(kas_mcp_lazy, "windows_child_resolution", lambda _c, _e: (None, "absent"))
-    monkeypatch.setattr(kas_mcp_lazy, "_release", released.append)
-    with pytest.raises(FileNotFoundError):
-        kas_mcp_lazy._Backend(["gone"], slot=7)
+    # Undone here: ``windows`` patched the lookup first and is undone before ``monkeypatch``.
+    with pytest.MonkeyPatch.context() as inner:
+        inner.setattr(kas_mcp_lazy, "windows_child_resolution", lambda _c, _e: (None, "absent"))
+        inner.setattr(kas_mcp_lazy, "_release", released.append)
+        with pytest.raises(FileNotFoundError):
+            kas_mcp_lazy._Backend(["gone"], slot=7)
     assert released == [7]
     assert starts == []
 
@@ -339,39 +346,80 @@ _PARENT_THAT_LEAVES = (
 )
 
 
+class _Tree:
+    """The processes of one case: what is still up when the case ends is ended by hand,
+    so a job that never held them leaves nothing behind."""
+
+    def __init__(self, note: Path) -> None:
+        self.note = note
+        self.parents: list[subprocess.Popen[bytes]] = []
+
+    def noted(self) -> bool:
+        return self.note.exists() and bool(self.note.read_text().strip())
+
+    def grandchild(self) -> int:
+        wait_until(self.noted, describe=lambda: self.note)
+        return int(self.note.read_text())
+
+    def grandchild_ends(self) -> None:
+        pid = self.grandchild()
+        wait_until(lambda: not platform_compat.pid_exists(pid), describe=lambda: pid)
+        self.note.unlink()  # its pid is free for another process: not ours to end
+
+    def end(self) -> None:
+        try:
+            for proc in self.parents:
+                # A parent still up may not have started its grandchild yet.
+                wait_until(lambda: self.noted() or proc.poll() is not None)
+            if self.noted():
+                with contextlib.suppress(OSError):
+                    os.kill(int(self.note.read_text()), signal.SIGTERM)
+        finally:
+            for proc in self.parents:
+                proc.kill()
+                proc.wait(FALLBACK_TIMEOUT_SECS)
+                for pipe in (proc.stdin, proc.stdout):
+                    if pipe is not None:
+                        pipe.close()
+
+
+@pytest.fixture
+def tree(tmp_path: Path):
+    made = _Tree(tmp_path / "pid")
+    yield made
+    made.end()
+
+
 @_WINDOWS_ONLY
-def test_rf_row_27_a_grandchild_whose_parent_left_ends_with_a_stop(tmp_path: Path) -> None:
+@_REAL_CHILDREN
+def test_rf_row_27_a_grandchild_whose_parent_left_ends_with_a_stop(tree: _Tree) -> None:
     python = getattr(sys, "_base_executable", sys.executable)
-    note = tmp_path / "pid"
-    backend = kas_mcp_lazy._Backend([python, "-c", _PARENT_THAT_LEAVES, str(note)])
+    backend = kas_mcp_lazy._Backend([python, "-c", _PARENT_THAT_LEAVES, str(tree.note)])
+    tree.parents.append(backend.proc)
     assert backend.job is not None
-    assert backend.proc.stdout is not None and backend.proc.stdout.readline().strip() == b"up"
-    pid = int(note.read_text())
-    assert platform_compat.pid_exists(pid)
+    assert platform_compat.pid_exists(tree.grandchild())
     backend.stop()
-    wait_until(lambda: not platform_compat.pid_exists(pid), describe=lambda: pid)
+    tree.grandchild_ends()
 
 
 @_WINDOWS_ONLY
-def test_rf_row_27_a_terminated_launcher_leaves_nothing(tmp_path: Path) -> None:
+@_REAL_CHILDREN
+def test_rf_row_27_a_terminated_launcher_leaves_nothing(tree: _Tree) -> None:
     python = getattr(sys, "_base_executable", sys.executable)
-    note = tmp_path / "pid"
     proc = subprocess.Popen(
         [python, "-I", "-S", kas_mcp_lazy.__file__, "--mode", "session", "--"]
-        + [python, "-c", _PARENT_THAT_LEAVES, str(note)],
+        + [python, "-c", _PARENT_THAT_LEAVES, str(tree.note)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
     )
+    tree.parents.append(proc)
     assert proc.stdin is not None
     proc.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n')
     proc.stdin.flush()
-    try:
-        wait_until(lambda: note.exists() and note.read_text().strip(), describe=lambda: note)
-        pid = int(note.read_text())
-    finally:
-        proc.kill()
-        proc.wait(FALLBACK_TIMEOUT_SECS)
-    wait_until(lambda: not platform_compat.pid_exists(pid), describe=lambda: pid)
+    tree.grandchild()
+    proc.kill()
+    proc.wait(FALLBACK_TIMEOUT_SECS)
+    tree.grandchild_ends()
 
 
 @_WINDOWS_ONLY

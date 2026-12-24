@@ -913,6 +913,10 @@ def _admit(svc: Any, loop_id: str, item_id: str, now: float) -> bool:
     deferred = getattr(svc, "_pulled_forward", ())
     if loop_id in pending or (loop_id in firing and loop_id in deferred):
         return True
+    # Not counted either: a loop backing off after failed cycles refuses the push
+    # (``fire_now``) and reads the write at its own tick. Empty with the fabric off.
+    if loop_id in getattr(svc, "_ledger_backoff_paid", ()) and loop_id not in firing:
+        return True
     per_loop = counts.setdefault(loop_id, {})
     recent = [t for t in per_loop.get(item_id, ()) if now - t < _ITEM_WINDOW_SECS]
     capped: "set[tuple[str, str]]" = getattr(svc, "_pull_forward_capped", set())

@@ -111,8 +111,9 @@ async def test_a_first_chat_s_copy_started_for_the_lists_ends_once_idle_and_reco
     assert replies[1]["result"] == _TOOLS
     assert replies[3]["error"]["code"] == -32601
     assert copy.running
-    assert http_per_chat.stop_idle_copies(time.monotonic()) == 0
-    assert http_per_chat.stop_idle_copies(_after_idle()) == 1
+    last = copy.last_activity
+    assert http_per_chat.stop_idle_copies(last) == 0
+    assert http_per_chat.stop_idle_copies(last + kas_mcp_lazy.SESSION_IDLE_SECS) == 1
     assert not copy.running
     assert per_chat_record.recorded_list("rkpuppeteer", "tools/list", {}) == _TOOLS
     assert per_chat_record.recorded_list("rkpuppeteer", "resources/list", {}) == _RESOURCES
@@ -249,3 +250,33 @@ async def test_a_copy_that_outlived_its_first_grant_restarts_on_a_live_one(
     await second.request(_req(0, "initialize", _INIT))
     await second.request(_req(9, "tools/call", {"name": "navigate", "arguments": {}}))
     assert made == ["first", "sub-agent"]
+
+
+@pytest.mark.asyncio
+async def test_a_copy_still_asking_its_lists_again_is_not_idle(record_dir: Path) -> None:
+    copy = _copy("chatA", [])
+    await _session_start(copy)
+    release = asyncio.Event()
+    copy._late = asyncio.ensure_future(release.wait())
+    assert http_per_chat.stop_idle_copies(_after_idle()) == 0
+    release.set()
+    await finished(copy._late, "the recheck")
+    assert http_per_chat.stop_idle_copies(_after_idle()) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_empty_list_of_a_server_with_no_tools_is_asked_again(
+    record_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No call would ever start its copy, so the record would say empty for good."""
+    monkeypatch.setitem(_INIT_RESULT, "capabilities", {"resources": {}})
+    copy = _copy("chatA", [])
+    await _session_start(copy)
+    http_per_chat.stop_idle_copies(_after_idle())
+    monkeypatch.setitem(_RESOURCES, "resources", [{"uri": "file:///new", "name": "new"}])
+    log: list[Any] = []
+    session = http_per_chat.PerChatSession(_copy("chatB", log), lambda sid: None)
+    await session.request(_req(0, "initialize", _INIT))
+    assert log == []
+    reply = await session.request(_req(1, "resources/list", {}))
+    assert "open" in log and reply["result"]["resources"][0]["name"] == "new"

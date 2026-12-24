@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -34,6 +35,7 @@ class _Backend:
         self.ready_ok = True
         self.replayed_listen = False
         self.stopping = False
+        self.stopped = threading.Event()
         self.slot: int | None = None
         self.marked: list[bool] = []
 
@@ -142,7 +144,7 @@ def test_the_kept_answers_stay_under_the_byte_cap_together():
     for page in range(5):
         _answer(server, {"cursor": page}, {"tools": "x" * (lazy.MAX_ANSWER_BYTES // 2)})
     assert len(server.lists) == 3
-    assert lazy._json_size(server.lists) <= lazy.MAX_RECORD_BYTES
+    assert len(json.dumps(server.lists, separators=(",", ":"))) <= lazy.MAX_RECORD_BYTES
 
 
 def test_a_kept_answer_that_grows_past_its_cap_is_dropped_and_announced(tmp_path):
@@ -197,6 +199,7 @@ class _Stubborn:
     def __init__(self) -> None:
         self.signals: list[str] = []
         self.stops = 0
+        self.stopped = threading.Event()
         self.proc = SimpleNamespace(wait=self._wait)
 
     @staticmethod
@@ -296,12 +299,13 @@ async def test_an_ask_tries_a_silent_launcher_once(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(os.name == "nt", reason="the launcher listens on AF_UNIX")
-async def test_a_dead_launchers_socket_is_removed_and_told_apart(tmp_path):
+async def test_a_dead_launchers_socket_is_removed_and_told_apart(tmp_path, monkeypatch):
     import socket
 
     from kiro_crew.acp import kas_mcp_list_ask as ask
 
-    path = tmp_path / "k.1"
+    monkeypatch.chdir(tmp_path)  # a short socket path, however deep the folder is
+    path = Path("k.1")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.bind(str(path))
     assert await ask._ask_one(path) is None and not path.exists()
@@ -328,6 +332,7 @@ def test_a_server_that_crashed_has_its_group_ended_before_the_launcher_goes(monk
     backend: Any = SimpleNamespace(
         proc=SimpleNamespace(stdout=io.BytesIO(b""), wait=lambda: 7),
         stopping=False,
+        stopped=threading.Event(),
         ready=SimpleNamespace(set=lambda: None),
         release_slot=lambda: None,
         stop=lambda: order.append("group ended"),
@@ -469,14 +474,15 @@ def test_held_lines_are_bounded_in_bytes_and_one_longer_line_is_taken_alone():
 def test_a_line_there_is_no_room_for_is_refused_and_a_reply_behind_it_passes(monkeypatch):
     """The relay is stuck in the first line, as in a handshake that waits for the reply."""
     server, out = _server(None)
-    released = threading.Event()
+    entered, released = threading.Event(), threading.Event()
     replies: list[bytes] = []
 
     def _from_client(line: bytes) -> None:
-        if lazy._is_reply(line):
+        if "method" not in lazy._parsed(line):
             replies.append(line)
             released.set()
         else:
+            entered.set()
             released.wait(FALLBACK_TIMEOUT_SECS)
 
     monkeypatch.setattr(server, "from_client", _from_client)
@@ -484,7 +490,14 @@ def test_a_line_there_is_no_room_for_is_refused_and_a_reply_behind_it_passes(mon
     calls = [b'{"id":%d,"method":"tools/call"}\n' % n for n in range(9)]
     note = b'{"method":"notifications/progress"}\n'
     reply = b'{"id":"s1","result":{}}\n'
-    server.run(io.BytesIO(b"".join([*calls, note, reply])))
+
+    def _stdin():
+        yield calls[0]
+        # Off the queue and held, so the queue the rest meets only fills.
+        assert entered.wait(FALLBACK_TIMEOUT_SECS), "the relay never took the first call"
+        yield from (*calls[1:], note, reply, b"")
+
+    server.run(SimpleNamespace(readline=_stdin().__next__))
     assert replies == [reply]
     refused = _errors(out)
     assert refused and refused == list(range(9 - len(refused), 9))

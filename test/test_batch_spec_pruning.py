@@ -29,6 +29,7 @@ from kiro_crew import shutdown_event
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.testing.wait import finished
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -45,7 +46,7 @@ def _close(item_id: str) -> None:
     wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
 
 
-def _retry_unbound(gateway: _Gateway) -> dict:
+def _retry_unbound(gateway: _Gateway, status: int = 200) -> dict:
     """``work_dispatch retry_unbound=true`` through the route, as the conductor."""
     app = web.Application()
     app["state"] = gateway.state
@@ -63,7 +64,7 @@ def _retry_unbound(gateway: _Gateway) -> dict:
         return resp
 
     resp = asyncio.run(run())
-    assert resp.status == 200, resp.text
+    assert resp.status == status, resp.text
     return json.loads(resp.text)
 
 
@@ -94,6 +95,71 @@ def test_retry_unbound_removes_a_finished_batch_too(monkeypatch):
         _close(item_id)
     assert _retry_unbound(gateway)["retried"] == 1
     assert [_items_of(path) for path in _files()] == [set(second)]
+
+
+@pytest.mark.parametrize("how", ["being recorded", "undone in part"])
+def test_a_close_that_may_be_undone_removes_no_batch(monkeypatch, how):
+    """A close stands once its record landed: one still on its way holds the board's lock,
+    and one that could not be put back marks the board dirty."""
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
+
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch(gateway, 1)
+    path = wl.item_path(CONDUCTOR, ids[0])
+    before = path.read_bytes()
+
+    async def main() -> tuple[int, int]:
+        if how != "being recorded":
+            _close(ids[0])
+            wl.mark_cache_dirty(CONDUCTOR, "an unrecorded write could not be undone")
+            return await fabric.retry_unbound_as(gateway.state, CONDUCTOR, None, "x", dry_run=True)
+        waits, board_lock = asyncio.Event(), routes._board_lock
+
+        def lock(slot):
+            waits.set()
+            return board_lock(slot)
+
+        async with board_lock(CONDUCTOR):
+            _close(ids[0])
+            monkeypatch.setattr(routes, "_board_lock", lock)
+            asked = asyncio.ensure_future(
+                fabric.retry_unbound_as(gateway.state, CONDUCTOR, None, "x", dry_run=True)
+            )
+            waiting = asyncio.ensure_future(waits.wait())
+            await asyncio.wait({asked, waiting}, return_when=asyncio.FIRST_COMPLETED)
+            waiting.cancel()
+            path.write_bytes(before)
+        return await finished(asked, "the retry")
+
+    asyncio.run(main())
+    assert len(_files()) == 1
+
+
+def test_a_retry_on_a_dirty_board_is_refused_and_starts_nothing(monkeypatch):
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch(gateway, 1)
+    wl.mark_cache_dirty(CONDUCTOR, "an unrecorded write could not be undone")
+    assert _restart(gateway) == 0
+    assert _retry_unbound(gateway, status=409)["code"] == wl.CODE_CACHE_DIRTY
+    assert batch.start_counts(wl.conductor_dir(CONDUCTOR)) == {}
+    assert batch.queued_item_ids(CONDUCTOR) == frozenset() and ids
+
+
+def test_a_restart_does_not_redo_what_a_deleted_worker_reported(monkeypatch):
+    gateway = _Gateway(monkeypatch)
+    (item_id,) = _dispatch(gateway, 1)
+    assert _restart(gateway) == 1
+    worker = wl.read_work_item(CONDUCTOR, item_id).worker_session_key
+    wl.apply_worker_report(CONDUCTOR, item_id, status="done", summary="shipped", pr=1)
+    wl.apply_local_release(CONDUCTOR, item_id, worker_session_key=worker)
+    assert _restart(gateway) == 0
+    assert _retry_unbound(gateway)["retried"] == 1  # the conductor asks for it
+
+
+def test_a_retry_that_queues_nothing_keeps_no_entry_for_its_conductor(monkeypatch):
+    starts = batch._Starts()
+    starts.add(CONDUCTOR, [])
+    assert starts._queued == {}
 
 
 def test_a_batch_with_one_open_item_is_kept_queued_or_not(monkeypatch):
@@ -227,4 +293,7 @@ def test_a_batch_file_that_cannot_be_read_is_still_logged(tmp_path, caplog):
         assert set(batch.stored_specs(board)) == {"it_0000beef"}
     # The template, not the formatted text: the path that follows is a drive path
     # on Windows, so no separator would cut it the same way on every host.
-    assert [r.msg for r in caplog.records] == ["batch dispatch: unreadable batch file %s"] * 2
+    said = [r for r in caplog.records if r.name == batch.__name__]
+    said = [r for r in said if Path(str(r.args[0])).parent == directory]
+    assert [r.msg for r in said] == ["batch dispatch: unreadable batch file %s"] * 2
+    assert {Path(str(r.args[0])).name for r in said} == {"b_0.json", "b_1.json"}

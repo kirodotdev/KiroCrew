@@ -9,6 +9,7 @@ so the caller hands in the daemon's running facade.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -82,15 +83,21 @@ def virtual_conn(
 def granted_for(conn: Any, pid: int) -> bool:
     """Whether *conn* is an HTTP session's whose grant named *pid* as its engine.
 
-    :func:`virtual_conn` indexes one under that process alone, a stub under its whole
-    parent chain. Such a session is a tenant of the engine from its grant on, before a
+    :func:`virtual_conn` attests that one process, a stub its whole parent chain. Such a session is a tenant of the engine from its grant on, before a
     claim binds its token, so a co-tenant's abort leaves its calls running.
     """
-    return list(conn.ancestor_pids) == [pid]
+    return tuple(conn.attested_pids or ()) == (pid,)
 
 
 #: Server requests one backend may have on record (:func:`note_ask`), the oldest first out.
 _ASKS_KEPT = 1024
+
+
+def _ask_key(request_id: Any) -> str:
+    """The key of a server's own request id; the server chooses its length, so a long
+    one is kept as its digest."""
+    text = json.dumps(request_id, sort_keys=True)
+    return text if len(text) <= 64 else hashlib.sha256(text.encode()).hexdigest()
 
 
 def note_ask(backend: Any, request_id: Any, stub_uuid: str) -> None:
@@ -98,10 +105,17 @@ def note_ask(backend: Any, request_id: Any, stub_uuid: str) -> None:
     asks = getattr(backend, "_asked_stubs", None)
     if asks is None:
         asks = backend._asked_stubs = {}
-    asks.pop(key := json.dumps(request_id, sort_keys=True), None)
+    asks.pop(key := _ask_key(request_id), None)
     asks[key] = stub_uuid
     while len(asks) > _ASKS_KEPT:
         del asks[next(iter(asks))]
+
+
+def note_answered(backend: Any, request_id: Any) -> None:
+    """The client answered *backend*'s own request *request_id*: no cancel can follow."""
+    asks = getattr(backend, "_asked_stubs", None)
+    if asks:
+        asks.pop(_ask_key(request_id), None)
 
 
 def asked_stub(backend: Any, msg: dict[str, Any]) -> Any:
@@ -114,7 +128,7 @@ def asked_stub(backend: Any, msg: dict[str, Any]) -> Any:
     if msg.get("method") != "notifications/cancelled" or not isinstance(params, dict):
         return None
     asks = getattr(backend, "_asked_stubs", None) or {}
-    return asks.pop(json.dumps(params.get("requestId"), sort_keys=True), None)
+    return asks.pop(_ask_key(params.get("requestId")), None)
 
 
 async def free_start_place(pool: Any, old: Any, stub_uuid: str) -> None:

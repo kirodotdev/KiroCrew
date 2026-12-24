@@ -53,6 +53,7 @@ CLOSE_AFTER_SECS = 120.0
 _STATE_ATTR = "_tab_close_state"
 #: The stub a close is made for: no connection's, so its answer goes nowhere.
 _CLOSING_STUB = "__tab_close__"
+_UNTOLD_KEPT = 256
 CLOSED_NOTE = (
     "Note from Kiro Crew: this chat had no connection to this browser for over "
     f"{CLOSE_AFTER_SECS / 60:.0f} minutes, so the browser tabs it had opened were closed. "
@@ -155,8 +156,9 @@ class _TabClosing:
     own_browser: bool = False
     opened: dict[str, int] = field(default_factory=dict)
     timers: dict[str, asyncio.TimerHandle] = field(default_factory=dict)
-    #: Chats whose tabs were closed while they were away and who have not been told.
-    untold: set[str] = field(default_factory=set)
+    #: Chats whose tabs were closed while they were away and who have not been told, the
+    #: oldest first; past :data:`_UNTOLD_KEPT` it goes, and that chat only misses the note.
+    untold: dict[str, None] = field(default_factory=dict)
 
 
 def _closing(self: Backend) -> _TabClosing:
@@ -210,7 +212,10 @@ def called(self: Backend, pending: _PendingRequest, msg: dict[str, Any]) -> None
     if action == "new" and len(_tabs_in(msg, ctx)) == count + 1:
         held.opened[key] = count + 1
     elif action == "close" and count:
-        held.opened[key] = count - 1
+        if count == 1:
+            del held.opened[key]
+        else:
+            held.opened[key] = count - 1
 
 
 def _attached(self: Backend, session_key: str) -> bool:
@@ -263,7 +268,9 @@ async def close_departed(
         after = await tab_call({"action": "close"})
         mine = now[:-1]
         held.opened[key] = len(mine)
-        held.untold.add(key)
+        held.untold[key] = None
+        if len(held.untold) > _UNTOLD_KEPT:
+            del held.untold[next(iter(held.untold))]
         await _back_to_its_tab(self, after, tab_call)
     if not mine:
         held.opened.pop(key, None)
@@ -275,7 +282,7 @@ def closed(self: Backend, pending: _PendingRequest) -> None:
     """The chat closed all its tabs with its own call."""
     held = _closing(self)
     held.opened.pop(pending.session_key, None)
-    held.untold.discard(pending.session_key)
+    held.untold.pop(pending.session_key, None)
 
 
 def tell_closed(self: Backend, pending: _PendingRequest, msg: dict[str, Any]) -> dict[str, Any]:
@@ -287,7 +294,7 @@ def tell_closed(self: Backend, pending: _PendingRequest, msg: dict[str, Any]) ->
     content = result.get("content")
     if not isinstance(content, list):
         return msg
-    untold.discard(pending.session_key)
+    del untold[pending.session_key]
     told = [*content, {"type": "text", "text": CLOSED_NOTE}]
     return {**msg, "result": {**result, "content": told}}
 

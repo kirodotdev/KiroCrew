@@ -31,6 +31,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
 )
 from kiro_crew.agent_sdk import chat_runtime_sharing
+from kiro_crew.testing.links import make_dir_link
 
 pytestmark = pytest.mark.asyncio
 
@@ -113,6 +114,25 @@ class TestOn:
         inside = _shell_scratch(meta, engine.cwd)
         assert _shell_scratch(meta, Path(engine.cwd.anchor)) == inside
 
+    async def test_every_windows_drive_and_share_is_named(self, monkeypatch) -> None:
+        """A command may run on a drive that neither the project nor the gateway is on."""
+        monkeypatch.setattr(scratch.platform_compat, "IS_WINDOWS", True)
+        roots = scratch._roots(r"\\host\share\project")
+        assert {"C:\\", "D:\\", "Z:\\", "\\\\host\\share\\"} <= roots
+        assert "" not in scratch._roots("")
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows keeps a directory in use")
+    async def test_a_gateway_whose_own_directory_is_gone_still_starts_chats(
+        self, engine, monkeypatch
+    ) -> None:
+        def gone() -> str:
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory")
+
+        monkeypatch.setattr(os, "getcwd", gone)
+        params = {"cwd": str(engine.cwd)}
+        sent = await scratch.with_session_scratch(engine.rt, params, CHAT_A)
+        assert set(sent["_meta"]["kiro"]["shellEnvironment"]) == {"/"}
+
     async def test_a_load_names_the_folder_the_chat_had(self, engine) -> None:
         first = _shell_scratch(await _kiro_meta(engine, CHAT_A), engine.cwd)
         (first / "run.log").write_text("kept")
@@ -169,11 +189,10 @@ class TestOn:
         assert await scratch.with_session_scratch(engine.rt, params, CHAT_A) is params
         assert not list(engine.window.glob("chat-*"))
 
-    @pytest.mark.skipif(os.name == "nt", reason="needs a symlink")
     async def test_a_link_planted_at_the_name_is_not_used(self, engine, tmp_path) -> None:
         outside = tmp_path / "outside"
         outside.mkdir()
-        scratch._folder(engine.window, CHAT_A).symlink_to(outside)
+        make_dir_link(scratch._folder(engine.window, CHAT_A), outside)
         meta = await _kiro_meta(engine, CHAT_A)
         assert _shell_scratch(meta, engine.cwd) == engine.window
 

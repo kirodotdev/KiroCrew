@@ -249,10 +249,12 @@ def _backend_refusal(backend: str, unknown_ready: bool = True, pin: str = "") ->
             # Shared Crew's hard mode places every chat alone, on main's limits.
             return "shared_crew_hard_limits"
         ready = last_kas_ready(pin)
+        # A cap of one session per process switches sharing off by its number.
+        one_each = getattr(cfg.agent, "chat_runtime_sharing_max_sessions", 0) == 1
         return chat_sharing_ineligible_reason(
             session_key=_DEFAULT_WORKER_KEY,
             memory_mode="persistent",
-            sharing_enabled=chat_runtime_sharing_enabled(cfg),
+            sharing_enabled=chat_runtime_sharing_enabled(cfg) and not one_each,
             backend=backend,
             member_context=False,
             kas_engine_ready=unknown_ready if ready is None else ready,

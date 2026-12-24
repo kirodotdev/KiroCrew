@@ -56,7 +56,7 @@ def test_reports_and_briefs_go_through_while_four_conductors_reads_are_held(
         if path.startswith("/api/work-ledger?"):
             # A conductor's board read the gateway has not answered yet.
             held.release()
-            assert release.wait(30), "release was never set"
+            assert release.wait(FALLBACK_TIMEOUT_SECS), "release was never set"
             return {"summary": True, "items": [], "needs_you": [], "counts": {}}
         return {"brief": {"item_id": "it_00000001", "title": "t"}}
 
@@ -195,7 +195,7 @@ def test_dashboard_calls_go_through_while_four_conductors_batch_dispatch(
     def fake_post(path: str, body: Any = None, **kw: Any) -> dict:
         if path == "/api/work-ledger/dispatch":
             held.release()
-            assert release.wait(30), "release was never set"
+            assert release.wait(FALLBACK_TIMEOUT_SECS), "release was never set"
             return {"created": 1000, "batch_id": "b_1", "starting": 1000}
         return {"started": True, "target": "chat-5"}
 
@@ -249,13 +249,27 @@ def test_dashboard_calls_go_through_while_four_conductors_batch_dispatch(
 def test_a_short_call_waits_only_when_every_pool_thread_holds_a_long_one(monkeypatch):
     """Past ``OFFLOAD_STEP_WORKERS`` long calls at once, a short call waits for the
     first of them to end, and nothing is answered busy."""
+    from kiro_crew import mcp_shared_dispatch_fabric
+
     release = threading.Event()
     held = threading.Semaphore(0)
+    pools: list[Any] = []
+
+    class _Counted(mcp_shared_dispatch_fabric.RankedStepPool):
+        submitted = 0
+
+        def submit(self, *args: Any, **kwargs: Any) -> Any:
+            future = super().submit(*args, **kwargs)
+            pools[:] = [self]
+            self.submitted += 1  # on the dispatch loop's one thread
+            return future
+
+    monkeypatch.setattr(mcp_shared_dispatch_fabric, "RankedStepPool", _Counted)
 
     def call_tool(name: str, args: dict) -> str:
         if name == "slow":
             held.release()
-            assert release.wait(30), "release was never set"
+            assert release.wait(FALLBACK_TIMEOUT_SECS), "release was never set"
         return f"done:{name}"
 
     harness = _LoopHarness(monkeypatch, call_tool, loop_kwargs={"offload_calls": True})
@@ -267,9 +281,11 @@ def test_a_short_call_waits_only_when_every_pool_thread_holds_a_long_one(monkeyp
         for _ in range(OFFLOAD_STEP_WORKERS):
             assert held.acquire(timeout=FALLBACK_TIMEOUT_SECS)
         harness.send(_call(1, "fast", "dashboard:chat-9-p", {}))
-        assert not held.acquire(
-            timeout=0.3
-        ), "more long calls ran than pool threads"  # flake-ok: a negative wait; a slow host only makes it pass
+        # Every call is in the pool, and each of its threads holds a long one: the four
+        # long calls left over and the short one can only wait.
+        harness.wait_for(lambda: pools[0].submitted == OFFLOAD_STEP_WORKERS + 5)
+        assert len(pools[0]._threads) == OFFLOAD_STEP_WORKERS
+        assert not held.acquire(blocking=False), "more long calls ran than pool threads"
         assert not any(r[0] == 1 for r in harness.responses)
     finally:
         release.set()
@@ -330,6 +346,51 @@ def test_a_call_waiting_for_a_pool_thread_stays_in_the_inflight_report():
     stub.assert_not_called()
 
 
+def test_a_call_behind_a_cancelled_stuck_call_leaves_the_inflight_report(monkeypatch):
+    """The gateway drops a cancelled request from its table, so a call stuck after its
+    cancel recycles the backend only through the calls it holds back: they are named until
+    it is past the stuck bound, and age from then on. Another session's call is named."""
+    from kiro_crew import mcp_shared, mcp_shared_calls
+    from kiro_crew.mcp_caller import INFLIGHT_CAPABILITY_KEY, INFLIGHT_NOTIFICATION
+
+    release, started = threading.Event(), threading.Semaphore(0)
+    reports: list[list[Any]] = []
+
+    def hold(name: str, args: dict) -> str:
+        started.release()
+        assert release.wait(FALLBACK_TIMEOUT_SECS), "release was never set"
+        return name
+
+    def note(method: str, params: Any) -> None:
+        if method == INFLIGHT_NOTIFICATION:
+            reports.append(params["requestIds"])
+
+    monkeypatch.setattr(mcp_shared, "INFLIGHT_REPORT_SECS", 0.0)
+    monkeypatch.setattr(mcp_shared, "notify", note)
+    harness = _LoopHarness(
+        monkeypatch, hold, loop_kwargs={"offload_calls": True, "reports_inflight": True}
+    )
+    try:
+        hello = _initialize(0)
+        hello["params"] = {"capabilities": {"experimental": {INFLIGHT_CAPABILITY_KEY: {}}}}
+        harness.send(hello)
+        harness.send(_call(1, "stuck", "dashboard:chat-1-w", {}))
+        assert started.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+        harness.send(_call(2, "behind", "dashboard:chat-1-w", {}))
+        assert harness.wait_for(lambda: reports and set(reports[-1]) == {1, 2})
+        cancel = {"method": "notifications/cancelled", "params": {"requestId": 1}}
+        harness.send({"jsonrpc": "2.0", **cancel})
+        harness.send(_call(3, "other", "dashboard:chat-2-o", {}))
+        assert started.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+        assert harness.wait_for(lambda: set(reports[-1]) == {1, 2, 3}), "not stuck yet"
+        entries_stuck = lambda self, now: self.req_id != 1  # noqa: E731
+        monkeypatch.setattr(mcp_shared_calls._DeferredEntry, "progressing", entries_stuck)
+        assert harness.wait_for(lambda: reports[-1] == [3]), reports[-1]
+    finally:
+        release.set()
+    harness.close()
+
+
 @pytest.mark.parametrize("tool", ["work_report", "work_brief", "work_ledger_read"])
 def test_each_ledger_route_waits_past_the_old_ten_second_read(monkeypatch, tool):
     """A route waits its turn on the board lock; a 10 s read answered "timed out"."""
@@ -361,17 +422,24 @@ def test_a_persons_and_a_conductors_queued_step_go_before_workers():
     from kiro_crew.mcp_shared_calls_fabric import RankedStepPool
 
     pool = RankedStepPool(1, "t-prio")
-    gate = threading.Event()
+    parked, gate = threading.Event(), threading.Event()
     ran: list[str] = []
+
+    def park() -> None:
+        parked.set()
+        assert gate.wait(FALLBACK_TIMEOUT_SECS), "the gate was never opened"
+
     try:
-        pool.submit(gate.wait, 10)
-        futures = [pool.submit(ran.append, f"w{i}", rank=2) for i in range(3)]
+        futures = [pool.submit(park)]
+        assert parked.wait(FALLBACK_TIMEOUT_SECS), "the pool's thread never took the gate"
+        futures += [pool.submit(ran.append, f"w{i}", rank=2) for i in range(3)]
         futures.append(pool.submit(ran.append, "c", rank=1))
         futures.append(pool.submit(ran.append, "p", rank=0))
         gate.set()
         for fut in futures:
             fut.result(timeout=FALLBACK_TIMEOUT_SECS)
     finally:
+        gate.set()
         pool.shutdown()
     assert ran == ["p", "c", "w0", "w1", "w2"]
 
@@ -401,7 +469,7 @@ def test_two_calls_of_one_session_take_effect_in_the_order_it_sent_them(monkeypa
     def call_tool(name: str, args: dict) -> str:
         if name == "first":
             started.release()
-            assert release.wait(30), "release was never set"
+            assert release.wait(FALLBACK_TIMEOUT_SECS), "release was never set"
         effects.append(f"{args['who']}:{name}")
         return name
 
@@ -454,3 +522,45 @@ def test_many_sessions_writing_at_once_lose_no_write_and_meet_no_busy(monkeypatc
     assert all(r[2] is None for r in harness.responses)
     assert all(_text(r[1]) == "ok" for r in harness.responses if r[0] != 0)
     assert len(writes) == 120 and all(v == [0, 1, 2, 3, 4] for v in writes.values())
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_a_call_waiting_for_a_pool_of_stuck_threads_is_aged(cancelled):
+    """Nothing frees a thread, so the wait is no progress; one free thread makes it one."""
+    import concurrent.futures
+    import time
+
+    from kiro_crew.mcp_shared_calls import DEFERRED_STEP_STUCK_SECS, _DeferredEntry
+    from kiro_crew.mcp_shared_dispatch_fabric import LoopFabric
+
+    now = time.monotonic()
+    table: dict[str, Any] = {}
+    for n in range(4):
+        ctx = CallerContext(session_key=f"dashboard:chat-{n}", from_gateway=True)
+        made = table[str(n)] = _DeferredEntry(n, "slow", ctx, "", OnStepPool(lambda: "done"))
+        if n < 2:  # each holds a thread of the two past the bound
+            made.stepping, made.cancelled = concurrent.futures.Future(), cancelled
+            made.step_started = now - DEFERRED_STEP_STUCK_SECS - 1
+    table["2"].stepping = concurrent.futures.Future()  # queued; the last is not submitted yet
+    table["2"].step_queued = now - DEFERRED_STEP_STUCK_SECS - 1
+    options: dict[str, Any] = {"pending_wait_max_secs": None, "offload_calls": True}
+    fabric = LoopFabric("kirocrew-core", step_workers=2, deferred=table, **options)
+
+    def service() -> list[Any]:
+        fabric.service_deferred(
+            deferred=table,
+            cancelled_ids=set(),
+            harvest=lambda key, entry: None,
+            run_step=lambda entry: None,
+            wake=lambda *_a: None,
+            abandon_or_refuse=lambda *_a: None,
+            refuse_pool_start=lambda *_a: None,
+        )
+        return fabric.progressing_ids(time.monotonic())
+
+    try:
+        assert 2 not in service()
+        table.pop("1")
+        assert 2 in service()
+    finally:
+        fabric.shutdown()

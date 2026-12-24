@@ -453,9 +453,12 @@ def test_the_writes_get_a_busy_probe_only_with_the_fabric_on(monkeypatch, on):
     window is a stall at the window, not after the 120 s busy bound."""
     import sys
 
+    from kiro_crew import acp
     from kiro_crew.acp import runtime_wire
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", on)
+    # Both names of the module, so teardown leaves the worker one copy of it.
+    monkeypatch.delattr(acp, "fabric_runtime_wire", raising=False)
     monkeypatch.delitem(sys.modules, "kiro_crew.acp.fabric_runtime_wire", raising=False)
     probe = runtime_wire._busy_probe(_runtime())
     if on == "1":

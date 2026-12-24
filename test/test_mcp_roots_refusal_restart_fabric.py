@@ -60,7 +60,7 @@ for line in sys.stdin:
         asked_by = i
         send({"id": "roots-1", "method": "roots/list"})
     elif method == "tools/call":
-        with open(sys.argv[1], "a", encoding="utf-8") as log:
+        with open(os.path.join(sys.argv[1], str(os.getpid())), "a", encoding="utf-8") as log:
             log.write(m["params"]["arguments"]["who"] + "\\n")
         send({"id": i, "result": {"content": [{"type": "text", "text": str(os.getpid())}]}})
     elif i == "roots-1":
@@ -96,7 +96,8 @@ async def test_a_call_across_the_restart_that_withdraws_a_refused_server_is_serv
 ) -> None:
     monkeypatch.setenv("KIROCREW_MCP_LOG", "debug")
     sock = Path(short_sock_dir) / "gw.sock"
-    calls = tmp_path / "calls.txt"
+    calls = tmp_path / "calls"  # a file for each backend: two may log at once
+    calls.mkdir()
     script = tmp_path / "server.py"
     script.write_text(_SERVER, encoding="utf-8")
     agents, overlays, work_dir, home = (tmp_path / n for n in ("agents", "overlays", "wd", "home"))
@@ -162,7 +163,9 @@ async def test_a_call_across_the_restart_that_withdraws_a_refused_server_is_serv
         stop, daemon = await _start_daemon(sock, gw.env_target_resolver)
         replies = [await _read_reply_id(stub, 4) for stub in stubs]
 
-        served = calls.read_text(encoding="utf-8").split()[2:]
+        logged = [who for log in calls.iterdir() for who in log.read_text("utf-8").split()]
+        assert logged.count("before") == 2
+        served = [who for who in logged if who != "before"]
         if fabric:
             assert len({_text(r) for r in replies}) == 2, "each chat has a backend of its own"
             assert sorted(served) == ["a", "b"], "each call ran once"

@@ -30,8 +30,10 @@ from mcp_http_front_helpers import (  # noqa: F401
     grant_frame,
     hold,
     needs_listener_handoff,
+    next_message,
     registers_name_only,
     release,
+    rpc_answer,
     start_front,
 )
 
@@ -157,7 +159,7 @@ async def _post(element: dict[str, Any], msg: dict[str, Any], sid: str = "", **k
     headers.update(kw.pop("headers", {}))
     async with aiohttp.ClientSession() as http:
         async with http.post(element["url"], json=msg, headers=headers) as resp:
-            body = await resp.json() if resp.status == 200 else None
+            body = await rpc_answer(resp) if resp.status == 200 else None
             return resp.status, body, resp.headers.get("Mcp-Session-Id", "")
 
 
@@ -454,10 +456,8 @@ async def test_a_tool_list_change_reaches_each_chat_on_its_event_stream(front):
             ) as events:  # flake-ok: bounds the event stream read
                 async with http.post(element["url"], json=_call(2, "change"), headers=headers):
                     pass
-                line = await finished(events.content.readline(), "a line")
-                while not line.startswith(b"data:"):
-                    line = await finished(events.content.readline(), "a line")
-                assert json.loads(line[5:])["method"] == "notifications/tools/list_changed"
+                changed = await next_message(events, "the list change")
+                assert changed["method"] == "notifications/tools/list_changed"
 
 
 @pytest.mark.asyncio
@@ -482,6 +482,7 @@ async def test_a_held_user_server_call_keeps_its_stream_and_gets_its_answer(fron
             keepalives = 0
             while keepalives < 3:
                 line = await finished(resp.content.readline(), "a line")
+                assert line, "the held call's stream ended"
                 keepalives += line.startswith(b": keepalive")
             _RELEASE.set()
             body = await finished(resp.read(), "the body")
@@ -685,17 +686,14 @@ async def test_a_server_to_client_request_reaches_the_chat_and_its_reply_reaches
                 url, headers=headers, timeout=_WAIT
             ) as events:  # flake-ok: bounds the event stream read
                 call = asyncio.ensure_future(http.post(url, json=_call(2), headers=headers))
-                line = await finished(events.content.readline(), "a line")
-                while not line.startswith(b"data:"):
-                    line = await finished(events.content.readline(), "a line")
-                request = json.loads(line[5:])
+                request = await next_message(events, "the server's question")
                 assert request["method"] == "elicitation/create"
                 reply = {"jsonrpc": "2.0", "id": request["id"], "result": {"action": "accept"}}
                 async with http.post(url, json=reply, headers=headers) as resp:
                     assert resp.status == 202
                 resp = await finished(call, "the call's response")
                 async with resp:
-                    body = await resp.json()
+                    body = await rpc_answer(resp)
         assert body["result"]["reply"] == dict(reply, id="srv-1")  # under its own id
     finally:
         await http_front.stop()

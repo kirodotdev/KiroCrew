@@ -24,8 +24,9 @@ import pytest
 from test_acp_liveness import FakeProc, _needs_tick_rate
 from test_acp_liveness_darwin import FakeBackend
 
+from conftest import requires_symlinks
 from kiro_crew import platform_compat
-from kiro_crew.acp import session_handle
+from kiro_crew.acp import liveness, liveness_proc, session_handle
 from kiro_crew.acp.fabric_liveness import DispatchLoopOracle
 from kiro_crew.acp.liveness import VERDICT_UNKNOWN, VERDICT_WORKING, LivenessOracle, ToolCallState
 from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
@@ -67,9 +68,29 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
     return fake
 
 
+class _LinkProc(FakeProc):
+    """The fake tree, answering a blocked read's target as procfs does: the text it was
+    given. A real link reads back in the host's own path format."""
+
+    _read_link = staticmethod(liveness_proc.fd_target)
+
+    def __init__(self, root) -> None:
+        super().__init__(root)
+        self.targets: dict[tuple[int, int], str] = {}
+
+    def set_blocked_read(self, pid: int, fd: int, target: str) -> None:
+        super().set_blocked_read(pid, fd, target)
+        self.targets[pid, fd] = target
+
+    def fd_target(self, proc_root: str, pid: int, fd: int) -> str:
+        return self.targets.get((pid, fd)) or self._read_link(proc_root, pid, fd)
+
+
 @pytest.fixture
-def proc(tmp_path) -> FakeProc:
-    fake = FakeProc(tmp_path / "proc")
+def proc(tmp_path, monkeypatch: pytest.MonkeyPatch) -> FakeProc:
+    fake = _LinkProc(tmp_path / "proc")
+    for owner in (liveness, liveness_proc):
+        monkeypatch.setattr(owner, "fd_target", fake.fd_target)
     fake.add_pid(_RUNTIME, cmdline="kiro-cli acp", children=[])
     return fake
 
@@ -231,6 +252,7 @@ async def test_a_tracked_shell_child_is_asked_once_per_check_after_secs(clock, p
     assert len(turn.consults) == 10
 
 
+@requires_symlinks
 @pytest.mark.asyncio
 async def test_a_child_blocked_on_input_from_its_start_reads_stuck_on_the_second_wake(clock, proc):
     """The second consult is on the next wake, so STUCK_INPUT lands when it
@@ -247,6 +269,7 @@ async def test_a_child_blocked_on_input_from_its_start_reads_stuck_on_the_second
     assert turn.cancelled_at == _FIRST + _POLL
 
 
+@requires_symlinks
 @pytest.mark.asyncio
 async def test_a_child_that_moved_then_blocked_is_seen_within_55_s(clock, proc):
     """Worst case for the pace: the child moves just after a paced consult,
@@ -540,6 +563,7 @@ def _block_on_stdin_pipe(proc: FakeProc) -> None:
     proc.set_blocked_read(_CHILD, 0, "pipe:[777]")
 
 
+@requires_symlinks
 @pytest.mark.asyncio
 @pytest.mark.parametrize("period", [10, 20, 30, 45, 55])
 @pytest.mark.parametrize("block", [_block_on_tty, _block_on_stdin_pipe], ids=["tty", "stdin-pipe"])
@@ -566,6 +590,7 @@ async def test_a_reader_that_moves_now_and_then_reads_stuck_when_it_does_today(
     assert turn.cancelled_at == 75.0
 
 
+@requires_symlinks
 @pytest.mark.asyncio
 async def test_a_paced_child_that_starts_reading_a_tty_is_seen_within_55_s(clock, proc):
     """No reader, so paced; it starts reading a tty right after a paced
@@ -582,6 +607,7 @@ async def test_a_paced_child_that_starts_reading_a_tty_is_seen_within_55_s(clock
     assert turn.cancelled_at - (paced + _POLL) == _CHECK - _POLL
 
 
+@requires_symlinks
 @pytest.mark.asyncio
 async def test_a_reader_with_a_live_pipe_writer_stays_paced(clock, proc):
     """``producer | consumer``: the consumer reads its stdin pipe, but a live
@@ -612,6 +638,7 @@ async def test_a_busy_child_with_no_reader_stays_paced(clock, proc):
     assert turn.consults == _paced(600.0)
 
 
+@requires_symlinks
 @pytest.mark.asyncio
 async def test_a_wchan_with_trailing_whitespace_is_the_same_reader(clock, proc):
     """``/proc/<pid>/wchan`` is read stripped: ``n_tty_read`` followed by a
@@ -725,6 +752,7 @@ async def test_a_live_unmatched_macos_child_is_paced(clock, proc, tmp_path):
 _GRANDCHILD = _CHILD + 1
 
 
+@requires_symlinks
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("appears", "flat", "cancelled_at"),
@@ -765,6 +793,7 @@ async def test_stated_limit_a_reader_appearing_in_the_pace_then_a_busy_subtree(
 _LATE = 220
 
 
+@requires_symlinks
 @pytest.mark.asyncio
 async def test_a_tty_reader_that_appears_after_a_first_unmatched_reading_is_cancelled_on_time(
     clock, proc

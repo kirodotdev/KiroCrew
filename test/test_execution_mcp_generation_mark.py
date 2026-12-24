@@ -71,7 +71,7 @@ def _main_rewrites(monkeypatch, key: str = KEY) -> None:
 
 
 def _lost_lines(caplog) -> list[logging.LogRecord]:
-    return [r for r in caplog.records if _LOST in r.getMessage()]
+    return [r for r in caplog.records if r.name == ecf.__name__ and _LOST in r.getMessage()]
 
 
 @pytest.fixture

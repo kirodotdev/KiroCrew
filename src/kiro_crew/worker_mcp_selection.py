@@ -469,6 +469,8 @@ def session_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
         return None, False
     execution = _read_record(session_key)
     selection = selection_of(execution)
+    if selection != getattr(execution, "mcp_selection", None) and not _grant_stands(session_key):
+        selection = execution.mcp_selection
     from kiro_crew import crewmate_harness_notice, members
     from kiro_crew.messaging.link import canonical_key as ck
 
@@ -480,6 +482,25 @@ def session_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
     if selection is not None and (mounted or members.conducting_worker_session(session_key)):
         selection = tuple(sorted({*selection, *CONDUCTOR_KEPT_SERVERS}))
     return selection, selection is not None and bare_of(execution)
+
+
+def _grant_stands(session_key: str) -> bool:
+    """Whether the grant on *session_key*'s record still gives its servers. Blocking.
+
+    A sub-agent's (``spawn_continue``) lasts for its conversation. A worker's is for the
+    item it is bound to and ends with it, also when the names could not be taken off the
+    record then: an item that is closed, gone or cannot be read gives nothing.
+    """
+    if session_key.startswith("subagent:"):
+        return True
+    from kiro_crew import crewmate_harness_notice
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.dashboard.handlers.fabric_work_ledger_grant import holds_open_item
+
+    slots = getattr(crewmate_harness_notice.bound_state(), "_slots", None)
+    # A chat linked after its bind runs on another key than the one its item names.
+    named = [s.key for s in list((slots or {}).values()) if slot_history_key(s) == session_key]
+    return any(holds_open_item(key) for key in named or [session_key])
 
 
 def _read_record(session_key: str) -> Any:
@@ -549,12 +570,15 @@ def may_carry_selection(session_key: str) -> bool:
 def guard_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
     """:func:`session_scope` for the unresolved-ref guard, read where the array is composed.
 
-    ``(None, False)`` with the Runtime Fabric off, and no read at all then. Never raises:
-    on any error it is ``(None, False)``, so the guard judges the disk spec, and one line is
-    logged. Blocking.
+    ``(None, False)`` with the Runtime Fabric off, and no read at all then. Claude's strict
+    flag is read off it too, so a selection that cannot be read raises
+    :class:`SelectionUnreadable`, as the projection beside it does. On any other error it is
+    ``(None, False)``: the guard judges the disk spec, and one line is logged. Blocking.
     """
     try:
         return session_scope(session_key) if runtime_fabric_on() else (None, False)
+    except SelectionUnreadable:
+        raise
     except Exception:  # noqa: BLE001 - a diagnostic's input never fails a compose
         logger.warning("ref guard: the MCP selection of %r is unreadable", session_key)
         return None, False

@@ -1082,10 +1082,11 @@ def adaptive_summary_lines(state: dict | None = None) -> list[str]:
     )
     learned = state.get("learned_throttle_cap")
     if isinstance(learned, dict):
-        cap = learned.get("cap")
+        cap, age = learned.get("cap"), learned.get("last_throttle_age_secs")
+        seen = "no rate throttle seen" if age is None else f"last rate throttle {age:.0f}s ago"
         lines.append(
             "  Learned throttle cap: "
-            + ("none (no rate throttle seen)" if cap is None else f"{cap} agent turns")
+            + (f"none ({seen})" if cap is None else f"{cap} agent turns")
             + f"   agent turns in flight: {learned.get('agent_in_flight', 0)}"
             # Off the count, beside it: turns waiting in a tool call, and park
             # reports whose session held no slot (a key the budget does not hold).

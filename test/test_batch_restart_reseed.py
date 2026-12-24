@@ -302,7 +302,9 @@ def test_one_unreadable_orphan_does_not_stop_the_sweep(monkeypatch) -> None:
     monkeypatch.setattr(wr, "ORPHAN_GRACE_SECS", 0.0)
     told: list[str] = []
 
-    async def record(state, worker_key, conductor_key, item_id, summary, *, apply, operation):
+    async def record(
+        state, worker_key, conductor_key, item_id, summary, *, apply, operation, **_kw
+    ):
         if item_id == "it_00000001":
             raise OSError("its item events cannot be read")
         told.append(item_id)

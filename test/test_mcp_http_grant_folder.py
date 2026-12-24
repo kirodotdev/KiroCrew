@@ -21,7 +21,14 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import grant_frame, hold, registers_name_only, release, start_front
+from mcp_http_front_helpers import (
+    grant_frame,
+    hold,
+    registers_name_only,
+    release,
+    rpc_answer,
+    start_front,
+)
 
 from kiro_crew.acp import child_spawn_record, fabric_runtime_session_setup, runtime_session_setup
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
@@ -35,6 +42,7 @@ from kiro_crew.mcp_gateway import (
     http_session,
 )
 from kiro_crew.mcp_gateway import manager as manager_mod
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # The Runtime Fabric's own behaviour: it runs with the fabric on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -120,7 +128,7 @@ async def _call(port: int, element: dict[str, Any]) -> Any:
             "params": {"name": "git_status", "arguments": {"repo_path": "."}},
         }
         async with http.post(url, json=call, headers=auth) as resp:
-            return (await resp.json())["result"]
+            return (await rpc_answer(resp))["result"]
 
 
 @pytest.mark.asyncio
@@ -216,7 +224,7 @@ async def test_a_regrant_never_replaces_a_claims_folder_and_keeps_only_an_absolu
     assert folder_scope.session_folder(KEY) == folder
     http_front._GRANTS.clear()
     folder_scope.forget_session_folders()
-    assert http_front.apply_grant(_frame(folder), 4242, ME)["type"] == "http-refused"
+    assert http_front.apply_grant(_frame(folder), UNALLOCATABLE_PID, ME)["type"] == "http-refused"
     assert folder_scope.session_folder(KEY) == "", "only the owner's grant names a folder"
 
 

@@ -24,6 +24,7 @@ from kiro_crew import work_ledger
 from kiro_crew.acp import kas_mcp_lazy_sign_in as lazy
 from kiro_crew.acp import kas_mcp_lazy_sign_in_fabric as lazy_fabric
 from kiro_crew.acp import kas_mcp_open_calls_fabric as open_calls
+from kiro_crew.acp import kas_mcp_sign_in_line_fabric as line
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_KAS_MCP_STATUS, JsonRpcMessage
 from kiro_crew.agent_sdk import mcp_sign_in_fabric as engine
@@ -148,11 +149,36 @@ async def test_rf_row_32_waiters_for_the_server_just_signed_in_reconnect_without
         assert runtime.begin_mcp_sign_in(session_id, server) is True
     await resets.started()
 
+    _status(runtime, "s1", {"a": "connected"})
     sent = await resets.answer(0, success=True)
 
     assert sent[1:] == [("s2", "a", False)]
     sent = await resets.answer(1, success=True)
     assert sent[2:] == [("s3", "b", True)]
+    await resets.close()
+
+
+@pytest.mark.asyncio
+async def test_rf_row_32_a_waiter_reconnects_after_the_sign_in_that_ran_meanwhile(
+    runtime_fabric_on, monkeypatch
+):
+    """The person finished while another server's sign-in held the slot: the chat in line is
+    reconnected when that one ends, before the next sign-in, and is never signed in anew."""
+    monkeypatch.setattr(line, "_CONSENT_POLL_SECS", 0)
+    held = {"s1": "a", "s2": "a", "s3": "b", "s4": "c"}
+    runtime = _runtime(**{session_id: {name: "unsigned"} for session_id, name in held.items()})
+    resets = _Resets(runtime, monkeypatch)
+    for session_id, server in held.items():
+        assert runtime.begin_mcp_sign_in(session_id, server) is True
+    await resets.started()
+    assert (await resets.answer(0, success=True))[1:] == [("s3", "b", True)]
+
+    _status(runtime, "s1", {"a": "connected"})
+    assert (await resets.started())[2:] == [], "b's sign-in holds the slot"
+    assert runtime.mcp_sign_in_holds("s2", "a")
+
+    assert (await resets.answer(1, success=False))[2:] == [("s2", "a", False)]
+    assert (await resets.answer(2, success=True))[3:] == [("s4", "c", True)]
     await resets.close()
 
 
@@ -502,7 +528,7 @@ async def test_rf_row_32_a_sign_in_in_line_behind_no_open_chat_says_so(
     assert runtime.begin_mcp_sign_in("s2", "b") is True
 
     [row] = world.told("s2")
-    assert (row["notice"], row["server"], row["chat"]) == ("mcp_sign_in_queued", "b", "")
+    assert row == {"notice": "mcp_sign_in_queued", "server": "b", "chat": "", "other": ""}
     await resets.close()
 
 
@@ -702,3 +728,111 @@ def test_rf_row_32_a_card_whose_engine_closed_says_open_a_new_chat(monkeypatch, 
         meta = slot.messages[0]["meta"]
         assert (meta["failed"], meta["error"]) == (True, error)
         assert meta.get("new_chat", False) is new_chat
+
+
+@pytest.mark.asyncio
+async def test_a_conductors_pending_window_is_loaded_before_its_row(
+    runtime_fabric_on, monkeypatch, bound
+):
+    """A restored conductor's rows are still on disk: the read stays off the loop."""
+    from kiro_crew.dashboard import state as dashboard_state
+
+    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Plan", s2="Fix the parser")
+    loaded: list[tuple[str, int]] = []
+
+    async def load(slot: Any) -> None:
+        loaded.append((slot.key, len(slot.messages)))
+
+    monkeypatch.setattr(dashboard_state, "load_window_off_loop", load)
+    world.running("s2", 2)
+    await world.show("s2", "remote")
+
+    assert loaded == [("chat-s1", 0)] and world.told("s1") == [_worker_row("Fix the parser")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holder_app", ["", "other-app", "own-app"])
+async def test_an_apps_chat_is_not_told_the_title_of_a_chat_it_may_not_read(
+    runtime_fabric_on, monkeypatch, one_connection, holder_app
+):
+    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Private plan", s2="Mine")
+    world.slot("s1")._app, world.slot("s2")._app = holder_app, "own-app"
+    world.running("s1", 1)
+    world.running("s2", 2)
+
+    await world.show("s1", "remote")
+
+    (told,) = world.told("s2")
+    text = world.slot("s2").messages[-1]["content"]
+    if holder_app == "own-app":
+        assert told["chat"] == "Private plan"
+    else:
+        assert (told["notice"], told["chat"]) == ("mcp_sign_in_unnamed", "")
+        assert "Private plan" not in text and "another chat" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holder", [("their-app", "app"), ("", "cron")], ids=["app", "gateway"])
+@pytest.mark.parametrize("in_line", [False, True])
+async def test_a_persons_chat_names_no_chat_an_app_that_reads_it_may_not(
+    runtime_fabric_on, monkeypatch, one_connection, holder, in_line
+):
+    """An app granted ``slots:user`` reads a person's chat, its rows' ``meta`` included."""
+    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Private plan", s2="Mine")
+    world.slot("s1")._app, world.slot("s1")._origin = holder
+    world.slot("s2")._origin = "user"
+
+    if in_line:
+        rows._in_line(world, world.slot("s2"), "b", "s1", "private-server")  # type: ignore[arg-type]
+    else:
+        world.running("s1", 1)
+        await world.show("s1", "remote")
+        rows.turn_admitted(world, world.slot("s2"), world.provider("s2"), person=True)  # type: ignore[arg-type]
+
+    token, server = ("mcp_sign_in_queued", "b") if in_line else ("mcp_sign_in_unnamed", "remote")
+    assert world.told("s2") == [{"notice": token, "server": server, "chat": "", "other": ""}]
+    assert "rivate" not in repr(world.slot("s2").messages[-1])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shown", [True, False])
+async def test_a_connections_card_stands_for_the_chats_only_while_connections_is_shown(
+    runtime_fabric_on, monkeypatch, bound, shown
+):
+    from kiro_crew.config import live
+
+    monkeypatch.setattr(live, "adopted", lambda: SimpleNamespace(connections_ui=shown))
+    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Plan", s2="Fix the parser")
+    world.running("s2", 2)
+    drawn = rows.card_drawn
+
+    async def card_drawn(state: Any, slot: Any, client: Any, server: str) -> None:
+        slot.messages[-1]["meta"]["card_owned"] = True
+        await drawn(state, slot, client, server)
+
+    monkeypatch.setattr(rows, "card_drawn", card_drawn)
+    await world.show("s2", "remote")
+
+    assert world.told("s1") == ([] if shown else [_worker_row("Fix the parser")])
+
+
+@pytest.mark.asyncio
+async def test_a_channel_conductor_is_told_of_its_workers_sign_in(runtime_fabric_on, monkeypatch):
+    """Its board is under its channel key; its tab has another name."""
+    monkeypatch.setattr(
+        work_ledger,
+        "read_binding",
+        lambda key, **_kw: ("slack:D1:1.5", "it_1") if key == "chat-s2" else None,
+    )
+    world = _World(_runtime(s1=_ON, s2=_ON), monkeypatch, s1="Lead", s2="Fix the parser")
+    lead = world.slot("s1")
+    world._providers["slack:D1:1.5"] = world.provider("s1")
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_utils.effective_session_key",
+        lambda slot: "slack:D1:1.5" if slot is lead else slot.key,
+    )
+    world.running("s2", 2)
+
+    await world.show("s2", "remote")
+
+    assert world.told("s1") == [_worker_row("Fix the parser")]

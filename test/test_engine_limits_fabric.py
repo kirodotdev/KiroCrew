@@ -35,7 +35,7 @@ from kiro_crew.acp.kas_transport import build_kas_bundle_argv
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.config import paths
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import default_timeout, finished
+from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
 
 fabric = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -128,11 +128,11 @@ def place(table):
     """Place one background start and bring it up."""
     offsets = itertools.count(1000)
 
-    async def place(key: str, session_key: str):
+    async def place(key: str, session_key: str, cap: int = 64):
         async def spawn():
             return _Runtime(next(offsets))
 
-        got = await _as_class(False, table.acquire(key, session_key, spawn, cap=64))
+        got = await _as_class(False, table.acquire(key, session_key, spawn, cap=cap))
         table.mark_started(got.lease)
         return got
 
@@ -192,6 +192,34 @@ async def test_rf_row_114_an_engine_near_its_heap_limit_founds_a_sibling(table, 
     first = [p for p in placed if p.runtime is placed[0].runtime]
     assert 40 < len(first) < 56
     assert len(table._entries) == 2
+
+
+@pytest.mark.asyncio
+async def test_rf_row_114_a_start_that_waited_on_a_launch_asks_the_new_engines_heap(table, record):
+    """Two chats of 2,000 MiB each, resumed together: one engine's 4,096 MiB holds one."""
+    launching, go = asyncio.Event(), asyncio.Event()
+    offsets = itertools.count(1)
+
+    async def spawn():
+        launching.set()
+        await go.wait()
+        return _Runtime(next(offsets))
+
+    def resume(name: str):
+        loads = record(name, _said(2000))
+        placed = table.acquire("k", f"dashboard:chat-{name}-1", spawn, cap=64, loads=loads)
+        return _as_class(True, placed)
+
+    first = resume("a")
+    await finished(launching.wait(), "the launch began")
+    second = resume("b")
+    await finished(
+        async_wait_until(lambda: any(len(f.sessions) == 2 for f in table._foundings)),
+        "the second start waits on it",
+    )
+    go.set()
+    placed = await finished(asyncio.gather(first, second), "both placed")
+    assert placed[0].runtime is not placed[1].runtime
 
 
 @pytest.mark.asyncio
@@ -286,6 +314,23 @@ def test_rf_row_114_text_outside_ascii_takes_two_heap_bytes_a_character(tmp_path
     history = engine_heap_fabric._History(path)
     history.refresh()
     assert history.mib == pytest.approx(3, abs=0.01)
+
+
+def test_a_character_outside_the_bmp_takes_four_heap_bytes():
+    assert engine_heap_fabric._heap_bytes("\U0001f600" * 10) == 40
+    assert engine_heap_fabric._heap_bytes("\ud83d" * 10) == 20
+
+
+def test_a_row_nested_too_deep_to_walk_is_estimated_by_its_size(tmp_path):
+    """The parser takes a row the walk cannot; an estimate never fails a start."""
+    depth = sys.getrecursionlimit() * 3 // 4
+    row = json.dumps({"content": "\u4e2d" * _MIB}, ensure_ascii=False)
+    row = row[:-1] + ', "schema": ' + "[" * depth + "]" * depth + "}"
+    path = tmp_path / "messages.jsonl"
+    path.write_bytes((row + "\n").encode("utf-8"))
+    history = engine_heap_fabric._History(path)
+    history.refresh()
+    assert history.live == 2 * path.stat().st_size
 
 
 def test_rf_row_114_a_row_still_being_written_is_read_once_whole(tmp_path):
@@ -681,3 +726,13 @@ def test_rf_row_19_the_score_is_raised_and_the_command_runs_as_given():
         odd, capture_output=True, text=True, encoding="utf-8", timeout=default_timeout()
     )
     assert ran.stdout == "a b|$x||"
+
+
+@pytest.mark.asyncio
+async def test_an_engine_at_a_lowered_cap_is_no_reason_to_hold_a_worker(table, place, budget):
+    """It takes no more starts, so with the room short the worker founds the floor's engine."""
+    full = [await place("k", f"dashboard:chat-{i}-1") for i in range(4)]
+    assert len({got.runtime for got in full}) == 1
+    budget.room = rof.ENGINE_COST_MB - 1
+    got = await place("k", "dashboard:chat-late-1", 4)
+    assert got.runtime is not full[0].runtime

@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import socket
 import stat
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +27,8 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout
 _POSIX_ONLY = pytest.mark.skipif(
     os.name == "nt" or not hasattr(socket, "AF_UNIX"), reason="POSIX socket and flock"
 )
+#: Real children: one worker for every launcher case that starts them.
+_REAL_CHILDREN = pytest.mark.xdist_group("kas_mcp_lazy")
 
 
 # -- the server's answers ------------------------------------------------------
@@ -283,13 +287,12 @@ def test_the_sweep_removes_only_the_turns_of_gone_engines(
     assert sorted(os.listdir(turns)) == ["102.0", "notes.txt"]
 
 
-def test_releasing_a_closed_turn_is_harmless(tmp_path: Path) -> None:
-    fd = os.open(tmp_path / "t", os.O_RDWR | os.O_CREAT)
-    os.close(fd)
-    kas_mcp_lazy._release(fd)
-    kas_mcp_lazy._release(None)
+def test_releasing_a_closed_turn_is_harmless() -> None:
+    closed = (1 << 31) - 1  # a number no open file of this worker can have
     with pytest.raises(OSError):
-        os.fstat(fd)
+        os.fstat(closed)
+    kas_mcp_lazy._release(closed)
+    kas_mcp_lazy._release(None)
 
 
 # -- the command ---------------------------------------------------------------
@@ -306,6 +309,7 @@ def test_a_windows_command_is_found_only_on_absolute_path_entries(tmp_path: Path
     assert kas_mcp_lazy.windows_child_command(given, env) == given
 
 
+@_REAL_CHILDREN
 @pytest.mark.skipif(os.name == "nt", reason="a folder in use cannot be removed on Windows")
 def test_a_server_starts_from_a_folder_that_was_removed(tmp_path: Path, monkeypatch) -> None:
     """Nothing reads the launcher's folder before the start, so a folder removed
@@ -328,13 +332,27 @@ _ECHO = (
 )
 
 
-def test_the_server_process_is_written_to_and_stopped(tmp_path: Path) -> None:
+def _reply(backend: kas_mcp_lazy._Backend) -> bytes:
+    """The server's next line; a server that never writes one fails the case by name."""
+    stdout = backend.proc.stdout
+    assert stdout is not None
+    lines: queue.Queue[bytes] = queue.Queue()
+    threading.Thread(target=lambda: lines.put(stdout.readline()), daemon=True).start()
+    try:
+        return lines.get(timeout=default_timeout())
+    except queue.Empty:
+        raise AssertionError("the server never answered") from None
+
+
+@_REAL_CHILDREN
+def test_the_server_process_is_written_to_and_stopped(tmp_path: Path, monkeypatch) -> None:
+    # The end of its input ends this server: no signal, however late it is scheduled.
+    monkeypatch.setattr(kas_mcp_lazy, "_STOP_GRACE_SECS", default_timeout())
     turn = os.open(tmp_path / "turn", os.O_RDWR | os.O_CREAT)
     backend = kas_mcp_lazy._Backend([sys.executable, "-c", _ECHO], slot=turn)
     try:
         assert backend.write(b'{"id":1}')
-        assert backend.proc.stdout is not None
-        assert backend.proc.stdout.readline() == b'{"id":1}\n'
+        assert _reply(backend) == b'{"id":1}\n'
         backend.mark_ready(True)
         assert backend.ready.is_set() and backend.ready_ok
         assert backend.slot is None
@@ -365,6 +383,7 @@ def test_a_backend_with_no_stdin_cannot_be_written(tmp_path: Path) -> None:
     assert backend.write(b"x") is False
 
 
+@_REAL_CHILDREN
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 def test_a_server_that_ignores_its_stdin_and_sigterm_is_killed(
     monkeypatch: pytest.MonkeyPatch,
@@ -381,9 +400,10 @@ def test_a_server_that_ignores_its_stdin_and_sigterm_is_killed(
         "signal.pause()\n"
     )
     backend = kas_mcp_lazy._Backend([sys.executable, "-c", stubborn])
-    assert backend.proc.stdout is not None
-    assert backend.proc.stdout.readline() == b"up\n"
-    backend.stop()
+    try:
+        assert _reply(backend) == b"up\n"
+    finally:
+        backend.stop()
     assert backend.proc.returncode == -9
 
 

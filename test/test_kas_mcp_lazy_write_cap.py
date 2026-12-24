@@ -17,7 +17,11 @@ import pytest
 from kiro_crew import kas_mcp_lazy
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="the gate is a POSIX FIFO")
+#: Each case starts real children (a launcher, a server): one worker, so one case's at a time.
+pytestmark = [
+    pytest.mark.skipif(os.name == "nt", reason="the gate is a POSIX FIFO"),
+    pytest.mark.xdist_group("kas_mcp_lazy"),
+]
 
 _MIB = 1 << 20
 _CAP = kas_mcp_lazy._WRITE_QUEUE_CAP

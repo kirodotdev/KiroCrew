@@ -21,11 +21,12 @@ from mcp_http_front_helpers import grant_frame, release, start_front
 from test_kas_mcp_reinject_unchanged_set import _session
 
 from kiro_crew.acp import front_upgrade_fabric as upgrade
+from kiro_crew.acp import kas_mcp_session_scope
 from kiro_crew.acp.client import AcpError
 from kiro_crew.fabric_session_verdict import Tri
 from kiro_crew.mcp_gateway import http_front, http_front_probes, http_session
 from kiro_crew.mcp_gateway.pool import PoolKey
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import async_wait_until, finished
 
 TOKEN = "54" * 32
 _NO_WAIT = 0.0
@@ -68,14 +69,25 @@ async def _served(frame: dict[str, Any]) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_rf_row_54_a_grant_waits_for_a_backend_another_chat_is_starting(up):
+async def test_rf_row_54_a_grant_waits_for_a_backend_another_chat_is_starting(up, monkeypatch):
+    looked: list[float] = []
+    look_again = asyncio.Event()
+
+    async def between_looks(secs: float) -> None:
+        looked.append(secs)
+        await look_again.wait()
+
+    waits = SimpleNamespace(**{**vars(asyncio), "sleep": between_looks})
+    monkeypatch.setattr(http_front_probes, "asyncio", waits)
     # The first chat's stub starts it: nothing to wait for.
     assert await finished(_served(_frame("third")), "the first grant") == []
     second = asyncio.ensure_future(_served(_frame("third", token="5" * 64)))
     third = asyncio.ensure_future(_served(_frame("third", token="4" * 64)))
-    await asyncio.sleep(0)
+    # Each has found the backend down and waits to look again.
+    await async_wait_until(lambda: len(looked) == 2 or second.done() or third.done())
     assert not second.done() and not third.done()
     up.add("third")
+    look_again.set()
     assert await finished(second, "the second grant") == ["third"]
     assert await finished(third, "the third grant") == ["third"]
 
@@ -230,11 +242,14 @@ def _call(session_id: str, server: str = "", *, method: str = "session/update", 
     return {"method": method, "params": {"sessionId": session_id, "update": update}}
 
 
-async def _read(*frames: dict[str, Any], children: dict[str, str] | None = None) -> str:
-    """The server the reader noted for session ``sid``, on stub token ``tok``, from *frames*."""
+async def _read(
+    *frames: dict[str, Any], children: dict[str, str] | None = None, sink: Any = None
+) -> bool:
+    """Whether the reader noted a call for session ``sid``, on stub token ``tok``, from *frames*."""
     runtime, stream, _proc = _make_runtime()
     runtime._http_grant_stub_tokens = {"sid": "tok"}
     runtime._announced_children.update(children or {})
+    runtime._workflow_sink = sink
     queue = _register(runtime, "sid")["sid"]
     reader = await _start_reader(runtime)
     try:
@@ -253,19 +268,19 @@ async def _read(*frames: dict[str, Any], children: dict[str, str] | None = None)
 @pytest.mark.parametrize(
     "frame, noted",
     [
-        (_call("sid", "puppeteer"), "puppeteer"),
+        (_call("sid", "puppeteer"), True),
         (
             _call("sid", "npm:@playwright/mcp", sessionUpdate="tool_call_update"),
-            "npm:@playwright/mcp",
+            True,
         ),
-        (_call("sid", rawInput={"tool_id": "puppeteer::open", "arguments": {}}), "puppeteer"),
-        (_call("sid", rawInput={"tool_id": "tool::puppeteer::open"}), "puppeteer"),
-        (_call("sid", rawInput={"tool_id": "tool::kirocrew-core::wait"}), ""),
-        (_call("step", "puppeteer"), "puppeteer"),
-        (_call("sid", "kirocrew-core"), ""),
-        (_call("sid", rawInput={"command": "ls"}), ""),
-        (_call("other", "puppeteer"), ""),
-        (_call("sid", "puppeteer", sessionUpdate="agent_message_chunk"), ""),
+        (_call("sid", rawInput={"tool_id": "puppeteer::open", "arguments": {}}), True),
+        (_call("sid", rawInput={"tool_id": "tool::puppeteer::open"}), True),
+        (_call("sid", rawInput={"tool_id": "tool::kirocrew-core::wait"}), False),
+        (_call("step", "puppeteer"), True),
+        (_call("sid", "kirocrew-core"), False),
+        (_call("sid", rawInput={"command": "ls"}), False),
+        (_call("other", "puppeteer"), False),
+        (_call("sid", "puppeteer", sessionUpdate="agent_message_chunk"), False),
     ],
     ids=[
         "named",
@@ -282,14 +297,62 @@ async def _read(*frames: dict[str, Any], children: dict[str, str] | None = None)
 )
 @pytest.mark.asyncio
 async def test_rf_row_54_the_reader_notes_a_call_that_may_leave_state(chat, frame, noted):
-    assert await _read(frame, children={"step": "sid"}) == noted
+    assert await _read(frame, children={"step": "sid"}) is noted
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
+async def test_a_workflow_steps_call_counts_for_its_chat_when_the_sink_takes_its_start(chat):
+    start = {"sessionId": "step", "parentSessionId": "sid", "workflowId": "w", "nodeId": "n"}
+    sink = SimpleNamespace(
+        claims_notification=lambda method: method == "_kiro/workflow/node_start",
+        watches_notification=lambda _method: False,
+        on_notification=lambda *_a: None,
+    )
+    frames = ({"method": "_kiro/workflow/node_start", "params": start}, _call("step", "puppeteer"))
+    assert await _read(*frames, sink=sink)
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_chat_whose_live_step_is_no_longer_known_keeps_its_stubs(chat, monkeypatch):
+    """What that step calls next is counted for no chat, so the page it opens has no other guard."""
+    monkeypatch.setattr(upgrade, "_STEP_CHATS_MAX", 1)
+    runtime = SimpleNamespace(_session_queues={"sid": None})
+    http_session.note_http_session(
+        runtime, "sid", "tok", SimpleNamespace(_session_key="dashboard:c1")
+    )
+    kept = http_session.kept_stubs("tok")
+    assert kept is not None
+    upgrade.note_step(runtime, {"sessionId": "first", "parentSessionId": "sid"})
+    assert kept.called is False
+    upgrade.note_step(runtime, {"sessionId": "second", "parentSessionId": "sid"})
+    assert kept.called is True
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize("shares", [True, False])
+@pytest.mark.asyncio
+async def test_a_sub_agents_call_counts_for_the_chat_whose_servers_it_uses(chat, shares):
+    """Its page is open in the chat's own copy of the server, and outlives the child."""
+    if shares:
+        kas_mcp_session_scope.share_parent_scope("subagent:one", "dashboard:c1")
+    runtime = SimpleNamespace(_announced_children={})
+    http_session.note_http_session(
+        runtime, "sid", "tok", SimpleNamespace(_session_key="dashboard:c1")
+    )
+    http_session.note_http_session(
+        runtime, "child", "", SimpleNamespace(_session_key="subagent:one")
+    )
+    upgrade.note_call(runtime, "child", _call("child", "puppeteer")["params"])
+    kept = http_session.kept_stubs("tok")
+    assert kept is not None and kept.called is shares
 
 
 @pytest.mark.asyncio
 async def test_rf_row_54_with_the_fabric_off_the_reader_notes_nothing(chat, monkeypatch):
     monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
     monkeypatch.setattr(upgrade, "note_call", pytest.fail)
-    assert await _read(_call("sid", "puppeteer")) == ""
+    assert not await _read(_call("sid", "puppeteer"))
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")

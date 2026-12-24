@@ -746,9 +746,11 @@ def _reset_agent_budget():
     started a session with the fabric on waited there until its timeout. A test about
     memory patches the reading (``subagent._available_memory_gb`` or
     ``check_memory_available``) or the budget's own reader, and that answer is used.
-    Imported here, once per worker: the first test to claim is pinned too.
+    Imported here, once per worker: the first test to claim is pinned too. So is
+    ``claims_fabric``, which binds the budget by name: first imported while a test stands
+    a fake budget in, it would keep that fake for the worker's life.
     """
-    from kiro_crew import agent_budget, fabric_engine_capacity
+    from kiro_crew import agent_budget, claims_fabric, fabric_engine_capacity  # noqa: F401
 
     budget = agent_budget.AGENT_BUDGET
     capacity = budget.capacity

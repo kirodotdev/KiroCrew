@@ -543,10 +543,10 @@ def copy_seams(root: Path, data: ModuleType) -> set[tuple[str, str]]:
     return out
 
 
-def guard4_seams(root: Path, data: ModuleType) -> set[tuple[str, str]]:
+def guard4_seams(root: Path, data: ModuleType, rows_path: Path = ROWS_PATH) -> set[tuple[str, str]]:
     """What Guard 4 pins: the seams, the readers of a stored copy, the ruled plumbing and
     the main functions this branch edits without a switch read (``ungated`` rows)."""
-    ungated = {k for k, row in read_rows().items() if row.kind == "ungated"}
+    ungated = {k for k, row in read_rows(rows_path).items() if row.kind == "ungated"}
     return set(data.SWITCH_SEAMS) | copy_seams(root, data) | set(data.OFF_PINNED) | ungated
 
 
@@ -754,12 +754,13 @@ def projection_diff(
 def _projection_cli(args: argparse.Namespace, data: ModuleType, paths: list[str]) -> int:
     root = Path(args.root).resolve() if args.root else REPO
     rev = args.main or data.MAIN_BASE
-    seams = guard4_seams(root, data)
-    rows = read_rows()
+    rows_path = root / _gm.ROWS_FILE if args.root else ROWS_PATH
+    seams = guard4_seams(root, data, rows_path)
+    rows = read_rows(rows_path)
     if paths:
         mods = {module_of(p) for p in paths if p.endswith(".py")}
-        dirs = tuple(module_of(p) + "." for p in paths if not p.endswith(".py"))
-        keep = lambda m: m in mods or m.startswith(dirs)  # noqa: E731
+        dirs = tuple("" if p == "." else f"{p}/" for p in paths if not p.endswith(".py"))
+        keep = lambda m: m in mods or f"src/{m.replace('.', '/')}/".startswith(dirs)  # noqa: E731
         seams = {s for s in seams if keep(s[0])}
         rows = {k: r for k, r in rows.items() if keep(k[0])}
     if args.guard == "pin":
@@ -769,9 +770,9 @@ def _projection_cli(args: argparse.Namespace, data: ModuleType, paths: list[str]
         new, log = pin(seams, rows, data, rev, root, lambda rel: data.FILE_LANE.get(rel, "?"))
         for line in log:
             print(line)
-        merged = read_rows()
+        merged = read_rows(rows_path)
         merged.update(new)
-        write_rows(merged)
+        write_rows(merged, rows_path)
         print(f"Guard 4 pin: {len(new)} row(s) against {rev}; {len(log)} change(s) printed")
         return 0
     if not args.main and _gm.landed(root, data.MAIN_BASE) is not None:

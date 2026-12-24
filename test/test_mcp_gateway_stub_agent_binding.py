@@ -719,7 +719,11 @@ def test_the_daemon_binding_table_keeps_every_live_one_and_warns_once(monkeypatc
         for token in ("tok-a", "tok-b", "tok-c", "tok-d"):
             gw._bind_agents(token, frozenset({OWN_AGENT}), RUNTIME_PID)
     assert list(gw._AGENT_BINDINGS) == ["tok-a", "tok-b", "tok-c", "tok-d"]
-    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and r.name == live_bound.logger.name
+    ]
     assert len(warnings) == 1 and "agent bindings" in warnings[0]
     assert not any(t in warnings[0] for t in ("tok-a", "tok-d")), "no bearer token is logged"
 
@@ -1171,7 +1175,11 @@ def test_the_daemon_binding_table_drops_the_oldest_live_one_with_a_warning(
     with caplog.at_level("WARNING"):
         gw._bind_agents("tok-d", frozenset({OWN_AGENT}), RUNTIME_PID)
     assert list(gw._AGENT_BINDINGS) == ["tok-c", "tok-d"]
-    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and r.name == identity_mod.logger.name
+    ]
     assert len(warnings) == 1
     assert identity_mod._mount_key("tok-b")[:16] in warnings[0]
     assert "tok-b" not in warnings[0], "the bearer token itself is never logged"

@@ -115,7 +115,8 @@ def test_a_refusal_at_the_lifted_ceiling_names_the_ceiling_in_force(caplog):
     assert refusal == (f"slot cap reached ({limits_off.UNLIMITED})", "slot_cap_reached")
     with caplog.at_level(logging.WARNING, logger=workflow_inject.__name__):
         assert workflow_inject._fallback_slot_at_cap(full, "wf_cap") is True
-    (warned,) = [r.getMessage() for r in caplog.records if "live session ceiling" in r.getMessage()]
+    said = [r.getMessage() for r in caplog.records if r.name == workflow_inject.__name__]
+    (warned,) = [line for line in said if "live session ceiling" in line]
     assert f"ceiling ({limits_off.UNLIMITED})" in warned
 
 

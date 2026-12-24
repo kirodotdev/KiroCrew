@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 from unittest.mock import patch
@@ -33,6 +35,12 @@ _MIB = 1024 * 1024
 # ── lever 2: the slice leaves room outside it ────────────────────────────────
 
 
+@pytest.fixture
+def no_pod(monkeypatch):
+    """A host of its own: in a pod the pod's memory policy answers."""
+    monkeypatch.delenv("KIROCREW_POD", raising=False)
+
+
 def _defaults_for(total_mib: int) -> tuple[int, int]:
     import kiro_crew.sandbox as sb
 
@@ -52,14 +60,16 @@ def _defaults_for(total_mib: int) -> tuple[int, int]:
         (4_096, 2_048, 2_048),  # never under half the RAM
     ],
 )
-def test_the_slice_keeps_a_fixed_room_and_a_scope_stays_under_it(total_mib, slice_mb, scope_mb):
+def test_the_slice_keeps_a_fixed_room_and_a_scope_stays_under_it(
+    no_pod, total_mib, slice_mb, scope_mb
+):
     slice_default, scope_default = _defaults_for(total_mib)
     assert (slice_default, scope_default) == (slice_mb, scope_mb)
     assert scope_default <= slice_default
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="os.sysconf is POSIX")
-def test_every_host_size_keeps_high_under_max_and_large_hosts_unchanged():
+def test_every_host_size_keeps_high_under_max_and_large_hosts_unchanged(no_pod):
     """2,048 to 131,072 MiB: slice MemoryHigh < memory.max, scope <= slice, and
     from 15,360 MiB all three keep their earlier values."""
     import kiro_crew.sandbox as sb
@@ -136,7 +146,16 @@ def _stop_unit(unit: str) -> None:
         )
 
 
-_GROW = "python3 -c 'b = bytearray(400 * 1024 * 1024)'"
+_GROW = shlex.join([sys.executable, "-c", "b = bytearray(400 * 1024 * 1024)"])
+#: The scope's own exit status where the kernel holds no memory line for it.
+_NO_LIMIT = 77
+#: The engine (sh) ends well only when it saw its tool die of the kernel's SIGKILL, and
+#: starts no tool where its cgroup has not the 96 MiB line it was asked for.
+_KILLED = (
+    "own=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup); "
+    f'[ "$(cat "$own/memory.max")" = {96 * _MIB} ] || exit {_NO_LIMIT}; '
+    f"{_GROW}; test $? -eq {128 + getattr(signal, 'SIGKILL', 9)}"
+)
 
 
 def _policy_or_skip(monkeypatch) -> str:
@@ -158,15 +177,25 @@ def test_a_tool_killed_by_the_kernel_leaves_its_engine_running(
     import kiro_crew.sandbox as sb
 
     policy = _policy_or_skip(monkeypatch)
-    rc, unit = _run_in_scope(seeded_rng, sb._agents_slice_name(), f"{_GROW}; echo tool=$?", policy)
+    rc, unit = _run_in_scope(seeded_rng, sb._agents_slice_name(), _KILLED, policy)
     _stop_unit(unit)
+    if rc == _NO_LIMIT:
+        pytest.skip("no memory limit holds on a user scope here (no delegated controller)")
     assert rc == 0  # the engine (sh) outlived its killed tool and exited on its own
+
+
+def _systemd_installed(monkeypatch) -> None:
+    """The binaries the probe and the wrapper name, whatever this host has."""
+    import kiro_crew.sandbox_slice as ss
+
+    monkeypatch.setattr(ss.platform_compat, "trusted_system_bin", lambda name: f"/usr/bin/{name}")
 
 
 def _answering_probe(monkeypatch, runs: list[list[str]]) -> None:
     """main's probe, its ``systemd-run`` answered yes without a real one."""
     import kiro_crew.sandbox_slice as ss
 
+    _systemd_installed(monkeypatch)
     monkeypatch.setattr(
         ss.subprocess,
         "run",
@@ -201,8 +230,11 @@ def test_a_probe_that_cannot_answer_never_fails_an_engine_start(monkeypatch):
     from kiro_crew.acp import runtime_spawn_launch
 
     def _times_out(argv, **kw):
+        timed_out.append(argv)
         raise subprocess.TimeoutExpired(argv, kw.get("timeout", 10))
 
+    timed_out: list[list[str]] = []
+    _systemd_installed(monkeypatch)
     monkeypatch.setattr(ss.subprocess, "run", _times_out)
     monkeypatch.setattr(sb, "_SCOPE_OOM_POLICY_OK", None)
     monkeypatch.setattr(sb, "_SCOPE_OOM_POLICY_PROBED_AT", __import__("time").monotonic())
@@ -213,5 +245,5 @@ def test_a_probe_that_cannot_answer_never_fails_an_engine_start(monkeypatch):
         lambda argv: built.append(_scope_argv()) or built[-1],
     )
     argv = runtime_spawn_launch._launch_tools().cgroup_scope_argv(["engine"])
-    assert argv == built[0] and "OOMPolicy=continue" not in argv
+    assert timed_out and argv == built[0] and "OOMPolicy=continue" not in argv
     assert sb._SCOPE_OOM_POLICY_OK is None

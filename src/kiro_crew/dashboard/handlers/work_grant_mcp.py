@@ -52,7 +52,9 @@ from aiohttp import web
 # The work-ledger routes' facade, never one of its owners or the store: the caller
 # gate, the refusals and the item read and decide all come through it.
 from kiro_crew.dashboard.handlers import fabric_work_ledger_grant as grant_routes
+from kiro_crew.dashboard.handlers import fabric_work_ledger_read
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.work_board_summary import steer_pending
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 
@@ -104,10 +106,14 @@ def _undelivered(state: Any) -> dict[str, list[str]]:
     return kept
 
 
+#: How :func:`granted_text` starts, which is how :func:`_take_back` knows its notice.
+_GRANTED_LEAD = "Granted MCP servers: "
+
+
 def granted_text(names: list[str]) -> str:
     """The fixed line the worker reads, in its notice and in its item's decision."""
     return (
-        f"Granted MCP servers: {', '.join(names)}, on your question. Your item is "
+        f"{_GRANTED_LEAD}{', '.join(names)}, on your question. Your item is "
         f"unchanged; continue it with them."
     )
 
@@ -196,6 +202,17 @@ def _tell(state: Any, slot: Any, notice: str) -> None:
     _spawn(state, drain_if_idle(state, slot))
 
 
+def _take_back(slot: Any) -> None:
+    """Take the grant notices *slot*'s queue still holds out of it: their grant is gone."""
+    from kiro_crew.dashboard.chat_utils import AUTOMATION_NOTICE_KIND
+
+    head = f"[Automation notice] {_GRANTED_LEAD}"
+    for entry in list(getattr(slot, "_queue", None) or ()):
+        told = str(entry.get("content") or "").startswith(head)
+        if told and entry.get("kind") == AUTOMATION_NOTICE_KIND:
+            slot.queue_remove_by_id(entry["id"])
+
+
 def _spawn(state: Any, step: Coroutine[Any, Any, Any]) -> None:
     """Run *step* as the gateway's own background task."""
     try:
@@ -227,6 +244,7 @@ async def deliver(
         provider = state.sessions.get_provider(session_key)
         if provider is None:
             delivery = AT_NEXT_START
+            _spawn(state, _mark_once_started(state.sessions, session_key))
         else:
             provider.mark_mcp_config_changed()
             delivery = AT_TURN_END if provider.has_active_turn() else NOW
@@ -265,6 +283,28 @@ async def deliver(
         reload_mod.BUSY: AT_TURN_END,
         reload_mod.NOT_RUNNING: AT_NEXT_START,
     }.get(outcome, NOT_DELIVERED)
+
+
+#: How long a start under way is followed to its session, and how often it is looked at.
+START_FOLLOW_SECS = 600.0
+_START_LOOK_SECS = 0.2
+
+
+async def _mark_once_started(sessions: Any, session_key: str) -> None:
+    """Mark the session a start under way registers: that start may have read the record
+    before it changed. A start is over in the step that shows its session, so each look
+    asks for the session after the start: none then means the start left none."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + START_FOLLOW_SECS
+    starting = True
+    while starting:
+        starting = sessions._has_allocation_reservation(session_key) is True and loop.time() < end
+        provider = sessions.get_provider(session_key)
+        if provider is not None:
+            provider.mark_mcp_config_changed()
+            return
+        if starting:
+            await asyncio.sleep(_START_LOOK_SECS)
 
 
 def _live_worker(state: Any, worker_key: str) -> tuple[Any, str]:
@@ -367,7 +407,7 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
         # A grant whose reload failed is on the record and not in the running worker: asked
         # for again, it is delivered again.
         failed = _undelivered(state)
-        names = added or failed.get(getattr(slot, "key", ""), [])
+        names = list(dict.fromkeys([*failed.get(getattr(slot, "key", ""), []), *added]))
         if not names:
             return web.json_response(
                 {"ok": True, "item_id": item_id, "servers_added": [], "already_granted": held}
@@ -401,6 +441,7 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 "servers_added": added,
                 "already_granted": held,
                 "delivery": delivery,
+                **({} if added else {"delivered_again": names}),
                 **({"needs_sign_in": unsigned} if unsigned else {}),
                 **({"note": note} if note else {}),
                 **({"reason": reason} if reason else {}),
@@ -452,7 +493,8 @@ async def _answer(state: Any, key: str, item: Any, names: list[str]) -> str:
 
     Best-effort: ``""`` when written, else why not; the grant stands either way. Skipped
     when, under the board lock, the item is closed or bound to another worker, holds an
-    ask, or was decided or reported on since the grant read it: no answer replaces another.
+    ask or a person's steer the conductor has not decided on, or was decided or reported on
+    since the grant read it: no answer replaces another.
     """
 
     async def same() -> web.Response | None:
@@ -463,6 +505,10 @@ async def _answer(state: Any, key: str, item: Any, names: list[str]) -> str:
             return routes._refuse_409(ITEM_CHANGED, "the item closed or holds an ask")
         if [getattr(now, m) for m in marks] != [getattr(item, m) for m in marks]:
             return routes._refuse_409(ITEM_CHANGED, "the item was decided, reported on or rebound")
+        # A steer moves no field, and a decide would mark it as read.
+        tails = await asyncio.to_thread(fabric_work_ledger_read.open_tails, key, [now])
+        if steer_pending(tails[now.item_id]):
+            return routes._refuse_409(ITEM_CHANGED, "a person's steer waits for your own decide")
         return None
 
     try:
@@ -486,7 +532,8 @@ async def drop_grants(state: Any, worker_key: str) -> None:
 
     Called when its item closes and when a new item binds to it. Best-effort: the
     ledger write already committed, and a record that cannot be read or written keeps
-    the grant until a new item binds to this worker or a History resume or revive.
+    the names until a new item binds to this worker or a History resume or revive. They
+    give nothing then (``worker_mcp_selection._grant_stands``).
     The caller holds the board lock, so only the record is awaited: the reload runs as
     its own task, because it takes the worker's slot lock, and a resume of that worker
     holds the slot lock while it waits for the board (``worker_recovery``'s trace).
@@ -495,6 +542,7 @@ async def drop_grants(state: Any, worker_key: str) -> None:
         slot, session_key = _live_worker(state, worker_key)
         if slot is not None:  # a failed delivery was of this item's grant
             _undelivered(state).pop(slot.key, None)
+            _take_back(slot)
         if slot is None:
             # Archived before its item closed: its record keeps the grant for a revive
             # to restore, so it is cleared all the same; there is no slot to tell.
@@ -502,7 +550,13 @@ async def drop_grants(state: Any, worker_key: str) -> None:
             from kiro_crew.dashboard.chat_utils import slot_transcript_key
 
             session_key = slot_transcript_key(session_ledger.ledger_key(worker_key))
-        cleared = await asyncio.to_thread(_clear, session_key, slot)
+        for last in (False, True):  # another write on the record first: read it again, once
+            try:
+                cleared = await asyncio.to_thread(_clear, session_key, slot, last)
+                break
+            except Exception:  # noqa: BLE001 - raised to the arm below the second time
+                if last:
+                    raise
         if cleared is not None and slot is not None:
             _spawn(state, _withdraw(state, slot, session_key, cleared))
     except Exception:  # noqa: BLE001 - see the docstring
@@ -547,8 +601,9 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
     return False
 
 
-def _clear(session_key: str, slot: Any) -> str | None:
-    """The worker's backend when grants were dropped, else ``None``. Blocking."""
+def _clear(session_key: str, slot: Any, audit: bool = True) -> str | None:
+    """The worker's backend when grants were dropped, else ``None``; a failure is audited
+    unless its caller tries again. Blocking."""
     from kiro_crew.execution_context import bind_session_execution, read_session_execution
     from kiro_crew.worker_mcp_selection import selection_of
 
@@ -565,6 +620,7 @@ def _clear(session_key: str, slot: Any) -> str | None:
             vouch=False,
         )
     except Exception:  # unreadable, or another writer won: the next bind or revive drops it
-        routes._audit(session_key, OPERATION, "error", f"grants_not_dropped {session_key}")
+        if audit:
+            routes._audit(session_key, OPERATION, "error", f"grants_not_dropped {session_key}")
         raise
     return _slot_backend(slot, execution)[0] if slot is not None else None

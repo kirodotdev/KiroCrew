@@ -367,12 +367,18 @@ def test_a_thread_parked_in_a_native_queue_get_is_idle() -> None:
         q.get()
 
     worker = threading.Thread(target=parked_worker_loop, name="parked-native-get", daemon=True)
+
+    def at_the_get() -> bool:
+        frame = sys._current_frames().get(worker.ident or 0)
+        code = parked_worker_loop.__code__
+        return bool(frame) and frame.f_code is code and frame.f_lineno > code.co_firstlineno
+
     worker.start()
     try:
         wait_until(
-            lambda: worker.ident in sys._current_frames(),
+            at_the_get,
             timeout=FALLBACK_TIMEOUT_SECS,
-            describe=lambda: "worker never ran",
+            describe=lambda: "the worker is not at its queue read",
         )
         lines = describe_busy_threads(None)
         assert not any("parked-native-get" in line for line in lines), lines

@@ -87,7 +87,8 @@ async def test_rf_row_62_a_refused_reconnect_is_tried_once_more(monkeypatch, on)
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
         # KAS counts a claim nothing renews as stale after 135 s; it was made at the crash.
         assert triggers.EXIT_RECONNECT_WAIT_SECS + reconnect.CLAIM_LAPSE_SECS > 135 + 15
-        assert reconnect.CLAIM_LAPSE_SECS > router_mod.RECONNECT_INTERVAL_SECS
+        # The first pass records its try late when its reads are slow.
+        assert reconnect.CLAIM_LAPSE_SECS >= router_mod.RECONNECT_INTERVAL_SECS + 60
     else:
         monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
     monkeypatch.setattr(router_mod, "_HOOKS", None)

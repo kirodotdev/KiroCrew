@@ -56,7 +56,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.dashboard import chat_runner  # noqa: F401  (imports tool_approval's cycle)
 from kiro_crew.dashboard.chat_turn import tool_approval
 from kiro_crew.hooks import TOOL_ALLOW, ToolHookResult
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 #: A KAS session's requests-only queue is the runtime fabric's own behaviour
 #: (``conftest_limits_on``); a test that pins the off answer sets the switch itself.
@@ -1052,22 +1052,25 @@ async def test_a_turn_the_engine_starts_after_a_stop_opens_until_it_ends(ended, 
     ]
 
 
+#: The idle window of a case its own turn end closes: no pause of the host reaches it.
+_NO_IDLE_END = 3600.0
+
 #: An observed KAS turn (``observe_turn``) on the queue a KAS session gets: what main
 #: MAIN_BASE answers for each input, from a run of main with the poll at 0.5 s
 #: (/tmp/c1207/r4/obs-f2-main4-off.txt). A turn a request opened ends on a quiet poll;
 #: an observed turn does not, whatever its request id.
 _OBSERVED = {
-    "gap_longer_than_poll": (1.6, "part one; part two.", [("end_turn", False)]),
+    "gap_longer_than_poll": (_NO_IDLE_END, "part one; part two.", [("end_turn", False)]),
     "no_frames": (1.6, "", [("end_turn", True)]),
-    "gap_shorter_than_poll": (1.6, "part one; part two.", [("end_turn", False)]),
-    "turn_end_before_text": (1.6, "", [("end_turn", False)]),
-    "stop_in_gap": (1.6, "part one; ", [("cancelled", False)]),
+    "gap_shorter_than_poll": (_NO_IDLE_END, "part one; part two.", [("end_turn", False)]),
+    "turn_end_before_text": (_NO_IDLE_END, "", [("end_turn", False)]),
+    "stop_in_gap": (_NO_IDLE_END, "part one; ", [("cancelled", False)]),
     "idle_shorter_than_poll": (0.2, "", [("end_turn", True)]),
 }
 
 
-#: The observer's own bound: no case reaches it.
-_OBSERVE_BOUND_S = 20.0
+#: The observer's own bound: no case reaches it, and no pause of the host does.
+_OBSERVE_BOUND_S = 3600.0
 
 
 @pytest.mark.asyncio
@@ -1090,6 +1093,14 @@ async def test_an_observed_turn_on_a_kas_queue_ends_as_on_main(case, switch, mon
     rt, reader, _proc = _kas_runtime()
     queue = new_session_queue(rt, False, frame_queue_for(False, False))
     rt._session_queues["sA"] = queue
+    reads: list[int] = []
+    real_get = queue.get
+
+    async def counted_get():
+        reads.append(1)
+        return await real_get()
+
+    monkeypatch.setattr(queue, "get", counted_get)
     handle = AcpSessionHandle("sA", queue, rt)
     task = asyncio.ensure_future(rt._reader_loop())
     await asyncio.sleep(0)
@@ -1114,13 +1125,19 @@ async def test_an_observed_turn_on_a_kas_queue_ends_as_on_main(case, switch, mon
             _obs_feed(reader, _text("part two."))
             _obs_feed(reader, _info(KIND_TURN_END, stopReason="end_turn"))
         if case == "stop_in_gap":
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- the duration is the input: a gap shorter than the 0.5 s poll, with the Stop inside it
-            await asyncio.sleep(0.2)  # flake-ok: the Stop lands inside the gap
-            await asyncio.wait_for(handle.cancel(), 1.0)  # flake-ok: a bound on the cancel
-            # nosemgrep: kirocrew.test-sleep-as-barrier -- the duration is the input: one 0.5 s poll passes before the turn end
-            await asyncio.sleep(0.65)  # flake-ok: past one poll before the turn end
+            # The first text is read, so the Stop lands in the gap after it.
+            await async_wait_until(
+                lambda: any(e.kind == EVENT_TEXT_CHUNK for e in events), describe=lambda: events
+            )
+            await finished(handle.cancel(), "the cancel")
+            # The grace for an unanswered Stop is not this case's: it never runs out.
+            handle._cancel_grace_secs = _NO_IDLE_END
+            polled = len(reads)
+            await async_wait_until(  # a quiet poll ends and the next begins
+                lambda: len(reads) > polled, describe=lambda: f"{len(reads)} reads of the queue"
+            )
             _obs_feed(reader, _info(KIND_TURN_END, stopReason="cancelled"))
-        await asyncio.wait_for(driven, 25)  # flake-ok: a bound on the turn
+        await finished(driven, "the observed turn")
     finally:
         await _obs_stop(task)
     text = "".join(e.text for e in events if e.kind == EVENT_TEXT_CHUNK)

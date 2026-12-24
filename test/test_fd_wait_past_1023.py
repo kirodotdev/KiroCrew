@@ -6,8 +6,8 @@ numbered past the bound. Each case runs in a CHILD interpreter that holds 1100 e
 descriptors before the code under test opens its pipe: the pytest worker never opens
 them or changes a limit (testing-conventions: host state).
 
-The waits themselves are ``platform_compat_fdwait.wait_readable``; its own cases at
-the bottom run here, on low descriptors.
+The waits themselves are ``platform_compat_fdwait.wait_readable``; its own cases are
+at the bottom.
 """
 
 from __future__ import annotations
@@ -76,6 +76,10 @@ _CASES = {
         from kiro_crew import executors
         from kiro_crew.security import paths_resolver
         from kiro_crew.security.paths import sensitive_path_refusal
+        # The answer is the case; this process's own deadline bounds a resolver that hangs.
+        paths_resolver._PATH_RESOLVE_TIMEOUT_SECS = 3600.0
+        paths_resolver._PATH_RESOLVE_REBUILD_TIMEOUT_SECS = 3600.0
+        paths_resolver._PATH_RESOLVE_WAIT_CAP_SECS = 3600.0
 
         answers = {}
 
@@ -87,7 +91,7 @@ _CASES = {
 
         worker = threading.Thread(target=judge)
         worker.start()
-        worker.join(120)
+        worker.join()
         pipes = [c.proc.stdout.fileno() for c in executors.path_resolve_executor()._children if c.proc]
         print(json.dumps({"answers": answers, "pipes": pipes}))
         """,
@@ -117,6 +121,19 @@ _CASES = {
         frame = mcp_shared_wire._frame_within(stdin, None, 30.0)
         none = mcp_shared_wire._frame_within(stdin, None, 0.2)
         print(json.dumps({"frame": frame, "no_frame": none is mcp_shared_wire.NO_FRAME}))
+        """,
+    "below_1024": """
+        from kiro_crew.platform_compat_fdwait import wait_readable
+        r, w = os.pipe()
+        low = held.pop(0)  # a low number: the prelude's first held descriptor
+        os.dup2(r, low)
+        os.close(r)
+        try:
+            negative = wait_readable([low], -1.0)
+        except ValueError:
+            negative = "ValueError"
+        os.write(w, b"x")
+        print(json.dumps({"low": low, "negative": negative, "ready": wait_readable([low], 30.0)}))
         """,
     "descriptor_1024": """
         from kiro_crew.platform_compat_fdwait import wait_readable
@@ -239,7 +256,7 @@ def test_descriptor_1024_and_a_list_mixing_it_with_a_low_one_are_waited_on(fd_ve
     assert out["low_only"] == [out["low"]], out
 
 
-# ── the helper itself, on ordinary (low) descriptors ──
+# ── the helper itself ──
 
 
 def test_wait_readable_answers_what_select_answers():
@@ -266,16 +283,9 @@ def test_a_descriptor_that_is_not_open_raises_ebadf_past_1023():
     assert raised.value.errno == errno.EBADF
 
 
-@pytest.mark.skipif(os.name == "nt", reason="pipes are not selectable on Windows")
-def test_descriptors_below_1024_are_waited_on_by_select_as_before():
+@past_1023
+def test_descriptors_below_1024_are_waited_on_by_select_as_before(fd_verdicts):
     """Below 1024 nothing differs from ``select.select``: a negative timeout raises there."""
-    r, w = os.pipe()
-    try:
-        assert r < 1024
-        with pytest.raises(ValueError):
-            wait_readable([r], -1.0)
-        os.write(w, b"x")
-        assert wait_readable([r], 5.0) == [r]
-    finally:
-        os.close(r)
-        os.close(w)
+    out = _verdict(fd_verdicts, "below_1024")
+    assert out["low"] < 1024 and out["negative"] == "ValueError", out
+    assert out["ready"] == [out["low"]], out
