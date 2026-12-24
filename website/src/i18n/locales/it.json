@@ -6463,6 +6463,7 @@
     },
     "trustDropdown": {
       "always_allow_this_tool": "Consenti sempre questo strumento",
+      "always_allow_undo_hint": "Disattivalo in Server MCP.",
       "trust": "Considera attendibile",
       "trust_all_base": "Fidati di tutti i comandi <mono/>",
       "trust_all_base_channel": "Fidati di tutti i comandi <mono/> per @{{role}} — fino al riavvio di {{productName}}",

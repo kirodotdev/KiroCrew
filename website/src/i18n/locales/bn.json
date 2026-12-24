@@ -6349,6 +6349,7 @@
     },
     "trustDropdown": {
       "always_allow_this_tool": "এই টুলকে সবসময় অনুমতি দাও",
+      "always_allow_undo_hint": "MCP সার্ভারে এটা বন্ধ করো।",
       "trust": "বিশ্বাস করুন",
       "trust_all_base": "সব <mono/> কমান্ড বিশ্বাস করো",
       "trust_all_base_channel": "সব <mono/> কমান্ড @{{role}}-এর জন্য বিশ্বাস করো — {{productName}} রিস্টার্ট পর্যন্ত",

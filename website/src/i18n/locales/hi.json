@@ -6349,6 +6349,7 @@
     },
     "trustDropdown": {
       "always_allow_this_tool": "इस टूल को हमेशा अनुमति दो",
+      "always_allow_undo_hint": "इसे MCP सर्वर में बंद करो।",
       "trust": "भरोसा करें",
       "trust_all_base": "सभी <mono/> कमांड पर भरोसा करो",
       "trust_all_base_channel": "सभी <mono/> कमांड पर @{{role}} के लिए भरोसा करो — {{productName}} के रीस्टार्ट तक",

@@ -6235,6 +6235,7 @@
     },
     "trustDropdown": {
       "always_allow_this_tool": "このツールを常に許可",
+      "always_allow_undo_hint": "MCP サーバーでオフにできます。",
       "trust": "信頼",
       "trust_all_base": "<mono/> コマンドをすべて信頼",
       "trust_all_base_channel": "<mono/> コマンドをすべて @{{role}} に対して信頼 — {{productName}} の再起動まで",

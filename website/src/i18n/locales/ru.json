@@ -6577,6 +6577,7 @@
     },
     "trustDropdown": {
       "always_allow_this_tool": "Всегда разрешать этот инструмент",
+      "always_allow_undo_hint": "Выключи его в разделе «MCP-серверы».",
       "trust": "Доверять",
       "trust_all_base": "Доверять всем командам <mono/>",
       "trust_all_base_channel": "Доверять всем командам <mono/> для @{{role}} — до перезапуска {{productName}}",

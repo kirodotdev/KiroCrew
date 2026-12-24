@@ -6235,6 +6235,7 @@
     },
     "trustDropdown": {
       "always_allow_this_tool": "이 도구 항상 허용",
+      "always_allow_undo_hint": "MCP 서버에서 끌 수 있습니다.",
       "trust": "신뢰",
       "trust_all_base": "<mono/> 명령 모두 신뢰",
       "trust_all_base_channel": "<mono/> 명령 모두 @{{role}}에 대해 신뢰 — {{productName}} 재시작 전까지",

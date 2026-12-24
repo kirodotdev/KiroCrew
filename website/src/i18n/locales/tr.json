@@ -8223,6 +8223,7 @@
     },
     "trustDropdown": {
       "always_allow_this_tool": "Bu araca her zaman izin ver",
+      "always_allow_undo_hint": "MCP Sunucuları'ndan kapatın.",
       "trust": "Güven",
       "trust_all_base": "Tüm <mono/> komutlarına güven",
       "trust_all_base_channel": "@{{role}} için tüm <mono/> komutlarına güven — {{productName}} yeniden başlatılana kadar",

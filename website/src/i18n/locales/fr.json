@@ -6463,6 +6463,7 @@
     },
     "trustDropdown": {
       "always_allow_this_tool": "Toujours autoriser cet outil",
+      "always_allow_undo_hint": "Désactive-le dans l’onglet Serveurs MCP.",
       "trust": "Approuver",
       "trust_all_base": "Faire confiance à toutes les commandes <mono/>",
       "trust_all_base_channel": "Faire confiance à toutes les commandes <mono/> pour @{{role}} — jusqu’au redémarrage de {{productName}}",

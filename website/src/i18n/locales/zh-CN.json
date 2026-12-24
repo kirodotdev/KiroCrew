@@ -6235,6 +6235,7 @@
     },
     "trustDropdown": {
       "always_allow_this_tool": "始终允许这个工具",
+      "always_allow_undo_hint": "可在 MCP 服务器中关闭。",
       "trust": "信任",
       "trust_all_base": "信任所有 <mono/> 命令",
       "trust_all_base_channel": "信任所有 <mono/> 命令，仅对 @{{role}} — {{productName}} 重启前有效",

@@ -6349,6 +6349,7 @@
     },
     "trustDropdown": {
       "always_allow_this_tool": "Dieses Tool immer erlauben",
+      "always_allow_undo_hint": "Schalte es unter „MCP-Server“ aus.",
       "trust": "Vertrauen",
       "trust_all_base": "Allen <mono/>-Befehlen vertrauen",
       "trust_all_base_channel": "Allen <mono/>-Befehlen für @{{role}} vertrauen — bis {{productName}} neu startet",

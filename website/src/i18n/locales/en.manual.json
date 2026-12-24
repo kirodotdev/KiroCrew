@@ -3545,6 +3545,7 @@
     },
     "trustDropdown": {
       "always_allow_this_tool": "Always allow this tool",
+      "always_allow_undo_hint": "Turn it off in MCP Servers.",
       "trust_all_base": "Trust all <mono/> commands",
       "trust_all_base_channel": "Trust all <mono/> commands for @{{role}} — until {{productName}} restarts",
       "trust_all_tools_channel": "Trust all tools in this channel — persists across restarts",
