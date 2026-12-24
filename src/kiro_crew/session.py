@@ -607,6 +607,7 @@ class SessionManager:
     active_providers = _claims.active_providers
     any_active_turn = _claims.any_active_turn
     get_pid = _claims.get_pid
+    get_pid_identity = _claims.get_pid_identity
     _reacquire_and_validate = _claims._reacquire_and_validate
     _evict_stale_session = _claims._evict_stale_session
     recycle_if_sandbox_tightened = _claims.recycle_if_sandbox_tightened

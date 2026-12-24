@@ -1977,6 +1977,11 @@ class AcpSessionProvider(LLMProvider):
         return getattr(self._runtime, "_start_time", None)
 
     @property
+    def _spawn_start_token(self) -> str | None:
+        """Process start token recorded at spawn (for PID recycle detection)."""
+        return getattr(self._runtime, "_spawn_start_token", None)
+
+    @property
     def _mcp_gateway_socket(self) -> str | None:
         """The runtime's gatewayd socket, read beside ``_pid`` for the abort push.
 

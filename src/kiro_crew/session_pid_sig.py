@@ -484,14 +484,14 @@ def publish_session_pid(
     if expected_start_token is not None and (
         not expected_start_token or token is None or token != expected_start_token
     ):
-            logger.debug(
-                "Refusing to publish session pid %s for %s: live start token %r != expected %r",
-                pid,
-                session_key,
-                token,
-                expected_start_token,
-            )
-            return False
+        logger.debug(
+            "Refusing to publish session pid %s for %s: live start token %r != expected %r",
+            pid,
+            session_key,
+            token,
+            expected_start_token,
+        )
+        return False
     # The "\n" guard keeps a pathological multi-line session key (never
     # produced by any surface — keys are single-line ``surface:slot`` shapes)
     # from aliasing the legacy and token-bearing forms under one MAC.

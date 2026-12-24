@@ -308,9 +308,7 @@ class TestPidRecycleGuard:
         """A pid recycled to another process between capture and write is not published."""
         with self._live_token("222"):
             assert (
-                session_pid_sig.publish_session_pid(
-                    4242, SESSION_KEY, expected_start_token="111"
-                )
+                session_pid_sig.publish_session_pid(4242, SESSION_KEY, expected_start_token="111")
                 is False
             )
         assert not (cfg / "session_pid_4242.txt").exists()
@@ -320,9 +318,7 @@ class TestPidRecycleGuard:
         """An exited pid whose live token is unreadable is not published as a legacy file."""
         with self._live_token(None):
             assert (
-                session_pid_sig.publish_session_pid(
-                    4242, SESSION_KEY, expected_start_token="111"
-                )
+                session_pid_sig.publish_session_pid(4242, SESSION_KEY, expected_start_token="111")
                 is False
             )
         assert not (cfg / "session_pid_4242.txt").exists()
@@ -332,9 +328,7 @@ class TestPidRecycleGuard:
         """An empty expected_start_token is rejected rather than matching anything."""
         with self._live_token("111"):
             assert (
-                session_pid_sig.publish_session_pid(
-                    4242, SESSION_KEY, expected_start_token=""
-                )
+                session_pid_sig.publish_session_pid(4242, SESSION_KEY, expected_start_token="")
                 is False
             )
         assert not (cfg / "session_pid_4242.txt").exists()
@@ -344,9 +338,7 @@ class TestPidRecycleGuard:
         """A live pid matching expected_start_token publishes and verifies normally."""
         with self._live_token("111"):
             assert (
-                session_pid_sig.publish_session_pid(
-                    4242, SESSION_KEY, expected_start_token="111"
-                )
+                session_pid_sig.publish_session_pid(4242, SESSION_KEY, expected_start_token="111")
                 is True
             )
             assert session_pid_sig.verify_session_pid(4242) == SESSION_KEY
@@ -832,3 +824,137 @@ def test_the_mapping_reader_refuses_a_file_other_than_the_expected_one(tmp_path)
 
     assert session_pid_sig._read_regular_nofollow(other, expected=os.lstat(vetted)) is None
     assert session_pid_sig._read_regular_nofollow(vetted, expected=os.lstat(vetted)) == "sess"
+
+
+class TestSpawnTokenPublishGuard:
+    """publish_pid_tenants anchors on the spawn-time start token from
+    ``sessions.get_pid_identity`` rather than re-reading the live PID at
+    lookup time."""
+
+    @pytest.mark.asyncio
+    async def test_refuses_when_pid_recycled_before_lookup(self, cfg) -> None:
+        from kiro_crew.messaging import identity
+
+        class _Sessions:
+            def get_pid_identity(self, key: str) -> tuple[int, str | None]:
+                return 61001, "spawn-token-old"
+
+            def runtime_pids(self) -> list[dict]:
+                return [{"key": SESSION_KEY, "pid": 61001}]
+
+            def shared_session_keys_on_pid(self, pid: int) -> list[str]:
+                return []
+
+        with patch.object(
+            session_pid_sig.platform_compat,
+            "get_process_start_id",
+            return_value="recycled-token-new",
+        ):
+            ok = await identity.publish_pid_tenants(_Sessions(), SESSION_KEY)
+
+        assert ok is False
+        assert not (cfg / "session_pid_61001.txt").exists()
+        assert not (cfg / "session_pid_61001.sig").exists()
+
+    @pytest.mark.asyncio
+    async def test_refuses_when_runtime_exited_before_lookup(self, cfg) -> None:
+        from kiro_crew.messaging import identity
+
+        class _Sessions:
+            def get_pid_identity(self, key: str) -> tuple[int, str | None]:
+                return 61002, "spawn-token-alive"
+
+            def runtime_pids(self) -> list[dict]:
+                return [{"key": SESSION_KEY, "pid": 61002}]
+
+            def shared_session_keys_on_pid(self, pid: int) -> list[str]:
+                return []
+
+        with patch.object(
+            session_pid_sig.platform_compat,
+            "get_process_start_id",
+            return_value=None,
+        ):
+            ok = await identity.publish_pid_tenants(_Sessions(), SESSION_KEY)
+
+        assert ok is False
+        assert not (cfg / "session_pid_61002.txt").exists()
+        assert not (cfg / "session_pid_61002.sig").exists()
+
+    @pytest.mark.asyncio
+    async def test_refuses_when_spawn_token_is_missing(self, cfg) -> None:
+        from kiro_crew.messaging import identity
+
+        class _Sessions:
+            def get_pid_identity(self, key: str) -> tuple[int, str | None]:
+                return 61003, None
+
+            def runtime_pids(self) -> list[dict]:
+                return [{"key": SESSION_KEY, "pid": 61003}]
+
+            def shared_session_keys_on_pid(self, pid: int) -> list[str]:
+                return []
+
+        with patch.object(identity, "publish_session_pid") as pub:
+            ok = await identity.publish_pid_tenants(_Sessions(), SESSION_KEY)
+
+        assert ok is False
+        pub.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_publishes_when_spawn_token_matches_live_process(self, cfg) -> None:
+        from kiro_crew.messaging import identity
+
+        class _Sessions:
+            def get_pid_identity(self, key: str) -> tuple[int, str | None]:
+                return 61004, "spawn-token-match"
+
+            def runtime_pids(self) -> list[dict]:
+                return [{"key": SESSION_KEY, "pid": 61004}]
+
+            def shared_session_keys_on_pid(self, pid: int) -> list[str]:
+                return []
+
+        with patch.object(
+            session_pid_sig.platform_compat,
+            "get_process_start_id",
+            return_value="spawn-token-match",
+        ):
+            ok = await identity.publish_pid_tenants(_Sessions(), SESSION_KEY)
+
+        assert ok is True
+        assert (cfg / "session_pid_61004.txt").read_text(encoding="utf-8") == (
+            f"{SESSION_KEY}\nspawn-token-match"
+        )
+        assert (cfg / "session_pid_61004.sig").exists()
+
+    def test_allocation_boundary_get_pid_identity_reads_spawn_token_and_fallback(self) -> None:
+        from types import SimpleNamespace
+
+        from kiro_crew.acp.session_provider import AcpSessionProvider
+        from kiro_crew.session_allocation import SessionAllocationService
+
+        owner = SimpleNamespace(_fold_key=lambda k: k.lower())
+        client_with_spawn = SimpleNamespace(
+            _pid=7001, _spawn_start_token="tok-spawn", _start_time="tok-start"
+        )
+        client_with_fallback = SimpleNamespace(_pid=7002, _start_time="tok-start-only")
+        client_missing = SimpleNamespace(_pid=7003)
+
+        boundary = SessionAllocationService.__new__(SessionAllocationService)
+        boundary._owner = owner
+        boundary.state = SimpleNamespace(sessions={})
+        boundary._sessions = {
+            "a": SimpleNamespace(provider=SimpleNamespace(client=client_with_spawn)),
+            "b": SimpleNamespace(provider=SimpleNamespace(client=client_with_fallback)),
+            "c": SimpleNamespace(provider=SimpleNamespace(client=client_missing)),
+        }
+
+        assert boundary.get_pid_identity("A") == (7001, "tok-spawn")
+        assert boundary.get_pid_identity("B") == (7002, "tok-start-only")
+        assert boundary.get_pid_identity("C") == (7003, None)
+        assert boundary.get_pid_identity("missing") is None
+
+        sp = AcpSessionProvider.__new__(AcpSessionProvider)
+        sp._runtime = SimpleNamespace(_spawn_start_token="rt-spawn-tok")
+        assert sp._spawn_start_token == "rt-spawn-tok"

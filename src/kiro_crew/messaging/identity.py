@@ -24,7 +24,6 @@ from collections.abc import Callable
 from functools import partial
 from typing import Any
 
-from kiro_crew import platform_compat
 from kiro_crew.executors import governance_executor, identity_executor
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.governance_profiles import (
@@ -143,9 +142,32 @@ async def publish_pid_tenants(sessions: Any, session_key: str) -> bool:
     a newer tenant set.
     """
     try:
-        pid = sessions.get_pid(session_key)
+        pid: int | None = None
+        expected_start_token: str | None = None
+        get_pid_identity = getattr(sessions, "get_pid_identity", None)
+        resolved_from_identity = False
+        if callable(get_pid_identity):
+            snapshot = get_pid_identity(session_key)
+            if snapshot is None:
+                resolved_from_identity = True
+            elif isinstance(snapshot, tuple) and len(snapshot) == 2:
+                resolved_from_identity = True
+                snap_pid, snap_token = snapshot
+                if isinstance(snap_pid, int):
+                    if not isinstance(snap_token, str) or not snap_token:
+                        logger.debug(
+                            "Refusing to publish session pid %s for %s: spawn start token is missing",
+                            snap_pid,
+                            session_key,
+                        )
+                        return False
+                    pid = snap_pid
+                    expected_start_token = snap_token
+        if not resolved_from_identity:
+            raw_pid = sessions.get_pid(session_key)
+            if isinstance(raw_pid, int):
+                pid = raw_pid
         if isinstance(pid, int):
-            expected_start_token = platform_compat.get_process_start_id(pid)
             seq, co_tenants = _numbered_snapshot(sessions, pid)
             # A pid hosting ONE session is published exactly as it is today,
             # down to the call's own shape: same two positional arguments, same
