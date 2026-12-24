@@ -76,7 +76,7 @@ async def test_a_stop_that_outlasts_the_bound_is_not_cancelled_or_run_twice():
     """The listener closes after the bound, and the cleanup hook waits for the same task."""
     import asyncio
 
-    from kiro_crew.dashboard.server_runtime.app_platform import _once
+    from kiro_crew.dashboard.shared_task import once
 
     release = asyncio.Event()
     runs: list[str] = []
@@ -86,7 +86,7 @@ async def test_a_stop_that_outlasts_the_bound_is_not_cancelled_or_run_twice():
         await release.wait()
         runs.append("finished")
 
-    start = _once(sweep)
+    start = once(sweep)
     with pytest.raises(asyncio.TimeoutError):
         await asyncio.wait_for(asyncio.shield(start()), timeout=0.05)  # the pre-close wait
     assert runs == ["started"], "the sweep was cancelled by the bound"

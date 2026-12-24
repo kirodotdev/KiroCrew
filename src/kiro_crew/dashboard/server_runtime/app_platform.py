@@ -8,7 +8,6 @@ app's resources), in one wave, with the App SDK gateway hooks system.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -58,18 +57,6 @@ async def _warm_materialized_agents() -> None:
         )
     except Exception:  # noqa: BLE001 — a warm failure only costs one fallback
         logger.debug("Failed to warm materialized agent names", exc_info=True)
-
-
-def _once(run: Callable[[], Awaitable[None]]) -> Callable[[], asyncio.Future[None]]:
-    """A starter that runs *run* as one task, however many times it is called."""
-    box: list[asyncio.Future[None]] = []
-
-    def start() -> asyncio.Future[None]:
-        if not box:
-            box.append(asyncio.ensure_future(run()))
-        return box[0]
-
-    return start
 
 
 async def _start_app_backends(app: web.Application, state: DashboardState) -> None:
@@ -178,7 +165,9 @@ async def _start_app_backends(app: web.Application, state: DashboardState) -> No
     # so a routed backend's SIGTERM drain can still post its queued audit rows, and waits a
     # bounded time for it. The cleanup hook awaits the same task, so a sweep that outlasts
     # that wait is neither cancelled nor run again (each app's hook runs once per stop).
-    _shutdown_once = _once(_run_app_shutdown)
+    from kiro_crew.dashboard.shared_task import once
+
+    _shutdown_once = once(_run_app_shutdown)
 
     async def _hooks_shutdown(app_: web.Application) -> None:
         await asyncio.shield(_shutdown_once())
