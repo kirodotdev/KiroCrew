@@ -746,6 +746,9 @@ def test_a_dollar_search_that_starts_nothing_in_chat_finds_no_user_only_skill(tm
         ("builder", set()),
         ("skill Skill Builder", {"Skill Builder"}),
         ("writing skill assessment", set()),
+        ("Budget under $100", {"Budget under $100"}),
+        ("budget under $100 skill", {"Budget under $100"}),
+        ("budget $100", set()),
         ("skill", set()),
         ("$$mine/handoff", set()),
         ("$Mine/handoff", set()),
@@ -766,6 +769,7 @@ def test_a_search_finds_a_user_only_skill_by_its_whole_name(query, found):
         {"key": "builder", "name": "builder"},
         {"key": "mine/handoff", "name": "handoff", "user_only": True},
         {"key": "sk/two", "name": "Writing Assessment", "user_only": True},
+        {"key": "sk/three", "name": "Budget under $100", "user_only": True},
     ]
 
     kept = search._rows_a_search_may_return(query, rows)

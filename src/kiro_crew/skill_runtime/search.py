@@ -173,14 +173,11 @@ def _rows_a_search_may_return(query: str, rows: list[dict]) -> list[dict]:
         spellings.append(words[:-1])
     if words and words[0].casefold() == "skill":
         spellings.append(words[1:])
-    if "$" in query:
-        for spelled in map(" ".join, spellings):
-            token = sk._DOLLAR_SKILL_PATTERN.fullmatch(spelled)
-            if token:
-                named = dollar_lookup(rows)(token.group(1))
-                return [r for r in rows if not r.get("user_only") or r["key"] == named]
-        return [row for row in rows if not row.get("user_only")]
     for spelled in map(" ".join, spellings):
+        token = sk._DOLLAR_SKILL_PATTERN.fullmatch(spelled)
+        if token:
+            named = dollar_lookup(rows)(token.group(1))
+            return [r for r in rows if not r.get("user_only") or r["key"] == named]
         # The key as typed comes first: another key can differ only by case.
         for names in (_key, _folded_key, _own_names):
             asked = spelled if names is _key else spelled.casefold()
