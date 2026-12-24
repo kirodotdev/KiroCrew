@@ -125,6 +125,10 @@ export interface BotChannelsRead {
   slack_transport?: 'relay' | 'socket'
   /** The built-in Slack's saved owner id, for a new connection's owner field; empty when none. */
   saved_owner_id?: string
+  /** The harness this Bot chats on when it cannot mount a connection's tools; empty when it can. */
+  no_tools_harness?: string
+  /** The harnesses it could switch to that can, when `no_tools_harness` is set. */
+  reply_harnesses?: string[]
 }
 
 /** `PUT /api/members/{slug}/channels/{kind}`. A token left out keeps the stored one. */

@@ -21248,6 +21248,8 @@
       "bot_channels_remove_body": "{{name}} n’écoute plus {{channel}} après le redémarrage de {{productName}}. Ses jetons enregistrés restent dans {{settings}} > {{secrets}}, où tu peux les supprimer.",
       "bot_channels_save_error": "Impossible d’enregistrer la connexion",
       "bot_channels_err_local": "Configure-le sur l’ordinateur qui exécute {{productName}}.",
+      "bot_channels_no_tools": "{{name}} tourne sur {{harness}}, qui ne peut pas répondre dans une app de chat.",
+      "bot_channels_no_tools_fix": "Passe à {{harnesses}} pour répondre",
       "bot_channels_err_bot_token": "Le jeton du bot commence par xoxb-.",
       "bot_channels_err_app_token": "Le jeton de l’application commence par xapp-.",
       "bot_channels_err_senders": "Ajoute au moins un ID de membre Slack, par exemple U0123ABC.",
