@@ -161,6 +161,7 @@ async def _call(
     app.router.add_get("/api/themes", th.api_themes)
     app.router.add_post("/api/themes/install", th.api_themes_install)
     app.router.add_get("/api/themes/{slug}", th.api_theme_detail)
+    app.router.add_put("/api/themes/{slug}", th.api_theme_detail)
     app.router.add_delete("/api/themes/{slug}", th.api_theme_detail)
     app.router.add_post("/api/themes/{slug}/refresh", th.api_themes_refresh)
     async with TestClient(TestServer(app, host="127.0.0.1", port=0)) as client:
@@ -761,6 +762,47 @@ class TestFailedSwapsDeepJsonAndRecordFiles:
             assert status == 400 and "moved into the install destination" in (err or "")
         assert _accent(themes_dir) == "#aaaaaa"
         assert _record_file(themes_dir).read_bytes() == before
+
+    def test_a_failure_after_the_new_pack_landed_leaves_it_unrecorded(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The new pack is at the slug and only the clean-up of the displaced old pack
+        fails, with an exception that is not an ``OSError``. The old record must not be
+        put back: it names the source the new pack replaced."""
+
+        class _Injected(BaseException):
+            pass
+
+        a = _pack(tmp_path / "a", accent="#aaaaaa")
+        assert th._do_install("local", {"path": str(a)})[2] == 200
+        assert _record(themes_dir)["path"] == str(a.resolve())
+        real_rmtree = shutil.rmtree
+
+        def _rmtree(path: Any, *args: Any, **kw: Any) -> None:
+            if Path(path).name.startswith(".lcars.old-"):
+                raise _Injected("clean-up of the displaced pack failed")
+            real_rmtree(path, *args, **kw)
+
+        monkeypatch.setattr(shutil, "rmtree", _rmtree)
+        with pytest.raises(_Injected):
+            th._do_install("local", {"path": str(_pack(tmp_path / "b", accent="#bbbbbb"))})
+        monkeypatch.undo()
+        assert _accent(themes_dir) == "#bbbbbb"
+        assert not _record_file(themes_dir).exists()
+        assert theme_sources.read_record("lcars") is None
+
+    @pytest.mark.asyncio
+    async def test_editing_a_theme_whose_file_is_nested_too_deep_rewrites_it(
+        self, themes_dir: Path
+    ) -> None:
+        """The edit route reads the existing file only to keep its ``created_at``; a
+        file nested past the decoder's limit is treated like an unreadable one."""
+        (themes_dir / "deep.json").write_text(_TOO_DEEP, encoding="utf-8")
+        body = {"name": "Deep", "emoji": "🌊", **_VALID_VARS}
+        status, out = await _call("PUT", "/api/themes/deep", body=body, user=_OWNER)
+        assert status == 200 and out["theme"]["name"] == "Deep", out
+        saved = json.loads((themes_dir / "deep.json").read_text("utf-8"))
+        assert saved["slug"] == "deep" and saved["created_at"]
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
     @pytest.mark.asyncio

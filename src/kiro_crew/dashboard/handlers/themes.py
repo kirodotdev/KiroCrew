@@ -835,7 +835,7 @@ def _do_install(
         slug = summary["slug"]
         identity = summary["identity"]
 
-        def _swap_onto(target_slug: str) -> bool:
+        def _swap_onto(target_slug: str, landed: list[bool]) -> bool:
             """Move the staged snapshot onto ``themes/<target_slug>/``.
 
             The caller MUST hold ``_theme_install_lock(target_slug)`` — this is
@@ -848,6 +848,10 @@ def _do_install(
             would be destroyed by that delete. On ``False`` the destination is
             restored and the staging snapshot is removed; the caller refuses
             the install.
+
+            ``landed[0]`` is set the moment the new pack is at the slug, so a
+            caller that sees an exception can tell "the old pack is still here"
+            from "the new pack is here and only the clean-up failed".
             """
             dest = _installed_theme_dir(target_slug)
             old = dest.with_name(f".{target_slug}.old-{token}")
@@ -863,6 +867,7 @@ def _do_install(
                     shutil.rmtree(stage, ignore_errors=True)
                     return False
                 stage.replace(dest)
+                landed[0] = True
             except OSError:
                 if not dest.exists() and old.exists():
                     old.rename(dest)  # roll back
@@ -883,21 +888,26 @@ def _do_install(
             the install is refused, 503): a record write that fails after the swap
             then leaves no record rather than one naming a source this pack did not
             come from. When the swap fails and the old pack stays (a refused swap,
-            or an ``OSError`` such as a Windows sharing violation on the rename,
-            which is re-raised), the record is put back, so a failed install
-            leaves the old pack with its record. ``(None, 200)`` once swapped.
+            or an exception before the new pack lands, such as a Windows sharing
+            violation on the rename, which is re-raised), the record is put back,
+            so a failed install leaves the old pack with its record. Once the new
+            pack has landed the old record is never put back: an exception from
+            the clean-up after it leaves the new pack unrecorded, never recorded
+            with the source it replaced. ``(None, 200)`` once swapped.
             """
             saved = theme_sources.take_record_before_swap(target_slug)
             if saved is None:
                 shutil.rmtree(stage, ignore_errors=True)
                 return _THEME_SOURCE_RECORD_STUCK, 503
+            landed = [False]
 
             def _put_back() -> None:
-                if _installed_theme_dir(target_slug).is_dir():
+                # The pack at the slug must be the OLD one for its record to be true.
+                if not landed[0] and _installed_theme_dir(target_slug).is_dir():
                     theme_sources.restore_record(saved)
 
             try:
-                swapped = _swap_onto(target_slug)
+                swapped = _swap_onto(target_slug, landed)
             except BaseException:
                 _put_back()
                 raise
