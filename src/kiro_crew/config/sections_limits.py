@@ -537,8 +537,11 @@ class ResourceLimitsConfig:
         default=None,
         metadata=_meta(
             "Max memory (MB)",
-            "Per-scope RESIDENT memory ceiling: the cgroup MemoryMax on Linux "
-            "and the Job object JobMemoryLimit on Windows. 0 is rejected by "
+            "Per-scope memory ceiling. On Linux it is the cgroup MemoryMax, "
+            "which counts resident memory. On Windows it is the Job object "
+            "JobMemoryLimit, which counts COMMITTED memory, so an allocation "
+            "is refused once commitments pass the limit even when little of "
+            "it is in RAM. 0 is rejected by "
             "systemd, so 0 or unset means the host-proportional module "
             "default. It sets no POSIX rlimit; the virtual address-space cap "
             "is the separate max_address_space_mb.",
