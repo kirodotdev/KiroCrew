@@ -657,6 +657,10 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "_forget_pending_start": ("method", "(self, agent_id: 'str') -> 'None'"),
     "_take_spawn_attempt": ("method", "(self, agent_id: 'str') -> 'Any'"),
     "_take_spawn_follows": ("method", "(self, agent_id: 'str', queued: 'bool') -> 'bool'"),
+    "_take_spawn_senders": (
+        "method",
+        "(self, agent_id: 'str', queued: 'bool') -> 'tuple[str, ...]'",
+    ),
     "carry_spawn_attempt": ("method", "(self, agent_id: 'str', token: 'Any') -> 'None'"),
     "carry_spawn_follows": ("method", "(self, agent_id: 'str', state: 'Any') -> 'None'"),
     "_forget_pressure_clock": ("method", "(self, agent_id: 'str') -> 'None'"),

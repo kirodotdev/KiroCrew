@@ -21,6 +21,8 @@ WHO = (TEAMMATE_SUBJECT,)
 _INVITE = TEAMMATE_SUBJECT.partition(":")[2]
 _TEST_DIR = str(Path(__file__).parent)
 
+pytestmark = pytest.mark.usefixtures("healthy_host_memory")
+
 
 @pytest.fixture(autouse=True)
 def _teammate_admitted(_floor_monkeypatch):
