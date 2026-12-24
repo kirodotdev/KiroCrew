@@ -15,8 +15,9 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+from aiohttp import web
 from token_auth_helpers import _session_token, clear_nonces  # noqa: F401 -- autouse fixture
-from trusted_front_helpers import OWNER, PROBE, STREAM, refusal, serve
+from trusted_front_helpers import OWNER, PROBE, STREAM, STREAM_HOLD_SECS, refusal, serve
 
 from kiro_crew.dashboard import token_auth, trusted_front
 from kiro_crew.dashboard.trusted_front import DEFAULT_SUBJECT_HEADER, Settings
@@ -349,6 +350,30 @@ async def test_an_event_stream_is_closed_when_its_credential_expires(signed) -> 
     assert received.startswith(b"data: open") and b"still-open" not in received
 
 
+LATE = "/api/late"
+
+
+async def _late_body(request: web.Request) -> web.Response:
+    """A body aiohttp sends once the handler and every layer have returned, the way
+    it sends the file of a ``web.FileResponse``."""
+
+    async def _chunks():
+        yield b"first"
+        await asyncio.sleep(STREAM_HOLD_SECS)
+        yield b"late"
+
+    return web.Response(body=_chunks())
+
+
+@pytest.mark.asyncio
+async def test_a_body_sent_after_the_handler_returned_ends_with_its_credential(verifier) -> None:
+    async for served in serve(SIGNED, routes=[("GET", LATE, _late_body)]):
+        resp = await served.send(LATE, front=True, headers=_pass(left=SHORT_LIFE_SECS))
+        assert resp.status == 200
+        received = await asyncio.wait_for(_read_until_closed(resp), timeout=HANG_BOUND_SECS)
+        assert received.startswith(b"first") and b"late" not in received
+
+
 @pytest.mark.asyncio
 async def test_with_no_expiry_the_stream_is_closed_at_the_cap(signed, monkeypatch) -> None:
     cap = SHORT_LIFE_SECS
@@ -365,8 +390,16 @@ async def test_a_short_answer_leaves_no_closer_running(signed) -> None:
     resp = await signed.send(PROBE, front=True, headers=_pass())
     assert resp.status == 200
     await resp.read()
-    after = {t for t in asyncio.all_tasks() if not t.done()} - before
-    closers = [
-        t for t in after if getattr(t.get_coro(), "__qualname__", "").startswith("_close_at.")
-    ]
-    assert closers == []
+
+    def _closers() -> list:
+        after = {t for t in asyncio.all_tasks() if not t.done()} - before
+        return [
+            t for t in after if getattr(t.get_coro(), "__qualname__", "").startswith("_close_at.")
+        ]
+
+    # The server ends the request's task just after the client has the answer.
+    for _ in range(1000):
+        if not _closers():
+            break
+        await asyncio.sleep(0)
+    assert _closers() == []

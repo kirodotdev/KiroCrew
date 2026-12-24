@@ -1475,8 +1475,10 @@ mode never reads:
 
 An admitted response is closed when the credential expires (`_close_at`), or after
 `STREAM_CAP_SECS` (900 s) when the verifier gave no expiry, so a WebSocket or event
-stream ends with its credential and the page reconnects through the front. The next
-request on the connection is verified again. `header` mode has no expiry and no
+stream ends with its credential and the page reconnects through the front. The
+watcher lives as long as the task aiohttp serves the request in, so a body sent
+after the handler returned, a file download for one, ends with the credential too.
+The next request on the connection is verified again. `header` mode has no expiry and no
 deadline.
 
 Identity. The actor is `identity.trusted_front_principal`: the local operator's id

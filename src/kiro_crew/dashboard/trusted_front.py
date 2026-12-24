@@ -744,8 +744,11 @@ async def _signed_refusal(settings: Settings, credentials: object) -> tuple[str,
 async def _close_at(request: web.Request, handler: _Handler, deadline: float) -> Any:
     """Run *handler*, closing the connection at *deadline* if the response is still open.
 
-    A WebSocket or an event stream ends when its credential does; the next request
-    on the port is verified again.
+    A WebSocket, an event stream or a file being sent ends when its credential does.
+    The watcher lives as long as the task aiohttp serves this one request in: that
+    task sends the response body after *handler* returns (a ``web.FileResponse``
+    streams its file then), and it ends before the connection serves another
+    request, which is verified again.
     """
 
     async def _close() -> None:
@@ -756,6 +759,10 @@ async def _close_at(request: web.Request, handler: _Handler, deadline: float) ->
             transport.close()
 
     watcher = asyncio.create_task(_close())
+    serving = asyncio.current_task()
+    if serving is not None:
+        serving.add_done_callback(lambda _served: watcher.cancel())
+        return await handler(request)
     try:
         return await handler(request)
     finally:
