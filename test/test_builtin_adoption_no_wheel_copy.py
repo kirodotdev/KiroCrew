@@ -2,8 +2,9 @@
 
 The pin row stays, so adoption keeps working from it alone. A host that adopted keeps
 running the app from the data home; a host that never adopted stages the pin and
-adopts at the next restart, keeping the record's data, secret, grants and enabled
-state; and until then the builtin-owned record is neither an orphan nor cleaned up.
+adopts at once, or at the next restart when it could not, keeping the record's data,
+secret, grants and enabled state; and until then the builtin-owned record is neither an
+orphan nor cleaned up.
 Only the fixture app's wheel package is deleted (``drop_wheel_copy``, which also freezes
 the copy into the row as a deletion release does); no real app is touched. With no copy
 left, E9 and the swap compare with the row's frozen copy, not the record a host's last
@@ -18,6 +19,8 @@ from __future__ import annotations
 import json
 import urllib.error
 from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import git_repo_templates
 import pytest
@@ -43,6 +46,7 @@ from kiro_crew.apps.builtin_adoption_baseline import (
     freeze_grant_inputs,
     no_copy_baseline,
 )
+from kiro_crew.apps.builtin_adoption_live import bring_up
 from kiro_crew.apps.builtin_adoption_state import read_adoption_markers, read_ledger
 from kiro_crew.apps.hooks_integration import _app_hook_root
 from kiro_crew.apps.point_grants import grant_source
@@ -217,6 +221,150 @@ async def test_a_pending_record_is_never_orphaned_or_cleaned_up_while_pinned(
     # The pin row is what keeps it: the release that drops the row too leaves an orphan.
     install_pins(monkeypatch, tmp_path / "unpinned.json", [])
     assert NAME in manager.detect_orphaned_builtins(force_refresh=True)
+
+
+async def _staging_loop(bring_up) -> None:
+    async def no_sleep(_seconds):
+        raise AssertionError("nothing is pending, so the loop must end")
+
+    await adoption.stage_builtin_adoptions(now=lambda: T0, sleep=no_sleep, bring_up=bring_up)
+
+
+async def test_a_host_that_never_adopted_adopts_without_a_restart(world, audit):
+    drop_wheel_copy(world)
+    assert (await _boot())[NAME] == "not_staged"
+    started: list[str] = []
+
+    async def bring_up(name):
+        assert _record().origin == "registry", "started only once the swap is committed"
+        started.append(name)
+
+    await _staging_loop(bring_up)
+
+    assert started == [NAME]
+    assert _record().sourceCommit == world.commit
+    _assert_kept(enabled=True)
+    assert _row()["adoption"] == {"state": "adopted", "legacyNav": NAV}
+    assert audit.outcomes() == ["staged", "applied"]
+    assert NAME not in await _boot(), "the next boot has nothing left to apply"
+
+
+@pytest.mark.parametrize("why", ["copy_ships", "host_grants"])
+async def test_a_swap_that_needs_the_boot_still_waits_for_it(world, monkeypatch, why):
+    if why == "host_grants":
+        drop_wheel_copy(world)
+        monkeypatch.setattr(
+            apply_mod, "frozen_limit_input", lambda _pin, key: {} if key == "hostGrants" else None
+        )
+
+    async def bring_up(name):
+        raise AssertionError(f"{name} was started before the boot that swaps it")
+
+    await _staging_loop(bring_up)
+    assert manager.builtin_owns_installed(NAME)
+    assert _row()["adoption"] == {"state": "staged"}
+
+
+@pytest.mark.parametrize("why", ["skipped", "failed"])
+async def test_a_swap_not_made_while_serving_starts_nothing(world, monkeypatch, caplog, why):
+    drop_wheel_copy(world)
+    # Something of the app's own beside its manifest: APPLY skips rather than delete it.
+    (manager.app_dir(NAME) / "mine.db").write_text("kept", encoding="utf-8")
+    if why == "failed":
+
+        async def broken(_pin, _marker):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(apply_mod, "_apply_one", broken)
+
+    async def bring_up(name):
+        raise AssertionError(f"{name} was started without being adopted")
+
+    await _staging_loop(bring_up)
+    assert f"Adoption of {NAME} {why}" in caplog.text, "the swap was attempted"
+    assert manager.builtin_owns_installed(NAME)
+    assert (manager.app_dir(NAME) / "mine.db").read_text(encoding="utf-8") == "kept"
+
+
+async def test_a_start_that_fails_keeps_the_adoption(world, caplog):
+    drop_wheel_copy(world)
+
+    async def bring_up(_name):
+        raise OSError("no free port")
+
+    await _staging_loop(bring_up)
+    assert _record().origin == "registry"
+    assert "could not be started" in caplog.text
+
+
+@pytest.fixture
+def steps(monkeypatch):
+    """The steps ``bring_up`` ran, each stubbed at the module it calls."""
+    from kiro_crew.apps import hook_reconcile, routes
+    from kiro_crew.apps.bridges import RegistrationResult
+
+    ran: list[str] = []
+
+    def stub(step, result=None):
+        async def run(*_args):
+            ran.append(step)
+            return result
+
+        return run
+
+    errors = RegistrationResult(errors=["registered 0 of 1 declared agent(s)"])
+    monkeypatch.setattr(manager, "refresh_app_config_keys", lambda: ran.append("config_keys"))
+    monkeypatch.setattr(routes, "_prune_dropped_resources", stub("prune"))
+    monkeypatch.setattr(routes, "_register_app_off_loop", stub("register", errors))
+    monkeypatch.setattr(routes, "_resync_app_crons_after_update", stub("crons"))
+    monkeypatch.setattr(routes, "_start_backend_after_install", stub("backend"))
+    monkeypatch.setattr(hook_reconcile, "_reconcile_app", stub("hooks"))
+    return ran
+
+
+@pytest.mark.parametrize("denied", [None, "not allowed"])
+async def test_a_denial_that_lands_after_the_swap_runs_no_hook(world, audit, monkeypatch, denied):
+    from kiro_crew.apps import hook_reconcile, hooks_integration
+
+    drop_wheel_copy(world)
+    dispatcher, audited = AsyncMock(), Mock()
+    monkeypatch.setattr(hooks_integration, "_lifecycle_dispatcher", dispatcher)
+    audit.log_governance_decision = audited
+    permits = Mock(return_value=SimpleNamespace(permitted=not denied, reason=denied))
+
+    async def bring_up(name):
+        info = manager.get_app(name)
+        info["manifest"]["backend"] = {"hooks": {"on_startup": "backend.hooks:on_startup"}}
+        monkeypatch.setattr(hook_reconcile, "get_app", lambda _name: info)
+        monkeypatch.setattr("kiro_crew.platform.governance_profiles.governance_permits", permits)
+        for _tick in range(3):  # later ticks find the same denial: no new attempt to audit
+            await hook_reconcile._reconcile_app(name, None)
+
+    await _staging_loop(bring_up)
+    assert (dispatcher._invoke.await_count, audited.call_count) == ((0, 1) if denied else (1, 0))
+
+
+@pytest.mark.parametrize("case", ["enabled", "disabled", "governed"])
+async def test_bring_up_starts_only_an_app_that_may_run_and_tells_dashboards_last(
+    world, monkeypatch, caplog, steps, case
+):
+    enabled = case == "enabled"
+    write_builtin_record(enabled=case != "disabled")
+    if case == "governed":
+        monkeypatch.setattr(manager, "_app_activation_denied", lambda _name, **_kw: "not allowed")
+    frames: list[dict] = []
+
+    def broadcast(event, data):
+        steps.append(event)
+        frames.append(data)
+
+    await bring_up(NAME, SimpleNamespace(crons=None, broadcast_ws=broadcast))
+
+    started = ["prune", "register", "crons", "backend"] if enabled else []
+    # The reconciler's step itself loads nothing for a disabled or denied app.
+    assert steps == ["config_keys", *started, "hooks", "app_reload", "app_state"]
+    assert ("registered with errors" in caplog.text) is enabled
+    assert (frames[0]["app"], frames[1]) == (NAME, {"app": NAME})
 
 
 # E9 and the swap compare with the row's frozen copy once the wheel copy is gone

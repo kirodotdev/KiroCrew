@@ -52,7 +52,7 @@ logger = logging.getLogger("kiro_crew.apps.manager")
 # ---------------------------------------------------------------------------
 
 
-def _app_activation_denied(name: str, *, fail_closed: bool = False) -> str | None:
+def _app_activation_denied(name: str, *, fail_closed: bool = False, log: bool = True) -> str | None:
     """Return a denial reason if governance forbids activating app *name*, else None.
 
     The ``apps`` scope (a ScopedRuleset over app slugs) is the per-app activation
@@ -81,6 +81,8 @@ def _app_activation_denied(name: str, *, fail_closed: bool = False) -> str | Non
             "apps", name, session_key=HOST_SESSION_KEY, fail_closed=fail_closed
         )
         if not getattr(decision, "permitted", True):
+            if not log:  # a re-check, not an activation attempt: no audit row
+                return getattr(decision, "reason", f"app {name!r} not permitted by policy")
             try:
                 from kiro_crew.sel import sel
 

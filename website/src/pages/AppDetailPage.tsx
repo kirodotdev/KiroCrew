@@ -491,6 +491,16 @@ export default function AppDetailPage() {
 
   useEffect(() => { void load({ shareListing: true }) }, [load])
 
+  // The gateway can adopt a former built-in while this page is open. A read that ended before the swap, or got its 404 mid-swap, is made again. Only the installed record has `installedAt`: a catalog row says `installed` without one.
+  const adoptionPending = !loading && (!app?.installedAt || (!!app.adoption && app.adoption.state !== 'adopted'))
+  const [appsChanged, setAppsChanged] = useState(0)
+  useEffect(() => {
+    const note = () => setAppsChanged((n) => n + 1)
+    window.addEventListener('mc:apps-changed', note)
+    return () => window.removeEventListener('mc:apps-changed', note)
+  }, [])
+  useEffect(() => { if (adoptionPending && appsChanged) void load({ keepView: true }) }, [adoptionPending, appsChanged, load])
+
   // Auto-trigger install/update after an IN-APP action navigated here.
   //
   // The trigger is router state (``location.state.autoAction``) and ONLY that:

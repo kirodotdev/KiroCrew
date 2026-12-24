@@ -10867,14 +10867,15 @@ runs the pinned tree from the data home, and STAGE skips it. A builtin-owned rec
 (a host that never adopted) has no shipped code left to run and holds no first-party
 status (`is_builtin_app`, `builtin_app_names`), but its name is pinned, so it is not
 an orphan and nothing cleans up its `data/` (a retired-builtin uninstall refuses with
-`not_orphaned`). STAGE and APPLY run for it as for any builtin-owned record, so the
-restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, the
-approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
+`not_orphaned`). STAGE and APPLY run for it as for any builtin-owned record, so it is
+swapped in place, keeping `data/`, `.app_secret`, the approved grants and `enabled`.
+The swap follows the fetch in the same run ("APPLY without a restart" below), since no
+copy is running that only a boot could release. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
 the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth, Code Review Sage the fourteenth, Files the fifteenth, Issue Radar the sixteenth, Ops Mission Control the seventeenth and Dev Fleet the eighteenth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
-pinned commit and the next restart applies it, and a host that cannot fetch keeps
+pinned commit and swaps the record, and a host that cannot fetch keeps
 the record and its data but stays without the app until it can. A release with no copy
 also has nothing to fall back on when E3 refuses the pin, so `adoption_pin.py verify`
 refuses a row with a `deletedCopy` whose pinned `app.json` sets a `minKiroCrewVersion`
@@ -11135,6 +11136,24 @@ backend (`SandboxUnavailableError`) raises the same way, and is logged as one wa
 carrying the refusal's own remedy text, without a stack trace. The checkout is copied through directory descriptors where the platform
 has them (the root's chain below the data home pinned, every entry opened without
 following a link); the archive is downloaded to a `mkstemp` name.
+
+**APPLY without a restart** (`builtin_adoption_apply._go_live`, from the staging loop
+after each pass). A pin that pass staged is applied at once when its wheel copy is gone
+(`wheel_copy_ships`), by the same `apply_all`, checks and lifecycle lock as at boot,
+limited to those names. Then `builtin_adoption_live.bring_up` publishes the installed apps'
+config keys and runs the steps an app update ends with, for an app that is enabled and that
+governance lets activate: prune, register, crons, backend. It then loads the app's hooks through the hook reconciler's own
+per-app step, which asks the `apps` governance scope under the lifecycle lock before any
+load (`hook_enable_denied`, `on_app_enable`), so the next tick finds them loaded. Only then
+does it send an `app_reload` frame, on which an open launch page re-reads its app, and an `app_state` frame: open dashboards re-read the app list, and a detail page
+whose app was pending, had no installed record (a catalog row is not one), or was still being read, re-reads its record. Three cases still wait for
+the next boot: a pin whose copy ships (its routes and stores are open), a row that froze
+`hostGrants` (the auth middleware reads their strict paths once, after the boot's APPLY)
+and a swap that was skipped or failed, whose ledger is unchanged. Seam providers an
+adopted tree registers (row 5 above) load once per process, so those of an app adopted
+this way start at the next boot. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`
+and `test_a_built_in_whose_wheel_copy_is_gone_serves_on_its_first_boot`
+(`test/integration/test_builtin_adoption_boot.py`).
 
 **APPLY** (`_apply_builtin_adoptions`, awaited in `start_dashboard` after
 `_precompute_telemetry` and before `_register_mcp_routes`, so before
@@ -11677,7 +11696,7 @@ does `sessionApproval`. Display only: no consent step reads it. Pinned by
 Writers: `apps/builtin_adoption.py`, `apps/builtin_adoption_apply.py`,
 `apps/builtin_adoption_baseline.py`, `apps/builtin_adoption_checks.py`, `apps/builtin_adoption_mcp.py`,
 `apps/builtin_adoption_fetch.py`, `apps/builtin_adoption_pins.py`, `apps/builtin_adoption_state.py`,
-`apps/builtin_adoption_markers.py`, `apps/builtin_adoption_gate.py`, `apps/manager_adopt.py`,
+`apps/builtin_adoption_markers.py`, `apps/builtin_adoption_gate.py`, `apps/builtin_adoption_live.py`, `apps/manager_adopt.py`,
 `apps/agent_config_writer.py`, `apps/app_agent_tools.py` (agent tools through adoption), `apps/routes_listing.py` (the released 404), `apps/seams.py` (a frozen worker slot mode), `apps/adoption-pins.json`, `testing/harness.py`,
 `scripts/adoption_pin.py`. Tests: `test/test_builtin_adoption_*.py`,
 `test/integration/test_builtin_adoption_boot.py`. The rows the

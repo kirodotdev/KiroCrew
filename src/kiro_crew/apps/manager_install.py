@@ -1203,8 +1203,8 @@ def update_app(
     crew_api_grant.after_record_write(name, meta.enabled)
     # Ensure data directory exists
     app_data_dir(name)
-    # An adoption runs on the boot path before ``register_builtin_apps``, which
-    # publishes every record's config keys before the dashboard serves.
+    # After an adoption, every record's config keys are published by
+    # ``register_builtin_apps`` at boot, or ``bring_up`` while the gateway serves.
     if _adoption is None:
         refresh_app_config_keys()
         # Before the route announces app_reload, so the reloaded dashboard is

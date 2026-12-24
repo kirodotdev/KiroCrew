@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,7 @@ from kiro_crew.apps import manager
 from kiro_crew.apps.builtin_adoption_fetch import adoption_tree_digest
 from kiro_crew.apps.builtin_adoption_pins import load_adoption_pins
 from kiro_crew.apps.builtin_adoption_state import read_adoption_markers, read_ledger
+from kiro_crew.apps.hooks_integration import loaded_hook_signature
 from kiro_crew.dashboard.token_auth import read_app_secret
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
@@ -191,6 +193,40 @@ async def test_a_pinned_built_in_stages_then_adopts_and_keeps_its_lifecycle(
         apps = await gw.get_json("/api/apps")
         rows = apps if isinstance(apps, list) else apps.get("apps", [])
         assert NAME not in {row.get("name") for row in rows}
+
+
+@pytest.mark.asyncio
+async def test_a_built_in_whose_wheel_copy_is_gone_serves_on_its_first_boot(
+    gateway_boot, tmp_path, monkeypatch
+):
+    """The app a release stopped shipping comes back in that boot, with no restart."""
+    from kiro_crew.apps import hook_reconcile
+    from kiro_crew.apps.builtin_adoption_baseline import freeze_deleted_copy
+    from kiro_crew.apps.official_catalog import SKIP_FETCH_ENV
+    from kiro_crew.testing.wait import async_wait_until
+
+    monkeypatch.setenv(SKIP_FETCH_ENV, "1")
+    # The adoption itself loads the hooks, so the reconciler must never tick here.
+    never = float("inf")
+    monkeypatch.setattr(hook_reconcile, "POLL_INTERVAL_SECS", never)  # flake-ok: poll turned off
+    _write_fixture(tmp_path, monkeypatch)
+    wheel = tmp_path / "wheel" / PACKAGE
+    pins = tmp_path / "adoption-pins.json"
+    document = json.loads(pins.read_text(encoding="utf-8"))
+    document["pins"][0]["deletedCopy"] = freeze_deleted_copy(wheel)
+    pins.write_text(json.dumps(document), encoding="utf-8")
+    load_adoption_pins.cache_clear()
+    shutil.rmtree(wheel)
+    exec_mod.invalidate_shipped_builtin_apps()
+
+    async with gateway_boot() as gw:
+        await async_wait_until(
+            lambda: loaded_hook_signature(NAME) is not None,
+            describe=lambda: f"ledger state {_ledger_state()!r}",
+        )
+        row = await _app_row(gw)
+        assert (row["enabled"], row["adoption"]["state"]) == (True, "adopted")
+        assert await gw.get_json(f"/api/apps/{NAME}/stored") == {"stored": "kept across the move"}
 
 
 @pytest.mark.asyncio

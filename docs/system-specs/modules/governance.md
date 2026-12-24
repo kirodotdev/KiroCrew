@@ -2409,7 +2409,7 @@ degrade, never a normal permit/deny); Slack workspace admission audits via a
 different sink (`log_api_access`, see below). They also differ on the ERROR
 disposition:
 
-- **App activation (`apps.manager._app_activation_denied`)** audits a DENY and,
+- **App activation (`apps.manager._app_activation_denied`)** audits a DENY (not on a hook re-check, `log=False`) and, unless the caller passes `fail_closed=True` (loading any app's hooks does),
   on an unexpected governance error, **fails open** (degrades to permit + an
   `audit_governance_degraded` record) — the app's own enable guard still applies
   and wedging host boot on a governance hiccup is worse.

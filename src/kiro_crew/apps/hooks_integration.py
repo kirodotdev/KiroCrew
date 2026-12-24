@@ -41,6 +41,7 @@ from kiro_crew.apps.job_routes import register_job_routes
 from kiro_crew.apps.job_sdk import forget_sdk, get_sdk, reconcile_all, register_sdk
 from kiro_crew.apps.lifecycle import LifecycleDispatcher
 from kiro_crew.apps.manager import (
+    _app_activation_denied,
     app_dir,
     app_lifecycle_lock,
     approved_manifest_permissions,
@@ -295,9 +296,9 @@ def hook_enable_denied(app_name: str) -> str | None:
     teardown, and without this re-check a lock-free reconciler could observe the
     still-``enabled`` metadata and re-run the app's startup hooks/routes after
     trust was revoked. Returning the reason here keeps that resurrection from
-    happening.
+    happening. Governance is asked first, unaudited: ``on_app_enable`` audits the attempt.
     """
-    return app_execution_denied(
+    return _app_activation_denied(app_name, fail_closed=True, log=False) or app_execution_denied(
         app_name,
         action="hook_reconcile_register",
         app_root=_app_hook_root(app_name),
@@ -519,6 +520,8 @@ async def on_app_enable(
     result: dict[str, Any] = {}
     # Off-loop: a granted app's admission reads its installed row (``get_app``).
     denied = await asyncio.to_thread(
+        _app_activation_denied, app_name, fail_closed=True
+    ) or await asyncio.to_thread(
         app_execution_denied,
         app_name,
         action="hook_enable_register",
