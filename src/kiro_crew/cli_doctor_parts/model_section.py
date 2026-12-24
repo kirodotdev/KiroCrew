@@ -358,7 +358,7 @@ def _agent_spec_model_problems(
     agents_dir: Path | None = None,
     project_dir: str | Path | None = None,
     provider: str = "acp",
-    cfg: KiroCrewConfig | None = None,
+    backend: str = "",
 ) -> list[tuple[str, str, str]] | None:
     """Agent specs whose ``model`` names a model kiro-cli does not serve.
 
@@ -382,18 +382,16 @@ def _agent_spec_model_problems(
     regional profile, or a model newer than this build's registry) is
     legitimate, and entitlement cannot be judged offline at all — that needs a
     live session's advertised set.
-
-    With *cfg*, a spec is judged only when a harness that reads kiro-cli's ids runs
-    it (``crewmate_harness.agent_spec_backends``); claude and codex take their own
-    ids as written. Every spec is still read, so an unreadable one is reported
-    whatever the harness.
     """
-    from kiro_crew.crewmate_harness import agent_spec_backends, kiro_spelling_applies
+    from kiro_crew.crewmate_harness import kiro_spelling_applies
 
-    # The retained claude_code seam accepts its own registered wire ids. The
-    # correction below is specifically an ACP/kiro-cli spelling audit.
+    # The retained claude_code seam takes its own registered wire ids as written.
     if is_claude_code(provider):
         return []
+    # So does a *backend* with its own model ids (claude, codex): the correction below
+    # is an ACP/kiro-cli spelling audit. Its specs are still read, since only this
+    # audit reports an unreadable one.
+    audits_spelling = kiro_spelling_applies(backend)
 
     problems: list[tuple[str, str, str]] = []
     try:
@@ -423,7 +421,7 @@ def _agent_spec_model_problems(
                     continue
                 return None
             model = normalize_agent_model(data.get("model"))
-            correction = acp_id_correction(model)
+            correction = acp_id_correction(model) if audits_spelling else None
             if not correction:
                 continue
             raw_name = data.get("name")
@@ -431,10 +429,6 @@ def _agent_spec_model_problems(
                 name = raw_name if isinstance(raw_name, str) and raw_name else path.stem
             else:
                 name = raw_name if isinstance(raw_name, str) else path.stem
-            if cfg is not None and not any(
-                kiro_spelling_applies(backend) for backend in agent_spec_backends(cfg, name)
-            ):
-                continue
             problems.append((name, model, correction))
     except Exception:
         return None

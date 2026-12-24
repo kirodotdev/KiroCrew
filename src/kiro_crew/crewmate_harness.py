@@ -1199,28 +1199,6 @@ def kiro_spelling_applies(backend: str | None) -> bool:
     return capabilities_for(backend).model_id_namespace == MODEL_NAMESPACE_ACP
 
 
-def agent_spec_backends(config: Any, agent: str) -> set[str]:
-    """The harnesses that run agent spec *agent*, for judging its ``model`` offline.
-
-    Each Bot bound to it runs it on that Bot's own harness (:func:`crew_model_pin_backend`),
-    or on the stored one when that harness cannot start now. ``agent.acp_backend`` counts
-    for the default template, and for a spec no Bot is bound to.
-    """
-    from kiro_crew.config.loader import default_template
-
-    backends: set[str] = set()
-    for crew, record in config.agents.items():
-        if getattr(record, "kiro_agent", "") != agent:
-            continue
-        try:
-            backends.add(crew_model_pin_backend(config, crew))
-        except CrewmateHarnessUnavailable:
-            backends.add(record.acp_backend.strip())
-    if not backends or agent == default_template(config):
-        backends.add(config.agent.acp_backend)
-    return backends
-
-
 def harness_for_query(value: str) -> str | None:
     """The runtime backend a ``?backend=`` value names, or ``None`` when not selectable.
 

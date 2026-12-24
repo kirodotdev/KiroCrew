@@ -357,8 +357,8 @@ class _Host:
             raise cli_doctor.gateway_lock.LockProbeError("probe could not answer")
         return SimpleNamespace(pid=self.gateway_pid)
 
-    def _model_pins(self, project_dir=None, provider="acp", cfg=None):
-        kwargs = {"project_dir": project_dir, "cfg": cfg}
+    def _model_pins(self, project_dir=None, provider="acp", backend=None):
+        kwargs = {"project_dir": project_dir, "backend": backend}
         self.calls.append(("_agent_spec_model_problems", (), kwargs))
         return self.pins
 
@@ -594,7 +594,7 @@ def test_a_ready_host_prints_every_section_in_order_and_passes(host, capsys) -> 
     args, _ = host.called("_agent_spec_model_problems")
     assert host.called("_agent_spec_model_problems")[1] == {
         "project_dir": str(host.tmp / "checkout"),
-        "cfg": host.cfg,
+        "backend": host.cfg.agent.acp_backend,
     }
     # One issues list threads through every section that reports into it.
     lists = {id(_issues_arg(n, a)) for n, a, _k in host.calls if n in _TAKES_ISSUES}
