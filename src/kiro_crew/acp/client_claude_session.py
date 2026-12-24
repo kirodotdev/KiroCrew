@@ -11,7 +11,7 @@ Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` me
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_claude_exclusion_keeps_auto``,
+Instance fields written: ``_claude_exclusion_asks_left_out``, ``_claude_exclusion_keeps_auto``,
 ``_claude_exclusion_keeps_auto_pending``,
 ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_claude_held_project_servers``, ``_claude_inline_project_asks``,
@@ -27,6 +27,7 @@ Instance fields written: ``_claude_exclusion_keeps_auto``,
 
 Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 ``_claude_code_pinned``, ``_claude_credential_asks``,
+``_claude_respelled_asks``,
 ``_claude_keeps_commands_in_own_sandbox``, ``_claude_process_loads_user_memory``,
 ``_claude_project_settings_hold``, ``_claude_project_settings_seed``, ``_claude_stdin_settings_refused``,
 ``_claude_whole_settings_in_flag``, ``_claude_write_asks``, ``_governance_app``,
@@ -137,6 +138,15 @@ _CLAUDE_MODE_PINNED_NOTICE = (
     "does not own, and Crew cannot keep {mode} without a file of its own. "
     "To get {mode} back, remove that file from this folder (or let Crew own it), "
     "or switch to the Kiro CLI harness, then start a new session."
+)
+
+#: The same notice beside another open Crew session's seed, for a session whose own file
+#: asks did not fit the command line (:func:`_claude_session_meta`).
+_CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE = (
+    "ℹ This chat runs in Default mode (it asks before tools run), not the auto mode "
+    "chosen for it. Another open chat holds this folder's Claude settings, and Crew's "
+    "file protection rules do not fit the command line this chat's settings go on. "
+    "To get auto back, close that chat, then start a new session here."
 )
 
 #: Why the exclusion left a session without Crew's MCP tools, then what the person can
@@ -891,7 +901,11 @@ def _exclude_foreign_local_settings(
         if getattr(self, "_session_id", None)
         else self._claude_exclusion_keeps_auto_pending
     )
-    if requested in _CLAUDE_GATE_ESCAPING_MODES and not keeps_auto:
+    if (
+        requested in _CLAUDE_GATE_ESCAPING_MODES
+        and not keeps_auto
+        and not _claude_live_session_asks_left_out(self)
+    ):
         logger.warning(
             "%s %s and this session requested permission mode %r, which cannot be "
             "kept without that file; the session runs with Crew's MCP tools in %r "
@@ -1615,9 +1629,22 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         self, "_claude_seed_denies_left_out_pending", frozenset()
     )
     # Whether the session this envelope starts may hold ``auto`` on the exclusion path.
-    self._claude_exclusion_keeps_auto = bool(
-        excluded and getattr(self, "_claude_exclusion_keeps_auto_pending", False)
+    # Not when Crew's own file asks were left out to fit the command line: ``auto`` would
+    # then approve an edit of a protected file with no rule sending it to Crew. A rule that
+    # repeats a sent one under the home's second spelling may be left out.
+    beside_seed = bool(excluded and getattr(self, "_claude_exclusion_keeps_auto_pending", False))
+    self._claude_exclusion_keeps_auto = beside_seed and all(
+        ("ask", rule) in shipped
+        for rule in _own_claude_file_asks(self) - set(getattr(self, "_claude_respelled_asks", ()))
     )
+    # Not a Side Chat: it drops the ask rules on purpose and never runs in ``auto``.
+    self._claude_exclusion_asks_left_out = (
+        beside_seed
+        and not self._claude_exclusion_keeps_auto
+        and not getattr(self, "_side_read_only", False)
+    )
+    if self._claude_exclusion_asks_left_out:
+        self.claude_mode_pinned_notice = _CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE
     # The hold that decided ``settings.json`` for this envelope, if one did.
     self._claude_shipped_hold = shipped_hold
     # The SDK loads the project's CLAUDE.md files only with the ``project`` source.
@@ -1820,13 +1847,27 @@ async def _pin_starting_mode(self: ClaudeAcpClient, resp: dict) -> None:
     self._claude_start_response = resp
 
 
+def _claude_live_session_asks_left_out(client: ClaudeAcpClient) -> bool:
+    """Whether the session now open is held to ``default`` for its missing file asks.
+
+    A re-seed keeps that session's own notice: the general one says to remove the
+    folder's settings file, which is another open chat's."""
+    return bool(
+        getattr(client, "_session_id", None)
+        and getattr(client, "_claude_exclusion_asks_left_out", False)
+    )
+
+
 def _session_excludes_local_settings(self: ClaudeAcpClient) -> bool:
     """Whether this session left a settings file out that holds it to the asking mode.
 
     The exclusion (:meth:`_claude_session_excludes_local`), less one beside another Crew
     session's seed that requested ``auto``: that session is moved to ``auto``, may hold
-    it, and gets a row for each unasked call (``_claude_exclusion_keeps_auto``).
+    it, and gets a row for each unasked call (``_claude_exclusion_keeps_auto``). One whose
+    file asks were left out stays held after the other chat closes: its request is unchanged.
     """
+    if getattr(self, "_claude_exclusion_asks_left_out", False):
+        return True
     return self._claude_session_excludes_local() and not getattr(
         self, "_claude_exclusion_keeps_auto", False
     )

@@ -132,6 +132,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # replaced: no re-seed in between changes it.
         self._claude_exclusion_keeps_auto_pending = False
         self._claude_exclusion_keeps_auto = False
+        # True for a session that would have kept it but whose envelope left some of its
+        # own file asks out: it stays held to ``default``, whatever a re-seed finds.
+        self._claude_exclusion_asks_left_out = False
         self._claude_inline_settings: dict[str, Any] | None = None
         # The project file's own ask rules among them, which the envelope never drops
         # to fit the command line (client_claude_session._inline_settings_for_delivery).
