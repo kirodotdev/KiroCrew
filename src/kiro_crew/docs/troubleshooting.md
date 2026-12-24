@@ -373,9 +373,11 @@ Desktop reaches the stale case by exporting `DBUS_SESSION_BUS_ADDRESS` from a
 login session whose manager has since stopped. A Linux host not booted with
 systemd at all (a plain Docker or hosted dev container) needs none of this:
 pods run there as detached processes, with no memory or CPU ceiling and no
-restart on crash. To preview a worktree without pods, use `./dev-backend.sh`
-from the root of a Kiro Crew source checkout; it is a repository script and is
-not installed with the package.
+restart on crash. That needs a kernel with pidfd (5.3 or later) and a host that
+allows `pidfd_send_signal`; a seccomp profile that denies it makes every pod
+start refuse. To preview a worktree without pods, or when that check refuses,
+use `./dev-backend.sh` from the root of a Kiro Crew source checkout; it is a
+repository script and is not installed with the package.
 
 If doctor reports `session bus: not applicable (no systemd per-user manager on
 this host)`, the host's systemd ships without `user@.service` — Enterprise
@@ -645,9 +647,11 @@ setting does not change that. If compaction fires often:
 - Lower `session.timeout_secs` to recycle sessions more often
 - If one compaction takes minutes on a large window, set
   `session.compaction_method` to `soft` (Settings → Chat → Advanced →
-  **Compaction Method**): a dashboard chat then starts a fresh session that
-  carries only its recent turns, with no summary call. Older turns leave the
-  agent's memory; the transcript on screen stays whole
+  **Compaction Method**): a dashboard chat then first tries a fresh session
+  that carries only its recent turns, with no summary call. Older turns leave
+  the agent's memory; the transcript on screen stays whole. When that fresh
+  session would not free enough context, or cannot start (another chat type,
+  held background work), the slow native compaction runs instead
 
 ### Build failures
 

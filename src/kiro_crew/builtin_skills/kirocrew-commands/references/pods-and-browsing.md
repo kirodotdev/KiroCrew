@@ -40,7 +40,10 @@ Scheduler, or a detached process on Linux not booted with systemd. `<wt>` is a w
 and Windows (Task Scheduler; no restart on crash, `pod api` unsupported). A Linux
 host not booted with systemd (a plain Docker or hosted dev container, where
 `/run/systemd/system` is missing) runs each pod as a detached process tracked by
-a run record: no memory, CPU or task ceiling and no restart on crash.
+a run record: no memory, CPU or task ceiling and no restart on crash. It needs
+a kernel with pidfd (5.3 or later) and a host that allows `pidfd_send_signal`;
+where a seccomp profile denies it, every pod start refuses, so use
+`./dev-backend.sh` there.
 `pod up` and `pod restart` say so, and `pod status --json` and
 each `pod ls --json` row carry `backend` and `not_enforced`. `KIROCREW_POD_BACKEND=systemd` keeps such a host on the
 systemd backend. A host booted with systemd whose user manager is down keeps

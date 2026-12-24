@@ -101,9 +101,13 @@ never reaches a password field.
 A read can also return the page's HTML structure instead of its words
 (`read` with `format: "html"`): the tags of the top document, or of one
 element's subtree, with only a fixed set of attributes (ids, classes, roles,
-links, image sources). Every text is shown as `…`, field values and secrets
-are blanked, and `data-*`, `style` and `title` attributes, nested shadow roots
-and frames are left out. The agent reads the words with the ordinary text read.
+links, image sources). Every text is shown as `…`, field values are left
+out, and `data-*`, `style` and `title` attributes, nested shadow roots and
+frames are left out too. A link or image address keeps its scheme, host and
+path but loses its query and fragment, and recognized credentials are
+redacted from the result. A path can still hold something private, such as
+the access code of an "anyone with the link" share, so the agent can see it.
+The agent reads the words with the ordinary text read.
 
 When the agent reads a page, what a field marked as secret holds is left out: a
 password box, and a field whose name, id or autocomplete says it takes a password,

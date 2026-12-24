@@ -187,7 +187,8 @@ refused, while a path is the sanitized config-only form. Other boot flags:
 
 Pods need Linux `systemd --user` or macOS `launchd`; run `kirocrew pod install`
 once per host. A Linux container not booted with systemd runs pods as detached
-processes instead, with no resource ceilings. See [pod platform requirements](../../../pod/README.md).
+processes instead, with no resource ceilings; that needs pidfd (kernel 5.3 or
+later) and `pidfd_send_signal` allowed, else use `./dev-backend.sh`. See [pod platform requirements](../../../pod/README.md).
 Every verb above talks to that per-user service manager. On Linux, Kiro Crew's
 own sandbox hides that manager and the session bus from an agent's shell, so
 all of them fail to connect there; an agent session behind an outer sandbox with
