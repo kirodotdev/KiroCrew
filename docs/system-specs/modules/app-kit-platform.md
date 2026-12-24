@@ -7622,7 +7622,7 @@ Code: `apps/manifest_guide_targets.py`, `apps/manifest_contributes.py`,
 ## 18p. A routed app page on screen may show a hover card's chat link itself
 
 `useClaimChatLinks(claim)` (level 86) registers `claim(sessionKey) => boolean` for a
-hover card's chat links. AppHost allows it only for the routed page while it is on
+hover card's chat links and, from level 108, a chat message's chat links. AppHost allows it only for the routed page while it is on
 screen (`ChatLinkClaimContext`: no `entry` override, so never a side-panel tab, a
 startup module or a desktop window, and `active`, so never a kept page while hidden).
 The registration ends when the page unmounts, hides or passes `null`.
@@ -7639,8 +7639,24 @@ already runs in the dashboard document, which the scoped client does not isolate
 from, and the key grants nothing by itself, since reading that chat still goes through
 the app's declared `permissions.api` paths.
 
+`MarkdownRenderer`'s click handler (level 108), when its `claimChatLinks` prop is set,
+offers `claimChatLink` a plain primary click on a link last, after every handler on the anchor and above it, and
+before `openInternalLink`; either one taking it cancels the browser's open. Where the
+renderer also routes sessions (`onSessionOpen` with `sessions`), the anchor's own
+session click handler asks the claimants first for a session in the open roster,
+through `SessionActions.claimChatLinks`, offering the resolved roster key
+(`claimChatKey`, so a cron chat's own name reaches them too), and switches only when no claimant takes it,
+since a pinned `ChatPanel` would switch straight back. A closed session keeps its own
+click-time check and failure notice and is never offered, nor is a link shown as not
+open, and each click is offered at most once. A modified or middle click skips every claim. Only chat message text sets the prop (`AssistantMessage`, the user-message
+content in `ChatPageMessageContent`, and the inject rows in `transcriptRendering` and
+the SDK's `messageRenderers`), so a link in a notification body or another overlay
+still navigates and closes that overlay. Claimants exist only while a routed app page is
+on screen, so the chat page's own links open as before.
+
 Code: `website/src/app-sdk/chatLinkClaims.ts`, `website/src/utils/internalNav.ts`
 (`chatLinkSessionKey`), `website/src/linkPreview/LinkPreviewLayer.tsx`,
+`website/src/components/MarkdownRenderer.tsx`, `website/src/pages/chat/AssistantMessage.tsx`,
 `website/src/components/AppHost.tsx`.
 
 ## 19. Spec Builder ships from its own repository
