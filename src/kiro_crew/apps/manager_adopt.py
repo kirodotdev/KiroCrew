@@ -100,13 +100,18 @@ def adopt_builtin_record(
 _LEFTOVER_STEM_RE = re.compile(r"(\d+)-[0-9a-f]{8}")
 
 
-def _retired_trees(name: str, phases: tuple[str, ...] = UPDATE_TREE_PHASES) -> list[Path]:
+def _retired_trees(
+    name: str, phases: tuple[str, ...] = UPDATE_TREE_PHASES, *, legacy: bool = False
+) -> list[Path]:
     """*name*'s update sibling trees in *phases*: a phase prefix, then exactly a generated stem.
 
     A bare prefix match would also take another app's sidecars when that app's
-    name is *name* plus ``-update-old-<digits>``.
+    name is *name* plus ``-update-old-<digits>``. *legacy* looks beside the app
+    directory instead, where a version before the sealed staging folder left them.
     """
-    parent = app_dir(name).parent / UPDATE_STAGING_DIRNAME
+    parent = app_dir(name).parent
+    if not legacy:
+        parent = parent / UPDATE_STAGING_DIRNAME
     prefixes = [_update_tree_prefix(name, phase) for phase in phases]
     try:
         return sorted(
@@ -147,6 +152,12 @@ def recover_interrupted_adoption(name: str) -> bool:
     retired = _retired_trees(name, ("out", "old"))
     tmp_data = dest.parent / f".{name}-data-tmp"
     tmp_secret = dest.parent / f".{name}-secret-tmp"
+    legacy = _retired_trees(name, ("out", "old"), legacy=True)
+    if legacy:
+        # A tree from before the sealed staging folder sat where a sandboxed
+        # session could write, so it is not restored on trust; the marker stays.
+        logger.warning("recovery_needs_operator: %s has a pre-upgrade tree %s", name, legacy)
+        return False
     if len(retired) != 1 or not (retired[0] / INSTALLED_META_FILENAME).is_file():
         logger.warning("recovery_ambiguous: %s has %d retired trees", name, len(retired))
         return False
@@ -281,7 +292,11 @@ def _sweep_dead_leftovers(name: str) -> bool:
         return False
     if _read_installed(name) is None:
         set_aside = (dest.parent / f".{name}-data-tmp", dest.parent / f".{name}-secret-tmp")
-        if _retired_trees(name, ("out", "old")) or any(map(os.path.lexists, set_aside)):
+        if (
+            _retired_trees(name, ("out", "old"))
+            or _retired_trees(name, ("out", "old"), legacy=True)
+            or any(map(os.path.lexists, set_aside))
+        ):
             return False
         retired = []
     removed = False

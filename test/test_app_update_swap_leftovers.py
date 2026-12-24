@@ -190,6 +190,28 @@ def test_without_a_record_a_killed_swap_is_left_to_recovery(app_home, tmp_path, 
     assert retired.is_dir() and token.exists()
 
 
+def test_a_pre_upgrade_tree_beside_the_app_keeps_the_marker_and_is_not_restored(
+    app_home, tmp_path, dead, caplog
+):
+    """A kill before the staging folder existed left the old tree in ``apps/``."""
+    import logging
+
+    _install(tmp_path)
+    dest = manager.app_dir(NAME)
+    dead.add(PID)
+    staged, token = _leftovers(PID)
+    legacy = manager.apps_dir() / staged.name
+    staged.rename(legacy)
+    (dest / "installed.json").unlink()
+    assert manager.sweep_completed_swap_leftovers(NAME) is False
+    assert token.exists(), "the marker is what keeps the adoption from being skipped"
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.apps.manager"):
+        assert manager.recover_interrupted_adoption(NAME) is False
+    assert "recovery_needs_operator" in caplog.text
+    assert (legacy / "installed.json").is_file() and token.exists()
+    assert not (dest / "installed.json").exists(), "a tree from a writable place is not trusted"
+
+
 @pytest.mark.parametrize("aside", ["data-tmp", "secret-tmp"])
 def test_without_a_record_the_marker_stays_while_anything_is_set_aside(
     app_home, tmp_path, dead, aside

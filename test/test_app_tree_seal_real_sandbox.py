@@ -19,7 +19,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -27,7 +26,7 @@ import pytest
 
 from kiro_crew import sandbox
 from kiro_crew.config import paths
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 pytestmark = [
     pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason="no sandbox seals files"),
@@ -218,16 +217,15 @@ def test_a_session_started_before_an_update_cannot_write_its_trees(crew: Path) -
             encoding="utf-8",
         )
         try:
-            deadline = default_timeout()
-            start = time.monotonic()
-            while not ready.exists() and child.poll() is None:
-                assert time.monotonic() - start < deadline, "the child never started"
-                time.sleep(0.05)
+            wait_until(
+                lambda: ready.exists() or child.poll() is not None,
+                describe=lambda: "the sandboxed child never started",
+            )
             # The gateway's update, after the session started: it builds the new tree.
             hook.parent.mkdir(parents=True)
             hook.write_text("print('approved')\n", encoding="utf-8")
             go.touch()
-            out, err = child.communicate(timeout=deadline)
+            out, err = child.communicate(timeout=default_timeout())
         finally:
             if child.poll() is None:
                 child.kill()
