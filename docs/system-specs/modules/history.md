@@ -3272,6 +3272,7 @@ archived instead of being permanently deleted:
   removes it. The mark covers the whole segment, so a save does not rotate while a
   segment it would mark also holds rows the live file does not have: the file stays
   over its size until retention removes that segment, and the next save rotates it.
+  Each save that waits asks for the hourly sweep.
   With retention off nothing expires, and the save marks the segment and rotates. A segment whose header is damaged may be one of those, so the sweep
   leaves it too. While
   `config.json` or `config.local.json` does not read or parse (a link whose target

@@ -575,7 +575,8 @@ def _partly_archived(tmp_path, monkeypatch, retention_days):
     return log, path, appended
 
 
-def test_a_save_keeps_no_other_rows_past_retention(tmp_path, monkeypatch):
+@pytest.mark.parametrize("new_process", [False, True])
+def test_a_save_keeps_no_other_rows_past_retention(tmp_path, monkeypatch, new_process):
     """It waits for the segment that also holds rows only the archive has, then rotates."""
     import kiro_crew.history_archive_text as archive_text
     import kiro_crew.history_files as history_files
@@ -589,9 +590,17 @@ def test_a_save_keeps_no_other_rows_past_retention(tmp_path, monkeypatch):
         m.setattr(archive_text, "archived_copies", lambda *a: pytest.fail("compared again"))
         assert log._maybe_rotate(path, "chat", drop_at_most=200) == 0
 
+    # Its expiry changes nothing a save can see, and no other chat archives anything:
+    # the save that waits starts the sweep.
+    if new_process:
+        log = ConversationLog(base_dir=tmp_path)
     os.utime(appended, (1_000_000.0, 1_000_000.0))
+    if not new_process:
+        log.rotation_waits[path.stem] = (appended, archive_text._segment_key(appended))
     monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
-    assert history_files._cleanup_old_archives(retention_days=1, base=tmp_path) == 1
+    assert log._maybe_rotate(path, "chat", drop_at_most=200) == 0
+    history_files._cleanup_thread.join(timeout=60)
+    assert not appended.exists()
     assert log._maybe_rotate(path, "chat", drop_at_most=200) == 200
     (own,) = (tmp_path / "archive").glob("*.jsonl")
     assert own != appended and history_files._retained(own)

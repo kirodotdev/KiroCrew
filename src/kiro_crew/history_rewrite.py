@@ -30,7 +30,7 @@ from kiro_crew.atomic_write import (
     publish_replacement,
     stage_replacement,
 )
-from kiro_crew.history_files import archive_expires
+from kiro_crew.history_files import _start_cleanup, archive_expires
 from kiro_crew.history_metadata_line import ROWS_BEFORE_WINDOW_KEY
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
 
@@ -726,7 +726,9 @@ class HistoryRewriteCoordinator:
     def _waits_for_expiry(self, stem: str) -> bool:
         """Whether the segment the last save of *stem* waited for is still there, unmarked.
 
-        Asked on each save of a chat over the size cap, so it opens no file.
+        Asked on each save of a chat over the size cap, so it opens no file. It asks for
+        the hourly sweep: only an archive write does otherwise, and a chat that waits
+        writes none.
         """
         from kiro_crew.history_archive_text import _segment_key
 
@@ -734,6 +736,7 @@ class HistoryRewriteCoordinator:
         if waited is None:
             return False
         if _segment_key(waited[0]) == waited[1] and archive_expires():
+            _start_cleanup(self._log._dir)
             return True
         del self._log.rotation_waits[stem]
         return False
@@ -869,6 +872,7 @@ class HistoryRewriteCoordinator:
                 other = history_archive_text.segment_with_other_rows(holders, message_lines)
                 if other is not None and archive_expires():
                     self._log.rotation_waits[path.stem] = other
+                    _start_cleanup(self._log._dir)
                     return 0
                 history_archive_text.retain_segments(self._log._dir, path.stem, holders)
             except (OSError, ValueError, RecursionError):
