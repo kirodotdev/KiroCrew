@@ -885,7 +885,8 @@ teammate's text in a session as the owner's), so in a session a teammate's turn
 gets the deny-rule override card, the YOLO and Trust answers, "Always allow" on a
 confirm card and Approve-for-me as the owner's does; a teammate's steer into such a
 turn keeps them (`deny_override.teammate_steer_keeps_rights`) and still marks the
-job wake. A teammate's Trust or YOLO pick in a session is owner-set
+job wake, while any other steer that is not the owner's (a cron's `ctx.notify(steer=True)`
+included) ends them for the rest of the turn, as it ends the owner's. A teammate's Trust or YOLO pick in a session is owner-set
 (`slot_approval._teammate_outside_session`), the All chats route admits a teammate
 from a session (while their access is live) and reaches exactly the chats the owner's
 press does (`mode_scope.all_chats_plan`, one plan whoever pressed: the maintainer's
