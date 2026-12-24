@@ -87,6 +87,16 @@ def _safe_nonnegative_int(value: object, default: int, hi: int | None = None) ->
     return result if hi is None else min(hi, result)
 
 
+def _safe_nonnegative_float(value: object, default: float) -> float:
+    """A real JSON number, or *default* when it is negative or unreadable.
+
+    The float twin of :func:`_safe_nonnegative_int`, for the same reason: 0 is a
+    meaningful setting (deliver at once), so a negative value must not clamp to it.
+    """
+    result = _safe_float(value, default)
+    return default if result < 0 else result
+
+
 def _port_or_unset(value: object) -> int:
     """A TCP port, or 0 (unset) when the value is malformed or out of range.
 

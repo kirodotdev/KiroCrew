@@ -44,6 +44,7 @@ from kiro_crew.config.fields import (
     _safe_float,
     _safe_int,
     _safe_list,
+    _safe_nonnegative_float,
     _safe_nonnegative_int,
     _safe_str,
     field_default,
@@ -700,6 +701,7 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
         resource_subscriptions=McpResourceSubscriptionsConfig(
             enabled=subscriptions_data.get("enabled") is True,
             max_pinned_backends=subscriptions.read("max_pinned_backends", _safe_int, 0),
+            wake_window_secs=subscriptions.read("wake_window_secs", _safe_nonnegative_float),
         ),
     )
 

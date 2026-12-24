@@ -731,7 +731,11 @@ def _mark_mcp_broker_ready(
             dispatchers: list[ResourceWakeDispatcher] = []
 
             def _wake_sink(service: ResourceSubscriptionService) -> EventSink:
-                dispatcher = ResourceWakeDispatcher(service, lambda: self.dashboard_state)
+                dispatcher = ResourceWakeDispatcher(
+                    service,
+                    lambda: self.dashboard_state,
+                    window_secs=max(0.0, float(cfg_gw.resource_subscriptions.wake_window_secs)),
+                )
                 dispatchers.append(dispatcher)
                 return dispatcher.handle
 

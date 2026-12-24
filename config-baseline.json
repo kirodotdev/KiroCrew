@@ -6701,7 +6701,8 @@
         "response_spill_threshold_bytes": 262144,
         "resource_subscriptions": {
           "enabled": false,
-          "max_pinned_backends": 16
+          "max_pinned_backends": 16,
+          "wake_window_secs": 60.0
         }
       }
     },
@@ -7204,7 +7205,8 @@
       "enumValues": null,
       "defaultValue": {
         "enabled": false,
-        "max_pinned_backends": 16
+        "max_pinned_backends": 16,
+        "wake_window_secs": 60.0
       }
     },
     {
@@ -7235,6 +7237,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 16
+    },
+    {
+      "path": "mcp_gateway.resource_subscriptions.wake_window_secs",
+      "kind": "core",
+      "type": "number",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Wake Coalescing Window",
+      "help": "Seconds a subscription's updates are folded into one wake. 0 delivers each update as soon as it arrives. Read when the gateway starts, so a change takes effect after a restart. Default 60.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 60.0,
+      "requiresRestart": true
     },
     {
       "path": "mcp",
