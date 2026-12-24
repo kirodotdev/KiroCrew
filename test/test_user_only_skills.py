@@ -25,6 +25,7 @@ from kiro_crew import skills as skills_mod
 from kiro_crew import skills_body_reads
 from kiro_crew.acp import kas_skill_scope
 from kiro_crew.acp.kas_user_only_skills import user_only_names
+from kiro_crew.agent_discovery import session_skill_globs
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
 from kiro_crew.dashboard.handlers import prompts
@@ -284,7 +285,7 @@ def _in_catalog(monkeypatch, home, root=None) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("agent", ["kirocrew-worker", "plain", "mapped", "wide"])
+@pytest.mark.parametrize("agent", ["kirocrew-worker", "mapped", "wide"])
 async def test_kas_is_told_not_to_offer_it(monkeypatch, kas_skill_home, agent):  # noqa: F811
     home = kas_skill_home
     _in_catalog(monkeypatch, home)
@@ -484,6 +485,38 @@ async def test_a_skill_the_turn_leaves_out_stays_with_kas(
     assert served is (mapped_folder == "other")
 
 
+@pytest.mark.parametrize("agent", ["kirocrew", "kirocrew-worker", "mapped", "plain", "allows"])
+def test_kas_loses_a_skill_only_where_the_turn_finds_it(
+    monkeypatch, kas_skill_home, agent  # noqa: F811
+):
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    home.skill("held", FLAG)
+    spec: dict[str, Any] = {"name": agent, "prompt": "p", "tools": ["*"]}
+    if agent == "mapped":
+        spec["resources"] = [f"skill://{home.skills}/*/SKILL.md"]
+    if agent == "allows":
+        allow = {"capability": "skill", "effect": "allow", "match": ["held"]}
+        spec["permissions"] = {"rules": [allow]}
+    _kas_agent(agent, spec)
+    turn = _settled(SkillsLoader(install_builtins=False))
+    only = session_skill_globs(
+        "", agent, project_dir=home.checkout, provider_type="kas", skills=turn
+    )
+    found = bool(turn.resolve_dollar_skills("$held", home.checkout, only=only))
+
+    reach = kas_skill_scope.session_reach(
+        agent,
+        spec,
+        agents_dir=paths_mod.kiro_agents_dir(),
+        work_dir=home.checkout,
+        session_dir=home.checkout,
+    )
+
+    assert reach.crew_loads(str(home.skills / "held" / "SKILL.md")) is found
+    assert found is (agent != "plain")
+
+
 @pytest.mark.asyncio
 async def test_a_hidden_skill_kas_refuses_does_not_free_the_name(
     monkeypatch, kas_skill_home  # noqa: F811
@@ -508,6 +541,24 @@ def test_a_body_no_page_can_carry_is_not_delivered(tmp_path, line, times):
     files = readable_user_only_files(None, [str(tmp_path / "own" / "*" / "SKILL.md")])
 
     assert bool(files) is (line == "x\n")
+
+
+def test_a_file_removed_after_its_read_is_not_delivered(monkeypatch, tmp_path):
+    for name in ("gone", "held"):
+        _create_skill(tmp_path / "own", name, HELD.format(name, FLAG))
+    read = skills_body_reads._read_entry
+
+    def then_remove(loader, key, entry, **kwargs):
+        found = read(loader, key, entry, **kwargs)
+        if entry.path.parent.name == "gone":
+            entry.path.unlink()
+        return found
+
+    monkeypatch.setattr(skills_body_reads, "_read_entry", then_remove)
+
+    files = readable_user_only_files(None, [str(tmp_path / "own" / "*" / "SKILL.md")])
+
+    assert files == {os.path.realpath(tmp_path / "own" / "held" / "SKILL.md")}
 
 
 def test_either_of_two_identical_copies_is_found_by_its_key(tmp_path):
@@ -548,7 +599,7 @@ async def test_an_extra_path_above_the_folder_serves_it_too(
 
 @requires_symlinks
 @pytest.mark.asyncio
-@pytest.mark.parametrize("agent", ["kirocrew-worker", "plain", "mapped"])
+@pytest.mark.parametrize("agent", ["kirocrew-worker", "mapped"])
 @pytest.mark.parametrize("folder", ["held", "Held Too"])  # KAS refuses the second name
 async def test_kas_keeps_one_whose_link_the_catalog_refuses(
     monkeypatch, kas_skill_home, tmp_path, agent, folder  # noqa: F811

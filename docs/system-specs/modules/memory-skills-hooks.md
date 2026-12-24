@@ -9186,7 +9186,8 @@ where Crew's own catalog serves the file in the same scope (`SkillReach.crew_loa
 `skill_runtime.served.readable_user_only_files`, which widens the scope as the turn does
 and reads each one): that catalog refuses a link that leaves the folders
 it admits, and holds `~/.kiro/skills` for a whole-catalog agent only below an extra skill
-path, and a deny on a skill nothing else can load would take it from the user. `always: true` wins over the field.
+path, and a deny on a skill nothing else can load would take it from the user. A custom agent that
+maps no skill has none in its KAS turn's scope, so KAS keeps offering it such a skill. `always: true` wins over the field.
 
 Ordinary mapped and project skills are activated on demand. `skill_search` always
 provides `action="list"` plus `offset` for complete discovery and `action="read"`

@@ -75,13 +75,11 @@ def _fits_kas(content: str, entry: _ScopedSkillEntry) -> bool:
     in the pages an exact read by its key returns."""
     from kiro_crew import skills_body_reads as reads
 
-    if os.path.getsize(entry.path) <= reads.PINNED_SKILL_BODIES_CAP:
-        return True
-    capacity = reads.kas_read_capacity(entry.key, reads.SKILL_READ_CAPACITY)
-    offset: int | None = 0
-    while offset is not None:
-        page = reads._page_skill_body(content, offset=offset, limit=None, capacity=capacity)
-        if isinstance(page, reads.SkillReadRefusal):
-            return False
-        offset = page.next_offset
-    return True
+    try:
+        if os.path.getsize(entry.path) <= reads.PINNED_SKILL_BODIES_CAP:
+            return True
+    except OSError:  # gone since it was read
+        return False
+    page = reads.kas_read_capacity(entry.key, reads.SKILL_READ_CAPACITY)
+    # ``_page_skill_body`` ends a line only at a line feed, and refuses one over a page.
+    return all(len(line.encode("utf-8")) < page for line in content.split("\n"))

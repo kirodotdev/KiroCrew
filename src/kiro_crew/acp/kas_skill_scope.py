@@ -727,14 +727,18 @@ def session_reach(
     and rules share."""
     from kiro_crew.acp.kas_user_only_skills import SkillReach
 
-    scope = _spec_globs(agent, spec, agents_dir / f"{agent}.json", work_dir)
+    path, project = agents_dir / f"{agent}.json", session_dir or work_dir
+    # The turn's scope (``session_skill_globs``), which gives a KAS session no inherited tree.
+    scope = _spec_globs(agent, spec, path, project)
+    if scope and not _resource_globs(spec, path, project):
+        scope = []
     return SkillReach(
         scope=scope,
         agent=agent,
         spec=spec,
-        project=session_dir or work_dir,
-        workspaces=(session_dir or work_dir, work_dir),
-        resources=_resource_globs(spec, agents_dir / f"{agent}.json", work_dir),
+        project=project,
+        workspaces=(project, work_dir),
+        resources=_resource_globs(spec, path, work_dir),
     )
 
 
