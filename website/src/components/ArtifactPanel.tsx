@@ -493,7 +493,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
           <div className="mt-3 pr-2 shrink-0">{fa.sidebar}</div>
         )}
         {showSubmitBar && (
-          <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal bleed />
+          <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal bleed shortcut={visible && !fullscreen} />
         )}
       </div>
       {/* Listens on the preview itself, not the scroll box around it, so the
@@ -567,7 +567,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
         {faFull.popovers}
         {showSubmitBar && (
           <div className="shrink-0 px-16 pb-3">
-            <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal />
+            <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal shortcut={visible} />
           </div>
         )}
         <Clickable className="shrink-0 flex items-center px-16 h-6 text-[11px] text-muted font-mono truncate cursor-pointer hover:text-text transition-colors" title={i18nT('components.artifactPanel.click_to_copy_slug')} onClick={() => copyToClipboard(slug)}>{i18nT('components.artifactPanel.artifacts')}{slug}</Clickable>

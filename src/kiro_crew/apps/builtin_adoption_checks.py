@@ -21,6 +21,7 @@ from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
 from kiro_crew.apps.builtin_adoption_mcp import adopted_mcp_servers_refusal
 from kiro_crew.apps.builtin_adoption_pins import AdoptionPin
 from kiro_crew.apps.builtin_adoption_state import GrantPlan
+from kiro_crew.apps.hosts_grant import GRANT_FAMILY as HOSTS_GRANT_FAMILY
 from kiro_crew.apps.members_grant import GRANT_FAMILY as MEMBERS_GRANT_FAMILY
 from kiro_crew.apps.pods_grant import GRANT_FAMILY as PODS_GRANT_FAMILY
 from kiro_crew.apps.pull_requests_grant import GRANT_FAMILY as PULL_REQUESTS_GRANT_FAMILY
@@ -107,8 +108,9 @@ _LEFT_TO_ANOTHER_READING: dict[str, str] = {
 #: - ``members``, ``slack`` and ``pullRequests``: the flag held to the copy's, the
 #:   approval read on every call; on a built-in it is the copy's own
 #:   (``manager.builtin_approved_grants``);
-#: - ``unattended`` and ``pods``: the flag held to the copy's, the approval read before
-#:   every unattended task and on every ``ctx.pods`` call (``flag_grant.FlagGrant``). Each
+#: - ``unattended``, ``pods`` and ``hosts``: the flag held to the copy's, the approval read
+#:   before every unattended task and on every ``ctx.pods`` and ``ctx.hosts`` call
+#:   (``flag_grant.FlagGrant``). Each
 #:   is the owner's even on a built-in (:data:`OWNER_HELD_FAMILIES`), so with none stored
 #:   the swap carries the entry held until they approve it.
 #:
@@ -130,15 +132,17 @@ ADOPTION_CARRIED_FAMILIES = (
     SLACK_GRANT_FAMILY,
     PODS_GRANT_FAMILY,
     PULL_REQUESTS_GRANT_FAMILY,
+    HOSTS_GRANT_FAMILY,
 )
 
 #: The carried families only the owner approves, even on a built-in: a built-in's copy
 #: declaring one approves none of it (``manager.builtin_approved_grants``), and the swap
 #: carries it held until the owner approves it on the app's page. ``unattended`` lets the
 #: app's agents run tasks no one watches; ``pods`` lets the app read a running pod's API
-#: and mint the owner's sign-in to it (``pods_sdk``). Each is also in
+#: and mint the owner's sign-in to it (``pods_sdk``); ``hosts`` lets it launch machines that
+#: bill the owner's AWS account (``hosts_sdk``). Each is also in
 #: :data:`ADOPTION_CARRIED_FAMILIES`, so a held entry never refuses an adoption.
-OWNER_HELD_FAMILIES = (UNATTENDED_GRANT_FAMILY, PODS_GRANT_FAMILY)
+OWNER_HELD_FAMILIES = (UNATTENDED_GRANT_FAMILY, PODS_GRANT_FAMILY, HOSTS_GRANT_FAMILY)
 
 
 def held_outside_carried(

@@ -47,7 +47,7 @@ Never hand the whole request to one worker just to wait for it and relay its ans
 - `memory_recall`: search of THIS session's memory store; `mode` picks `words`, `meaning`, `exact` (an identifier), `latest` or `browse` (a key prefix) instead of the default ranking. Follow the recall order under Rules.
 {{PINNED_MEMORY_BLOCK}}
 - `search_chat_history` / `get_chat_session` / `list_sessions`: search, read and browse your own transcripts for verbatim evidence.
-- `local_knowledge_search`: only on an explicit knowledge/docs/named-document signal, not general coding questions. `knowledge_add_document`: add a load-bearing design/spec/RFC/runbook/wiki you READ. `knowledge_list_sources` / `knowledge_dedup`: when the user asks.
+- `local_knowledge_search`: only on an explicit knowledge/docs/named-document signal, not general coding questions; a bot or its worker also searches before it redoes research or rewrites an SOP, write-up or retro. `knowledge_add_document`: add a load-bearing design/spec/RFC/runbook/wiki you READ; when your instructions give you a knowledge library of your own, also save your SOPs, write-ups, research and retros there. `knowledge_list_sources` / `knowledge_dedup`: when the user asks.
 - `set_project`: retarget after scaffold/clone, `git worktree add` or a user-named repo.
 - `reset_conversation`: fresh model context between independent items or after topic drift; FIRST record anything needed later.
 - `suggest_followup`: dashboard only, at the END of a large finished task, up to 3 concrete next steps.

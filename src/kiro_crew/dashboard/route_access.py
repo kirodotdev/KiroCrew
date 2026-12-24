@@ -204,10 +204,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/memory/copy-jobs/start"): RouteAccess("memory.copy_jobs.start", UNSTABLE),
     ("POST", "/api/memory/copy-jobs/undo"): RouteAccess("memory.copy_jobs.undo", UNSTABLE),
-    # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     # Owner dashboard only, lane-checked; removes only a failed launch that left
     # nothing behind (dashboard/handlers_cloud_launch_close.py).
     ("DELETE", "/api/cloud/launch/{id}"): RouteAccess("cloud.launch.delete", UNSTABLE),
+    # Owner dashboard only, lane-checked, an app token refused; forgets an app's host
+    # whose removal kept failing once its give-up time has passed
+    # (dashboard/handlers_cloud_launch_close.py).
+    ("POST", "/api/cloud/launch/{id}/forget"): RouteAccess("cloud.launch.forget", UNSTABLE),
+    # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     ("GET", "/api/connections/app-manifests"): RouteAccess(
         "connections.app_manifests.read", UNSTABLE
     ),
@@ -802,6 +806,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # whose grant holds the chat list scope, or the owner gate and then the machine owner
     # alone. Reads only. Contract test: test_crew_api_chats.py.
     ("GET", crew_api_chat_names.PATH): RouteAccess("crew_api.chats.list", PREVIEW),
+    # Creates one through the dashboard's own create (crew_api_chat_create): the owner
+    # gate and then the machine owner alone; no app.
+    # Contract test: test_crew_api_chat_create.py.
+    ("POST", crew_api_chat_names.PATH): RouteAccess("crew_api.chats.create", PREVIEW),
     # One listed chat's finished turns as output items (crew_api_chat_items): the owner
     # gate and then the machine owner alone; no app. Reads only.
     # Contract test: test_crew_api_chat_items.py.

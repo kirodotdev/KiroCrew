@@ -45,6 +45,7 @@ from kiro_crew.dashboard import crew_api_chat_stream as stream
 from kiro_crew.dashboard import crew_api_chat_stream_route as route
 from kiro_crew.dashboard import route_access
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_tool_data import fields
 from kiro_crew.dashboard.turn_end_event import RESULTS
 from kiro_crew.testing.wait import await_until
 
@@ -618,6 +619,8 @@ async def test_text_a_call_text_and_an_approval_are_items_in_turn_order(row_mid)
         "arguments": '{"path": "a"}',
         "output": "file text",
         "error": None,
+        # Nothing noted what the engine said of it (test_crew_api_tool_details).
+        "crew": {"tool_call_id": "tc-1", **fields(None)},
     }
     approval = {
         "type": "mcp_approval_request",
@@ -625,6 +628,9 @@ async def test_text_a_call_text_and_an_approval_are_items_in_turn_order(row_mid)
         "server_label": "files",
         "name": "fs_write",
         "arguments": '{"path": "b"}',
+        "crew": dict.fromkeys(
+            ("tool_call_id", "tool_call_id_truncated", "options", "options_truncated")
+        ),
     }
     done = _done(events)
     assert done[1] == call and done[3] == approval
@@ -1191,7 +1197,9 @@ async def test_the_frames_and_the_card_feed_one_call_and_one_approval(framed) ->
         "builtin",
         '{"path": "notes.txt"}',
     )
-    assert result == {"call": "tc-1", "output": "written"}
+    # A result with no frame of its own is the row's whole output, so its size is known.
+    size = {"output_truncated": False, "output_bytes": 7}
+    assert result == {"call": "tc-1", "output": "written", "data": size}
     # No reader and no chat stream: the approval record was never read.
     assert ask.task is None and ask.settled and ask.approval_id is None
     events = _taken(turn)

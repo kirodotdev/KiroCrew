@@ -23,6 +23,7 @@ from computer_use_session_bus_fake import (
     HANG,
     UNKNOWN_METHOD,
     XFCE,
+    XSCREENSAVER,
 )
 from test_computer_use_linux_driver import (
     BUS,
@@ -95,7 +96,7 @@ def _home(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Path:
     home.mkdir()
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(home))
     (home / "computer_use.json").write_text('{"enabled": true}', encoding="utf-8")
-    _floor_monkeypatch.setattr(private_desktop, "offer_refusal", lambda _state, _backend: None)
+    _floor_monkeypatch.setattr(private_desktop, "no_desktop_here", lambda _backend: False)
     return home
 
 
@@ -487,7 +488,7 @@ class TestTheScreenLock:
     def test_a_bus_with_no_screen_saver_streams(self, desk: Desk, seen: Recorder) -> None:
         # The private desktop's session bus has no screen saver on it.
         assert _snap(_frame(desk)).image_jpeg.startswith(b"\xff\xd8")
-        assert [a for a, _d in desk.session_buses.connects] == [SESSION_BUS]
+        assert [a for a, _d in desk.session_buses.connects][0] == SESSION_BUS
 
     def test_a_screen_saver_that_does_not_answer_holds_the_frame_inside_the_tick(
         self, desk: Desk, seen: Recorder
@@ -544,20 +545,34 @@ class TestTheScreenLock:
     ) -> None:
         _pin_uid(monkeypatch)
         per_user = PER_USER_BUS
-        desk.session_buses.buses[SESSION_BUS] = DBusTimeout("gone")
+        del desk.session_buses.buses[SESSION_BUS]
         desk.session_buses.buses[per_user] = {GNOME: False}
         assert _snap(_frame(desk)).image_jpeg.startswith(b"\xff\xd8")
-        assert [a for a, _d in desk.session_buses.connects] == [SESSION_BUS, per_user]
+        assert [a for a, _d in desk.session_buses.connects][:2] == [SESSION_BUS, per_user]
+
+    def test_a_locked_xscreensaver_holds_the_frame_and_an_open_one_streams(
+        self, desk: Desk, seen: Recorder
+    ) -> None:
+        # Its helper owns two names on the bus and answers the lock question on neither;
+        # its property on the root window does.
+        root = desk.display.root
+        _savers(desk, {FREEDESKTOP: UNKNOWN_METHOD, XSCREENSAVER: UNKNOWN_METHOD})
+        desk.display.set_property(root, "_SCREENSAVER_STATUS", "INTEGER", 32, [245, 1, 0])
+        self._nothing_read(desk, seen, _frame(desk))
+        desk.display.set_property(root, "_SCREENSAVER_STATUS", "INTEGER", 32, [0, 2, 0])
+        desk.clock.advance(linux_screen_lock.LIVE_LOCK_REUSE_SECS)
+        assert _snap(_frame(desk)).image_jpeg.startswith(b"\xff\xd8")
 
     def test_the_bus_is_asked_at_most_once_a_tick(self, desk: Desk, seen: Recorder) -> None:
         _snap(_frame(desk))
+        asked = len(desk.session_buses.connects)
         _savers(desk, {FREEDESKTOP: True})
         desk.clock.advance(linux_screen_lock.LIVE_LOCK_REUSE_SECS / 2)
         _snap(_frame(desk))
-        assert len(desk.session_buses.connects) == 1
+        assert len(desk.session_buses.connects) == asked
         desk.clock.advance(linux_screen_lock.LIVE_LOCK_REUSE_SECS)
         assert _frame(desk).text == ls.REASON_SCREEN_LOCKED
-        assert len(desk.session_buses.connects) == 2
+        assert len(desk.session_buses.connects) == asked + 1
 
 
 # ---------------------------------------------------------------------------

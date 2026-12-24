@@ -13,10 +13,12 @@ reaches every name here, and a patch through it reaches this module too
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
 
 from kiro_crew.security import _REDACTED_CREDENTIAL_TAG, _STREAM_HOLDBACK_JWT_MAX, redact
+from kiro_crew.security.redaction_structured.compat import _TAG_HEAD
 
 # How far BEYOND its kept slice each diagnostic-site pattern redaction reads. A
 # credential straddling the slice boundary is only detectable while the bytes
@@ -212,6 +214,28 @@ def _safe_tail_redaction_window(text: str, keep: int) -> str:
     return window
 
 
+def _redacted_head(text: str, keep: int) -> str:
+    """The first ``keep`` chars of ``text``, redacted.
+
+    The cut text and a window ``_REDACT_STRADDLE_MARGIN`` chars longer are each redacted,
+    and the head is the start the two share. A value the cut severs reads differently in
+    each from its first character, so the head stops there and ends with the mask tag. A
+    value wholly past the cut leaves the head whole. A value whose first characters match
+    the start of a mask would carry them into the head, so an unclosed mask start the head
+    ends in is dropped.
+    """
+    head = redact(text[:keep], escaped_quotes=True)
+    window = redact(text[: keep + _REDACT_STRADDLE_MARGIN], escaped_quotes=True)
+    kept = os.path.commonprefix([head, window])
+    if len(kept) == len(head):
+        return head
+    start = kept.rfind("[")
+    if start != -1 and "]" not in kept[start:]:
+        if _TAG_HEAD.startswith(kept[start : start + len(_TAG_HEAD)]):
+            kept = kept[:start]
+    return kept + _REDACTED_CREDENTIAL_TAG
+
+
 def _output_tail(text: str) -> str:
     """The redacted end of ``text``, at most ``_MAX_SCRIPT_OUTPUT_TAIL`` chars.
 
@@ -223,7 +247,7 @@ def _output_tail(text: str) -> str:
     text = text.rstrip()
     if not text:
         return ""
-    kept = redact(_safe_tail_redaction_window(text, _MAX_SCRIPT_OUTPUT_TAIL))
+    kept = redact(_safe_tail_redaction_window(text, _MAX_SCRIPT_OUTPUT_TAIL), escaped_quotes=True)
     if len(kept) > _MAX_SCRIPT_OUTPUT_TAIL:
         tail = kept[-(_MAX_SCRIPT_OUTPUT_TAIL - 4) :]
         line_end = tail.find("\n")

@@ -20,7 +20,8 @@ first item with the id it names in the page's order, so when items follow the cu
 page ends on an item whose id no item before it has: the last one up to the cut, else
 the first one past it, where the page passes the budget; a page none of whose items has
 such an id is not cut. A page cut short says ``has_more``, with ``last_id`` on its last
-item. The rows are the transcript the dashboard's whole read gets for the chat: every
+item. The cut does not count ``crew_tool_data.FIELDS``.
+The rows are the transcript the dashboard's whole read gets for the chat: every
 chained file, the rows a size rotation archived included
 (``derive_messages_chained_full_with_keys``, the derivation seam), then the window rows
 not saved yet, without the rows behind a cron tab's display floor. A page is first read from the
@@ -66,7 +67,12 @@ row's ``ts`` as the dashboard's chat rows carry it, copied unchanged (``null`` w
 row has none), so a reader can place the item among the rows it reads from ``/api``; a
 call's is the ``ts`` of the row that opened it. An ``mcp_call``'s ``crew.tool_call_id``
 is the call's ``meta.tool_call_id`` (``null`` when it names none), the key the
-dashboard gives a tool row's live state.
+dashboard gives a tool row's live state, redacted whatever the owner's setting. Beside
+it are the ``kind`` and the ``status`` word (``failed`` included, which the top-level
+fields do not tell) the engine gave the call, each ``null`` when it gave none and for a
+row saved before they were kept. A call that never ended keeps the last status the engine
+gave. The other ``crew_tool_data.FIELDS`` are always ``null`` here: no row keeps them, and
+only the live stream gives them.
 
 Logs and audit rows carry ids, counts and ``found=yes/no/busy``; never a text.
 """
@@ -91,6 +97,7 @@ from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _bad, _Invalid
+from kiro_crew.dashboard.crew_tool_data import FIELDS, META_KEY, SAVED, saved_fields, shown_id
 from kiro_crew.history import TranscriptBusy, TranscriptWithheld
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -329,12 +336,14 @@ def _tool_item(row: dict[str, Any], owner: bool) -> dict[str, Any]:
         "arguments": _tool_text(meta.get("input"), owner) or "",
         "output": _tool_text(meta.get("output"), owner),
         "error": None,
-        # The opening row's: a later row of the call changes only arguments and output.
-        # Redacted like every other meta string the dashboard sends; the raw id still
-        # groups the call's rows in ``_items``.
+        # The opening row's: a later row of the call changes only arguments, output and
+        # what the engine said of it.
+        # The id is redacted whatever the owner's setting, as the stream and an approval
+        # give it; the raw id still groups the call's rows in ``_items``.
         "crew": {
             "ts": _ts(row, owner),
-            "tool_call_id": _redacted(_call_id(row), owner=owner) or None,
+            "tool_call_id": shown_id(_call_id(row)),
+            **saved_fields(meta.get(META_KEY)),
         },
     }
 
@@ -386,6 +395,8 @@ def _items(
                 # The same call again (its result landed): what the newer row holds wins.
                 newer = _tool_item(row, owner)
                 calls[call].update({k: newer[k] for k in ("arguments", "output") if newer[k]})
+                said = {k: newer["crew"][k] for k in SAVED if newer["crew"][k]}
+                calls[call]["crew"].update(said)
                 continue
             else:
                 item = {"id": _id("mcp_", row), **_tool_item(row, owner)}
@@ -411,7 +422,8 @@ def _within_budget(
     with the id it names in page order, so when items follow the cut the page ends on an
     item whose id no item before it has: the last one up to the cut, else the first one
     past it, where the page passes the budget; a page none of whose items has such an id
-    is not cut."""
+    is not cut. An item is counted without ``crew_tool_data.FIELDS``, so what the engine
+    said of a call never changes which items a page holds."""
     from kiro_crew.dashboard.chat_handlers import SLOT_DETAIL_PAGE_BYTE_BUDGET
 
     page = _page(items, limit, newest_first, after)
@@ -422,7 +434,8 @@ def _within_budget(
     ends: list[int] = []
     for index, item in enumerate(data):
         if cut == len(data):
-            used += len(json.dumps(item)) + 2
+            crew = {k: v for k, v in item["crew"].items() if k not in FIELDS}
+            used += len(json.dumps({**item, "crew": crew})) + 2
             if index and used > SLOT_DETAIL_PAGE_BYTE_BUDGET:
                 cut = index
         # A page that ends on this item reads on right after it.

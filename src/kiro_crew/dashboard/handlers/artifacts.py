@@ -271,6 +271,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.artifact_source import classify_source  # noqa: F401
     from kiro_crew.artifact_store.comments import thread_root  # noqa: F401
     from kiro_crew.artifact_store.dashboard_package import DASHBOARD_KIND  # noqa: F401
+    from kiro_crew.artifact_store.images import IMAGE_NEEDS_PICTURE  # noqa: F401
     from kiro_crew.artifact_store.model import CommentParentNotFoundError  # noqa: F401
     from kiro_crew.artifact_store_pool import artifact_store_executor  # noqa: F401
     from kiro_crew.artifacts import EXPECT_ABSENT  # noqa: F401
@@ -340,6 +341,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.publish_provider import list_providers  # noqa: F401
     from kiro_crew.security import _B64_CHUNK_RE  # noqa: F401
     from kiro_crew.security import _HARD_CREDENTIAL_RE  # noqa: F401
+    from kiro_crew.security import as_written_refusal  # noqa: F401
     from kiro_crew.security import gate_expands_spelling  # noqa: F401
     from kiro_crew.security import is_sensitive_canonical_path  # noqa: F401
     from kiro_crew.security import is_sensitive_path  # noqa: F401

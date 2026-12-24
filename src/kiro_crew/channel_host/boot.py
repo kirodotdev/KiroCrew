@@ -78,6 +78,15 @@ def workflows_on(orch: Any) -> bool:
     return kas_workflows_enabled(live.snapshot() or orch._cfg)
 
 
+def wildcard_bot_turn_limit(orch: Any) -> int:
+    """How many posts in a row one thread takes from bots heard only through ``*``,
+    read per message from the live config (else *orch*'s): the built-in Slack's own
+    loop guard, ``slack.trusted_bot_turn_limit``, never under 1."""
+    from kiro_crew.config import live
+
+    return max(1, (live.snapshot() or orch._cfg).slack.trusted_bot_turn_limit)
+
+
 def running_turn(orch: Any, session_key: str) -> asyncio.Future[Any] | None:
     """The turn *session_key*'s chat runs now, or None: no dashboard, no open
     chat, or one that runs none. Its end is when a held message is tried again;
@@ -311,6 +320,7 @@ async def _start_channel_host(
     from kiro_crew.channel_host.settings import entry_fingerprint, parse_servers
     from kiro_crew.config.paths import data_home
     from kiro_crew.mcp_gateway.secret_uri import resolve_secret_uris
+    from kiro_crew.slack.events_inbound import TrustedBotTurnLedger
 
     global _apply, _listens
     home = data_home()
@@ -596,17 +606,13 @@ async def _start_channel_host(
         server of an entry that talks to the chat app itself vouches for now
         (:func:`listed_message`), from an id *bot*'s ``allow_senders`` lists by name,
         a person's or a bot's. The list is the owner's own word on who may use the
-        Bot. A ``*`` in it stands for every person in a conversation the Bot's
-        ``allow_conversations`` lists: never a bot, never a one-to-one direct
-        message, and nobody while that list is empty.
+        Bot. A ``*`` in it stands for every sender, a person or another bot, in a
+        conversation the Bot's ``allow_conversations`` lists: never a one-to-one
+        direct message, and nobody while that list is empty.
         """
         named = listed.get((server, bot), frozenset())
         conversation = str(event["data"].get("conversation_id") or "")
-        everyone = (
-            "*" in named
-            and person_message(event)
-            and bots[(server, bot)].lists_channel(conversation, members[server])
-        )
+        everyone = "*" in named and bots[(server, bot)].lists_channel(conversation, members[server])
         return server in real and listed_message(
             event, lambda user_id: user_id != "*" and (user_id in named or everyone)
         )
@@ -614,6 +620,9 @@ async def _start_channel_host(
     #: Per shared server, the last direct message no bot of it took: logged once,
     #: however many of its bots were handed it.
     unclaimed: dict[str, str] = {}
+    #: Per bot and thread, the turns in a row that bots heard only through ``*``
+    #: started (``deliver``). Kept in memory: a restart starts each count again.
+    wild_bot_turns = TrustedBotTurnLedger()
 
     def takes(server: str, bot: str, conversation: str, event_id: str = "") -> bool:
         """Whether *bot* takes an event from *conversation*: its own conversation
@@ -666,6 +675,20 @@ async def _start_channel_host(
         # taken off the queue and never delivered, so it starts no turn.
         if not takes(server, bot, conversation, str(event.get("eventId") or "")):
             return DROPPED
+        # Two Bots on ``*`` would answer each other without end. So a thread (a
+        # conversation's top level counts as one) takes only so many posts in a row
+        # from bots the list does not name, until a person writes there. A bot the
+        # owner listed by id is not counted, nor is an event that does not say who
+        # posted it (a server that marks no bot filters none either).
+        data = event["data"]
+        thread = f"{server}:{bot}:{conversation}:{data.get('thread_id') or ''}"
+        person = person_message(event)
+        wild_bot = (
+            data.get("sender_is_bot") == "true" and data.get("user_id") not in spec.allow_senders
+        )
+        if wild_bot and wild_bot_turns.count(thread) >= wildcard_bot_turn_limit(orch):
+            logger.info("channel host: %s: a thread reached the bot turn limit; dropped", server)
+            return DROPPED
         # Such a message starts a turn that follows the chat's grants, as a
         # dashboard message does; every other message's turn is untrusted.
         trusted = proven_listed(server, bot, event)
@@ -676,7 +699,7 @@ async def _start_channel_host(
         owner = trusted and owner_message(
             event, lambda user_id: is_owner(member, user_id, workspace, entry_owner)
         )
-        return await deliver_to_session(
+        taken = await deliver_to_session(
             lambda: orch.dashboard_state,
             session_key,
             await asyncio.to_thread(
@@ -693,6 +716,14 @@ async def _start_channel_host(
             # that follows the grant itself is not held (``deliver_to_session``).
             hold_under_grants=workflows_on(orch),
         )
+        # Counted once the turn started: a held message is tried again. Any event of
+        # such a bot counts; only a person's plain message starts the count again (a
+        # reaction to a threaded reply arrives without its thread id).
+        if taken and wild_bot:
+            wild_bot_turns.increment(thread)
+        elif taken and person and data.get("kind") == "message":
+            wild_bot_turns.reset(thread)
+        return taken
 
     async def conversation_ok(member: str, conversation: str) -> bool:
         return await asyncio.to_thread(conversation_permitted, member, conversation)

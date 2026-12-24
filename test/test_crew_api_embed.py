@@ -9,6 +9,7 @@ through the real middleware.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import shutil
@@ -45,7 +46,7 @@ from kiro_crew.dashboard.routes import crew_api as crew_api_routes
 from kiro_crew.dashboard.routes import local_authorization as local_authorization_routes
 from kiro_crew.dashboard.token_auth_paths import is_embed_decision_request
 from kiro_crew.shared_crew.decisions import approval_decision_id, decisions_for
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished
 
 audit = _audit_fixture
 clear_nonces = _clear_nonces_fixture
@@ -1111,6 +1112,43 @@ async def test_a_refusal_writes_a_denied_audit_row_without_the_credential(client
     ]
     assert rows[0]["resources"] == f"approval={approval_id}"
     assert "made-up" not in repr(rows)
+
+
+@pytest.mark.asyncio
+async def test_a_credential_or_code_that_is_not_utf8_is_refused_and_audited(client, frame) -> None:
+    """A raw 0xFF header byte or a lone-surrogate JSON escape is a wrong value, not a 500."""
+    approval_id = "apr_" + "0" * 32
+
+    async def send(line: str, credential: bytes, body: bytes = b"") -> tuple[bytes, dict[str, Any]]:
+        # Raw bytes: aiohttp's client cannot send a header that is not UTF-8.
+        head = f"{line} HTTP/1.1\r\nHost: {frame.removeprefix('http://')}\r\nOrigin: {frame}\r\n"
+        head += f"Connection: close\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n"
+        reader, writer = await asyncio.open_connection(client.host, client.port)
+        try:
+            writer.write(head.encode() + credential + b"\r\n" + body)
+            answer, _, sent = (await reader.read()).partition(b"\r\n\r\n")
+        finally:
+            writer.close()
+            await writer.wait_closed()
+        return answer.split(b" ", 2)[1], json.loads(sent)
+
+    credential = f"{embed.HEADER}: a".encode() + b"\xffb\r\n"
+    decision = f"POST /v1/crew/approvals/{approval_id}/decision"
+    sent = send(decision, credential, b'{"decision": "allow"}')
+    status, body = await finished(sent, "the decision's refusal")
+    assert (status, body["error"]["code"]) == (b"401", "invalid_token")
+    sent = send(f"GET {embed.APPROVAL_PATH}?id={approval_id}", credential)
+    status, body = await finished(sent, "the read's refusal")
+    assert (status, body["code"]) == (b"401", "invalid_token")
+    sent = send(f"POST {embed.SESSION_PATH}", b"", rb'{"code": "\ud800"}')
+    status, body = await finished(sent, "the code's refusal")
+    assert (status, body["code"]) == (b"401", "invalid_code")
+    rows = [call.kwargs for call in client.audit.log_api_access.call_args_list]
+    assert [(r["operation"], r["outcome"], r["error"]) for r in rows] == [
+        ("crew_api.approvals.embed_decide", "denied", "invalid_token"),
+        ("crew_api.embed.approval", "denied", "invalid_token"),
+        ("crew_api.embed.session", "denied", "invalid_code"),
+    ]
 
 
 # -- through token auth ---------------------------------------------------------------

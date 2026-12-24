@@ -43,6 +43,20 @@ _SLOT_REFUSAL = (
 )
 
 
+#: Where a conductor asks for a skill outside its own set. A Bot's added skills go to
+#: its worker, so its own search misses them, and a bare "no skills matched" reads as
+#: "not installed". Worded as the conductor's own hand-off rule: without ``agent`` the
+#: lookup answers about the caller, and it takes a shorter query than a search does, so
+#: the caller's text is never handed back as the query.
+_WORKER_SCOPE_NOTE = (
+    " This covers only the skills you load yourself. Your worker loads its own set, "
+    "which can hold a skill you do not find here. Before you say a skill is missing, "
+    "call worker_capabilities with the skill's name as the query, and with the same agent "
+    "and backend you will give session_create. If your worker can load it, hand the work "
+    "to your worker and name the skill in the brief."
+)
+
+
 def skill_search(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, SKILL_SEARCH_SCHEMA)
     query = str(args.get("query", "")).strip()
@@ -57,6 +71,7 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
     capacity = _read_capacity(key, offset) if action == "read" else SKILL_READ_CAPACITY
     incomplete = False
     scoped = False
+    worker_scope = False
     refusal: dict[str, Any] | None = None
     if (action == "search" and not query) or (action == "read" and not key):
         # Audit even validation failures — every tool invocation must emit a
@@ -125,6 +140,7 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
             next_offset = result.get("next_offset")
             incomplete = bool(result.get("incomplete"))
             scoped = result.get("scoped") is True
+            worker_scope = result.get("worker_scope") is True
             if isinstance(result.get("refusal"), dict):
                 refusal = result["refusal"]
         else:
@@ -197,16 +213,22 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
     )
     if action == "read":
         if not matches:
-            return _refused_read(key, refusal, offset)
+            refused = _refused_read(key, refusal, offset)
+            if worker_scope and (refusal or {}).get("reason") == "outside_scope":
+                refused += _WORKER_SCOPE_NOTE
+            return refused
         return _render_read(key, matches[0], offset)
     if not matches and action == "list":
-        return "End of this agent's available skill list."
+        end = "End of this agent's available skill list."
+        return end + _WORKER_SCOPE_NOTE if worker_scope else end
     if not matches and incomplete:
         return (
             "Body indexing is still in progress; absence is not conclusive. "
             "Repeat the query to continue indexing, browse action='list', "
             "or load an exact key with action='read'."
         )
+    if not matches and worker_scope:
+        return f"No skills matched '{query}'." + _WORKER_SCOPE_NOTE
     if not matches and scoped:
         return (
             f"No skills matched '{query}'. Search covers only this agent's skill:// "
@@ -236,6 +258,8 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
         )
     if next_offset is not None:
         lines.append(f"Next page: repeat this action/query with offset={next_offset}.")
+    elif worker_scope and action == "list":
+        lines.append(_WORKER_SCOPE_NOTE.strip())
     return "\n".join(lines)
 
 

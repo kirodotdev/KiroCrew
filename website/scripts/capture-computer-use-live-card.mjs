@@ -4,7 +4,7 @@
  * the state it claims before shooting, so a frame can never quietly show a
  * different face. `compare` also asserts the browser card above it is live. `tip` is
  * `waiting-off` with the empty picture's info tip open, and `narrow` is `off` in a
- * 360 px window, where the footer wraps.
+ * 360 px window, where the footer wraps, as are `narrow-another` and `narrow-ended`.
  *
  * Usage: node scripts/capture-computer-use-live-card.mjs <viteBase> <outDir>
  */
@@ -22,9 +22,15 @@ const SCENES = [
   ['another', 'paused', 'dark'], ['another', 'paused', 'light'], ['stale', 'paused', 'dark'], ['stale', 'paused', 'light'],
   ['off', 'off', 'dark'], ['off', 'off', 'light'], ['relay', 'relay', 'dark'], ['relay', 'relay', 'light'],
   ['waiting', 'waiting', 'dark'], ['waiting', 'waiting', 'light'],
-  ['waiting-off', 'off', 'dark'], ['waiting-off', 'off', 'light'], ['busy', 'paused', 'dark'],
+  ['waiting-off', 'off', 'dark'], ['waiting-off', 'off', 'light'], ['busy', 'paused', 'dark'], ['busy', 'paused', 'light'],
   ['ended', 'ended', 'dark'], ['ended', 'ended', 'light'],
   ['tip', 'off', 'light'], ['narrow', 'off', 'light'],
+  ...['light', 'dark'].flatMap(theme => [
+    ['stopped-off', 'paused', theme], ['back-on', 'relay', theme], ['stopped-disabled', 'paused', theme], ['unsupported', 'paused', theme],
+    ['first-shot', 'paused', theme], ['first-denied', 'paused', theme], ['first-no-desktop', 'paused', theme],
+    ...['screen_locked', 'observation_withheld', 'no_desktop_session', 'not_driving', 'stalled', 'not_allowed'].map(r => [`reason-${r}`, 'paused', theme]),
+    ['app-screenshots-denied', 'paused', theme], ['full-screen-locked', 'paused', theme], ['narrow-another', 'paused', theme], ['narrow-ended', 'ended', theme],
+  ]),
   ['expanded', 'live', 'dark'], ['staged', 'live', 'dark'], ['sticky', 'live', 'dark'],
   ['compare', 'live', 'dark'], ['compare', 'live', 'light'],
 ]
@@ -32,17 +38,34 @@ const BUSY_LINE = "Starts when another chat's live view ends."
 /** What the empty picture says before the first one, and the info tip beside it. */
 const EMPTY_LINE = 'No picture yet.'
 const EMPTY_TIP = 'Windows with a password field are never shown.'
-/** The footer each face that is not live must say, and nothing more. */
-const FOOTER = { narrow: 'Live view is off', tip: 'Live view is off', off: 'Live view is off', relay: 'Not updating', stale: 'Not updating', waiting: 'Read-only', 'waiting-off': 'Live view is off' }
+/** What the footer of each face that is not live must say of the live view, and nothing
+ *  more; null where the picture says it all. */
+const FOOTER = {
+  'stopped-off': 'Live view stopped: turned off in Settings', 'stopped-disabled': 'Live view stopped: Computer Use off',
+  'reason-screen_locked': 'Live view paused: screen locked', 'reason-observation_withheld': 'Live view stopped: screenshots denied', 'app-screenshots-denied': 'Live view stopped: screenshots denied',
+  'reason-no_desktop_session': "Live view stopped: can't reach a desktop", 'reason-not_driving': 'Live view paused: agent idle',
+  'reason-stalled': 'Live view paused: capture too slow', 'reason-not_allowed': 'Live view stopped: Computer Use not allowed here',
+  'first-denied': 'Live view stopped: screenshots denied', 'first-no-desktop': "Live view stopped: can't reach a desktop",
+  unsupported: 'Live view not available here', 'first-shot': "Live view waits for the agent's first screenshot",
+   narrow: 'Live view is off', tip: 'Live view is off', off: 'Live view is off', relay: null, 'back-on': null, stale: null, waiting: 'Read-only', 'waiting-off': 'Live view is off' }
 /** The faces before the first picture. */
-const isWaiting = scene => scene.startsWith('waiting') || scene === 'tip'
+const isWaiting = scene => scene.startsWith('waiting') || scene === 'tip' || scene.startsWith('first-')
 /** The scenes that show another scene's page. */
-const PAGE_OF = { staged: 'expanded', tip: 'waiting-off', narrow: 'off' }
+const PAGE_OF = { staged: 'expanded', tip: 'waiting-off', narrow: 'off', 'narrow-another': 'another', 'narrow-ended': 'ended', 'full-screen-locked': 'reason-screen_locked&expand=1', 'app-screenshots-denied': 'reason-observation_withheld&app=1', 'first-denied': 'first-denied&app=1' }
 /** The faces whose footer gives the time of the picture it keeps. */
-const TIMED = new Set(['off', 'narrow', 'relay', 'stale'])
+const TIMED = new Set([
+  'reason-screen_locked', 'reason-observation_withheld', 'app-screenshots-denied', 'reason-no_desktop_session', 'reason-not_driving', 'reason-stalled', 'reason-not_allowed',
+  'off', 'narrow', 'relay', 'back-on', 'stale', 'stopped-off', 'stopped-disabled', 'unsupported'])
 /** The header names the window's app alone, or the agent's window when no picture names one. */
 const APP = scene => (isWaiting(scene) || scene === 'busy' ? "Agent's window" : 'TextEdit')
-const LINK = { text: 'Turn on in Settings', href: '/settings/computer-use?highlight=computer-use.live-view-of-the-agent-s-window' }
+const ROW = '/settings/computer-use?highlight='
+/** Each link's words and the Settings row it opens; every other scene shows none. */
+const LIVE_LINK = ['Turn on in Settings', `${ROW}computer-use.live-view-of-the-agent-s-window`]
+const LINK = {
+  'stopped-disabled': ['Turn on Computer Use in Settings', `${ROW}computer-use.enable-computer-use`],
+  'first-denied': ['Allow screenshots in Settings', `${ROW}key%3Adesktop-agent-screenshots`],
+  'app-screenshots-denied': ['Allow screenshots in Settings', `${ROW}key%3Adesktop-agent-screenshots`],
+}
 /** The line over a frame whose stream waits for another chat's held window. */
 const ANOTHER_LINE = "Paused: waiting for another chat's window"
 
@@ -51,7 +74,7 @@ try {
   for (const [scene, state, theme] of SCENES) {
     // Tall enough for `compare` to hold both cards on screen, since a card off screen does not watch.
     const height = scene === 'compare' ? 1400 : 760
-    const p = await (await b.newContext({ viewport: { width: scene === 'narrow' ? 360 : 1100, height }, deviceScaleFactor: 2 })).newPage()
+    const p = await (await b.newContext({ viewport: { width: scene.startsWith('narrow') ? 360 : 1100, height }, deviceScaleFactor: 2 })).newPage()
     const problems = []
     p.on('pageerror', e => problems.push(String(e)))
     // `staged` is the expanded scene with the sheet hidden, to show the card's line behind it.
@@ -74,14 +97,13 @@ try {
       })
     }
     if (scene in FOOTER) {
-      const footer = await p.locator('[data-testid="cu-live-status"]').innerText()
+      const status = p.locator('[data-testid="cu-live-status"]')
+      const footer = (await status.count()) ? await status.innerText() : null
       if (footer !== FOOTER[scene]) throw new Error(`scene=${scene} footer says ${footer}`)
       const link = p.locator('[data-testid="cu-live-settings"]')
-      const off = state === 'off'
-      if ((await link.count()) !== (off ? 1 : 0)) throw new Error(`scene=${scene} has the wrong settings link`)
-      if (off && ((await link.innerText()) !== LINK.text || (await link.getAttribute('href')) !== LINK.href)) {
-        throw new Error(`scene=${scene} link is ${await link.innerText()} ${await link.getAttribute('href')}`)
-      }
+      const want = LINK[scene] ?? (state === 'off' || scene === 'stopped-off' ? LIVE_LINK : null)
+      const says = (await link.count()) ? [await link.innerText(), await link.getAttribute('href')] : null
+      if (String(says) !== String(want)) throw new Error(`scene=${scene} link is ${says}, expected ${want}`)
       // A face with no picture shows the empty state and names no screenshot.
       const relayed = await p.locator('[data-testid="cu-live-relayed"]').count()
       if (isWaiting(scene) && (relayed || !(await p.locator('[data-testid="cu-live-empty"]').count()))) {
@@ -96,7 +118,7 @@ try {
       }
       const time = await p.locator('[data-testid="cu-live-time"]').count()
       if (time !== (TIMED.has(scene) ? 1 : 0)) throw new Error(`scene=${scene} shows ${time} picture times`)
-      if (TIMED.has(scene) && !(await p.locator('[data-testid="cu-live-time"]').innerText()).startsWith('updated ')) {
+      if (TIMED.has(scene) && !(await p.locator('[data-testid="cu-live-time"]').innerText()).startsWith(scene === 'stale' || scene.startsWith('stopped') || scene.startsWith('reason-') || scene.startsWith('app-') ? 'Last live picture ' : "Agent's screenshot ")) {
         throw new Error(`scene=${scene} time reads ${await p.locator('[data-testid="cu-live-time"]').innerText()}`)
       }
       if (scene === 'stale') {
@@ -107,6 +129,10 @@ try {
       }
       if (/relayed/i.test(await card.innerText())) throw new Error(`scene=${scene} names a relayed screenshot`)
     }
+    if (scene === 'full-screen-locked') {
+      const sheet = await p.locator('[data-testid="cu-live-sheet"]').innerText()
+      if (!sheet.includes('Live view paused: screen locked')) throw new Error(`scene=${scene} sheet says ${sheet}`)
+    }
     if (scene === 'tip') {
       await p.locator('[data-testid="cu-live-empty"] button[aria-label="More information"]').hover()
       await p.getByText(EMPTY_TIP, { exact: true }).last().waitFor({ state: 'visible', timeout: 5_000 })
@@ -116,6 +142,15 @@ try {
         .map(id => document.querySelector(`[data-testid="${id}"]`).getBoundingClientRect().top))
       if (new Set(tops.map(Math.round)).size < 2) throw new Error(`scene=narrow footer is on one line: ${tops}`)
     }
+    if (scene.startsWith('narrow')) {
+      // Nothing the footer or the done row says leaves the card or is cut.
+      const cut = await p.evaluate(() => {
+        const edge = document.querySelector('[data-testid="computer-use-live-card"]').getBoundingClientRect().right
+        return ['cu-live-status', 'cu-live-settings', 'cu-live-time', 'cu-live-done-meta'].map(id => document.querySelector(`[data-testid="${id}"]`))
+          .filter(el => el && (el.getBoundingClientRect().right > edge || el.scrollWidth > el.offsetWidth + 1)).map(el => el.textContent)
+      })
+      if (cut.length) throw new Error(`scene=${scene} cuts ${cut.join(' | ')}`)
+    }
     if (scene === 'busy') {
       const empty = await p.locator('[data-testid="cu-live-empty"]').innerText()
       if (!empty.includes(BUSY_LINE)) throw new Error(`scene=busy empty face says ${empty}`)
@@ -123,7 +158,7 @@ try {
       if (await p.getByText(/No picture yet/).count()) throw new Error('scene=busy still says no picture yet')
       if (await p.locator('[data-testid="cu-live-empty"] button').count()) throw new Error('scene=busy shows a tip beside its line')
     }
-    if (scene === 'another') {
+    if (scene === 'another' || scene === 'narrow-another') {
       const footer = await p.locator('[data-testid="cu-live-status"]').innerText()
       if (footer !== ANOTHER_LINE) throw new Error(`scene=another footer says ${footer}`)
       if (await p.locator('[data-testid="cu-live-badge"]').count()) throw new Error('scene=another still shows the live badge')

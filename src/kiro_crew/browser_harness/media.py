@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from kiro_crew.browser_harness import ops
+from kiro_crew.browser_harness import frame_check, ops
 
 #: What the route accepts. ``state`` only reads.
 ACTIONS = ("state", "play", "pause", "seek", "volume")
@@ -56,7 +56,11 @@ async def control(ctx: ops.OpContext, action: str, value: Any = None) -> dict[st
         refused = await ops._refuse_current_url(ctx)
         if refused is not None:
             return refused
-        await ctx.helper("click", x=float(center[0]), y=float(center[1]))
+        # A frame of another site can lie over the player: it gets no click.
+        aimed = await frame_check.aim(ctx, (float(center[0]), float(center[1])))
+        if isinstance(aimed, dict):
+            return aimed
+        await ctx.helper("click", x=aimed[0][0], y=aimed[0][1])
         await ctx.sleep(PLAY_SETTLE_S)
         result = await _media(ctx, "state", None)
         if result.get("ok") and result.get("paused"):

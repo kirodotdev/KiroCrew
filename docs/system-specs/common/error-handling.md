@@ -399,8 +399,11 @@ Notable terminal (non-retryable) classes:
   `acp/usage_limit_window.is_kiro_limit` reads a frame from the Kiro family only
   (`kiro`, `kas`, and `""`, the Kiro id), named one by one, so a Claude seat's
   "5-hour limit" is never read as Kiro's. Such a frame is a spent limit when
-  `data.errorType` is a limit type (KAS sends `UsageLimitReachedError` for every
-  HTTP 402; the service's reason for a spent window is `WINDOW_LIMIT_EXCEEDED`),
+  `data.errorType` is a limit type (KAS sends `UsageLimitReachedError` for a quota
+  refusal whose reason it knows; the service's reason for a spent window is
+  `WINDOW_LIMIT_EXCEEDED`, and a KAS that does not know it sends a plain `-32603`
+  with the service's sentence in `data.details`, which is a limit only when the
+  text rules below match),
   when `_RE_USAGE_LIMIT` matches, or when it is one of the two Kiro sentences that
   pattern misses (an hourly limit, a "5-hour usage limit"); it is then terminal
   and takes the usage-limit wording and card, and a frame the pattern already
@@ -705,6 +708,19 @@ error (`pi_steer_turn.raise_prompt_error`), raises through `_raise_acp_error` wi
 answer goes to `_raise_acp_error` as it came, a sign-in error. pi is not a member of
 `ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR`: only the envelope is read, never the
 provider's text. A prompt pi rejects before any model call is not affected by this envelope.
+
+MiMo Code 0.1.18 writes nothing of a failed model call either (#57706): signed
+out on a picked Xiaomi model, Xiaomi answers 401, MiMo Code logs it in its own
+log, and the prompt gets one `usage_update` (`used` 0) and `end_turn` with a
+`usage` whose every count is zero. MiMo Code runs on `AcpClient`, so
+`_prompt_loop`, which every read loop goes through, fails that turn
+(`acp/client_mimocode_session.raise_if_empty_turn`) when no text, thinking,
+tool-call or plan frame came before the answer. The error is non-transient and
+says the model call returned nothing; when the session is on a Xiaomi hosted
+model and the read-back found no sign-in, it carries MiMo Code's signed-out
+message and `sign_in_needed`. A turn that answered with zero usage (a refused
+tool call) and an answer with no `usage` at all (the busy-session drop) end as
+before.
 
 The selected model and effort are untouched, and no recovery is added: whether
 the failed turn is retried is decided downstream from the raised error, exactly

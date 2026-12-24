@@ -534,6 +534,12 @@ export default function PortabilityTab() {
         if (refused.names.length) {
           errors.push(i18nT('pages.overview.portabilityTab.import_items_refused', { names: joinWithMore(refused.names, refused.more) }))
         }
+        // The jobs the import's cron check dropped, by name. Jobs can share a name, so
+        // "N more" counts every dropped job not named, not only the distinct names.
+        const { names: droppedJobs } = refusedItems(summary.rejected_crons)
+        if (droppedJobs.length) {
+          errors.push(i18nT('pages.overview.portabilityTab.import_crons_not_imported', { names: joinWithMore(droppedJobs, summary.rejected_crons.length - droppedJobs.length) }))
+        }
         if (failedTemplates.length) {
           errors.push(i18nT('pages.overview.portabilityTab.import_agent_templates_skipped', { names: describeSkipped(failedTemplates) }))
         }

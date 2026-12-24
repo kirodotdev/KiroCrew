@@ -971,7 +971,9 @@ def _doctor(
     # user-level agent of the same name — scanning only the global scope would
     # miss the very spec a session in this project actually runs, and report a
     # clean bill of health for it.
-    _bad_pins = _agent_spec_model_problems(project_dir=proj or None, provider=cfg.agent.provider)
+    _bad_pins = _agent_spec_model_problems(
+        project_dir=proj or None, provider=cfg.agent.provider, backend=cfg.agent.acp_backend
+    )
     if _bad_pins is None:
         print("  model pins:  ⚠️  could not check (agent specs unreadable)")
         issues.append("agent model pins unchecked")

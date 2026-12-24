@@ -33,7 +33,7 @@ test("nothing is registered or reserved before setup", BOUNDED, async () => {
   assert.deepEqual(h.globalShortcut.log, []);
   assert.equal(h.reservations.isReserved(SUGGESTED_HOTKEY), false);
   assert.deepEqual(await h.invoke(GET, h.dashboard()), {
-    enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: true, askApp: false,
+    enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: true, owned: true, askApp: false,
   });
   assert.equal(h.globalShortcut.registered.size, 0, "a settings read registers nothing");
   assert.deepEqual(h.agent.trayItems(), [], "no tray item while the agent is off");
