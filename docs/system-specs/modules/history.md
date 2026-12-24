@@ -4078,8 +4078,9 @@ written. `_CONSOLIDATION_LEASE_CEILING_SECS` (1 h) bounds silence between
 heartbeats. Every writer stamps the monotonic heartbeat, so a record without a
 readable finite one is malformed and reads as free, like a record without a
 PID. A stamp more than one ceiling ahead of the current monotonic clock was
-written in an earlier boot (one boot shares one clock), so it reads as free even
-when identity is inconclusive; a smaller future lead with inconclusive identity
+written in an earlier boot (one boot shares one clock), so it reads as free
+unless the stored incarnation matches the live one (the same process, its clock
+offset, such as by a Linux time namespace); a smaller future lead with inconclusive identity
 is retained, since it may be another interpreter's clock source. After a restart
 a stale lease therefore excludes peers for at most two ceilings. The ceiling
 is not a timeout for the pass — expiry stops excluding peers; a subsequent

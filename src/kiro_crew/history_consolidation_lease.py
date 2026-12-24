@@ -120,8 +120,11 @@ def _lease_holder_is_live(meta: dict, *, now: float) -> bool:
     # Every process on one boot reads the same monotonic clock, so a stamp
     # more than one ceiling AHEAD of it was written in an earlier boot: its
     # holder is gone even when the PID now names an unreadable process. A
-    # smaller lead may be another interpreter's clock source, so it is kept.
-    if heartbeat - now > _CONSOLIDATION_LEASE_CEILING_SECS:
+    # smaller lead may be another interpreter's clock source, so it is kept,
+    # and so is any lead when the incarnation confirms the same process (a
+    # holder whose clock is offset, such as in a Linux time namespace).
+    confirmed = bool(stored_incarnation) and stored_incarnation == live_incarnation
+    if not confirmed and heartbeat - now > _CONSOLIDATION_LEASE_CEILING_SECS:
         return False
     return now - heartbeat < _CONSOLIDATION_LEASE_CEILING_SECS
 

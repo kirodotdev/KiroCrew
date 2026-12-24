@@ -681,6 +681,19 @@ def test_a_stamp_from_an_earlier_boot_reads_free_with_unknown_identity(now):
         assert not _lease_holder_is_live(record, now=now)
 
 
+def test_a_far_future_stamp_from_a_confirmed_holder_still_holds():
+    """A holder whose incarnation matches is the same live process, even when
+    its clock runs more than a ceiling ahead (a time-namespace offset)."""
+    record = _live_lease(at=10 + 2 * _CONSOLIDATION_LEASE_CEILING_SECS)
+    record[_LEASE_INCARNATION] = "123:this-boot"
+    with (
+        patch("kiro_crew.platform_compat.pid_exists", return_value=True),
+        patch("kiro_crew.platform_compat.get_process_start_id", return_value=None),
+        patch("kiro_crew.platform_compat.process_incarnation_id", return_value="123:this-boot"),
+    ):
+        assert _lease_holder_is_live(record, now=10)
+
+
 @pytest.mark.asyncio
 async def test_busy_pass_does_not_snapshot_or_copy(tmp_path):
     log = _seed_log(tmp_path)
