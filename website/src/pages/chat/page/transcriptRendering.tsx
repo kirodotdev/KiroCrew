@@ -49,6 +49,8 @@ import type { ChatConfig } from '../ChatSettings'
 import type { ParsedSubagentCompletion } from '../../../lib/subagentCompletion'
 import type { PrivateForkMemoryMode } from '../../../utils/forkMemoryModes'
 import TurnBlock from '../TurnBlock'
+import { RowLiveCards } from '../ComputerUseLiveCard'
+import type { TurnLive } from '../turnLiveCards'
 import { i18nT } from '../../../i18n/t'
 import { fmtMessageTime, fmtMessageTimeFull } from '../messageTime'
 import { quoteMarkRef } from '../quotedReply'
@@ -181,6 +183,7 @@ interface TranscriptRenderingOptions {
   handleSpeak: (content: string) => void
   handleApplyPlan: (steps: PlanStepInput[]) => Promise<boolean>
   renderedDisplayItems: DisplayItem[]
+  turnLive?: (item: DisplayItem) => TurnLive | undefined
   stableMsgKey: (m: ChatMessage) => string
   handleLoadEarlier: () => void
   isPinned: (mid: string) => boolean
@@ -226,7 +229,7 @@ export function useTranscriptRendering({
   decideRow, revealAppInPanel, lastTextIdx, regenerateIdx, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted,
   openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openModelPickerFromError, openTurnLimitSetting, quoteWholeMessage, handleAsk, handleQuote, handleEditResend, editLast, farmPassRef,
   setProject, openProjectPickerFromError, projectLocked,
-  handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
+  handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, turnLive, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
   handleTogglePinForMessage, markedReply, toggleUnreadReply, handleShowPins, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures,
   editSkillAgent, editSkillProject,
 }: TranscriptRenderingOptions) {
@@ -723,10 +726,10 @@ export function useTranscriptRendering({
     const item = renderedDisplayItems[i]
     if (!item) return null
     if (item.kind === 'turn') {
-      return <TurnBlock turn={item} renderItem={renderTurnItem} collapseAll={chatConfig.collapseAllSteps} appToolCallIds={appToolCallIds} disclosure={undefined} disclosureKey={`farm-${i}`} onDisclosureChange={() => {}} browserLiveSessionKey={activeSlot ?? undefined} />
+      return <TurnBlock turn={item} renderItem={renderTurnItem} collapseAll={chatConfig.collapseAllSteps} appToolCallIds={appToolCallIds} disclosure={undefined} disclosureKey={`farm-${i}`} onDisclosureChange={() => {}} browserLiveSessionKey={activeSlot ?? undefined} live={turnLive?.(item)} />
     }
     return (
-      <div data-content-column="" className={`px-4 mx-auto w-full py-1 empty:hidden`} style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+      <div data-content-column="" className={`px-4 mx-auto w-full ${item.kind === 'single' && isHiddenInvisibleAssistantRow(item.msg) ? '' : 'py-1'} empty:hidden`} style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
         {item.kind === 'group' ? (() => {
           if (item.msgs.every(m => m.role === 'permission')) return null
           return (
@@ -743,9 +746,10 @@ export function useTranscriptRendering({
             >{item.msgs.map((m, j) => <div key={msgIdentityKey(m, stableMsgKey)}>{renderMessage(item.startIdx + j, m)}</div>)}</CollapsibleToolGroup>
           )
         })() : renderMessage(item.idx, item.msg)}
+        {turnLive?.(item) && <div className="-mx-4"><RowLiveCards sessionKey={activeSlot} live={turnLive(item)} /></div>}
       </div>
     )
-  }, [renderedDisplayItems, renderTurnItem, chatConfig.collapseAllSteps, appToolCallIds, decideRow, toggleAct, stableMsgKey, renderMessage, activeSlot])
+  }, [renderedDisplayItems, renderTurnItem, chatConfig.collapseAllSteps, appToolCallIds, decideRow, toggleAct, stableMsgKey, renderMessage, activeSlot, turnLive])
   const renderFarmItem = useCallback((i: number): React.ReactNode => {
     farmPassRef.current = true
     try { return buildFarmItem(i) } finally { farmPassRef.current = false }

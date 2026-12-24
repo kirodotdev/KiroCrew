@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         _metadata_line,
         _queue_snapshot_is_stale,
         _record_pending_memory_mode,
+        _rotated_edit,
         _takeover_ordering,
         _transcript_merge,
         _transfer_basis_to_worker,
@@ -177,6 +178,7 @@ def _save_slot_to_history(
     expected_history_key: str | None = None,
     expected_disk_older_count: int | None = None,
     expected_rotation_generation: int | None = None,
+    expected_live_tail: _rotated_edit.LiveTail | None = None,
     expected_slot_name: str | None = None,
     rows_only: bool = False,
     pending_mode_slot: _ChatSlot | None = None,
@@ -286,6 +288,10 @@ def _save_slot_to_history(
     another one under the transcript lock refuses (``False``, nothing
     written): the file was rotated or rewritten since, so the cut cannot
     vouch for the rows it drops.
+
+    ``expected_live_tail`` is what an edit of a chat with archived rows was allowed
+    to drop (``rotated_edit.read``). The same check then also asks, under the
+    lock, that the dropped rows are still the live file's alone.
 
     ``takeover_basis`` anchors a truncating write's publication-ordering claim
     to the caller's dispatch instant: a takeover watch opened while the caller
@@ -618,6 +624,12 @@ def _save_slot_to_history(
 
             if expected_rotation_generation is not None and (
                 _write_guards.rotation_generation(existing_meta) != expected_rotation_generation
+                or (
+                    expected_live_tail is not None
+                    and not _rotated_edit.holds(
+                        state.conversation_log, history_key, expected_live_tail
+                    )
+                )
                 or (
                     expected_rotation_generation == 0
                     and _write_guards.may_have_rotated_unseen(
@@ -957,6 +969,7 @@ async def save_slot_off_loop(
     expected_slot_name: str | None = None,
     expected_disk_older_count: int | None = None,
     expected_rotation_generation: int | None = None,
+    expected_live_tail: _rotated_edit.LiveTail | None = None,
     rows_only: bool = False,
     issued_by_the_retraction: bool = False,
     mutes_opened_override: bool | None = None,
@@ -1140,6 +1153,7 @@ async def save_slot_off_loop(
             expected_slot_name=expected_slot_name,
             expected_disk_older_count=expected_disk_older_count,
             expected_rotation_generation=expected_rotation_generation,
+            expected_live_tail=expected_live_tail,
             rows_only=rows_only,
             pending_mode_slot=pending_mode_slot,
             mutes_opened_override=mutes_opened_override,

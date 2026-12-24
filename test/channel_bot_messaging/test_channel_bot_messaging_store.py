@@ -114,7 +114,30 @@ def test_views_fold_members_edits_and_reactions(store: Store) -> None:
     assert msg["reactions"] == [{"name": "eyes", "users": ["momo"], "count": 1}]
     assert [m["id"] for m in s.members("c1")] == ["momo", "zezhen"]
     assert s.member_kind("c1", "rusty") is None
-    assert s.channels_of("momo", "bot") == [{"id": "c1", "title": "One", "member_count": 2}]
+    assert s.channels_of("momo", "bot") == [
+        {"id": "c1", "title": "One", "member_count": 2, "home_of": ""}
+    ]
+
+
+def test_a_home_channel_names_its_bot_and_its_peoples_names(tmp_path: Path) -> None:
+    s = Store(tmp_path / "home.db")
+    try:
+        s.append("home-momo", "channel.created", "ui", {"title": "", "home_of": "momo"})
+        s.append("home-momo", "member.added", "ui", {"member": "momo", "kind": "bot"})
+        s.append(
+            "home-momo", "member.added", "ui", {"member": "p-1", "kind": "person", "name": "Joe"}
+        )
+        assert s.home_of("home-momo") == "momo"
+        assert s.home_of("nowhere") == ""
+        assert s.member_names("home-momo") == {"p-1": "Joe"}
+        assert s.channels_of("momo", "bot")[0]["home_of"] == "momo"
+        feed = Feed(s, "default")
+        mid = s.append("home-momo", "message.posted", "p-1", {"text": "hi", "thread": ""})
+        [row] = s.events_after(mid - 1, 1)
+        ev = feed.occurrence(row, "momo", False)
+        assert ev is not None and ev["data"]["home_of"] == "momo"
+    finally:
+        s.close()
 
 
 def test_a_failed_check_writes_nothing(store: Store) -> None:

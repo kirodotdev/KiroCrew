@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { ChevronRight, AlertTriangle, ExternalLink } from 'lucide-react'
 import { Badge, SearchInput } from '../../components/ui'
@@ -82,6 +83,25 @@ export function postureLabel(key: string, label: string): string {
     case 'token_auth': return i18nT('pages.settings.postureDisclosure.label_token_auth')
     default: return label
   }
+}
+
+export const POSTURE_LINK_CLS = 'inline-flex items-center gap-0.5 rounded text-[12px] text-accent hover:underline focus-ring'
+
+/** Link to the Security section that changes a control, for the controls that have
+ *  one. The posture and layer lists hold no switches, so a row says where its own are. */
+export function ControlSettingsLink({ controlKey }: { controlKey: string }) {
+  const target = controlKey === 'denied_commands'
+    ? { to: '/settings/security/rules?highlight=security.denied-commands', page: i18nT('pages.settings.securityPanel.denied_commands') }
+    : controlKey === 'redaction_paths'
+      ? { to: '/settings/security/redaction?highlight=security.redact-credentials', page: i18nT('pages.settings.securityPanel.redaction_section') }
+      : null
+  if (!target) return null
+  return (
+    <Link to={target.to} className={POSTURE_LINK_CLS}>
+      <span>{i18nT('hooks.frameLinkBridge.openNamedPage', { page: target.page })}</span>
+      <ChevronRight size={12} aria-hidden="true" className="shrink-0" />
+    </Link>
+  )
 }
 
 function ItemRow({ item, rowRef }: { item: PostureItem; rowRef?: React.Ref<HTMLDivElement> }) {
@@ -262,6 +282,7 @@ export function PostureDisclosureRow({
                 <div className="text-[12px] text-muted leading-relaxed pr-2 pb-1.5">{control.summary}</div>
               )}
               {note && <div className="text-[12px] text-muted leading-relaxed pr-2 pb-1.5">{note}</div>}
+              <div className="pb-1.5 empty:hidden"><ControlSettingsLink controlKey={control.key} /></div>
 
               {control.items.length >= FILTER_THRESHOLD && (
                 <div className="pb-1.5 pr-2">

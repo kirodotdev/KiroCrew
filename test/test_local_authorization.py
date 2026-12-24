@@ -18,6 +18,7 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import fsync_dir
 from kiro_crew.crew_teams import TEAM_MEMBERS_MAX
 from kiro_crew.dashboard import local_authorization as la
@@ -217,6 +218,7 @@ def test_record_directory_sync_follows_write(
     assert synced == expected
     if tokens is not None:
         assert store.verify(tokens["access_token"]) is None
+        assert store.stopped_in_memory(tokens["grant_id"]) is True
 
 
 def test_expired_tokens_codes_and_requests_are_refused(store, clock):
@@ -240,6 +242,47 @@ def test_expired_tokens_codes_and_requests_are_refused(store, clock):
     clock.now += la.REQUEST_TTL_SECS
     with pytest.raises(la.UnknownRequest):
         store.decide(stale, True, caller=SUBJECT)
+
+
+@pytest.mark.parametrize("operation", ["exchange", "refresh"])
+def test_a_wait_for_the_records_lock_takes_nothing_off_a_tokens_lifetime(
+    store, clock, monkeypatch, operation
+):
+    waited = 9
+    take = platform_compat.open_lock_file
+
+    def after_a_wait(path):
+        clock.now += waited
+        return take(path)
+
+    def issue(presented: str) -> dict[str, Any]:
+        if operation == "refresh":
+            return store.refresh("notely-desktop", presented, "", ISSUER)
+        return store.exchange_code("notely-desktop", presented, REDIRECT, VERIFIER, ISSUER)
+
+    def to_present() -> str:
+        if operation == "refresh":
+            return _tokens(store, clock)["refresh_token"]
+        request_id = _pending(store)
+        store.decide(request_id, True, caller=SUBJECT)
+        return _code(store, clock, request_id)
+
+    presented = to_present()
+    with monkeypatch.context() as held:
+        held.setattr(platform_compat, "open_lock_file", after_a_wait)
+        tokens = issue(presented)
+        clock.now += tokens["expires_in"] - 1
+        assert store.verify(tokens["access_token"]) is not None
+        clock.now += 1
+        assert store.verify(tokens["access_token"]) is None
+    # What runs out during the wait has run out.
+    lifetime = la.REFRESH_IDLE_SECS if operation == "refresh" else la.CODE_TTL_SECS
+    late = to_present()
+    clock.now += lifetime - 1
+    with monkeypatch.context() as held:
+        held.setattr(platform_compat, "open_lock_file", after_a_wait)
+        with pytest.raises(la.AuthError, match="expired"):
+            issue(late)
 
 
 def test_an_app_cannot_answer_its_own_request(store, clock):
@@ -556,6 +599,50 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
     assert [g["grant_id"] for g in store.grants()] == [second["grant_id"]]
     clock.now += 1
     assert store.grants() == [] and la.REFRESH_IDLE_SECS < la.REFRESH_MAX_SECS
+
+
+def _spoil(store: la.LocalAuthorization, grant_id: str, change: dict[str, Any] | None) -> None:
+    """Write grant *grant_id*'s row with *change*, a key given ``None`` left out; no
+    *change* makes the row no object."""
+    record = json.loads(store._path.read_text(encoding="utf-8"))
+    row = {**record["grants"][grant_id], **(change or {})}
+    for key in [key for key, value in (change or {}).items() if value is None]:
+        del row[key]
+    record["grants"][grant_id] = "no object" if change is None else row
+    store._path.write_text(json.dumps(record), encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", [{"namespace": None}, {"created_at": None}, None])
+def test_a_grant_reads_the_same_beside_another_apps_malformed_row(store, clock, change):
+    own, other = (_tokens(store, clock)["grant_id"] for _ in range(2))
+    whole = store.grant(own)
+    assert whole is not None and whole == store.grants()[0]
+    _spoil(store, other, change)
+    assert store.grant(own) == whole
+
+
+@pytest.mark.parametrize(
+    "change, error",
+    [
+        ({"namespace": None}, KeyError),
+        ({"created_at": None}, KeyError),
+        ({"bots": ["alpha"]}, AttributeError),
+    ],
+)
+def test_a_grant_whose_own_row_is_malformed_raises(store, clock, change, error):
+    own = _tokens(store, clock)["grant_id"]
+    _spoil(store, own, change)
+    with pytest.raises(error):
+        store.grant(own)
+
+
+def test_a_grant_raises_on_an_unreadable_record_and_is_none_without_one(store, clock):
+    own = _tokens(store, clock)["grant_id"]
+    store._path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(ValueError):
+        store.grant(own)
+    store._path.unlink()
+    assert store.grant(own) is None
 
 
 @pytest.mark.parametrize("held", [0, -1, True, "3", 2.5, None])

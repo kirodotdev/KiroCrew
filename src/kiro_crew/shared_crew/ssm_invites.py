@@ -110,7 +110,9 @@ def _write(rows: dict[str, dict[str, Any]]) -> None:
 
 
 def _digest(secret: str) -> str:
-    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+    # ``surrogatepass``: aiohttp decodes a header byte that is not UTF-8 to a lone
+    # surrogate, which a strict encode raises on instead of refusing.
+    return hashlib.sha256(secret.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def create(alias: object) -> tuple[str, str]:

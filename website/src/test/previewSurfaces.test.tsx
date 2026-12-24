@@ -55,7 +55,6 @@ import {
   PREVIEW_CREW_REPLY_STATUS,
   PREVIEW_CREW_API_DATA,
   PREVIEW_WEBHOOKS,
-  PREVIEW_DASHBOARD_STALE_FIELDS,
   PREVIEW_BRIDGE_APPROVALS,
   PREVIEW_APP_BROWSER_SDK,
   PREVIEW_WIDGETS,
@@ -660,16 +659,11 @@ describe('Settings > Developer > Feature Previews', () => {
     }
   })
 
-  it('offers one out-of-date fields switch, which also wakes the Bot and says it uses credits', async () => {
-    // The mark and the wake are one preview: no second switch appears when it is on.
+  it('draws no out-of-date fields switch: the mark and the wake are always on', async () => {
     renderTab()
-    const mark = () => screen.getByRole('switch', { name: /^mark out-of-date dashboard fields and wake bots to update them$/i })
-    expect(mark().getAttribute('aria-checked')).toBe('false')
-    expect(mark()).toHaveAccessibleDescription(/uses model credits/i)
-    expect(mark()).toHaveAccessibleDescription(/up to one short turn per bot every 30 minutes/i)
-    await act(async () => { mark().click() })
-    expect(localStorage.getItem(PREVIEW_DASHBOARD_STALE_FIELDS)).toBe('1')
-    expect(screen.queryByRole('switch', { name: /^wake bots to update out-of-date fields$/i })).toBeNull()
+    // A neighbouring switch first, so the list is drawn when the absence is read.
+    await screen.findByRole('switch', { name: /^send pending approvals to chat apps$/i })
+    expect(screen.queryByRole('switch', { name: /out-of-date (dashboard )?fields/i })).toBeNull()
   })
 
   it('offers the pending-approvals switch, off by default', async () => {

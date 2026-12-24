@@ -254,6 +254,22 @@ def test_the_hand_out_line_names_kiro_crews_tool_and_nothing_else():
     assert dg.credential_tool_hint(()) == ""
 
 
+def test_every_text_about_the_access_tool_says_a_mode_confirms_for_this_chat():
+    """The agent is not sent to wait for a person where the chat's own mode answers."""
+    from kiro_crew.aws_vend.handout import ask_first_line
+    from kiro_crew.mcp_tools.catalog.aws_access import schemas
+
+    skill = _flat(_surfaces()["blocked-by-policy/SKILL.md"][0])
+    for label, text in {
+        "the hand-out line": dg.AWS_HANDOUT_LINE,
+        "the helper's refusal": ask_first_line(""),
+        "the tool description": schemas()[0]["description"],
+        "the skill": skill,
+    }.items():
+        assert "or this chat's Trust or YOLO," in text, label
+        assert "every approval mode" not in text and "No approval mode" not in text, label
+
+
 def test_the_hand_out_line_reaches_the_refusal_the_skill_and_the_note():
     """Each place that says a lookup can fail says what Kiro Crew's route is."""
     for label in ("REMEDIATION[aws_credential]", "blocked-by-policy/SKILL.md", "[AWS ACCESS] note"):

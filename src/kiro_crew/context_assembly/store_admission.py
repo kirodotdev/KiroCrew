@@ -71,7 +71,12 @@ class _ShownLessons:
     def shown(self, text: str) -> bool:
         # Blocks render one "- <text>" line per lesson, so matching the whole
         # line keeps a short lesson inside a longer one from reading as shown.
-        return hash(text) in self.sent or f"- {text}\n" in self.startup_block
+        if hash(text) in self.sent or f"- {text}\n" in self.startup_block:
+            return True
+        # The startup block places a lesson that carries a marker scrubbed.
+        from kiro_crew.vector_memory_runtime.lessons import startup_lesson_text
+
+        return f"- {startup_lesson_text(text)}\n" in self.startup_block
 
     def add(self, texts: Iterator[str]) -> None:
         for text in texts:
@@ -95,7 +100,10 @@ def lesson_query(
     person_sent: bool,
     fresh: bool,
 ) -> str:
-    """The text a re-send after a compaction ranks preferences and lessons by on this turn.
+    """The text this turn ranks preferences and lessons by.
+
+    Read by a resume's re-send, a re-send after a compaction and the per-message read,
+    and by the session start on a turn that matches no skill.
 
     *text* on a turn that *matches_skills*; when a person also sent it, *request* (the
     person's request: the hook's output on a hook rewrite, otherwise what session start
@@ -935,12 +943,29 @@ def _fit_preferences(memory_ctx: str, memory: MemoryStore, room: int) -> str:
     """
     if len(memory_ctx) <= room:
         return memory_ctx
-    omitted_chars = len(memory_ctx) - max(0, room)
-    notice = (
-        f"\n[Context budget: omitted {omitted_chars} chars of "
-        "preferences above the model-safe protected-content ceiling; "
-        f"read {memory._preferences_file} for the complete file.]\n"
-    )
+
+    def _notice(omitted: int | None) -> str:
+        what = "the preferences" if omitted is None else f"{omitted} chars of preferences"
+        return (
+            f"\n[Context budget: omitted {what} "
+            "above the model-safe protected-content ceiling; "
+            f"read {memory._preferences_file} for the complete file.]\n"
+        )
+
+    total = len(memory_ctx)
+    # Reserve the longest numbered notice (every char omitted), then take back the
+    # chars a count with fewer digits frees, so the head is as long as still fits.
+    keep = max(0, room - len(_notice(total)))
+    while keep < total and keep + 1 + len(_notice(total - keep - 1)) <= room:
+        keep += 1
+    head = memory_ctx[:keep]
+    omitted_chars = total - keep
+    notice = _notice(omitted_chars)
+    if not head and len(notice) > max(room, len(_notice(total - max(0, room)))):
+        # Nothing fits, and the true notice is longer than both the room and a notice
+        # that counts only the chars past room: the bare notice drops its count, so it
+        # stays true and fits wherever that one does.
+        notice = _notice(None)
     logger.warning(
         "Preferences exceed model-safe ceiling: chars=%d room=%d; keeping the head",
         len(memory_ctx),
@@ -955,7 +980,7 @@ def _fit_preferences(memory_ctx: str, memory: MemoryStore, room: int) -> str:
         omitted_chars=omitted_chars,
         budget_chars=max(0, room),
     )
-    return memory_ctx[: max(0, room - len(notice))] + notice
+    return head + notice
 
 
 def compaction_preferences_block(

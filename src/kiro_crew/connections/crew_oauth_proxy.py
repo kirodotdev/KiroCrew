@@ -31,9 +31,10 @@ import json
 import logging
 import secrets
 import threading
-import time
 from dataclasses import dataclass
 from typing import Any
+
+from kiro_crew import platform_compat
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +83,8 @@ _approvals: list[_Approval] = []
 
 
 def _digest(value: str) -> bytes:
-    return hashlib.sha256(value.encode("utf-8")).digest()
+    # A header's raw byte arrives as a lone surrogate, which a strict encode raises on.
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).digest()
 
 
 def args_digest(args: Any) -> str | None:
@@ -245,7 +247,7 @@ def note_approval(session_key: str, gate_event: Any) -> str:
     digest = args_digest(raw if trusted else {})
     if digest is None:
         return ""
-    now = time.monotonic()
+    now = platform_compat.deadline_now()
     approval = _Approval(
         session_key, server, tool, digest, secrets.token_urlsafe(16), now + _APPROVAL_TTL_SECS
     )
@@ -272,8 +274,8 @@ def invalidate_session(session_key: str) -> None:
 def _take_approval(session_key: str, server: str, tool: str, args: Any) -> _Approval | None:
     """Remove and return one matching approval, or ``None``."""
     digest = args_digest(args)
-    now = time.monotonic()
     with _lock:
+        now = platform_compat.deadline_now()
         for i, a in enumerate(_approvals):
             if (
                 a.expires_at > now

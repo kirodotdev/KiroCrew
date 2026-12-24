@@ -2,8 +2,9 @@
 
 Includes the per-turn usage row a background dispatch surface records.
 
-Orchestrator fields read: ``_cfg``, ``consolidator``, ``ctx_builder``, ``sessions``.
-Orchestrator fields written: ``heartbeat_svc``.
+Orchestrator fields read: ``_cfg``, ``consolidator``, ``ctx_builder``,
+``dashboard_state``, ``sessions``.
+Orchestrator fields written: ``heartbeat_svc``, and ``dashboard_state.heartbeat_svc``.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
 see :mod:`kiro_crew.slack.gateway_runtime`.
@@ -478,6 +479,11 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
         on_cycle_end=_on_cycle_end,
     )
     await self.heartbeat_svc.start()
+    # The Automations tab reads whether it runs (``heartbeat_svc.running``), as
+    # ``restart_admission.wire`` hands the dashboard its other seams.
+    dashboard: Any = getattr(self, "dashboard_state", None)
+    if dashboard is not None:
+        dashboard.heartbeat_svc = self.heartbeat_svc
 
 
 # Prepended to every heartbeat task_text before ``ctx_builder.build_message``.

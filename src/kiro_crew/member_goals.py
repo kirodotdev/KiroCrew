@@ -132,9 +132,11 @@ CADENCES = (CADENCE_DAILY, CADENCE_WEEKLY, CADENCE_MONTHLY, CADENCE_HEARTBEAT)
 #: The heartbeat's intervals, in minutes, and the one a record without one reads as.
 #: Each wake is a full model turn over the crewmate's whole context, and a
 #: provider's prompt cache lives minutes, not half-hours, so no interval here reuses
-#: the last wake's cache: credits scale with the number of wakes alone. Hence a
-#: 30-minute floor and an hourly default (RFC "Crewmate heartbeat", Cost and cache).
-HEARTBEAT_INTERVALS = (30, 60, 120, 240)
+#: the last wake's cache: credits scale with the number of wakes alone. Hence an
+#: hourly default, and a 10-minute floor only for a user who picks it, for a Bot
+#: that waits on hand-offs nothing else wakes it for (up to 144 wakes a day, three
+#: times the 30-minute bound; RFC "Crewmate heartbeat", Cost and cache).
+HEARTBEAT_INTERVALS = (10, 30, 60, 120, 240)
 DEFAULT_HEARTBEAT_INTERVAL = 60
 #: A goal card's Heartbeat checkbox answer (``heartbeat_offer``): either tells the goal-setup
 #: turn the card settled it; a decline is kept, an accept is dropped with the last goal. A card
@@ -1307,7 +1309,7 @@ def wakes_per_day(minutes: Any, hours: Any = None) -> int:
     """The most wakes a heartbeat at *minutes* makes in a day inside *hours*.
 
     The bound the user consents to on the card, matching the Goals tab's
-    ``wakesPerDay``: 48, 24, 12 or 6 over the whole day (the default, and any
+    ``wakesPerDay``: 144, 48, 24, 12 or 6 over the whole day (the default, and any
     *hours* pair that is not a window). A value off the list reads as the default.
     """
     value = minutes if is_heartbeat_interval(minutes) else DEFAULT_HEARTBEAT_INTERVAL
@@ -1319,7 +1321,7 @@ def interval_choices() -> str:
     """Every interval in :func:`interval_label` words, for tool and card text.
 
     Built from :data:`HEARTBEAT_INTERVALS`, so the text a model reads can never
-    offer an interval the validator refuses: ``"30 min, 1 hr (the default), 2 hr or 4 hr"``.
+    offer an interval the validator refuses: ``"10 min, 30 min, 1 hr (the default), 2 hr or 4 hr"``.
     """
     words = [
         interval_label(m) + (" (the default)" if m == DEFAULT_HEARTBEAT_INTERVAL else "")
@@ -1329,7 +1331,7 @@ def interval_choices() -> str:
 
 
 def interval_minutes_text() -> str:
-    """:data:`HEARTBEAT_INTERVALS` as the numbers a tool call sends: ``"30, 60, 120 or 240"``."""
+    """:data:`HEARTBEAT_INTERVALS` as the numbers a tool call sends: ``"10, 30, 60, 120 or 240"``."""
     nums = [str(m) for m in HEARTBEAT_INTERVALS]
     return ", ".join(nums[:-1]) + " or " + nums[-1]
 

@@ -504,7 +504,11 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
             winner_where = f" (applies only in {selector})" if selector else ""
             # A keyword match can say the opposite of the submission: name that
             # winner as the lesson kept, never as one that covers it.
-            kept = "was kept" if reason == "higher_authority_overlap" else "covers it"
+            kept = (
+                "was kept"
+                if reason in ("higher_authority_overlap", "stored_clause_kept")
+                else "covers it"
+            )
             winner_line = f"\nThe stored lesson that {kept}{winner_where}: {winner}"
         # ``rule`` is the SUBMITTED text, not the stored lesson that claimed the
         # write. The old wording put it directly after "an existing stored lesson
@@ -531,6 +535,19 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
                 f"stays in effect. The text below is what was DROPPED -- it is NOT "
                 f"the stored lesson: {rule}{winner_line}\n"
                 "Only the user can replace their own lesson; do not remove it on "
+                "their behalf."
+                f"{lost}"
+            )
+        if reason == "stored_clause_kept":
+            # A stored lesson with a NOT-clause was kept over a re-add without one.
+            # No replace path is named: a clause re-add retires every lesson the keyword
+            # rule matches, a remove-and-re-add can meet another overlap's decline, and
+            # the dashboard Edit of a string-backed lesson replaces its whole value.
+            return (
+                f"Lesson was NOT saved{detail}. The text below is what was DROPPED -- it "
+                f"is NOT the stored lesson: {rule}{winner_line}\n"
+                "A stored lesson with a NOT-clause overlaps it and was kept, NOT-clause "
+                "included. Tell the user it was kept. Do not remove or replace it on "
                 "their behalf."
                 f"{lost}"
             )

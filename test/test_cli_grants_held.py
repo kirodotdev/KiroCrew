@@ -278,6 +278,16 @@ def test_list_prints_each_grant_as_one_row(gateway, capsys) -> None:
     ]
 
 
+def test_the_list_names_the_bots_an_app_made_beside_the_ticked_ones(gateway, capsys) -> None:
+    gateway.grants[BOARD]["bots"] = {
+        "mode": "selected",
+        "ids": ["reviewer"],
+        "app_created_ids": ["triager"],
+    }
+    assert _run("list") == 0
+    assert "reviewer triager" in capsys.readouterr().out
+
+
 def test_list_as_json_is_the_routes_rows(gateway, capsys) -> None:
     assert _run("list", "--json") == 0
     assert json.loads(capsys.readouterr().out) == list(gateway.grants.values())

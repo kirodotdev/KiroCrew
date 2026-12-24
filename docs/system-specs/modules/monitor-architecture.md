@@ -2009,3 +2009,10 @@ pieces hold today's behaviour in place. Neither changes what runs.
   or a window past the fire cap, is refused rather than answered in part. AutoNudge
   restart and cycle rules are pinned on the real service by the characterization
   tests above.
+- **Case tests** (`test/test_char_cron_*_cases.py`, `test/test_char_loops_*_cases.py`,
+  `test/test_char_inbound_*_cases.py`) cover the edge cases no older test pinned:
+  cron Run Now, claims, resume and restart; check-in DST and pause races;
+  HEARTBEAT.md; patrol pushes; MCP events and channel-host held pages; webhooks;
+  `register_hook` callbacks. Each test names its case in its docstring. Where
+  `main` differs from the routing design, the docstring says `Finding:` and the
+  test pins what `main` does.

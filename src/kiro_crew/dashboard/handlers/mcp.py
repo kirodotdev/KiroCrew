@@ -1053,25 +1053,18 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
     """PUT/DELETE /api/mcp/servers/{name} — register or remove an MCP server.
 
     PUT registers (or updates) an MCP server definition in the global
-    ``~/.kiro/settings/mcp.json`` config.  Requires the dashboard owner, or localhost +
-    X-Internal-Secret + an attested session key.
-
-    Body (PUT)::
+    ``~/.kiro/settings/mcp.json`` config; DELETE removes it. Body (PUT)::
 
         { "command": "node", "args": ["server.js"], "env": {"KEY": "val"} }
 
-    DELETE removes the server from the config.
+    ``/api/mcp/servers`` is a strict internal path (``server._STRICT_INTERNAL_API_PATHS``)
+    and a PUT writes a command later agent sessions run, so each caller has its own gate:
 
-    Two caller classes, two authorizations. ``/api/mcp/servers`` is listed in
-    ``server._STRICT_INTERNAL_API_PATHS``. ``token_auth`` grants a request that
-    presents ``X-Internal-Secret`` and marks it ``internal_auth``, and it deliberately
-    leaves ``request["app"]`` ABSENT for the person-behind-the-secret case, which
-    ``is_owner_dashboard_request`` reads as not-the-owner. A PUT writes a command later
-    agent sessions execute, so each class has its own gate:
-
-    * the internal caller must carry an ATTESTED session key
-      (``member_memory_auth.session_key_is_attested``). The secret alone, which any
-      process that can read the secret file holds, is refused;
+    * a caller ``token_auth`` marked ``internal_auth`` (it presented ``X-Internal-Secret``)
+      must carry an ATTESTED session key (``member_memory_auth.session_key_is_attested``):
+      the secret alone, which any process that can read the secret file holds, is
+      refused. A session ``token_auth`` attributes to an installed app (``request["app"]``)
+      is also held to that app's ``permissions.api`` scope, as the app's token is;
     * any other caller (a ``local_only=False`` deployment reclassifies strict paths
       as mixed, so a browser session can arrive here) must be the owner.
     """
@@ -1089,7 +1082,9 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
         if denied is not None:
             return denied
     else:
-        # Body-scope import for the same reason as the gate above.
+        # Body-scope imports for the same reason as the gate above.
+        from kiro_crew.dashboard.crew_api_app_turn import grant_of_request
+        from kiro_crew.dashboard.token_auth import _enforce_app_scope, _prime_app_api_allowlist
         from kiro_crew.member_memory_auth import session_key_is_attested
 
         session_key = request.headers.get("X-Session-Key", "")
@@ -1114,6 +1109,11 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
                 {"error": "an attested session is required", "code": "attested_session_required"},
                 status=403,
             )
+        # A local grant has no ``permissions.api`` to hold its session to.
+        if (app := request.get("app")) and not grant_of_request(request):
+            await _prime_app_api_allowlist(app)
+            if (denied := _enforce_app_scope(request, app, request.path)) is not None:
+                return denied
     name = request.match_info["name"]
     if not name or not name.strip():
         return web.json_response(

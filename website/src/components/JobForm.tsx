@@ -122,7 +122,7 @@ function intervalFields(secs: number) {
 
 /** Parse a CronJob into initial form state */
 function parseJobDefaults(job?: CronJob) {
-  if (!job) return { name: '', message: '', savedName: '', savedMessage: '', agent: '', model: '', channel: '', telegramTarget: '', savedTelegramTarget: '', approvalMode: '', silent: false, strictSchedule: false, waitForHostSignIn: null as boolean | null, savedWaitForHostSignIn: null as boolean | null, hideInChat: false, minimalContext: false, chatFolderId: '', newChatPerRun: false, freshTab: false, jobKind: 'message' as JobKind, schedMode: 'interval' as const, intVal: 1, intUnit: 'hours' as const, savedEverySecs: 0, weekDays: [] as number[], weekTime: '09:00', cronExpr: '', onceAt: '', savedTimeoutSecs: DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(DEFAULT_RUN_LIMIT_SECS) }
+  if (!job) return { name: '', message: '', savedName: '', savedMessage: '', agent: '', model: '', channel: '', telegramTarget: '', savedTelegramTarget: '', approvalMode: '', silent: false, strictSchedule: false, waitForHostSignIn: null as boolean | null, savedWaitForHostSignIn: null as boolean | null, hideInChat: false, minimalContext: false, chatFolderId: '', newChatPerRun: false, freshTab: false, jobKind: 'message' as JobKind, crewApiSchedule: false, schedMode: 'interval' as const, intVal: 1, intUnit: 'hours' as const, savedEverySecs: 0, weekDays: [] as number[], weekTime: '09:00', cronExpr: '', onceAt: '', savedTimeoutSecs: DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(DEFAULT_RUN_LIMIT_SECS) }
   const isInterval = !!(job.every_secs || (job.schedule || '').match(/^every\s+\d+/))
   const secs = job.every_secs || (() => { const m = (job.schedule || '').match(/^every\s+(\d+)\s*([smh])/); if (!m) return 3600; return parseInt(m[1]) * (m[2] === 'h' ? 3600 : m[2] === 'm' ? 60 : 1) })()
   const { intVal, intUnit } = intervalFields(secs)
@@ -162,7 +162,7 @@ function parseJobDefaults(job?: CronJob) {
   // Only a Telegram pin is shown; a pin on another channel is left as it is.
   const telegramTarget = job.channel_type === TELEGRAM_CHANNEL ? job.target_id || '' : ''
   const waitForHostSignIn = job.wait_for_host_sign_in === undefined ? null : job.wait_for_host_sign_in !== false
-  return { name: job.name, message: job.message, savedName: job.name, savedMessage: job.message, agent: job.agent || '', model: job.model || '', channel: job.channel || '', telegramTarget, savedTelegramTarget: telegramTarget, approvalMode: job.approval_mode || '', silent: job.silent || false, strictSchedule: job.strict_schedule || false, waitForHostSignIn, savedWaitForHostSignIn: waitForHostSignIn, hideInChat: job.hide_in_chat || false, minimalContext: job.minimal_context || false, chatFolderId: job.chat_folder_id || '', newChatPerRun: job.new_chat_per_run || false, freshTab: job.on_tab_close === 'fresh', jobKind: jobKindOf(job), schedMode, intVal, intUnit, savedEverySecs: isInterval ? secs : 0, weekDays, weekTime, cronExpr: cronRaw, onceAt: '', savedTimeoutSecs: job.timeout_secs || DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(job.timeout_secs || DEFAULT_RUN_LIMIT_SECS) }
+  return { name: job.name, message: job.message, savedName: job.name, savedMessage: job.message, agent: job.agent || '', model: job.model || '', channel: job.channel || '', telegramTarget, savedTelegramTarget: telegramTarget, approvalMode: job.approval_mode || '', silent: job.silent || false, strictSchedule: job.strict_schedule || false, waitForHostSignIn, savedWaitForHostSignIn: waitForHostSignIn, hideInChat: job.hide_in_chat || false, minimalContext: job.minimal_context || false, chatFolderId: job.chat_folder_id || '', newChatPerRun: job.new_chat_per_run || false, freshTab: job.on_tab_close === 'fresh', jobKind: jobKindOf(job), crewApiSchedule: !!job.crew_api_schedule, schedMode, intVal, intUnit, savedEverySecs: isInterval ? secs : 0, weekDays, weekTime, cronExpr: cronRaw, onceAt: '', savedTimeoutSecs: job.timeout_secs || DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(job.timeout_secs || DEFAULT_RUN_LIMIT_SECS) }
 }
 
 /** True when the typed cron text has the five fields the save check asks for. */
@@ -192,6 +192,12 @@ function buildBody(
   if (!isLlmless) {
     if (!isEdit || f.message !== f.savedMessage) body.message = f.message
     body.agent = f.agent
+  }
+  // A Crew API schedule's run reads none of these, nor the channel, Hide in chat
+  // or folder below, and the update refuses a new value for any of them, so its
+  // save sends none.
+  const crewApi = f.crewApiSchedule
+  if (!isLlmless && !crewApi) {
     // Edit mode always sends model so clearing an override ("" = inherit)
     // persists; create mode omits it when empty like other optional fields.
     if (isEdit || f.model) body.model = f.model
@@ -205,7 +211,7 @@ function buildBody(
     body.new_chat_per_run = f.newChatPerRun
     body.on_tab_close = f.freshTab ? 'fresh' : 'resume'
   }
-  if (isEdit || f.channel) body.channel = f.channel
+  if (!crewApi && (isEdit || f.channel)) body.channel = f.channel
   // Sent only when the pick moved, so an unrelated edit never re-vets a
   // destination (and never fails because Telegram is offline right now).
   if (f.telegramTarget !== f.savedTelegramTarget) {
@@ -218,7 +224,7 @@ function buildBody(
   // null (the switch was never offered) reads as the default, on, so only a
   // value that differs from what is stored, or from on for a new job, is sent.
   if (f.waitForHostSignIn !== null && f.waitForHostSignIn !== (isEdit ? (f.savedWaitForHostSignIn ?? true) : true)) body.wait_for_host_sign_in = f.waitForHostSignIn
-  body.hide_in_chat = f.hideInChat
+  if (!crewApi) body.hide_in_chat = f.hideInChat
   // Sent only when the minutes moved. The field shows whole minutes, so a limit
   // set elsewhere in seconds (the CLI, an agent) reads rounded here, and sending
   // it back unchanged would rewrite the stored value on an unrelated edit.
@@ -239,7 +245,7 @@ function buildBody(
   // make the form's own hint false -- "turn off Hide in chat to use this" promises
   // that unchecking restores what was there, and a reader who checks the box,
   // saves, and unchecks it later would instead find the folder silently gone.
-  body.chat_folder_id = isLlmless ? '' : f.chatFolderId
+  if (!crewApi) body.chat_folder_id = isLlmless ? '' : f.chatFolderId
   if (f.schedMode === 'once') {
     // The PATCH keeps the stored run time and timezone when none is sent. A new
     // one-shot sends its wall clock as `at_time`, read in the job's zone.
@@ -469,6 +475,16 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   // stopped the save. Kept apart from `error` so it is never shown through
   // ErrorNotice (errors-use-error-notice).
   const [autoPauseHint, setAutoPauseHint] = useState('')
+  // A saved limit acts when a later failure is counted and never pauses on Save. When
+  // an enabled job's streak already reached a typed limit that Save would send (a
+  // whole number from 1 to AUTO_PAUSE_MAX), the note says that, unless a run succeeds
+  // first, its next counted failure pauses it. An agent job's note adds that a failure
+  // needing a new sign-in never auto-pauses; command and script jobs never fail that way.
+  const typedAutoPause = Number(autoPause.trim())
+  const autoPauseAtNextFailure = !!job?.enabled && autoPause.trim() !== initialAutoPause &&
+    typedAutoPause !== job?.auto_pause_after_failures &&
+    Number.isInteger(typedAutoPause) && typedAutoPause >= 1 && typedAutoPause <= AUTO_PAUSE_MAX &&
+    typedAutoPause <= (job?.consecutive_failures ?? 0)
   const showAlertAfter = !!job && typeof job.alert_after_failures === 'number'
   const [initialAlertAfter] = useState(() => (showAlertAfter ? String(job?.alert_after_failures) : ''))
   const [alertAfter, setAlertAfter] = useState(initialAlertAfter)
@@ -580,6 +596,10 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   // job left alone sends nothing and waits, as the gateway's default does.
   const waitSwitchShown = jobKind === 'message' && (waitForHostSignIn !== null || (!job && zones?.hostSignIn === true))
   const isLlmless = jobKind === 'script' || jobKind === 'command'
+  // A Crew API schedule runs as that API's own turn, which reads none of the chat,
+  // model, approval, minimal-context or channel settings, so the form leaves them out.
+  const crewApiSchedule = defaults.crewApiSchedule
+  const offersAgentSettings = !isLlmless && !crewApiSchedule
 
   // Recomputed as the prompt is typed, which is why it is a local regex pass
   // and not a round trip. Reads minimalContext too, so the hint stops once the
@@ -768,7 +788,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
       setSaving(false)
       return
     }
-    const f = { name, message: msg, savedName, savedMessage, agent: locked ?? agent, model, channel, telegramTarget, savedTelegramTarget: initialTelegramTarget, approvalMode, silent, strictSchedule, waitForHostSignIn, savedWaitForHostSignIn, hideInChat, minimalContext, chatFolderId: submittedChatFolderId, newChatPerRun, freshTab, jobKind, schedMode, intVal, intUnit, savedEverySecs: defaults.savedEverySecs, weekDays, weekTime, cronExpr, onceAt, savedTimeoutSecs: timeLimitBase, timeLimitMin }
+    const f = { name, message: msg, savedName, savedMessage, agent: locked ?? agent, model, channel, telegramTarget, savedTelegramTarget: initialTelegramTarget, approvalMode, silent, strictSchedule, waitForHostSignIn, savedWaitForHostSignIn, hideInChat, minimalContext, chatFolderId: submittedChatFolderId, newChatPerRun, freshTab, jobKind, crewApiSchedule, schedMode, intVal, intUnit, savedEverySecs: defaults.savedEverySecs, weekDays, weekTime, cronExpr, onceAt, savedTimeoutSecs: timeLimitBase, timeLimitMin }
     const body = buildBody(f, tz, setError, !!job, job ? undefined : prefill)
     if (!body) { setSaving(false); return }
     // Sent only when changed, so an unrelated edit never rewrites the limit
@@ -959,6 +979,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           {locked
             ? <LockedAgentValue name={locked} member={memberNoun} hint={lockedAgentHint} />
             : runsAsField ?? <AgentSelector agents={agents} defaultAgent={defaultAgent} value={agent} onChange={(name) => setAgent(name)} rosterFailure={rosterFailure} modal />}
+          {!crewApiSchedule && (<>
           <SimpleSelect
             options={modelOptions.values}
             optionLabels={modelOptions.labels}
@@ -970,14 +991,18 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           <Input aria-label={i18nT('components.jobForm.channel_id')} placeholder={i18nT('components.jobForm.channel_id_optional')} style={{ flex: '0 0 170px' }} value={channel} onChange={e => pickChannel(e.target.value)} />
           <TelegramDestinationSelect value={telegramTarget} onChange={pickTelegram} />
           <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} />
+          </>)}
           <label htmlFor="jobform-silent" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-silent" aria-label={i18nT('components.jobForm.silent')} type="checkbox" checked={silent} onChange={e => setSilent(e.target.checked)} /> {i18nT('components.jobForm.silent')}</label>
           <label htmlFor="jobform-strict-schedule" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-strict-schedule" aria-label={i18nT('components.jobForm.strict_schedule')} type="checkbox" checked={strictSchedule} onChange={e => setStrictSchedule(e.target.checked)} /> {i18nT('components.jobForm.strict_schedule')}</label>
           {waitSwitchShown && <label htmlFor="jobform-wait-host-sign-in" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-wait-host-sign-in" aria-label={i18nT('components.jobForm.wait_for_host_sign_in')} type="checkbox" checked={waitForHostSignIn ?? true} onChange={e => setWaitForHostSignIn(e.target.checked)} /> {i18nT('components.jobForm.wait_for_host_sign_in')}</label>}
+          {!crewApiSchedule && (<>
           <label htmlFor="jobform-hide-in-chat" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-hide-in-chat" aria-label={i18nT('components.jobForm.hide_in_chat')} type="checkbox" checked={hideInChat} onChange={e => setHideInChat(e.target.checked)} /> {i18nT('components.jobForm.hide_in_chat')}</label>
           <label htmlFor="jobform-new-chat-per-run" title={newChatPerRunHint} className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-new-chat-per-run" aria-label={i18nT('components.jobForm.new_chat_per_run')} type="checkbox" checked={newChatPerRun} disabled={newChatPerRunUnavailable} onChange={e => setNewChatPerRun(e.target.checked)} /> {i18nT('components.jobForm.new_chat_per_run')}</label>
           <label htmlFor="jobform-fresh-tab" title={freshTabHint} className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-fresh-tab" aria-label={i18nT('components.jobForm.fresh_tab_after_close')} type="checkbox" checked={freshTab} disabled={freshTabUnavailable} onChange={e => setFreshTab(e.target.checked)} /> {i18nT('components.jobForm.fresh_tab_after_close')}</label>
           <label htmlFor="jobform-minimal-context" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-minimal-context" aria-label={i18nT('components.jobForm.minimal_context')} type="checkbox" checked={minimalContext} onChange={e => setMinimalContext(e.target.checked)} /> {i18nT('components.jobForm.minimal_context')}</label>
+          </>)}
           {timeLimitInput(70, true)}
+          {!crewApiSchedule && (<>
           <SimpleSelect
             options={folderOptions.values}
             optionLabels={folderOptions.labels}
@@ -1009,6 +1034,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
               <span className="text-[11px] text-muted">{i18nT('pages.chatSidebar.folder_order_unavailable_detail_picker_ask')}</span>
             </div>
           )}
+          </>)}
         </div>
       )}
 
@@ -1096,7 +1122,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
             </>)}
         </div>
         </>)}
-        {!isLlmless && (
+        {offersAgentSettings && (
         <div className="flex flex-col gap-1">
           {/* A <span>, not a <label>: the control below renders a button, which
               a <label> cannot associate with — the accessible name rides on
@@ -1113,18 +1139,20 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           />
         </div>
         )}
-        <div className="flex flex-col gap-1">
-          <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.channel_id')}</span>
-          <span className="text-[11px] text-muted">{i18nT('components.jobForm.slack_channel_to_post_results_to_leave_empty_for')}</span>
-          <Input id="jobform-channel" aria-label={i18nT('components.jobForm.channel_id')} value={channel} onChange={e => pickChannel(e.target.value)} placeholder={i18nT('components.jobForm.optional')} />
-        </div>
-        <TelegramDestinationSelect value={telegramTarget} onChange={pickTelegram} labelled />
+        {!crewApiSchedule && (<>
+          <div className="flex flex-col gap-1">
+            <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.channel_id')}</span>
+            <span className="text-[11px] text-muted">{i18nT('components.jobForm.slack_channel_to_post_results_to_leave_empty_for')}</span>
+            <Input id="jobform-channel" aria-label={i18nT('components.jobForm.channel_id')} value={channel} onChange={e => pickChannel(e.target.value)} placeholder={i18nT('components.jobForm.optional')} />
+          </div>
+          <TelegramDestinationSelect value={telegramTarget} onChange={pickTelegram} labelled />
+        </>)}
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.time_limit')}</span>
           <span className="text-[11px] text-muted">{i18nT('components.jobForm.time_limit_description')}</span>
           {timeLimitInput(90)}
         </div>
-        {!isLlmless && (
+        {offersAgentSettings && (
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.approval')}</span>
           <span className="text-[11px] text-muted">{i18nT('components.jobForm.how_tool_calls_are_approved_during_execution')}</span>
@@ -1152,13 +1180,15 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
             onChange={setWaitForHostSignIn}
           />
         )}
-        <SettingsToggle
-          label={i18nT('components.jobForm.hide_in_chat')}
-          description={i18nT('components.jobForm.keep_this_job_s_runs_out_of_the_active_session_l')}
-          checked={hideInChat}
-          onChange={setHideInChat}
-        />
-        {!isLlmless && (
+        {!crewApiSchedule && (
+          <SettingsToggle
+            label={i18nT('components.jobForm.hide_in_chat')}
+            description={i18nT('components.jobForm.keep_this_job_s_runs_out_of_the_active_session_l')}
+            checked={hideInChat}
+            onChange={setHideInChat}
+          />
+        )}
+        {offersAgentSettings && (
           <SettingsToggle
             label={i18nT('components.jobForm.new_chat_per_run')}
             description={newChatPerRunHint}
@@ -1167,7 +1197,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
             disabled={newChatPerRunUnavailable}
           />
         )}
-        {!isLlmless && (
+        {offersAgentSettings && (
           <SettingsToggle
             label={i18nT('components.jobForm.fresh_tab_after_close')}
             description={freshTabHint}
@@ -1176,7 +1206,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
             disabled={freshTabUnavailable}
           />
         )}
-        {!isLlmless && (
+        {offersAgentSettings && (
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.chat_folder')}</span>
           <span className="text-[11px] text-muted">{chatFolderHint}</span>
@@ -1264,7 +1294,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           )}
         </div>
         )}
-        {!isLlmless && (
+        {offersAgentSettings && (
           <div className="flex flex-col gap-1">
             {/* Advice, not a warning, so accent rather than warn. Sits directly
                 above the control it refers to: a hint that names a setting the
@@ -1304,7 +1334,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
               min={0}
               max={AUTO_PAUSE_MAX}
               step={1}
-              aria-describedby={autoPauseHint ? 'jobform-auto-pause-help jobform-auto-pause-hint' : 'jobform-auto-pause-help'}
+              aria-describedby={['jobform-auto-pause-help', autoPauseHint && 'jobform-auto-pause-hint', autoPauseAtNextFailure && 'jobform-auto-pause-next'].filter(Boolean).join(' ')}
               aria-invalid={autoPauseHint ? true : undefined}
               className="w-full sm:w-32 flex-none"
               value={autoPause}
@@ -1313,6 +1343,11 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
             {/* Plain text, not an ErrorNotice: see `autoPauseHint`. */}
             {autoPauseHint && (
               <span id="jobform-auto-pause-hint" className="text-[11px] text-text">{autoPauseHint}</span>
+            )}
+            {autoPauseAtNextFailure && (
+              <span id="jobform-auto-pause-next" className="text-[11px] text-text">
+                {isLlmless ? i18nT('components.jobForm.auto_pause_after_failures_next_failure') : i18nT('components.jobForm.auto_pause_after_failures_next_failure_sign_in')}
+              </span>
             )}
           </div>
         )}

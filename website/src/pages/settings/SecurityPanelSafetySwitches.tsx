@@ -169,8 +169,8 @@ function SafetySwitchesCard() {
                 onChange={on => send(PROTECT, on)}
               />
               {rowExtras(PROTECT, protect, (
-                // The fence covers the agent's file-edit tools only, so the
-                // terminal caveat gets a line of its own.
+                // Commands outside Kiro Crew's sandbox can still write the rule
+                // files, so that caveat gets a line of its own.
                 <div data-testid="safety-switch-terminal-note" className="flex items-start gap-2 text-[11px] text-muted leading-relaxed">
                   <Info size={12} className="shrink-0 mt-px" />
                   <span>{i18nT('pages.settings.securityPanel.safetySwitches.protect_terminal_note')}</span>

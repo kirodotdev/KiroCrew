@@ -9,6 +9,7 @@ the vector leg through it as they run in production. Used by
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -110,7 +111,9 @@ def _build(base: Path) -> None:
     log = ConversationLog(base_dir=base)
     store = chunking.vector_store_for(base)
     try:
-        chunking.backfill_chunks(log, store, _TOKENIZER)
+        chunking.backfill_chunks(
+            log, store, _TOKENIZER, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
         while fill.fill_batch(log, store)["filled"]:
             pass
     finally:

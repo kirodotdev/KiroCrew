@@ -729,3 +729,56 @@ def test_the_chat_stream_gives_a_late_refinement_no_item_of_its_own(monkeypatch)
         ("mcp_call", "write", "completed"),
         ("mcp_call", "edit", "completed"),
     ]
+
+
+class _LateTextPastTheBound(_ToolTurn):
+    """Stands in for ``_run_chat``: a call that leaves the turn's tool budget nearly
+    spent, then a call whose *late* text comes in a later frame that passes the budget:
+    its only output, its only input, or a changed input. Its final frame carries no
+    output."""
+
+    def __init__(self, late: str) -> None:
+        super().__init__()
+        self.late = late
+
+    async def _run(self, state: Any, slot: Any) -> None:
+        live.open_turn(state, slot, 1)
+        self._say(state, slot, "Let me look. ")
+        live.note_tool_call(state, slot.key, {**CALL, "slot": slot.key, "input_preview": "x" * 500})
+        done = {"tool_call_id": "call-1", "final": True, "output": "ok"}
+        live.note_tool_result(state, slot.key, done)
+        first = '{"path": "a.txt"}' if self.late == "changed" else ""
+        late = {**CALL, "slot": slot.key, "tool_call_id": "call-2", "input_preview": first}
+        live.note_tool_call(state, slot.key, late)
+        if self.late in ("arguments", "changed"):
+            live.note_tool_call(state, slot.key, {**late, "input_preview": '{"path": "b.txt"}'})
+        else:
+            sent = {"tool_call_id": "call-2", "final": False, "output": "o" * 50}
+            live.note_tool_result(state, slot.key, sent)
+        live.note_tool_result(state, slot.key, {"tool_call_id": "call-2", "final": True})
+        self._say(state, slot, "Found it.")
+        live.close_turn(state, slot.key, 1, "completed")
+        slot.append("done", "", "done")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", ["output", "arguments", "changed"])
+async def test_a_text_sent_only_past_the_tool_bound_reads_cut(client, monkeypatch, late) -> None:
+    from kiro_crew.dashboard import crew_api_responses as responses
+
+    monkeypatch.setattr(live, "MAX_TOOL_CHARS", 600)
+    for stream in (False, True):
+        monkeypatch.setattr(responses, "_run_chat", _LateTextPastTheBound(late))
+        response = await client.post(PATH, json={**ASK, "stream": stream}, headers=AS_OWNER)
+        raw = await response.text()
+        assert response.status == 200, raw
+        body = _events(raw)[-1]["response"] if stream else json.loads(raw)
+        first, call = _tool_items(body["output"])
+        assert (first["arguments"], first["output"]) == ("x" * 500, "ok")
+        field = "output" if late == "output" else "arguments"
+        assert (call["status"], call[field]) == ("completed", "[cut]")
+        assert _texts(body["output"]) == ["Let me look. ", "Found it."]
+        assert (body["status"], body["incomplete_details"]) == (
+            "incomplete",
+            {"reason": "turn_token_limit"},
+        )

@@ -144,9 +144,10 @@ def test_a_bot_with_skills_added_reaches_only_those(bot, monkeypatch, backend):
     assert bot("home-skill") == {}
 
 
-def test_a_mapped_kas_worker_reaches_a_skill_its_own_permissions_allow(bot, tmp_path, monkeypatch):
-    """KAS keeps a default-tree skill a mapped agent's own ``permissions`` allow by
-    name, beside the mapping; Kiro CLI serves the mapping alone."""
+def test_a_mapped_worker_reaches_a_skill_its_own_permissions_allow(bot, tmp_path, monkeypatch):
+    """A default-tree skill that a mapped agent's own ``permissions`` allow by name is in
+    the worker's ``skill_search`` scope on every harness. The answer lists its scope key.
+    KAS also loads the skill by itself, so a KAS worker's answer adds its name too."""
     _skill(paths.kiro_home() / "skills", "home-skill")
     fields = {
         "resources": [f"skill://{skills_dir()}/zeta-notes/SKILL.md"],
@@ -156,11 +157,14 @@ def test_a_mapped_kas_worker_reaches_a_skill_its_own_permissions_allow(bot, tmp_
     }
     loader = SkillsLoader(install_builtins=False)
     on_kas = _custom_agent(tmp_path, monkeypatch, ACP_BACKEND_KAS, **fields)
-    assert route_mod._skill_answer(loader, on_kas, "home-skill") == {"skills": ["home-skill"]}
-    assert route_mod._skill_answer(loader, on_kas, "zeta-notes") == {"skills": ["zeta-notes"]}
     on_kiro_cli = on_kas._replace(backend=ACP_BACKEND_KIRO)
-    assert route_mod._skill_answer(loader, on_kiro_cli, "home-skill") == {}
-    assert route_mod._skill_answer(loader, on_kiro_cli, "zeta-notes") == {"skills": ["zeta-notes"]}
+    [searched] = route_mod._skill_answer(loader, on_kiro_cli, "home-skill")["skills"]
+    assert searched != "home-skill" and searched.endswith("/home-skill")
+    assert route_mod._skill_answer(loader, on_kas, "home-skill") == {
+        "skills": ["home-skill", searched]
+    }
+    for worker in (on_kas, on_kiro_cli):
+        assert route_mod._skill_answer(loader, worker, "zeta-notes") == {"skills": ["zeta-notes"]}
 
 
 def test_a_catalog_skill_the_harness_loads_by_name_is_not_one_to_add(bot, tmp_path, monkeypatch):

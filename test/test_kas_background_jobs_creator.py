@@ -1,4 +1,9 @@
-"""A KAS job's wake keeps Trust when only the chat's verified creator wrote in it."""
+"""Who wrote in a chat, and what its job wakes take because of it.
+
+With the Shared Crew preview off every writer is the owner's own crew, so a turn, a
+steer and a job's wake all follow the chat's mode. With it on a teammate may stand
+behind any of them: only the chat's verified creator leaves the marks clean.
+"""
 
 from __future__ import annotations
 
@@ -97,47 +102,58 @@ def test_only_the_verified_creators_send_leaves_the_wake_mark_clean(
     assert dash_bt.creator_vouches(state, worker, sender) is expected
 
 
-def test_a_creators_turn_marks_the_deny_rule_flag_but_not_the_wake_mark(monkeypatch):
+#: The Shared Crew preview: a teammate exists only while it is on.
+_PREVIEW = pytest.mark.parametrize("preview", [False, True], ids=["owner-alone", "shared-crew"])
+
+
+def _set_preview(monkeypatch, on: bool) -> None:
+    import kiro_crew.shared_crew.preview as shared
+
+    monkeypatch.setattr(shared, "preview_enabled", lambda: on)
+
+
+@_PREVIEW
+def test_a_creators_turn_follows_the_chats_mode_and_leaves_both_marks_clean(monkeypatch, preview):
     from kiro_crew.dashboard import deny_override
 
-    monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: True)
+    _set_preview(monkeypatch, preview)
     _state, _creator, worker = _crew(monkeypatch)
+    # The conductor's send: the worker's turn follows the worker chat's mode.
     deny_override.note_turn_opener(worker, "user", False, creator_sent=True)
-    # The deny-rule readers see the conductor's send as before (the deny-rule decision).
-    assert worker._turn_mode_opener is False and worker._others_wrote is True
+    assert worker._turn_mode_opener is True and worker._others_wrote is False
     assert worker._wake_foreign_wrote is False
+    # A third chat's send follows it too while no teammate exists to stand behind it.
     deny_override.note_turn_opener(worker, "user", False)
+    assert worker._turn_mode_opener is (not preview) and worker._others_wrote is preview
     assert worker._wake_foreign_wrote is True
 
 
-def test_a_worker_wake_keeps_trust_but_still_shows_deny_override_cards(monkeypatch):
-    import kiro_crew.shared_crew.preview as shared
+@_PREVIEW
+def test_a_worker_wake_takes_trust_and_passes_a_deny_rule_as_the_chat_does(monkeypatch, preview):
     from kiro_crew.dashboard import deny_override
 
-    monkeypatch.setattr(shared, "preview_enabled", lambda: False)
-    monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: True)
+    _set_preview(monkeypatch, preview)
     _state, _creator, worker = _crew(monkeypatch)
     deny_override.note_turn_opener(worker, "user", False, creator_sent=True)
     # The job's wake: its plain cards take the chat's Trust or YOLO ...
     deny_override.note_turn_opener(worker, "agent", False, background=True)
-    assert dash_bt.wake_follows_chat_mode(worker) is True
-    wake = SimpleNamespace(_kas_wake=True)
-    monkeypatch.setattr(dash_bt, "wake_asks_nobody", lambda _t, _s: False)
-    assert dash_bt.wake_takes_no_grant(wake, worker) is False
-    # ... while its deny-rule refusals do not follow the chat's mode, so under YOLO
-    # or Trust an override card still shows (the deny-rule decision, unchanged).
-    assert worker._turn_mode_opener is False
+    assert dash_bt.wake_takes_no_grant(SimpleNamespace(_kas_wake=True), worker) is False
+    # ... and its deny-rule refusals follow the chat's mode as well. A teammate can start
+    # a job, so under the Shared Crew preview an override card still shows.
     worker._turn_owner_sent = False
-    assert deny_override.turn_follows_chat_mode(worker) is False
+    assert deny_override.turn_follows_chat_mode(worker) is (not preview)
 
 
 @pytest.mark.asyncio
+@_PREVIEW
 @pytest.mark.parametrize("sender,marked", [("chat-c", False), ("chat-x", True), ("", True)])
-async def test_a_steer_marks_the_worker_unless_its_creator_sent_it(monkeypatch, sender, marked):
+async def test_a_steer_marks_the_worker_unless_its_creator_sent_it(
+    monkeypatch, sender, marked, preview
+):
     from kiro_crew.dashboard import chat_delivery
     from kiro_crew.dashboard.state import _ChatSlot
 
-    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    _set_preview(monkeypatch, preview)
     state, _creator, _worker = _crew(monkeypatch)
     worker = _ChatSlot("chat-w")
     worker._lineage_minted, worker._created_by = True, "chat-c"
@@ -150,7 +166,9 @@ async def test_a_steer_marks_the_worker_unless_its_creator_sent_it(monkeypatch, 
     await chat_delivery.steer_into_running_turn(
         mock_state, worker, "rebase first", sender_key=sender
     )
-    assert worker._turn_foreign_steered is True and worker._others_wrote is True
+    # The steer ends the turn's chat mode only where a teammate may have sent it.
+    ends_mode = preview and marked
+    assert worker._turn_foreign_steered is ends_mode and worker._others_wrote is ends_mode
     assert worker._wake_foreign_wrote is marked
 
 
@@ -217,13 +235,14 @@ def test_only_a_turn_written_verb_hands_its_caller_on():
 
 
 @pytest.mark.asyncio
+@_PREVIEW
 @pytest.mark.parametrize(
     "sender,marked",
     [("chat-c", False), ("chat-x", True), ("", True)],
     ids=["creator", "third-chat", "no-live-sender"],
 )
 async def test_a_turn_a_peer_send_starts_marks_the_wake_unless_the_creator_sent_it(
-    monkeypatch, sender, marked
+    monkeypatch, sender, marked, preview
 ):
     """Through the real turn entry. No sender is every other delivery: a queued or
     restored entry, a workflow script's send, a resource wake, a channel host's turn."""
@@ -231,7 +250,7 @@ async def test_a_turn_a_peer_send_starts_marks_the_wake_unless_the_creator_sent_
 
     from kiro_crew.acp.types import STOP_REASON_END_TURN, AcpEvent
 
-    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    _set_preview(monkeypatch, preview)
     seen: dict[str, Any] = {}
 
     def setup(ctx: Any) -> None:
@@ -254,9 +273,10 @@ async def test_a_turn_a_peer_send_starts_marks_the_wake_unless_the_creator_sent_
         )
     )
     slot = seen["slot"]
-    assert slot._others_wrote is True
     assert slot._wake_foreign_wrote is marked
-    assert dash_bt.wake_follows_chat_mode(slot) is (not marked)
+    # The mark counts, for the chat's sub-agents and its wakes, only where a teammate exists.
+    assert slot._others_wrote is (preview and marked)
+    assert dash_bt.wake_withholds_grants(slot) is (preview and marked)
 
 
 @pytest.mark.asyncio
@@ -265,10 +285,13 @@ async def test_a_loop_wake_steer_leaves_a_restored_chats_kept_clean_mark(monkeyp
     from kiro_crew.dashboard import deny_override
 
     monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: True)
-    slot = SimpleNamespace(_others_wrote=True, _wake_foreign_wrote=False)
+    slot = SimpleNamespace(
+        _others_wrote=True, _wake_foreign_wrote=False, _turn_foreign_steered=False
+    )
     deny_override.note_steer(slot, loop_wake=True)
-    assert slot._turn_foreign_steered is True and slot._wake_foreign_wrote is False
+    # The turn it lands in keeps the chat's mode, whatever the restored mark says.
+    assert slot._turn_foreign_steered is False and slot._wake_foreign_wrote is False
     # Under the Shared Crew preview a teammate can arm the loop: it marks.
     monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: False)
     deny_override.note_steer(slot, loop_wake=True)
-    assert slot._wake_foreign_wrote is True
+    assert slot._turn_foreign_steered is True and slot._wake_foreign_wrote is True

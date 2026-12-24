@@ -119,13 +119,11 @@ describe('SessionFlyout ordering', () => {
     expect(rowKeys(container)).toEqual(['k-mid', 'k-new', 'k-old'])
   })
 
-  it('ranks pinned rows by the gateway pin order and follows a new order', () => {
+  it('keeps pinned rows newest first whatever the stored pinned order says', () => {
+    // The flyout is always "Newest", and the stored order belongs to Manual.
     const ranked = (order: string[]) => SLOTS.map(item => slot({ ...item, pinned: true, pin_rank: order.indexOf(item.key) }))
-    const { container, rerender, props } = mount({ slots: ranked(['k-old', 'k-mid', 'k-new']) })
-    expect(rowKeys(container)).toEqual(['k-old', 'k-mid', 'k-new'])
-
-    rerender(<SessionFlyout {...props} slots={ranked(['k-new', 'k-old', 'k-mid'])} />)
-    expect(rowKeys(container)).toEqual(['k-new', 'k-old', 'k-mid'])
+    const { container } = mount({ slots: ranked(['k-old', 'k-mid', 'k-new']) })
+    expect(rowKeys(container)).toEqual(['k-new', 'k-mid', 'k-old'])
   })
 
   it('ranks a slot with only `created` behind slots with real activity', () => {

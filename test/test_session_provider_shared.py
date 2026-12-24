@@ -66,7 +66,7 @@ def test_a_failed_cancel_still_evicts_and_releases(table):
     handle.session_id = "sess-1"
     handle.is_turn_active = True
 
-    async def boom():
+    async def boom(*, recovery: bool = False):
         raise RuntimeError("cancel failed")
 
     handle.cancel = boom
@@ -80,7 +80,7 @@ def test_a_failed_eviction_still_returns_the_lease(table):
     provider, handle = shared_provider(rt, "dashboard:chat-1-1", one.lease)
     handle.session_id = "sess-1"
 
-    async def boom():
+    async def boom(*, recovery: bool = False):
         raise RuntimeError("session/close failed")
 
     handle.destroy = boom

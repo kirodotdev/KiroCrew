@@ -98,10 +98,12 @@ const authRefusalOf = (error: unknown): 'sign-in' | 'proxy' | null => {
  *  answers after the read stopped waiting reads it once more too.
  *  `fetching` is a read in flight.
  *  `client` names the cache for a caller that may render outside the provider. */
-export function useViewerIsNotOwner(client?: QueryClient) {
+export function useViewerIsNotOwner(client?: QueryClient, enabled = true) {
   const query = useQuery({
     queryKey: [...sharedCrewKeys.viewer, 'owner-ok'],
     queryFn: context => readQueryAfterRenewal(context, () => api.viewerOwnerOk()),
+    // `false` reads only the cached answer and sends no request.
+    enabled,
     staleTime: 60_000,
     retry: false,
   }, client)

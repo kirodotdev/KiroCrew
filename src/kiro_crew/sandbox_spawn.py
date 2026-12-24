@@ -25,16 +25,13 @@ from kiro_crew.constants import (
     KIROCREW_SPAWNED_ENV,
     KIROCREW_SPAWNED_VALUE,
 )
-from kiro_crew.sandbox_argv import (
-    _LAUNCHER_INTERPRETER_FLAGS,
-    _SANDBOX_ARTIFACT_PREFIX,
-    _unset_env_argv,
-    session_services_kept,
-)
+from kiro_crew.sandbox_argv import _LAUNCHER_INTERPRETER_FLAGS, _unset_env_argv
 from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
 from kiro_crew.sandbox_delegation import kiro_internal_sandbox_enabled
 from kiro_crew.sandbox_probe import enclosing_sandbox_tier
 from kiro_crew.sandbox_rlimit import run_limited
+from kiro_crew.sandbox_run_dir import _SANDBOX_ARTIFACT_PREFIX
+from kiro_crew.sandbox_session_services import session_services_kept
 from kiro_crew.sandbox_slice import cgroup_scope_argv
 from kiro_crew.sandbox_tiers import (
     _AGENT_DENIED_ENV_KEYS,
@@ -367,10 +364,10 @@ def remember_namespace_launcher(
     Called by the agent spawn with the pid it created, the argv ``wrap_argv``
     returned and the cleanup path ``wrap_argv`` returned beside it. Records only
     when that path is a launcher script the wrap just generated AND the argv runs
-    exactly it (``<this interpreter> -I -S <that script> ...``). Both values come
-    from the wrap's own return, never from a configured command: an argv token
-    that merely looks like a launcher name, with no generated script behind it,
-    records nothing.
+    exactly it (``<this interpreter> -I -S <that script> ...``, the interpreter head
+    being ``supervised_tree.running_interpreter_prefix()``). Both values come from the
+    wrap's own return, never from a configured command: an argv token that merely
+    looks like a launcher name, with no generated script behind it, records nothing.
 
     Entries whose process is gone or replaced are dropped on each call, so the
     record stays as small as the live set. Never raises: a spawn must not fail on
@@ -385,7 +382,7 @@ def remember_namespace_launcher(
         ):
             return
         expected = [
-            supervised_tree.running_interpreter_path(),
+            *supervised_tree.running_interpreter_prefix(),
             *_LAUNCHER_INTERPRETER_FLAGS,
             launcher_script,
         ]
@@ -773,7 +770,7 @@ def sandboxed_spawn_argv(
             pods as user units (Dev Fleet's ``kirocrew pod up|down|restart|status|ls``)
             or the gateway's own unit (``gateway_cutover.host_tools.run_tool``'s
             ``systemctl --user`` / ``systemd-run --user`` calls): its plan leaves the user service manager and the session buses reachable
-            and keeps the bus address it was handed (``sandbox_argv.session_services_kept``).
+            and keeps the bus address it was handed (``sandbox_session_services.session_services_kept``).
             A call site names it; nothing about the argv grants it. Inside a sandbox the
             spawn passes through the enclosing one, so it reaches nothing more there.
         first_party_fixed_argv: Threaded to :func:`wrap_argv`. True ONLY for

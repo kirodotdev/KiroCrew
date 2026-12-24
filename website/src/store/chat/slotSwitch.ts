@@ -93,8 +93,10 @@ import { deliveryWarningsFor } from '../../utils/deliveryWarning'
  *    itself (an in-app session link). Other failures are still announced.
  *  - `opensTab`: an open from outside the chat page (the Command Bar) that
  *    gets its own session tab when "Open Sessions in Their Own Tab" is on, as
- *    a sidebar click does. Recorded as `ChatState.lastOwnTabOpen`. */
-export type SwitchSlotArg = string | { key: string; keepTargetOnMissing?: boolean; announceOnMissing?: boolean; automatic?: boolean; requestSeq?: number; pick?: boolean; gesture?: boolean; leaveSplit?: boolean; quietOnMissing?: boolean; opensTab?: boolean }
+ *    a sidebar click does. Recorded as `ChatState.lastOwnTabOpen`.
+ *  - `identity`: the conversation meant. A key that holds another one now is
+ *    missing, as a 404. */
+export type SwitchSlotArg = string | { key: string; keepTargetOnMissing?: boolean; announceOnMissing?: boolean; automatic?: boolean; requestSeq?: number; pick?: boolean; gesture?: boolean; leaveSplit?: boolean; quietOnMissing?: boolean; opensTab?: boolean; identity?: string }
 
 /** The slot key of a `switchSlot` argument, in either spelling. Non-object
  *  values pass through untouched: a hand-rolled test dispatch can omit
@@ -398,7 +400,8 @@ export const switchSlot = createAsyncThunk<
       const limit = slotSwitchFetchLimit({ cached })
       // Inside `asFrontRead`: the person is waiting on this page, so it takes the
       // next free place among the reads (api/readGate).
-      const first = await asFrontRead(() => fetchSlotDetail(key, limit, { crewApi: true }))
+      const identity = typeof arg === 'object' && arg !== null ? arg.identity : undefined
+      const first = await asFrontRead(() => fetchSlotDetail(key, limit, { crewApi: true, ...(identity ? { identity } : {}) }))
       endBootChat()
       // Coverage, MEASURED from the rows the window returned against the rows this
       // tab already holds. The older count-based check had to assume a hole whenever
@@ -420,7 +423,7 @@ export const switchSlot = createAsyncThunk<
         if (inspectorOn()) {
           devLog('SWITCH', `short=${shortfall} lim=${limit ?? '-'} cached=${cached} total=${first.total ?? '?'}`)
         }
-        const walked = await walkWindowBackTo(key, first, cachedRows)
+        const walked = await walkWindowBackTo(key, first, cachedRows, undefined, undefined, identity)
         // Emit only while this request still owns the slot switch: a rapid
         // A->B switch leaves A's fetch resolving after B took over, and A's
         // transcript never rendered — relaying its read would clear sibling

@@ -37,11 +37,6 @@
  * optimize, discard the dictation) and the card stays; marking the banner would make
  * one pending card silently disable both bindings.
  *
- * `[data-escape-passthrough]` opts a surface OUT even though it carries
- * `role="dialog"`: ComputerUseLiveView is a strictly read-only panel open
- * ALONGSIDE a focused composer that never steals focus or claims Escape, so
- * the probe must not treat it as an owner.
- *
  * SessionControlHost deliberately stays in the `[role="dialog"]` set: it is a
  * non-modal dialog that does NOT steal focus. It closes from an Escape stack
  * layer that consumes the press, but an Escape that layer declines (IME, a
@@ -61,7 +56,7 @@ export function escapeFromAnotherDialog(e: KeyboardEvent, own: Element | null): 
 
 /** The nearest dialog holding `node`, or null. */
 export function dialogAround(node: EventTarget | null): Element | null {
-  return node instanceof Element ? node.closest('[role="dialog"]:not([data-escape-passthrough])') : null
+  return node instanceof Element ? node.closest('[role="dialog"]') : null
 }
 
 /** True when the press comes from inside an open menu or listbox, or a surface
@@ -80,5 +75,5 @@ export function escapeFromOpenMenu(e: KeyboardEvent): boolean {
  *  CSS selector as an untranslated string. */
 export function anotherEscapeOwnerIsOpen(): boolean {
   return typeof document !== 'undefined'
-    && document.querySelector('[role="dialog"]:not([data-escape-passthrough]), [data-escape-owner]') != null
+    && document.querySelector('[role="dialog"], [data-escape-owner]') != null
 }

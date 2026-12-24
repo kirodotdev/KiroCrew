@@ -69,7 +69,6 @@ import EmbedTabStrip from './components/EmbedTabStrip'
 // bundle — it is a developer route, not a shipped surface.
 const LayoutEditorHarnessPage = lazy(() => import('./pages/LayoutEditorHarnessPage'))
 
-import LazyComputerUseLiveView from './components/LazyComputerUseLiveView'
 import BottomTerminalPanel, { TerminalDetachedBar } from './components/BottomTerminalPanel'
 import { toggleBottomTerminal, useTerminalFullscreen } from './hooks/useBottomTerminal'
 import { RunInTerminalShellNotice, useRunInTerminalShellBridge } from './shell/runInTerminalShellBridge'
@@ -143,7 +142,7 @@ const ArtifactPopoutFrame = lazyPage(() => import('./pages/ArtifactPopoutFrame')
 // A file popout window's frame: it holds the side panel's file tab body, which
 // the dashboard's first load does not draw.
 const FilePopoutFrame = lazyPage(() => import('./pages/FilePopoutFrame'))
-const DesktopAgentPage = lazyPage(() => import('./pages/desktop-agent/DesktopAgentPage'))
+const DesktopAgentRoute = lazyPage(() => import('./pages/desktop-agent/DesktopAgentRoute'))
 const PermissionGuidePage = lazyPage(() => import('./pages/desktop-agent/PermissionGuidePage'))
 const NotificationsPage = lazyPage(() => import('./pages/NotificationsPage'))
 const WebhooksPage = lazyPage(() => import('./pages/WebhooksPage'))
@@ -559,7 +558,7 @@ export default function App() {
         <Route path="/popout/terminal" element={<ErrorBoundary><TerminalPopoutFrame /></ErrorBoundary>} />
         <Route path="/popout/file" element={<ErrorBoundary><FilePopoutFrame /></ErrorBoundary>} />
         <Route path={CREW_POPOUT_ROUTE} element={<ErrorBoundary><CrewPopoutFrame /></ErrorBoundary>} />
-        <Route path={DESKTOP_AGENT_PANEL_PATH} element={<ErrorBoundary><DesktopAgentPage /></ErrorBoundary>} />
+        <Route path={DESKTOP_AGENT_PANEL_PATH} element={<ErrorBoundary><DesktopAgentRoute /></ErrorBoundary>} />
         {/* The guide's hard-exit sink sits above its route boundary, so its
             "Ask the agent", from the page or from the boundary's crash card,
             reaches the main window's chat instead of loading the dashboard
@@ -900,11 +899,6 @@ export default function App() {
         </div>{/* /flex-row or flex-col wrapper */}
         {terminalEnabled && terminalPoppedOut && <TerminalDetachedBar />}
 
-        {/* Self-managed floating panels: lifecycle-driven (hidden → small → chip),
-            not motion.* children, so they live outside AnimatePresence. The browse
-            mirror docks bottom-right and the computer-use PiP bottom-left, so both
-            can be open at once. */}
-        <LazyComputerUseLiveView />
       </div>
     </div>{/* /Local dashboard grid */}
       {/* Opened from the local Crew, so they hide with it (components/overlayRoot).

@@ -10,11 +10,12 @@ gateway holds that key, no browser does. The answers are the page adapter's shap
 ``GET  users``                         ``{me, users: {id: {name, kind}}}``
 ``GET  conversations``                 ``[Conversation]``
 ``GET  conversations/{id}/messages``   ``[Msg]``, oldest first; each message
-                                       says whether the owner has read it
+                                       says whether the reader has read it
 ``POST conversations/{id}/messages``   ``{text}`` -> ``Msg``
 ``POST conversations/{id}/external-messages``  an app only: ``{text, sender_name,
                                        origin}`` -> ``Msg``, 201; 200 for an
                                        origin posted already
+``PUT  bots/{bot}/home``               the Bot's home channel -> ``Conversation``
 ``POST conversations/{id}/read``       204
 ``PUT/DELETE .../messages/{msg}/reactions/{name}``  204
 ``POST channels``                      ``{name, members, private}`` -> ``Conversation``
@@ -29,6 +30,14 @@ gate (``owner_route``), and then the machine owner alone passes
 (``is_host_owner_dashboard_request``): a Shared Crew teammate gets 403 ``owner_only``, so
 nobody else posts or reads as the owner. A Bot added to or removed from a channel changes which
 Bots hold the chat's tools (``BotMessaging.refresh_members``).
+
+One exception: a Bot's home channel (``home-<slug>``), the conversation its Bot page
+shows as its chat. Whoever the owner gate admits reaches it, as they reach the Bot's
+chat today (``POST /api/members/{slug}/thread``): the owner as ``owner``, a Shared Crew
+teammate as themselves (:func:`_person`). So ``PUT bots/{bot}/home``, the home
+channel's messages, read mark and reactions, and the lists (``users``,
+``conversations``, which show a teammate the home channels only) take teammates; the
+channel routes stay the owner's.
 
 An installed app whose grant holds ``bots:chat`` is served the routes of
 ``APP_ROUTES`` and no other, inside the scope ``crew_api_bot_messaging_app`` holds:
@@ -61,10 +70,12 @@ from kiro_crew.dashboard.crew_api_bot_messaging_app import (
     resolve,
 )
 from kiro_crew.dashboard.crew_api_bot_messaging_routes import (
+    APP_ONLY_ROUTES,
     APP_ROUTES,
     CHANNELS_PATH,
     CONVERSATIONS_PATH,
     EXTERNAL_PATH,
+    HOME_PATH,
     LISTEN_PATH,
     MEMBER_PATH,
     MESSAGES_PATH,
@@ -97,7 +108,25 @@ OPERATIONS: Final = {
     ("DELETE", MEMBER_PATH): "crew_api.bot_messaging.members.remove",
     ("PUT", LISTEN_PATH): "crew_api.bot_messaging.listen.set",
     ("GET", STATUS_PATH): "crew_api.bot_messaging.status.read",
+    ("PUT", HOME_PATH): "crew_api.bot_messaging.home.open",
 }
+#: The routes a teammate reaches: the lists, and the home channel's own.
+_SHARED: Final = frozenset(
+    {
+        ("GET", USERS_PATH),
+        ("GET", CONVERSATIONS_PATH),
+        ("PUT", HOME_PATH),
+        ("GET", MESSAGES_PATH),
+        ("POST", MESSAGES_PATH),
+        ("POST", READ_PATH),
+        ("PUT", REACTION_PATH),
+        ("DELETE", REACTION_PATH),
+    }
+)
+#: Where the request names the person the routes act for: the owner, or a teammate.
+_PERSON_KEY: Final = "bot_messaging_person"
+#: Whether the request's conversation is a Bot's home channel, by its stored ``home_of``.
+_HOME_KEY: Final = "bot_messaging_home"
 
 _CHANNEL_NAME_JUNK = re.compile(r"[^a-z0-9_-]+")
 LISTEN_MODES = frozenset({"all", "mentions"})
@@ -163,6 +192,38 @@ def _owner() -> str:
     return bot_messaging.OWNER
 
 
+#: A teammate's person id: a prefix no Bot slug in a home channel shares, and a
+#: digest of their principal, so it holds no ':' and names them the same way on
+#: every visit.
+TEAMMATE_PREFIX: Final = "p-"
+
+
+def _person(request: web.Request) -> str:
+    """The person *request* acts for: ``owner`` for the machine owner, else the
+    teammate's own id. Set by the gate (:func:`_handler`)."""
+    return str(request.get(_PERSON_KEY) or _owner())
+
+
+def _person_of(request: web.Request) -> tuple[str, dict[str, Any], str]:
+    """``(person id, author stamp, name)`` of the caller the owner gate admitted."""
+    import hashlib
+
+    from kiro_crew.shared_crew.attribution import author_meta, person_label
+    from kiro_crew.shared_crew.identity import actor_of
+
+    actor = actor_of(request)
+    if is_host_owner_dashboard_request(request):
+        return _owner(), author_meta(actor), ""
+    digest = hashlib.sha256(actor.principal.id.encode("utf-8")).hexdigest()[:20]
+    return TEAMMATE_PREFIX + digest, author_meta(actor), person_label(actor.principal)
+
+
+def _is_home(conversation: str) -> bool:
+    from kiro_crew.channel_host import bot_messaging
+
+    return bot_messaging.is_home(conversation)
+
+
 def _ms(ts: Any) -> int:
     return int(float(ts or 0) * 1000)
 
@@ -171,9 +232,14 @@ def _int_id(value: str) -> int:
     return int(value) if value.isascii() and value.isdigit() else 0
 
 
-def conversation(row: dict[str, Any]) -> dict[str, Any]:
-    """A server channel row as the page's ``Conversation``."""
-    return {
+def conversation(row: dict[str, Any], working: bool | None = None) -> dict[str, Any]:
+    """A server channel row as the page's ``Conversation``.
+
+    A home channel also names its Bot (``homeOf``), its people's names (``names``)
+    and, when the caller read it (*working*), whether the Bot's own chat is running
+    a turn now.
+    """
+    out: dict[str, Any] = {
         "id": row["id"],
         "kind": "channel",
         "name": row["id"],
@@ -183,6 +249,12 @@ def conversation(row: dict[str, Any]) -> dict[str, Any]:
         "unread": int(row.get("unread") or 0),
         "listen": dict(row.get("listen") or {}),
     }
+    if row.get("home_of"):
+        out["homeOf"] = row["home_of"]
+        out["names"] = dict(row.get("names") or {})
+        if working is not None:
+            out["working"] = working
+    return out
 
 
 def message(row: dict[str, Any]) -> dict[str, Any]:
@@ -262,14 +334,37 @@ async def _app_channel(channel: str, app: App) -> dict[str, Any]:
 
 
 async def _users(request: web.Request) -> web.Response:
-    me, users = await asyncio.to_thread(_users_now)
+    # The people a channel may take: a home channel's people are named by its own
+    # ``names``, never offered to an ordinary channel's pickers.
+    _me, users = await asyncio.to_thread(_users_now)
     app = _app(request)
     if app is not None:
         # The owner and the Bots ticked for it, and the app itself: no other Bot.
         users = {k: v for k, v in users.items() if k == _owner() or k in app.bots}
         users[app.sender] = {"name": app.name, "kind": "app"}
-        me = app.sender
-    return web.json_response({"me": me, "users": users})
+        return web.json_response({"me": app.sender, "users": users})
+    return web.json_response({"me": _person(request), "users": users})
+
+
+def _working(request: web.Request, slugs: list[str]) -> dict[str, bool]:
+    """``{slug: whether the Bot's own chat runs a turn now}``. Blocking."""
+    from kiro_crew.channel_host import bot_messaging
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.resource_wakes import slot_key_for
+
+    state = request.app.get("state")
+    cfg = KiroCrewConfig.load()
+    bots = bot_messaging.bots_of(cfg)
+    out: dict[str, bool] = {}
+    for slug in slugs:
+        try:
+            own = bot_messaging._bot_chat_session(cfg, bots[slug]) if slug in bots else None
+        except Exception:  # noqa: BLE001 - one Bot's chat that cannot resolve reads idle
+            logger.warning("bot messaging: %s's chat cannot be resolved", slug, exc_info=True)
+            own = None
+        slot = state.get_slot(slot_key_for(own)) if state is not None and own else None
+        out[slug] = bool(slot is not None and slot.turn_running)
+    return out
 
 
 async def _conversations(request: web.Request) -> web.Response:
@@ -278,8 +373,15 @@ async def _conversations(request: web.Request) -> web.Response:
         rows = (await _call("list_channels", {}))["channels"]
         mine = [r for r in rows if in_scope(r, app, _owner())]
         return web.json_response([conversation(r) for r in mine])
-    rows = (await _call("list_channels", {"person": _owner()}))["channels"]
-    return web.json_response([conversation(r) for r in rows])
+    rows = (await _call("list_channels", {"person": _person(request)}))["channels"]
+    if _person(request) != _owner():
+        # A teammate sees the Bots' home channels only: the channels are the owner's.
+        rows = [r for r in rows if r.get("home_of")]
+    slugs = [str(r["home_of"]) for r in rows if r.get("home_of")]
+    working = await asyncio.to_thread(_working, request, slugs) if slugs else {}
+    return web.json_response(
+        [conversation(r, working.get(str(r.get("home_of") or ""))) for r in rows]
+    )
 
 
 #: Rows one read of a channel's timeline returns; a full page means older ones may
@@ -291,7 +393,11 @@ async def _messages(request: web.Request) -> web.Response:
     channel = request.match_info["conversation_id"]
     # person: each message row says whether the owner has read it, from the same
     # read as the rows (the channel list's count is an earlier read).
-    args: dict[str, Any] = {"conversation": channel, "limit": TIMELINE_PAGE, "person": _owner()}
+    args: dict[str, Any] = {
+        "conversation": channel,
+        "limit": TIMELINE_PAGE,
+        "person": _person(request),
+    }
     app = _app(request)
     if app is not None:
         # The server asks the app's scope in the same read as the rows.
@@ -299,12 +405,16 @@ async def _messages(request: web.Request) -> web.Response:
         args.update(app.scope(_owner()))
     before = request.query.get("before")
     if before is not None:
-        # As through (_read): ASCII digits, at most 18 (an SQLite integer), above 0.
-        if not (before.isascii() and before.isdigit()) or len(before) > 18 or int(before) < 1:
-            raise _Refused(400, "invalid_request", "before must be a message id")
-        args["before"] = int(before)
+        args["before"] = _query_id(before, "before")
     rows = (await _call("list_messages", args))["messages"]
     return web.json_response([message(r) for r in rows])
+
+
+def _query_id(value: str, name: str) -> int:
+    """*value* as a message id: ASCII digits, at most 18 (an SQLite integer), above 0."""
+    if not (value.isascii() and value.isdigit()) or len(value) > 18 or int(value) < 1:
+        raise _Refused(400, "invalid_request", f"{name} must be a message id")
+    return int(value)
 
 
 def _text(value: Any, field: str, limit: int | None = None) -> str:
@@ -357,16 +467,25 @@ async def _post_message(request: web.Request) -> web.Response:
         # As the app, never the owner: no announcement, so no owner lead.
         return await _post_as_app(app, channel, {"text": text})
     chat = _chat()
+    person = _person(request)
+    args: dict[str, Any] = {"person": person, "conversation": channel, "text": text}
     # Announced first: the event can reach a Bot before this call returns. The
-    # announcement ends with the call, bound to the message id it posted.
-    token = chat.expect_owner_post(channel, text)
+    # announcement ends with the call, bound to the message id it posted. It carries
+    # the poster's author stamp, so the Bot's chat names who wrote it.
+    author, budget = None, ""
+    if request.get(_HOME_KEY):
+        from kiro_crew.shared_crew.admission_gate import actor_budget
+
+        # Its turn is charged to the poster, as a message typed in the Bot's chat is.
+        author, budget = _person_of(request)[1], actor_budget(request)
+    token = chat.expect_owner_post(channel, text, person=person, author=author, budget=budget)
     posted: dict[str, Any] = {}
     try:
-        posted = await _call(
-            "post_as_person", {"person": _owner(), "conversation": channel, "text": text}
-        )
+        posted = await _call("post_as_person", args)
     finally:
-        chat.finish_owner_post(channel, text, token, str(posted.get("message_id") or ""))
+        chat.finish_owner_post(
+            channel, text, token, str(posted.get("message_id") or ""), person=person
+        )
     # The post's own answer carries the committed message: no second call, so a
     # restart after the post cannot make a sent message read as unsent.
     row = posted.get("message")
@@ -381,7 +500,7 @@ async def _read(request: web.Request) -> web.Response:
     if raw and (not (raw.isascii() and raw.isdigit()) or len(raw) > 18 or int(raw) < 1):
         raise _Refused(400, "invalid_request", "through must be a message id")
     args: dict[str, Any] = {
-        "person": _owner(),
+        "person": _person(request),
         "conversation": request.match_info["conversation_id"],
     }
     if raw:
@@ -395,7 +514,7 @@ def _react(remove: bool) -> Callable[[web.Request], Awaitable[web.Response]]:
         await _call(
             "react_as_person",
             {
-                "person": _owner(),
+                "person": _person(request),
                 "conversation": request.match_info["conversation_id"],
                 "message_id": request.match_info["message_id"],
                 "emoji": request.match_info["name"],
@@ -431,10 +550,17 @@ async def _resolve(who: list[str], app: App | None = None) -> dict[str, str]:
             if bot not in names:
                 # Deleted between the two config reads: gone, as for an unknown id.
                 raise _Refused(404, "not_found", f"no person or Bot {bot!r}")
+            from kiro_crew.memory_stores import UnknownMemoryStore
+
             try:
                 await chat.ensure_bot(bot, names[bot])  # a Bot made since the chat started
             except OSError as exc:
                 raise _Refused(503, "instance_unavailable", str(exc)) from None
+            except UnknownMemoryStore:
+                # Its memory store is not declared: it has no chat to answer from.
+                raise _Refused(
+                    503, "instance_unavailable", f"{bot}'s chat is not available"
+                ) from None
     return kinds
 
 
@@ -456,6 +582,11 @@ async def _create_channel(request: web.Request) -> web.Response:
     channel = _CHANNEL_NAME_JUNK.sub("-", name.lower()).strip("-_")[:80].strip("-_")
     if not channel:
         raise _Refused(400, "invalid_request", "the name holds no letter or digit")
+    from kiro_crew.channel_host.bot_messaging import HOME_PREFIX
+
+    if channel.startswith(HOME_PREFIX):
+        # Only a Bot's home channel takes ``home-``: "Home office" is ``home_office``.
+        channel = "home_" + channel[len(HOME_PREFIX) :]
     app = _app(request)
     if app is not None:
         channel = channel_id(app.name, channel)  # the app's own name space
@@ -521,6 +652,9 @@ async def _refresh_after_membership(change: str) -> None:
 
 async def _remove_member(request: web.Request) -> web.Response:
     channel, who = request.match_info["conversation_id"], request.match_info["member"]
+    if request.get(_HOME_KEY):
+        # Its Bot and its people are the home channel's own: nobody is taken out here.
+        raise _Refused(400, "invalid_request", f"{channel} is a Bot's home channel")
     app = _app(request)
     if app is not None:
         await _app_channel(channel, app)
@@ -552,6 +686,62 @@ async def _listen(request: web.Request) -> web.Response:
     }
     await _call("set_listen_mode", {**args, **(app.scope(_owner()) if app else {})})
     return web.Response(status=204)
+
+
+async def _open_home(request: web.Request, bot: str) -> dict[str, Any]:
+    """Bot *bot*'s home channel, made on first use, with the caller among its people.
+
+    The Bot is made ready on the server first (a Bot made since it started gets its
+    keys); a teammate joins under their own id and name the first time they open it.
+    """
+    if bot == _owner():
+        raise _Refused(404, "not_found", f"no Bot {bot!r}")
+    await _resolve([bot])
+    person, _author, name = _person_of(request)
+    made = await _call("open_home", {"bot": bot, "people": [{"member": person, "name": name}]})
+    row = made.get("channel")
+    if not isinstance(row, dict):
+        raise _Refused(503, "instance_unavailable", "the home channel was opened but not read back")
+    return row
+
+
+async def _join_home(request: web.Request, conversation_id: str) -> bool:
+    """Put the caller among the people of an existing home channel; writes nothing
+    once they are. Everyone the gate admits joins the first time they reach it, so
+    their read mark and posts have a member to belong to. A home channel nobody
+    opened yet is not made here: 404.
+
+    False for an ordinary channel that only carries the prefix (one made before home
+    channels, which has no stored ``home_of``): it stays the owner's channel.
+    """
+    from kiro_crew.channel_host import bot_messaging
+
+    person, _author, name = _person_of(request)
+    try:
+        await _call(
+            "open_home",
+            {
+                "bot": bot_messaging.home_bot(conversation_id),
+                "people": [{"member": person, "name": name}],
+                "create": False,
+            },
+        )
+    except _Refused as refused:
+        # Refused as no Bot's home channel (no stored ``home_of``, or a name whose
+        # rest is no Bot id at all): an ordinary channel that only carries the prefix.
+        if refused.status == 400:
+            return False
+        raise
+    return True
+
+
+async def _home(request: web.Request) -> web.Response:
+    bot = request.match_info["bot"]
+    row = await _open_home(request, bot)
+    # Its Bot holds the chat's tools from now on (``refresh_members``).
+    await _refresh_after_membership("add")
+    working = await asyncio.to_thread(_working, request, [bot])
+    return web.json_response(conversation(row, working.get(bot)))
 
 
 async def _status(request: web.Request) -> web.Response:
@@ -603,28 +793,60 @@ def _handler(
 
     async def run(request: web.Request) -> web.Response:
         credential = request.get(CREDENTIAL_KEY)
+        app: App | None = None
         if credential is not None and served:
             # A verified app credential the route's scope row admitted: the app in
             # its own channels, never as the owner.
             try:
-                request[APP_KEY] = await resolve(credential)
-            except AppRefused as refused:
+                app = request[APP_KEY] = await resolve(credential)
+            except AppRefused as no_app:
                 return contract_error(
-                    refused.status, refused.code, str(refused), request_id_for(request)
+                    no_app.status, no_app.code, str(no_app), request_id_for(request)
                 )
-        elif not is_host_owner_dashboard_request(request):
-            # The owner gate also admits a Shared Crew teammate; these routes post and
-            # read as the machine owner (owner posts lead as the owner's), so they are
-            # the machine owner's alone.
+        # The owner gate also admits a Shared Crew teammate. The channel routes post
+        # and read as the machine owner (owner posts lead as the owner's), so they
+        # are the machine owner's alone; a Bot's home channel is everyone's the gate
+        # admits, as the Bot's chat is, each as themselves.
+        host_owner = app is None and is_host_owner_dashboard_request(request)
+        conversation_id = request.match_info.get("conversation_id", "")
+        refused = contract_error(
+            403,
+            "owner_only",
+            "Only the Crew's owner can use bot messaging.",
+            request_id_for(request),
+        )
+        if (
+            app is None
+            and not host_owner
+            and (
+                (method, path) not in _SHARED or (conversation_id and not _is_home(conversation_id))
+            )
+        ):
+            return refused
+        if app is None and (method, path) in APP_ONLY_ROUTES:
+            # Asked before the server is: no caller but an app is ever served here.
             return contract_error(
                 403,
-                "owner_only",
-                "Only the Crew's owner can use bot messaging.",
+                "app_only",
+                "Only an installed app relays outside messages.",
                 request_id_for(request),
             )
         try:
             if fn is not _status:
                 _chat()  # off or starting answers 503 before the body is read
+            if app is not None:
+                # No home channel is an app's: its scope is the channels made for it.
+                request[_HOME_KEY] = False
+                return await fn(request)
+            # A home channel by its stored ``home_of``, not its name alone.
+            home = bool(conversation_id) and _is_home(conversation_id)
+            if home:
+                home = await _join_home(request, conversation_id)
+            if not host_owner and conversation_id and not home:
+                return refused
+            request[_HOME_KEY] = home
+            if not host_owner:
+                request[_PERSON_KEY] = _person_of(request)[0]
             return await fn(request)
         except _Refused as refused:
             return contract_error(
@@ -661,6 +883,7 @@ _TABLE: Final[list[tuple[str, str, Callable[[web.Request], Awaitable[web.Respons
     ("DELETE", MEMBER_PATH, _remove_member),
     ("PUT", LISTEN_PATH, _listen),
     ("GET", STATUS_PATH, _status),
+    ("PUT", HOME_PATH, _home),
 ]
 #: ``(method, path) -> the owner-gated handler``.
 HANDLERS: Final = {(m, p): _handler(fn, m, p) for m, p, fn in _TABLE}

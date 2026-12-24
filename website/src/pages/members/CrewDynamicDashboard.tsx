@@ -907,6 +907,9 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
   const mint = useSandboxDoc(srcdoc)
   const { pending, retry } = mint
   const failed = mint.failed || mint.stalled
+  // A first document that did not mint is minted again by the next good read, since an
+  // unchanged page builds no new srcdoc. Not while a stalled mint may still land, nor after a 413.
+  useClearOnLaterRead(mint.failed && !mint.stalled && !mint.tooLarge && !pending && mint.url === null ? 1 : 0, queryKey, mint.retryIfIdle)
   const runsScript = Boolean(mayRunScript && shown?.scripts)
   const grantKey = crewDashboardSandbox(runsScript)
 

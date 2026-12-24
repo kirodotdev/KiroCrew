@@ -60,6 +60,7 @@ import { useComposerChips } from './chat/page/composerChips'
 import { useTurnRecovery } from './chat/page/turnRecovery'
 import { useComposerAboveBand } from './chat/page/composerDock'
 import { useStableRowKeys, useTranscriptRows } from './chat/page/transcriptRows'
+import { useDrivingRuns, useForgetGoneRuns } from './chat/turnLiveCards'
 import { DrawnTranscriptReport } from '../app-sdk/chatPanelTranscriptContext'
 import { useBusyTurnControls } from './chat/page/busyTurnControls'
 import { useSignedLinkAnchor, useForkSession, useOpenFollowupSession, useOpenSideChatForPane } from './useChatPageSlotSwitches'
@@ -106,6 +107,7 @@ import { isComposerSendHeld, useComposerSendHeld } from '../utils/composerSendHo
 
 import JumpRevealContext from '../hooks/JumpRevealContext'
 import SearchHighlightContext from '../hooks/SearchHighlightContext'
+import { CronForkProvider } from './chat/CronForkHint'
 import type { ChatHistoryHostActions } from '../components/chatHistorySearch/ChatHistorySearch'
 import type { ChatHistoryHit } from '../api/client'
 import { useJumpMark } from './chat/page/jumpMark'
@@ -674,6 +676,11 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // The same hosts whose transcript hides Fork: a fork would move the global
   // active session away from the session the host panel is bound to.
   const forkUnavailable = !!embedded && !popout
+  // A cron tab's refused call offers this: the whole transcript, from the head.
+  const forkWholeChat = useMemo(
+    () => (forkUnavailable ? null : () => handleFork(undefined, undefined, 'head')),
+    [forkUnavailable, handleFork],
+  )
   useClearExternalPrefillWhenEmpty(activeSlot, composerDraft)
   const {
     send, restoreSentTurn, composerSend,
@@ -964,8 +971,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const crewItemsPreview = usePreviewFlag(PREVIEW_CREW_API_DATA)
   const overlay = useAppSelector(s => crewItemsPreview ? s.chat.crewItemsOverlay : undefined)
   const visibleMessages = crewItemsRows(messages, overlay)
-  const { renderedTranscript, renderedDisplayItems } = useTranscriptRows({
-    messages: visibleMessages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, crewItemsPreview, crewItemsOverlay: overlay, appToolCallIds, displayItemsRef, scrollerRef,
+  const drivingRuns = useDrivingRuns(activeSlot)
+  useForgetGoneRuns(activeSlot, drivingRuns, visibleMessages)
+  const { renderedTranscript, renderedDisplayItems, turnLive } = useTranscriptRows({
+    messages: visibleMessages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, crewItemsPreview, crewItemsOverlay: overlay, appToolCallIds, drivingRuns, displayItemsRef, scrollerRef,
   })
   // The rows draw the deferred snapshot, which trails the live list while a
   // landed page waits to render: in that window a loaded message can have no
@@ -1155,7 +1164,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     decideRow, revealAppInPanel, lastTextIdx, regenerateIdx, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted,
     openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openModelPickerFromError, openTurnLimitSetting, quoteWholeMessage, handleAsk, handleQuote, handleEditResend, editLast, farmPassRef,
     setProject, openProjectPickerFromError, projectLocked,
-    handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay: renderedTranscript.crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
+    handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay: renderedTranscript.crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, turnLive, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
     handleTogglePinForMessage, handleShowPins, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures,
     editSkillAgent: activeAgentName, editSkillProject: currentSlot?.project || '',
   })
@@ -1371,6 +1380,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             {/* The open history search's text, marked in the rows as the
                 preview marks it; no current match, so nothing here scrolls. */}
             <SearchHighlightContext.Provider value={transcriptHighlight}>
+            <CronForkProvider fork={forkWholeChat}>
             <ChatTranscriptView
               embedded={embedded} popout={popout} steerOnly={!!(currentCrewRoot && currentSlot)} activeSlot={activeSlot} appToolCallIds={appToolCallIds} titleInTopbar={titleInTopbar} workerBreadcrumb={workerBreadcrumb} activityOpen={activityOpen}
               completedTurnCount={completedTurnCount} cursorIsForActiveSlot={cursorIsForActiveSlot} kiroCrewVersion={kiroCrewVersion} loadingOlder={loadingOlder} olderFailed={olderFailed}
@@ -1383,10 +1393,11 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               footerToolsReturned={footerToolsReturned}
               tipTurnId={tipTurnId}
               liveFoot={<EngineSubagentLiveCard slot={activeSlot} running={slotRunning} turnMark={`${currentSlot?.turn_gen ?? ''}:${currentSlot?.turn ?? ''}`} />}
-              toggleAct={toggleAct} renderedDisplayItems={renderedDisplayItems} stableMsgKey={stableMsgKey} virtualKey={virtualKey} handleLoadEarlier={handleLoadEarlier}
+              toggleAct={toggleAct} renderedDisplayItems={renderedDisplayItems} turnLive={turnLive} stableMsgKey={stableMsgKey} virtualKey={virtualKey} handleLoadEarlier={handleLoadEarlier}
               barSpinner={pinned || pageWalkShown ? null : olderSpinner} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} turnStepAnnouncement={turnStepAnnouncement} announcement={announcement}
               renderFarmItem={renderFarmItem} renderMessage={renderMessage} renderTurnItem={renderTurnItem}
             />
+            </CronForkProvider>
             </SearchHighlightContext.Provider>
             {/* An app's ChatPanel reports the rows this transcript drew, from the committed snapshot. */}
             {/* Not while a reading-position restore hides the rows behind the skeleton (ChatTranscriptView). */}

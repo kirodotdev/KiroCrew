@@ -30,6 +30,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import platform_compat
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard.handlers_instances_gate import _audit
 from kiro_crew.dashboard.instance_pane_body_redaction import (
@@ -122,7 +123,15 @@ async def _valid_doc(request: web.Request, doc_cap: str) -> tuple[DocCapability 
     forward_path = _decode_tail(raw_tail)
     if forward_path is None or not entry.covers(forward_path, request.rel_url.raw_query_string):
         return None, "other path"
-    if await _mint_peer_key(request) != entry.peer:
+    peer = await _mint_peer_key(request)
+    # Both lives are judged again on a clock read after that await: a host that slept
+    # through the peer read may have outlived the doc capability or its pane capability.
+    now = platform_compat.deadline_now()
+    if now >= entry.expires_at:
+        return None, "unknown or expired"
+    if not store.is_live_digest(entry.pane_digest, now=now):
+        return None, "pane capability gone"
+    if peer != entry.peer:
         return None, "peer mismatch"
     mgr = getattr(request.app["state"], "instances_manager", None)
     status = mgr.status(entry.instance_id) if mgr is not None else None

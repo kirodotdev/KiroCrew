@@ -244,6 +244,11 @@ GATEWAY_NOTICE_WORKFLOW_NO_REPLY = "workflow_no_reply"
 # The resource-subscription wake budget row (``dashboard/resource_wakes``).
 GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED = "resource_wake_budget_paused"
 
+# A Run in terminal's output the chat's next-turn queue refused
+# (``dashboard/terminal_run_output``): full, or still credential-shaped. No args.
+GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_FULL = "terminal_output_not_queued_full"
+GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_SECRET = "terminal_output_not_queued_secret"
+
 #: English fallback ``content`` for the recovery rows above. Plain language: no
 #: "backend", no "hiccup" (the parity test lints every ``GATEWAY_*_TEXT``).
 GATEWAY_CONNECTION_LOST_RETRYING_TEXT = "⟳ Connection lost — retrying…"
@@ -257,6 +262,12 @@ GATEWAY_TOOL_STALLED_GIVE_UP_TEXT = "⟳ Tool appeared stalled — please retry.
 GATEWAY_SESSION_STUCK_TEXT = "Session stuck — please start a new chat."
 GATEWAY_SHARED_RUNTIME_RESTARTING_TEXT = (
     "The agent process this chat shares kept restarting — please retry."
+)
+GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_FULL_TEXT = (
+    "Paste the command's output into your message if the agent needs it."
+)
+GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_SECRET_TEXT = (
+    "Paste the output yourself if the agent needs it. It looked like a password or key."
 )
 
 

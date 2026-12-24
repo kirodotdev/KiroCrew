@@ -4,7 +4,7 @@ CreateProcess runs a batch file through ``cmd.exe``, which reads the command lin
 the quoting ``subprocess.list2cmdline`` writes does not hold there: an argument such as a
 server URL holding ``&`` was cut at it, and ``%NAME%`` was expanded. The gateway's pooled
 backend, the stub's fallback child, the channel host's copy of a kit server, a script cron's
-tool server and an app backend now start a batch head on the line
+tool server, an app backend and the npm pre-resolve install now start a batch head on the line
 ``deploy.engine.aws_spawn_command`` writes, and every other head keeps its argv. The pooled
 start keeps the line's arguments out of asyncio's debug log, as an argv start does.
 """
@@ -244,3 +244,54 @@ def test_an_app_backend_whose_node_is_a_batch_file_starts_as_one_cmd_line(
 
     entry = str((app_dir("node-app") / "server.js").resolve())
     assert spawned == [windows_batch_command_line(_CMD, [node, entry])]
+
+
+def test_the_npm_pre_resolve_install_starts_a_batch_npm_as_one_cmd_line_and_an_exe_keeps_its_argv(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import platform_compat_offloop_spawn
+    from kiro_crew.mcp_gateway import resolve_once
+    from kiro_crew.shell_quoting import windows_batch_command_line
+
+    wrapped: list[list[str]] = []
+    started: list[tuple[Any, ...]] = []
+
+    async def wrap(argv: Any, **_kwargs: Any) -> Any:
+        wrapped.append(list(argv))
+        return list(argv), {}, None
+
+    async def line(command_line: str, *, program: str, **_kwargs: Any) -> Any:
+        started.append(("line", command_line, program))
+        raise OSError("not starting anything in a test")
+
+    async def limited(*argv: str, **_kwargs: Any) -> Any:
+        started.append(("argv", list(argv)))
+        raise OSError("not starting anything in a test")
+
+    _as_windows(monkeypatch)
+    monkeypatch.setattr(resolve_once, "sandboxed_spawn_argv_async", wrap)
+    monkeypatch.setattr(platform_compat_offloop_spawn, "create_subprocess_command_line", line)
+    monkeypatch.setattr(resolve_once, "create_subprocess_limited", limited)
+    npm = r"C:\Program Files\nodejs\npm.cmd"
+    specs = [
+        "x&cd>marker",
+        "x|cd>marker",
+        "x>marker",
+        "x%USERNAME%y",
+        "https://example.invalid/p.tgz?a=1&b=2",
+    ]
+    runs = [(npm, spec) for spec in specs] + [(r"C:\tools\npm.exe", specs[0])]
+
+    async def install_each() -> None:
+        for head, spec in runs:
+            pkg = resolve_once.NpmSpec(package=spec, passthrough=())
+            assert await resolve_once.install(str(tmp_path), pkg, npm=head) is None
+
+    asyncio.run(install_each())
+
+    # Each spec is the last argument, after npm's ``--``.
+    assert [argv[-2:] for argv in wrapped] == [["--", spec] for _head, spec in runs]
+    assert started == [
+        *[("line", windows_batch_command_line(_CMD, argv), npm) for argv in wrapped[:-1]],
+        ("argv", wrapped[-1]),
+    ]

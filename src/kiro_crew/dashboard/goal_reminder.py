@@ -10,9 +10,9 @@ have two schedules and none touches another's:
 * on -> that cadence's old schedule (if any) is removed and a fresh one created
   at the shared time of day: daily ``M H * * *``, weekly ``M H * * <weekday>``,
   monthly ``M H <day> * *``, in the user's timezone; the heartbeat runs on its
-  interval instead (``*/30 * * * *``, ``0 * * * *``, ``0 */2 * * *``,
-  ``0 */4 * * *``, :func:`cron_expr_for`), its hours narrowed to its active
-  hours when it has them (``0 8-19 * * *`` for 08:00 to 20:00);
+  interval instead (``*/10 * * * *``, ``*/30 * * * *``, ``0 * * * *``,
+  ``0 */2 * * *``, ``0 */4 * * *``, :func:`cron_expr_for`), its hours narrowed
+  to its active hours when it has them (``0 8-19 * * *`` for 08:00 to 20:00);
 * off -> that cadence's schedule is removed.
 
 When a schedule fires, the gateway's cron callback hands the job here
@@ -119,6 +119,7 @@ def is_reminder_job(job: Any) -> bool:
 #: The heartbeat's minute field and hour step per interval (minutes), on the
 #: clock's own marks: a 30-minute heartbeat runs at :00 and :30.
 _HEARTBEAT_FIELDS = {
+    10: ("*/10", ""),
     30: ("*/30", ""),
     60: ("0", ""),
     120: ("0", "/2"),
@@ -699,7 +700,7 @@ HEARTBEAT_STALE_COUNTS = (
 
 def stale_line_for(slug: str, member: str) -> str:
     """The out-of-date fields line for crewmate *member*'s check-in wake, or ``""``
-    (``dashboard_agentic.member_stale_line``, preview ``dashboard_stale_fields``).
+    (``dashboard_agentic.member_stale_line``; never in an LTS build).
     Blocking IO. TOTAL."""
     from kiro_crew import dashboard_agentic
 
@@ -834,8 +835,21 @@ def member_has_session_tools(member: str) -> bool:
         return False
 
 
+#: The run-log line of a check-in whose idle thread holds queued messages that
+#: will send on their own (a drain held for child work, memory preparation).
+QUEUE_WAITS_SKIP = "skipped: the Bot's queued messages wait to run"
+
+
 def _idle_thread(state: Any, slot_key: str, member: str) -> tuple[Any, str]:
-    """``(slot, "")`` when *member*'s open thread is idle, else ``(None, reason)``."""
+    """``(slot, "")`` when *member*'s open thread is idle, else ``(None, reason)``.
+
+    A running turn (or a send's admission reservation) is busy. Queued messages
+    that will send on their own come first and get their own reason; a card
+    restored after a restart that nobody chose waits for a person, so it does not
+    count (``slot_queue_repository.holds_sendable_entry``).
+    """
+    from kiro_crew.dashboard.slot_queue_repository import holds_sendable_entry
+
     slot = state.get_slot(slot_key)
     if (
         slot is None
@@ -844,8 +858,10 @@ def _idle_thread(state: Any, slot_key: str, member: str) -> tuple[Any, str]:
         or getattr(slot, "executor", "") == "remote"
     ):
         return None, "skipped: the Bot's thread is not open"
-    if slot.running or getattr(slot, "_queue", None):
+    if slot.running:
         return None, "skipped: the Bot is busy"
+    if holds_sendable_entry(getattr(slot, "_queue", None)):
+        return None, QUEUE_WAITS_SKIP
     return slot, ""
 
 
@@ -954,7 +970,7 @@ async def fire(state: Any, job: Any) -> str:
         dashboard = await asyncio.to_thread(
             lambda: dashboard_line(slug, rec, has_mate_tools=member_has_mate_tools(member))
         )
-        # The out-of-date fields (preview `dashboard_stale_fields`), said in the
+        # The out-of-date fields (`dashboard_agentic.stale_line`), said in the
         # review it asks for rather than left to the turn block alone.
         stale = await asyncio.to_thread(stale_line_for, slug, member)
         dashboard = "\n\n".join(part for part in (dashboard, stale) if part)

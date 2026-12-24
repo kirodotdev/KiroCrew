@@ -180,12 +180,15 @@ GET /api/debug/threads
 GET /api/deploy/config
 GET /api/deploy/iam-policy
 GET /api/deploy/pricing
+GET /api/desktop-agent-sessions/find
+GET /api/desktop-agent-sessions/overview
 GET /api/diagnostics/download/{filename}
 GET /api/gateway/live-target
 GET /api/guide/agent/actions
 GET /api/guide/agent/language
 GET /api/guide/agent/status
 GET /api/hooks/agent/status
+GET /api/knowledge/agent-scope
 GET /api/knowledge/embedding/status
 GET /api/knowledge/entities
 GET /api/knowledge/entities/by-name/{name}/items
@@ -327,6 +330,7 @@ PATCH /api/knowledge/sources/{id}
 PATCH /api/memory/provider/items/{id}
 PATCH /api/security/soft-confirm-allows
 PATCH /v1/crew/artifacts/{artifact_id}
+PATCH /v1/crew/chats/{chat_id}
 PATCH /v1/crew/owner/bots/{slug}
 PATCH /v1/crew/owner/grants/{grant_id}
 PATCH /v1/crew/schedules/{schedule_id}
@@ -459,8 +463,10 @@ POST /api/chat/slots/{slot}/question/dismiss
 POST /api/chat/slots/{slot}/question/steer
 POST /api/chat/slots/{slot}/terminal-run
 POST /api/chat/work-items/pull
+POST /api/cloud/launch/{id}/forget
 POST /api/computer-use/desktop-agent/addressed
 POST /api/computer-use/desktop-agent/ask
+POST /api/computer-use/desktop-agent/opened
 POST /api/computer-use/desktop-agent/panel-input
 POST /api/computer-use/desktop-agent/pause
 POST /api/computer-use/desktop-agent/resume
@@ -481,6 +487,7 @@ POST /api/deploy/destroy
 POST /api/deploy/profiles
 POST /api/deploy/recall
 POST /api/deploy/verify
+POST /api/desktop-agent-sessions/open
 POST /api/gateway/live-target/cutover
 POST /api/gateway/live-target/removal-lease
 POST /api/guide/agent/cancel
@@ -490,6 +497,7 @@ POST /api/hooks/agent
 POST /api/instances/{id}/crew-turn
 POST /api/kas-bundle/kiro-cli-notice/dismiss
 POST /api/knowledge/agent-document
+POST /api/knowledge/agent-remove-source
 POST /api/knowledge/import
 POST /api/knowledge/ingest
 POST /api/knowledge/pick-folder
@@ -520,6 +528,7 @@ POST /api/member/self/memory/list
 POST /api/member/self/notes
 POST /api/member/self/propose
 POST /api/member/self/update
+POST /api/members/{slug}/channels/restart
 POST /api/members/{slug}/dashboard/page-offer
 POST /api/members/{slug}/dashboard/template
 POST /api/members/{slug}/goals/items/{goal_id}/restore
@@ -549,6 +558,7 @@ POST /api/outbox/notify
 POST /api/pinned-memory
 POST /api/pods/host-sign-in/refused
 POST /api/pods/host-sign-in/token
+POST /api/pods/sign-in/remove
 POST /api/project-scaffold/create
 POST /api/project-scaffold/scan
 POST /api/projects
@@ -637,10 +647,13 @@ POST /v1/conversations/{conversation_id}
 POST /v1/crew/approvals/{approval_id}/decision
 POST /v1/crew/artifacts
 POST /v1/crew/artifacts/{artifact_id}/comments
+POST /v1/crew/bots
 POST /v1/crew/bot-messaging/channels
 POST /v1/crew/bot-messaging/conversations/{conversation_id}/messages
 POST /v1/crew/bot-messaging/conversations/{conversation_id}/read
 POST /v1/crew/bots/{bot_id}/wake
+POST /v1/crew/chats
+POST /v1/crew/chats/{chat_id}/messages
 POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/knowledge/search
 POST /v1/crew/memory/recall
@@ -689,6 +702,7 @@ PUT /api/members/{slug}/rules
 PUT /api/memory/provider
 PUT /api/projects/{id}
 PUT /api/workflows/definitions/{workflow_ref}/apps
+PUT /v1/crew/bot-messaging/bots/{bot}/home
 PUT /v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen
 PUT /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}
 PUT /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}

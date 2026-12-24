@@ -745,8 +745,9 @@ def _npm_build_and_stage_locked(
         stdout=build_log if build_log is not None else subprocess.DEVNULL,
         stderr=subprocess.STDOUT if build_log is not None else subprocess.DEVNULL,
         start_new_session=platform_compat.IS_POSIX,
-        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | platform_compat.CREATE_SUSPENDED,
     )
+    platform_compat.start_in_tree_job(proc)
     try:
         step_progress.wait_reporting(proc.wait, _BUILD_TIMEOUT, progress)
     except subprocess.TimeoutExpired:
@@ -1420,12 +1421,14 @@ def build_frontend_sync(
                         stdout=build_log if build_log is not None else subprocess.PIPE,
                         stderr=subprocess.STDOUT if build_log is not None else subprocess.PIPE,
                         start_new_session=platform_compat.IS_POSIX,
-                        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+                        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                        | platform_compat.CREATE_SUSPENDED,
                     )
                 except OSError as exc:
                     backup.rollback()
                     log(f"  Warning: Frontend npm install could not start ({exc}) — tree left as it was")
                     return _build_failed(log_path, build_log)
+                platform_compat.start_in_tree_job(proc)
                 try:
                     step_progress.wait_reporting(
                         proc.communicate,

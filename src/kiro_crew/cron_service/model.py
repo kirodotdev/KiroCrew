@@ -82,6 +82,60 @@ def used_servers_field(value: Any) -> dict[str, int]:
     return dict(sorted(kept, key=lambda pair: (pair[1], pair[0])))
 
 
+#: ``CronJob.last_error_kind`` of a run that met a spent usage limit and held its job
+#: (``usage_limit_cron_hold``).
+USAGE_LIMIT_HELD_KIND = "usage_limit_held"
+
+
+def held_for_usage_limit(last_status: object, last_error_kind: object) -> bool:
+    """Whether a job's last run waits for its usage limit: a wait, not a failure.
+
+    The run is stored with ``last_status`` ``error``, so every reader that calls an
+    ``error`` a failure asks this first; its history row says ``held``.
+    """
+    return last_status == "error" and last_error_kind == USAGE_LIMIT_HELD_KIND
+
+
+def limit_hold_ends(job: Any) -> float:
+    """Epoch *job*'s usage-limit holds end, the later of its two; 0.0 for none.
+
+    ``limit_hold_until`` is a reset the limit itself named. ``usage_hold_until`` was read
+    off the usage of ``usage_hold_account``, and counts only as far as the readings still
+    agree (:func:`~kiro_crew.usage_limit_pause.usage_hold_ends`).
+    """
+    named = _epoch(getattr(job, "limit_hold_until", 0.0))
+    usage = _epoch(getattr(job, "usage_hold_until", 0.0))
+    if usage:
+        # Lazy: the MCP tool servers load this module, and only a held job needs the rule.
+        from kiro_crew.usage_limit_pause import usage_hold_ends
+
+        usage = usage_hold_ends(getattr(job, "usage_hold_account", ""), usage)
+    return max(named, usage)
+
+
+def _epoch(at: object) -> float:
+    return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else 0.0
+
+
+def usage_limit_wait(job: Any, now: float) -> tuple[bool, float | None]:
+    """Whether *job*'s last run met a spent usage limit, and the reset it still waits for.
+
+    ``(held, until)``: *held* when the last run ended ``usage_limit_held`` (that run,
+    not an earlier one, held the job), so no list shows it as a failure; never for a
+    job auto-paused for its failures, which still needs attention. *until* is the
+    reset while it is still ahead of *now* and the job is enabled, else ``None``.
+    """
+    held = (
+        held_for_usage_limit(getattr(job, "last_status", None), getattr(job, "last_error_kind", ""))
+        and getattr(job, "auto_paused", False) is not True
+    )
+    at = limit_hold_ends(job)
+    ahead = at > now
+    # A paused job runs at no reset, so it names none; its held outcome stays.
+    waits = held and ahead and getattr(job, "enabled", True) is not False
+    return held, (at if waits else None)
+
+
 def parked_by_its_run(
     kind: object, user_paused: object, user_pause_requested: object, last_run_ts: object
 ) -> bool:
@@ -235,9 +289,12 @@ class CronJob:
     # had. Reset at the start of every run.
     run_never_started: bool = False
     # Runtime-only (never serialized): set by the gateway, with
-    # ``run_never_started``, when THIS run was refused for a reason in the job's
-    # own configuration that a retry cannot clear (an empty ``agent_sequence``
-    # step). A plain one-shot refused this way is parked as a one-shot that ran
+    # ``run_never_started``, when THIS run was refused for a reason it should not
+    # retry on every floor: one in the job's own configuration that a retry cannot
+    # clear (an empty ``agent_sequence`` step), or a Crew API schedule's refusal
+    # before dispatch that counted no failure and was not a busy 409 or 429
+    # (``crew_api_schedule_runs.fire``; the schedule's owner is told unless it is
+    # silent). A plain one-shot refused this way is parked as a one-shot that ran
     # is, instead of retrying on every floor for as long as the gateway runs; a
     # ``delete_after_run`` one-shot is still retained by ``run_never_started``.
     # Reset at the start of every run.
@@ -257,6 +314,11 @@ class CronJob:
     # previous run's outcome and the failure count as they were. Reset at the
     # start of every run.
     run_skipped: bool = False
+    # Runtime-only (never serialized): set by ``usage_limit_cron_hold`` when THIS
+    # run met a spent usage limit and held the job for its reset, so the run's
+    # history row is ``held`` and its kind ``usage_limit_held``, not a failure.
+    # Reset at the start of every run.
+    usage_limit_held_run: bool = False
     # Runtime-only (never serialized): the end of what THIS script run printed,
     # already redacted, so its history row's trace shows it whatever the run's
     # outcome. Reset at the start of every run.
@@ -402,8 +464,13 @@ class CronJob:
     consecutive_failures: int = 0  # consecutive failed runs (any error); drives auto-pause
     # Epoch a spent usage limit opens again: an agent job's runs wait for it, as for a
     # failure backoff, and the run that met the limit counts toward no auto-pause
-    # (``kiro_crew.usage_limit_pause``; set only with its preview on). 0.0 = none.
+    # (``kiro_crew.usage_limit_pause``). 0.0 = none.
     limit_hold_until: float = 0.0
+    # The same wait when the reset was read off the account's usage (a Kiro 402 names
+    # none), and that account's tag: kept apart, as it can end before its reset
+    # (:func:`limit_hold_ends`).
+    usage_hold_until: float = 0.0
+    usage_hold_account: str = ""
     # How many consecutive failed runs auto-pause this job. 0 = never auto-pause
     # (the job keeps running however often it fails, on the failure backoff of
     # :meth:`failure_backoff_until` from the default threshold on). Read it through
@@ -625,7 +692,8 @@ class CronJob:
         A user's own pause is not a health signal and hides both states; a
         one-shot its own run parked is not a user pause
         (:func:`parked_by_its_run`), so its failure still counts. Auto-pause wins
-        over a recorded error: re-triggering a paused job does not un-pause it.
+        over a recorded error: re-triggering a paused job does not un-pause it. A job
+        that waits for its usage limit to reset needs none (:func:`held_for_usage_limit`).
         """
         parked = parked_by_its_run(
             self.schedule.kind, self.user_paused, self.user_pause_requested, self.last_run_ts
@@ -634,7 +702,9 @@ class CronJob:
             return None
         if self.auto_paused:
             return "auto_paused"
-        if self.last_status == "error":
+        if self.last_status == "error" and not held_for_usage_limit(
+            self.last_status, self.last_error_kind
+        ):
             return "error"
         return None
 
@@ -672,29 +742,16 @@ class CronJob:
         """Epoch before which a failing job must not fire, or ``None``.
 
         The later of the failure-streak backoff (:meth:`_streak_backoff_until`) and,
-        with *hold*, a usage-limit hold still ahead (``limit_hold_until``), so every
+        with *hold*, a usage-limit hold still ahead (:func:`limit_hold_ends`), so every
         schedule reader (``is_due``, ``next_wake_secs``, ``compute_next_run_ts``)
-        waits for a spent limit's reset too. The hold is read only while the
-        ``usage_limit_pause`` preview is on: turned off, a held job runs on its
-        schedule again. A disabled job waits for neither. *hold* False is the
+        waits for a spent limit's reset too. A disabled job waits for neither. *hold* False is the
         streak alone, which the Schedule board reports as failures.
         """
         streak = self._streak_backoff_until(now)
-        held = self.limit_hold_until
-        if (
-            not hold
-            or isinstance(held, bool)
-            or not isinstance(held, (int, float))
-            or not held
-            or not self.enabled
-            or held <= (time.time() if now is None else now)
-        ):
+        held = limit_hold_ends(self)
+        if not hold or not self.enabled or held <= (time.time() if now is None else now):
             return streak
-        from kiro_crew.usage_limit_pause import usage_limit_pause_on
-
-        if not usage_limit_pause_on():
-            return streak
-        return float(held) if streak is None else max(streak, float(held))
+        return held if streak is None else max(streak, held)
 
     def _streak_backoff_until(self, now: float | None = None) -> float | None:
         """Epoch before which a job failing run after run must not fire, or ``None``.
@@ -789,9 +846,10 @@ class CronJob:
         reaper treat the failure as handled.
 
         A failure the gateway classified as an auth expiry (``auth_expiry``: the
-        harness needs a new sign-in, see ``_cron_auth_expiry``) counts like any
-        other but never auto-pauses the job: it is environmental and clears once
-        the user signs in again. Its streak still drives the alert and, past the
+        harness needs a new sign-in, see ``_cron_auth_expiry``, or an update
+        removed the install the gateway runs from) counts like any other but
+        never auto-pauses the job: it is environmental and clears once the user
+        signs in again or restarts Kiro Crew. Its streak still drives the alert and, past the
         default threshold, the backoff in :meth:`failure_backoff_until`, so a job
         that stays signed out keeps a bounded retry rate. A later failure of
         another kind pauses the job as usual once the streak is at its limit.
@@ -846,6 +904,7 @@ class CronJob:
         self.auto_paused_at_start = None
         self.consecutive_failures = 0
         self.limit_hold_until = 0.0
+        self.usage_hold_until, self.usage_hold_account = 0.0, ""
         self.last_failure_hash = ""
         self.last_failure_at = 0.0
         if self.auto_paused:

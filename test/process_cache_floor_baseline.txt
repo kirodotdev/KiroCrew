@@ -206,7 +206,6 @@ crew_log/session_tree_projection.py::_projection
 crew_log/slot_prime.py::_state
 crew_log/work_relay_feed.py::_thread
 crew_pause.py::_loaded_from
-crewmate_harness.py::_VERDICTS
 crewmate_harness_notice.py::_TASK
 crewmate_prune_migration.py::_removed_cache
 crewmate_worktree.py::_LOCKS
@@ -304,10 +303,6 @@ dashboard/handlers/remote_ingest.py::_DOWN_SEEN
 dashboard/handlers/remote_ingest.py::_FORWARD_LOCKS
 dashboard/handlers/sandbox_doc.py::_stash
 dashboard/handlers/session_storage.py::_empty_job
-dashboard/handlers/sessions.py::_health_cache
-dashboard/handlers/sessions.py::_usage_cache
-dashboard/handlers/sessions.py::_usage_cache_user_id
-dashboard/handlers/sessions.py::_vault_signin_marker
 dashboard/handlers/telemetry.py::_lifetime_total_gauges
 dashboard/handlers/telemetry.py::_non_ms_units
 dashboard/handlers/themes.py::_THEME_INSTALL_LOCKS

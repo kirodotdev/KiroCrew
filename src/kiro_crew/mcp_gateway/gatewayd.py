@@ -203,6 +203,7 @@ from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _apply_replace_targets,
     _apply_set_spawn_capacity,
     _apply_stand_down,
+    _claimed_for,
     _control_sender_refusal,
     _owner_sender_refusal,
     _pong_payload,
@@ -677,8 +678,9 @@ async def run_gatewayd(
             whose ``last_used_at`` is older than this is evicted by the
             idle sweeper (runs every ``idle_timeout_secs / 4``, minimum
             500 ms).
-        keep_alive_servers: Server names whose idle backends the sweeper
-            keeps for the daemon's whole run (``mcp_gateway.keep_alive_servers``,
+        keep_alive_servers: Server names whose idle backend the sweeper
+            keeps for the daemon's whole run, one build per launch
+            (``PoolKey.without_build``; ``mcp_gateway.keep_alive_servers``,
             empty by default).
         stop_event: Caller-owned event. Setting it triggers graceful
             shutdown: accept loop exits, in-flight handlers get

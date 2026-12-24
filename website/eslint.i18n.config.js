@@ -1058,6 +1058,13 @@ export default [
               // string is compared, never shown. Anchored with the colon so it cannot
               // swallow the word "queued" used as prose.
               '^QUEUED:$',
+              // What a backend writes before a tool's name in a call's title: kiro-cli's
+              // `Running: @<server>/`, and `mcp__<server>__` from Claude and others (pi
+              // folds the server's name). `pages/desktop-agent/desktopAgentSteps.ts`
+              // compares them and slices them off, so none is shown. Enumerated, so
+              // "Running" as prose stays reported.
+              '^Running: @$',
+              '^mcp__(?:kirocrew_computer__)?$',
               // Persisted IDENTITY, not copy: this prefix builds the chat-folder NAME that
               // is also the lookup key (`folders.find(f => f.name === name)`, because there
               // is no upsert endpoint). Translating it would make a language switch fail to

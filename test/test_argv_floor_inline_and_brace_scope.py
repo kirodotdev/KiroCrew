@@ -891,7 +891,7 @@ class TestInlinePayloadNamesTheMintSurface:
             ),
             # The cron approval record (``cron_service.auto_vouch``): the key only keys
             # MACs of job records under a purpose-derived key, kept in a masked leaf.
-            "publish_store": "writes the cron store and its approval record; returns None",
+            "publish_store": "writes the cron store and its approval record; returns a bool",
             "strip_unvouched_jobs": "drops unrecorded cron grants; returns job ids",
             "strip_unvouched_records": "drops unrecorded cron grants; returns job ids",
             "vouch_loaded_jobs": "records loaded cron jobs' MACs; returns None",
@@ -1452,9 +1452,9 @@ class TestAGlobArgumentIsNotAKillProgram:
     def test_a_substitution_reads_literally_and_its_body_is_walked(self):
         """The glob reader reads glob and brace syntax; a substitution is literal text.
 
-        What a substitution PRINTS is outside a static reader -- at program position
-        ``$(printf pk)ill -f <name>`` is the documented residual -- and its BODY is the
-        payload walk's business, wherever in the word it sits.
+        What a substitution PRINTS is outside this static reader; the payload walk
+        reads only a body whose output is known (``$(printf pk)ill -f <name>``), and
+        any body is the payload walk's business, wherever in the word it sits.
         """
         pk = frozenset({"pkill"})
         assert _glob_to_regex("$(printf") == r"\$\(printf"

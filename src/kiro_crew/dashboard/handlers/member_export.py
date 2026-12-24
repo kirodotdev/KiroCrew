@@ -357,6 +357,7 @@ async def _draft_turn(request: web.Request, prompt: str) -> str:
     """
     from uuid import uuid4
 
+    from kiro_crew.dashboard.handlers.usage import turn_usage_row
     from kiro_crew.dashboard.request_priority import owner_start_priority
     from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
     from kiro_crew.session import BACKGROUND_AGENT
@@ -378,14 +379,18 @@ async def _draft_turn(request: web.Request, prompt: str) -> str:
     sid = ""
     try:
         sid = str(getattr(provider, "session_id", "") or "")
-        return await stream_and_collect(
-            provider,
-            prompt,
-            approval_policy=ToolApprovalPolicy.REJECT_ALL,
-            on_chunk=_bound,
-            session_key=key,
-            allow_image=False,
-        )
+        # A helper call Crew composes, not a person's send: billed as every bg: call is.
+        async with turn_usage_row(
+            key, provider, surface="bg:lessons_draft", trigger="system", agent=BACKGROUND_AGENT
+        ):
+            return await stream_and_collect(
+                provider,
+                prompt,
+                approval_policy=ToolApprovalPolicy.REJECT_ALL,
+                on_chunk=_bound,
+                session_key=key,
+                allow_image=False,
+            )
     finally:
         try:
             sessions.release(key)

@@ -195,6 +195,47 @@ class TestIsOurChild:
 # ── 4. _direct_children: /proc and pgrep fallback ──
 
 
+class _FakeProcOs:
+    """The facade ``os`` the Linux walk reads ``/proc`` through, with every call recorded.
+
+    *children_of* answers a ``children`` file's path with its text, or with an
+    exception its ``open`` raises; *listings* is ``listdir``'s side effect.
+    """
+
+    O_RDONLY = os.O_RDONLY
+
+    def __init__(self, children_of, listings):
+        self._children_of = children_of
+        self.listdir = MagicMock(side_effect=listings)
+        self.opened: list[object] = []
+        self.fds: list[int] = []
+        self.closed: list[int] = []
+        self.reads: list[int] = []
+        self._pending: dict[int, list[bytes]] = {}
+
+    def open(self, path, flags):
+        assert flags == os.O_RDONLY
+        answer = self._children_of(Path(path))
+        if isinstance(answer, BaseException):
+            raise answer
+        fd = len(self.fds) + 3
+        self.opened.append(path)
+        self.fds.append(fd)
+        self.reads.append(0)
+        # A tuple is a file the kernel hands back in several reads.
+        chunks = answer if isinstance(answer, tuple) else (answer,)
+        self._pending[fd] = [chunk.encode() for chunk in chunks if chunk]
+        return fd
+
+    def read(self, fd, size):
+        self.reads[self.fds.index(fd)] += 1
+        pending = self._pending[fd]
+        return pending.pop(0) if pending else b""
+
+    def close(self, fd):
+        self.closed.append(fd)
+
+
 class TestDirectChildren:
     @pytest.fixture(autouse=True)
     def _posix(self, _floor_monkeypatch):
@@ -208,41 +249,55 @@ class TestDirectChildren:
         monkeypatch.setattr(rpt, "_CHILDREN_INTERFACE", True)
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path") as mock_path_cls,
+            patch("kiro_crew.acp.client.os", self._proc_with(["200 300 "])),
         ):
             mock_sys.platform = "linux"
-            mock_path = MagicMock()
-            mock_path_cls.return_value = mock_path
-            mock_path.is_dir.return_value = True
-            child_file = MagicMock()
-            child_file.exists.return_value = True
-            child_file.read_text.return_value = "200 300 "
-            tid = MagicMock()
-            tid.__truediv__ = lambda self, x: child_file
-            mock_path.iterdir.return_value = [tid]
             result = _direct_children(100)
         assert result == [200, 300]
 
-    @staticmethod
-    def _proc_with(children_files):
-        """A fake /proc/<pid>/task tree: one task per entry.
+    def test_each_task_file_is_one_open_reads_to_eof_and_one_close(self, monkeypatch):
+        """The walk reads a task file through ``os`` calls, never a file object.
 
-        An entry is the children text, or an exception the task's read raises (a
+        A file object makes more system calls per file, and each one waits to
+        retake the GIL; at about 400 files per walk that cost seconds on a busy
+        gateway. The read runs to end of file: a long list comes a page at a time.
+        """
+        monkeypatch.setattr(rpt, "_CHILDREN_INTERFACE", True)
+        proc = self._proc_with(["200", "", ("300 ", "400")])
+        with (
+            patch("kiro_crew.acp.client.sys") as mock_sys,
+            patch("kiro_crew.acp.client.os", proc),
+        ):
+            mock_sys.platform = "linux"
+            assert _direct_children(100) == [200, 300, 400]
+        assert [Path(p).parts[-3:] for p in proc.opened] == [
+            ("task", tid, "children") for tid in ("0-0", "0-1", "0-2")
+        ]
+        assert proc.reads == [2, 1, 3]
+        assert proc.closed == proc.fds
+
+    @staticmethod
+    def _proc_with(*listings):
+        """A fake /proc/<pid>/task read through the facade's ``os``.
+
+        Each listing is one ``listdir`` answer, in order, or an exception that
+        listing raises; a single listing answers every call. A listing holds one
+        entry per task: its children text, or an exception its ``open`` raises (a
         task that exited mid-scan).
         """
-        mock_path = MagicMock()
-        tids = []
-        for text in children_files:
-            child_file = MagicMock()
-            if isinstance(text, BaseException):
-                child_file.read_text.side_effect = text
-            else:
-                child_file.read_text.return_value = text
-            tid = MagicMock()
-            tid.__truediv__ = lambda self, x, f=child_file: f
-            tids.append(tid)
-        mock_path.iterdir.return_value = tids
-        return mock_path
+        files: dict[str, object] = {}
+        answers: list[object] = []
+        for n, listing in enumerate(listings):
+            if isinstance(listing, BaseException):
+                answers.append(listing)
+                continue
+            tids = [f"{n}-{i}" for i in range(len(listing))]
+            files.update(zip(tids, listing))
+            answers.append(tids)
+        if len(answers) == 1 and not isinstance(answers[0], BaseException):
+            only = answers[0]
+            return _FakeProcOs(lambda path: files[path.parent.name], lambda _path: only)
+        return _FakeProcOs(lambda path: files[path.parent.name], answers)
 
     @staticmethod
     def _spawner(out=b""):
@@ -257,7 +312,7 @@ class TestDirectChildren:
         sub = self._spawner(b"999\n")
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path", return_value=self._proc_with(["", "\n"])),
+            patch("kiro_crew.acp.client.os", self._proc_with(["", "\n"])),
             patch("kiro_crew.acp.client.subprocess_mod", sub),
         ):
             mock_sys.platform = "linux"
@@ -284,24 +339,22 @@ class TestDirectChildren:
         proc = self._proc_with(["200", FileNotFoundError()])
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path", return_value=proc),
+            patch("kiro_crew.acp.client.os", proc),
             patch("kiro_crew.acp.client.subprocess_mod", sub),
         ):
             mock_sys.platform = "linux"
             assert _direct_children(100) == [200]
-        assert proc.iterdir.call_count == 2
+        assert proc.listdir.call_count == 2
         sub.check_output.assert_not_called()
 
     def test_a_pid_exiting_before_the_relist_keeps_the_first_pass(self, monkeypatch):
         """The re-list after a vanished task finds the pid gone: the first pass stands."""
         monkeypatch.setattr(rpt, "_CHILDREN_INTERFACE", True)
         sub = self._spawner(b"999\n")
-        proc = self._proc_with(["200", FileNotFoundError()])
-        first = proc.iterdir.return_value
-        proc.iterdir.side_effect = [first, FileNotFoundError()]
+        proc = self._proc_with(["200", FileNotFoundError()], FileNotFoundError())
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path", return_value=proc),
+            patch("kiro_crew.acp.client.os", proc),
             patch("kiro_crew.acp.client.subprocess_mod", sub),
         ):
             mock_sys.platform = "linux"
@@ -312,31 +365,25 @@ class TestDirectChildren:
         """The re-list sees the parent as a zombie with empty files: the first pass's pid stays."""
         monkeypatch.setattr(rpt, "_CHILDREN_INTERFACE", True)
         sub = self._spawner(b"999\n")
-        proc = self._proc_with(["200", FileNotFoundError()])
-        first = proc.iterdir.return_value
-        second = self._proc_with([""]).iterdir.return_value
-        proc.iterdir.side_effect = [first, second]
+        proc = self._proc_with(["200", FileNotFoundError()], [""])
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path", return_value=proc),
+            patch("kiro_crew.acp.client.os", proc),
             patch("kiro_crew.acp.client.subprocess_mod", sub),
         ):
             mock_sys.platform = "linux"
             assert _direct_children(100) == [200]
-        assert proc.iterdir.call_count == 2
+        assert proc.listdir.call_count == 2
         sub.check_output.assert_not_called()
 
     def test_a_child_read_by_both_passes_appears_once(self, monkeypatch):
         """Children found on the re-list join the first pass's, each pid listed once."""
         monkeypatch.setattr(rpt, "_CHILDREN_INTERFACE", True)
         sub = self._spawner(b"999\n")
-        proc = self._proc_with(["200", FileNotFoundError()])
-        first = proc.iterdir.return_value
-        second = self._proc_with(["200 300"]).iterdir.return_value
-        proc.iterdir.side_effect = [first, second]
+        proc = self._proc_with(["200", FileNotFoundError()], ["200 300"])
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path", return_value=proc),
+            patch("kiro_crew.acp.client.os", proc),
             patch("kiro_crew.acp.client.subprocess_mod", sub),
         ):
             mock_sys.platform = "linux"
@@ -347,11 +394,10 @@ class TestDirectChildren:
         """A pid with no /proc entry has exited: it has no children to ask pgrep about."""
         monkeypatch.setattr(rpt, "_CHILDREN_INTERFACE", True)
         sub = self._spawner(b"777\n")
-        gone = MagicMock()
-        gone.iterdir.side_effect = FileNotFoundError()
+        gone = self._proc_with(FileNotFoundError())
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path", return_value=gone),
+            patch("kiro_crew.acp.client.os", gone),
             patch("kiro_crew.acp.client.subprocess_mod", sub),
         ):
             mock_sys.platform = "linux"
@@ -367,14 +413,14 @@ class TestDirectChildren:
         for i, root in enumerate(roots):
             tree[root] = [10_000 + i * 5 + j for j in range(5)]
 
-        def fake_path(path):
-            pid = int(str(path).split("/")[2])
-            return self._proc_with([" ".join(map(str, tree.get(pid, [])))])
+        def children_of(path):
+            return " ".join(map(str, tree.get(int(path.parts[2]), [])))
 
+        proc = _FakeProcOs(children_of, lambda path: [Path(path).parts[2]])
         sub = self._spawner(b"999\n")
         with (
             patch("kiro_crew.acp.client.sys") as mock_sys,
-            patch("kiro_crew.acp.client.Path", side_effect=fake_path),
+            patch("kiro_crew.acp.client.os", proc),
             patch("kiro_crew.acp.client.subprocess_mod", sub),
         ):
             mock_sys.platform = "linux"
@@ -390,10 +436,14 @@ class TestDirectChildren:
         kernel_os.path.exists.return_value = True
         exists = kernel_os.path.exists
         monkeypatch.setattr(rpt, "_kernel_os", kernel_os)
-        with patch("kiro_crew.acp.client.Path") as walk_path:
+        with (
+            patch("kiro_crew.acp.client.Path") as walk_path,
+            patch("kiro_crew.acp.client.os") as walk_os,
+        ):
             assert rpt._children_interface() is True
             assert rpt._children_interface() is True
         walk_path.assert_not_called()
+        assert walk_os.method_calls == []
         exists.assert_called_once()
         assert exists.call_args[0][0].startswith("/proc/self/task/")
 
@@ -599,6 +649,30 @@ class TestSnapshotProcessTree:
         content = (tmp_path / "kiro_pids.txt").read_text(encoding="utf-8")
         lines = {ln.strip() for ln in content.splitlines() if ln.strip()}
         assert lines == {"200:100:2000", "300:100:3000", "400:100:4000"}
+
+    @pytest.mark.asyncio
+    async def test_a_child_that_exited_before_the_capture_is_not_recorded(self, tmp_path):
+        """No start id means no row: the sweep could not tell its pid's next owner apart."""
+        client = AcpClient.__new__(AcpClient)
+        client._pid = 100
+        client._child_pids = {}
+        start_ids = {200: "2000", 300: None}
+
+        with (
+            patch("kiro_crew.acp.client._get_child_pids", return_value=[200, 300]),
+            patch("kiro_crew.platform_compat.get_process_start_id", side_effect=start_ids.get),
+            patch("kiro_crew.acp.client._read_basename", return_value=b"node"),
+            patch("kiro_crew.session_pid.config_dir", return_value=tmp_path),
+        ):
+            await client._snapshot_process_tree()
+            assert client._child_pids == {200: ("2000", b"node")}
+            assert _book(tmp_path) == {"200:100:2000"}
+
+            # The tree reuses the number: the next snapshot records the new child.
+            start_ids[300] = "3000"
+            await client._snapshot_process_tree()
+
+        assert _book(tmp_path) == {"200:100:2000", "300:100:3000"}
 
     @pytest.mark.asyncio
     async def test_no_descendants_no_tracking(self):

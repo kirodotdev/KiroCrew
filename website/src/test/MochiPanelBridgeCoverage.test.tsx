@@ -1365,6 +1365,16 @@ describe('panelBridge edit-and-resend and file URLs', () => {
     })
   })
 
+  it('adds the row id when the edited message has one', async () => {
+    const bridge = await loadBridge()
+    expect(await bridge.editResend('fixed text', '1712345678', 'mid-1')).toEqual({ ok: true })
+    expect(bodyOf(calls('/edit-resend', 'POST')[0])).toEqual({
+      ts: '1712345678',
+      content: 'fixed text',
+      at_message_id: 'mid-1',
+    })
+  })
+
   it('reports a failed edit so the caller can fall back to a plain send', async () => {
     route('/edit-resend', { reject: true }, 'POST')
     const bridge = await loadBridge()

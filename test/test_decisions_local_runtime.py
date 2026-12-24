@@ -466,6 +466,8 @@ class TestSupervision:
     def test_a_crash_after_running_restarts_it(self, tmp_path, free_port, linux):
         procs = iter([_Proc(dies_after=0.2), _Proc()])
         h = _Harness(tmp_path, proc_factory=lambda: next(procs))
+        told: list[str] = []
+        h.runtime.on_serving_change = lambda: told.append(h.runtime.status()["state"])
         h.runtime.activate(_model(), 41021)
         _wait_for(h.runtime, "running")
         wait_until(
@@ -473,6 +475,9 @@ class TestSupervision:
         )
         assert len(h.spawns) == 2
         _wait_for(h.runtime, "running")
+        # Told when it starts to answer and when it stops, not at the steps between.
+        wait_until(lambda: len(told) >= 3, describe=lambda: f"told={told}")
+        assert told == ["running", "starting", "running"]
         h.runtime.deactivate(wait=True)
 
     def test_a_held_port_is_reported_not_fought_over(self, tmp_path, linux, monkeypatch):

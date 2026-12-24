@@ -322,9 +322,10 @@ def test_a_malformed_or_expired_cookie_is_dropped(raw: Any) -> None:
 
 
 def test_the_snapshot_walker_never_reads_document_cookie() -> None:
-    walker = (Path(supervisor.__file__).parent / "snapshot_walker.js").read_text(encoding="utf-8")
-    assert "document.cookie" not in walker
-    assert "cookieStore" not in walker
+    for name in ("snapshot_walker.js", "snapshot_walker_html.js"):
+        walker = (Path(supervisor.__file__).parent / name).read_text(encoding="utf-8")
+        assert "document.cookie" not in walker
+        assert "cookieStore" not in walker
 
 
 def test_no_helper_the_agent_reaches_can_read_cookies() -> None:

@@ -78,27 +78,28 @@ def engine_route_api_key() -> str:
     """The ``KIRO_API_KEY`` a new chat on Crew's own engine would find set, else ``""``.
 
     Read as a launch reads it (``config.loader.inject_kiro_cli_api_key``): this
-    process's environment, then the data home's ``.env``. ``""`` with no key, off
-    KAS or off the engine bundle route, and when it cannot be worked out. The
-    value is for a caller that sends it to Kiro or digests it; never log it.
-    Blocking; never raises.
+    process's environment, then the data home's ``.env``. ``""`` with no key, when
+    no session here runs on KAS (``crewmate_harness.kas_runs_here``: the main
+    harness or a Bot, whose KAS spawn is handed the same key) or off the engine
+    bundle route, and when it cannot be worked out. The value is for a caller that
+    sends it to Kiro or digests it; never log it. Blocking; never raises.
     """
     try:
+        from kiro_crew.agent_discovery import agents_dir_revision_scope
         from kiro_crew.agent_sdk import kas_bundle
-        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
         from kiro_crew.config.loader import (
             CRED_KIRO_API_KEY,
             KiroCrewConfig,
             inject_kiro_cli_api_key,
         )
+        from kiro_crew.crewmate_harness import kas_runs_here
 
         key = str(inject_kiro_cli_api_key(dict(os.environ)).get(CRED_KIRO_API_KEY) or "").strip()
-        if (
-            key
-            and KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KAS
-            and kas_bundle.kas_route().bundle
-        ):
-            return key
+        if key and kas_bundle.kas_route().bundle:
+            # One walk per folder for all the Bots whose worker spec is read.
+            with agents_dir_revision_scope():
+                if kas_runs_here(KiroCrewConfig.load()):
+                    return key
     except Exception:  # noqa: BLE001 - unknown says nothing about a key
         pass
     return ""

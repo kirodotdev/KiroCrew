@@ -720,10 +720,10 @@ SHIPPED_PINS = [
     {
         "name": "dev-fleet",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-        "commit": "f418e7b740e922d65c5451ec1e99b13429dc05cc",
-        "version": "1.1.9",
-        "treeSha256": "deff5d45c902e74e3afa28ff30496b406b440ee0f2a011d631786e9c6fdee0aa",
-        "archiveSha256": "7178ff3d381759b43e1e350e78d96401a0614a4943b85a73c47a92cc82a4b624",
+        "commit": "2bf15c17c71d670c192434ab7ea0329f194d9cf1",
+        "version": "1.1.10",
+        "treeSha256": "f2e2561c84d230481f9b95ca0d663edf146bc90c750e28206252a5bd671be040",
+        "archiveSha256": "fecf2410cbfa324f1c69de7c6c2782840f15b439207234ee3dfbc3fb87ac7659",
         "minAppSdkLevel": 100,
         "legacyNav": {"route": "/dev-fleet", "icon": "Server"},
         # ``adoption_pin.py freeze dev-fleet``: the copy at the parent of the commit
@@ -769,6 +769,7 @@ SHIPPED_PINS = [
                 ],
                 "pods": [
                     "pinnedCheckouts",
+                    "detachedLifecycle",
                 ],
                 "agentTools": [
                     "pod_up@399f04141cbd6151c9bf95d3c0b22042520eaf5019e641c0e28696edce9967e8",

@@ -271,7 +271,13 @@ def _consolidate_cmd(args) -> None:
     # does. Embeddings are wired like a named store's: no download is started, and
     # the store itself embeds nothing into a vector space another model built.
     vector_memory = VectorMemoryStore(embedding_dim=cfg.memory.embedding_dim, config=cfg)
-    vector_memory.init()
+    try:
+        vector_memory.init()
+    except Exception as exc:
+        from kiro_crew.memory_startup import exit_if_memory_db_damaged
+
+        exit_if_memory_db_damaged(vector_memory._db_path, exc)
+        raise
     vector_memory.embed_fn_factory = make_sync_embed_fn
     if model_file_present() or ollama_backend_selected():
         vector_memory.embed_fn = make_sync_embed_fn()

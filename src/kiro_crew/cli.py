@@ -40,6 +40,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -222,8 +223,11 @@ def _project_dir_file() -> Path:
     return config_dir() / "project_dir"
 
 
-def _ensure_node(proj_dir: str = "") -> bool:
+def _ensure_node(proj_dir: str = "", *, stop: threading.Event | None = None) -> bool:
     """Run ensure-node.sh to guarantee a supported Node. Returns True if node is OK.
+
+    On POSIX a set *stop* ends the script's tree and answers False with no second
+    probe: the gateway start waiting on this thread was cancelled.
 
     Skipped on Windows: ``bash`` there resolves to WSL's launcher
     (``C:\\Windows\\System32\\bash.exe``), which installs nothing and prints a
@@ -244,31 +248,36 @@ def _ensure_node(proj_dir: str = "") -> bool:
             script = candidate
             break
     if not script:
-        return _node_ok()
+        return _node_ok(stop=stop)
     try:
-        result = subprocess.run(
+        # In the caller's process group, so a Ctrl-C or hang-up still reaches the
+        # script; a timeout or a set ``stop`` also ends what it started.
+        result = platform_compat.run_stopping_own_tree_on_timeout(
             ["bash", str(script)],
             timeout=120,
             capture_output=False,
+            stop=stop,
         )
         return result.returncode == 0
     except (subprocess.TimeoutExpired, OSError):
-        return _node_ok()
+        return False if stop is not None and stop.is_set() else _node_ok(stop=stop)
 
 
-def _node_ok() -> bool:
+def _node_ok(*, stop: threading.Event | None = None) -> bool:
     """Check that a node of the supported MAJOR is on PATH.
 
     The answer gates the ensure-node repair at gateway boot and stays major-only,
     so the full floor adds no boot-time install. A node of that major but below
     the full ``MIN_NODE_VERSION`` still passes and logs a warning naming the exact
-    required version and how to update.
+    required version and how to update. A set *stop* ends ``node -v`` as its
+    timeout does.
     """
     node = shutil.which("node")
     if not node:
         return False
     try:
-        node_ver = subprocess.run(
+        # A timeout or a set ``stop`` also ends what a shim started, not only the shim.
+        node_ver = platform_compat.run_stopping_own_tree_on_timeout(
             # The RESOLVED path, not the bare name: ``shutil.which`` can answer a
             # ``node.CMD`` shim on Windows (nvm-windows, volta, corepack), while
             # ``CreateProcess`` extends a bare name with ``.exe`` only and would
@@ -278,6 +287,7 @@ def _node_ok() -> bool:
             # node writes UTF-8 to a pipe on every OS, whatever the locale.
             **UTF8_TEXT,
             timeout=5,
+            stop=stop,
         )
         version = parse_node_version(node_ver.stdout)
         if version is None:
@@ -487,6 +497,11 @@ def main() -> None:
     sandbox_launch_mark.note()
     os.environ.pop("KIROCREW_SANDBOX_ACTIVE", None)
     os.environ.pop("KIROCREW_SANDBOX_LEVEL", None)
+    # This entrypoint is never the app backend that owns the audit client, so a CLI child
+    # of a backend must not claim it (``apps/sel_client.py``, ``_owns_client``): it keeps the
+    # real writer. An id that is no process id makes the claim someone else's; a claim a
+    # backend already made stays. Not imported from there: that module claims on import.
+    os.environ.setdefault("KIROCREW_SEL_CLIENT_PID", "0")
 
     # Validate KIROCREW_PORT early — fail fast before anything else loads.
     # Range as well as type: an in-range check that lives only in the binder
@@ -716,6 +731,21 @@ def main() -> None:
         from kiro_crew.executors import size_path_resolver_for_gateway
 
         size_path_resolver_for_gateway()
+
+    # A gateway restarted from inside an app backend (the Dev Fleet detached restart
+    # passes no environment) inherits that backend's identity. With the per-app secret
+    # set, ``sel()`` returns the backend's route client, so the gateway would post its
+    # own security rows to its own route. Only the gateway command drops them: an app
+    # backend runs other commands through this entry point and keeps its own.
+    if args.command == "gateway":
+        for _backend_var in (
+            "KIROCREW_SPAWNED",
+            "KIROCREW_APP_NAME",
+            "KIROCREW_GATEWAY_ORIGIN",
+            "KIROCREW_PROXY_SECRET",
+            "KIROCREW_SEL_ROUTE",
+        ):
+            os.environ.pop(_backend_var, None)
 
     # The mcp-* stdio servers run one per agent session, so a gateway hosts
     # dozens. If any import reaches numpy, OpenBLAS/OpenMP start one spinning

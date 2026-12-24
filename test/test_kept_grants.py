@@ -26,9 +26,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from conftest import requires_symlinks
-from kiro_crew import atomic_write, kept_grants, kept_yolo
+from kiro_crew import atomic_write, kept_grants, kept_yolo, platform_compat
 from kiro_crew import safety_override as so
-from kiro_crew import safety_override_grant as so_grant
 from kiro_crew.dashboard import token_secret
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until
@@ -431,7 +430,7 @@ class TestYoloIsKept:
         wall, mono = deadline - 1234.0, 5000.0
         clock = SimpleNamespace(time=lambda: wall, monotonic=lambda: mono)
         monkeypatch.setattr(kept_yolo, "time", clock)
-        monkeypatch.setattr(so_grant, "time", clock)
+        monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
         kept = _boot_and_arm()
         assert kept is not None and kept.source == "dashboard"
         override = so.safety_override()
@@ -454,7 +453,7 @@ class TestYoloIsKept:
         _new_process()
         clock = SimpleNamespace(time=lambda: deadline - 1234.0, monotonic=lambda: 5000.0)
         monkeypatch.setattr(kept_yolo, "time", clock)
-        monkeypatch.setattr(so_grant, "time", clock)
+        monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
         state = MagicMock()
         await _notify_restart_dropped_grant(state)
         [note] = state.notify.call_args_list
@@ -535,7 +534,7 @@ class TestYoloIsKept:
         # then see the same instant.
         clock = ManualClock(start=time.time(), monotonic_start=_SHORT_UPTIME)
         clock.install(monkeypatch, kept_yolo)
-        clock.install(monkeypatch, so_grant)
+        monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
         body = _yolo_body(home)
         body["activated_at"] = clock.time() - 50 * 60
         kept_grants.write_record(kept_grants.YOLO_RECORD, "yolo", body)

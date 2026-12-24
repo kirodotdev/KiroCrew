@@ -45,6 +45,10 @@ from kiro_crew.dashboard.app_token_refusal import (  # noqa: F401 -- read by mes
     app_token_refusal,
 )
 from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
+from kiro_crew.dashboard.channel_config_read import (  # noqa: F401
+    load_channel_config,
+    run_channel_read,
+)
 from kiro_crew.dashboard.channel_folders import (  # noqa: F401
     CHANNEL_CONFIG_SECTIONS,
     channel_restart_required,
@@ -885,8 +889,18 @@ async def api_send_message(request: web.Request) -> web.Response:
                     from kiro_crew.dashboard import session_deliver
 
                     delivery = await session_deliver.deliver(
-                        state, slot, wrapped, session_deliver.cron(label), evict_oldest=True
+                        state,
+                        slot,
+                        wrapped,
+                        session_deliver.cron(label, steer=body.get("steer") is True),
+                        evict_oldest=True,
                     )
+                    outcome.steered = delivery == session_deliver.DELIVERED_STEERED
+                    # Dropped, not delivered: no fallback either (the route answers 409).
+                    outcome.steer_dropped = delivery == session_deliver.DROPPED_AUDIENCE_CHANGED
+                    if outcome.steered or outcome.steer_dropped:
+                        # The read refused a steer not attested as this cron.
+                        outcome.steer_caller = caller_session
                     state.push_slots_update()
                     # A full queue with nothing that may give way, or a session
                     # that closed meanwhile, wrote nothing, so the message takes
@@ -894,9 +908,10 @@ async def api_send_message(request: web.Request) -> web.Response:
                     sent_session = delivery not in (
                         session_deliver.QUEUE_FULL,
                         session_deliver.NOT_DELIVERED,
+                        session_deliver.DROPPED_AUDIENCE_CHANGED,
                     )
         # Fall back to normal delivery if no session target or session is gone
-        if not sent_session:
+        if not sent_session and not outcome.steer_dropped:
             await _deliver_send_message_fallback(
                 state,
                 body,

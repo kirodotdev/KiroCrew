@@ -27,6 +27,7 @@ from kiro_crew.dashboard.handlers._shared import (
     enumerate_skill_catalog,
     read_skill_file,
 )
+from kiro_crew.testing.links import make_dir_link
 
 # ── The package-skill detail read goes through the descriptor gate ──
 
@@ -329,16 +330,14 @@ class TestSymlinkedSkillLeafContainment:
 
         skills_root = fake_home / ".kiro" / "crew" / "skills"
         (skills_root / "auto-improvement").mkdir(parents=True)
-        (skills_root / "ai-discover").symlink_to(app_skill, target_is_directory=True)
-        (skills_root / "auto-improvement" / "ai-discover").symlink_to(
-            app_skill, target_is_directory=True
-        )
+        make_dir_link(skills_root / "ai-discover", app_skill)
+        make_dir_link(skills_root / "auto-improvement" / "ai-discover", app_skill)
 
         state = MagicMock(_slots={})
         assert _resolve_skill_root("ai-discover", state) == app_skill
         assert _resolve_skill_root("auto-improvement/ai-discover", state) == app_skill
         # Still the declared skill dirs only, never the rest of the package.
-        (skills_root / "peek-pkg").symlink_to(pkg_root, target_is_directory=True)
+        make_dir_link(skills_root / "peek-pkg", pkg_root)
         assert _resolve_skill_root("peek-pkg", state) is None
 
     def test_a_link_into_an_apps_private_files_is_refused(self, fake_home, monkeypatch):

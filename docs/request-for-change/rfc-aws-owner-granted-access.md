@@ -14,6 +14,16 @@ superseded-by: []
 
 # RFC: Agent AWS access from an owner's grant
 
+> **Note, 2026-12-21.** Who may confirm an account and role is set by a later decision,
+> which replaces this RFC wherever it says that only a person confirms, or that no
+> approval mode answers the first ask: the Trust or YOLO of the session that asks
+> confirms it with no card, for that session alone, and each hand-out it serves is
+> logged with that mode
+> ([decision](../decisions/2026-12-21-trust-or-yolo-confirms-an-aws-account-and-role-for-its-own-session.md)).
+> A person's yes still covers every chat until Kiro Crew restarts. How the code works
+> is in [security](../system-specs/modules/security.md), "AWS hand-out after a person's
+> confirm".
+
 **Status:** partial. Maintainer bolichen97 accepted this document as a whole
 on 2026-11-27, in
 [the sign-off on #43318](https://github.com/kirodotdev/KiroCrew/pull/43318#pullrequestreview-6086476618),

@@ -34,14 +34,28 @@ def backend_settings_env() -> dict[str, str]:
     """The variables to add to a spawned backend's ``minimal_env()``, by name.
 
     A root ``minimal_env()`` already passes (``XDG_CONFIG_HOME``, ``APPDATA``) is sent
-    again, qualified, so it too reaches the backend as this process reads it.
+    again, qualified, so it too reaches the backend as this process reads it. A Windows
+    profile folder (``paths_targets._PROFILE_FOLDER_ENVS``) is sent as the root the gateway's
+    floor holds (``paths_resolver._qualified_env_root``), no ``~`` expanded; where expanding one
+    moves it, the ``~``-expanded root its adapter rows anchor on goes along too
+    (``paths_targets._ADAPTER_SPELLING_ENVS``).
     """
+    from kiro_crew.security import paths_resolver, paths_targets
+
     env = provider_check_settings.provider_check_env()
     for name in _sensitive_root_env_names():
+        value = os.environ.get(name)
+        if name in paths_targets._PROFILE_FOLDER_ENVS:
+            value = paths_resolver._qualified_env_root(name)
+        elif value:
+            value = provider_check_settings.qualify_path(os.path.expanduser(value))
+        if value:
+            env[name] = value
+    for name, spelt in paths_targets._ADAPTER_SPELLING_ENVS.items():
         raw = os.environ.get(name)
-        if not raw:
-            continue
-        env[name] = provider_check_settings.qualify_path(os.path.expanduser(raw))
+        adapter = provider_check_settings.qualify_path(os.path.expanduser(raw)) if raw else None
+        if adapter and os.path.normpath(adapter) != env.get(name):
+            env[spelt] = adapter  # the adapter rows' own root, as main sent it
     return env
 
 

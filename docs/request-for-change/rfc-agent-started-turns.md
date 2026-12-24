@@ -133,9 +133,13 @@ The gap before the agent-started turn begins is already covered on claude: the h
 
 Per decision 3 (recommended: queue), a message sent while the agent-started turn runs takes the existing queued path, because `slot.running` is set. It runs when the agent-started turn ends. A Steer-mode send, the busy send button's default, tries the steer path first and falls back to the queue, because the client refuses steers while an agent-started turn reads. A message whose prompt was already written before the reader saw the first frame is the one case this design does not attribute. So is a user turn that claimed the slot before the frame arrived (§2). In both, that turn reads the agent-started frames as its own. Phase 0 found the adapter does not interleave the two: it queues the prompt behind the running cycle, so the cycle's frames arrive first and end with its origin `usage_update`, and the prompt's own reply follows.
 
+As built since for claude: when only a Workflow's agents work in the turn, the turn ends early for a waiting message a person sent, and the message runs next. The message still queues, and the agents go on (`claude-code-provider.md`, "A message sent while a Workflow's agents work").
+
 ### 7. Cancel and interrupt
 
 Stop on an agent-started turn sends `session/cancel` for the session, as Stop on a user turn does, then runs the normal cancel grace window (`acp-client.md`, "Cancel Grace Window"). Phase 0 found that the adapter honours that cancel: the cycle stops and still ends with its origin `usage_update`, so the turn ends on its normal end condition. If a cancel is ignored, the grace window ends the Kiro Crew turn locally, and frames that arrive afterwards start a new agent-started turn instead of leaking into the next user turn.
+
+As built since for claude: when only a Workflow's agents work in the turn, a Stop ends the Workflow and no closing `usage_update` comes, so the turn ends as `cancelled` once Claude Code reports the Workflow ended (same section).
 
 ### 8. What stays
 

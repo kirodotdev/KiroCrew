@@ -99,17 +99,14 @@ class TestCronListOwnership:
             ("goal-weekly:scout", "switch on the bot's Schedules tab"),
             ("goal-monthly:scout", "switch on the bot's Schedules tab"),
             ("goal-heartbeat:scout", "Heartbeat row on the bot's Schedules tab"),
-            (
-                "dashboard-stale-wake",
-                "Mark out-of-date Dashboard fields and wake bots to update them",
-            ),
+            ("dashboard-stale-wake", "kirocrew cron pause stops it"),
         ],
     )
     def test_list_names_where_a_job_no_schedule_list_shows_is_switched(
         self, capsys, managed_by, where
     ):
-        """The Schedule page leaves these jobs out, so the hint names the switch
-        that controls each one instead of a page that does not list it."""
+        """The Schedule page leaves these jobs out, so the hint names what controls
+        each one instead of a page that does not list it."""
         job = _job()
         job.managed_by = managed_by
         job.project_path = ""
@@ -123,6 +120,37 @@ class TestCronListOwnership:
         assert "owner: none" in out
         assert where in out
         assert "Schedule page" not in out
+
+    def test_a_paused_stale_wake_job_says_how_to_resume_it(self, capsys):
+        """A paused stale-wake job starts no wake, and the hint names the resume."""
+        job = _job()
+        job.managed_by = "dashboard-stale-wake"
+        job.enabled = False
+        with (
+            patch("kiro_crew.cli_commands.CronService") as mock_svc_cls,
+            patch("kiro_crew.cli_commands.sel"),
+        ):
+            mock_svc_cls.return_value.list_jobs.return_value = [job]
+            _cron(argparse.Namespace(cron_action="list"))
+        out = capsys.readouterr().out
+        assert "paused; kirocrew cron resume turns bot wakes back on" in out
+        assert "cron pause stops it" not in out
+
+    def test_an_lts_build_offers_no_resume_for_the_stale_wake_job(self, capsys, monkeypatch):
+        """In LTS a resumed job would wake no one, so the hint says wakes are off."""
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        job = _job()
+        job.managed_by = "dashboard-stale-wake"
+        job.enabled = False
+        with (
+            patch("kiro_crew.cli_commands.CronService") as mock_svc_cls,
+            patch("kiro_crew.cli_commands.sel"),
+        ):
+            mock_svc_cls.return_value.list_jobs.return_value = [job]
+            _cron(argparse.Namespace(cron_action="list"))
+        out = capsys.readouterr().out
+        assert "off in the LTS edition; a pause is kept for other builds" in out
+        assert "cron resume" not in out
 
 
 class TestCronAdopt:

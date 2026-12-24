@@ -115,9 +115,12 @@ async def api_sel_verify(request: web.Request) -> web.Response:
     """GET /api/sel/verify — verify HMAC chain integrity.
 
     ``integrity`` is ``unverifiable`` when the segment dir refused to pin (or
-    was swapped mid-verification): the rotated segments were not checked, and
-    the endpoint must not answer ``ok`` over the live log alone. ``detail``
-    carries the reason and is empty when verifiable.
+    was swapped mid-verification), so the rotated segments were not checked,
+    or when a segment a later rotation record names is missing, unreadable,
+    out of order or shorter than when it was closed, a listed segment does not
+    open or an I/O error stops the check; the endpoint must not answer ``ok``
+    over any of them. ``detail`` carries the reason and is empty when
+    verifiable.
     """
     denied = await require_owner_for_dashboard_caller(request, "sel.verify")
     if denied is not None:

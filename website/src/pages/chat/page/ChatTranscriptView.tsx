@@ -18,7 +18,8 @@ import TranscriptScrollShell from '../TranscriptScrollShell'
 import TurnNavigationMinimap from '../TurnNavigationMinimap'
 import WelcomeView from '../../../components/WelcomeView'
 import { useMarkTranscriptShown } from '../../../hooks/useAckCronNotesInView'
-import { ChatProjectDirCtx } from '../../../components/markdown/contexts'
+import { ChatProjectDirCtx, ChatRunsHereCtx } from '../../../components/markdown/contexts'
+import { useChatRunsHere } from '../../../components/sessionEnvironmentHooks'
 import CrewModeWelcome from '../../../components/CrewModeWelcome'
 import SessionPulseSurveyCard from '../../../components/SessionPulseSurveyCard'
 import WhereYouLeftOffRow from '../WhereYouLeftOffRow'
@@ -27,6 +28,8 @@ import { preparingCaption } from '../../../components/chat/preparingCaption'
 import PreparingReplyBubble from '../../../components/chat/PreparingReplyBubble'
 import type { ChatConfig } from '../ChatSettings'
 import TurnBlock from '../TurnBlock'
+import { RowLiveCards } from '../ComputerUseLiveCard'
+import type { TurnLive } from '../turnLiveCards'
 import type { ThinkingTipRowValue } from '../ThinkingTip'
 import { lazyRetry } from '../../../components/lazyRetry'
 import { i18nT } from '../../../i18n/t'
@@ -113,6 +116,8 @@ interface ChatTranscriptViewProps {
   liveFoot?: ReactNode
   toggleAct: () => void
   renderedDisplayItems: DisplayItem[]
+  /** What a turn draws beyond its rows (`useTurnLive`). */
+  turnLive: (item: DisplayItem) => TurnLive | undefined
   stableMsgKey: (m: ChatMessage) => string
   virtualKey: (it: DisplayItem, i: number) => string
   handleLoadEarlier: () => void
@@ -136,13 +141,14 @@ interface ChatTranscriptViewProps {
 export default function ChatTranscriptView({
   embedded, popout, steerOnly = false, activeSlot, appToolCallIds, titleInTopbar, workerBreadcrumb = false, activityOpen, completedTurnCount, cursorIsForActiveSlot, kiroCrewVersion, loadingOlder, olderFailed, setTurnDisclosureFor, slotHasMore,
   slotLoading, slotRunning, slotState, environmentStart, slotStopping, slotSwitchTarget, turnDisclosure, turnRowMayBeLive, setInput, isWelcomeState, crewModeOn, openTaskBoard, chatConfig, scrollerRef, bindScroller, handleSurveyLayoutChange,
-  onScrollPin, pinned, decideRow, currentSlot, projectDir = null, regenerating, sendUnconfirmed, dockH, lastRole, streamTick, footerActivityKey, footerSentHere = false, footerToolsReturned = false, tipTurnId, liveFoot, toggleAct, renderedDisplayItems, stableMsgKey, virtualKey, handleLoadEarlier,
+  onScrollPin, pinned, decideRow, currentSlot, projectDir = null, regenerating, sendUnconfirmed, dockH, lastRole, streamTick, footerActivityKey, footerSentHere = false, footerToolsReturned = false, tipTurnId, liveFoot, toggleAct, renderedDisplayItems, turnLive, stableMsgKey, virtualKey, handleLoadEarlier,
   barSpinner, virt, visibleDisplayItems, chatNav, navigateToTurn, turnStepAnnouncement, announcement, renderFarmItem, renderMessage, renderTurnItem,
 }: ChatTranscriptViewProps) {
   // This pane shows the chat's transcript once it has loaded rows; a bell note
   // for a cron run is read against that (#23564). Not while the restore gate
   // hides the rows behind the skeleton: loaded is not yet visible.
   // The scroller is what the on-screen backstop probes.
+  const chatRunsHere = useChatRunsHere(currentSlot)
   useMarkTranscriptShown(activeSlot, !slotLoading && !virt.restoreGate && !isWelcomeState && renderedDisplayItems.length > 0, () => scrollerRef.current)
   // Exploratory tips beside "Thinking…" (ThinkingTip.tsx): the dashboard chat
   // on a desktop or a phone. Embedded and popped-out chats, crew worker chats
@@ -169,6 +175,7 @@ export default function ChatTranscriptView({
   return (
     <RunInTerminalOriginSlot.Provider value={activeSlot}>
     <ChatProjectDirCtx.Provider value={projectDir}>
+    <ChatRunsHereCtx.Provider value={chatRunsHere}>
       {isWelcomeState ? (
         <motion.div
           key="welcome-hero"
@@ -339,12 +346,15 @@ export default function ChatTranscriptView({
           // A hidden invisible-only assistant row grouped as a loose
           // single (short quiet-cycle batches never wrap into a turn)
           // draws nothing in renderMessage; skip its measured py-1
-          // wrapper too, or each quiet cycle leaves an empty spacer row.
-          if (item.kind === 'single' && isHiddenInvisibleAssistantRow(item.msg)) return null
+          // wrapper too, or each quiet cycle leaves an empty spacer row. One that a
+          // sub-agent was started from keeps its row, with no padding, for that card.
+          const live = turnLive(item)
+          const hiddenReply = item.kind === 'single' && isHiddenInvisibleAssistantRow(item.msg)
+          if (hiddenReply && !live?.runs.length) return null
           // `data-image-turn` on both wrappers below: the image viewer pages a
           // turn's markdown images and file cards as one set (dispatchLightbox).
           if (item.kind === 'turn') {
-            return <div key={vi.key} ref={virt.measureRef(vi.index)} data-display-index={displayIdx} data-image-turn=""><TurnBlock turn={item} renderItem={renderTurnItem} collapseAll={chatConfig.collapseAllSteps} appToolCallIds={appToolCallIds} disclosure={turnDisclosure[vi.key]} disclosureKey={vi.key} onDisclosureChange={setTurnDisclosureFor} mayBeLive={turnRowMayBeLive} browserLiveSessionKey={activeSlot ?? undefined} /></div>
+            return <div key={vi.key} ref={virt.measureRef(vi.index)} data-display-index={displayIdx} data-image-turn=""><TurnBlock turn={item} renderItem={renderTurnItem} collapseAll={chatConfig.collapseAllSteps} appToolCallIds={appToolCallIds} disclosure={turnDisclosure[vi.key]} disclosureKey={vi.key} onDisclosureChange={setTurnDisclosureFor} mayBeLive={turnRowMayBeLive} browserLiveSessionKey={activeSlot ?? undefined} live={turnLive(item)} /></div>
           }
           // This row's bubble is the one the pinned banner is standing in for
           // (identity rule below): hide the row and mark it for index.css. The
@@ -363,7 +373,7 @@ export default function ChatTranscriptView({
           const pinnedStandin = !!(pinned && pinned.idx !== PROMPT_ABOVE_IDX && (pinned.ts != null
             ? (item.kind === 'single' && item.msg.ts === pinned.ts)
             : pinned.idx === displayIdx))
-          return <div key={vi.key} ref={virt.measureRef(vi.index)} data-display-index={displayIdx} data-image-turn="" className={`px-4 mx-auto w-full py-1 empty:hidden`} data-pinned-standin={pinnedStandin ? (pinned?.stripUncovered ? (pinned?.markCovered ? 'strip' : 'folding') : '') : undefined} style={{
+          return <div key={vi.key} ref={virt.measureRef(vi.index)} data-display-index={displayIdx} data-image-turn="" className={`px-4 mx-auto w-full ${hiddenReply ? '' : 'py-1'} empty:hidden`} data-pinned-standin={pinnedStandin ? (pinned?.stripUncovered ? (pinned?.markCovered ? 'strip' : 'folding') : '') : undefined} style={{
             maxWidth: 'var(--mc-content-width, 900px)',
             // The pinned banner is styled as this row's own bubble and sits
             // at the exact position and width the bubble had when its top
@@ -409,7 +419,7 @@ export default function ChatTranscriptView({
             onViewActivity={toggleAct}
             activityOpen={activityOpen}
           >{item.msgs.map((m, j) => <div key={msgIdentityKey(m, stableMsgKey)}>{renderMessage(item.startIdx + j, m)}</div>)}</CollapsibleToolGroup>)
-        })() : renderMessage(item.idx, item.msg)}</div>
+        })() : renderMessage(item.idx, item.msg)}{live && <div className="-mx-4"><RowLiveCards sessionKey={activeSlot} live={live} /></div>}</div>
         })}
               
       </TranscriptScrollShell>
@@ -428,6 +438,7 @@ export default function ChatTranscriptView({
           ready -- looked like different events. A spinner also says only
           "wait", where a skeleton previews the shape that is coming. */}
       {(slotLoading || virt.restoreGate) && <ChatTranscriptSkeleton />}
+    </ChatRunsHereCtx.Provider>
     </ChatProjectDirCtx.Provider>
     </RunInTerminalOriginSlot.Provider>
   )

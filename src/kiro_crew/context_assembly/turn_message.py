@@ -226,8 +226,9 @@ def build_message(
     admit it. The default ``False`` matches the applier's: a cron, a wake,
     a sub-agent, a peer send or a slot-less channel turn is not offered it.
     ``True``, or a *slack_sender* that is not a trusted bot's post, also keeps the
-    turn's request as the one the lessons re-sent after a compaction rank by
-    (``store_admission.lesson_query``). A trusted bot's post is not one a person sent.
+    turn's request as the one a later turn that matches no skill ranks its preferences
+    and lessons by (``store_admission.lesson_query``). A trusted bot's post is not one a
+    person sent.
 
     Pass *tab_notices*, a list the turn owns, from a channel turn's engine that
     settles it through ``turn_bracket.rollback_skill_bodies``: the sub-agent notices
@@ -275,6 +276,8 @@ def build_message(
     # (set in the resume branch below): what that conversation acknowledged then is
     # adopted, so unchanged member essentials and send-once lines are not re-sent.
     _held_resume = False
+    # Whether it may lack a steering file that nothing loads now.
+    _resend_steering = False
     from kiro_crew.agent_sdk import context_provider_of
     from kiro_crew.essential_delivery import (
         PROJECT_SLOT,
@@ -282,6 +285,7 @@ def build_message(
         RUNTIME_SLOT,
         EssentialDelivery,
     )
+    from kiro_crew.steering_plan import stamped_paths
 
     # Before any blocking step: a build its cancelled turn left running on the
     # worker must not read after the session's next turn has.
@@ -289,6 +293,10 @@ def build_message(
     execution_context, desk_member, member, memory_store, blocks_reads = _member.resolve_turn_owner(
         execution_context, session_key, member, memory_store, blocks_reads
     )
+    from kiro_crew.mate_worker import is_own_worker_execution, is_told_of_own_library
+
+    _own_library = is_told_of_own_library(execution_context)
+    _own_worker = is_own_worker_execution(execution_context)
 
     def _soul_voice() -> bool:
         # Read only where the reply-style frame is built: a Bot whose own Soul sets
@@ -339,6 +347,10 @@ def build_message(
     # Whether this session's harness loads the project's memory files: the steering
     # load then leaves out an AGENTS.md they import. No provider, no evidence.
     loads_project_memory = False
+    # The user's own memory files it loaded; a provider with no such record has none.
+    user_memory_loaded: frozenset[str] = getattr(
+        context_provider, "user_memory_loaded", frozenset()
+    )
     if context_provider is not None:
         member_dispatch_mounted = context_provider.member_dispatch_mounted
         loads_project_memory = bool(context_provider.loads_project_memory)
@@ -477,6 +489,9 @@ def build_message(
             dispatch_mounted=member_dispatch_mounted,
             briefing_out=_briefing,
             loads_project_memory=loads_project_memory,
+            own_library=_own_library,
+            own_worker=_own_worker,
+            user_memory_loaded=user_memory_loaded,
         )
     if _essentials and not is_new_session:
         parts.append(_essentials)
@@ -511,6 +526,28 @@ def build_message(
                 if _dashboard_notice:
                     parts.append(_dashboard_notice + "\n\n")
 
+    # What a resume's re-send, a re-send after a compaction and the per-message read rank
+    # preferences and lessons by, and what the session start ranks by on a turn that
+    # matches no skill. A turn that matches skills ranks by its span (or a transform
+    # hook's output); one that matches none (a runner continuation, a sub-agent report, a
+    # queued entry the runner wrote such as an MCP resource wake) by the last request a
+    # person sent on a dashboard slot or from a Slack door, or by nothing when none is
+    # kept. A turn no person sent that matches skills (a loop's wake, a trusted bot's
+    # Slack post) ranks by its own text and keeps nothing. Only a new conversation starts
+    # the record again: a resume or a replayed history continues the one it had. An
+    # incognito turn keeps no record.
+    _hook_modified = hook_result.action == ctx.HOOK_MODIFY
+    _lesson_query = _store_admission.lesson_query(
+        self,
+        None if blocks_reads else session_key,
+        hook_result.text if _hook_modified else text[user_text_range[0] : user_text_range[1]],
+        # What session start ranks by: an `@prompt` turn's empty span keeps the prompt body.
+        request=hook_result.text if _hook_modified else _turn.recall_query(text, user_text_range),
+        matches_skills=skill_trigger_text != "",
+        person_sent=directive_user_origin or (slack_sender is not None and not from_trusted_bot),
+        fresh=is_new_session and not resumed and not compressed_history,
+    )
+
     # A slim resume of a transcript compacted since its last re-injection: the
     # restored history lost the session start, so the post-compaction parts below
     # bring it back, as they do on a warm turn.
@@ -542,6 +579,14 @@ def build_message(
             and context_provider is not None
             and getattr(context_provider, "reports_compaction", False) is True
         )
+        # A resumed Claude Code is a new process, which reads the user's own memory files
+        # again. A file the history went without because the last one loaded it, and this
+        # one does not, is in neither place: the steering is re-sent. So it is when the
+        # record is gone (a gateway restart), once.
+        if _held_resume and delivery is not None and ctx.is_claude_code(provider_type):
+            delivery.name_conversation(session_key, getattr(context_provider, "session_id", ""))
+            delivery.resume_loading(stamped_paths(user_memory_loaded))
+            _resend_steering = delivery.steering_owed and not minimal_context
         if slim_resume and session_key:
             # A resume runs on a backend spawned from the spec as it is now, and
             # switching Computer Use rebuilds that spec and resets every session.
@@ -601,9 +646,12 @@ def build_message(
         ):
             parts.append(_session_head.agent_prompt_block(block_prompt))
         # Recall ranks the user's own span, never the context a dispatcher put in
-        # front of it. Before any hook rewrite: the dashboard starts this same
-        # query's embed and memory reads ahead of the build, before hooks run.
-        _recall_query = _turn.recall_query(text, user_text_range)
+        # front of it, and a turn that matches no skill ranks by ``_lesson_query``.
+        # The span ranks before any hook rewrite: the dashboard starts its embed and
+        # memory reads ahead of the build, before hooks run.
+        _recall_query = (
+            _turn.recall_query(text, user_text_range) if skill_trigger_text != "" else _lesson_query
+        )
         with ctx._prompt_build_embedding_deadline(bool(text), query=_recall_query):
             session_ctx = self.build_session_context(
                 session_key,
@@ -636,6 +684,7 @@ def build_message(
                 served_model=served_model,
                 native_documents=native_documents,
                 loads_project_memory=loads_project_memory,
+                user_memory_loaded=user_memory_loaded,
             )
         if session_ctx:
             # Scrub forgeable boundary markers from the UNTRUSTED content in
@@ -690,6 +739,8 @@ def build_message(
                         include_briefing=not blocks_reads,
                         desk_withheld=ctx._desk_withheld(execution_context, desk_member),
                         dispatch_mounted=member_dispatch_mounted,
+                        own_library=_own_library,
+                        own_worker=_own_worker,
                     )
                     if _member_section:
                         _resume_member = (
@@ -711,11 +762,17 @@ def build_message(
                     "them) is not repeated, except what this message carries "
                     "again. The critical rules and date/identity follow"
                     + (
-                        "; the owner's preferences, standing lessons and steering "
-                        "are still in the stored history, and still apply.]\n"
-                        if _held_resume
-                        else ", and the owner's preferences, standing lessons and steering, "
-                        "when there are any, are re-sent after them.]\n"
+                        "; the owner's preferences and standing lessons are still in the "
+                        "stored history, and still apply, and the steering is re-sent "
+                        "after them.]\n"
+                        if _resend_steering
+                        else (
+                            "; the owner's preferences, standing lessons and steering "
+                            "are still in the stored history, and still apply.]\n"
+                            if _held_resume
+                            else ", and the owner's preferences, standing lessons and steering, "
+                            "when there are any, are re-sent after them.]\n"
+                        )
                     )
                     + _resume_rules
                     + session_ctx
@@ -756,11 +813,7 @@ def build_message(
                             memory_store=memory_store,
                             model_window=model_window,
                             essentials=_essentials,
-                            query_text=(
-                                hook_result.text
-                                if hook_result.action == ctx.HOOK_MODIFY
-                                else text[user_text_range[0] : user_text_range[1]]
-                            ),
+                            query_text=_lesson_query,
                             held=_resume_rules
                             + session_ctx
                             + _resume_member
@@ -895,6 +948,26 @@ def build_message(
         if _lang:
             parts.append(_lang)
 
+    # A resume's re-sent steering, on each turn until one lands with it. No harness loads
+    # the folder's own documents, so the history has those.
+    if delivery is not None and not (is_new_session or needs_reinjection or minimal_context):
+        _resend_steering = delivery.steering_owed
+    if _resend_steering:
+        parts.extend(
+            _turn.steering_parts(
+                agent=agent,
+                project=project,
+                context_groups=context_groups,
+                model_window=model_window,
+                steering_dirs=(),
+                essentials=_essentials,
+                provider_type=provider_type,
+                context_provider=context_provider,
+                native_launch_sources=native_launch_sources,
+                steering_off=steering_off,
+            )
+        )
+
     # A full session start re-sends none of the session-start parts below, yet a
     # context rebuild (a context-cap trim) starts one under the same session key,
     # so the set it pinned goes here. A brand-new session has none.
@@ -928,25 +1001,6 @@ def build_message(
         blocks_reads=blocks_reads,
         minimal_context=minimal_context,
         context_groups=store_groups,
-    )
-
-    # A re-send after a compaction ranks by the turn's span (or a transform hook's
-    # output) on a turn that matches skills, and on one that matches none (a runner
-    # continuation) by the last request a person sent on a dashboard slot or from a
-    # Slack door. A wake, a trusted bot's Slack post or another producer's turn ranks by
-    # its own text and keeps nothing. Only a new conversation starts the record again: a
-    # resume or a replayed history continues the one it had. An incognito turn keeps no
-    # record.
-    _hook_modified = hook_result.action == ctx.HOOK_MODIFY
-    _lesson_query = _store_admission.lesson_query(
-        self,
-        None if blocks_reads else session_key,
-        hook_result.text if _hook_modified else text[user_text_range[0] : user_text_range[1]],
-        # What session start ranks by: an `@prompt` turn's empty span keeps the prompt body.
-        request=hook_result.text if _hook_modified else _turn.recall_query(text, user_text_range),
-        matches_skills=skill_trigger_text != "",
-        person_sent=directive_user_origin or (slack_sender is not None and not from_trusted_bot),
-        fresh=is_new_session and not resumed and not compressed_history,
     )
 
     # Post-compaction re-injection: the skills index was lost when the
@@ -1030,6 +1084,8 @@ def build_message(
                 include_briefing=not blocks_reads,
                 desk_withheld=ctx._desk_withheld(execution_context, desk_member),
                 dispatch_mounted=member_dispatch_mounted,
+                own_library=_own_library,
+                own_worker=_own_worker,
             )
             if _member_section:
                 parts.append(ctx._neutralize_structural_markers(_member_section))
@@ -1215,24 +1271,18 @@ def build_message(
     # block's budget left out; a slim resume still gets none.
     # For every agent, like the session-start lessons block, and never for a
     # temporary session.
-    # Matched against the user's own text (the ``user_text_range`` slice,
-    # or a transform hook's output), never the context a dispatcher
-    # prefixed to the turn: every pick is recorded as shown, so a match on
-    # a prefixed notice would withhold the lesson from the later turn the
-    # user actually types about it.
+    # Matched against ``_lesson_query``, never the context a dispatcher
+    # prefixed to the turn or the words of a turn that matches no skill:
+    # every pick is recorded as shown, so a match on those would withhold the
+    # lesson from the later turn the user actually types about it.
     if (
         _member_turn.lifecycle is not ctx.MemberLifecycle.SLIM_RESUME
         and not minimal_context
         and not blocks_reads
         and session_key
     ):
-        user_turn_text = (
-            hook_result.text
-            if hook_result.action == ctx.HOOK_MODIFY
-            else text[user_text_range[0] : user_text_range[1]]
-        )
         turn_lessons = self._turn_lessons_block(
-            user_turn_text,
+            _lesson_query,
             session_key,
             workspace=workspace,
             memory_store=memory_store,
@@ -1440,6 +1490,13 @@ def build_message(
         # in, so a held resume of that session takes them over instead of
         # re-sending what its restored history holds.
         delivery.name_conversation(session_key, getattr(context_provider, "session_id", ""))
+        if (
+            ctx.is_claude_code(provider_type)
+            and not minimal_context
+            and (needs_reinjection or _resend_steering or (is_new_session and not _held_resume))
+        ):
+            # This message carries the steering but for what Claude Code loads.
+            delivery.note_left_out(stamped_paths(user_memory_loaded), _folded_prefix)
         if _held_resume:
             delivery.adopt_retained(context_provider.context_incarnation)
     if delivery is not None and _essentials and context_provider is not None:

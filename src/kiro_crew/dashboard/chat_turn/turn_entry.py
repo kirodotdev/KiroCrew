@@ -17,12 +17,13 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
 from kiro_crew.dashboard.background_tasks import (
     bot_wake_session,
     creator_vouches,
+    end_outside_mark,
     is_kas_wake_slot,
-    wake_follows_chat_mode,
+    wake_withholds_grants,
 )
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
 from kiro_crew.dashboard.chat_utils import RecoveryProvenance, has_recovery_provenance
-from kiro_crew.dashboard.deny_override import note_turn_opener
+from kiro_crew.dashboard.deny_override import note_turn_opener, opener_is_outside
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
         _keep_background_open_at_release,
         _native_flush_cut_short,
         _native_subagent_close_all,
+        _open_native_output,
         _retain_terminal_native,
     )
     from kiro_crew.dashboard.chat_turn.queue_cycle import _send_chat_done
@@ -259,6 +261,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # once. Set on the turn object here, before any call reaches the seam that
     # writes it, so every reader sees one value.
     turn._turn_usage_persisted = False
+    # True once this turn's billing is in the slot's total (``_note_turn_billed``). Apart
+    # from the row's flag, which stays False when the row could not be written.
+    turn._turn_usage_noted = False
     # True once this turn's reply row has been given its footer, by whichever
     # path: the completed turn's attach, or the abnormal-end seam, which stamps a
     # reply exactly once (a turn whose completion claimed the usage row and was
@@ -389,25 +394,31 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
             Stats().inc_message_admitted()
         # The owner mark comes from THIS turn's own call (`_directive_owner_origin`,
         # passed by a dashboard handler or the queue drain), never from the slot: a
-        # dispatch that declares nothing (`openai_compat`, the spec-builder
-        # runtime, a loop wake, a cron) starts from False, a dispatch that never
-        # started took its mark with it, and whatever the previous turn left in
-        # `_turn_owner_sent` is overwritten here. Adopted only for a turn the
-        # person sent.
+        # dispatch that declares nothing (the spec-builder runtime, a loop wake, a
+        # cron) starts from False, a dispatch that never started took its mark
+        # with it, and whatever the previous turn left in `_turn_owner_sent` is
+        # overwritten here. Adopted only for a turn the person sent.
         slot._turn_owner_sent = turn._directive_owner_origin is True and slot._turn_user_sent
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
+        slot._turn_job_wake = bool(_kas_wake_turn)
+        if turn._card_origin or _crew_log_actor == "app":
+            # A job this turn starts runs work a card, an untrusted sender or an app asked for.
+            slot._wake_card_wrote = True
+        elif not (_kas_wake_turn or _synthetic_recovery_turn):
+            # A recovery goes on with the work of the turn before it, an outside one's too.
+            end_outside_mark(state, slot, turn.message)
         note_turn_opener(
             slot,
             _crew_log_actor,
             slot._turn_owner_sent,
             background=_kas_wake_turn,
             creator_sent=creator_vouches(state, slot, turn._live_sender_key),
+            outside_text=opener_is_outside(turn),
         )
-        if _kas_wake_turn and not wake_follows_chat_mode(slot):
-            # A job's wake follows the chat's mode only where its approvals do (never
-            # in a Bot's chat), so no deny-rule override is answered by YOLO or Trust.
+        if _kas_wake_turn and wake_withholds_grants(slot):
+            # A job's wake follows the chat's mode where it takes the chat's grants.
             slot._turn_mode_opener = False
         # The assistant rows this turn writes say the agent started it
         # (`_segment_row_meta`); every outermost turn sets it, so no turn inherits it.
@@ -451,6 +462,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # it raises (``decisions.running_turn_initiator``).
         slot._turn_row = _current_replay_message
         _record_withheld_person_authority(turn, _current_replay_message)
+        from kiro_crew.dashboard import outside_text
+
+        outside_text.note_row(turn, _current_replay_message)
 
     # One recovery owner may act only on turns carrying host-minted provenance.
     # Queue drain copies the queue entry's tag onto the persisted current row.
@@ -806,6 +820,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         _is_refusal_retry_turn=_is_refusal_retry_turn,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _synthetic_payload=_synthetic_payload,
+        _replay=_replay,
     )
     # tool_call_id -> DISPLAY TITLE (LLM-authored prose for shell tools; used
     # only for PostToolUse hook name-matching — NOT trustworthy for security).
@@ -873,6 +888,14 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     turn._tcid_first_source = _tcid_first_source
     _tcid_collapsed: set[str] = set()
     turn._tcid_collapsed = _tcid_collapsed
+    # What the engine said of each call, redacted (``chat_tool_data``), and the calls whose
+    # row does not hold the latest of it yet.
+    turn._tool_data = {}
+    turn._tool_data_unsaved = set()
+    # The digest of the long parts each call's last frame sent: a repeat is not read again.
+    turn._tool_data_sent = {}
+    # By digest of the form an id is shown in, the first id shown so ("" once two are).
+    turn._tool_data_ids = {}
     # Identified failed calls only: bounded by the turn's first-source map.
     _failed_write_calls: set[str] = set()
     turn._failed_write_calls = _failed_write_calls
@@ -1008,10 +1031,13 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # native card id -> accumulated activity feed (tool calls + outputs). The
     # published frontend replaces a card's live `streaming` text with `result`
     # on done, so we persist the feed here and send it as the done `result`.
-    _native_card_output: dict[str, list[str]] = {}
+    # It starts with what the cards an earlier turn left open have shown.
+    _native_card_output: dict[str, list[str]] = _open_native_output(slot)
     turn._native_card_output = _native_card_output
     slot._native_subagent_output = _native_card_output
-    _native_card_output_len: dict[str, int] = {}
+    _native_card_output_len: dict[str, int] = {
+        card: sum(map(len, out)) for card, out in _native_card_output.items()
+    }
     turn._native_card_output_len = _native_card_output_len
     needs_session_reset = False
     turn.needs_session_reset = needs_session_reset
@@ -1290,7 +1316,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
         )
     finally:
         slot._native_subagent_tracker = _retain_terminal_native(_native_tracker)
-        slot._native_subagent_output = {}
+        slot._native_subagent_output = _open_native_output(slot)
     slot._batch_rejected = False
     slot._batch_rejected_cause = ""
     # A top-level turn ends its retry cycle unless a retry still waits to continue it
@@ -1366,8 +1392,9 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
 async def _turn_flush_file_changes(turn: _ChatTurn) -> asyncio.CancelledError | None:
     """Surface the turn's file changes on every exit, cancel and error included.
 
-    The one phase of the ``finally`` before ``_turn_release_session`` that
-    suspends: the after-content reads run off the loop. A cancellation landing
+    One of the two phases of the ``finally`` before ``_turn_release_session`` that
+    suspend (``_close_event_stream`` is the other): the after-content reads run off the
+    loop. A cancellation landing
     on this await comes back up only after the attach, and is HELD and
     returned rather than let through -- raised here it would pass every
     ``except Exception`` in the turn's finally, skip the session permit release

@@ -137,6 +137,8 @@ from kiro_crew.config.sections import (
     shared_user_ids,
 )
 from kiro_crew.config.service_sections import (
+    CRON_MAX_WORKERS_MAX,
+    CRON_MAX_WORKERS_MIN,
     CronConfig,
     CronHistoryConfig,
     HeartbeatConfig,
@@ -146,6 +148,7 @@ from kiro_crew.config.service_sections import (
     TaskRunnerConfig,
     WatchdogConfig,
     WorkLedgerConfig,
+    normalize_low_battery_pct,
     normalize_on_battery,
 )
 from kiro_crew.effort import is_valid_effort
@@ -219,7 +222,12 @@ def _build_messaging_config(messaging_data: dict) -> MessagingConfig:
 
 def _build_cron_config(cron_data: dict) -> CronConfig:
     section = SectionReader(CronConfig, cron_data)
-    return CronConfig(sign_in_notice=section.read("sign_in_notice", _safe_bool))
+    return CronConfig(
+        sign_in_notice=section.read("sign_in_notice", _safe_bool),
+        max_workers=section.read(
+            "max_workers", _safe_int, CRON_MAX_WORKERS_MIN, CRON_MAX_WORKERS_MAX
+        ),
+    )
 
 
 def _build_cron_history_config(cron_history_data: dict) -> CronHistoryConfig:
@@ -256,7 +264,10 @@ def _build_monitoring_config(data: dict, prefer_structured_arming: bool) -> Moni
 
 def _build_power_config(power_data: dict) -> PowerConfig:
     section = SectionReader(PowerConfig, power_data)
-    return PowerConfig(on_battery=normalize_on_battery(section.get("on_battery")))
+    return PowerConfig(
+        on_battery=normalize_on_battery(section.get("on_battery")),
+        low_battery_pct=normalize_low_battery_pct(section.get("low_battery_pct")),
+    )
 
 
 def _build_watchdog_config(watchdog_data: dict) -> WatchdogConfig:

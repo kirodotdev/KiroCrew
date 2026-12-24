@@ -135,6 +135,19 @@ class TestCronPreviewError:
         assert "Error" in out
         assert "ValueError" in out
 
+    def test_a_muted_that_is_not_a_bool_fails_the_preview_as_it_fails_a_run(
+        self, tmp_path: Path, capsys
+    ):
+        p = _write_script(
+            tmp_path, "s.py",
+            "def run(ctx): ctx.open_session('Quiet', muted='true')\n")
+        with _patch_resolve(tmp_path):
+            with pytest.raises(SystemExit):
+                _cron_preview(_make_args(f"{p}:run"))
+        out = capsys.readouterr().out
+        assert "TypeError" in out, out
+        assert "[open_session suppressed]" not in out, out
+
 
 class TestCronPreviewEndsTheProcess:
     """A script that ends the process previews as the failed run a scheduled run makes of it.
@@ -524,7 +537,12 @@ class TestCronPreviewNestedSandboxNote:
 
     def test_a_real_nested_seatbelt_refusal_ends_the_preview_with_the_note(self, tmp_path: Path):
         """macOS only: preview runs inside a sandbox it did not build, so the kernel refuses
-        the server's own sandbox, and the swallowed refusal still gets its note."""
+        the server's own sandbox, and the swallowed refusal still gets its note.
+
+        The child starts with the backend already cached as ``sandbox-exec``, as in a process
+        whose probe passed before it was confined, or on a macOS whose probe passes inside a
+        sandbox. Without that, the probe itself refuses inside the outer sandbox and raises
+        the typed error before the server starts, so the path under test is never reached."""
         _require_live_sandbox_exec()
         # Not ``s.py``: a ``-B`` child, not this process, imports it, so no bytecode
         # lands where the autouse fixture looks.
@@ -533,6 +551,8 @@ class TestCronPreviewNestedSandboxNote:
             "import argparse, sys\n"
             "from unittest.mock import patch\n"
             "from kiro_crew.cli_commands import _cron_preview\n"
+            "import kiro_crew.sandbox_wrap as sandbox_wrap\n"
+            "sandbox_wrap._backend = 'sandbox-exec'\n"
             "script = sys.argv[1]\n"
             "srv = ([sys.executable, '-c', 'pass'], {})\n"
             "args = argparse.Namespace(script=script + ':run', message='m', env=[])\n"

@@ -61,7 +61,11 @@ _CATALOG_READ_BATCH = 64
 # (skill_live_loaders). The fence is otherwise per loader: another loader, in
 # this process or another one, that already HOLDS a list keeps serving it until
 # this deadline, and only a loader that reads the stored snapshot afterwards sees
-# the drop.
+# the drop. Loaders of the same roots in one process share the re-walk: one that
+# reaches this deadline, owing no failed drop, reuses a walk of those roots that is
+# still running, or that published its rows and started less than this long ago,
+# with no invalidation or index epoch change between that start and the claim, and
+# serves it until this long after that walk started (skill_runtime.shared_walk).
 #
 # The value is sized against the walk it amortizes, not picked for tidiness: a walk
 # of a real skills tree (645 files across 21 roots on a dev desktop, incl.
@@ -120,12 +124,15 @@ _PROJECT_SKILL_MAX_DEPTH = 64
 #: The package directory the built-in skills ship in, as the RECORD names it.
 _BUILTIN_SKILLS_PART = "builtin_skills"
 
+# The official theme packs, in the package too (``dashboard.theme_validate``)
+_OFFICIAL_THEMES_PART = "official_themes"
+
 # Bundled fallback — inside the kiro_crew package
 _BUILTIN_SKILLS_DIR = Path(__file__).parent / _BUILTIN_SKILLS_PART
 
 #: The installed ``kiro_crew`` package tree: a trusted provider root for skill
 #: symlinks, and the only tree whose hardlinked ``SKILL.md``, packaged built-in
-#: skill files and built-in app ``.json`` files can be admitted (see
+#: skill files, built-in app ``.json`` files and official theme files can be admitted (see
 #: :func:`_installed_package_bytes_match`, :func:`_recorded_bytes_match` and
 #: :func:`_installed_builtin_app_file_match`). A module binding so a test can stand
 #: up a fake site dir.
@@ -232,9 +239,10 @@ def _read_package_record(
 ) -> tuple[tuple[int, int, int], dict[str, tuple[str, str]]] | None:
     """*record*'s identity and the digests it lists that can admit a hardlink, or ``None``.
 
-    Three kinds of row are kept: every ``SKILL.md`` in the package, every file
+    Four kinds of row are kept: every ``SKILL.md`` in the package, every file
     under ``<package>/builtin_skills/`` (the packaged built-in skill trees the
-    skill sync fingerprints), and every ``.json`` file inside a built-in app's own
+    skill sync fingerprints), every file under ``<package>/official_themes/``, and
+    every ``.json`` file inside a built-in app's own
     directory (``<package>/apps/builtins/<app>/...``), which is where a shipped app
     keeps its ``app.json`` and agent specs. A RECORD that does not list the package's own
     ``__init__.py`` vouches for nothing, so it answers no digests. ``None`` means
@@ -250,12 +258,13 @@ def _read_package_record(
     owned = f"{package}/__init__.py"
     skill_row = f"/{_SKILL_FILE}"
     builtin_prefix = "/".join((package, *_BUILTIN_APPS_PARTS)) + "/"
-    builtin_skills_prefix = f"{package}/{_BUILTIN_SKILLS_PART}/"
+    package_trees = (_BUILTIN_SKILLS_PART, _OFFICIAL_THEMES_PART)
+    tree_prefixes = tuple(f"{package}/{part}/" for part in package_trees)
     owns = False
     digests: dict[str, tuple[str, str]] = {}
     try:
         with open(record, encoding="utf-8", newline="") as fh:
-            # A substring test first: only four kinds of row matter, and running
+            # A substring test first: only five kinds of row matter, and running
             # every one of a few thousand rows through the CSV parser is what
             # made this the slow part.
             wanted = (
@@ -263,7 +272,7 @@ def _read_package_record(
                 for line in fh
                 if line.startswith(owned)
                 or skill_row in line
-                or line.startswith(builtin_skills_prefix)
+                or line.startswith(tree_prefixes)
                 or (line.startswith(builtin_prefix) and ".json," in line)
             )
             for row in csv.reader(wanted):
@@ -277,7 +286,7 @@ def _read_package_record(
                     len(row) < 2
                     or not (
                         parts[-1:] == (_SKILL_FILE,)
-                        or parts[1:2] == (_BUILTIN_SKILLS_PART,)
+                        or parts[1:2] in {(part,) for part in package_trees}
                         or _is_builtin_app_json(parts[1:])
                     )
                     or parts[:1] != (package,)
@@ -299,7 +308,7 @@ def _recorded_skill_digests() -> dict[str, frozenset[tuple[str, str]]]:
     """The installed package's recorded admission digests, re-read on reinstall.
 
     Keyed by absolute path: every ``SKILL.md``, every packaged built-in skill
-    file and every built-in app ``.json`` the RECORD lists
+    file, every official theme file and every built-in app ``.json`` the RECORD lists
     (:func:`_read_package_record`). Cached per process under
     the site dir's stamp and every candidate RECORD's,
     so the steady state costs a few ``stat`` calls and a reinstall, a dist-info

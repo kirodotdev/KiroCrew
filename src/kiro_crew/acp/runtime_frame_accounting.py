@@ -79,7 +79,8 @@ _DROP_KEY_PLACEHOLDER = "?"
 #: no session reads (``classify_notification`` skips them on a registered
 #: session). Those that name the session arrive before it is registered, and those
 #: that name none arrive while a fresh runtime has no session yet (measured on
-#: kiro-cli 3.5.0, and ``_kiro/sandbox/status`` on 3.7.1 and 3.8.1). The reader
+#: kiro-cli 3.5.0, ``_kiro/sandbox/status`` on 3.7.1 and 3.8.1, and
+#: ``_kiro/progressive_context/items_changed`` on KAS 0.66.179). The reader
 #: drops them uncounted: counting them measured session starts and buried real
 #: routing loss in ``method_class=other``. The reader still hands
 #: ``_kiro/governance/state`` and ``_kiro/sandbox/status`` to
@@ -89,6 +90,7 @@ KAS_UNREAD_SESSION_START_NOTICES = frozenset(
         "_kiro/governance/state",
         "_kiro/memory/syncStatus",
         "_kiro/powers/items_changed",
+        "_kiro/progressive_context/items_changed",
         "_kiro/sandbox/status",
         "_kiro/sessions/changed",
         "_kiro/steering/documents_changed",
@@ -255,9 +257,9 @@ def unrouted_child_frames(self: AcpRuntime) -> int:
     owner of a lost frame is not always known, so every session on the runtime
     reads the same count.
 
-    A turn replayed for a ``session/load`` that asked for its replay
-    (``require_replay``, the KAS resume) is not counted: the load drops its own
-    replay by design (``_note_dropped_frame``).
+    A turn replayed for a ``session/load`` still in flight (the KAS resume, the
+    MCP re-injection reload) is not counted: the load drops its own replay by
+    design (``_note_dropped_frame``).
     """
     return self._unrouted_child_frames
 
@@ -454,11 +456,9 @@ def _note_dropped_frame(
     that keeps a wrong-typed value from raising in the shared reader.
 
     *replay* marks a turn the engine replayed for a ``session/load`` of this
-    session that asked for its replay and is still in flight
-    (``_load_replay_frames``, kept only with ``require_replay``). The load
-    drops its own replay by design, so the frame is counted
-    ``method_class=replay``, apart from the hang signature, and is no frame
-    lost on its way to a session.
+    session that is still in flight (``_load_replay_frames``). The load drops
+    its own replay by design, so the frame is counted ``method_class=replay``,
+    apart from the hang signature, and is no frame lost on its way to a session.
     """
     key = (_drop_key_part(session_id), _drop_key_part(method))
     # Hang-resilience series: classify the drop by method so dashboards

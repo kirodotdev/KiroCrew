@@ -20,8 +20,10 @@ from mcp.server.mcpserver.exceptions import ToolError
 from kirocrew_channel_bot_messaging.common import (
     APP_PREFIX,
     HISTORY_MAX,
+    HOME_PREFIX,
     KINDS,
     LISTEN_MODES,
+    MAX_NAME,
     MAX_ORIGIN,
     MAX_SENDER_NAME,
     MAX_TITLE,
@@ -29,6 +31,8 @@ from kirocrew_channel_bot_messaging.common import (
     Check,
     Writer,
     checked_text,
+    home_id,
+    is_home,
     valid_app,
     valid_id,
 )
@@ -62,6 +66,8 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
             "members": members,
             "listen": {b: store.listen_mode(c["id"], b) for b in bots},
         }
+        if c.get("home_of"):
+            row["names"] = store.member_names(c["id"])
         if person:
             row["unread"] = store.unread(person, c["id"])
         return row
@@ -114,6 +120,8 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
     ) -> dict[str, Any]:
         label = actor(w.caller(ctx, AUDIENCE_UI), app)
         valid_id(conversation, "conversation")
+        if is_home(conversation):
+            raise ToolError(f"a channel id cannot start with {HOME_PREFIX!r}")
         roster: dict[str, str] = {}
         for m in members or []:
             member, kind = str(m.get("member", "")), str(m.get("kind", "bot"))
@@ -152,6 +160,60 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
 
     @mcp.tool(
         meta=ui,
+        description="Crew API only: open Bot bot's home channel (home-<bot>), made on first "
+        "use unless create is false, and add each of people ([{member, name}]) not in it "
+        "yet, in one write. An open with create puts the Bot back when it left (a Bot "
+        "deleted and made again under its slug).",
+    )
+    async def open_home(
+        ctx: Context, bot: str, people: list[dict[str, str]] | None = None, create: bool = True
+    ) -> dict[str, Any]:
+        label = w.caller(ctx, AUDIENCE_UI)
+        conversation = home_id(bot)
+        joining: dict[str, str] = {}
+        for p in people or []:
+            member = valid_id(str(p.get("member", "")), "member")
+            if member != bot:
+                joining.setdefault(member, str(p.get("name") or "")[:MAX_NAME])
+        events: list[tuple[str, str, dict[str, Any]]] = []
+
+        def check() -> None:
+            # Decided inside the write, so two tabs opening one home channel make it once.
+            events.clear()
+            made = store.channel(conversation)
+            if made is not None and made["home_of"] != bot:
+                raise StoreError(f"{conversation} is not {bot}'s home channel")
+            if made is None and not create:
+                raise StoreError(f"no channel {conversation}")
+            if made is None:
+                events.append(
+                    ("channel.created", label, {"title": "", "private": True, "home_of": bot})
+                )
+            if create and (made is None or store.member_kind(conversation, bot) != "bot"):
+                events.append(("member.added", label, {"member": bot, "kind": "bot"}))
+            for member, name in joining.items():
+                if made is None or store.member_kind(conversation, member) != "person":
+                    data = {"member": member, "kind": "person"}
+                    if name:
+                        data["name"] = name
+                    # A person joins themselves: the gateway admitted them, nobody added them.
+                    events.append(("member.added", member, data))
+
+        try:
+            store.append_all(conversation, events, check)
+        except StoreError as exc:
+            raise ToolError(str(exc)) from None
+        if events:
+            w.wake()
+        made = store.channel(conversation)
+        person = next(iter(joining), "")
+        return {
+            "conversation": conversation,
+            "channel": channel_row(made, person) if made is not None else None,
+        }
+
+    @mcp.tool(
+        meta=ui,
         description="Crew API only: add a bot or a person to a channel; with app, by that "
         "app in its own channel, a member of allowed only.",
     )
@@ -173,8 +235,13 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
 
         def check() -> None:
             scoped()
-            if store.channel(conversation) is None:
+            found = store.channel(conversation)
+            if found is None:
                 raise StoreError(f"no channel {conversation}")
+            if found["home_of"]:
+                raise StoreError(
+                    f"{conversation} is a Bot's home channel: open_home adds its people"
+                )
             have = store.member_kind(conversation, member)
             if have == kind:
                 raise _AlreadyIn
@@ -308,6 +375,9 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
 
         def check() -> None:
             scoped()
+            # By the stored ``home_of``: a channel that only carries the prefix is ordinary.
+            if store.home_of(conversation):
+                raise StoreError(f"{conversation} is a Bot's home channel: its Bot hears all of it")
             member()
 
         w.append(conversation, "listen.set", label, {"bot": bot, "mode": mode}, check)

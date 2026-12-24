@@ -1001,6 +1001,14 @@ def chunk_utf8_bytes(
             # whole overshoots the budget by a couple of bytes; dropping it
             # would lose content and looping would never terminate.
             piece = remaining[0]
+        else:
+            # Back off to a grapheme boundary so a mark, flag half or ZWJ tail does
+            # not open the next chunk; a cluster wider than the budget keeps the cut.
+            back = len(piece)
+            while back > 0 and joins_previous(remaining, back):
+                back -= 1
+            if back > 0:
+                piece = piece[:back]
         chunks.append(piece)
         remaining = remaining[len(piece) :]
     return chunks

@@ -49,12 +49,6 @@ describe('resolveLegacyHighlightId', () => {
     expect(resolveLegacyHighlightId('developer.kas-sub-agents')).toBe('developer.kiro-agent-sub-agents')
   })
 
-  it('maps both Dashboard stale-field preview ids to the one merged switch', () => {
-    const merged = 'developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them'
-    expect(resolveLegacyHighlightId('developer.mark-out-of-date-dashboard-fields')).toBe(merged)
-    expect(resolveLegacyHighlightId('developer.wake-bots-to-update-out-of-date-fields')).toBe(merged)
-  })
-
   it('passes current ids through unchanged', () => {
     expect(resolveLegacyHighlightId('chat.quick-send')).toBe('chat.quick-send')
     expect(resolveLegacyHighlightId('display.zoom-level')).toBe('display.zoom-level')
@@ -95,7 +89,6 @@ describe('resolveLegacyHighlightId', () => {
       'developer.remote-instance-sessions', 'developer.remote-crew-sessions',
       'about.auto-update-on-restart', 'about.update-notifications',
       'notifications.show-a-banner-for-new-notifications',
-      'developer.mark-out-of-date-dashboard-fields', 'developer.wake-bots-to-update-out-of-date-fields',
     ]) {
       const target = resolveLegacyHighlightId(legacy)
       expect(ids.has(target), `${legacy} -> ${target} missing from registry`).toBe(true)

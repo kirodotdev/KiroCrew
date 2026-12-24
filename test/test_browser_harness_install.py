@@ -40,6 +40,16 @@ def _no_pip_index_settings(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(sdk_extras, "_configured_index_env", lambda *a, **k: {})
 
 
+@pytest.fixture(autouse=True)
+def _fresh_metadata_lookup() -> None:
+    """Drop importlib.metadata's per-path lookup cache before each test builds its site.
+
+    The cache is keyed on the path and its mtime, and a passed test's tmp dir is
+    deleted, so the next parameter can get the same path and read its dist-info.
+    """
+    importlib.invalidate_caches()
+
+
 #: The distributions the gateway's interpreter must carry for its own copy to be used.
 _HARNESS_FAMILY = ("browser-harness", "cdp-use", "fetch-use")
 

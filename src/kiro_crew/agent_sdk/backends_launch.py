@@ -158,6 +158,17 @@ class SelfServedLaunch:
     A row whose ``install_command`` is ``npm i -g`` needs no entry for npm's own
     folder: :attr:`installs_with_npm_global` covers every such row.
 
+    ``npm_bin_entries`` are the files, relative to ``node_modules``, that the harness's
+    npm package names as its bin (or that its bin starts), preferred first. On Windows
+    a ``.cmd`` shim npm wrote for one of them is started as that file instead
+    (``acp.launch.self_served_command``), so the shim's ``cmd.exe`` does not run between
+    Crew and the harness.
+
+    ``ships_native`` says the harness's own release is a native executable that runs
+    without Node, so ``kirocrew doctor`` need not ask for one. Left ``False`` for a
+    harness that runs on Node, or one never measured: a launcher's file format cannot
+    tell, as a version manager's native shim (Volta's, mise's) can start a Node script.
+
     Frozen because the table is module state every spawn reads: a mutation from one
     session would follow every session after it.
     """
@@ -170,6 +181,8 @@ class SelfServedLaunch:
     protocol_version: int
     missing_hint: str
     install_dirs: tuple[str, ...] = ()
+    npm_bin_entries: tuple[str, ...] = ()
+    ships_native: bool = False
 
     @property
     def spawn_label(self) -> str:
@@ -221,16 +234,16 @@ STRANDS_PYTHON_CRT_REQUIREMENT = "botocore[crt]"
 STRANDS_NODE_FLOOR = (22, 12, 0)
 
 #: The goose release Crew's goose contract was recorded on: the goose capture README
-#: (``test/fixtures/acp_frames/goose/README.md``) names 1.62.0 for every capture,
+#: (``test/fixtures/acp_frames/goose/README.md``) names 1.63.0 for every capture,
 #: ``handshake-live.jsonl`` reports it, and ``agent_sdk/backends.py`` declares the
-#: VERIFIED RANGE 1.62.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
+#: VERIFIED RANGE 1.63.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
 #: Lower bound inclusive, upper exclusive. ``test_real_adapter_fixture_pins.py`` holds
 #: every goose capture to the lane pin. The goose install hint below pins it, and the
 #: tested-range notice (``acp/client_turn_control.py``) names that command.
-GOOSE_TESTED_VERSION = "1.62.0"
-GOOSE_TESTED_RANGE = ((1, 62, 0), (1, 63, 0))
+GOOSE_TESTED_VERSION = "1.63.0"
+GOOSE_TESTED_RANGE = ((1, 63, 0), (1, 64, 0))
 
-#: The pi-acp release the Real Adapter Contract lane pins (spawning pi 1.8.0), which the
+#: The pi-acp release the Real Adapter Contract lane pins (spawning pi 1.10.0), which the
 #: live pi captures report. It is 0.0.x, where each patch can break, so the range is that
 #: release. Here, so the pi install command (``acp/harness/pi.py``) and the tested-range
 #: notice read it without an import cycle.
@@ -242,7 +255,7 @@ PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))
 #: it. codex-acp numbers its releases by semver, so the tested range is its major. Here,
 #: so the not-found message (``acp/client_spawn_env.py``) reads the install command
 #: below without importing the turn-control module, which sits above it.
-CODEX_ACP_TESTED_VERSION = "2.13.0"
+CODEX_ACP_TESTED_VERSION = "2.15.0"
 CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
 
 #: Harness id -> the fixed facts of LAUNCHING it, for the harnesses whose own binary
@@ -282,6 +295,9 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         missing_hint="No adapter package is needed: this harness serves ACP itself.",
         # The folder OpenCode's own installer (opencode.ai/install) uses.
         install_dirs=("{home}/.opencode/bin",),
+        # 1.16 on ships the native binary as its bin; earlier 1.x a Node script.
+        npm_bin_entries=("opencode-ai/bin/opencode.exe", "opencode-ai/bin/opencode"),
+        ships_native=True,
     ),
     ACP_BACKEND_GOOSE: SelfServedLaunch(
         label="goose",
@@ -296,6 +312,7 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         ),
         protocol_version=1,
         missing_hint="No adapter package is needed: this harness serves ACP itself.",
+        ships_native=True,
     ),
     ACP_BACKEND_DEEPSEEK: SelfServedLaunch(
         label="DeepSeek Harness",
@@ -333,6 +350,12 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         install_command=f"npm i -g @github/copilot@{COPILOT_VERIFIED_VERSION}",
         protocol_version=1,
         missing_hint="No adapter package is needed: this harness serves ACP itself.",
+        # The bin is a Node loader that starts the native binary of the platform
+        # package; that binary first, so no node is needed where it is installed.
+        npm_bin_entries=(
+            "@github/copilot/node_modules/@github/copilot-win32-x64/copilot.exe",
+            "@github/copilot/npm-loader.js",
+        ),
     ),
     # ``--acp-server`` is the CLI's own ACP mode; the project it runs (``--agent``)
     # and the MCP file (``--mcp-config``) are per-launch values the Strands adapter

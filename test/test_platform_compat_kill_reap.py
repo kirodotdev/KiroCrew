@@ -175,20 +175,61 @@ class TestKillProcessTreeSurvivors:
         monkeypatch.setattr(pc, "close_process_handle", closed.append)
         return closed
 
-    @pytest.mark.parametrize(("rc", "raised"), [(0, None), (128, ProcessLookupError)])
-    def test_the_tree_is_drained_from_the_root_held_across_taskkill(self, monkeypatch, rc, raised):
-        """Exit 0, and exit 128 (a root that already exited), both drain from the held root."""
+    @pytest.mark.parametrize(
+        ("rc", "exit_time", "raised"),
+        [(0, None, None), (128, None, None), (128, 200, ProcessLookupError)],
+        ids=["ended", "member-not-ended-root-ended", "root-already-gone"],
+    )
+    def test_the_tree_is_drained_from_the_root_held_across_taskkill(
+        self, monkeypatch, rc, exit_time, raised
+    ):
+        """Exit 0 and exit 128 both drain from the held root. With /T, 128 can name another
+        member while the root itself was ended: a root that ran as taskkill started
+        and that the drain confirmed gone is a stop. A root that had already exited keeps
+        ``ProcessLookupError``."""
         drained: list[dict[int, int]] = []
         closed = self._fake_windows_root(
             monkeypatch, rc, lambda state, **_kw: drained.append(dict(state.handles)) or True
         )
-        if raised is None:
-            assert pc.kill_process_tree(4242, pc.SIGKILL) is True
-        else:
-            with pytest.raises(raised):
-                pc.kill_process_tree(4242, pc.SIGKILL)
+        monkeypatch.setattr(
+            pc, "_windows_process_handle_identity", lambda _h: (4242, 100, exit_time)
+        )
+        # The outcome as a value, so a wrong one fails the assertion, not the call.
+        try:
+            outcome: object = pc.kill_process_tree(4242, pc.SIGKILL)
+        except OSError as exc:
+            outcome = type(exc)
+        assert outcome is (True if raised is None else raised)
         assert drained == [{4242: 7}]
         assert closed == [7]
+
+    @pytest.mark.parametrize("root_running", [False, True], ids=["member_left", "root_left"])
+    def test_exit_128_with_a_tree_the_drain_cannot_confirm_still_raises(
+        self, monkeypatch, root_running
+    ):
+        """Exit 128 is a stop only once the drain confirms the tree gone: a root
+        still running, or a member the drain could not confirm, still raises."""
+
+        def drain(state, **_kw):
+            state.handles[5151] = 9
+            raise pc.WindowsTreeDrainPending(root_pid=4242, pending=1)
+
+        self._fake_windows_root(monkeypatch, 128, drain)
+        active = {7, 9} if root_running else {9}
+        monkeypatch.setattr(pc, "process_handle_active", lambda handle: handle in active)
+        with pytest.raises(OSError, match="unconfirmed") as excinfo:
+            pc.kill_process_tree(4242, pc.SIGKILL)
+        assert type(excinfo.value) is (TimeoutError if root_running else OSError)
+
+    def test_exit_128_without_a_held_root_still_raises_process_lookup(self, monkeypatch):
+        """No handle opened before taskkill: nothing proves the root ran, so 128 keeps
+        ``ProcessLookupError`` and no drain runs."""
+        drained: list[object] = []
+        self._fake_windows_root(monkeypatch, 128, lambda state, **_kw: drained.append(state))
+        monkeypatch.setattr(pc, "_open_process_termination_handle", lambda pid, **_kw: None)
+        with pytest.raises(ProcessLookupError):
+            pc.kill_process_tree(4242, pc.SIGKILL)
+        assert drained == []
 
     @pytest.mark.parametrize("root_running", [False, True], ids=["root_gone", "root_running"])
     def test_a_survivor_is_named_once_the_drain_gives_up(self, monkeypatch, root_running):

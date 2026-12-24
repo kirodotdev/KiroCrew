@@ -193,7 +193,13 @@ def _tool_catalog() -> list[dict[str, Any]]:
                     "channel": {
                         "type": "string",
                         "description": "Slack channel ID to post results to (e.g. 'C0AP3QR7Z4M'). "
-                        "If omitted, posts in the originating thread/DM.",
+                        "If omitted, a job scheduled from Slack posts in the originating "
+                        "thread/DM, and an agent job scheduled from another chat channel "
+                        "posts in that conversation. A job scheduled from a dashboard chat "
+                        "(not a Bot's) posts nothing in that chat but a script's Done/Report "
+                        "message: an agent job's results go to the dashboard bell and, by "
+                        "default, its own chat tab, a command's output to the bell. An agent "
+                        "run can still write in that chat with send_message(session='origin').",
                     },
                     "thread_ts": {
                         "type": "string",
@@ -266,9 +272,11 @@ def _tool_catalog() -> list[dict[str, Any]]:
                         "type": "boolean",
                         "description": "Whether this cron reuses one agent session across "
                         "runs (True, default) or opens a fresh session per run (False). "
+                        "Either way the session is the job's own, not the chat that "
+                        "scheduled it. "
                         "Set False for polling/scanner jobs with no conversational state — "
                         "avoids unbounded context growth. Set True (or omit) for "
-                        "conversational reminders that should remember prior runs.",
+                        "jobs that should remember their own prior runs.",
                     },
                     "new_chat_per_run": {
                         "type": "boolean",

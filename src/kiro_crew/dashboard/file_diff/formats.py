@@ -18,6 +18,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+# The sniff reads at most the first 8 KiB, stops at the first start tag and builds no tree.
+# Parameter entities are off and its handler refuses an external entity and any entity
+# whose value names another, so a reference expands one level to a literal value, never
+# recursively. Measured on the densest 8 KiB head tried (an entity of about 4 KB referenced
+# about 1,350 times in the root's attributes): about 5.5 MB, in about 15 ms.
+from xml.parsers import expat  # nosemgrep: python.lang.security.use-defused-xml.use-defused-xml
+
+from kiro_crew.dashboard.file_diff import safe_open
 from kiro_crew.dashboard.file_diff.formats_archive import write_listing
 from kiro_crew.dashboard.file_diff.formats_docs import write_extracted, write_notebook, write_sheet
 from kiro_crew.dashboard.file_diff.formats_stream import (
@@ -199,81 +207,58 @@ def _zip_kind(name: str, head: bytes) -> Kind:
     return "archive"
 
 
-def _skip_quoted(text: bytes, pos: int) -> int:
-    """The offset after the quoted string that opens at *pos*, or the end of *text*."""
-    end = text.find(text[pos : pos + 1], pos + 1)
-    return len(text) if end < 0 else end + 1
+class _RootSeen(Exception):
+    """Raised by the parser's first start-element callback to stop at the root."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.name = name
 
 
-def _doctype_end(text: bytes, pos: int) -> int:
-    """The offset after the doctype whose body starts at *pos*, in one forward pass.
-
-    A quoted string and the bracketed internal subset are skipped whole, and inside the
-    subset a quoted string (an entity value may hold ``]`` or ``>``) and a comment too,
-    so only an unquoted ``]`` ends the subset and an unbracketed ``>`` ends the doctype.
-    """
-    size = len(text)
-    while pos < size:
-        char = text[pos : pos + 1]
-        if char == b">":
-            return pos + 1
-        if char in (b'"', b"'"):
-            pos = _skip_quoted(text, pos)
-        elif char == b"[":
-            pos += 1
-            while pos < size and text[pos : pos + 1] != b"]":
-                if text[pos : pos + 1] in (b'"', b"'"):
-                    pos = _skip_quoted(text, pos)
-                elif text.startswith(b"<!--", pos):
-                    end = text.find(b"-->", pos + 4)
-                    pos = size if end < 0 else end + 3
-                elif text.startswith(b"<?", pos):  # a processing instruction may hold ``]``
-                    end = text.find(b"?>", pos + 2)
-                    pos = size if end < 0 else end + 2
-                else:
-                    pos += 1
-            pos += 1
-        else:
-            pos += 1
-    return size
-
-
-def _svg_root_at(text: bytes) -> int:
-    """The offset of the root element of the XML prolog in *text*, or -1 when it is cut off.
-
-    One pass: a declaration or processing instruction, a comment and a doctype (with
-    its quoted strings and bracketed subset) each end at their first terminator, so no
-    token is scanned twice and a head of many comments costs one step per byte.
-    """
-    pos, size = 0, len(text)
-    while pos < size:
-        if text[pos : pos + 1].isspace():
-            pos += 1
-        elif text.startswith(b"<?", pos):
-            end = text.find(b"?>", pos + 2)
-            pos = size if end < 0 else end + 2
-        elif text.startswith(b"<!--", pos):
-            end = text.find(b"-->", pos + 4)
-            pos = size if end < 0 else end + 3
-        elif text.startswith(b"<!doctype", pos):
-            pos = _doctype_end(text, pos + 9)
-        else:
-            return pos
-    return -1
+def _names_svg(token: bytes) -> bool:
+    """Whether *token*, a start tag, names ``svg`` and says where the name ends."""
+    after = token[4:5]
+    return token[:4].lower() == b"<svg" and (after in (b">", b"/") or after.isspace())
 
 
 def _is_svg(head: bytes) -> bool:
     """Whether *head* opens an SVG document: its root element is ``svg``.
 
-    Only an XML declaration, processing instructions, comments and a doctype may come
-    before it, so an XHTML page with an inline ``<svg>`` is not one.
+    Only an XML declaration, processing instructions, comments and a doctype (with
+    its internal subset) may come before the root, so an XHTML page with an inline
+    ``<svg>`` is not one. An XML parser reads the prolog and stops at the root's
+    name; it never fetches an external entity, and every parser error (an unknown
+    declared encoding, a malformed doctype) reads as "not an SVG". A head that cuts
+    the root's own start tag still names the root: the parser reports that tag as
+    the unclosed token, where the name is read. A UTF-16 head holds NUL bytes, so
+    :func:`detect_kind` classes it ``binary`` before it gets here.
     """
-    start = head.lstrip(b"\xef\xbb\xbf \t\r\n")[:1024].lower()
-    root = _svg_root_at(start)
-    if root < 0 or not start.startswith(b"<svg", root):
+    data = head.lstrip(b"\xef\xbb\xbf \t\r\n")
+    parser = expat.ParserCreate()
+    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+
+    def start(name: str, _attrs: object) -> None:
+        raise _RootSeen(name)
+
+    def entity(_name: str, _is_param: int, value: str | None, *_rest: object) -> None:
+        # Only a plain internal entity: an external one, or one whose value names
+        # another entity (the only way to expand far past the head), is refused.
+        if value is None or "&" in value or "%" in value:
+            raise ValueError("entity refused")
+
+    parser.StartElementHandler = start
+    parser.EntityDeclHandler = entity
+    try:
+        parser.Parse(data, True)
+    except _RootSeen as root:
+        return root.name.lower() == "svg"
+    except expat.ExpatError as exc:
+        if exc.code != expat.errors.codes[expat.errors.XML_ERROR_UNCLOSED_TOKEN]:
+            return False
+        return _names_svg(data[parser.ErrorByteIndex :])
+    except Exception:  # an encoding the parser cannot read, or any other refusal
         return False
-    after = start[root + 4 : root + 5]
-    return after in (b">", b"/") or after.isspace()
+    return False
 
 
 def detect_kind(path: str, head: bytes) -> Kind:
@@ -345,12 +330,15 @@ def normalize_to_file(
     deadline: float,
     cell_redactor: Callable[[str], str] | None = None,
     checksum_key: bytes | None = None,
+    max_bytes: int | None = None,
 ) -> NormalizeResult:
     """Write *src* as *view* text to *dst*. ``media`` writes nothing and succeeds.
 
     *cell_redactor* masks a workbook cell's text or an archive member's name
     before it is escaped (see :class:`formats_stream.Sink`); *checksum_key*
     keys the checksums that audience sees (``fingerprint.diff_key``).
+    *max_bytes* bounds the bytes written to *dst*: a write that would pass it
+    is refused before it lands and the result is ``too_large``.
 
     ``text`` and ``hex`` work for every kind, so the engine can always fall back
     to one of them. On a failure *dst* may hold a partial result; the caller
@@ -362,12 +350,12 @@ def normalize_to_file(
         # The two views that copy the source's text keep its bytes; every other
         # view writes text of its own.
         keep_bytes = view == "text" or (view == "cells" and kind == "csv")
-        with open_sink_file(dst, keep_bytes=keep_bytes) as out:
+        with open_sink_file(dst, keep_bytes=keep_bytes, limit=max_bytes) as out:
             sink = Sink(out, deadline, redact=cell_redactor, checksum_key=checksum_key)
             _run(kind, view, src, sink, deadline)
     except NormalizeStop as stop:
         return NormalizeResult(ok=False, reason=stop.reason)
-    except MemoryError:
+    except (MemoryError, safe_open.WriteCapExceeded):
         return NormalizeResult(ok=False, reason="too_large")
     except Exception:
         logger.warning("file diff: cannot normalize a %s side as %s", kind, view, exc_info=True)

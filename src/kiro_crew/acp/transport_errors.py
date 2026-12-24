@@ -143,7 +143,7 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_HOST_AUTH_CALLBACK,
     ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
 )
-from kiro_crew.acp.usage_limit_window import kiro_window_limit as _kiro_window_limit
+from kiro_crew.acp.usage_limit_window import is_kiro_limit as _is_kiro_limit
 from kiro_crew.acp.user_rate_limit_errors import (
     USER_RATE_LIMIT_TEXT,
     is_user_rate_limit,
@@ -161,9 +161,7 @@ from kiro_crew.sandbox import (
     sandbox_init_remediation,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-
-if TYPE_CHECKING:
-    from kiro_crew.usage_limit_contract import UsageWindow
+from kiro_crew.usage_limit_pause import request_usage_refresh
 
 # Logged under the ACP client's name: these are the client's diagnostics, and operator
 # log filters and level settings key on that name.
@@ -231,9 +229,9 @@ class AcpError(Exception):
         # "resets ..." clause at raise time. ``None`` when the frame names no clause
         # :func:`kiro_crew.limit_reset.parse_limit_reset` reads.
         self.usage_limit_reset_at: float | None = None
-        # Which Kiro window that limit is (``acp/usage_limit_window.py``); ``None``
-        # unless the ``usage_limit_windows`` preview is on and the harness is Kiro's.
-        self.usage_limit_window: UsageWindow | None = None
+        # Whether that limit is Kiro's own (``acp/usage_limit_window.py``): its reset
+        # may then come from the next GetUsageLimits reading's spent window.
+        self.kiro_usage_limit: bool = False
         # Structural-rejection tag, set by :func:`_raise_acp_error` when the raw
         # frame says the request shape is deterministic: malformed request, or
         # an unsupported image already embedded in the conversation. Unlike a
@@ -1051,7 +1049,7 @@ def _format_acp_error_worded(
         # Bedrock model alias resolved to a version that is currently
         # unavailable (capacity throttle, region rollout in progress,
         # deprecated, etc.).
-        elif _RE_USAGE_LIMIT.search(haystack) or _kiro_window_limit(error, backend):
+        elif _RE_USAGE_LIMIT.search(haystack) or _is_kiro_limit(error, backend):
             # Plan allowance exhausted. Quote the provider's own sentence rather
             # than paraphrasing it: it is the authoritative statement of WHICH
             # limit was hit, and the CLI shows exactly this, so the dashboard
@@ -1166,7 +1164,9 @@ def _format_acp_error_worded(
                 "rotated, or mistyped) — refresh your AWS credentials."
                 f"{req_id_suffix}"
             )
-        elif _RE_AUTH.search(haystack) and host_auth.bedrock_auth_remedy(backend):
+        elif host_auth.reports_hidden_aws_profile(backend, haystack) or (
+            _RE_AUTH.search(haystack) and host_auth.bedrock_auth_remedy(backend)
+        ):
             formatted = host_auth.bedrock_auth_remedy(backend) + req_id_suffix
         elif _RE_AUTH.search(haystack):
             # Bedrock auth failure — almost always missing/expired AWS
@@ -1405,7 +1405,7 @@ def _raise_acp_error(
     if gateway_error is not None:
         raise gateway_error
     formatted, worded = _format_acp_error_worded(error, available_models, backend=backend)
-    kiro_limit = _kiro_window_limit(error, backend)  # None unless the preview is on
+    kiro_limit = _is_kiro_limit(error, backend)
     # Detect prompt-busy from the raw error (before formatting rewrites it)
     raw_data = ""
     if isinstance(error, dict):
@@ -1436,7 +1436,7 @@ def _raise_acp_error(
         err = AcpError(
             formatted,
             # A Kiro limit the shared pattern misses is as terminal as one it matches.
-            transient=kiro_limit is None and _is_transient_raw_error(error, available_models),
+            transient=not kiro_limit and _is_transient_raw_error(error, available_models),
             user_worded=worded,
         )
     err.raw_detail = raw_detail
@@ -1531,7 +1531,7 @@ def _raise_acp_error(
     # happens to carry a 401/403 is not a Kiro sign-in problem. The card is gated on
     # a harness signing in through Crew (harness parity H6); the Kiro CLI harness
     # gets kiro-cli's commands, any other only ``sign_in_needed`` and its own remedy.
-    limit_frame = bool(_RE_USAGE_LIMIT.search(raw_data)) or kiro_limit is not None
+    limit_frame = bool(_RE_USAGE_LIMIT.search(raw_data)) or kiro_limit
     err.sign_in_needed = (
         not rejected
         and (_is_session_expired(raw_data) or frame_names_authentication_failure(error))
@@ -1547,11 +1547,11 @@ def _raise_acp_error(
     # two tags are exclusive and the row's kind is unambiguous.
     if limit_frame and not _model_is_unentitled(raw_data_field, available_models):
         err.usage_limit = True
-        if kiro_limit is None:
-            err.usage_limit_reset_at = parse_limit_reset(raw_data)
-        else:
-            err.usage_limit_reset_at = kiro_limit.reset_at
-            err.usage_limit_window = kiro_limit.window
+        err.usage_limit_reset_at = parse_limit_reset(raw_data)
+        if kiro_limit:
+            # The 402 names no window and no reset: the next usage reading does.
+            err.kiro_usage_limit = True
+            request_usage_refresh()
     # A stale-credential answer, read from the structured field (not the prose),
     # recycles the process instead of retrying it. Pinned non-transient: the
     # prose ends in "try again", and a retry would re-ask the one process that

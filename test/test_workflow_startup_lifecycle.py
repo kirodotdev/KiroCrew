@@ -350,7 +350,8 @@ async def test_shared_shutdown_gate_prevents_publication_before_app_shutdown(mon
 
 
 @pytest.mark.asyncio
-async def test_api_only_gateway_forwards_existing_context_builder(monkeypatch):
+@pytest.mark.parametrize(("flag", "mode"), [(None, "interactive"), ("reads", "reads")])
+async def test_api_only_gateway_forwards_existing_context_builder(monkeypatch, flag, mode):
     import kiro_crew.dashboard as dashboard
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.slack.gateway import GatewayOrchestrator
@@ -359,11 +360,13 @@ async def test_api_only_gateway_forwards_existing_context_builder(monkeypatch):
     state = SimpleNamespace()
     start = AsyncMock(return_value=(None, state))
     monkeypatch.setattr(dashboard, "start_api_server", start)
+    cfg = KiroCrewConfig()
+    cfg.agent.approval_mode = "interactive"
     host = SimpleNamespace(
         sessions=object(),
         cron_svc=object(),
         ctx_builder=builder,
-        _cfg=KiroCrewConfig(),
+        _cfg=cfg,
         _port_override=None,
         _slack_enabled=False,
         subagent_mgr=None,
@@ -375,9 +378,41 @@ async def test_api_only_gateway_forwards_existing_context_builder(monkeypatch):
         conv_log=None,
         _schedule_memory_preparation=lambda: None,
         _no_crons=True,
+        _approval_mode=flag,
     )
     await GatewayOrchestrator._init_api_server(host)
     assert start.await_args.kwargs["context_builder"] is builder
+    # The CLI flag wins, else the config; the server sets it on its state, never boot after.
+    assert start.await_args.kwargs["gateway_approval_mode"] == mode
+    assert not hasattr(state, "gateway_approval_mode")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["start_dashboard", "start_api_server"])
+async def test_both_entrypoints_hold_the_approval_mode_before_anything_serves(monkeypatch, entry):
+    built = []
+
+    class SetUpStarted(Exception):
+        pass
+
+    def first_set_up_step(*args, **kwargs):
+        raise SetUpStarted
+
+    def capture_state(**kwargs):
+        built.append(SimpleNamespace(begin_slot_list_rebuild=first_set_up_step, **kwargs))
+        return built[-1]
+
+    # Each entrypoint's first step after building its state raises, so the mode has
+    # to be on the state before that step, and so long before the runner serves.
+    monkeypatch.setattr(server, "consume_managed_service_launch_environment", dict)
+    monkeypatch.setattr(server, "DashboardState", capture_state)
+    monkeypatch.setattr(server, "ScriptHookStore", first_set_up_step)
+    with pytest.raises(SetUpStarted):
+        await getattr(server, entry)(
+            sessions=object(), crons=object(), lessons=object(), gateway_approval_mode="reads"
+        )
+    [state] = built
+    assert state.gateway_approval_mode == "reads"
 
 
 @pytest.mark.asyncio

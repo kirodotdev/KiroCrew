@@ -374,10 +374,9 @@
   padding-right: calc(var(--safe-area-rail-right, 0px) + --spacing(--value(number)));
   padding-right: calc(var(--safe-area-rail-right, 0px) + --value([*]));
 }
-/* The phone side-panel overlay covers the shell's content area and reserves the
- * rail as padding with `pl-rail-offset-0` / `pr-rail-offset-0`. The side panel
- * sets both rail variables to 0 for its rows. Fill width subtracts the full
- * side insets (lib/safeAreaSideX.ts). */
+/* The phone side-panel background and tab strip extend under the rail.
+ * Strip controls clear it; the panel body reserves it once for all tabs.
+ * Panel widths subtract only the insets the shell clears (lib/safeAreaSideX.ts). */
 @utility inset-x-safe-shell {
   left: var(--safe-area-shell-left, env(safe-area-inset-left));
   right: var(--safe-area-shell-right, env(safe-area-inset-right));

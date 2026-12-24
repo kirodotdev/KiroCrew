@@ -36,6 +36,7 @@ from pathlib import Path
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 from git_repo_templates import copy_repo
+from prepare_pr_offline_gh_helpers import offline_gh_env
 from push_guard_helpers import _git
 from skill_script_helpers import load_skill_script
 
@@ -527,7 +528,7 @@ def test_the_gpt_pin_is_the_reviewers_not_its_adjudicators():
     text = _gpt_text()
     scalars = local_review.block_scalars(text)
     assert "--model us.anthropic.claude-opus-5-5" in text
-    assert local_review._extract_ci_model(text, scalars, prefer="cli") == "openai.gpt-6.2-sol"
+    assert local_review._extract_ci_model(text, scalars, prefer="cli") == "openai.gpt-6.2-astra"
 
 
 def test_model_pin_is_read_from_config_not_from_prose():
@@ -1737,7 +1738,7 @@ def test_cli_json_summary_is_machine_readable(parity_repo, tmp_path):
         capture_output=True,
         text=True, encoding="utf-8",
         cwd=parity_repo,
-        env={**os.environ, **NO_PYC},
+        env=offline_gh_env(tmp_path, NO_PYC),
     )
     assert proc.returncode == local_review.EXIT_OK, proc.stderr
     payload = json.loads(proc.stdout)
@@ -1874,7 +1875,7 @@ def _check_older_install_hint(parity_repo, tmp_path, old, base_sha, short):
         + ["--out-dir", str(out2), "--stage-dir", str(tmp_path / "stage2")]
         + ["--served-models", SERVED_PINS],
         capture_output=True, text=True, encoding="utf-8", cwd=parity_repo,
-        env={**os.environ, **NO_PYC},
+        env=offline_gh_env(tmp_path, NO_PYC),
     )
     assert fixed.returncode == local_review.EXIT_OK, fixed.stderr
     assert sorted(p.name for p in out2.glob("local-review-*.md")) == [

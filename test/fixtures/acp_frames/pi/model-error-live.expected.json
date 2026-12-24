@@ -75,13 +75,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "pi v1.8.0\n---\n"
+        "text": "pi v1.10.0\n---\n"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "pi v1.8.0\n---\n",
+      "text": "pi v1.10.0\n---\n",
       "thinking": false
     }
   },
@@ -172,14 +172,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "{\"kiro-crew-model-error\":1,\"nonce\":\"24e9810ec87649c38c19e36400a34e29\",\"provider\":\"amazon-bedrock\",\"model\":\"amazon.nova-micro-v1:0\",\"error\":\"Could not load credentials from any providers\"}"
+        "text": "{\"kiro-crew-model-error\":1,\"nonce\":\"716c520a6b194f758caa7f29e9a03696\",\"provider\":\"amazon-bedrock\",\"model\":\"amazon.nova-micro-v1:0\",\"error\":\"Could not load credentials from any providers\"}"
       }
     ],
     "frame": "session/update",
     "pi_model_error": "pi's model call failed (amazon-bedrock/amazon.nova-micro-v1:0): Could not load credentials from any providers",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "{\"kiro-crew-model-error\":1,\"nonce\":\"24e9810ec87649c38c19e36400a34e29\",\"provider\":\"amazon-bedrock\",\"model\":\"amazon.nova-micro-v1:0\",\"error\":\"Could not load credentials from any providers\"}",
+      "text": "{\"kiro-crew-model-error\":1,\"nonce\":\"716c520a6b194f758caa7f29e9a03696\",\"provider\":\"amazon-bedrock\",\"model\":\"amazon.nova-micro-v1:0\",\"error\":\"Could not load credentials from any providers\"}",
       "thinking": false
     }
   },
@@ -189,7 +189,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      51140,
+      51967,
       128000
     ],
     "usage_cost": null

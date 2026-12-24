@@ -135,6 +135,13 @@ async def client(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", lambda: None)
     # The owner ticked Momo for the app, not Rusty.
     monkeypatch.setattr(crew_api_grant_turn, "bots_of", lambda credential, cfg=None: ["Momo"])
+    # The credential still works when it is judged again before the answer leaves.
+    from kiro_crew.dashboard import crew_api_owner
+
+    async def still_good(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(crew_api_owner, "route_refusal_now", still_good)
     # The owner gave the grant the Bot memory setting read_write.
     memory = {"setting": "read_write"}
     grants = SimpleNamespace(memory_setting=lambda grant_id: memory["setting"])

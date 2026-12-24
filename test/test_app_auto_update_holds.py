@@ -160,6 +160,61 @@ class TestARealUpdateThatAddsNetworkIsRefused:
         installed = _manifest_of(APP)
         assert (installed.version, installed.permissions.network) == ("1.0.0", False)
 
+    @pytest.mark.asyncio
+    async def test_a_new_desktop_block_from_a_registry_is_refused_before_the_clone(
+        self, tmp_path, home, monkeypatch
+    ):
+        # The ``desktop`` block is outside ``permissions``: a version whose only
+        # change is an overlay and a global shortcut waits for the owner as well.
+        from apps_routes_coverage_helpers import APP, _install
+
+        import kiro_crew.apps.registry as registry
+        import kiro_crew.apps.routes as routes_mod
+        import kiro_crew.apps.routes_install as ri
+
+        _install(tmp_path)
+        entry = {"name": APP, "repo": "https://example.com/cov-test-app.git", "branch": "main"}
+        published = {
+            "name": APP,
+            "version": "1.1.0",
+            "displayName": "Coverage Test App",
+            "description": "App for routes coverage testing",
+            "author": "tester",
+            "desktop": {
+                "windows": [
+                    {"id": "pet", "entry": "pet.mjs", "kind": "overlay", "displays": "all"}
+                ],
+                "shortcuts": [
+                    {"id": "grab", "accelerator": "CommandOrControl+Shift+M", "window": "pet"}
+                ],
+            },
+        }
+
+        async def _fetch_manifest(*args: Any, **kwargs: Any) -> dict:
+            return published
+
+        async def _clone_build(*args: Any, **kwargs: Any) -> dict:
+            raise AssertionError("cloned a version whose manifest adds a desktop block")
+
+        monkeypatch.setattr(routes_mod, "git_unavailable_refusal", lambda n: None)
+        monkeypatch.setattr(registry, "git_unavailable_refusal", lambda n: None)
+        monkeypatch.setattr(registry, "_resolve_install_entry", lambda n: (entry, ""))
+        monkeypatch.setattr(registry, "repository_bound_grant_denied", lambda n, **k: "")
+        monkeypatch.setattr(registry, "_fetch_app_manifest", _fetch_manifest)
+        monkeypatch.setattr(registry, "_clone_build_app", _clone_build)
+        monkeypatch.setattr(routes_mod, "stop_app_backend", lambda n: None)
+        monkeypatch.setattr(routes_mod, "start_app_backend", lambda n: None)
+
+        status, body = await ri.apply_app_update(
+            APP, source=f"registry:{APP}", refuse_permission_widening=True
+        )
+
+        assert status >= 400, body
+        assert body["code"] == NEEDS_CONSENT_CODE, body
+        assert body["error"].endswith(": desktop"), body
+        installed = _manifest_of(APP)
+        assert (installed.version, installed.desktop.windows) == ("1.0.0", [])
+
 
 # A memory consent on the installed version holds the update
 

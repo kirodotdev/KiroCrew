@@ -1624,6 +1624,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_terminal_list,
     )
     from kiro_crew.dashboard.handlers.terminal_session import (  # noqa: F401
+        PASTE_OFF,
+        PASTE_ON,
         _ConptyBackend,
         _enabled_cache,
         _policy_refuses_terminal,
@@ -1642,10 +1644,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _STALE_OWNER_ERROR_MESSAGE,
         _TAKEOVER_CATCH_UP_ROUNDS,
         _TAKEOVER_REPLAY_SEND_TIMEOUT_S,
+        _TERMINAL_REPLY_PART,
         _TERMINAL_WS_CLEANUP_TIMEOUT_S,
         _consume_ready_marker,
         _csi_query_end,
         _is_colour_query,
+        _is_terminal_reply,
+        _note_line_editor,
         _string_end,
         _strip_terminal_queries,
         _write_all,

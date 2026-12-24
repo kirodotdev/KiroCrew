@@ -324,7 +324,7 @@ async def test_a_held_steer_dropped_at_turn_end_emits_no_span(spans, monkeypatch
     turn = turns.start_turn(_source(client._session_id))
     try:
         assert await client.steer("private held steer") is True
-        assert client._steers_held == [(1, "private held steer")]
+        assert client._steers_held == [(1, "private held steer", "user")]
         assert client._release_accepted_steers(1, "end_turn", None) == []
         await client._send_held_steers()
         assert client._steers_held == []
@@ -371,9 +371,7 @@ async def test_an_injected_steer_emits_exactly_one_span(spans, monkeypatch, held
             client._active_tool_calls.discard("tc-1")
             await client._send_held_steers()
         send.assert_awaited_once()
-        assert client._steers_accepted == [
-            (1, acp_types.wrap_user_message("private injected steer"))
-        ]
+        assert client._steers_accepted == [acp_types.wrap_user_message("private injected steer")]
     finally:
         turn.finish(None)
     (steer,) = _named(spans, steps.SPAN_STEER)

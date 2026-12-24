@@ -26,6 +26,7 @@ CHANNELS_PATH: Final = f"{PREFIX}/channels"
 MEMBER_PATH: Final = f"{CONVERSATIONS_PATH}/{{conversation_id}}/members/{{member}}"
 LISTEN_PATH: Final = f"{CONVERSATIONS_PATH}/{{conversation_id}}/bots/{{bot}}/listen"
 STATUS_PATH: Final = f"{PREFIX}/status"
+HOME_PATH: Final = f"{PREFIX}/bots/{{bot}}/home"
 
 #: Every route, ``(method, path)``, in the implementation's table order.
 ROUTES: Final[tuple[tuple[str, str], ...]] = (
@@ -42,6 +43,7 @@ ROUTES: Final[tuple[tuple[str, str], ...]] = (
     ("DELETE", MEMBER_PATH),
     ("PUT", LISTEN_PATH),
     ("GET", STATUS_PATH),
+    ("PUT", HOME_PATH),
 )
 
 #: The routes an installed app whose grant holds ``bots:chat`` is served, in the

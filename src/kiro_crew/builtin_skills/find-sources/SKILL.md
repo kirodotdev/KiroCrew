@@ -1,6 +1,6 @@
 ---
 name: find-sources
-description: Use when the person asks you to find web sources on a topic for their knowledge library. You list up to ten candidates, they pick by number, and you read each pick in full before adding it. Adding needs knowledge.auto_add_documents, which is off by default.
+description: Use when the person asks you to find web sources on a topic for their knowledge library. You list up to ten candidates, they pick by number, and you read each pick in full before adding it. Adding to the shared library needs knowledge.auto_add_documents, which is off by default.
 triggers: find sources for my library, find web sources, find sources for the knowledge library, add sources to my library, find sources on a topic
 inject_on_trigger: false
 ---
@@ -17,10 +17,13 @@ library unless they asked for sources.
 
 ## Step 0: say what adding needs
 
-The `knowledge_add_document` tool works only when `knowledge.auto_add_documents`
-is on, and it is off by default. You cannot read the setting, so find out when
-you first call the tool (Step 4). If the person has not mentioned it, say now
-that adding needs it, and that you can still list candidates either way.
+Adding to the shared (Global) library works only when
+`knowledge.auto_add_documents` is on, and it is off by default. A bot that has a
+library of its own adds there instead, on or off: if your instructions give you
+one, say that the pages go there and do not show up in other bots' knowledge
+searches, and skip the rest of this step. Otherwise you cannot read the setting,
+so find out when you first call the tool (Step 4). If the person has not mentioned it, say now that adding
+may need it, and that you can still list candidates either way.
 
 ## Step 1: search
 
@@ -63,7 +66,7 @@ selected", with `data-action="add_sources"` and no `data-payload`.
   back. Typed numbers always work on the dashboard too.
 
 Steps 3 and 4 stay as they are: the click does not add, and adding still needs
-`knowledge.auto_add_documents` and a full read of each page.
+what Step 0 says and a full read of each page.
 
 ## Step 3: check what is already there
 

@@ -46,14 +46,17 @@ from typing import Callable, Optional
 
 from kiro_crew import redaction_seams
 from kiro_crew.credential_patterns import JWT_MULTI_SEGMENT, TOKEN_PARAMETER
+from kiro_crew.default_ignorable import DEFAULT_IGNORABLE_RUN_RE
 from kiro_crew.jwt_header import is_jwt_header
 
 logger = logging.getLogger(__name__)
 
 # Bearer tokens: RFC 6750 token68 charset (case-insensitive to catch
 # serializations that lowercase the scheme, e.g. "bearer <token>"). A match is
-# masked only when its value is token-shaped (:func:`_mask_bearer`).
-_BEARER_RE = re.compile(r"Bearer [A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE)
+# masked only when its value is token-shaped (:func:`_mask_bearers`).
+_TOKEN68 = r"[A-Za-z0-9._~+/=-]"
+_BEARER_RE = re.compile(rf"Bearer {_TOKEN68}{{8,}}", re.IGNORECASE)
+_BEARER_SCHEME_RE = re.compile("Bearer ", re.IGNORECASE)
 
 _DIGITS = frozenset(string.digits)
 _UPPER = frozenset(string.ascii_uppercase)
@@ -78,6 +81,47 @@ def _mask_bearer(m: re.Match[str]) -> str:
     if _token_shaped(m.group()[_BEARER_SCHEME_LEN:]):
         return "Bearer [REDACTED]"
     return m.group()
+
+
+def _mask_bearers(text: str) -> str:
+    """Mask every token-shaped ``Bearer`` value in *text*.
+
+    Text with a default-ignorable character (a zero-width space, a variation
+    selector, a tag character) is read without those characters, as a reader sees
+    it and as the credential plan reads it, and each match is mapped back onto the
+    text as written: so one inside the scheme or the value cannot end the mask and
+    leave the token in the log. Each scheme is read on its own, not only where the
+    last match ended, so a value that runs into the next ``Bearer`` does not
+    swallow that one's value; a value stops at the space a scheme ends with, so
+    the reads stay linear.
+    """
+    if not DEFAULT_IGNORABLE_RUN_RE.search(text):
+        return _BEARER_RE.sub(_mask_bearer, text)
+    parts: list[str] = []
+    origin: list[int] = []
+    cursor = 0
+    for run in DEFAULT_IGNORABLE_RUN_RE.finditer(text):
+        parts.append(text[cursor : run.start()])
+        origin.extend(range(cursor, run.start()))
+        cursor = run.end()
+    parts.append(text[cursor:])
+    origin.extend(range(cursor, len(text)))
+    view = "".join(parts)
+    spans: list[list[int]] = []
+    for scheme in _BEARER_SCHEME_RE.finditer(view):
+        m = _BEARER_RE.match(view, scheme.start())
+        if m is None or not _token_shaped(m.group()[_BEARER_SCHEME_LEN:]):
+            continue
+        start, end = origin[m.start()], origin[m.end() - 1] + 1
+        if spans and start <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], end)
+        else:
+            spans.append([start, end])
+    out, cursor = [], 0
+    for start, end in spans:
+        out += [text[cursor:start], "Bearer [REDACTED]"]
+        cursor = end
+    return "".join(out) + text[cursor:]
 
 
 # Standalone JWTs: the shared ``eyJ`` header plus 2-4 further dot-separated
@@ -216,7 +260,7 @@ def redact_log_shapes(text: str) -> str:
         try:
             # The floor's Bearer pass runs after the plan too: a bare ``Bearer <token>``
             # with no header name before it is a credential in a log line.
-            return _BEARER_RE.sub(_mask_bearer, plan(text)[0])
+            return _mask_bearers(plan(text)[0])
         except Exception:  # noqa: BLE001 -- the floor below still redacts the line
             pass
         finally:
@@ -226,7 +270,7 @@ def redact_log_shapes(text: str) -> str:
 
 def _redact_floor(text: str) -> str:
     """Bearer tokens, signed JWTs and ``token`` values: what a line gets before the plan loads."""
-    text = _BEARER_RE.sub(_mask_bearer, text)
+    text = _mask_bearers(text)
     text = _redact_jwts(text)
     return _TOKEN_PARAM_RE.sub(_mask_token_value, text)
 

@@ -128,6 +128,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, ...]] = {
         "kas_engine_verdict",
         "kas_session_spec",
         "kas_start_was_refused",
+        "spec_narrows_server_tools",
         "spec_with_default_crew_servers",
         "spec_withholds_server_whole",
     ),
@@ -187,6 +188,7 @@ if TYPE_CHECKING:
         kas_engine_verdict,
         kas_session_spec,
         kas_start_was_refused,
+        spec_narrows_server_tools,
         spec_with_default_crew_servers,
         spec_withholds_server_whole,
     )
@@ -406,6 +408,7 @@ __all__ = [
     "crew_added_server_entries",
     "spec_with_default_crew_servers",
     "spec_withholds_server_whole",
+    "spec_narrows_server_tools",
     "CODEX_CLI_ADAPTER_MISSING",
     "CODEX_CLI_OVERRIDE_UNUSABLE",
     "CODEX_CLI_UNRESOLVED",

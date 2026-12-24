@@ -16,7 +16,7 @@ def schemas() -> list[dict[str, Any]]:
             "name": "skill_search",
             "description": (
                 "Search installed skills across names, descriptions and bodies. "
-                "Search, paginated list and exact full-key read use this agent's mapped scope. Returns "
+                "Search, paginated list and exact full-key read use this agent's skill scope. Returns "
                 "skill keys with a read-by-key hint, or a confined project skill's "
                 "instructions inline; "
                 "$skillname explicitly loads a skill. A body too large for one read is "

@@ -28,6 +28,7 @@ from token_auth_helpers import (  # noqa: F401 -- the autouse fixture registers 
 from kiro_crew.dashboard import crew_api_event_records as event_records
 from kiro_crew.dashboard import crew_api_event_sse as event_sse
 from kiro_crew.dashboard import crew_api_events as events
+from kiro_crew.dashboard import crew_api_response_stream
 from kiro_crew.dashboard import crew_api_responses as responses
 from kiro_crew.dashboard.crew_api_event_records import Resync
 from kiro_crew.dashboard.routes import crew_api
@@ -522,9 +523,9 @@ async def test_token_auth_publishes_the_credential_the_stream_checks_again(carri
     claims = {c.args[0]: c.args[1] for c in reached[0].__setitem__.call_args_list}
     assert claims["auth_token"] == token
     # The stream's check is the one token auth made, and agrees with it.
-    assert await event_sse.credential_still_valid(claims) is True
+    assert await event_sse.credential_still_valid(claims, ()) is True
     assert revoke_access_cookie(token) is True
-    assert await event_sse.credential_still_valid({"auth_token": token}) is False
+    assert await event_sse.credential_still_valid({"auth_token": token}, ()) is False
     # The reconnect after the stream closed is refused as any request is.
     response = await token_auth_middleware(port=5476)(_make_request(path=PATH, **fields), _handler)
     assert response.status == 401
@@ -578,7 +579,7 @@ async def test_a_batch_that_outlasts_a_keepalive_interval_checks_its_credential_
     answers = iter([True, False])
     checked: list[bool] = []
 
-    async def _valid_then_signed_out(_request: Any) -> bool:
+    async def _valid_then_signed_out(_request: Any, _needs: Any) -> bool:
         checked.append(next(answers))
         return checked[-1]
 
@@ -588,6 +589,26 @@ async def test_a_batch_that_outlasts_a_keepalive_interval_checks_its_credential_
     # Valid before the batch, signed out before its first event: no event is sent.
     await stream.ended()
     assert checked == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_every_write_of_a_batch_is_judged(client, monkeypatch) -> None:
+    """No interval has to pass: a credential that failed is sent no write after that."""
+    conversation = await _conversation_with_a_turn(client)
+    monkeypatch.setattr(event_sse, "clock", lambda: 0.0)
+    # One event a write.
+    monkeypatch.setattr(crew_api_response_stream, "WRITE_BYTES", 1, raising=False)
+    answers = iter([True, True, False])
+
+    async def _signed_out_partway(_request: Any, _needs: Any) -> bool:
+        return next(answers)
+
+    monkeypatch.setattr(event_sse, "credential_still_valid", _signed_out_partway)
+    stream = await _open(client, conversation, since=0)
+    assert await stream.frame() == "id: 0"
+    assert len(await stream.events(2)) == 2
+    await stream.ended()
+    assert next(answers, None) is None
 
 
 @pytest.mark.asyncio
@@ -617,7 +638,7 @@ async def test_the_wait_after_a_slow_last_write_checks_the_credential_when_it_is
     answers = iter([True, False])
     checked: list[bool] = []
 
-    async def _valid_then_signed_out(_request: Any) -> bool:
+    async def _valid_then_signed_out(_request: Any, _needs: Any) -> bool:
         checked.append(next(answers))
         return checked[-1]
 

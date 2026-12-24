@@ -25,6 +25,7 @@ import {
   COMPLETION_KEEP_CHARS_DEFAULT, type KirocrewConfigShape, COMPACT_CUSTOM, AUTOCOMPACT_PCT_MIN,
   AUTOCOMPACT_PCT_MAX, PREFERRED_LANGUAGE_OPTIONS, preferredLanguageLabels, asPreferredLanguage,
   IDLE_COMPACTION_MIN_PCT_MIN, IDLE_COMPACTION_MIN_PCT_MAX, IDLE_COMPACTION_MIN_PCT_DEFAULT,
+  COMPACTION_METHOD_OPTIONS, compactionMethodLabels,
 } from './chatPanelOptions'
 import { useChatPanelDashboard } from './useChatPanelDashboard'
 import { useChatPanelTypedFields } from './useChatPanelTypedFields'
@@ -34,6 +35,7 @@ import { AppModelsSection } from './AppModelsSection'
 import { FollowDefaultModelAction } from './FollowDefaultModelAction'
 import { KIRO_MODEL_SETTINGS_URL, KiroHarnessFallbackNote } from './KiroHarnessFallbackNote'
 import { DefaultSessionFolderSetting } from './DefaultSessionFolderSetting'
+import { DefaultApprovalModeSetting } from './DefaultApprovalModeSetting'
 import { SessionsPerCreatorSetting } from './SessionsPerCreatorSetting'
 import { OptimizerInstructionsSetting } from './OptimizerInstructionsSetting'
 import { TitleInstructionsSetting } from './TitleInstructionsSetting'
@@ -193,6 +195,15 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   // window, and a stepper that only snaps back reads as a broken control.
   const titleRefresh = normalizeTitleRefresh(mcCfg?.dashboard?.title_refresh_every_turns ?? 0)
   const shownTitleRefresh = overlay.shown(TITLE_REFRESH_PATH, titleRefresh)
+  const shownCompactionMethod = overlay.shown(
+    'session.compaction_method',
+    mcCfg?.session?.compaction_method ?? 'native'
+  )
+  const compactionMethodMut = useMutation(
+    optimisticConfigOpts('session.compaction_method', () =>
+      i18nT('pages.settings.chatPanel.failed_to_save_compaction_method')
+    )
+  )
   const titleRefreshMut = useMutation({
     ...overlay.mutationOpts<number>({
       queryKey: ['kirocrewConfig'],
@@ -893,6 +904,17 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               <FieldHint message={compactClampNotice} />
             </>
           )}
+          <SettingsSelect
+            label={i18nT('pages.settings.chatPanel.compaction_method')}
+            description={i18nT('pages.settings.chatPanel.compaction_method_desc')}
+            hint={i18nT('pages.settings.chatPanel.compaction_method_hint')}
+            value={shownCompactionMethod}
+            options={COMPACTION_METHOD_OPTIONS}
+            optionLabels={compactionMethodLabels()}
+            onChange={v => compactionMethodMut.mutate(v)}
+            disabled={!mcQ.isSuccess}
+            configKey="session.compaction_method"
+          />
           <SettingsToggle
             label={i18nT('pages.settings.chatPanel.idle_compaction')}
             description={i18nT('pages.settings.chatPanel.idle_compaction_description')}
@@ -1294,6 +1316,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             disabled={dashDisabled || defaultModeMut.isPending}
             configKey="dashboard.default_memory_mode"
           />
+          <DefaultApprovalModeSetting disabled={dashDisabled} />
           {crewModeOffered && (
             <SettingsToggle label={i18nT('pages.settings.chatPanel.new_chat_crew_mode')} hint={i18nT('pages.settings.chatPanel.new_chat_crew_mode_hint')} configKey="dashboard.new_chat_crew_mode" checked={dashCfg.new_chat_crew_mode ?? false} onChange={v => setDash({ new_chat_crew_mode: v })} disabled={dashDisabled} />
           )}

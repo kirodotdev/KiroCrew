@@ -142,6 +142,8 @@ export interface DesktopAgentState {
   reason: string
   screenshots: boolean
   speak_replies: boolean
+  /** The gateway's answer for the Ask Kiro Crew feature preview. */
+  preview: boolean
   /** The current desktop chat, empty when there is none yet. */
   slot: string
   session_key: string
@@ -273,12 +275,12 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     getComputerUseSetup: () => get('/api/computer-use/setup').then(j) as Promise<ComputerUseSetupDoc>,
     runComputerUseSetupAction: (action: ComputerUseSetupAction) =>
       post('/api/computer-use/setup', { action }).then(j) as Promise<ComputerUseSetupDoc>,
-    // The owner's live view, posted under this tab's own id so one tab closing leaves
-    // another watching. A refusal (403: the view or Computer Use is off, or the caller
+    // The owner's live view, posted under the card's own client id (this tab's id by
+    // default) so one card or tab that stops watching leaves another watching. A refusal (403: the view or Computer Use is off, or the caller
     // is not the owner; 404: no such session) comes back with its code, not as an
-    // error, because the panel keeps showing the relayed screenshots then.
-    computerUseLiveVisibility: async (sessionKey: string, visible: boolean): Promise<ComputerUseLiveVisibility | ComputerUseLiveRefusal> => {
-      const r = await post('/api/computer-use/live/visibility', { session_key: sessionKey, visible, client: TAB_ID })
+    // error, because the card keeps showing the relayed screenshots then.
+    computerUseLiveVisibility: async (sessionKey: string, visible: boolean, client: string = TAB_ID, run?: string): Promise<ComputerUseLiveVisibility | ComputerUseLiveRefusal> => {
+      const r = await post('/api/computer-use/live/visibility', { session_key: sessionKey, visible, client, ...(run ? { run } : {}) })
       if (r.status === 403 || r.status === 404) {
         const body: unknown = await r.json().catch(() => null)
         const code = body && typeof body === 'object' ? (body as { code?: unknown }).code : undefined
@@ -286,9 +288,9 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
       }
       return await j(r) as ComputerUseLiveVisibility
     },
-    /** The panel painted frame `seq` of `stream`; the gateway sends the next one after this. */
-    computerUseLiveAck: (sessionKey: string, stream: string, seq: number) =>
-      post('/api/computer-use/live/ack', { session_key: sessionKey, stream, seq }).then(j) as Promise<{ ok: boolean; acked: boolean }>,
+    /** The card painted frame `seq` of `stream`; the gateway sends the next one after this. */
+    computerUseLiveAck: (sessionKey: string, stream: string, seq: number, run?: string) =>
+      post('/api/computer-use/live/ack', { session_key: sessionKey, stream, seq, ...(run ? { run } : {}) }).then(j) as Promise<{ ok: boolean; acked: boolean }>,
     // The desktop agent (owner only, macOS only). `ask` readies the desktop chat
     // and answers its slot; the panel then sends the words through the chat
     // send every composer uses. Its 409 is an answer, not a failure.
@@ -312,6 +314,9 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     /** Tell the gateway the person just pressed a key or the pointer in the panel, so
      *  the run does not read that input as a takeover of the app it drives. */
     noteDesktopAgentPanelInput: () => post('/api/computer-use/desktop-agent/panel-input', {}).then(j) as Promise<{ ok: true }>,
+    /** The panel's answer to a `desktop_agent_open` frame: whether the app showed it. */
+    desktopAgentOpened: (id: string, opened: boolean) =>
+      post('/api/computer-use/desktop-agent/opened', { id, opened }).then(j) as Promise<{ ok: true }>,
     /** Whether an utterance the voice session heard was meant for the agent. Every
      *  failure reads as `none`, a check past `ADDRESSED_DEADLINE_MS` included: an
      *  utterance nobody judged is not taken. */

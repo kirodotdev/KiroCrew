@@ -196,7 +196,7 @@ export default function ChatPaneChrome({
         // renders nothing (fewer than two tabs), so the divider it owns
         // appears only when the strip does.
         <div
-          className={`empty:hidden border-b border-border transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${isMobile ? 'pl-rail-offset-0 pr-rail-offset-0' : ''}`}
+          className={`empty:hidden border-b border-border transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] pr-rail-offset-0 ${isMobile ? 'pl-rail-offset-0' : ''}`}
           style={{
             WebkitAppRegion: 'no-drag',
             paddingLeft: !sidebarOpen && !isMobile ? COLLAPSED_SESSION_TABS_INSET : undefined,

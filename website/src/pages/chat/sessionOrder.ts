@@ -158,8 +158,8 @@ export function lastActivityEpoch(item: Sortable): number {
 }
 
 /** Shared comparator for both active sessions and history items. `lifted` is
- *  the set a `liftsRows` sort draws first (running or unread rows); a list
- *  without one (the pinned rows) reads those sorts as `date-desc`. */
+ *  the set a `liftsRows` sort draws first (running or unread rows); a caller
+ *  that passes none reads those sorts as `date-desc`. */
 export function compareBySort<T extends Sortable>(
   a: T,
   b: T,
@@ -201,25 +201,31 @@ export function compareBySort<T extends Sortable>(
 /**
  * Pinned sessions first, then the chosen sort. Pinning is a reachability
  * promise, not a ranking hint: a pinned session the user parked stays findable
- * even when it is the least recently touched thing in the list. Both surfaces
- * apply it, so a pinned row does not jump position between them.
+ * even when it is the least recently touched thing in the list.
+ *
+ * Inside the pinned group the chosen sort applies, the same as below it. The
+ * person's own pinned order (`pinnedRank`) is read only under `manual`, just
+ * as an unpinned row's manual place is: under "Newest" the freshest pinned
+ * session is the first one. `lifted` is the set a `liftsRows` sort draws
+ * first, for the pinned rows as for the rest.
  */
-export function comparePinnedThenSort(
-  a: Sortable,
-  b: Sortable,
+export function comparePinnedThenSort<T extends Sortable>(
+  a: T,
+  b: T,
   key: SortKey,
   pinned: ReadonlySet<string>,
   pinnedRank?: ReadonlyMap<string, number>,
+  lifted?: (item: T) => boolean,
 ): number {
   const aPinned = pinned.has(a.key)
   const bPinned = pinned.has(b.key)
   if (aPinned !== bPinned) return aPinned ? -1 : 1
-  if (aPinned && bPinned && pinnedRank) {
+  if (key === 'manual' && aPinned && bPinned && pinnedRank) {
     const rankDiff = (pinnedRank.get(a.key) ?? Number.MAX_SAFE_INTEGER)
       - (pinnedRank.get(b.key) ?? Number.MAX_SAFE_INTEGER)
     if (rankDiff !== 0) return rankDiff
   }
-  return compareBySort(a, b, key)
+  return compareBySort(a, b, key, lifted)
 }
 
 /**

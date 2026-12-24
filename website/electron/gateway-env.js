@@ -121,15 +121,16 @@ function buildGatewayEnvironment(
 }
 
 /**
- * Decide where a packaged gateway's bytecode may go — and on macOS, that it may
- * not be written at all.
+ * Decide the gateway's bytecode settings: CPython keeps bytecode beside the
+ * sources on every start, and on packaged macOS writes none.
  *
- * Both desktop bundles ship hash-based pycs beside their sources for the
+ * Every desktop bundle ships hash-based pycs beside its sources for the
  * modules a packaged runtime starts with, so it finds them already compiled.
  * That is what lets this consume adjacent `__pycache__` instead of redirecting
- * to a per-user cache the first launch would have to populate. Both ship a
- * traced startup closure (`packaging/precompile_windows.py`), not the whole
- * tree. macOS ships it as CHECKED-hash, together with the whole standard
+ * to a per-user cache the first launch would have to populate. Linux ships the
+ * whole tree as CHECKED-hash (`packaging/build-desktop.sh`). macOS and Windows
+ * ship a traced startup closure (`packaging/precompile_windows.py`), not the
+ * whole tree. macOS ships it as CHECKED-hash, together with the whole standard
  * library and the whole kiro_crew package
  * (`precompile_macos_backend` in `packaging/desktop-bytecode.sh`); Windows ships
  * it as UNCHECKED-hash. Both ignore mtime, which is the property that survives
@@ -158,22 +159,23 @@ function buildGatewayEnvironment(
  * closure cache themselves helps later launches. A per-machine install may be
  * read-only to the user; Python still consumes the shipped caches either way.
  *
- * Unpackaged and Linux keep the redirect: a dev tree has no shipped closure, and
- * a Linux package may be read-only with no signature to protect.
+ * No start sets a prefix. With one set, CPython reads bytecode only from under
+ * it, so a prefix under the data home, which sandboxed agents can write, would
+ * stand in for the bytecode an install keeps beside its sources, where the
+ * `kiro_crew` package folder is sealed read-only to them
+ * (`sandbox_tiers.install_root_targets_for`). An unpackaged start keeps its
+ * bytecode beside its sources too, as `kirocrew gateway` does.
  */
-function gatewayBytecodeEnvironment(platform, cachePath, isPackaged) {
-  if (isPackaged && (platform === "win32" || platform === "darwin")) {
-    // An empty value makes CPython use adjacent __pycache__ files and, unlike
-    // omitting the key, overrides a hostile/inherited cache prefix.
-    const env = { PYTHONPYCACHEPREFIX: "" };
-    if (platform === "darwin") {
-      // Not merely a default: an inherited empty/unset value means "write next
-      // to the source", which inside a signed bundle is the corruption itself.
-      env.PYTHONDONTWRITEBYTECODE = "1";
-    }
-    return env;
+function gatewayBytecodeEnvironment(platform, isPackaged) {
+  // An empty value makes CPython use adjacent __pycache__ files and, unlike
+  // omitting the key, overrides a hostile/inherited cache prefix.
+  const env = { PYTHONPYCACHEPREFIX: "" };
+  if (isPackaged && platform === "darwin") {
+    // Not merely a default: an inherited empty/unset value means "write next
+    // to the source", which inside a signed bundle is the corruption itself.
+    env.PYTHONDONTWRITEBYTECODE = "1";
   }
-  return { PYTHONPYCACHEPREFIX: cachePath };
+  return env;
 }
 
 /**

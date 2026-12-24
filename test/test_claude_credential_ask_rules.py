@@ -58,7 +58,9 @@ _CREDENTIAL_BUDGET_WARNING = "the credential-path ask rules would make"
 @pytest.fixture(autouse=True)
 def _fake_targets(_floor_monkeypatch):
     """A fixed credential target set and a cold model cache, so the payload is exact."""
-    _floor_monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: _FAKE_TARGETS)
+    _floor_monkeypatch.setattr(
+        client_mod, "credential_rule_targets", lambda: _FAKE_TARGETS, raising=False
+    )
     # The write-protected asks have their own tests (test_claude_write_protected_ask_rules).
     _floor_monkeypatch.setattr(client_claude_file_asks, "_claude_write_ask_rules", lambda: ())
     _floor_monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
@@ -396,17 +398,17 @@ class TestCredentialAskRules:
     def test_a_resaved_seed_of_real_size_keeps_its_credential_asks_on_the_command_line(
         self, tmp_path, monkeypatch
     ):
-        """The same at the real limits: settings between the 96,000-byte budget and
-        Linux's 131,071-byte argument limit keep every credential ask, as on main."""
-        targets = tuple(f"/fake-home/{'d' * 56}{i:04}" for i in range(360))
-        monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: targets)
+        """The same at the real limits: settings between the budget and Linux's
+        131,071-byte argument limit keep every credential ask."""
+        targets = tuple(f"/fake-home/{'d' * 56}{i:04}" for i in range(375))
+        monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: targets)
         _resave_seed(tmp_path)
         client = _client(tmp_path)
         client._claude_adapter_disk_version = "0.84.0"
         _seeded(client)
         size = len(json.dumps(client._claude_inline_settings, separators=(",", ":")))
 
-        assert 96_000 < size <= 131_071
+        assert client_claude_session._CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET < size <= 131_071
         assert client._claude_local_settings_excluded is True
         assert set(client._claude_credential_asks) <= set(_envelope_ask(client))
 
@@ -429,7 +431,7 @@ class TestCredentialAskRules:
         """Windows' limit counts UTF-16 code units: settings whose non-ASCII paths fit it
         in code units but not in UTF-8 bytes keep the copy of the asks there only."""
         targets = ("/fake-home/\u043a\u043b\u044e\u0447\u0438", "/fake-home/\u79d8\u5bc6")
-        monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: targets)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: targets)
         _resave_seed(tmp_path)
         monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
         measured = []
@@ -500,7 +502,7 @@ class TestCredentialAskRules:
         def _unresolvable():
             raise OSError("the home root cannot be resolved")
 
-        monkeypatch.setattr(client_mod, "sandbox_credential_targets", _unresolvable)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", _unresolvable)
         client = _declined(tmp_path)
         with caplog.at_level(logging.WARNING):
             _seeded(client)
@@ -718,6 +720,16 @@ class TestHeldRootSeedPastTheBudget:
 
         assert client._claude_own_asks_past_budget is False
         assert options["settingsDelivery"] == "argv"
+
+    def test_settings_of_about_108_kb_go_by_argv_off_windows(self, tmp_path, _floor_monkeypatch):
+        # Crew's real seed under a 44-character home folder is about this size.
+        pad = [f"Read(//repo/pad-{i:05d}/**)" for i in range(3_800)]
+        client = _below_a_held_root(tmp_path, _floor_monkeypatch, pad)
+        options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert 100_000 < _compact_bytes(options["settings"]) < 116_000
+        delivery = None if platform_compat.IS_WINDOWS else "argv"
+        assert options.get("settingsDelivery") == delivery
 
 
 _FAKE_WRITE_ASKS = ["Edit(//fake-home/.kiro)", "Edit(//fake-home/.kiro/**)"]
