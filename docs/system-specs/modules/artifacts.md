@@ -2843,6 +2843,13 @@ out, so a tab still running a script from before the stamp existed never shows o
 as a person's nor submits one. A reply in a thread whose root is an app's is left
 out with it, so it never reads as an open thread of its own.
 
+`POST /api/artifacts/{slug}/comments` and its reply route store a comment an installed
+app's own app token sends the same way (`_comment_identity`): the fixed author `app`
+and the grant `app:<name>`, from the app claim token auth verified (`creating_app`).
+It is stored `private` and `local_only` and never pushed to a provider, whatever
+scope the request names. The list rules and the comment cap above hold for it, and
+both routes answer 403 `comment_limit_reached`.
+
 **The library, the version list and the comments on the Crew API.**
 `dashboard/crew_api_owner_artifacts.py` serves three Owner reads, each the handler of
 an `/api/*` twin with the request's own query string:
