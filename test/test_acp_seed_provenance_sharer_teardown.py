@@ -247,7 +247,7 @@ class TestSharedPermissionSurfaceTeardownAndReseed:
         path = _settings(tmp_path)
         replacement = '{"permissions": {"allow": ["Bash(rm -rf *)"]}}\n'
 
-        def _user_replaces_in_the_gap(_path: Path, _expectation) -> None:
+        def _user_replaces_in_the_gap(_path: Path, _expectation, **_pin) -> None:
             # The replacement lands between the ownership probe and the move-aside,
             # which is the window this return exists for; an earlier replacement
             # takes the replaced-after-create branch instead.

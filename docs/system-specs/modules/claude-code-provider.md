@@ -1679,6 +1679,16 @@ project does not own. A repository can ship
 input. Refusing costs that session the seed, which the caller logs as a warning
 naming what is lost.
 
+That check reads names, so the write does not rest on it. The seed write pins
+`.claude` once (`platform_compat.pin_directory`, which refuses a link at the name)
+and creates the seed, re-seeds it and moves it aside through that one pin: relative
+to the folder's descriptor on Linux and macOS, and by path on Windows, where the pin
+refuses a rename or delete of the folder while it is held. A `.claude` swapped for
+a link after the check is refused at the pin or, once pinned, cannot move any of the
+three anywhere else. Before the write is recorded, the name is compared with the
+pinned folder: when it holds something else, the write is taken back through the pin
+and Crew claims nothing at the name (`test/test_claude_seed_folder_pin.py`).
+
 The launch tail (`acp.launch.launch`) also merges `extra_env` into the child
 environment, which is how a
 caller-supplied `CLAUDE_CONFIG_DIR` reaches the adapter

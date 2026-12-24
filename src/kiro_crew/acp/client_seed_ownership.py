@@ -77,19 +77,24 @@ def _claude_settings_is_still_ours(self: ClaudeAcpClient) -> bool:
     )
 
 
-def _settings_path_bytes(path: Path, expectation: tuple[int, str] | None) -> bytes | None:
+def _settings_path_bytes(
+    path: Path, expectation: tuple[int, str] | None, *, dir_fd: int | None = None
+) -> bytes | None:
     """The bytes at *path* when they are exactly *expectation*, else ``None``.
 
     The read behind :meth:`_settings_path_holds`, for a caller that needs the
     verified bytes themselves: no link followed, no FIFO waited on, nothing but
     a regular file of the expected size, and never more than one byte past it.
+    With *dir_fd*, the descriptor of the folder holding *path*, the file is opened
+    by its own name under that descriptor, so the read is of the entry the folder
+    holds whatever the folder's path now names.
     """
     if expectation is None:
         return None
     size, sha = expectation
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(path, flags)
+        fd = os.open(path, flags) if dir_fd is None else os.open(path.name, flags, dir_fd=dir_fd)
     except OSError:
         return None
     try:
