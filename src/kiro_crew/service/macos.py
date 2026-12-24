@@ -61,7 +61,7 @@ def family_app_bundles(roots: tuple[Path, ...] = APP_ROOTS) -> tuple[Path, ...]:
 
 
 APP_BUNDLES = family_app_bundles()
-APP_BUNDLE_ID = "com.amazon.kiro.crew"
+APP_BUNDLE_ID_SUFFIX = ".kiro.crew"
 APP_GATEWAY_SHIM = (
     'const { spawn } = require("child_process");'
     " const env = { ...process.env };"
@@ -243,7 +243,10 @@ def _sh_quote(raw: str) -> str:
 def service_app_executable() -> str | None:
     for bundle in APP_BUNDLES:
         info = _plist_payload(bundle / "Contents" / "Info.plist")
-        if info is None or info.get("CFBundleIdentifier") != APP_BUNDLE_ID:
+        if info is None:
+            continue
+        identifier = info.get("CFBundleIdentifier")
+        if not isinstance(identifier, str) or not identifier.endswith(APP_BUNDLE_ID_SUFFIX):
             continue
         if not (bundle / "Contents" / "Frameworks" / "Electron Framework.framework").is_dir():
             continue
