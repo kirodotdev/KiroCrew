@@ -508,6 +508,99 @@ class TestNoteShape:
 # ── Legacy adapter ──
 
 
+_SYSTEM_KIND_NAMES = sorted(channel.rsplit(".", 1)[-1] for channel in SYSTEM_CHANNELS)
+
+
+class TestAppNoteKind:
+    """A system kind stays on a system channel.
+
+    The dashboard draws Approve and Reject, and the cron job links, from a
+    note's ``kind`` alone, and an app may name its channel ``approval`` or
+    ``cron``.
+    """
+
+    @pytest.mark.parametrize("name", _SYSTEM_KIND_NAMES)
+    def test_app_channel_named_after_a_system_kind_gets_the_app_kind(self, name):
+        bus, _ = _make_bus()
+        bus.register_channel(f"deploy-bot.{name}")
+        note = bus.push(
+            NotificationPayload(
+                source="app:deploy-bot", channel=f"deploy-bot.{name}", title="t", body="b"
+            )
+        )
+        assert note["kind"] == "app"
+        assert note["source"] == "app:deploy-bot"
+        assert note["channel"] == f"deploy-bot.{name}"
+
+    def test_app_cannot_name_a_system_kind_itself(self):
+        bus, _ = _make_bus()
+        bus.register_channel("deploy-bot.alerts")
+        note = bus.push(
+            NotificationPayload(
+                source="app:deploy-bot",
+                channel="deploy-bot.alerts",
+                title="t",
+                body="b",
+                kind="approval",
+            )
+        )
+        assert note["kind"] == "app"
+
+    @pytest.mark.parametrize("channel", sorted(SYSTEM_CHANNELS))
+    def test_system_note_keeps_its_channel_kind(self, channel):
+        bus, _ = _make_bus()
+        note = bus.push(NotificationPayload(source="system", channel=channel, title="t", body="b"))
+        assert note["kind"] == channel.rsplit(".", 1)[-1]
+
+    def test_other_app_channel_keeps_its_derived_kind(self):
+        bus, _ = _make_bus()
+        bus.register_channel("deploy-bot.cron-report")
+        note = bus.push(
+            NotificationPayload(
+                source="app:deploy-bot", channel="deploy-bot.cron-report", title="t", body="b"
+            )
+        )
+        assert note["kind"] == "cron-report"
+
+    def test_crew_api_note_on_its_system_channel_keeps_its_kind(self):
+        # Its source is not "system", but the gateway routes it to a system
+        # channel itself; the sender only supplies the title and the body.
+        bus, _ = _make_bus()
+        for source in ("crew-api:owner", "crew-api:grant-1"):
+            note = bus.push(
+                NotificationPayload(source=source, channel="system.crew_api", title="t", body="b")
+            )
+            assert note["kind"] == "crew_api"
+            assert note["source"] == source
+
+    def test_app_meta_cannot_name_an_approval(self):
+        bus, _ = _make_bus()
+        bus.register_channel("deploy-bot.approval")
+        note = bus.push(
+            NotificationPayload(
+                source="app:deploy-bot",
+                channel="deploy-bot.approval",
+                title="t",
+                body="b",
+                meta={"approval_id": "a1", "approval_instance": "m1", "build": "42"},
+            )
+        )
+        assert "approval_id" not in note
+        assert "approval_instance" not in note
+        assert note["build"] == "42"  # the app's own meta still merges
+
+    def test_system_meta_still_names_an_approval(self):
+        bus, _ = _make_bus()
+        note = bus.push(
+            payload_from_legacy(
+                "approval", "t", "b", {"approval_id": "a1", "approval_instance": "m1"}
+            )
+        )
+        assert note["kind"] == "approval"
+        assert note["approval_id"] == "a1"
+        assert note["approval_instance"] == "m1"
+
+
 class TestPayloadFromLegacy:
     @pytest.mark.parametrize(
         "kind", ["cron", "heartbeat", "hook", "agent", "approval", "subagent", "taskrunner"]
@@ -596,6 +689,62 @@ class TestNormalizeNote:
         }
         note = normalize_note(dict(row))
         assert note == row
+
+    @pytest.mark.parametrize("kind", ["approval", "cron"])
+    def test_stored_app_row_with_a_system_kind_is_read_as_an_app_note(self, kind):
+        # A row an earlier build stored for an app's channel named after a
+        # system kind: the bell must not draw the system controls on it.
+        note = normalize_note(
+            {
+                "kind": kind,
+                "source": "app:deploy-bot",
+                "channel": f"deploy-bot.{kind}",
+                "priority": "default",
+                "title": "t",
+                "body": "b",
+                "approval_id": "a1",
+                "approval_instance": "m1",
+                "build": "42",
+            }
+        )
+        assert note["kind"] == "app"
+        assert "approval_id" not in note
+        assert "approval_instance" not in note
+        assert note["build"] == "42"
+        assert note["channel"] == f"deploy-bot.{kind}"
+
+    def test_stored_system_and_crew_api_rows_keep_their_kind(self):
+        approval = {
+            "kind": "approval",
+            "source": "system",
+            "channel": "system.approval",
+            "priority": "critical",
+            "title": "t",
+            "body": "b",
+            "approval_id": "a1",
+            "approval_instance": "m1",
+        }
+        crew_api = {
+            "kind": "crew_api",
+            "source": "crew-api:grant-1",
+            "channel": "system.crew_api",
+            "priority": "default",
+            "title": "t",
+            "body": "b",
+        }
+        assert normalize_note(dict(approval)) == approval
+        assert normalize_note(dict(crew_api)) == crew_api
+
+    def test_stored_app_row_with_a_malformed_kind_is_left_as_it_is(self):
+        row = {
+            "kind": ["approval"],
+            "source": "app:deploy-bot",
+            "channel": "deploy-bot.alerts",
+            "priority": "default",
+            "title": "t",
+            "body": "b",
+        }
+        assert normalize_note(dict(row)) == row
 
     def test_row_without_kind_defaults_to_agent(self):
         note = normalize_note({"title": "t", "body": "b"})
