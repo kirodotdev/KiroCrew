@@ -1909,9 +1909,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
-    from kiro_crew import (  # noqa: F401
-        runtime_death,
-    )
+    from kiro_crew import runtime_death  # noqa: F401
     from kiro_crew.agent_sdk.backends import (  # noqa: F401
         Routing,
         routing_for,
@@ -1920,12 +1918,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         continue_timed_out_calls,
         is_runtime_death,
     )
-    from kiro_crew.embeddings_shared import (  # noqa: F401
-        warm_embedder_for_person_soon,
-    )
-    from kiro_crew.history import (  # noqa: F401
-        transcript_stem,
-    )
+    from kiro_crew.embeddings_shared import warm_embedder_for_person_soon  # noqa: F401
+    from kiro_crew.history import transcript_stem  # noqa: F401
     from kiro_crew.hooks import (  # noqa: F401
         TOOL_AUTO_APPROVE,
         TOOL_DENY,
@@ -1933,9 +1927,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         hook_gate_kwargs,
         unattended_turn,
     )
-    from kiro_crew.messaging.identity import (  # noqa: F401
-        channel_inbound_permitted,
-    )
+    from kiro_crew.messaging.identity import channel_inbound_permitted  # noqa: F401
     from kiro_crew.messaging.inbound_spool import (  # noqa: F401
         InboundRoute,
         spool_refused_turn_sync,
@@ -1946,21 +1938,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         is_channel_session_key,
         split_dm_session_key,
     )
-    from kiro_crew.monitoring.completion import (  # noqa: F401
-        MonitorCompletionHook,
-    )
-    from kiro_crew.monitoring.models import (  # noqa: F401
-        MonitorDispatchResult,
-    )
-    from kiro_crew.quiescence import (  # noqa: F401
-        note_user_input,
-    )
-    from kiro_crew.safety_override import (  # noqa: F401
-        safety_override,
-    )
-    from kiro_crew.start_priority import (  # noqa: F401
-        StartPriority,
-    )
+    from kiro_crew.monitoring.completion import MonitorCompletionHook  # noqa: F401
+    from kiro_crew.monitoring.models import MonitorDispatchResult  # noqa: F401
+    from kiro_crew.quiescence import note_user_input  # noqa: F401
+    from kiro_crew.safety_override import safety_override  # noqa: F401
+    from kiro_crew.start_priority import StartPriority  # noqa: F401
 
 # This module is the facade of the shared channel turn pipeline, and every name is reached
 # through it as ``kiro_crew.messaging.dispatch.<name>``: a read is served by the module that

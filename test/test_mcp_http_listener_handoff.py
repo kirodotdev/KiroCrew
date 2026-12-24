@@ -39,6 +39,9 @@ pytestmark = [
 ]
 
 SOCK = "/run/gw.sock"
+#: More than the 200 a plain listen holds on Windows. A macOS process may open 256 files,
+#: and its queue holds 128 (``kern.ipc.somaxconn``).
+_WAITING = 200 if sys.platform == "darwin" else 300
 #: A gatewayd's front and nothing else: adopts what it was handed, serves, says its pid.
 _DAEMON = """
 import asyncio, os, sys
@@ -121,7 +124,7 @@ async def test_more_clients_than_a_small_queue_wait_for_the_next_daemon(tmp_path
     Past the host's ``somaxconn`` (128 on an older kernel) a connect waits for the daemon,
     so all of them are under way before it starts, not finished one after the other."""
     port = hold(SOCK).getsockname()[1]
-    asking = [asyncio.create_task(_asked(port)) for _ in range(300)]
+    asking = [asyncio.create_task(_asked(port)) for _ in range(_WAITING)]
     await async_wait_until(lambda: any(task.done() for task in asking))
     process = await _daemon(tmp_path)
     try:
