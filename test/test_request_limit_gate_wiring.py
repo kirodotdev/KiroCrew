@@ -255,19 +255,21 @@ async def test_a_stopped_wait_sends_nothing_and_ends_cancelled(gate, monkeypatch
 
 @pytest.mark.asyncio
 async def test_a_stopped_wait_on_the_direct_client_sends_nothing(gate, monkeypatch):
+    from kiro_crew.acp import client as acp_client
     from kiro_crew.acp import client_turn
     from kiro_crew.acp.types import STOP_REASON_CANCELLED
 
     # The real send_message and stream_events read the prompt timeout first, so a
     # turn that got past the gate records a call here. Without the gate the turn
-    # opens at once and the waits below never start.
+    # opens at once and the waits below never start. The patch goes through the
+    # facade, which mirrors it to every owner that binds the name.
     opened: list[float | None] = []
 
     async def prompt_timeout(timeout: float | None) -> float:
         opened.append(timeout)
         return 1.0
 
-    monkeypatch.setattr(client_turn, "_effective_prompt_timeout_async", prompt_timeout)
+    monkeypatch.setattr(acp_client, "_effective_prompt_timeout_async", prompt_timeout)
 
     async def collect() -> list[Any]:
         return [e async for e in client_turn.stream_events(client, "hi")]
