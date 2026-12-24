@@ -32,7 +32,7 @@ from kiro_crew import mcp_core
 from kiro_crew.apps import app_agent_tools
 from kiro_crew.apps import manager as apps_manager
 from kiro_crew.apps import manager_records
-from kiro_crew.apps.manifest_agent_tools import AgentToolsConfig
+from kiro_crew.apps.manifest_agent_tools import MAX_TIMEOUT_SECONDS, AgentToolsConfig
 from kiro_crew.apps.point_grants import (
     explicit_only_grant_families,
     grant_source,
@@ -1274,9 +1274,12 @@ def test_third_party_rows_use_the_callers_transport(monkeypatch, location):
         post = Mock(return_value={"code": "unknown_tool", "error": "x"})
         monkeypatch.setattr(mcp_core, "_post", post)
         assert app_tools.app_agent_tool("fake_app_list", {}) == "Unknown tool: fake_app_list"
-        post.assert_called_once_with(
-            "/api/app-tools/call", {"tool": "fake_app_list", "arguments": {}}, timeout=600
+        post.assert_called_once()
+        assert post.call_args.args == (
+            "/api/app-tools/call",
+            {"tool": "fake_app_list", "arguments": {}},
         )
+        assert post.call_args.kwargs == {"timeout": MAX_TIMEOUT_SECONDS}
         if location == "gateway":
             get.assert_not_called()
         else:
