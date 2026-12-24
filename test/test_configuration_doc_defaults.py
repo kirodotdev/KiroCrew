@@ -77,6 +77,7 @@ SECTION_CLASS: dict[str, str] = {
     "browser": "BrowserConfig",
     "files": "FilesConfig",
     "pods": "PodsConfig",
+    "app_hosts": "AppHostsConfig",
     "work_ledger": "WorkLedgerConfig",
     "power": "PowerConfig",
     "files": "FilesConfig",

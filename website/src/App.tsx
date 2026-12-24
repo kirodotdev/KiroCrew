@@ -143,7 +143,7 @@ const ArtifactPopoutFrame = lazyPage(() => import('./pages/ArtifactPopoutFrame')
 // A file popout window's frame: it holds the side panel's file tab body, which
 // the dashboard's first load does not draw.
 const FilePopoutFrame = lazyPage(() => import('./pages/FilePopoutFrame'))
-const DesktopAgentPage = lazyPage(() => import('./pages/desktop-agent/DesktopAgentPage'))
+const DesktopAgentRoute = lazyPage(() => import('./pages/desktop-agent/DesktopAgentRoute'))
 const PermissionGuidePage = lazyPage(() => import('./pages/desktop-agent/PermissionGuidePage'))
 const NotificationsPage = lazyPage(() => import('./pages/NotificationsPage'))
 const WebhooksPage = lazyPage(() => import('./pages/WebhooksPage'))
@@ -562,7 +562,7 @@ export default function App() {
         <Route path="/popout/terminal" element={<ErrorBoundary><TerminalPopoutFrame /></ErrorBoundary>} />
         <Route path="/popout/file" element={<ErrorBoundary><FilePopoutFrame /></ErrorBoundary>} />
         <Route path={CREW_POPOUT_ROUTE} element={<ErrorBoundary><CrewPopoutFrame /></ErrorBoundary>} />
-        <Route path={DESKTOP_AGENT_PANEL_PATH} element={<ErrorBoundary><DesktopAgentPage /></ErrorBoundary>} />
+        <Route path={DESKTOP_AGENT_PANEL_PATH} element={<ErrorBoundary><DesktopAgentRoute /></ErrorBoundary>} />
         {/* The guide's hard-exit sink sits above its route boundary, so its
             "Ask the agent", from the page or from the boundary's crash card,
             reaches the main window's chat instead of loading the dashboard

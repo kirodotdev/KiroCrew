@@ -985,7 +985,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Codex: use codex-acp's external-sandbox mode",
-      "help": "When true, a codex chat whose codex-acp offers the external-sandbox mode runs in it: commands run inside Kiro Crew's sandbox under Codex's 'untrusted' approvals, so a command Codex counts as safe (such as a plain file read) runs without asking Kiro Crew. When false (the default), Kiro Crew keeps Codex in its read-only mode even when the adapter offers external-sandbox, so each command that leaves Codex's own sandbox asks Kiro Crew's gate first. Either way, a command that runs can read every file Codex reads, including ~/.codex/auth.json. Applies to sessions started after the change.",
+      "help": "When true, a codex chat on macOS or Linux with codex-acp 2.17.0 or later runs its commands in Kiro Crew's sandbox alone, because Codex's own sandbox cannot start inside it. Codex then asks Kiro Crew before commands and patches, unless a rule saved in Codex allows them, and cannot open an interactive terminal. A CODEX_CONFIG or CODEX_PATH you set yourself keeps Codex's own sandbox. When false (the default), Codex keeps its own sandbox, so a command fails until Codex asks to run it without that sandbox. Either way, a command that runs can read every file Codex reads, including ~/.codex/auth.json. Applies to sessions started after the change.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -2625,6 +2625,7 @@
         "idle_compaction_min_context_pct": 50.0,
         "claude_prompt_cache_ttl": "1h",
         "compact_wait_secs": 0.0,
+        "compaction_method": "native",
         "pool_size": 0,
         "pool_agent": "",
         "pool_ttl_secs": 1800,
@@ -2826,6 +2827,23 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0.0
+    },
+    {
+      "path": "session.compaction_method",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Compaction Method",
+      "help": "What runs when the Auto-Compact Threshold fires. native (default): one model call summarizes the context; large windows take minutes; everything is kept as a summary. On DeepSeek, native restarts the session with no summary. soft: a fresh session with only the recent turns; no summary call; older turns are gone from the agent's memory (the transcript stays on screen). soft runs in dashboard tabs only. Before it restarts, soft waits up to 10 minutes for the sub-agents that share the chat's process, and new messages wait with it; then it stops any still running. When soft would not free enough context, or cannot run, native runs. A running turn defers the attempt to the next check. The chat notice names the method that ran.",
+      "hasChildren": false,
+      "enumValues": [
+        "native",
+        "soft"
+      ],
+      "defaultValue": "native"
     },
     {
       "path": "session.pool_size",
@@ -4735,7 +4753,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Auto-Add Documents",
-      "help": "Let the agent add documents it comes across during normal work to the Knowledge Library, so they become searchable later. The agent reads the document with its own tools, under your approval, and hands over the text -- Kiro Crew fetches nothing itself, so the doc-ingest host allowlist below does not apply. Added documents appear in a single aggregate 'Auto-added' source you can remove in one click. Off by default: the Library should only hold what you asked it to hold. Renamed from auto_ingest_doc_links, which is still accepted.",
+      "help": "Let the agent add documents it comes across during normal work to the Global library, so every chat can search them later. The agent reads the document with its own tools, under your approval, and hands over the text -- Kiro Crew fetches nothing itself, so the doc-ingest host allowlist below does not apply. Added documents appear in a single aggregate 'Auto-added' source you can remove in one click. Off by default: the Global library should only hold what you asked it to hold. This does not cover a bot's own library, which other bots' searches leave out: a bot can add documents there even when this is off. Renamed from auto_ingest_doc_links, which is still accepted.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -7122,7 +7140,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Keep-Alive Servers",
-      "help": "MCP server names whose shared backend is kept for the whole gateway run instead of being drained after idle_timeout_secs. For a server that keeps its sign-in only in memory, this makes it sign in once per run instead of again after each idle drain. Applies only to a server that is stubbed (stub_servers) and shared (enabled); a server not named here keeps the idle drain, except an enabled app's server, which every chat mounts and is kept without being named. The max_backends cap and a credential-file change can still restart it. Empty by default.",
+      "help": "MCP server names whose shared backend is kept for the whole gateway run instead of being drained after idle_timeout_secs. For a server that keeps its sign-in only in memory, this makes it sign in once per run instead of again after each idle drain. Applies only to a server that is stubbed (stub_servers) and shared (enabled); a server not named here keeps the idle drain, except an enabled app's server, which every chat mounts and is kept without being named. After the server is upgraded, only the build a chat reached last is kept; its older builds drain after idle_timeout_secs. The max_backends cap and a credential-file change can still restart it. Empty by default.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": [],
@@ -8256,6 +8274,86 @@
       "defaultValue": 15
     },
     {
+      "path": "app_hosts",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "App hosts",
+      "help": "Limits on the remote hosts an app launches through its hosts grant: how many at once, how long each stands, and which sizes.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "max_live_per_app": 2,
+        "lifetime_hours": 4,
+        "sizes": [
+          "light",
+          "light-x86"
+        ]
+      }
+    },
+    {
+      "path": "app_hosts.max_live_per_app",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Hosts per app",
+      "help": "The most remote hosts one app may have launched and not removed at once, through an app's hosts grant (for its agent tools). 0 stops apps from launching hosts. Default 2; loads clamped to [0, 20]. Read at each launch.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 2
+    },
+    {
+      "path": "app_hosts.lifetime_hours",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Host lifetime (hours)",
+      "help": "How long a host an app launched stands before Kiro Crew removes it. An app may ask for less, never more. Default 4; loads clamped to [1, 72]. Read at each launch: a host keeps the lifetime it was launched with.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4
+    },
+    {
+      "path": "app_hosts.sizes",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Host sizes apps may use",
+      "help": "The size keys an app may launch a host with (the EC2 tiers are light, balanced, power and their -x86 forms; another lane's keys are its own). Default: the two cheapest EC2 tiers, light and light-x86. Empty stops apps from launching hosts.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": [
+        "light",
+        "light-x86"
+      ]
+    },
+    {
+      "path": "app_hosts.sizes.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
       "path": "files",
       "kind": "core",
       "type": "object",
@@ -9330,7 +9428,7 @@
         "slack"
       ],
       "label": "Trusted Bot Turn Limit",
-      "help": "Maximum consecutive turns a thread may run on trusted-bot messages before a human message is required (loop guard for mutually trusted gateways). A message from an allowed human resets the count. Minimum 1; values below 1 are treated as 1.",
+      "help": "Maximum consecutive turns a thread may run on trusted-bot messages before a human message is required (loop guard for mutually trusted gateways). A message from an allowed human resets the count. Minimum 1; values below 1 are treated as 1. On a Bot connected to Slack through a channel server, the same limit bounds the turns in a row a thread takes from bots heard only through * in allow_senders.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 5
@@ -12651,6 +12749,20 @@
       "tags": [],
       "label": "Feature preview: artifact_deploy",
       "help": "Turn on the 'artifact_deploy' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.ask_kiro_crew",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: ask_kiro_crew",
+      "help": "Turn on the 'ask_kiro_crew' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

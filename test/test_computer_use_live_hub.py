@@ -21,15 +21,20 @@ from __future__ import annotations
 import asyncio
 import sys
 import threading
+from contextvars import Context
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from chat_regenerate_cov80_helpers import state_fixture  # noqa: F401
+from chat_runner_coverage_helpers import _complete
+from chat_runner_coverage_helpers import _drive as _run_turn
+from chat_runner_coverage_helpers import _runner_state
 
 from kiro_crew import live_frames
 from kiro_crew.browser_harness import screencast as browser_screencast
+from kiro_crew.computer_use import desktop_agent
 from kiro_crew.computer_use import live_source as ls
 from kiro_crew.computer_use.backend import ComputerUseBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
@@ -38,6 +43,7 @@ from kiro_crew.config.sections import ComputerUseLiveConfig
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import computer_use_live_hub as hub_mod
 from kiro_crew.live_frames import decode_frame
+from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import finished
@@ -508,6 +514,126 @@ class TestTheFacts:
         hub.current_facts()
         assert len(reads) == 2
 
+    @pytest.mark.parametrize("reason", ["disabled", "not_allowed"])
+    def test_a_tick_that_found_computer_use_off_is_newer_than_the_facts(
+        self, facts_on, audit, reason: str
+    ) -> None:
+        # A post after that tick is judged on what is true then, not on the cached "on".
+        service = Service()
+        hub, registry, _clock = _hub(service)
+        _drive(registry)
+        hub.source.set_visible("chat-1", True)
+        assert hub.run_step(threading.Event())
+        assert hub.cached_facts() is not None
+        service.live_frame = lambda *_a, **_k: ls.held(reason)  # type: ignore[method-assign]
+        _clock.now += 0.5
+        hub.source.ack("chat-1", "s1", 1)
+        assert hub.run_step(threading.Event())
+        assert hub.cached_facts() is None
+
+    def test_a_read_that_began_before_such_a_tick_is_read_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        hub, _registry, _clock = _hub(Service())
+        on = [True, False]
+
+        def enabled() -> bool:
+            now = on.pop(0)
+            if now:
+                hub._facts_are_older()  # the tick returns while this read is under way
+            return now
+
+        monkeypatch.setattr(hub_mod, "computer_use_on", enabled)
+        monkeypatch.setattr(
+            hub_mod, "live_setting", lambda: ComputerUseLiveConfig(enabled=True, max_fps=5)
+        )
+        assert hub.current_facts().computer_use_enabled is False
+        assert on == []
+
+    def test_two_reads_never_overlap(self, facts_on, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The later one waits and takes what the earlier one read.
+        hub, _registry, _clock = _hub(Service())
+        reads: list[bool] = []
+
+        def enabled() -> bool:
+            reads.append(hub._facts_reading.locked())
+            return True
+
+        monkeypatch.setattr(hub_mod, "computer_use_on", enabled)
+        hub._facts_reading.acquire()
+        reader = threading.Thread(target=hub.current_facts)
+        reader.start()
+        assert reads == []
+        hub._facts = hub_mod.LiveFacts(True, True, 5, True, True)
+        hub._facts_at = _clock()
+        hub._facts_reading.release()
+        reader.join(SIGNAL_TIMEOUT_S)
+        assert not reader.is_alive() and reads == []
+
+    def test_what_keeps_frames_back_is_asked_under_the_calls_own_key(self, facts_on) -> None:
+        service = Service()
+        asked: list[dict[str, Any]] = []
+
+        def live_block(**kw: Any) -> str:
+            asked.append({**kw, "attested": desktop_agent.call_attested(kw["session_key"])})
+            return ls.REASON_OBSERVATION_WITHHELD
+
+        service.live_block = live_block  # type: ignore[attr-defined]
+        hub, registry, _clock = _hub(service)
+        _drive(registry)
+        view = registry.view("chat-1")
+        assert view is not None
+        assert hub._blocked(view) == ls.REASON_OBSERVATION_WITHHELD
+        assert asked == [
+            {
+                "session_key": "dashboard:chat-1",
+                "agent": "agent-a",
+                "scope_app": "",
+                "attested": True,
+            }
+        ]
+        hub.source.set_visible("chat-1", True)
+        hub.run_step(threading.Event())
+        assert service.calls == []
+        # A call whose key no transport attested is judged as it was then.
+        registry.dispatch_started("dashboard:chat-1", attested=False)
+        view = registry.view("chat-1")
+        assert view is not None
+        hub._blocked(view)
+        assert asked[-1]["attested"] is False
+        assert desktop_agent.call_attested("dashboard:chat-1") is True
+        del service.live_block  # a service that cannot be asked says nothing
+        assert hub._blocked(view) == ""
+
+    @pytest.mark.parametrize("attested", [True, False])
+    def test_each_frame_is_judged_under_the_attestation_of_the_last_call(
+        self, facts_on, audit, attested: bool
+    ) -> None:
+        service = Service()
+        seen: list[bool] = []
+
+        def live_frame(*_a: Any, session_key: str, **_kw: Any) -> ls.LiveFrame:
+            seen.append(desktop_agent.call_attested(session_key))
+            return ls.held(ls.REASON_BLANK)
+
+        service.live_frame = live_frame  # type: ignore[method-assign]
+        hub, registry, _clock = _hub(service)
+        _drive(registry)
+        registry.dispatch_started("dashboard:chat-1", attested=attested)
+        registry.dispatch_ended("dashboard:chat-1")
+        hub.source.set_visible("chat-1", True)
+        assert hub.run_step(threading.Event())
+        assert seen == [attested]
+
+    @pytest.mark.parametrize("on", [True, False])
+    def test_the_policy_is_read_only_while_computer_use_is_off(
+        self, on: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(hub_mod, "computer_use_on", lambda: on)
+        monkeypatch.setattr("kiro_crew.computer_use.enable_state.locked_by_policy", lambda: True)
+        hub, _registry, _clock = _hub(Service())
+        assert hub.current_facts().computer_use_locked is (not on)
+
     def test_the_setting_comes_from_the_live_config_snapshot(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -853,7 +979,10 @@ def test_the_shared_hub_is_one_instance() -> None:
 
 @pytest.fixture(name="shared_registry")
 def shared_registry_fixture(monkeypatch: pytest.MonkeyPatch) -> ls.DrivingRegistry:
+    from kiro_crew.dashboard.state import _normalize_slot_key
+
     fresh = ls.DrivingRegistry()
+    fresh.set_key_fold(_normalize_slot_key)
     monkeypatch.setattr(ls, "_shared_driving", fresh)
     return fresh
 
@@ -881,27 +1010,111 @@ class TestTheChatTurnsEnd:
         self, state, shared_registry, depth, monitor_wake, reached_provider, ends
     ) -> None:
         slot = state.get_or_create_slot("s1")
-        shared_registry.dispatch_started(slot.key)
+        turn = shared_registry.dispatch_started(slot.key)
         turn_exit = _turn_exit(
             depth=depth, monitor_wake=monitor_wake, reached_provider=reached_provider
         )
+        turn_exit.live_turn = ls.TurnRecord(slot.key, turn)
         with patch.object(chat_runner, "_hand_off_queue", new=AsyncMock()):
             await chat_runner._end_turn_tail(state, slot, turn_exit)
         assert shared_registry.view(slot.key).turn_open is (not ends)
 
     @pytest.mark.asyncio
+    async def test_a_wake_queued_while_the_runner_still_reads_its_own_events_goes_on(
+        self, tmp_path, shared_registry
+    ) -> None:
+        """Through the real runner. The engine's wake starts, and reaches a window, before
+        the runner has read the last text of its own turn."""
+        state, client = _runner_state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        wake = SimpleNamespace()
+
+        async def stream(*_a: Any, **_k: Any):
+            ls.prompt_began("dashboard:s1")
+            _drive(shared_registry, slot.key)
+            # The reader task has a context of its own.
+            Context().run(ls.wake_began, "dashboard:s1", wake)
+            _drive(shared_registry, slot.key)
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="All done.")
+            yield _complete()
+
+        client.stream = stream
+        await _run_turn(state, slot)
+        view = shared_registry.view(slot.key)
+        assert view.turn_open and view.turn == wake.live_turn
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("wake", [False, True], ids=["prompt", "wake"])
+    async def test_the_runners_end_ends_its_own_turn(self, tmp_path, shared_registry, wake) -> None:
+        state, client = _runner_state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        frame = SimpleNamespace()
+        if wake:
+            Context().run(ls.wake_began, "dashboard:s1", frame)
+
+        async def stream(*_a: Any, **_k: Any):
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Before it starts.")
+            if wake:
+                ls.own_turn("dashboard:s1", frame)
+            else:
+                ls.prompt_began("dashboard:s1")
+            # A helper of this task prompts a session of its own.
+            ls.prompt_began("dashboard:another")
+            _drive(shared_registry, slot.key)
+            yield _complete()
+
+        client.stream = stream
+        await _run_turn(state, slot)
+        assert not shared_registry.view(slot.key).turn_open
+
+    @pytest.mark.asyncio
+    async def test_the_end_of_a_chat_linked_to_a_channel_ends_the_channels_turn(
+        self, tmp_path, shared_registry
+    ) -> None:
+        """Its prompt and its calls carry the channel's key, not the slot's."""
+        state, client = _runner_state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        slot.linked_session_key = channel = "slack:1700000000.000100"
+
+        async def stream(*_a: Any, **_k: Any):
+            ls.prompt_began(channel)
+            _drive(shared_registry, channel)
+            yield _complete()
+
+        client.stream = stream
+        await _run_turn(state, slot)
+        assert not shared_registry.view(channel).turn_open
+
+    @pytest.mark.asyncio
+    async def test_a_runner_that_started_no_turn_ends_none(self, tmp_path, shared_registry) -> None:
+        state, client = _runner_state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        _drive(shared_registry, slot.key)
+
+        async def stream(*_a: Any, **_k: Any):
+            yield _complete()
+
+        client.stream = stream
+        await _run_turn(state, slot)
+        assert shared_registry.view(slot.key).turn_open
+
+    @pytest.mark.asyncio
     async def test_a_failing_registry_never_fails_the_hand_off(self, state, monkeypatch) -> None:
         class Broken(ls.DrivingRegistry):
-            def turn_ended(self, session_key: str) -> None:
+            def turn_ended(self, session_key: str, **_: Any) -> None:
                 raise RuntimeError("registry")
 
         monkeypatch.setattr(ls, "_shared_driving", Broken())
         slot = state.get_or_create_slot("s1")
         hand_off = AsyncMock()
         with patch.object(chat_runner, "_hand_off_queue", new=hand_off):
-            await chat_runner._end_turn_tail(
-                state, slot, _turn_exit(depth=0, monitor_wake=False, reached_provider=True)
-            )
+            turn_exit = _turn_exit(depth=0, monitor_wake=False, reached_provider=True)
+            turn_exit.live_turn = ls.TurnRecord(slot.key, 1)
+            await chat_runner._end_turn_tail(state, slot, turn_exit)
         hand_off.assert_awaited()
 
 

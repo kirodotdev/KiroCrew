@@ -129,12 +129,10 @@ def create(
     la._require_subject(caller)
     la.validate_bots(terms.bots)
     _checked(terms)
-    now = store._clock()
     grant_id = "grt_" + secrets.token_urlsafe(12)
     client_id = CLIENT_ID_PREFIX + secrets.token_urlsafe(12)
     secret = SECRET_PREFIX + secrets.token_urlsafe(32)
     listing = la.CHATS_LIST in terms.scopes
-    expires_at = now + terms.days * _DAY_SECS
     grant: dict[str, Any] = {
         "namespace": la.NAMESPACE,
         "kind": la.KIND_ENTRY,
@@ -153,14 +151,14 @@ def create(
         ),
         "chats_list_terms": la.CHATS_LIST_TERMS if listing else None,
         "status": la.ACTIVE,
-        "created_at": now,
-        "expires_at": expires_at,
-        # No refresh token is ever issued; the grant works until its own expiry.
-        "refresh_expires_at": expires_at,
         "refresh_n": 0,
         "secret_sha256": la._digest(secret),
     }
     with store._revocations(announce=False), la._LOCK:
+        now = store._clock()
+        expires_at = now + terms.days * _DAY_SECS
+        # No refresh token is ever issued; the grant works until its own expiry.
+        grant.update(created_at=now, expires_at=expires_at, refresh_expires_at=expires_at)
         state = store._load()
         state["grants"][grant_id] = grant
         serialized = store._encode(state, now)

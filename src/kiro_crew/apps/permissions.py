@@ -546,12 +546,21 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("             up in Settings → Messaging Channels → Slack, and replies under")
         lines.append("             a thread it started; never another message or channel")
     if perms.pods:
-        lines.append("  Pods:      reads a running pod's API, and gives you a pod's sign-in link")
-        lines.append("             when you open it, only for a pod running the checkout it")
-        lines.append("             names; never another clone's pod")
+        lines.append("  Pods:      reads a running pod's API and writes its chats as you,")
+        lines.append("             so an agent can drive them with no click (turn on YOLO, open")
+        lines.append("             chats, send messages), and gives you a pod's sign-in link")
+        lines.append("             when you open it; only for a pod on this computer running")
+        lines.append("             the checkout it names, never another clone's pod.")
+        lines.append("             On a Linux host without systemd it also lists pods, reads")
+        lines.append("             any pod's status and logs, starts a pod for a checkout it")
+        lines.append("             names, and restarts and deletes a pod running that checkout")
     if perms.pullRequests:
         lines.append("  Pull requests: reads a pull request your code site sign-in can see,")
         lines.append("             with its checks and review comments; never changes one")
+    if perms.hosts:
+        lines.append("  Hosts:     launches remote machines in your AWS account with a profile you")
+        lines.append("             registered, and removes the ones it launched, within your")
+        lines.append("             app_hosts limits; never your own machines")
     host_data = [_HOST_DATA_WORDS[e] for e in host_data_grants.declared_host_data(perms.hostData)]
     if host_data:
         lines.append("  Your data: the gateway, for it:")

@@ -65,6 +65,12 @@ A generated function returns `{ data, error, response }`. `unwrap` gives the dat
 Streaming sends a request once and never retries it, because a second `POST /v1/responses`
 runs a second turn.
 
+To create an empty chat in the owner's dashboard, the machine owner uses `createChat`
+(`create_chat` in Python and Rust). It takes no body. The answer is the chat's row, whose `id`
+the other chat calls take. Give each create its own `Idempotency-Key`: a retry
+then gets the same chat, within 24 hours of the first request's arrival and while the gateway has
+not stopped. While Shared Crew is on it is refused (422 `capability_unavailable`).
+
 To follow a dashboard chat's running turn, the machine owner uses
 `crew.streamChat(chatId, { responseId, startingAfter })` in TypeScript,
 `stream_chat(crew, chat_id, response_id=response_id, starting_after=cursor)` in Python,
@@ -169,7 +175,7 @@ The live tests call a real gateway with the owner's Bearer credential and are sk
 
 ## Version
 
-`1.0.0-preview.1` (TypeScript), `1.0.0-preview.0` (Rust) and `1.0.0a1` (Python). The first two numbers
+`1.0.0-preview.2` (TypeScript), `1.0.0-preview.0` (Rust) and `1.0.0a1` (Python). The first two numbers
 follow the Crew API version; the third is the client's own fixes.
 
 `@aws/kiro-crew` is released to npm by `.github/workflows/publish-crew-sdk-ts.yml`

@@ -499,20 +499,28 @@ A session on an `AcpRuntime` is put on its configured model by ONE function,
 - A sub-agent's session on its parent's runtime (`_apply_shared_start_model` in
   `subagent_parts/model_choice.py`, reached from `subagent_manager/run_start.py`
   through `agent_sdk/drivers/acp.py`).
-- A fresh Task Runner Codex session on its run's shared runtime
-  (`_apply_codex_task_model` in `session_allocation.py`, through the same SDK driver).
+- A fresh Task Runner session on its run's shared Codex or KAS runtime: planner, step,
+  review and lesson (`_apply_task_model` in `session_allocation.py`, through the same SDK driver).
 
 These paths share the model selection steps:
 
 1. `""` or `auto` sends nothing: the harness picks.
 2. A pin another harness's catalog owns (`model_scope.pin_applies`, judged with
    the session's own advertised list) is not sent, logs at INFO, and is no refusal.
+   A sub-agent whose own spawn pin this drops fails before its prompt with
+   `model_unavailable` instead ([subagent](../modules/subagent.md)).
 3. A pin the session did not advertise is folded onto the advertised spelling
    (`resolve_pin_spelling_on`). One the fold cannot place earns ONE forced
    revalidation (`refresh_available_models(force=True)`) before it is withheld; a
    withheld pin logs a warning and is recorded in `model_pin_refused`.
 4. Anything else goes to `AcpSessionHandle.set_model`. By default a failed
    write is logged and the session starts on its current model.
+
+On KAS a Task Runner session starts as a chat does: a pin or an effort that does not
+land is logged and the run goes on with the model the session has, so a refused pin
+never ends an unattended run. With no pin it inherits kiro-cli's `chat.defaultModel`.
+The effort goes after the model, because KAS offers its effort option only on a model
+that takes one.
 
 Task Runner passes `raise_on_error=True` for a configured Codex model pin.
 A failed write or a refused pin fails that session's start. Task Runner also
@@ -1341,9 +1349,13 @@ carry that id in `providers.acp` (Fable 5.1's row carries `claude-fable-5.1`):
 a row without one makes every kiro or KAS pin of that model fail whenever no
 live session has advertised a list, after a gateway restart for example. A row
 for a model kiro-cli does not list yet carries no `acp` id, so this refusal is
-what a kiro or KAS pin of it gets, while the Claude backend stores and sends it
-(`opus-5.6-1m` and `sonnet-5.6-1m` today). The id is added once
-`kiro-cli chat --list-models` lists the model.
+what a kiro or KAS pin of it gets, while the Claude backend stores and sends it.
+The id is added once Kiro lists the model for any account, even while it is
+turned on account by account (`opus-5.6-1m` and `sonnet-5.6-1m`). On an account
+without the model, a session start that has the account's model list withholds the
+pin and runs on the backend default (`apply_configured_model`). A start without
+that list judges no pin, and a reopened KAS chat is one: see "A reopened chat's
+select is not the account's list" above.
 
 ## The one allowed concrete fallback
 

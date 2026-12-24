@@ -317,13 +317,17 @@ class Hold:
 
         Reads always answer. A mutating verb answers only while the run is
         ``running`` and *root_key* is the session it was started for; any other root
-        is refused as a request that has ended, whatever the state. For the run's own
-        root it first decides any input still settling, waiting at most
-        :data:`PANEL_INPUT_SETTLE_SECS`, so a takeover pauses the run before the verb
-        is answered. Never raises.
+        is refused as a request that has ended, whatever the state. Never raises.
         """
-        if tool_name not in MUTATING_TOOLS:
-            return None
+        return self.run_refusal(root_key) if tool_name in MUTATING_TOOLS else None
+
+    def run_refusal(self, root_key: "str | None") -> "str | None":
+        """The latch's refusal for an act of *root_key*'s run, or ``None``.
+
+        For the run's own root it first decides any input still settling, waiting at
+        most :data:`PANEL_INPUT_SETTLE_SECS`, so a takeover pauses the run before the
+        act is answered. Never raises.
+        """
         if not _belongs(self._state, root_key):
             return REFUSAL_NOT_RUNNING
         self._settle_takeover()

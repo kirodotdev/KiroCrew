@@ -726,3 +726,28 @@ def test_path_file_read_is_bounded(tmp_path, monkeypatch, extra):
     for call in read.call_args_list:
         assert call.args and 0 < call.args[0] <= cap + 1
     assert value == ("" if extra else "/a/home/x/app")
+
+
+@pytest.mark.parametrize(("pick", "folders"), [(False, 1), (True, 2)])
+def test_replace_counts_no_folder_of_a_config_it_kept(homes, tmp_path, monkeypatch, pick, folders):
+    """A Replace that keeps this install's config.json installs nothing from the archive's,
+    so the folder that config names is not counted as one the import brought over."""
+    old_home, new_home, elsewhere = homes
+    elsewhere.mkdir(parents=True)  # exists here, never counted
+    mc = old_home / ".kiro" / "crew"
+    (mc / "config.json").write_text(
+        json.dumps({"dashboard": {"default_project": str(old_home / "cfg-only")}})
+    )
+    monkeypatch.setattr(portability, "this_home", lambda: None)
+    zip_path = tmp_path / "export.zip"
+    zip_path.write_bytes(create_export_zip(include_sessions=True)[0])
+    target = new_home / ".kiro" / "crew"
+    target.mkdir(parents=True)
+    (target / "config.json").write_text("{}", encoding="utf-8")  # the live copy
+    monkeypatch.setenv("HOME", str(new_home))
+    monkeypatch.setenv("KIROCREW_HOME", str(target))
+
+    summary = apply_import_zip(zip_path, mode="replace", include_settings=pick)
+
+    # ``app`` is the one saved chat folder missing here; ``cfg-only`` only the picked config.
+    assert summary.get("home_paths_unmoved") == folders

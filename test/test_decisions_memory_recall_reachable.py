@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew import session_surface
+from kiro_crew.decisions import consent
 from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -99,7 +100,8 @@ def wired(tmp_path, monkeypatch, opened):
                 "endpoint": ENDPOINT,
                 "history_budget_chars": 0,
                 "tool_args": False,
-                "memory_text": True,
+                consent.STATE_KEY_MEMORY_TEXT: True,
+                consent.STATE_KEY_GRANTED_ENDPOINT: ENDPOINT,
             }
         ),
         encoding="utf-8",

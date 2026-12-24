@@ -15,6 +15,12 @@ from typing import Final
 PATH: Final = "/v1/crew/chats"
 #: The OpenAPI ``operationId`` of the route's ``GET``.
 OPERATION_ID: Final = "get_v1_crew_chats"
+#: The OpenAPI ``operationId`` of its ``POST``, served to the machine owner alone.
+CREATE_OPERATION_ID: Final = "post_v1_crew_chats"
+#: The path of one chat, whose ``PATCH`` (``crew_api_chat_edit``) serves the machine owner.
+CHAT_PATH: Final = "/v1/crew/chats/{chat_id}"
+#: The OpenAPI ``operationId`` of that path's ``PATCH``.
+EDIT_OPERATION_ID: Final = "patch_v1_crew_chats_chat_id"
 #: The path of one chat's items (``crew_api_chat_items``), served to the machine owner.
 ITEMS_PATH: Final = "/v1/crew/chats/{chat_id}/items"
 #: The OpenAPI ``operationId`` of that path's ``GET``.

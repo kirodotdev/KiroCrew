@@ -281,7 +281,7 @@ describe('Decisions preview card', () => {
   })
 
   it('holds the switch and says why while no decision model is chosen', async () => {
-    stubGateway({ enabled: false })
+    stubGateway({ enabled: false, configured_endpoint: 'none' })
     vi.spyOn(api, 'system').mockResolvedValue({ mem_total_gb: 16 } as never)
     vi.spyOn(api, 'getDecisionsProvider').mockResolvedValue({
       presets: [], active: 'none', loopback: false, configured_endpoint: 'none',
@@ -299,7 +299,7 @@ describe('Decisions preview card', () => {
     // The gateway reports `active: "none"` for the hosted default a ceiling refuses,
     // while `configured_endpoint` still names the hosted address. The card must not
     // present that address as where messages go, and an enabling write would be a 403.
-    stubGateway({ enabled: false })
+    stubGateway({ enabled: false, configured_endpoint: 'https://api.example/v1/systemone' })
     vi.spyOn(api, 'system').mockResolvedValue({ mem_total_gb: 16 } as never)
     vi.spyOn(api, 'getDecisionsProvider').mockResolvedValue({
       presets: [], active: 'none', loopback: false,
@@ -322,7 +322,7 @@ describe('Decisions preview card', () => {
   })
 
   it('reads a SageMaker address the ceiling refuses as no model and names no destination', async () => {
-    stubGateway({ enabled: false })
+    stubGateway({ enabled: false, configured_endpoint: 'sagemaker://decision-model-a?region=us-west-2' })
     vi.spyOn(api, 'system').mockResolvedValue({ mem_total_gb: 16 } as never)
     vi.spyOn(api, 'getDecisionsProvider').mockResolvedValue({
       presets: [], active: 'none', loopback: false,
@@ -346,7 +346,7 @@ describe('Decisions preview card', () => {
   })
 
   it('reads a SageMaker address as no model when its own region is refused though another region is permitted', async () => {
-    stubGateway({ enabled: false })
+    stubGateway({ enabled: false, configured_endpoint: 'sagemaker://decision-model-a?region=us-west-2' })
     vi.spyOn(api, 'system').mockResolvedValue({ mem_total_gb: 16 } as never)
     vi.spyOn(api, 'getDecisionsProvider').mockResolvedValue({
       presets: [], active: 'none', loopback: false,
@@ -391,14 +391,15 @@ describe('Decisions preview card', () => {
   })
 
   it('keeps a standing consent revocable after switching to no model', async () => {
-    stubGateway({ enabled: true })
+    stubGateway({ enabled: true, configured_endpoint: 'none' })
     vi.spyOn(api, 'system').mockResolvedValue({ mem_total_gb: 16 } as never)
     vi.spyOn(api, 'getDecisionsProvider').mockResolvedValue({
       presets: [], active: 'none', loopback: false, configured_endpoint: 'none',
     } as never)
     renderSection()
     await waitFor(() => {
-      expect(screen.getByText(/No decision model is chosen\. Pick one below/)).toBeInTheDocument()
+      // Not "pick one to turn this on": the switch reads on.
+      expect(document.getElementById('decisions-egress-note')).toHaveTextContent(/^No decision model runs, and nothing is sent to one\./)
     })
     expect(decisionsSwitch().getAttribute('aria-disabled')).not.toBe('true')
   })
@@ -406,7 +407,7 @@ describe('Decisions preview card', () => {
   it('says the text stays on this machine while a local preset answers', async () => {
     // Any address on this machine -- a preset or a hand-written loopback address --
     // makes "over the internet" false. Only a remote address keeps that sentence.
-    stubGateway({ enabled: true })
+    stubGateway({ enabled: true, configured_endpoint: 'http://127.0.0.1:8104/v1/systemone' })
     const preset = {
       id: 'laya', name: 'Laya', model: 'english', default_port: 8104, jev_relative_pct: 67,
       hard_relative_pct: 47, peak_ram_gb: 6, recommended_total_ram_gb: 24, p50_secs: 0.17,
@@ -437,6 +438,7 @@ describe('Decisions preview card', () => {
 
     cleanup()
     read.mockResolvedValue(provider('custom', false))
+    vi.spyOn(api, 'getDecisionsConsent').mockResolvedValue(consentOf(true, { configured_endpoint: 'https://proxy.example/v1/systemone' }))
     renderSection()
     await waitFor(() => {
       expect(screen.getByText(/sent over the internet to the decision model/i)).toBeInTheDocument()
@@ -587,7 +589,7 @@ describe('Decisions preview card', () => {
       // is answering.
       if (row.textContent?.includes('Quiet check-ins')) {
         expect(row.getAttribute('aria-current')).toBe('true')
-        expect(row.textContent).toContain('Judged by the small model')
+        expect(row.textContent).toContain('Your model provider decides')
         continue
       }
       expect(row.getAttribute('aria-current')).toBeNull()
@@ -752,7 +754,7 @@ describe('Decisions preview card', () => {
     await waitFor(() => {
       expect(pointRow('Quiet check-ins: wake or skip')).toBeInTheDocument()
     })
-    expect(screen.getByText('Judged by the small model')).toBeInTheDocument()
+    expect(screen.getByText('Your model provider decides')).toBeInTheDocument()
   })
 
   it('keeps the generic active word when Jev is the lane that would answer', async () => {
@@ -767,7 +769,7 @@ describe('Decisions preview card', () => {
     await waitFor(() => {
       expect(pointRow('Quiet check-ins: wake or skip')).toBeInTheDocument()
     })
-    expect(screen.queryByText('Judged by the small model')).not.toBeInTheDocument()
+    expect(screen.queryByText('Your model provider decides')).not.toBeInTheDocument()
   })
 
   it('offers nudge.wake its provider and model pickers, reachable with consent off', async () => {
@@ -784,21 +786,25 @@ describe('Decisions preview card', () => {
     })
     openPoint('Quiet check-ins: wake or skip')
     await waitFor(() => {
-      expect(screen.getByText('Which judge answers')).toBeInTheDocument()
-    })
-    expect(screen.getByText('Model for the small-model judge')).toBeInTheDocument()
+      expect(screen.getByText('Who decides whether to wake')).toBeInTheDocument()
+    }, PANEL_DRAWS)
+    expect(screen.getByText('Model at your model provider')).toBeInTheDocument()
     const panelText = screen.getByRole('tabpanel').textContent ?? ''
     // The chosen provider reads as the small model, and the model reads as INHERIT --
     // no model id is named for the reader, for the same reason a tier names none.
-    expect(panelText).toContain('The small model \u2014 stays with your current provider')
+    expect(panelText).toContain('Your model provider')
+    // What that choice means stands under the closed select, not cut off inside it.
+    expect(panelText).toContain('What the loop read goes to the provider that already runs your chats.')
     // The judge's INHERIT names the JUDGE agent's model, not the session's: an empty
     // `llm_model` resolves the judge agent's own, a different model from the one an
     // unpinned tier keeps.
-    expect(panelText).toContain("Keep the judge agent's own model")
+    expect(panelText).toContain('Keep the default model')
     // The card's own frame speaks for the Jev endpoint: its heading says "while this is
     // on" and its intro says nothing is sent while it is off. Both are beside the point
     // on this lane, so the panel states which lane answers and where the evidence goes.
-    expect(panelText).toContain('switch above does not govern it')
+    expect(screen.getByTestId('decisions-judge-lane-note').textContent).toContain(
+      'A loop with its own wake or quiet conditions sends what it reads to your model provider. To stop that, stop the loop in its chat.',
+    )
   })
 
   it('opens the judge point when a link asks for its provider or model', async () => {
@@ -812,7 +818,7 @@ describe('Decisions preview card', () => {
     expect(judge.map(e => e.configKey).sort()).toEqual(['decisions.nudge_wake.llm_model', 'decisions.nudge_wake.provider'])
     for (const target of judge.flatMap(e => [e.id, `key:${e.configKey}`])) {
       const { unmount } = renderSection(`/settings/developer/feature-previews?highlight=${encodeURIComponent(target)}`)
-      expect(await screen.findByText('Which judge answers', {}, { timeout: 5000 })).toBeInTheDocument()
+      expect(await screen.findByText('Who decides whether to wake', {}, { timeout: 5000 })).toBeInTheDocument()
       unmount()
     }
   })
@@ -836,7 +842,7 @@ describe('Decisions preview card', () => {
       expect(pointRow('Quiet check-ins: wake or skip')).toBeInTheDocument()
     })
     openPoint('Quiet check-ins: wake or skip')
-    fireEvent.click(await screen.findByRole('combobox', { name: 'Model for the small-model judge' }))
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Model at your model provider' }, PANEL_DRAWS))
     // Waited for, so the live list has landed before the absence below is read.
     expect(await screen.findByRole('option', { name: 'example-model' })).toBeInTheDocument()
     expect(screen.queryByRole('option', { name: 'example-model[1m]' })).not.toBeInTheDocument()
@@ -858,10 +864,10 @@ describe('Decisions preview card', () => {
       expect(pointRow('Quiet check-ins: wake or skip')).toBeInTheDocument()
     })
     openPoint('Quiet check-ins: wake or skip')
-    const trigger = await screen.findByRole('combobox', { name: 'Model for the small-model judge' })
+    const trigger = await screen.findByRole('combobox', { name: 'Model at your model provider' }, PANEL_DRAWS)
     fireEvent.click(trigger)
     const offered = await screen.findAllByRole('option')
-    expect(offered.map(o => o.textContent)).toEqual(["Keep the judge agent's own model"])
+    expect(offered.map(o => o.textContent)).toEqual(['Keep the default model'])
     fireEvent.keyDown(offered[0], { key: 'Escape' })
     await act(async () => {
       answer([
@@ -870,7 +876,7 @@ describe('Decisions preview card', () => {
         { model_name: 'example-model[1m]', judge_pinnable: false },
       ])
     })
-    fireEvent.click(await screen.findByRole('combobox', { name: 'Model for the small-model judge' }))
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Model at your model provider' }, PANEL_DRAWS))
     expect(await screen.findByRole('option', { name: 'example-model' })).toBeInTheDocument()
     expect(screen.queryByRole('option', { name: 'example-model[1m]' })).not.toBeInTheDocument()
   })
@@ -901,9 +907,9 @@ describe('Decisions preview card', () => {
       await new Promise(resolve => setTimeout(resolve, 0))
     })
     openPoint('Quiet check-ins: wake or skip')
-    fireEvent.click(await screen.findByRole('combobox', { name: 'Model for the small-model judge' }))
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Model at your model provider' }, PANEL_DRAWS))
     const offered = await screen.findAllByRole('option')
-    expect(offered.map(o => o.textContent)).toEqual(["Keep the judge agent's own model"])
+    expect(offered.map(o => o.textContent)).toEqual(['Keep the default model'])
   })
 
   it('leaves the lane note out when Jev is the lane that would answer', async () => {
@@ -920,11 +926,9 @@ describe('Decisions preview card', () => {
     })
     openPoint('Quiet check-ins: wake or skip')
     await waitFor(() => {
-      expect(screen.getByText('Which judge answers')).toBeInTheDocument()
-    })
-    expect(screen.getByRole('tabpanel').textContent ?? '').not.toContain(
-      'switch above does not govern it',
-    )
+      expect(screen.getByText('Who decides whether to wake')).toBeInTheDocument()
+    }, PANEL_DRAWS)
+    expect(screen.queryByTestId('decisions-judge-lane-note')).toBeNull()
   })
 
   it('fades the egress note only when the gateway cannot run this at all', async () => {
@@ -937,7 +941,7 @@ describe('Decisions preview card', () => {
     // the rest of the card instead of shouting beside a switch that cannot move.
     // Same opacity as the disabled row: a muted colour alone still reads darker
     // than a row at 40%, which is the fade "just missing".
-    expect(screen.getByText(/sent over the internet to the decision model/i).className).toContain('opacity-40')
+    expect(document.getElementById('decisions-egress-note')?.className).toContain('opacity-40')
     // And the notice says WHERE to act, not just that something must be updated.
     expect(screen.getByText(/Settings › About/)).toBeInTheDocument()
   })
@@ -1094,7 +1098,7 @@ describe('Decisions preview card', () => {
       fireEvent.change(budgetBox(), { target: { value: '4000' } })
       fireEvent.blur(budgetBox())
       await waitFor(() => {
-        expect(ceiling).toHaveBeenCalledWith(4000)
+        expect(ceiling).toHaveBeenCalledWith(4000, ENDPOINT)
       })
       expect(patch).not.toHaveBeenCalled()
     })
@@ -1119,7 +1123,7 @@ describe('Decisions preview card', () => {
       await waitFor(() => {
         expect(ceiling).toHaveBeenCalled()
       })
-      expect(ceiling.mock.calls).toEqual([[5000]])
+      expect(ceiling.mock.calls).toEqual([[5000, ENDPOINT]])
     })
 
     it('takes an explicit 0, which is how prior turns are handed back', async () => {
@@ -1132,7 +1136,7 @@ describe('Decisions preview card', () => {
       fireEvent.change(budgetBox(), { target: { value: '0' } })
       fireEvent.blur(budgetBox())
       await waitFor(() => {
-        expect(ceiling).toHaveBeenCalledWith(0)
+        expect(ceiling).toHaveBeenCalledWith(0, ENDPOINT)
       })
     })
   })
@@ -1555,11 +1559,10 @@ describe('Decisions preview card', () => {
       }, PANEL_DRAWS)
       toolArgsSwitch().click()
       await waitFor(() => {
-        // The scope alone. `enabled` is omitted and no endpoint is echoed: echoing an
-        // endpoint is a REVIEW of an address, and a scope switch is not one. The
-        // gateway preserves the recorded switch and refuses the write outright unless
-        // consent already stands for the address config names.
-        expect(scope).toHaveBeenCalledWith('tool_args', true)
+        // The scope and the address its switch was shown for. `enabled` is omitted: a
+        // scope switch is not a review of an address. The gateway preserves the recorded
+        // switch and refuses the write unless consent already stands for that address.
+        expect(scope).toHaveBeenCalledWith('tool_args', true, ENDPOINT)
       })
       expect(save).not.toHaveBeenCalled()
     })
@@ -1579,7 +1582,7 @@ describe('Decisions preview card', () => {
       }, PANEL_DRAWS)
       toolArgsSwitch().click()
       await waitFor(() => {
-        expect(scope).toHaveBeenCalledWith('tool_args', false)
+        expect(scope).toHaveBeenCalledWith('tool_args', false, ENDPOINT)
       })
     })
 
@@ -1615,7 +1618,7 @@ describe('Decisions preview card', () => {
       // DOM shape this test has no business asserting.
       const body = document.body.textContent ?? ''
       expect(body).toContain(
-        'A sub-agent started without a model has its task sent to the decision model, which picks one.',
+        'Lets the decision model read the task of a sub-agent started without a model, and pick a model for it.',
       )
       expect(body).toContain('A task that matches a known key or token pattern is not sent.')
       // The switch is drawn only while that key is on, so the copy has no reason to

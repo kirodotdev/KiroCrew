@@ -98,6 +98,22 @@ finish, read the browser console, take a screenshot (saved as a PNG it can show
 you in the chat), and list, switch or close its own tabs. Like typing, filling
 never reaches a password field.
 
+When the agent reads a page, what a field marked as secret holds is left out: a
+password box, and a field whose name, id or autocomplete says it takes a password,
+passcode, one-time code, card code or token. The agent still sees that the field is
+there. A button, a link or a heading keeps its text whatever it is called (a hidden
+`value` on it is left out), and so do the choices a page's own select offers; the one it
+marks as chosen is left out, wherever the page lists the choices. It can miss a field: one the page does not mark this way is read like the
+rest of the page, and a script the agent runs with `js`, or a screenshot of a field
+the page built itself, can still show what it holds.
+
+An app's own agent works only on the pages you approved for that app. A frame from
+another page inside one of them is off limits too: the agent's clicks, scrolls, drags,
+choices, uploads and typing do not go into it, and it is told so. In an approved page
+that is shown inside such a page the agent can click by position only: typing, scrolling and
+acting on a listed element could move the page around it. The agent can open the approved
+page itself in the tab and work there.
+
 A screenshot takes optional arguments: `full` for the whole scrollable page,
 `ref` for one element, `region` (`[x, y, width, height]`, the same pixels a
 click uses) for a box magnified up to four times so small text is readable, and
@@ -157,7 +173,7 @@ page costs the report and never the step: the step's own result stands, with a
 `warning`.
 
 **Judged fast loops and site notes.** With `browser.task_judge` on (off by
-default) and the decision model allowed to help the browser, the end of a
+default; the Decisions card calls it the browser's run check) and the decision model allowed to help the browser, the end of a
 `reflex` loop is judged once more and its answer also carries `judge`: `verdict`
 (`success`, `failure`, `bot_block` or `unsure`), `failure_reason` (one of
 `element_missing`, `error_shown`, `not_found`, `sign_in_required`, `bot_block`,
@@ -168,7 +184,13 @@ but the page did not change", are kept on this computer, and the next `reflex`
 loop or `navigate` on that site gets them (`site_notes`, marked as data). Notes
 are built from the loop's own steps, never from the goal or what the model
 writes, and lose typed values, links, e-mail addresses, long numbers and
-token-like strings first. The loop's own answer is never changed.
+token-like strings first. The judge's request carries the loop's goal, the page's
+title, its outline and the loop's last 12 steps. It reads the page text on screen
+itself, up to 3,000 characters, so it sends that text even after a loop that read
+only the parts the agent named. After a loop the agent asked to see, it also sends a
+screenshot, but only if the screenshot switch is on, the decision model takes
+images and the page may be captured (no password box showing, for example). The
+loop's own answer is never changed.
 
 **Uploading a file.** The `upload` step puts local files into a file field
 on the page (an `<input type=file>`, shown as `[file]` in the outline), given
@@ -343,7 +365,19 @@ on the Decisions card, under Settings → Developer → Feature Previews), the a
 can run a quick loop of many small moves (a game, a long form). The live view
 then shows "Fast mode: N moves · rate", a bar for how much of its step or time
 budget it has used, and, when it stops, why. Take over stops it at the next
-move. Its many steps fold to the last few in the step list.
+move. Its many steps fold to the last few in the step list. Each decision of the
+loop sends the decision model what the agent gave the loop (the goal, any facts,
+the moves and values it may use and when to stop), the page's title and up to
+3,000 characters of the page text on screen, the parts of the page the agent
+names, or both, under **Send outlines of the agent's browser tab**. A loop that
+picks the elements it acts on also sends the page's controls with what its form
+fields hold. Kiro Crew tries to leave out passwords and codes typed in form
+fields, but can miss one, such as a code box the page builds without a real form
+field. A loop the agent asks to see also sends a screenshot with each decision,
+under **Also send screenshots of the agent's browser tab**, and a screenshot
+shows whatever is on screen. Text that holds an API key or token in a known
+format keeps its request from being sent, but a key the page shows in pieces, or
+that a cut to a set length splits, can be sent in part.
 
 **Settings → Browser → Show the live view in chat** turns the view off; under
 **More**, **Quality** and **Max frame rate** set the picture. Password boxes are
@@ -369,6 +403,11 @@ Once the chat has browsed,
 the tab has two modes, **Agent browser** (the expanded live view and replay) and
 **Local preview**; switching to Local preview brings the live view back to the
 chat.
+
+In the desktop app you can add notes to a page in this tab. A note names the element
+you pick, without what a field marked as secret holds. The picture attached with your
+notes still shows the page as you see it, so remove it before you send if it shows a
+code or a password you do not want in the chat.
 
 ## Settings → Browser
 

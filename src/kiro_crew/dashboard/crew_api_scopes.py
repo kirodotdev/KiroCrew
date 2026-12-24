@@ -143,8 +143,12 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/bots/{bot_id}/reports"): _pub("bots:read"),
     ("POST", "/v1/crew/bots/{bot_id}/wake"): _pub("bots:wake"),
     ("GET", crew_api_chat_names.PATH): _pub(crew_api_chat_names.SCOPE),
+    # No scope yet: the machine owner alone creates a chat.
+    ("POST", crew_api_chat_names.PATH): _pub(),
     # No scope yet: the machine owner alone reads a chat's items.
     ("GET", crew_api_chat_names.ITEMS_PATH): _pub(),
+    # No scope: the machine owner alone changes a chat.
+    ("PATCH", crew_api_chat_names.CHAT_PATH): _pub(),
     # No scope yet: the machine owner alone follows a chat's running turn.
     ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): _pub(),
     # Bot messaging (crew_api_bot_messaging): owner only today, so no app reaches these.
@@ -331,6 +335,9 @@ def refusal_for(
             "an app credential may not answer an approval",
             "approval_requires_first_party",
         )
+    if not row.scopes:
+        # The owner alone, on a path another method of which serves an app.
+        return Refusal("owner_only", APP_REFUSED, "no-scope")
     if row.scopes == ANY or not row.scopes.isdisjoint(held):
         return None
     wanted = " or ".join(sorted(row.scopes))

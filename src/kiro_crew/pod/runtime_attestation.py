@@ -22,6 +22,7 @@ from kiro_crew.platform_compat import (
     find_port_listeners,
     listening_pid_tool_available,
     loopback_owner_pids,
+    pid_is_zombie,
     process_start_time,
 )
 from kiro_crew.pod import runtime
@@ -97,6 +98,10 @@ def _pod_recorded_pid(cfg: PodConfig, name: str, port: int) -> int | None:
         return None
     live_start = run_marker.pid_start_token(pid)
     if not live_start or live_start != recorded_start:
+        return None
+    if pid_is_zombie(pid) is True:
+        # An exited gateway nobody reaped keeps its start time (a host whose PID 1
+        # never reaps), and it holds no port.
         return None
     return pid
 

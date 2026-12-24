@@ -165,6 +165,23 @@ def clean_url(url: object) -> str:
     return kept[:MAX_URL_CHARS]
 
 
+def clean_url_cut(url: object) -> str:
+    """:func:`clean_url`, cut after its first percent-encoded ``?`` or ``#`` at any depth.
+
+    Of an http(s) address it keeps no more than the html walker's ``scrubUrl`` keeps.
+    """
+    kept = clean_url(url)
+    at = kept.find("%")
+    while at != -1:
+        end = at + 1
+        while kept[end : end + 2] == "25":
+            end += 2
+        if kept[end : end + 2].lower() in ("3f", "23"):
+            return kept[: end + 2]
+        at = kept.find("%", at + 1)
+    return kept
+
+
 def shown_title(title: str, url: object) -> str:
     """*title* as the live card may show it.
 

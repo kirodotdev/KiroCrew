@@ -1805,24 +1805,26 @@ async def _revalidate_crew_pin(
     in flight past its deadline; ``None`` otherwise.
 
     Skips the cases the locked check answers without the live list -- inherit,
-    the retained claude_code seam and a known wrong-flavour spelling -- so no probe
-    is spent on a value the snapshot does not decide.
+    the retained claude_code seam and, only on a harness that reads kiro-cli's ids, a
+    spelling it corrects -- so no probe is spent on a value the snapshot does not decide.
 
     ``for_workers`` judges ``worker_model`` on its worker's harness; an unstartable pin denies.
     """
-    if not model or model == "auto" or model_registry.acp_id_correction(model):
+    if not model or model == "auto":
         return None
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if is_claude_code(cfg.agent.provider):
         return None
     # circular import: see _model_pin_rejected.
-    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, kiro_spelling_applies
     from kiro_crew.dashboard.handlers.core import _revalidate_role_pin_evidence
 
     try:
         backend = _pin_entitlement_backend(cfg, crew, acp_backend, for_workers=for_workers)
     except CrewmateHarnessUnavailable as exc:
         return str(exc)
+    if kiro_spelling_applies(backend) and model_registry.acp_id_correction(model):
+        return None
     return await _revalidate_role_pin_evidence(model, request, backend=backend)
 
 

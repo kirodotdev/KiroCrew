@@ -197,9 +197,9 @@ def _crewmate_tools() -> set[str]:
     return tools - set(_EXEMPT)
 
 
-@lru_cache(maxsize=1)
-def _conductor_prompt() -> str:
-    """The conductor's member section and operating mode, assembled for a crewmate.
+@lru_cache(maxsize=None)
+def _preview(fixture: str) -> dict[str, str]:
+    """Every piece the preview assembles for *fixture*, by name.
 
     Through ``scripts/crewmate_prompt_preview.py`` in a child process: the preview
     patches module globals to fake a configured crewmate in a throwaway data home,
@@ -214,7 +214,7 @@ def _conductor_prompt() -> str:
             "utf8",
             str(ROOT / "scripts" / "crewmate_prompt_preview.py"),
             "--fixture",
-            "all-met",
+            fixture,
         ],
         capture_output=True,
         text=True,
@@ -222,10 +222,13 @@ def _conductor_prompt() -> str:
         timeout=_PREVIEW_TIMEOUT_SECONDS,
         check=True,
     )
-    sections = dict(
-        re.findall(r"^=== (\w+) ===\n(.*?)(?=^=== \w+ ===$|\Z)", proc.stdout, re.M | re.S)
-    )
-    return sections["conductor"] + sections["operating_mode"]
+    return dict(re.findall(r"^=== (\w+) ===\n(.*?)(?=^=== \w+ ===$|\Z)", proc.stdout, re.M | re.S))
+
+
+def _conductor_prompt() -> str:
+    """The conductor's member section and operating mode, assembled for a crewmate."""
+    pieces = _preview("all-met")
+    return pieces["conductor"] + pieces["operating_mode"]
 
 
 def test_the_server_scan_finds_the_known_crewmate_tools() -> None:
@@ -732,6 +735,63 @@ def test_how_you_work_tells_the_bot_not_to_wait_in_its_own_thread() -> None:
     words = " ".join(crewmate_prompts.text("conductor.how_you_work").split())
     assert "Never wait here with `sleep` or the `wait` tool" in words
     assert "Hand the wait to a worker or a babysit loop" in words
+
+
+@pytest.mark.parametrize("key", ["conductor.knowledge_item", "worker.knowledge"])
+def test_the_bot_and_its_worker_keep_lasting_text_in_the_bots_knowledge(key: str) -> None:
+    """A Bot redid research and lost its SOPs and retros to compaction because no
+    prompt it read named its own knowledge library. Both the Bot and its worker
+    are told what goes there, to search it before redoing work, and what stays
+    in memory instead."""
+    words = " ".join(crewmate_prompts.text(key).split())
+    assert "knowledge_add_document" in words
+    assert "local_knowledge_search" in words
+    for kind in ("SOP or runbook", "long write-up", "research result", "retro"):
+        assert kind in words, kind
+    assert "Before you research or write something again" in words
+    assert "learn_add" in words
+    # The uri is the document's identity: a date alone made one day's retros
+    # replace each other.
+    assert "`retro/<date>-<topic>`" in words
+    assert "`retro/<date>`" not in words
+    assert "only to revise that same document" in words
+
+
+def test_the_knowledge_tools_carry_the_bots_exception() -> None:
+    """The search tool's description and the base prompt limit the search to an
+    explicit docs signal; both must also say a bot searches before it redoes
+    work, or the narrower text beside the call wins over the bot's prompt."""
+    from kiro_crew.mcp_tools.catalog.knowledge import schemas
+
+    search = next(s for s in schemas() if s["name"] == "local_knowledge_search")
+    assert "Bots also search before redoing research." in search["description"]
+    base = (ROOT / "src" / "kiro_crew" / "config" / "prompt.md").read_text(encoding="utf-8")
+    assert "a bot or its worker also searches before it redoes research" in base
+    # Only a bot with a member id has a library of its own, and only its session
+    # instructions say so; the text every agent reads must not promise one.
+    add = next(s for s in schemas() if s["name"] == "knowledge_add_document")
+    assert "except for a bot with its own library" in add["description"]
+    assert "a bot's SOPs and retros are fine" in add["description"]
+    assert "your instructions give you a knowledge library of your own" in base
+    for text in (add["description"], base):
+        assert "bot also saves" not in text and "worker also saves" not in text
+
+
+@pytest.mark.parametrize("fixture, told", [("all-met", True), ("no-member-id", False)])
+def test_only_a_bot_with_a_member_id_is_told_of_a_library_of_its_own(
+    fixture: str, told: bool
+) -> None:
+    """Without a member id a document goes to the Global library, which every bot
+    reads, so "only you, your workers and the owner can read it" would be false."""
+    pieces = _preview(fixture)
+    desk, worker = pieces["conductor"], pieces["worker_identity"]
+    assert "Cove" in desk and "Cove" in worker
+    assert (crewmate_prompts.text("conductor.knowledge_item") in desk) is told
+    assert (crewmate_prompts.text("worker.knowledge") in worker) is told
+    # The worker's shared template serves both, so it names neither.
+    assert "knowledge_add_document" not in pieces["worker"]
+    if not told:
+        assert "knowledge library" not in desk + worker
 
 
 # A Bot whose user named a skill it could not find wrote its own version of that

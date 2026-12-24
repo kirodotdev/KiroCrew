@@ -282,7 +282,13 @@ carries none for the same reason (not run live here), and `SendMessage` and
 
 Claude's file tools ask before they touch a host credential path. Every seed carries a
 `permissions.ask` rule for `Read` and for `Edit` on each
-`security.sandbox_credential_targets()` entry, as itself and as everything under it
+`security.sandbox_credential_targets()` entry, and on each Windows profile-folder store
+under a folder `%APPDATA%` or `%LOCALAPPDATA%` moves off its default place, as the
+environment names it (fully qualified), and on each profile-folder store where root resolution
+finds its folder, moved or not (`security.credential_rule_targets()`, which builds them with the
+mask's list from one root lookup: no store is looked up, and a root
+held as written keeps its written spelling alone; the mask holds such a store where its folder
+resolves to only on the home folder's drive), as itself and as everything under it
 (`_claude_credential_ask_rules` in `acp/client_claude_session.py`), after the scheduler
 rules, so such a call reaches Crew's sensitive-path floor in every permission mode,
 `auto` included, and is refused there. In `default`, `plan` and `acceptEdits` a
@@ -303,7 +309,8 @@ after a stdin refusal, below) both copies ride the command line: the SDK passes
 `settings` to the CLI as one argument, which Linux caps at 128 KiB and Windows caps,
 with the rest of the line, at 32,767 characters. Settings past
 `_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` (120,000 bytes, 12,000 on Windows) go without
-Crew's copy of these rules, with a warning, so the spawn does not fail with `E2BIG`.
+Crew's copy of these rules, with a warning, so the spawn does not fail with `E2BIG`,
+unless leaving out only the rules that repeat another is enough (`_ask_cuts`, below).
 The 11,071 bytes left under Linux's limit with 4 KiB pages
 (`_CLAUDE_SETTINGS_ARG_LIMIT`) are for what the adapter merges into that argument
 itself (`CLAUDE_MODEL_CONFIG` from its environment) and the keys the envelope adds
@@ -358,7 +365,16 @@ build that raises or outlasts its bound leaves the session without them, with on
 warning, and keeps the credential-path rules, and the reverse. They ride where the
 credential-path rules ride, and a sibling Crew seed's copy counts as Crew's the same
 way. The command-line copy drops these first: past the budget the credential-path rules
-stay when they alone fit, with one warning, and otherwise neither does. A Side Chat's
+stay when they alone fit, with one warning, and otherwise neither does. Before a set is
+dropped, its repeats are (`_ask_cuts`). Where the home folder is a symlink, both sets name
+each row under the home as written and as resolved. The rule under the resolved spelling
+repeats the other (`_respelled_home_asks`): Claude Code matches a rule under the written
+spelling against a file opened by either one (measured on 2.1.331 and 2.1.333 for `Read`,
+`Edit` and `Write`, with the row a plain folder, a symlinked folder and a symlinked file).
+A set loses its repeats only where it would otherwise go whole, so settings that fit are
+unchanged, and a Claude Code that matched only the spelling in the rule would still ask for
+every path it does without this step. For the same reason the credential-path rules keep
+both spellings while they fit alone, and the write-protected ones then go. A Side Chat's
 seed carries them and its inline settings do not; the envelope adds none to a zero-tool
 session, which mounts no file tool. Pinned
 by `test/test_claude_write_protected_ask_rules.py`.
@@ -1194,8 +1210,20 @@ when Y equals the pin too, because the pin never reached the refused request. Th
 pin this on both paths. When the
 retry named the pin and the backend refuses that too, the start falls back ONCE to
 the model the second advisory offers, as before the pin left the seed: a session on
-the offered model beats one that never starts. So one start sends `session/new` at
-most three times (`_SUBSTITUTION_RESENDS` re-sends on the shared runtime). The retry's
+the offered model beats one that never starts. When that is refused as well, the start
+names models from the user's own enforced list (`_next_listed_model`): the adapter can
+fold the offered id back onto an alias the list also holds, and Claude Code refuses the
+alias again, naming the same model. The list is `availableModels` of the managed
+settings, else of the user's `settings.json`, never the project's
+(`claude_settings_sources.listed_model_ids`): entries that name a version, each sent as
+its `modelOverrides` target, in list order. The user's file, here and in the seed, is the
+one in the launched process's own config directory (`_claude_config_dir`). Each
+is named in turn, none already sent by this start, and none sent after `_INIT_TIMEOUT` from
+the first refusal. With no readable list one start sends `session/new` at most three
+times. A start that is not refused reads no list. A session on a listed model the chat
+did not ask for, by its entry or that entry's target, gets one notice row (`listed_model_notice`); when none starts, the error
+(`AcpModelListRefused`, startup outcome `model_list_refused`) says whose list it is, the
+user's or the organization's, and whether names were left untried. The retry's
 model also rides the envelope's flag tier (`_meta.claudeCode.options.settings.model`,
 `_claude_session_meta`), since a seed a sibling session shares is not rewritten and
 the flag tier outranks the user's settings the refused default came from. The per-chat
@@ -1443,6 +1471,11 @@ context assembly, which then leaves out an `AGENTS.md` the project's `CLAUDE.md`
 links to or directly imports, from the steering load and from a member's essential
 snapshot alike
 ([memory-skills-hooks](memory-skills-hooks.md), the steering-resources paragraph).
+`_claude_user_memory_loaded` records which files of `~/.claude/rules` that are also in
+`~/.kiro/steering` this session loads whole: the ones
+`claude_start_memory.user_memory_at_start` read just before the start, when the envelope leaves the `user` source in, which every envelope does today.
+`user_memory_loaded` passes them on, and context assembly leaves out each steering file
+that is one of them and has not changed since.
 
 What the project tiers REFUSE is carried, not dropped. Leaving a tier out must drop its
 allows, never its restrictions, so `_project_settings_restrictions` reads the
@@ -1767,8 +1800,9 @@ request that already names `settingSources` is left as it is. When the held file
 Claude Code saved again (`client_claude_session._holds_crew_seed_claude_code_resaved`)
 and the adapter reports a release below 0.114.0, which puts settings on the command line,
 settings past one spawn's argument limit go without that seed's copy of Crew's
-write-protected asks, then, if still past the budget, its credential-path asks, with the
-chat session's one warning naming the last set dropped
+write-protected asks, then, if still past the budget, its credential-path asks, the
+repeats of each before the set, with the chat session's one warning naming the last set
+dropped
 (`claude_aux_settings._without_resaved_seed_asks`, through the chat path's own
 `client_claude_file_asks._fit_inline_own_file_asks`), so Crew's own rules no longer take the
 request to `E2BIG`. A seed the hold could not read safely (`restrictions_unread`, or one
@@ -2559,8 +2593,8 @@ has no approver behind it, so it cannot inherit the gap below. It is started wit
 only the read built-ins (`tools`: Read, Grep, Glob, WebFetch, WebSearch), an empty
 `mcpServers` array and `strictMcpConfig`, inline settings that add a `permissions.ask`
 rule for each of those five tools (so an in-work-dir read asks too), deny the read tools every host sensitive path
-(`security.sandbox_credential_targets()`, as `Read(//<target>)` and
-`Read(//<target>/**)`) and set `disableAllHooks`, and bypass off; it is pinned
+(`security.sandbox_credential_targets()` and each Windows profile-folder store as configured and where its folder resolves, from one
+root lookup by `security.credential_rule_targets()`, as `Read(//<target>)` and `Read(//<target>/**)`) and set `disableAllHooks`, and bypass off; it is pinned
 like the exclusion path above, and refused below the same version floor. Its setting
 sources are not narrowed, because the user tier carries the provider routing and
 model ids the session needs: an allow rule or `additionalDirectories` entry there

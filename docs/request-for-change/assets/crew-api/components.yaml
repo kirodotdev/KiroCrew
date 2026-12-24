@@ -127,6 +127,7 @@ components:
       - grant_request_already_resolved
       - resync_required
       - payload_too_large
+      - unsupported_media_type
       - capability_unavailable
       - entitlement_not_requested
       - entitlement_not_held
@@ -1248,6 +1249,15 @@ components:
                 the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an
                 OwnerApproval) and the chat stream''s Response its `crew.stop_reason`. False to an app credential:
                 only the machine owner''s routes give them.'
+            chat_create:
+              type: boolean
+              description: Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared
+                Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose
+                create is 403 owner_only (amendment, 2026-12-23, proposed).
+            chat_edit:
+              type: boolean
+              description: 'Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used.
+                False to an app credential: only the machine owner changes a chat.'
         agents:
           type: object
           additionalProperties:
@@ -1943,8 +1953,9 @@ components:
           type: string
           pattern: ^chat_[0-9a-f]{32}$
           description: Opaque and the same for every caller and every grant, across restarts. It does not reverse
-            to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream
-            and the `chat` parameter of GET /v1/crew/events accept it.
+            to the gateway's own key for the chat. Only the chat list, PATCH /v1/crew/chats/{chat_id}, GET
+            /v1/crew/chats/{chat_id}/items, GET /v1/crew/chats/{chat_id}/stream, the chat events of the instance
+            stream and the `chat` parameter of GET /v1/crew/events accept it.
         object:
           const: chat
         instance:
@@ -2005,6 +2016,38 @@ components:
           - agent
           - null
           description: Who wrote the newest message of the chat's conversation; null before either did.
+        crew:
+          $ref: '#/components/schemas/ChatSummaryCrew'
+    ChatSummaryCrew:
+      type: object
+      required:
+      - llm
+      - deferred
+      description: 'Amendment, 2026-12-23, proposed: filled only for the machine owner in the answer of PATCH
+        /v1/crew/chats/{chat_id}. No other route gives it, the chat list included.'
+      properties:
+        llm:
+          type: string
+          description: The language model the chat is set to, as its agent engine names it; an empty string when the
+            chat follows the default.
+        deferred:
+          type: boolean
+          description: True while a running turn still uses the language model it started with; `llm` starts with the
+            next turn.
+    UpdateChatRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      maxProperties: 1
+      description: 'Amendment, 2026-12-23, proposed: exactly one field, the one thing to change.'
+      properties:
+        title:
+          type: string
+          description: The chat's new name, 1 to 200 characters once the spaces around it are removed, with no
+            control character. A longer one is refused, not cut.
+        llm:
+          type: string
+          description: The language model, an id the chat's agent engine knows. An empty string follows the default.
     ChatInstance:
       type: object
       required:

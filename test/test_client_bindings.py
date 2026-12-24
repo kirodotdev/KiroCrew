@@ -69,6 +69,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_agent_turn_hold_end": ("data", False, "", ""),
     "_agent_turn_pending": ("function", False, "a6632a57e602", "client_transport"),
     "_agent_turn_start": ("data", False, "", ""),
+    "_live_wire": ("data", False, "", ""),
     "_antigravity_session_mcp_servers": ("function", False, "f5423acdeebc", "client_mcp_array"),
     "_append_member_dispatch_server": ("function", False, "e22253e379eb", "client_mcp_array"),
     "_append_member_panel_server": ("function", False, "94c1c94e7642", "client_mcp_array"),
@@ -365,6 +366,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "last_steer_monotonic": ("property", False, "59162e39f6f1", "client_class"),
     "loaded_capability_template": ("property", False, "bb418bb7ece8", "client_class"),
     "loads_project_memory": ("property", False, "a6632a57e602", "client_class"),
+    "user_memory_loaded": ("property", False, "602c14087aa8", "client_class"),
     "local_memory_held": ("property", False, "16180c63d5e6", "client_class"),
     "mcp_session_report": ("function", False, "ac691973b9b4", "client_mcp_array"),
     "member_dispatch_mounted": ("property", False, "16180c63d5e6", "client_class"),
@@ -497,6 +499,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_local_settings_exclusion": ("function", False, "9b2f6da70957", "client_claude_session"),
     "_log_claude_adapter_below_floor": ("function", False, "0453b971e505", "client_claude_session"),
     "_log_declined_share": ("function", False, "276d416344a7", "client_claude_seed"),
+    "_next_listed_model": ("function", True, "bb418bb7ece8", "client_claude_session_reissue"),
     "_note_claude_adapter_version": ("function", False, "b60c5fea256e", "client_claude_session"),
     "_note_claude_mode_report": ("function", False, "35455f4e469f", "client_claude_mode"),
     "_note_harness_adapter_version": ("function", False, "b60c5fea256e", "client_claude_session"),
@@ -584,7 +587,9 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "claude_auto_mode_turned_off": ("function", False, "a6632a57e602", "client_claude_mode"),
     "ensure_ready": ("function", True, "b60c5fea256e", "client_claude_mode_seams"),
     "leave_claude_auto_mode": ("function", True, "b60c5fea256e", "client_claude_mode"),
+    "listed_model_notice": ("function", False, "8101b5eed93f", "client_claude_session_reissue"),
     "loads_project_memory": ("property", False, "a6632a57e602", "client_claude"),
+    "user_memory_loaded": ("property", False, "602c14087aa8", "client_claude"),
     "local_memory_held": ("property", False, "16180c63d5e6", "client_claude"),
     "local_memory_state": ("function", False, "bb418bb7ece8", "client_claude"),
     "new_conversation": ("function", True, "b60c5fea256e", "client_new_conversation"),
@@ -593,6 +598,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "release_settings_seed_claim": ("function", False, "b60c5fea256e", "client_seed_ownership"),
     "settings_withheld_cause": ("function", False, "bb418bb7ece8", "client_seed_ownership"),
     "settings_withheld_reason": ("function", False, "e5abe83e2f2f", "client_seed_ownership"),
+    "user_memory_stamps": ("function", False, "bb418bb7ece8", "client_claude"),
 }
 
 #: ``GooseAcpClient``'s own members: what only a goose session does, bound from the goose

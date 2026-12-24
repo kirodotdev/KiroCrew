@@ -171,8 +171,11 @@ re-checks it on every spawn, exit or switch the supervisor announces and again
 each time the main window connects to that gateway (`onOwnGatewayServing`: a
 spawn is announced before the child listens), and disposes it at `will-quit`.
 It is offered only while this app runs the gateway it spawned
-(`ownsSpawnedGateway` in `computer-use-grant.js`), and nothing is registered
-until setup turns it on. Turning it off or clearing its chord applies whoever
+(`ownsSpawnedGateway` in `computer-use-grant.js`) and that gateway says the Ask
+Kiro Crew feature preview is on (`run-stop.js` `previewOn`; off by default, and
+unread is off, and a turned-on agent has it read again every 30 s, sooner after no
+answer), and nothing is registered until setup turns it on. The stored
+settings stay while the preview is off. Turning it off or clearing its chord applies whoever
 runs the gateway, so a reserved chord can always be given back.
 
 - `hotkey.js`: the shortcut, reserved under `shell:desktop-agent` in
@@ -237,8 +240,8 @@ runs the gateway, so a reserved chord can always be given back.
   display id (`rememberInset`) for when the menu bar hides, and 38 pt on a
   built-in display or 25 pt on another one never seen with its menu bar.
 - `tray-items.js`: "Ask Kiro Crew", with the shortcut beside it, while the agent
-  is on, and "Stop" while a run is live and this app runs its gateway, the agent
-  turned off or its panel gone included, placed by the owner-agnostic
+  is offered and on, and "Stop" while a run is live and this app runs its
+  gateway, the agent or its preview turned off or its panel gone included, placed by the owner-agnostic
   `extraItems` of `close-hide-notice.js` `trayMenuTemplate`. Stop, like the
   shortcut pressed during a run, is the shell's stop: the shell stops the run at
   the gateway itself, so a hung or reloading panel cannot swallow it, and tells
@@ -289,7 +292,9 @@ runs the gateway, so a reserved chord can always be given back.
   to the owner's `ask()`, which shows the panel as the tray's Ask does but sends
   `desktop-agent:summon`, which the panel answers by focusing its field, never
   by listening, sending or stopping, since any program can open the link; when
-  the panel may not show, the link opens Settings > Computer Use. Quitting the
+  the panel may not show, the link opens Settings > Computer Use, or the Ask
+  Kiro Crew switch in Feature Previews while that is off (`previewOff()`).
+  Quitting the
   Ask app opens `kirocrew://ask/quit` at the app it sits in while that app runs,
   and the handler hands it to the owner's `askAppQuit()`: the panel's document
   hears `desktop-agent:panel-hidden` and ends its listening, and nothing else

@@ -21,7 +21,10 @@ verdict is read from the writer itself; where a harness loads it, the plan says 
    Code). Codex, OpenCode and Pi read the project's ``AGENTS.md`` themselves, and so
    does a Claude Code session that loads the project's memory files when its
    ``CLAUDE.md`` imports or links to it (:func:`claude_memory_imports_agents_md`), so
-   there the load and the list leave it out.
+   there the load and the list leave it out. A steering file a live Claude Code
+   session loads itself from ``~/.claude/rules``
+   (:func:`claude_user_memory_files`) is ``harness`` for any agent, a member's
+   chat included: Crew leaves its own copy out.
 5. Every other harness has no path for them: ``no``.
 
 Folder steering (``steering_dirs``) is rendered by Crew on every harness; the caller
@@ -32,10 +35,14 @@ which documents the bounded section kept. A member chat's folder guides are
 
 from __future__ import annotations
 
+import contextvars
+import hashlib
 import logging
 import os
 import re
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+import threading
+import time
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final, TypeGuard
 
@@ -93,6 +100,12 @@ _CLAUDE_IMPORT: Final = re.compile(r"(?:^|(?<=\s))@((?:\\ |\S)+)")
 _BACKTICK_RUN: Final = re.compile(r"`+")
 #: Bytes of each memory or imported file scanned, the steering listing's per-file cap.
 _CLAUDE_MEMORY_READ_BYTES: Final = 262_144
+#: Seconds one read of the user's rules may hold a session start or a turn.
+_USER_MEMORY_READ_S: Final = 5.0
+#: Held by the one read that runs, until its disk answers.
+_user_memory_reading = threading.Lock()
+#: Set while that read is past its time.
+_user_memory_late = threading.Event()
 
 
 def declared_steering_targets(agent: str | None, project: str | None) -> frozenset[Path] | None:
@@ -191,6 +204,7 @@ def tree_verdict(
     declared: Collection[Path] | None = None,
     loaded: str | None = None,
     linked: bool = False,
+    harness_loaded: Collection[Path] = frozenset(),
 ) -> tuple[str, str]:
     """``(reaches, reason)`` for one global or project steering document.
 
@@ -199,9 +213,13 @@ def tree_verdict(
     the chat's agent. *loaded* is the document's state in Crew's steering load
     (:data:`LOADER_KEPT`, :data:`LOADER_WITHHELD`, or ``None`` when that load does
     not pick it up), and *linked* whether the listing found it through a link.
+    *harness_loaded* are resolved files this session's Claude Code loads itself
+    (``claude_loaded_user_files``), whoever the chat's agent is.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
+    if target is not None and target in harness_loaded:
+        return REACHES_HARNESS, REASON_HARNESS_NATIVE
     if is_member:
         return REACHES_BRIEFING, REASON_MEMBER_BRIEFING
     if native_steering:
@@ -359,6 +377,205 @@ def _walk_claude_imports(
     return reached_all
 
 
+def _sandbox_masks() -> tuple[str, ...]:
+    """The folders Crew's sandbox can hide from the Claude Code process in any tier: each
+    tier's own under the home folder, and Crew's data home, taken whole. Each resolved
+    and in one letter case, with a separator at its end."""
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.platform.context import current_context
+
+    policy = current_context().sandbox
+    home = Path.home()
+    tiers = {*policy.strict_dirs(), *policy.cc_dirs()}
+    folders = (config_dir(), *(home / name for name in tiers))
+    return tuple(f"{os.path.realpath(folder)}{os.sep}".casefold() for folder in folders)
+
+
+def _is_plain(path: Path, masks: tuple[str, ...]) -> bool:
+    """Whether *path*, as written, has no link in it, is not on a network path, is not
+    under one of *masks*, and passes the path gate.
+
+    The written path is judged first: on Windows the gate contacts a share it names.
+    """
+    if path.as_posix().startswith(("//", "/net/", "/Network/")):
+        return False
+    if f"{path}{os.sep}".casefold().startswith(masks):
+        return False
+    canonical = validate_file_path(str(path), canonical_gate=True)
+    return canonical is not None and strip_extended_length_prefix(canonical) == str(path)
+
+
+def _plain_file(entry: Path, home: Path, masks: tuple[str, ...]) -> Path | None:
+    """The file *entry* is, or the one its single link names, when nothing else on either
+    path is a link (:func:`_is_plain`); otherwise ``None``. *entry* sits in a plain folder.
+
+    So the path as written is the path the disk takes, and no folder the sandbox hides
+    can be on it unseen. *home* is the resolved home folder, which is often a link.
+    """
+    if not entry.is_symlink():
+        return entry if _is_plain(entry, masks) else None
+    named = Path(strip_extended_length_prefix(os.readlink(entry)))
+    below = named.as_posix()
+    while below.startswith("../"):
+        below = below[3:]
+    if ".." in Path(below).parts:
+        return None  # a step up from a folder that may itself be a link
+    named = Path(os.path.normpath(entry.parent / named))
+    if named.is_relative_to(Path.home()):
+        named = home / named.relative_to(Path.home())
+    return named if _is_plain(named, masks) else None
+
+
+def _markdown_in(folder: Path) -> list[Path]:
+    """The ``.md`` names directly in *folder*, hidden ones aside."""
+    names = sorted(os.listdir(folder)) if folder.is_dir() else []
+    return [folder / name for name in names if name.endswith(".md") and name[0] != "."]
+
+
+def _claude_whole_rule(path: Path) -> bytes | None:
+    """The bytes of the rule at *path* when Claude Code loads it whole at a session's
+    start, else ``None``.
+
+    Not one whose front matter names ``paths`` (it loads only beside a matching file),
+    nor one past the read cap.
+    """
+    if not _claude_import_admitted(str(path)):
+        return None
+    head = safe_read_prefix(str(path), _CLAUDE_MEMORY_READ_BYTES + 1)
+    if head is None or len(head) > _CLAUDE_MEMORY_READ_BYTES:
+        return None
+    opened = head.decode("utf-8", errors="replace").removeprefix("\ufeff").lstrip()
+    if opened.startswith("---"):
+        # A quoted key can spell the name with escapes, so a backslash is a doubt.
+        front = opened[3:].partition("\n---")[0]
+        if "paths" in front or "\\" in front:
+            return None
+    return head
+
+
+def _shared_claude_rules(project: str | None, *, launched: bool) -> dict[str, Path]:
+    """The files :func:`claude_user_memory_files` names, under the stamps
+    :func:`claude_user_memory_stamps` describes."""
+    from kiro_crew.agent_sdk.claude_user_memory import (
+        a_source_withholds_user_memory,
+        next_launch_loads_user_memory,
+    )
+
+    if os.environ.get("CLAUDE_CONFIG_DIR") or not Path.home().is_absolute():
+        return {}
+    if a_source_withholds_user_memory(project):
+        return {}
+    if not launched and not next_launch_loads_user_memory():
+        return {}
+    masks = _sandbox_masks()
+    home = Path(os.path.realpath(Path.home()))
+    claude, steering = home / ".claude", home / ".kiro" / "steering"
+    rules = claude / "rules"
+    if not (_is_plain(rules, masks) and _is_plain(steering, masks)):
+        return {}
+    sent = {_plain_file(entry, home, masks) for entry in _markdown_in(steering)}
+
+    def times(rule: Path, file: Path) -> list[tuple[int, int, int]]:
+        way = [rule.lstat(), file.stat(), rules.stat()]
+        # Claude Code itself writes in ``~/.claude``, and most programs in the home folder.
+        if file.parent not in (home, claude):
+            way.append(file.parent.stat())
+        settings = claude / "settings.json"
+        if settings.exists():
+            way += [settings.lstat(), settings.stat()]
+        # On Windows ``st_ctime_ns`` is when a file was made, so neither time is enough alone.
+        return [(step.st_ctime_ns, step.st_mtime_ns, step.st_size) for step in way]
+
+    found: dict[str, Path] = {}
+    for rule in _markdown_in(rules):
+        try:
+            file = _plain_file(rule, home, masks)
+            if file is None or file not in sent:
+                continue
+            seen = times(rule, file)
+            # The system opens the link itself here: text such as ``team.md/`` names no file.
+            body = _claude_whole_rule(file) if os.path.samefile(rule, file) else None
+            if (
+                body is not None
+                and _plain_file(rule, home, masks) == file
+                and times(rule, file) == seen
+            ):
+                digest = hashlib.sha256(repr(seen).encode() + body).hexdigest()
+                found[f"{digest}:{file}"] = file
+        except OSError:
+            continue
+    return found
+
+
+def _read_in_time(read: Callable[[], dict[str, Path]]) -> dict[str, Path]:
+    """What *read* answers, or nothing when it fails or takes too long.
+
+    A file can be on a disk that does not answer, and nothing ends a system call that
+    waits for one. So the read has a thread of its own, which never holds the process
+    open. One runs at a time, and nobody waits behind a late one.
+    """
+    end = time.monotonic() + _USER_MEMORY_READ_S
+    wait = 0.0 if _user_memory_late.is_set() else _USER_MEMORY_READ_S
+    if not _user_memory_reading.acquire(timeout=wait):
+        return {}
+    answers: list[dict[str, Path]] = []
+
+    def run() -> None:
+        try:
+            answers.append(read())
+        except Exception as exc:  # noqa: BLE001 - a steering read must never fail a turn
+            logger.debug("claude user memory not read: %s", type(exc).__name__)
+        finally:
+            _user_memory_late.clear()
+            _user_memory_reading.release()
+
+    reader = threading.Thread(
+        target=contextvars.copy_context().run, args=(run,), name="claude-user-memory", daemon=True
+    )
+    try:
+        reader.start()
+    except RuntimeError as exc:  # no thread to be had
+        _user_memory_reading.release()
+        logger.debug("claude user memory not read: %s", type(exc).__name__)
+        return {}
+    reader.join(max(0.0, end - time.monotonic()))
+    if reader.is_alive():
+        _user_memory_late.set()
+        logger.debug("claude user memory not read in time")
+        return {}
+    return answers[0] if answers else {}
+
+
+def claude_user_memory_files(project: str | None) -> frozenset[Path]:
+    """Files directly in both ``~/.kiro/steering`` and ``~/.claude/rules`` that Claude
+    Code is certain to load whole.
+
+    On each side the file itself or one link to it, with no other link on the way
+    (:func:`_plain_file`). Empty with a ``CLAUDE_CONFIG_DIR``, or when a settings file or
+    the environment of a process launched now can keep Claude Code from a rule. Read from
+    disk on every call. A file left out here is only sent twice; one wrongly listed would
+    reach the chat never, so every doubt leaves the file out.
+    """
+    return frozenset(_read_in_time(lambda: _shared_claude_rules(project, launched=False)).values())
+
+
+def claude_user_memory_stamps(project: str | None) -> dict[str, Path]:
+    """The :func:`claude_user_memory_files` of a running process, whose own environment
+    its session answers for (``LLMProvider.user_memory_loaded``).
+
+    Each is under a stamp: a digest of its bytes and of the times and sizes of it, its
+    link, their folders and the user's settings file, then its path. So a file that was
+    edited, or taken out and put back, gets a new stamp: Claude Code may have read its
+    folder in between.
+    """
+    return _read_in_time(lambda: _shared_claude_rules(project, launched=True))
+
+
+def stamped_paths(stamps: Iterable[str]) -> frozenset[str]:
+    """The path in each of *stamps* (:func:`claude_user_memory_stamps`)."""
+    return frozenset(stamp.split(":", 1)[1] for stamp in stamps)
+
+
 def claude_memory_imports_agents_md(project: str | None) -> bool:
     """Whether the project's own Claude Code memory file brings ``<project>/AGENTS.md``.
 
@@ -481,6 +698,7 @@ def chat_steering_plan(
     loader_documents: Sequence[tuple[str, Path, bool]] = (),
     folder_resolved: Mapping[str, str] | None = None,
     steering_off: Collection[str] = frozenset(),
+    harness_loaded: Collection[Path] | None = None,
 ) -> list[dict[str, str]]:
     """One row per steering file this chat may receive.
 
@@ -490,12 +708,15 @@ def chat_steering_plan(
     the same spelling. A listed file the folder delivers (a folder that declares a
     tree the harness does not load) keeps one row, marked ``yes``.
     *loader_documents* is ``(display path, resolved path, kept)`` for each document
-    Crew's steering load admits. *folder_resolved* maps a folder document's display
-    path to its resolved path, and *steering_off* holds the resolved paths this chat
-    switched off (:mod:`kiro_crew.steering_off`); the caller still lists those.
+    Crew's steering load admits, one the harness loads itself included.
+    *folder_resolved* maps a folder document's display path to its resolved path, and
+    *steering_off* holds the resolved paths this chat switched off (:mod:`kiro_crew.steering_off`); the caller still lists those.
+    *harness_loaded* is :func:`tree_verdict`'s, ``None`` for a chat with no live session.
     """
     from kiro_crew import context as ctx
 
+    no_session = harness_loaded is None
+    harness_loaded = harness_loaded or frozenset()
     folder_resolved = folder_resolved or {}
 
     declared = (
@@ -509,10 +730,15 @@ def chat_steering_plan(
     # (Claude Code today); Codex runs the same load but is not offered it.
     from kiro_crew.steering_off import honoured_for as steering_off_honoured
 
-    switchable = via_seam and steering_off_honoured(provider_type)
-    # Files Claude Code reads by itself through a memory file that resolves to them:
-    # Crew's copy is then not the only one, so no switch is offered for them.
-    natively_read = _claude_memory_targets(project) if switchable else frozenset()
+    honoured = steering_off_honoured(provider_type)
+    switchable = via_seam and honoured
+    # Files Claude Code reads by itself through a memory file or a user rule that
+    # resolves to them: Crew's copy is then not the only one, so no switch is offered
+    # for them. With no session yet, the user rules are those one starting now would load.
+    natively_read: frozenset[Path] = frozenset()
+    user_rules = claude_user_memory_files(project) if no_session and honoured else harness_loaded
+    if switchable:
+        natively_read = _claude_memory_targets(project).union(user_rules)
     load = {resolved: kept for _display, resolved, kept in loader_documents} if via_seam else {}
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -555,10 +781,17 @@ def chat_steering_plan(
                 declared=declared,
                 loaded=loaded,
                 linked=bool(entry.get("linked")),
+                harness_loaded=harness_loaded,
             )
             # The folder would have carried it, and its section cap is why it does not.
             if reaches == REACHES_NO and path in cut_by_folder:
                 reason = REASON_FOLDER_CAP
+        # What Crew leaves out, the session's own start still brings.
+        if reaches == REACHES_NO and target is not None and target in user_rules:
+            reaches, reason = REACHES_HARNESS, REASON_HARNESS_NATIVE
+        # Claude Code reads no ``inclusion``: a file it loads is there from the start.
+        if target is not None and target in user_rules:
+            applies = _ALWAYS
         seen.add(path)
         # Crew's load drops a stored switch-off for this file's text whichever row
         # was switched, so a row for the same file through a link reads it too.
@@ -596,15 +829,21 @@ def chat_steering_plan(
         if resolved in used or display in seen or str(resolved) in folder_sent:
             continue
         seen.add(display)
+        if resolved in harness_loaded:
+            verdict = (REACHES_HARNESS, REASON_HARNESS_NATIVE)
+        elif kept:
+            verdict = (REACHES_YES, "")
+        else:
+            verdict = (REACHES_NO, REASON_INCLUSION_WITHHELD)
         rows.append(
             _switched(
                 {
                     "name": display.replace("\\", "/").rsplit("/", 1)[-1],
                     "path": display,
                     "source": "agent",
-                    "applies": _ALWAYS if kept else APPLIES_UNKNOWN,
-                    "reaches": REACHES_YES if kept else REACHES_NO,
-                    "reason": "" if kept else REASON_INCLUSION_WITHHELD,
+                    "applies": _ALWAYS if verdict[0] != REACHES_NO else APPLIES_UNKNOWN,
+                    "reaches": verdict[0],
+                    "reason": verdict[1],
                 },
                 resolved=str(resolved),
                 # Outside the two trees: the harness may load it by itself.

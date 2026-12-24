@@ -379,6 +379,26 @@ OPERATIONS: dict[str, Operation] = {
     "list_chats": Operation(
         "listChats", "get_v1_crew_chats", "GET", "/v1/crew/chats", "public", "1b", "available", None
     ),
+    "create_chat": Operation(
+        "createChat",
+        "post_v1_crew_chats",
+        "POST",
+        "/v1/crew/chats",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
+    "update_chat": Operation(
+        "updateChat",
+        "patch_v1_crew_chats_chat_id",
+        "PATCH",
+        "/v1/crew/chats/{chat_id}",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
     "list_chat_items": Operation(
         "listChatItems",
         "get_v1_crew_chats_chat_id_items",
@@ -2120,6 +2140,86 @@ def list_chats(
             401: m.Error,
             403: m.Error,
             404: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def create_chat(
+    t: Transport,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.ChatSummary:
+    """Create an empty chat in the owner's dashboard
+
+    Amendment, 2026-12-23, proposed: Creates an empty chat in the user's own dashboard, so another client of the owner's own, such as an editor or a terminal, can open one. For the machine owner only; no scope reaches it yet. When the gateway cannot tell that a request comes from the machine owner, so that GET /v1/crew/chats would leave the chat out, the answer is 403 owner_only and nothing is made. For example, with dashboard.tailscale.trust_identity on, the gateway does not currently recognize the owner on a request Tailscale names as the owner's own login. A request made on the gateway's own computer, directly to its loopback address, works. While Shared Crew is on, a create is 422 capability_unavailable and makes nothing; the owner can open a chat in the dashboard. When Shared Crew is turned on later, an empty chat made here before stays in the dashboard's chat list, but GET /v1/crew/chats can leave it out, and its id is then 404 until Shared Crew is off again. (1) The chat is made as the dashboard makes one: it shows in the owner's chat list, and its id works at once on every route that takes a chat id. It holds no message and starts no turn. The default folder, approval mode, memory mode, Crew Mode, previous chat's working directory and default color the owner set for new chats are not applied. The chat starts on Normal, the strictest approval mode. It is a persistent chat, whatever default memory mode the owner set. It reads and writes memory. (2) The body is empty or {}. Any field is 400 invalid_request, so a request picks neither the chat's key nor its working directory. A body over 64 KiB is 413 payload_too_large, a number we chose. A body whose Content-Type is not JSON is 415 unsupported_media_type; a request with no body needs no Content-Type. (3) While the gateway opens the saved chats after a start, a create is 503 instance_unavailable and makes nothing. When the gateway cannot save the list of open chats and read it back, a create is 503 too, and works again once it can; no restart is needed. While the gateway tidies the Bot roster after a start, a create waits, and after 60 seconds it is 503 prune_in_progress and makes nothing. A client that disconnects does not stop the create. (4) With an Idempotency-Key, a retry gets the chat the first request made only within 24 hours of that request's arrival and while the gateway has not stopped. After 24 hours the same key makes another chat. A gateway that stops before it keeps the answer can leave an empty chat, and a retry after the restart makes another. So can a create that ends in 404, 409 session_rebound or 5xx after the chat was made. A request without a key is never matched to an earlier one.
+    """
+    result: m.ChatSummary = t.call(
+        "POST",
+        "/v1/crew/chats",
+        path_params={},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={201: m.ChatSummary},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            415: m.Error,
+            422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def update_chat(
+    t: Transport,
+    chat_id: str,
+    body: m.UpdateChatRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.ChatSummary:
+    """Rename a chat, or change its language model
+
+    Amendment, 2026-12-23, proposed: (1) The machine owner changes one thing about one chat: its title, or its language model (llm). No scope serves it to an app. The agent that runs the chat and the approval mode are not changed here. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, a closed chat's included, is 404 not_found. (3) Each change takes the dashboard's own path, and what the dashboard refuses is refused here. A title is stricter: one over 200 characters or with a control character is 400 invalid_request, not cut. (4) While a turn runs, a change of llm is taken: crew.deferred is true, and the new language model starts with the next turn. (5) The 200 comes only once the change is saved. When the save is not confirmed the answer is 503: the change can already show in the dashboard, and a retry with the same body is safe. (6) Two changes at once are applied one after the other, and the last one stands; the answer to the first can already show the second.
+    """
+    result: m.ChatSummary = t.call(
+        "PATCH",
+        "/v1/crew/chats/{chat_id}",
+        path_params={"chat_id": chat_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.ChatSummary},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            415: m.Error,
             429: m.Error,
             500: m.Error,
             503: m.Error,

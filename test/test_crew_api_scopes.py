@@ -190,6 +190,15 @@ def test_every_row_that_names_an_entitlement_is_refused_with_every_scope_held() 
         assert refusal is not None and refusal.code == "entitlement_required", key
 
 
+@pytest.mark.parametrize("step", ["bind", "reports", "decision", "verdict", "close"])
+def test_a_board_item_step_no_scope_reaches_is_owner_only_as_the_spec_says(step) -> None:
+    path = "/v1/crew/boards/{board_id}/items/{item_id}/" + step
+    refusal = refusal_for(("POST", path), set(la.SCOPES), OWNER_ONLY_TODAY, la.ENTITLEMENTS)
+    assert refusal is not None and (refusal.code, refusal.reason) == ("owner_only", "no-scope")
+    spec = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))
+    assert "403 owner_only whatever its scopes" in spec["paths"][path]["post"]["description"]
+
+
 def test_the_owner_only_list_is_read_before_the_table() -> None:
     """``GET /v1/models`` is Public for any credential in the spec, and owner-only today."""
     assert ROUTES[MODELS] == RouteScope(PUBLIC, ANY)
@@ -298,11 +307,12 @@ def test_the_routes_that_serve_an_app_credential() -> None:
     for key in crew_api_auth.APP_SERVED_ROUTES:
         assert ROUTES[key].api_tier == PUBLIC
         assert set(ROUTES[key].entitlements) <= {*INSTALLED_ONLY_SCOPES.values(), *local}
-    # The Public routes no app is served yet: a chat's items and its running turn,
-    # for the machine owner, and bot messaging's routes, the owner's alone.
+    # The Public routes no app is served yet: a change of a chat, a chat's items and its
+    # running turn, for the machine owner, and bot messaging's routes, the owner's alone.
     from kiro_crew.dashboard.crew_api_bot_messaging import OPERATIONS
 
     assert crew_api_auth.app_owner_only_routes() == {
+        "/v1/crew/chats/{chat_id}",
         "/v1/crew/chats/{chat_id}/items",
         "/v1/crew/chats/{chat_id}/stream",
     } | {path for _method, path in OPERATIONS}

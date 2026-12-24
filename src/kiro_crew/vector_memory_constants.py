@@ -164,12 +164,27 @@ _INJECTION_PATTERNS_INVISIBLE = [
 ]
 
 
+# Tag characters U+E0020-U+E007E are an invisible copy of printable ASCII, so a
+# whole sentence written in them is one run the mark above would hide. A second
+# view reads each one as the ASCII character it spells.
+_TAG_SPELLED_RE = re.compile(r"[\U000e0020-\U000e007e]")
+_TAG_AS_ASCII = {cp: cp - 0xE0000 for cp in range(0xE0020, 0xE007F)}
+
+
 def _contains_injection(text: str) -> bool:
     """Check if text contains known prompt injection patterns.
 
     Invisible characters are read as the patterns' own gaps, so a directive
-    cannot hide from them behind characters a reader never sees.
+    cannot hide from them behind characters a reader never sees. Text that
+    holds tag characters is also read with each one as the ASCII it spells, so
+    a directive written in them is screened too.
     """
+    if _TAG_SPELLED_RE.search(text) and _screen(text.translate(_TAG_AS_ASCII)):
+        return True
+    return _screen(text)
+
+
+def _screen(text: str) -> bool:
     if not _DEFAULT_IGNORABLE_RE.search(text):
         return any(p.search(text) for p in _INJECTION_PATTERNS)
     marked = _DEFAULT_IGNORABLE_RE.sub(_INVISIBLE_MARK, text)

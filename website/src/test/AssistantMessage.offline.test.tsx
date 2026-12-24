@@ -4,7 +4,7 @@
  * while the browser reads offline is sent now and fails, so nothing is replayed
  * by itself on reconnect.
  */
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { act, fireEvent, renderHook, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
 import { createElement, type ReactNode } from 'react'
@@ -19,10 +19,15 @@ vi.mock('../components/MarkdownRenderer', () => ({
 }))
 vi.mock('../api/pins', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/pins')>()
-  return { PIN_PREVIEW_INPUT_MAX_CHARS: actual.PIN_PREVIEW_INPUT_MAX_CHARS, pinsApi: { list: vi.fn().mockResolvedValue({ pins: [] }), create: vi.fn(), remove: vi.fn() } }
+  return { PIN_PREVIEW_INPUT_MAX_CHARS: actual.PIN_PREVIEW_INPUT_MAX_CHARS, pinsApi: { list: vi.fn(), create: vi.fn(), remove: vi.fn() } }
 })
 import { pinsApi } from '../api/pins'
 
+beforeEach(() => {
+  vi.resetAllMocks()
+  ;(pinsApi.list as ReturnType<typeof vi.fn>).mockResolvedValue({ pins: [] })
+  ;(pinsApi.create as ReturnType<typeof vi.fn>).mockRejectedValue(new TypeError('Failed to fetch'))
+})
 afterEach(() => { onlineManager.setOnline(true) })
 
 describe('reply More menu offline', () => {
@@ -49,7 +54,6 @@ describe('reply More menu offline', () => {
   })
 
   it('sends a pin pressed while the browser reads offline, so it is never held for a replay', async () => {
-    ;(pinsApi.create as ReturnType<typeof vi.fn>).mockRejectedValue(new TypeError('Failed to fetch'))
     onlineManager.setOnline(false)
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children)

@@ -191,6 +191,8 @@ class Snapshot:
     display: "int | None" = None
     apps: int = 0
     generation: int = 0
+    #: It did not start for want of a program, which the person has to install.
+    missing: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -548,22 +550,28 @@ def _environ() -> Mapping[str, str]:
     return os.environ
 
 
+def _forwarded_display(env: Mapping[str, str]) -> bool:
+    """Whether *env* names a display forwarded over the network (``localhost:10.0``)."""
+    from kiro_crew.computer_use import x11_wire
+
+    try:
+        x11_wire.parse_display(env.get("DISPLAY", ""))
+    except x11_wire.X11DisplayError as exc:
+        return exc.kind == x11_wire.DISPLAY_TCP
+    return False
+
+
 def _no_desktop_found() -> bool:
     """Whether the native driver finds no desktop session, in the environment or by discovery.
 
     A display forwarded over the network (``localhost:10.0``) names no desktop that driver
     can use on this computer, so discovery then runs as if the environment named none.
     """
-    from kiro_crew.computer_use import desktop_session, linux_session, x11_discovery, x11_wire
+    from kiro_crew.computer_use import desktop_session, linux_session, x11_discovery
 
     base: Mapping[str, str] = os.environ
-    raw = base.get("DISPLAY", "")
-    if raw:
-        try:
-            x11_wire.parse_display(raw)
-        except x11_wire.X11DisplayError as exc:
-            if exc.kind == x11_wire.DISPLAY_TCP:
-                base = spawn.without_session(base)
+    if _forwarded_display(base):
+        base = spawn.without_session(base)
     clock = time.monotonic
     deadline = clock() + linux_session.CLASSIFY_DEADLINE_SECS
     found = x11_discovery.session_env(base, deadline=deadline, clock=clock)
@@ -1060,8 +1068,8 @@ class Owner:
                 self._answers += 1
                 self._changed.notify_all()
 
-    def _refuse(self, state: str, reason: str = "") -> None:
-        self._set(Snapshot(state, reason, generation=self._generation))
+    def _refuse(self, state: str, reason: str = "", *, missing: bool = False) -> None:
+        self._set(Snapshot(state, reason, generation=self._generation, missing=missing))
 
     def _start_once(self, trigger: str) -> None:
         if self._running is not None:
@@ -1086,7 +1094,9 @@ class Owner:
         programs = found.programs
         if not found.ok or programs is None:
             return self._refuse(
-                STATE_UNAVAILABLE if found.permanent else STATE_FAILED, found.reason
+                STATE_UNAVAILABLE if found.permanent else STATE_FAILED,
+                found.reason,
+                missing=found.refusal == host.REFUSED_MISSING,
             )
         if trigger != TRIGGER_OWNER:
             self._starts.append(now)
@@ -1562,6 +1572,57 @@ def offer_refusal(state: "dict | None", backend: Any) -> "str | None":
     except Exception:  # noqa: BLE001 -- no offer; the backend's own refusal stands
         logger.debug("private desktop offer failed", exc_info=True)
         return None
+
+
+#: The states no tool call ends: the person has to act. Each other one ends by itself or
+#: with the agent's next call.
+_NEEDS_THE_PERSON = frozenset({STATE_LATCHED, STATE_STUCK, STATE_UNAVAILABLE})
+#: The last look for a desktop by :func:`no_desktop_here`, and when it was made.
+_presence: "tuple[float, bool] | None" = None
+
+
+def no_desktop_here(backend: Any) -> "bool | None":
+    """Whether the native Linux driver has no desktop until the person acts; else ``None``.
+
+    What the live view says when no call can reach a window. With the private desktop on,
+    that is a state no call ends, or a program it needs is missing. With it off, it is a display forwarded over the network,
+    which the driver keeps to and cannot use, or no desktop session found; one look
+    serves 30 s, or until :func:`window_seen`. It makes no owner and starts nothing. ``None`` under every other driver,
+    which answers for itself. Never raises.
+    """
+    global _presence
+    if backend_mod.platform_id_for_current_os() != PLATFORM_LINUX:
+        return None
+    try:
+        from kiro_crew.computer_use import enable_state
+        from kiro_crew.computer_use.linux_driver import LinuxBackend
+
+        if not isinstance(backend, LinuxBackend):
+            return None
+        if enable_state.virtual_desktop(enable_state.load_state()):
+            owner = peek_shared()
+            if owner is None:
+                return False
+            snapshot = owner.status()
+            return snapshot.missing or snapshot.state in _NEEDS_THE_PERSON
+        if _forwarded_display(os.environ):
+            return True
+        now, seen = time.monotonic(), _presence
+        if seen is None or now - seen[0] >= OFFER_CACHE_SECS:
+            looked = (now, _no_desktop_found())
+            if _presence is seen:  # Else a window was seen while this looked.
+                _presence = looked
+            seen = _presence or looked
+        return seen[1]
+    except Exception:  # noqa: BLE001 -- a desktop that cannot be looked for is not denied
+        logger.debug("desktop presence could not be read", exc_info=True)
+        return False
+
+
+def window_seen() -> None:
+    """The native driver read a window, so what an earlier look found is out of date."""
+    global _presence
+    _presence = (time.monotonic() - OFFER_CACHE_SECS, False)
 
 
 def _program_identity(name: str) -> str:

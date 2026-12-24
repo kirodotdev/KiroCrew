@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         jsonl_util,
         logger,
         platform_compat,
+        security,
         sensitive_path_refusal,
         unc_probe_allowed,
     )
@@ -138,7 +139,7 @@ def screen_file_path(
         # `realpath` returns for a `..` that crosses a symlinked component, so
         # it is scoped to this branch: on POSIX the pre-change
         # resolve-through-every-symlink semantics stay byte-identical.
-        target = os.path.abspath(expanded)
+        target = written = os.path.abspath(expanded)
         # The ANCHORED form -- the exact string resolved and walked below --
         # is re-screened lexically: expansion (`~` on a roaming profile) or
         # anchoring (a CWD on a UNC share) can surface a UNC shape the raw
@@ -166,10 +167,18 @@ def screen_file_path(
             # The refusal stands. Its wording says which kind it is: only a
             # confirmed match is lasting. A stall, or no refusal at all on this
             # second reading, means the first check did not complete.
-            reason = (canonical_path_refusal if canonical_gate else sensitive_path_refusal)(path)
+            if canonical_gate:
+                reason = canonical_path_refusal(path)
+            else:
+                reason = sensitive_path_refusal(path) or security.as_written_refusal(path)
             if reason is not None and not is_unverifiable_path_refusal(reason):
                 return PathDecline.REFUSED
             return PathDecline.UNCHECKED
+        if os.name == "nt":
+            held = security.as_written_refusal(path, pre_resolved=canonical_gate, handed=written)
+            if held is not None:
+                unchecked = classify_sensitive and is_unverifiable_path_refusal(held)
+                return PathDecline.UNCHECKED if unchecked else PathDecline.REFUSED
     return path
 
 
@@ -249,19 +258,28 @@ def safe_read_file(path: str, *, canonical_gate: bool = False) -> str:
     rather than crash.
     """
     resolved, own = _own_realpath(os.path.expanduser(path))
+    judged = resolved
     with own:
-        refusal = (
-            canonical_path_refusal(resolved) if canonical_gate else sensitive_path_refusal(resolved)
-        )
+        if canonical_gate:
+            refusal = canonical_path_refusal(resolved)
+        else:
+            refusal = sensitive_path_refusal(resolved) or security.as_written_refusal(resolved)
+        if not refusal and os.name == "nt":
+            written = os.path.abspath(os.path.expanduser(path))
+            held = security.as_written_refusal(
+                resolved, pre_resolved=canonical_gate, handed=written
+            )
+            if held:
+                judged, refusal = written, held
     if refusal:
-        # {resolved!r}, not {resolved}: the resolved target is caller/attacker
+        # {judged!r}, not {judged}: the judged spelling is caller/attacker
         # influenced (a symlink target is chosen by whoever wrote the link) and
         # this text reaches log records via ``exc_info`` — a raw newline in it
         # would forge a second record. The unverifiable wording is recognised by
         # its fixed prefix, which no path spelling can produce, and already
         # quotes the path; anything else is re-spelled here with the repr.
         if not is_unverifiable_path_refusal(refusal):
-            refusal = f"Blocked: access to sensitive path: {resolved!r}"
+            refusal = f"Blocked: access to sensitive path: {judged!r}"
         raise PermissionError(refusal)
 
     def authorize(fd: int) -> None:

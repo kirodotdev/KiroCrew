@@ -58,6 +58,7 @@ from kiro_crew.chat_attachments import (  # noqa: F401
     persist_inline_images,
     same_text_modulo_images,
 )
+from kiro_crew.chat_names import ClearedName  # noqa: F401 -- read by slot_builders
 from kiro_crew.config.loader import (  # noqa: F401
     AUTOCOMPACT_PCT_MAX,
     AUTOCOMPACT_PCT_MIN,
@@ -710,6 +711,7 @@ def _build_history_prefix(
     conversation_log: ConversationLog | None = None,
     current_message: dict | None = None,
     model_window: int | None = None,
+    clip_newest: bool = False,
 ) -> str:
     """Legacy no-builder entry point; share the canonical merge and budget."""
     from kiro_crew.context import build_session_replay
@@ -720,6 +722,8 @@ def _build_history_prefix(
         pending_messages=list(slot.messages),
         current_message=current_message,
         model_window=model_window,
+        clip_newest=clip_newest,
+        legacy_prefix=True,
     )
     if not replay:
         return ""

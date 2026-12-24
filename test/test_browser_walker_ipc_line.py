@@ -12,8 +12,11 @@ with room left for a call's own arguments.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
-from kiro_crew.browser_harness import ops
+import pytest
+
+from kiro_crew.browser_harness import html_read, ops, ops_walker
 
 #: asyncio's default ``StreamReader`` limit, which the Harness daemon reads with.
 HARNESS_LINE_LIMIT = 2**16
@@ -22,9 +25,10 @@ HARNESS_LINE_LIMIT = 2**16
 ARGUMENT_ROOM = 8 * 1024
 
 
-def _harness_line(expression: str) -> bytes:
-    """The bytes Harness writes for ``cdp("Runtime.evaluate", expression=...)``."""
-    request = {
+def _harness_line(expression: str, token: bool = False) -> bytes:
+    """The bytes Harness writes for ``cdp("Runtime.evaluate", expression=...)``; with
+    *token*, as on Windows, where ``_ipc.request`` adds the daemon's 64-hex token."""
+    request: dict[str, object] = {
         "method": "Runtime.evaluate",
         "params": {
             "expression": expression,
@@ -34,6 +38,8 @@ def _harness_line(expression: str) -> bytes:
         },
         "session_id": "F" * 32,
     }
+    if token:
+        request["token"] = "f" * 64
     return (json.dumps(request) + "\n").encode()
 
 
@@ -45,16 +51,49 @@ def test_the_walker_call_leaves_room_under_the_harness_line_limit() -> None:
     )
 
 
-def test_dropping_comment_lines_and_indents_cannot_change_the_walker() -> None:
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [(ops.WALKER_PATH, ops.WALKER_SOURCE), (html_read.HTML_PATH, html_read.INSTALL)],
+    ids=["walker", "html reader"],
+)
+def test_dropping_comment_lines_and_indents_cannot_change_the_walker(
+    path: Path, source: str
+) -> None:
     # Only text that spans lines (a template, a `\` continuation, a block comment)
     # could hold a `//` line or an indent that matters; ASCII keeps `splitlines()`
     # and `strip()` to plain newlines and spaces.
-    walker = ops.WALKER_PATH.read_text(encoding="utf-8")
-    assert walker.isascii(), "snapshot_walker.js: keep it ASCII (use \\u escapes)"
+    walker = path.read_text(encoding="utf-8")
+    assert walker.isascii(), f"{path.name}: keep it ASCII (use \\u escapes)"
     for number, line in enumerate(walker.splitlines(), 1):
-        assert line.count("`") % 2 == 0, f"snapshot_walker.js:{number}: multi-line template"
-        assert not line.endswith("\\"), f"snapshot_walker.js:{number}: string continued by \\"
-        assert "/*" not in line or "*/" in line, f"snapshot_walker.js:{number}: block comment"
-    assert not any(
-        line.startswith(("//", " ", "\t")) or not line for line in ops.WALKER_SOURCE.split("\n")
-    )
+        assert line.count("`") % 2 == 0, f"{path.name}:{number}: multi-line template"
+        assert not line.endswith("\\"), f"{path.name}:{number}: string continued by \\"
+        assert "/*" not in line or "*/" in line, f"{path.name}:{number}: block comment"
+    # Joining keeps every character but the line ends, and only where one means nothing,
+    # so never after a line with a comment or after one that could end a statement. In a
+    # line, only a space beside a sign goes, and never one in a string or a pattern.
+    kept = [line.strip() for line in walker.splitlines()]
+    kept = [line for line in kept if line and not line.startswith("//")]
+    plain = kept
+    kept = [ops_walker._tight(line) for line in kept]
+    strings = lambda line: line.split('"')[1::2]  # noqa: E731
+    for line, tight in zip(plain, kept, strict=True):
+        assert tight.replace(" ", "") == line.replace(" ", ""), line
+        assert strings(tight) == strings(line), line
+        assert tight == line or not set("/'`\\") & set(line), line
+    assert "".join(kept) == source.replace("\n", "")
+    at = 0
+    for line, following in zip(kept, kept[1:]):
+        at += len(line)
+        if source[at] == "\n":
+            at += 1
+        else:
+            assert "//" not in line and (line[-1] in "{;,(&|?:=" or following[0] in "})?:&|."), line
+    assert not any(line.startswith(("//", " ", "\t")) or not line for line in source.split("\n"))
+
+
+def test_an_html_read_sends_its_reader_apart_and_each_line_leaves_the_room() -> None:
+    assert "function readHtml(" not in ops.WALKER_SOURCE
+    assert html_read.INSTALL.count("function readHtml(") == 1
+    for expression in (f'{ops.WALKER_SOURCE}.read("e12345", "html")', html_read.INSTALL):
+        line = _harness_line(expression, token=True)
+        assert len(line) <= HARNESS_LINE_LIMIT - ARGUMENT_ROOM, (len(line), expression[-40:])

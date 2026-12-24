@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, AsyncGenerator, AsyncIterator, Callable
 from kiro_crew import platform_compat
 from kiro_crew.acp import (
     batch_guard,
+    client_mimocode_session,
     disposed_session,
     harness_notices,
     launch_tuning,
@@ -137,6 +138,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
     prompt_command_issue,
 )
+from kiro_crew.computer_use.live_source import PromptStart
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.metrics.chat_runtime_share import record_turn_started
 from kiro_crew.platform.context import redact_log_via_context
@@ -430,6 +432,7 @@ async def _prompt_loop(
         self._codex_compaction_pending = False
         deadline = time.monotonic() + timeout
         consecutive_empty = 0
+        mimo_answered = False  # a MiMo Code frame of this turn's answer was read
         # The idle clocks below, and every stamp they measure from, are on
         # platform_compat.awake_now(), which a host sleep does not advance: on
         # Windows time.monotonic() counts a sleep, so a turn silent across one
@@ -729,6 +732,10 @@ async def _prompt_loop(
                 # A grant ``approve_tool`` refused under an ``mcp`` control installed
                 # mid-session: stopped here, where the turn can carry the remedy.
                 await self._tripwire_mimocode_governed_mcp(msg)
+                # A model call that returned nothing fails the turn.
+                mimo_answered = mimo_answered or client_mimocode_session.is_turn_content(msg)
+                if action == "complete" and not mimo_answered:
+                    client_mimocode_session.raise_if_empty_turn(self, msg)
             if action == "permission" and (
                 (
                     self._defers_shell_permission
@@ -1852,20 +1859,13 @@ async def _send_prompt(
         # reads and base64 encoding must not block the event loop.
         "prompt": blocks,
     }
-    if prompt_gate is None:
-        req_id = await self._send_request(METHOD_PROMPT, params)
-    else:
 
-        def _gate_under_lock() -> None:
-            try:
-                prompt_gate()
-            except BaseException:
-                # Nothing was sent: release a caller waiting on this turn's end.
-                self._turn_done.set()
-                raise
-
-        # Asked under the write lock, right before the frame goes out.
-        req_id = await self._send_request(METHOD_PROMPT, params, before_write=_gate_under_lock)
+    # Its gate is asked under the write lock, right before the frame goes out. A refusal
+    # sent nothing: it releases a caller waiting on this turn's end.
+    start = PromptStart(self, prompt_gate, refused=self._turn_done.set)
+    req_id = await self._send_request(
+        METHOD_PROMPT, params, on_id=start.reserved, before_write=start.under_lock
+    )
     self._sent_images_req = req_id
     self._sent_images_staged = staged
     return req_id
