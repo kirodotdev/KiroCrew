@@ -85,6 +85,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_broker_only_spec_mounts": ("function", False, "484e184f538e", "client_mcp_array"),
     "_build_permission_event": ("function", False, "e64128661dfa", "client_permissions"),
     "_cancel_idle_reader": ("function", False, "b60c5fea256e", "client_transport"),
+    "_cancel_unanswered_steers": ("function", True, "f604c3478f16", "client_turn_control"),
     "_capture_available_models": ("function", False, "8e047a255b27", "client_model_selection"),
     "_claim_stdout": ("function", True, "b60c5fea256e", "client_transport"),
     "_claim_stubs_before_session": ("function", True, "b60c5fea256e", "client_mcp_array"),
@@ -100,7 +101,12 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_consult_liveness_model_wait": ("function", True, "0329a680bb66", "client_turn"),
     "_copilot_session_mcp_servers": ("function", False, "f5423acdeebc", "client_mcp_array"),
     "_decline_elicitation": ("function", True, "87459833bc5c", "client_elicitation"),
-    "_defer_mimocode_shell_permission": ("function", True, "7c70a056d5ef", "client_turn"),
+    "_defer_mimocode_shell_permission": (
+        "function",
+        True,
+        "7c70a056d5ef",
+        "client_mimocode_session",
+    ),
     "_defer_shell_permission": ("function", True, "7c70a056d5ef", "client_class"),
     "_defers_shell_permission": ("data", False, "", ""),
     "_delegate_launch_failure": ("function", True, "35f56320d7d1", "client_lifecycle"),
@@ -598,6 +604,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "release_settings_seed_claim": ("function", False, "b60c5fea256e", "client_seed_ownership"),
     "settings_withheld_cause": ("function", False, "bb418bb7ece8", "client_seed_ownership"),
     "settings_withheld_reason": ("function", False, "e5abe83e2f2f", "client_seed_ownership"),
+    "steer_reaches_next_step": ("property", False, "a6632a57e602", "client_claude"),
     "user_memory_stamps": ("function", False, "bb418bb7ece8", "client_claude"),
 }
 
