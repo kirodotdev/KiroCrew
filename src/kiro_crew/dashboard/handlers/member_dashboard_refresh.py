@@ -183,7 +183,6 @@ async def _job_types(request: web.Request, slug: str) -> dict[str, str]:
     crons = getattr(request.app.get("state"), "crons", None)
     if crons is None:
         return {}
-    prefix = f"{page_refresh.MANAGED_PREFIX}{slug}:"
     try:
         jobs = await page_refresh.refresh_jobs(crons, slug)
         # A store that could not be read lists as empty and sets a latch: read here,
@@ -191,8 +190,10 @@ async def _job_types(request: web.Request, slug: str) -> dict[str, str]:
         crons.raise_if_store_unreadable()
     except Exception as exc:
         raise RefreshStateUnreadable("the refresh jobs could not be listed") from exc
-    off = {j.managed_by[len(prefix) :] for j in jobs if getattr(j, "enabled", True) is False}
-    out = {j.id: j.managed_by[len(prefix) :] for j in jobs}
+    # Every job ``refresh_jobs`` lists has a key that parses, so its type is the key's.
+    types = {j.id: page_refresh.job_type(j) for j in jobs}
+    off = {types[j.id] for j in jobs if getattr(j, "enabled", True) is False}
+    out = dict(types)
     # The types whose job is off (new or changed, waiting for the owner, or paused),
     # under a key no job id can take.
     out.update({f"off:{t}": t for t in off})

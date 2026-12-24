@@ -920,3 +920,69 @@ def test_the_start_up_sync_removes_a_gone_bots_folder_with_no_job(monkeypatch, t
     monkeypatch.setattr(page_refresh, "sync", fake_sync)
     asyncio.run(page_refresh.sync_all(_Store()))
     assert sorted(p.name for p in root.iterdir()) == ["ada-bot", "bea-bot"]
+
+
+# ── A key under the prefix that does not parse is another installer's job ──
+
+_FOREIGN = "dashboard-refresh:ada-bot:ci:nightly"
+
+
+def _foreign_job(enabled: bool = True) -> _StoredJob:
+    return _StoredJob(
+        "theirs",
+        _FOREIGN,
+        "~/.kiro/crew/crons/nightly.py:main",
+        "id-ada",
+        _Schedule(every_secs=600),
+        enabled=enabled,
+    )
+
+
+def test_a_foreign_key_under_the_prefix_survives_an_apply_and_a_start_up_sync(
+    monkeypatch, tmp_path
+) -> None:
+    store = _Store()
+    store.jobs.append(_foreign_job())
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    _applied(monkeypatch, tmp_path, 4, [])  # a template adopted: every page job goes
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: ({}, set()))  # the Bot is gone
+    asyncio.run(page_refresh.sync_all(store))
+    assert [j.id for j in store.jobs] == ["theirs"] and "theirs" not in store.removed
+
+
+def test_a_foreign_key_under_the_prefix_is_not_listed_as_the_bots(monkeypatch) -> None:
+    """``refresh_jobs`` is what a Bot delete and the state read take as the Bot's."""
+    store = _Store()
+    store.jobs.append(_foreign_job())
+    store.jobs.append(
+        _StoredJob(
+            "ours",
+            page_refresh.managed_key("ada-bot", "ci"),
+            "x:refresh",
+            "id-ada",
+            _Schedule(every_secs=600),
+        )
+    )
+    assert [j.id for j in asyncio.run(page_refresh.refresh_jobs(store, "ada-bot"))] == ["ours"]
+
+
+def test_a_foreign_key_under_the_prefix_gets_no_refresh_job_treatment_at_fire() -> None:
+    job = _foreign_job()
+    assert page_refresh.run_refusal(job) is None  # an ordinary script cron, vetted as one
+    assert page_refresh.expected_digest(job) == ""
+    assert page_refresh.tamper_reason(job) is None
+    assert not page_refresh.is_refresh_job(job, "ada-bot")
+
+
+def test_a_heartbeat_does_not_start_a_foreign_key_under_the_prefix(monkeypatch) -> None:
+    monkeypatch.setattr(page_refresh, "run_refusal", lambda _job: None)
+    crons = _Crons(
+        [
+            _Job("theirs", managed_by=_FOREIGN),
+            _Job("ours", managed_by=page_refresh.managed_key("ada-bot", "ci")),
+        ]
+    )
+    assert asyncio.run(page_refresh.run_page_refresh(crons, "ada-bot", "ada")) == 1
+    assert crons.started == ["ours"]

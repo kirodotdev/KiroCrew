@@ -87,6 +87,21 @@ def parse_managed_key(managed: Any) -> tuple[str, str] | None:
     return slug, type_name
 
 
+def job_owner(job: Any) -> tuple[str, str] | None:
+    """``(slug, type)`` when *job* is a page refresh job, else ``None``.
+
+    The one ownership test every caller uses: a job counts as a page's only when its
+    whole key parses (:func:`parse_managed_key`). A key that merely starts with the
+    prefix is another installer's job, never removed and never given a page job's
+    treatment."""
+    return parse_managed_key(getattr(job, "managed_by", ""))
+
+
+def job_type(job: Any) -> str:
+    """The ``custom`` type a page refresh job feeds, ``""`` for any other job."""
+    return (job_owner(job) or ("", ""))[1]
+
+
 def is_refresh_job(job: Any, slug: str, member: str = "") -> bool:
     """Whether *job* is an enabled refresh job of Bot *slug*.
 
@@ -94,10 +109,10 @@ def is_refresh_job(job: Any, slug: str, member: str = "") -> bool:
     ``member_id`` is the cron store's own resolved id for the Bot, not its name.
     *member* is unused and kept for the callers' signature.
     """
-    managed = getattr(job, "managed_by", "")
+    owner = job_owner(job)
     return (
-        isinstance(managed, str)
-        and managed.startswith(f"{MANAGED_PREFIX}{slug}:")
+        owner is not None
+        and owner[0] == slug
         and bool(getattr(job, "script", ""))
         and getattr(job, "enabled", False) is True
     )
@@ -252,12 +267,12 @@ def run_refusal(job: Any) -> str | None:
     nothing, and neither does a job of a page not in force (one a failed sync
     left behind): the job runs only while the applied page declares its type with its
     script. Blocking IO."""
-    managed = getattr(job, "managed_by", "")
-    if not (isinstance(managed, str) and managed.startswith(MANAGED_PREFIX)):
+    owner = job_owner(job)
+    if owner is None:
         return None
     if getattr(job, "enabled", False) is not True:
         return OFF_ERROR
-    slug, _, type_name = managed[len(MANAGED_PREFIX) :].partition(":")
+    slug, type_name = owner
     try:
         _version, entries = applied_refresh(slug)
     except PageUnreadable:
@@ -273,8 +288,7 @@ def run_refusal(job: Any) -> str | None:
 def expected_digest(job: Any) -> str:
     """The sha256 a refresh job's script must hash to (its file name's), else ``""``
     for every other job. The launcher runs only bytes that match it."""
-    managed = getattr(job, "managed_by", "")
-    if not (isinstance(managed, str) and managed.startswith(MANAGED_PREFIX)):
+    if job_owner(job) is None:
         return ""
     return Path(str(getattr(job, "script", "")).rsplit(":", 1)[0]).stem.rpartition("_")[2]
 
@@ -282,8 +296,7 @@ def expected_digest(job: Any) -> str:
 def tamper_reason(job: Any) -> str | None:
     """The deny reason for a refresh job whose file does not match its name, else
     ``None`` (and ``None`` for every other job). Blocking IO."""
-    managed = getattr(job, "managed_by", "")
-    if not (isinstance(managed, str) and managed.startswith(MANAGED_PREFIX)):
+    if job_owner(job) is None:
         return None
     return None if script_intact(str(getattr(job, "script", ""))) else TAMPERED_ERROR
 
@@ -481,12 +494,11 @@ def _matches(job: Any, script: str, every_secs: int) -> bool:
 
 
 async def refresh_jobs(crons: Any, slug: str) -> list[Any]:
-    """Every refresh job keyed to Bot *slug*, enabled or not."""
-    prefix = f"{MANAGED_PREFIX}{slug}:"
+    """Every refresh job of Bot *slug*, enabled or not: its key parses to *slug*."""
     return [
         j
         for j in await crons.list_jobs_async(include_disabled=True)
-        if isinstance(getattr(j, "managed_by", ""), str) and j.managed_by.startswith(prefix)
+        if (job_owner(j) or ("",))[0] == slug
     ]
 
 
@@ -528,7 +540,6 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
         )
         for e in entries
     }
-    prefix = f"{MANAGED_PREFIX}{slug}:"
     jobs = await refresh_jobs(crons, slug)
     # An unreadable store lists as empty: that is a failure, not "no jobs", and going
     # on would drop files that jobs still in the store run.
@@ -539,7 +550,7 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     # a retry would find the file intact and skip the turn-off.
     swapped = await asyncio.to_thread(_swapped_specs, slug, entries)
     for job in jobs:
-        type_name = job.managed_by[len(prefix) :]
+        type_name = job_type(job)
         want = wanted.get(type_name)
         if want is not None and want[0] in swapped and getattr(job, "script", "") == want[0]:
             if getattr(job, "enabled", False):
@@ -549,7 +560,7 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     removed: list[str] = []
     try:
         for job in jobs:
-            type_name = job.managed_by[len(prefix) :]
+            type_name = job_type(job)
             want = wanted.get(type_name)
             if want is not None and type_name not in kept and getattr(job, "script", "") == want[0]:
                 if not _matches(job, *want):

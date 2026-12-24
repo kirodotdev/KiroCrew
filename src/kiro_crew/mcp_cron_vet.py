@@ -814,12 +814,13 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
             _audit_fire_time_decision(job.id, "cron_script_body", "denied", reason)
             return reason
         _audit_fire_time_decision(job.id, "cron_script_body", "allowed")
-        if str(getattr(job, "managed_by", "") or "").startswith("dashboard-refresh:"):
+        from kiro_crew.dashboard import page_refresh
+
+        if page_refresh.job_owner(job) is not None:
             # A page's refresh script runs on the owner's yes to the bytes its file
             # name hashes: an edit in place after that yes is refused, and so is a
-            # run of a job that is off ("Run now" included).
-            from kiro_crew.dashboard import page_refresh
-
+            # run of a job that is off ("Run now" included). A key that only starts
+            # with the prefix is another installer's job, vetted as any script cron.
             reason = page_refresh.run_refusal(job)
             if reason:
                 _audit_fire_time_decision(job.id, "dashboard_refresh_script", "denied", reason)

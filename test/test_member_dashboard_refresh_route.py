@@ -290,3 +290,22 @@ def test_a_press_on_an_unreadable_cron_store_is_unreadable_not_off(monkeypatch) 
     # Not spent: nothing ran.
     status, body = _press({"state": SimpleNamespace(crons=_UnreadableStore())})
     assert status == 503
+
+
+def test_the_state_read_takes_no_foreign_key_under_the_prefix_as_a_source(monkeypatch) -> None:
+    ours = SimpleNamespace(
+        id="j1", managed_by=page_refresh.managed_key("ada-bot", "ci"), enabled=False
+    )
+    theirs = SimpleNamespace(
+        id="j2", managed_by="dashboard-refresh:ada-bot:ci:nightly", enabled=False
+    )
+
+    class _Store:
+        async def list_jobs_async(self, include_disabled: bool = False) -> list[Any]:
+            return [ours, theirs]
+
+        def raise_if_store_unreadable(self) -> None:
+            return None
+
+    request = make_mocked_request("GET", "/", app={"state": SimpleNamespace(crons=_Store())})
+    assert asyncio.run(route._job_types(request, "ada-bot")) == {"j1": "ci", "off:ci": "ci"}
