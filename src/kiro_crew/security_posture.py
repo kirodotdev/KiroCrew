@@ -75,6 +75,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # agent's prompt, as recalled memory is; the module emits nothing off the
         # host.
         "pinned_memory.py",
+        "chat_names.py",  # judges the name of a new chat; it emits nothing
         # Search matches the redacted text shown in results; it emits nothing.
         "search_shown_text.py",
         # The SEL's memo of short strings its full pass left unchanged: it calls the
@@ -1624,6 +1625,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # snapshot/injection sinks, which redact again; this is retained-input
         # hygiene, not an output boundary.
         "workflows/registry.py",
+        # Internal partition behind the registered "Diagnostics support bundle"
+        # sink (diagnostics.py): the bundle-only name rules ``_scrub_bundle`` runs.
+        # It asks the shared redaction only whether a value is an Identifier to
+        # keep, and emits nothing itself.
+        "diagnostics_bundle_names.py",
     }
 )
 

@@ -839,8 +839,21 @@ def member_has_session_tools(member: str) -> bool:
         return False
 
 
+#: The run-log line of a check-in whose idle thread holds queued messages that
+#: will send on their own (a drain held for child work, memory preparation).
+QUEUE_WAITS_SKIP = "skipped: the Bot's queued messages wait to run"
+
+
 def _idle_thread(state: Any, slot_key: str, member: str) -> tuple[Any, str]:
-    """``(slot, "")`` when *member*'s open thread is idle, else ``(None, reason)``."""
+    """``(slot, "")`` when *member*'s open thread is idle, else ``(None, reason)``.
+
+    A running turn (or a send's admission reservation) is busy. Queued messages
+    that will send on their own come first and get their own reason; a card
+    restored after a restart that nobody chose waits for a person, so it does not
+    count (``slot_queue_repository.holds_sendable_entry``).
+    """
+    from kiro_crew.dashboard.slot_queue_repository import holds_sendable_entry
+
     slot = state.get_slot(slot_key)
     if (
         slot is None
@@ -849,8 +862,10 @@ def _idle_thread(state: Any, slot_key: str, member: str) -> tuple[Any, str]:
         or getattr(slot, "executor", "") == "remote"
     ):
         return None, "skipped: the Bot's thread is not open"
-    if slot.running or getattr(slot, "_queue", None):
+    if slot.running:
         return None, "skipped: the Bot is busy"
+    if holds_sendable_entry(getattr(slot, "_queue", None)):
+        return None, QUEUE_WAITS_SKIP
     return slot, ""
 
 
