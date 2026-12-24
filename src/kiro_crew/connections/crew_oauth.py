@@ -1470,6 +1470,16 @@ async def _revoke(slug: str, tokens: Tokens) -> bool:
             if not form_fields or set(form_fields) - {"token"}
             else None
         )
+        # A revoke is sent as the client that issued the pair. After an OAuth Apps
+        # change today's client is another app, and its secret proves nothing about
+        # the old token: nothing is sent and the revoke reads as not done. A pair
+        # stored without its client keeps today's.
+        if (
+            client is not None
+            and tokens.client
+            and _issuer(slug, tokens.client) != _issuer(slug, client.client_id)
+        ):
+            return False
         if form_fields:
             endpoint = _ENDPOINTS[slug]
             token = tokens.access if endpoint.get("revoke_token") == "access" else None

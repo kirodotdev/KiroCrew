@@ -324,6 +324,41 @@ async def test_a_failed_revoke_still_deletes_the_pair(tmp_path, monkeypatch):
     assert store.read("github") is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("issued_by", "sent", "outcome"),
+    [
+        # Issued by an app the owner has since replaced: today's secret is not sent.
+        ("Iv1.old", False, "partial"),
+        ("Iv1.abc", True, "ok"),
+        # An older store kept no issuing client: revoked with today's, as before.
+        (None, True, "ok"),
+    ],
+)
+async def test_a_github_pair_is_revoked_only_as_the_client_that_issued_it(
+    tmp_path, monkeypatch, issued_by, sent, outcome
+):
+    import base64
+
+    seen: list = []
+    audits: list = []
+    server = await _with_vendor(monkeypatch, {"token": (200, "{}"), "revoke": 204}, seen)
+    monkeypatch.setattr(crew_oauth, "_client", lambda slug: _client_ns())
+    monkeypatch.setattr(crew_oauth, "_audit", lambda *args: audits.append(args))
+    store = TokenStore(SecretVault(tmp_path))
+    store.replace("github", Tokens("a1", "r1", None, "", None, issued_by))
+    try:
+        result = await crew_oauth.disconnect("github", store=store)
+    finally:
+        await server.close()
+    assert result == {"removed": True, "revoked": sent}
+    assert [(kind, base64.b64decode(auth[6:]).decode(), body) for kind, auth, body in seen] == (
+        [("revoke", "Iv1.abc:sec", {"access_token": "a1"})] if sent else []
+    )
+    assert audits == [("connections_crew_oauth_disconnect", outcome, "github")]
+    assert store.read("github") is None
+
+
 # --- the card's Connect flow through the mint row ----------------------------
 
 

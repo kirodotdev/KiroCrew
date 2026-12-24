@@ -1795,7 +1795,11 @@ Cloud project. The account is the id_token `sub` (Google's consent adds `openid`
 stored as the pair's `account`; the issuing client id is stored with each pair and
 compared by its leading project number. Google's revoke ends the whole grant
 across that project's clients, so that card deletes only its own entry and the
-last such Google card to disconnect revokes.
+last such Google card to disconnect revokes. GitHub and Asana revoke as a client,
+so their revoke is sent only when the pair's stored issuing client is the one
+configured now. After the OAuth App is replaced, Disconnect deletes the old pair,
+sends nothing and answers `revoked: false`; the owner ends the old grant at the vendor.
+A pair stored without its client is revoked with the client configured now.
 
 Slack is a confidential client like the others (`auth.confidential` true): the
 code swap and refresh post `client_id`, `client_secret` and the PKCE verifier

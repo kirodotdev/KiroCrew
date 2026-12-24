@@ -8900,7 +8900,13 @@ its handler re-checks `internal_auth`, so a dashboard, teammate or app token wit
 the secret is refused 403; it answers each tool's app, route and declaration only
 (`app_agent_tools.tool_row`), never a secret, an environment or a path. The call
 route reads the same gated reader, so a tool that is not approved gets 404
-`unknown_tool`. A third-party tool's call from a session another app owns is refused
+`unknown_tool`, except a tool an update added or changed that the page offers for
+approval (`held_tools`): it gets 403 `awaiting_approval`, which says only the owner
+approves it in the app page's permissions notice. Another app's session and a gone
+dashboard slot get the 404. `kirocrew-core` posts a name it lists no tool for once to
+this route, when the name is in the namespace (its own or its pin's) of an installed
+app that is not first party, and relays the answer, so a tool approved meanwhile runs once. A third-party
+tool's call from a session another app owns is refused
 403 `cross_app`, because a scoped app agent's deny universe (`shipped_tools`) cannot
 name it; a call with no owning app is the person's and is served, except from a
 dashboard slot that is gone (403 `caller_unattributable`). A third-party text answer
@@ -8977,7 +8983,7 @@ that exists to hand over a credential answers `{"text": [<str>, ...], "credentia
 the credential, one printable token of 16 to 4,096 characters. Each piece is redacted on
 its own and the credential is put back between them, so that one string survives
 verbatim and every other character is redacted. Dev Fleet's pod tools do not answer
-that way: a pod start names the pod's address and no token, and `pod_api` reads go
+that way: a pod start names the pod's address and no token, and `pod_api` calls go
 through `ctx.pods`, which keeps the pod's token in the gateway. Every other answer of
 such a tool is an `Error:` line,
 which the tool-call audit records as failed: `Error: <tool> failed [<code>]: <message>`
@@ -13019,7 +13025,7 @@ that wants one helper does not pay for the security stack.
 | In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; `apps.session_check_sdk.session_is_restricted`, the two halves of `dashboard.handlers.memory._memory_write_gate` in its order, each refusal and fail-closed answer leaving a denial row: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
 | In-process context (level 31) | `ctx.is_local_internal_caller(request)` | `apps.local_caller_sdk.is_local_internal_caller`: `request.get("internal_auth") is True`, the claim `token_auth` writes, then not `dashboard.origin.is_ssm_request(request)`, then `dashboard.origin.request_is_unix_socket(request)` or `dashboard.urls.is_loopback(request.remote)`; each refusal one `<app>.local_internal_caller` denial row |
 | In-process context (level 26) | `ctx.data_home`, `await ctx.model_list(request)`, `await ctx.agent_roster(request)`, `ctx.entry_point_admission(ep)`, `ctx.lifecycle.host_exec_granted()` | `config.paths.config_dir()`; `apps.host_lists_sdk.host_list_response`: `dashboard.handlers.api_models` and `dashboard.handlers.agent_catalog.api_agent_catalog`, given the request unchanged; `apps.entry_point_admission_sdk.entry_point_admission`: `platform.admission.evaluate_admission(ep, load_admission_policy())`, the allowed row through `AuditSDK.record_or_raise`; `apps.host_exec_grants.host_exec_granted(ctx.name)` (§32b) |
-| In-process context (level 79) | `await ctx.pods.api(name, method, path, body=None, *, expected_checkout)`, `await ctx.pods.mint_token(name, *, expected_checkout, request)`, `ctx.pods.Refused`, `ctx.pods.Failed` | `apps.pods_sdk.AppPodsSDK`, gated by `pods_grant.PODS.refusal` (`permissions.pods`) on every call: `pod.runtime.validate_name`, then for `api` a method that is not an exact `str` in `pods_sdk.READ_METHODS` (`"GET"`, `"HEAD"`) refused as `write_not_allowed` (reads only, no write switch), then `api_path`, a body refused, and a route `dashboard.instance_pane_route_class.is_credential_route` or `is_owner_only_read` names refused, all before the lock; then, in one call on the seam's own pool (`mc-pods`), `pod_name_mutex(cfg, name)` held across `PODS.refusal` read again, `pod.read_json.pin_refusal(cfg, name, expected_checkout)` and `pod.runtime.pod_api` with `GET` for either read, its write switch off and no body (a `HEAD` answer's body dropped; its answer through `app_redaction.redacted_for_app`) or `pod.runtime.mint_token(cfg, name, "2h")` with `read_json.url`; `mint_token` first refuses a request with an app claim, then runs `dashboard.handlers._shared.require_owner_dashboard_request` and `source_providers.is_host_owner_dashboard_request` on it; one `pod.api` or `pod.token` row as `app:<name>` per call |
+| In-process context (level 79) | `await ctx.pods.api(name, method, path, body=None, *, expected_checkout)`, `await ctx.pods.mint_token(name, *, expected_checkout, request)`, `ctx.pods.Refused`, `ctx.pods.Failed` | `apps.pods_sdk.AppPodsSDK`, gated by `pods_grant.PODS.refusal` (`permissions.pods`) on every call: `pod.runtime.validate_name`, then for `api` a method that is not an exact `str` in `pods_sdk.METHODS` (`READ_METHODS` `"GET"`, `"HEAD"` and `WRITE_METHODS` `"POST"`, `"PUT"`, `"PATCH"`, `"DELETE"`) refused as `write_not_allowed`, then `api_path`, a read's body or a write's non-text body refused, and a route `dashboard.instance_pane_route_class.is_credential_route` or `is_owner_only_read` names refused, all before the lock; then, in one call on the seam's own pool (`mc-pods`), `pod_name_mutex(cfg, name)` held across `PODS.refusal` read again, `pod.read_json.pin_refusal(cfg, name, expected_checkout)` and `pod.runtime.pod_api` with `GET` for either read, its write switch off and no body (a `HEAD` answer's body dropped), or a write as named with its write switch on and its body (every answer through `app_redaction.redacted_for_app`) or `pod.runtime.mint_token(cfg, name, "2h")` with `read_json.url`; `mint_token` first refuses a request with an app claim, then runs `dashboard.handlers._shared.require_owner_dashboard_request` and `source_providers.is_host_owner_dashboard_request` on it; one `pod.api` or `pod.token` row as `app:<name>` per call |
 | In-process context (level 97) | `await ctx.source.pull_request(url, *, refresh=False)`, `await ctx.source.pull_request_checks(url)`, `ctx.source.Refused`, `ctx.source.Failed` | `apps.source_sdk.AppSourceSDK`, gated by `pull_requests_grant.PULL_REQUESTS.refusal` (`permissions.pullRequests`) on every call, in a worker thread, after a *url* that is not a `str` or a *refresh* that is not a `bool` is refused; then `dashboard.source_providers.cache.fetch_pull_request` or `fetch_pull_request_checks`, looked up on the module at each call, whose `links.parse_source_url` and `_require_change_ref` refuse any URL that is not a pull request on an accepted host; the answer through `app_redaction.redacted_value_for_app`, a new structure; one `source.pull_request.read` or `source.pull_request.checks` row as `app:<name>` per call, with no URL |
 | In-process context (level 105) | `await ctx.hosts.overview()`, `providers()`, `limits()`, `list()`, `launch(provider_id, profile="", region="", size_key="", *, label="", ttl_hours=None, skip_signin=True)`, `status(job_id)`, `remove(job_id)`, `ctx.hosts.Refused`, `ctx.hosts.Failed` | `apps.hosts_sdk.AppHostsSDK`, gated by `hosts_grant.HOSTS.refusal` (`permissions.hosts`) on every call; the owner's `app_hosts` limits; `dashboard.cloud_launch_start.start_launch` (the limit read again in its `admit` hook, inside the launch lock), `cancel_launch` and `destroy_crew` on the gateway's `DashboardState`; one `hosts.*` row as `app:<name>` per call |
 | In-process context (level 66) | `ctx.seams.register(seam, provider)` | `apps.seams_sdk.SeamsSDK.register`: `seams.register_from_context(seam, ctx.name, provider, current=...)`, refused unless `seam` is in `seams.DECLARED_SEAMS`, nothing but the same app's own context holds it, and the context's `module_loader._current_generation` is unchanged; removed by `seams.release_app` from `module_loader.unload_app_modules` (§30) |
@@ -14791,7 +14797,7 @@ or listed on its own. Pinned by `test/test_app_backend_sdk_python_spawn.py`.
 **Pod calls in the gateway** (level 79, the F6b ruling on #26967: no raw pod credential in
 app code except for an owner request). Two steps of an app that runs pods need the pod's
 lock held across a pin compare and a credential the gateway mints, which no CLI child can
-hold for it: an agent's read of a pod, and the token the owner's Open button hands the
+hold for it: an agent's read or write of a pod, and the token the owner's Open button hands the
 browser. A sandboxed child cannot mint at all, since the pod's `/api/token/local` refuses
 a caller outside its gateway's namespaces (`member_owner_token_refused`). So
 `ctx.pods` (`apps/pods_sdk.py`) does both in the gateway, for an app that declares
@@ -14841,7 +14847,7 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   the hold. A host that cannot start the pool's thread runs the call on the shared pool,
   and the next call tries the build again.
 * *`api(name, method, path, body=None, *, expected_checkout)`.* The request is
-  `pod.runtime.pod_api`'s, sent as a read: the path rooted under `/api` (`api_path`,
+  `pod.runtime.pod_api`'s: the path rooted under `/api` (`api_path`,
   which refuses a `token` query); the credential minted in the gateway, sent only over
   the pod's private socket and dropped, and every form of it scrubbed from the answer
   (`_scrub_token`). The pod answers its owner and an
@@ -14868,28 +14874,64 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   events or log stream) cannot be read through the seam: it fails as `pod_failed`. The
   residual: a credential route only the pod's own checkout has, which the host's table
   does not list, is not refused, and its answer takes the text pass alone.
-* *Reads only* (the F6b read-only ruling). The method is compared as an exact `str`
-  with `READ_METHODS`, `("GET", "HEAD")`, with no case folding or strip, so `"get"`,
-  `"GET "`, `OPTIONS`, `TRACE`, `CONNECT` and every write method are refused as
-  `write_not_allowed`, first after the name and before the path, the grant, the lock,
-  the pin read, the mint and the send, with one denied row. A read with a body is
-  refused as `invalid_argument`, and the seam takes no caller header, so no
-  method-override header reaches the pod. Both reads reach the pod as `GET`, and a
-  `HEAD` answer keeps its status and drops its body: a handler a GET route serves may
-  branch on its method and take anything but `GET` as its write (the provider migration
-  and benchmark-run handlers cancel on it), so `GET` is the one method the pod sees.
-  `HEAD` therefore tells an app nothing a `GET` does not: the status comes back either
-  way. A write reaches the pod as its owner, with the
-  owner's whole authority over it: its config (`PATCH /api/config/kirocrew`), its safety
-  switches and denied commands, its MCP servers, hooks and skills, and any file the
-  owner's editor writes (`/api/file-write`, uploads, imports). No route list bounds that
-  set, so writes have no seam at all, there is no write switch to pass, and the owner
-  keeps `kirocrew pod api --allow-write` from their own terminal. The seam is the read
-  and mint half of an app's pod reach, not all of it. Dev Fleet's agent tool
-  `pod_api` reads through this seam and sends no write. A read still spends the
-  owner credential, so its safety rests on the pod's reads having no side effects and on
-  the credential-route refusal and the app pass covering every read that returns a
-  secret.
+* *Methods* (the repository owner's ruling of 2026-12-22,
+  [#57192](https://github.com/kirodotdev/KiroCrew/issues/57192), replacing the F6b
+  read-only ruling: installing and trusting the app is the consent, with no other
+  switch, and pods on other hosts stay read-only). The method is compared as an exact `str` with
+  `METHODS`, the reads `("GET", "HEAD")` and the writes `("POST", "PUT", "PATCH",
+  "DELETE")`, with no case folding or strip, so `"get"`, `"GET "`, `OPTIONS`, `TRACE`
+  and `CONNECT` are refused as `write_not_allowed`, first after the name and before the
+  path, the grant, the lock, the pin read, the mint and the send, with one denied row.
+  A read with a body, and a write whose body is not a `str`, are refused as
+  `invalid_argument`, and the seam takes no caller header, so no method-override header
+  reaches the pod. Both reads reach the pod as `GET`, and a `HEAD` answer keeps its
+  status and drops its body: a handler a GET route serves may branch on its method and
+  take anything but `GET` as its write (the provider migration and benchmark-run
+  handlers cancel on it), so `GET` is the one read method the pod sees. A write is sent
+  as named, with the client's write switch on, and only when it is one of
+  `instance_pane_route_class.POD_WRITE_FIELDS`, each with the only body fields it may
+  name: `POST /api/chat` (`message`, `slot`; to a new slot key it opens the chat, which
+  the send path counts as no person's session), `PATCH /api/chat/slots/{slot}/title` (`title`) and `POST /api/chat/mode`
+  (`mode`, `slot`) and `POST /api/chat/yolo-scope` (`scope`, only `gateway`,
+  `POD_YOLO_SCOPES`: `/api/chat/mode` refuses `yolo` with `yolo_off` while YOLO is off in
+  the pod's Settings, the default, and per-chat YOLO does not reach an agent-origin
+  turn), the mode named, never defaulted, one of `POD_APPROVAL_MODES` (`normal`, `trust_reads`,
+  `trust`, `yolo`). `pod_write_route` matches the literal path that is sent: exact
+  method and case, no query, each `{token}` one plain segment, so a trailing slash, a
+  dot segment, an encoded byte or a repeated slash matches nothing, and what is checked
+  is what is dispatched. The body must be a JSON object of strings naming only its
+  route's fields; the seam re-encodes the checked object and sends that. A message goes
+  to `/api/chat?ws=1`, so the pod answers with its receipt instead of streaming the turn
+  inside the hold, and only after the pod answers `GET /api/version` under the same
+  hold with a version of 0.15.0 or later (`pods_sdk.AGENT_MESSAGE_SINCE`, the first
+  release that honours both `turn_origin` and `launch_origin: "software"`; an older or
+  unreadable one would run the message with a person's rights or read a picture it
+  names into the prompt, so the message is refused unsent; a read asks nothing); a message whose text opens with `/` or `@` is refused (the pod would
+  run it as an owner's slash command, such as an agent switch, a goal or a workflow, or
+  expand the owner's saved prompt); it goes with
+  `launch_origin: "software"` (a picture its text names stays a path), `turn_origin: "agent"` (the turn holds no person-only right and is not
+  recorded as a person's) and a fresh `meta.sendId` (`pods_sdk._send_id`), so the pod
+  echoes the message to its open tabs before the reply streams. Off the list, each for a side effect past driving a chat:
+  closing a chat (it can remove a worker's checkout), stop and interrupt (on a cron
+  slot they cancel the job), Continue (it releases Pause all), any approval or question
+  answer (a standing grant, a browser site grant, a background job's request), the
+  other mode routes, a message's set-up fields (a theme persona's consent, an agent, a
+  mode) and `POST /api/chat/slots` (it counts every chat it opens as a person's session
+  and takes a project or work item). Every other write is refused as
+  `write_not_allowed` with nothing sent: a file write, a setting
+  (`PATCH /api/config/kirocrew`), a safety switch, a skill, an import, a chat's workspace
+  or environment. A pod runs with its owner's home, so such a write would reach this
+  host's own files, agent specs and hooks; it stays the owner's
+  `kirocrew pod api --allow-write`. That is the point of the list: an agent testing a
+  change drives a test pod's chats with no owner click per write, and the pod's own
+  agents keep their sandbox. The consent is the owner's approval of `permissions.pods`,
+  whose trust-prompt box, install-summary line and held-back line say an agent can drive
+  the app's pods; there is no separate switch, and an approval from before writes covers
+  them. The reach is bounded by the pin (a pod of this host, running the checkout the app
+  names) and by the same `credential_route` refusal a read takes, matched for the write's
+  own method, which runs first. Dev Fleet's agent tool `pod_api` sends reads and writes
+  through this seam. The residual: a YOLO or Trust mode an agent sets lets that pod's
+  chats run tools with no approval, inside the pod's own sandbox.
 * *`mint_token(name, *, expected_checkout, request)`.* For the machine owner's own
   dashboard request alone: `no_request` without one, `app_token` for a request carrying an
   app's claim (the app's own included), then `require_owner_dashboard_request`, whose own
@@ -18710,6 +18752,12 @@ turned on (`memberThreads`, the scope of `sessionApproval` that reaches Bot thre
 `agentTurns`, `workerAutoApprove`, `chatSlots`, `hiddenSessions`, `webhookSource`,
 `mcpInventory`, `sandboxedChildren`, `members`, `unattended` and `slack` among them), a `chatLaunch` that admits a chat
 the installed one did not (`ChatLaunch.within`), or `memory` moved up its scale.
+`update_consent.widened_desktop` reads the manifest's `desktop` block, which is not a
+`permissions` field, in both checks: it names `desktop` when a window is added, changes
+`kind`, turns `openOnEnable` on or starts to span every display, and when a shortcut is
+added or the chord it defaults to changes on any platform. A window's size, position
+and other panel styling are not compared, and neither is a block that only drops or
+narrows what it asked for.
 `update_app` adds what the Update button would install held back or turned off: each
 staged grant family with an entry the owner has not approved (`_widening_entries`, so
 `agentTools`, `ui.frameSources` and the `contributes` points count too) and newly
@@ -19203,7 +19251,7 @@ Writers: `apps/crew_api_grant.py`, `dashboard/local_authorization_installed.py`,
 `apps/point_grants.py`, `dashboard/crew_api_grant_changes.py`. Tests:
 `test/test_crew_api_installed_grant.py`.
 
-## 61. An app calls the Connection tools the owner approved, with Crew's sign-in (seam level 106)
+## 61. An app calls the Connection tools the owner approved, with Crew's sign-in (seam level 107)
 
 A Connection (Settings → Connections) is an external account whose vendor MCP server
 offers named tools. With `crew_oauth` on, the gateway holds that sign-in, and before this

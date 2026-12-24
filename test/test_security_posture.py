@@ -1534,6 +1534,16 @@ class TestPostureClaimsMatchEnforcement:
             < control["count"]
         )
 
+    def test_no_summary_points_at_a_control_the_section_does_not_hold(self, snapshot) -> None:
+        """Live Security Posture is read-only: the rule switches and the redaction
+        toggle sit in sibling sections, which the page links to by control key."""
+        for control in snapshot["controls"]:
+            summary = " ".join(control["summary"].split())
+            assert "Settings \u2192" not in summary, control["key"]
+            # Only the list the row itself opens may be called "below".
+            assert "below" not in summary.replace("Listed below are", ""), control["key"]
+            assert "above" not in summary, control["key"]
+
     def test_write_protected_detail_is_not_unconditional(self, snapshot) -> None:
         control = self._control(snapshot, "write_protected_paths")
         for item in control["items"]:

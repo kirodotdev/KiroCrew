@@ -20,7 +20,7 @@ superseded-by: []
 > change on 2026-12-15 ([#53226 comment](https://github.com/kirodotdev/KiroCrew/pull/53226#issuecomment-7752265657)).
 > Phase 1 is on main: `permissions.connectionCalls`, the owner-approved `connectionCalls`
 > family, `POST /api/apps/{name}/connections/{slug}/call` and `ctx.connection_call`
-> (`apps/connection_calls.py`, App Kit seam level 106). Built narrower than appendix C: only
+> (`apps/connection_calls.py`, App Kit seam level 107). Built narrower than appendix C: only
 > the app's own token may call the route (the dashboard owner's session is refused), and an
 > approval is for one sign-in: it is given only while the Connection is connected, it names
 > that grant's id, and a call sends a token only under the approval of its grant, so a

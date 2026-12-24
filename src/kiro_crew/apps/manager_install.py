@@ -928,6 +928,9 @@ def update_app(
                 error_code=update_consent.NEEDS_CONSENT_CODE,
             )
         widened = update_consent.widened_permissions(old_manifest.permissions, manifest.permissions)
+        # The ``desktop`` block is not a ``permissions`` field, but its windows and
+        # shortcuts take effect with the new manifest just the same.
+        widened += update_consent.widened_desktop(old_manifest.desktop, manifest.desktop)
         # Whatever the Update button would install held back (a staged grant entry
         # the owner has not approved, ``ui.frameSources`` and ``contributes`` points
         # included) or turned off (session control it newly reaches) waits for the

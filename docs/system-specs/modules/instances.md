@@ -2464,7 +2464,9 @@ Two rules keep the two halves paired:
   a cron script from a previous install) know only that path.
   The order and the error handling are both load-bearing. `_write_secret_file`
   raises `OSError` on any failure -- a Windows DACL apply that cannot resolve the
-  invoking SID is one -- and `start_dashboard` answers an `OSError` from
+  invoking SID is one, a Windows program that keeps the file open without write
+  sharing past the bounded retry (`atomic_write.retry_read_sharing_window`, about
+  half a second) is another -- and `start_dashboard` answers an `OSError` from
   publication by tearing the runner down, so the port-keyed credential a booting
   pod waits on is written before anything that could abort. The address-keyed
   write is therefore CONTAINED: it logs the file NAME and continues, because its
@@ -3041,7 +3043,7 @@ versions is what lets a v2 instance still receive a copy from a v1 one.
 |---|---|
 | `POST /api/instances/{id}/send-session` | Sending side. Body `{"slot": "<local slot key>"}`. Bundles the local session and delivers it over that instance's open tunnel. |
 | `GET /api/chat/slots/{slot}/export` | Sending side, file hop. Streams the SAME bundle as a gzipped download instead of over a tunnel — see §14.7. `?format=md` streams it as a human-readable Markdown transcript instead; see §14.7a. |
-| `POST /api/chat/slots/import` | Receiving side, for BOTH arrival routes. Accepts a bundle — gzipped or plain JSON, sniffed from its own bytes — and materialises a new slot. Answers `{ok, key, title, messages, resume_mode, folder_id}`; `folder_id` is the arrival folder in THIS instance's own tree (`""` when unfiled), so the client can open its path. See §14.5a. |
+| `POST /api/chat/slots/import` | Receiving side, for BOTH arrival routes. Accepts a bundle — gzipped or plain JSON, sniffed from its own bytes — and materialises a new slot. Answers `{ok, key, title, messages, resume_mode, folder_id}`; `folder_id` is the arrival folder in THIS instance's own tree (`""` when unfiled), so the client can open its path. An optional `import_key` in the bundle makes a retry answer the session the key already made, with `existing: true`; see §14.5a. |
 
 `send-session` goes through the same `_guard()` as every other route in §6
 (owner-only, never Slack, feature-gated, SEL-audited by `_audit` as `instances_<operation>` with
@@ -3112,7 +3114,39 @@ re-reads, so:
 session can arrive — a peer's `send_session_bundle` pushing over the tunnel, and
 a person importing an exported file from `ImportSessionItem`. So everything
 that must hold for "a session arrived here" is written in `api_chat_slot_import`
-and nowhere else. Two rules live there.
+and nowhere else. Three rules live there.
+
+**An import key makes a retry find the session it already made.** A caller that
+may resend an import it never heard back from sends `import_key` in the bundle
+(1-128 characters of `A-Z a-z 0-9 : _ -`; a present field that is not one, `null`
+included, is `400 transfer_bad_import_key`). The key is a bundle field and not an
+`Idempotency-Key` header because that header is `crew_api_idempotency`'s contract,
+which replays a first answer and refuses a different body; this key answers with a
+session and lets a deleted one import again. The first import of a key answers
+`existing: false`; one that comes back with a key whose session is still here
+creates nothing and answers `200 {ok: true, key, resume_mode, existing: true, ...}`
+with that session, whatever bundle it carries. Imports of one key run one at a
+time, so two concurrent ones make one session. The record of which session a key
+made (`dashboard/session_import_keys.py`, the `session-import-keys` kind under
+`member-records/`, one file named by the SHA-256 of the caller's app scope and the
+key, never the key) is written, and its directory and that directory's parent
+synced, before the transcript, and
+taken back only when the import is cancelled (under the key's lock); any other
+failure leaves it naming a transcript that is not there, which reads as gone, so a crash between them leaves a record naming
+no session, never a session with no record. A record is kept 30 days from its
+write (`TTL_SECS`): an older one reads as none, and a sweep at most hourly, started
+when a keyed import releases its key, removes expired files (an unreadable one by
+its modification time), each re-read under that key's lock so a record an import
+has just replaced is kept. Whether the session is still here is read off its transcript's
+`created_at`: a session the person deleted, or one that never landed, lets the key
+import again (`existing: false`), and so does a transcript holding only the
+import's frozen-prefix line (the gateway stopped before the full save); a closed
+one still answers; an unreadable transcript or record is
+`503 transfer_import_key_unverifiable` rather than a second session. A cancelled
+import keeps the key locked until its record write finishes and is taken back. The
+slot-cap check runs after the key lookup, because a repeat's answer may be a
+session that already holds the last slot. With no key the route answers as it
+always did, with no `existing` field.
 
 **The body is gzip or plain JSON, decided by its own first two bytes.** Not by
 `Content-Type`: `GET .../export` answers `application/gzip`, a browser uploading
