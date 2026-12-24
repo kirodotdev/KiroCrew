@@ -4496,7 +4496,9 @@ removed in full. Username-only SSH/git+ssh userinfo and scp-style
 `user@host:path` are retained because they select transport routing. Git passes
 colon-bearing SSH userinfo to OpenSSH as the complete username rather than
 treating the suffix as a password, so executable and governance paths reject it
-instead of rewriting it to a different identity. SCP likewise has no password
+instead of rewriting it to a different identity. Git also percent-decodes a
+non-HTTP URI before it splits out user and host, so a `%` escape in an `ssh://`,
+`git+ssh://` or `git://` authority is rejected the same way. SCP likewise has no password
 field: in a no-scheme target whose first colon precedes `@`, Git treats the text
 before that colon as the host and everything after it as the path. Such an
 ambiguous target is rejected rather than rewritten to a different host. URI
@@ -12760,8 +12762,8 @@ credential-free, so it cannot serve a private repository the operator can read.
   scp-style `user@host:path` (the registry's `_is_supported_registry_transport`
   allowlist; plaintext `http://` and `git://` get their own sentence); a URL with
   a password or token in it, or any `https://` userinfo, since git would persist
-  it in the checkout's `.git/config`; a query, a fragment or colon-bearing SSH
-  userinfo (`_git_target_is_unsupported`); whitespace or a control character; no
+  it in the checkout's `.git/config`; a query, a fragment, colon-bearing SSH
+  userinfo or a `%` escape in a non-HTTP authority (`_git_target_is_unsupported`); whitespace or a control character; no
   repository path; a `--ref` that is not a branch or tag name; a `--subdirectory`
   that is absolute or holds `..`; and a host without git.
 - **The clone runs nothing the repository supplies.** `git -c core.hooksPath=<devnull>
