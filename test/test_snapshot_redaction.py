@@ -263,13 +263,56 @@ class TestTheProductsOwnKnowledgeLibraryCanLeave:
             "CREATE INDEX mine ON {table} ({column})",
             "CREATE TABLE notes (n); CREATE TRIGGER mine AFTER UPDATE ON {table} "
             "BEGIN DELETE FROM notes; END",
+            "ALTER TABLE {table} ADD COLUMN mine GENERATED ALWAYS AS (1) VIRTUAL",
+            "CREATE TABLE notes (n); DROP TRIGGER vector_gen_items_upd; "
+            "CREATE TRIGGER vector_gen_items_upd AFTER UPDATE ON items "
+            "BEGIN INSERT INTO notes VALUES ('{table}'); END",
         ],
     )
-    def test_a_table_with_something_added_to_it_refuses(self, tmp_path, table, added):
+    def test_a_changed_or_added_definition_refuses(self, tmp_path, table, added):
         column = "audience" if table == "entity_text_writers" else "gen"
         self._staged(tmp_path, self.LIBRARY, script=added.format(table=table, column=column))
         with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable):
             snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+    def test_a_restored_library_can_leave_again(self, tmp_path):
+        from kiro_crew.knowledge.store import KnowledgeStore
+
+        db = self._staged(tmp_path, self.LIBRARY)
+        snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+        again = tmp_path / "again" / self.LIBRARY
+        again.parent.mkdir(parents=True)
+        store = KnowledgeStore(str(db))
+        copy = snap.sqlite3.connect(str(again))
+        store.db.backup(copy)
+        copy.close()
+        store.close()
+
+        snapshot_redact.redact_bundle_for_egress(tmp_path / "again")
+
+        store = KnowledgeStore(str(again))
+        assert store.db.execute("SELECT count(*) FROM entity_text_writers").fetchone()[0] == 1
+        store.close()
+
+    def test_a_restored_library_still_finds_a_cjk_word_inside_a_run(self, tmp_path):
+        from kiro_crew.knowledge.store import KnowledgeStore
+
+        store = KnowledgeStore(str(tmp_path / "live.db"))
+        store.ensure_fts_index_current()
+        store.add_item("東京都", f"key {_TOKEN}", "note")
+        assert len(store.search_items_fts("東京")) == 1
+        db = tmp_path / "stage" / self.LIBRARY
+        db.parent.mkdir(parents=True)
+        copy = snap.sqlite3.connect(str(db))
+        store.db.backup(copy)
+        copy.close()
+        store.close()
+
+        snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+        store = KnowledgeStore(str(db))
+        assert len(store.search_items_fts("東京")) == 1
+        store.close()
 
     def test_a_memory_store_keeps_its_own_table_of_that_name(self, tmp_path):
         (tmp_path / "stage").mkdir()

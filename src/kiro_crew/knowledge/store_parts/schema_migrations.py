@@ -16,7 +16,6 @@ goes through ``self.db``.
 from __future__ import annotations
 
 import json
-import re
 from typing import TYPE_CHECKING
 
 from kiro_crew import _sqlite_compat
@@ -29,8 +28,16 @@ if TYPE_CHECKING:
     from kiro_crew.knowledge.store import KnowledgeStore
 
 
+_ENTITY_TEXT_WRITERS_TABLE = """CREATE TABLE IF NOT EXISTS entity_text_writers (
+    entity_id TEXT NOT NULL,
+    audience TEXT NOT NULL,
+    PRIMARY KEY (entity_id, audience)
+)"""
+
+
 def _init_schema(self: KnowledgeStore):
-    self.db.executescript("""
+    self.db.executescript(
+        """
             CREATE TABLE IF NOT EXISTS sources (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -105,12 +112,9 @@ def _init_schema(self: KnowledgeStore):
             -- hidden from readers that never could read the writer. The snapshot
             -- redactor cannot go through a table without row ids, so
             -- make_staged_copy_rewritable gives this one row ids in the copy.
-            CREATE TABLE IF NOT EXISTS entity_text_writers (
-                entity_id TEXT NOT NULL,
-                audience TEXT NOT NULL,
-                PRIMARY KEY (entity_id, audience)
-            ) WITHOUT ROWID;
-
+            """
+        + f"{_ENTITY_TEXT_WRITERS_TABLE} WITHOUT ROWID;"
+        + """
             CREATE TRIGGER IF NOT EXISTS entity_text_writers_del AFTER DELETE ON entities
             FOR EACH ROW BEGIN
                 DELETE FROM entity_text_writers WHERE entity_id = old.id;
@@ -277,7 +281,8 @@ def _init_schema(self: KnowledgeStore):
                 dismissed_at TEXT NOT NULL
             );
 
-        """)
+        """
+    )
     self.db.commit()
 
 
@@ -418,6 +423,18 @@ _VECTOR_GENERATION_TRIGGERS = {
     "vector_gen_locations_upd": "AFTER UPDATE OF item_id, source_id ON source_locations",
 }
 
+_VECTOR_GENERATION_TABLE = (
+    "CREATE TABLE IF NOT EXISTS vector_generation ("
+    "id INTEGER PRIMARY KEY CHECK (id = 1), gen INTEGER NOT NULL)"
+)
+
+
+def _vector_generation_trigger(name: str) -> str:
+    return (
+        f"CREATE TRIGGER IF NOT EXISTS {name} {_VECTOR_GENERATION_TRIGGERS[name]} FOR EACH ROW "
+        "BEGIN UPDATE vector_generation SET gen = random() WHERE id = 1; END"
+    )
+
 
 def _ensure_vector_generation(self: KnowledgeStore) -> None:
     """Keep ``vector_generation.gen`` changing with every vector-relevant write.
@@ -431,7 +448,6 @@ def _ensure_vector_generation(self: KnowledgeStore) -> None:
     repeat a value a cache already holds for different rows.
     """
     db = self.db
-    bump = "BEGIN UPDATE vector_generation SET gen = random() WHERE id = 1; END"
     # Every open runs this, and a write here would make each open wait on
     # any writer in another process; once everything exists it only reads.
     present = {
@@ -446,25 +462,28 @@ def _ensure_vector_generation(self: KnowledgeStore) -> None:
         and db.execute("SELECT 1 FROM vector_generation WHERE id = 1").fetchone()
     ):
         return
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS vector_generation ("
-        "id INTEGER PRIMARY KEY CHECK (id = 1), gen INTEGER NOT NULL)"
-    )
+    db.execute(_VECTOR_GENERATION_TABLE)
     db.execute("INSERT OR IGNORE INTO vector_generation (id, gen) VALUES (1, random())")
-    for name, event in _VECTOR_GENERATION_TRIGGERS.items():
-        db.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {event} FOR EACH ROW {bump}")
+    for name in _VECTOR_GENERATION_TRIGGERS:
+        db.execute(_vector_generation_trigger(name))
 
 
-def _is_only_the_librarys(db: sqlite3.Connection, table: str, columns: list[str]) -> bool:
-    """Whether *table* has the library's *columns* and no index or trigger added to it."""
-    added = db.execute(
-        "SELECT 1 FROM sqlite_schema WHERE type IN ('index', 'trigger') "
-        "AND tbl_name = ? AND sql IS NOT NULL",
-        (table,),
-    ).fetchone()
-    return not added and columns == [
-        row[0] for row in db.execute("SELECT name FROM pragma_table_info(?)", (table,))
-    ]
+def _library_definitions() -> dict[str, set[str]]:
+    """What SQLite stores for each object :func:`make_staged_copy_rewritable` takes out."""
+    made = {
+        "vector_generation": [_VECTOR_GENERATION_TABLE],
+        # The second form is that of a library restored from such a copy.
+        "entity_text_writers": [
+            f"{_ENTITY_TEXT_WRITERS_TABLE} WITHOUT ROWID",
+            _ENTITY_TEXT_WRITERS_TABLE,
+        ],
+        **{name: [_vector_generation_trigger(name)] for name in _VECTOR_GENERATION_TRIGGERS},
+    }
+    return {name: {_as_stored(sql) for sql in forms} for name, forms in made.items()}
+
+
+def _as_stored(sql: str) -> str:
+    return " ".join(sql.replace(" IF NOT EXISTS ", " ", 1).split())
 
 
 def make_staged_copy_rewritable(db: sqlite3.Connection) -> None:
@@ -476,29 +495,39 @@ def make_staged_copy_rewritable(db: sqlite3.Connection) -> None:
     * The vector counter and its triggers go. The number only says that a cache in this
       process is stale, and the next open of the copy makes it again
       (:func:`_ensure_vector_generation`).
-    * ``entity_text_writers`` becomes a table with row ids, from its own definition. Its
-      columns, key and rows stay, so an opened copy hides an entity's text from the same
-      readers.
+    * ``entity_text_writers`` becomes a table with row ids. Its columns, key and rows stay,
+      so an opened copy hides an entity's text from the same readers.
 
-    A table with other columns, or with an index or trigger added to it, is left as it is,
-    so nothing goes missing unseen and the redactor refuses the library.
+    Both only when every one of these objects, and everything defined on the two tables,
+    is what the library itself makes. Otherwise all stay, so nothing goes missing unseen
+    and the redactor refuses the library.
+
+    The redactor also has SQLite rebuild ``items_fts`` from the item rows, without the CJK
+    segmenter, so the copy says that its index is the old format and the next search
+    rebuilds it.
     """
-    if _is_only_the_librarys(db, "vector_generation", ["id", "gen"]):
-        for name in _VECTOR_GENERATION_TRIGGERS:
-            db.execute(f"DROP TRIGGER IF EXISTS {name}")
-        db.execute("DROP TABLE vector_generation")
-    found = db.execute(
-        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'entity_text_writers'"
-    ).fetchone()
-    with_row_ids = re.sub(r"\s*WITHOUT\s+ROWID\s*$", "", found[0]) if found else ""
-    if not found or with_row_ids == found[0]:
+    db.execute("PRAGMA user_version = 0")
+    known = _library_definitions()
+    names = ", ".join("?" * len(known))
+    found = {
+        name: _as_stored(sql)
+        for name, sql in db.execute(
+            "SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND (name IN "
+            f"({names}) OR tbl_name IN ('vector_generation', 'entity_text_writers'))",
+            tuple(known),
+        )
+    }
+    if any(sql not in known.get(name, ()) for name, sql in found.items()):
         return
-    if not _is_only_the_librarys(db, "entity_text_writers", ["entity_id", "audience"]):
+    for name in _VECTOR_GENERATION_TRIGGERS:
+        db.execute(f"DROP TRIGGER IF EXISTS {name}")
+    db.execute("DROP TABLE IF EXISTS vector_generation")
+    if not found.get("entity_text_writers", "").endswith("WITHOUT ROWID"):
         return
     # Through a table in the copy itself, so the rows never pass through this process.
     db.execute("CREATE TABLE staged_text_writers AS SELECT * FROM entity_text_writers")
     db.execute("DROP TABLE entity_text_writers")
-    db.execute(with_row_ids)
+    db.execute(_ENTITY_TEXT_WRITERS_TABLE)
     db.execute("INSERT INTO entity_text_writers SELECT * FROM staged_text_writers")
     db.execute("DROP TABLE staged_text_writers")
 
