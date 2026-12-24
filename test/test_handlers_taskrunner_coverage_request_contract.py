@@ -256,6 +256,9 @@ async def test_start_keeps_the_missing_or_blank_spec_answer(tmp_path, body):
 
 #: The name the app bridge keeps for ``exampleapp``'s agent, in ``exampleapp--helper.json``.
 _OWN_AGENT = "helper"
+#: Seconds a wait that only the handler under test can end may take. A lost-run guard, not a
+#: budget: a broken wait fails at its own line, far under the suite ``--timeout``.
+_BOUND = 30
 #: The body ``task_run`` posts: it never names an agent.
 _TASK_RUN_BODY = {"spec": "__inline__:# t", "name": "", "source": "mcp", "memory_default": True}
 #: Handler, its match info, the rest of a good body, and the runner method it reaches.
@@ -400,6 +403,18 @@ async def test_an_app_resumes_a_begun_run_only_on_the_agent_it_keeps(
     assert (allows.call_count, denials.call_count) == (bool(app) and served, not served)
 
 
+async def _reached(point: asyncio.Event, call: "asyncio.Future[Any]") -> None:
+    """Wait until *call* reaches *point*; a call that ended or hung before it fails here."""
+    try:
+        await asyncio.wait_for(point.wait(), _BOUND)
+    except TimeoutError:
+        call.cancel()
+        seen = (await asyncio.wait_for(asyncio.gather(call, return_exceptions=True), _BOUND))[0]
+        pytest.fail(
+            f"execute never reached the start reservation: {getattr(seen, 'status', seen)!r}"
+        )
+
+
 @pytest.mark.asyncio
 async def test_a_planned_run_cancelled_while_an_app_execute_waits_is_not_resumed(
     tmp_path, app_agents, allows, denials
@@ -416,9 +431,9 @@ async def test_a_planned_run_cancelled_while_an_app_execute_waits_is_not_resumed
     runner._reserve_start = _reserve
     async with runner._start_lock:
         call = asyncio.ensure_future(api_taskrunner_execute_plan(req))
-        await waiting.wait()
+        await _reached(waiting, call)
         run.status = "cancelled"  # what an ended cancel leaves; the real one takes this lock
-    resp = await call
+    resp = await asyncio.wait_for(call, _BOUND)
     assert (resp.status, _body(resp)["code"]) == (403, "not_own_agent")
     assert (run.status, run.agent) == ("cancelled", "x")
     assert not runner._start_ids_in_flight and not runner._tasks
@@ -497,7 +512,7 @@ async def test_an_app_execute_that_passed_the_check_files_exactly_one_row(
     ):
         call = asyncio.ensure_future(api_taskrunner_execute_plan(req))
         try:
-            end: Any = (await call).status
+            end: Any = (await asyncio.wait_for(call, _BOUND)).status
         except (OSError, RuntimeError, asyncio.CancelledError) as exc:
             end = type(exc)
     assert end == _ENDS[case]
