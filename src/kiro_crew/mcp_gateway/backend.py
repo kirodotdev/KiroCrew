@@ -418,6 +418,12 @@ class Backend:
     # become one.
     _served_tool_surfaces: dict[str, ToolSurface] = field(default_factory=dict)
 
+    # Per stub: the tools a replacement adopted under it moved or dropped. A call naming one of them is answered with
+    # an error, not forwarded, until the stub is served a fresh listing (the
+    # respawn told it ``notifications/tools/list_changed``). Bounded like the map
+    # above: a subset of that stub's anchor, pruned by ``detach_stub``.
+    _stale_tools: dict[str, frozenset[str]] = field(default_factory=dict)
+
     # Log join keys (``lifecycle_log``): one generation per process, one
     # attempt per launch or re-sent ``initialize``. Never read by any decision.
     backend_generation_id: str = field(default_factory=lifecycle_log.new_lifecycle_id)
@@ -532,6 +538,8 @@ class Backend:
     forward_from_stub = _backend_stubs.forward_from_stub
     served_tool_surface = _backend_stubs.served_tool_surface
     carry_served_tool_surface = _backend_stubs.carry_served_tool_surface
+    mark_stale_tools = _backend_stubs.mark_stale_tools
+    stale_tool_refusal = _backend_stubs.stale_tool_refusal
     probe_tool_surface = _backend_stubs.probe_tool_surface
     _enqueue_to_stub = _backend_stubs._enqueue_to_stub
     _deliver_to_stub = _backend_stubs._deliver_to_stub

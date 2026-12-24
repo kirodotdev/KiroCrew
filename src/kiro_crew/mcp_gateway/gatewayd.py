@@ -189,6 +189,7 @@ from kiro_crew.mcp_gateway.daemon.connection import (  # noqa: F401
     _method_not_found,
     _read_line_or_gone,
     _should_leave_unshareable,
+    _stale_call_refusal,
     _teardown_connection,
     _warn_no_declared_env,
 )

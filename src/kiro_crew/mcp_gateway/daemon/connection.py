@@ -153,6 +153,18 @@ def _should_leave_unshareable(backend: Any, stub_uuid: str, msg: Any) -> bool:
     return not _holds_answer_off_the_table(backend, stub_uuid)
 
 
+def _stale_call_refusal(backend: Any, stub_uuid: str, msg: Any) -> str:
+    """The error for *msg* when it calls a tool a replacement moved under this
+    stub (``Backend.stale_tool_refusal``), else ``""``.
+
+    Read through ``getattr`` like ``unshareable_reason`` above: a backend double
+    that predates the record has nothing to refuse.
+    """
+    if not isinstance(getattr(backend, "_stale_tools", None), dict):
+        return ""
+    return str(backend.stale_tool_refusal(stub_uuid, msg))
+
+
 def _holds_answer_off_the_table(backend: Any, stub_uuid: str) -> bool:
     """Whether *backend* may still answer *stub_uuid* from outside its pending table.
 
@@ -1038,6 +1050,14 @@ async def _handle_connection(
                     # session moves to a private backend between calls, so no
                     # call in flight is lost; the request is replayed there.
                     raise BackendGone(backend.unshareable_reason)
+                if stale := _stale_call_refusal(backend, stub_uuid, msg):
+                    # A replacement adopted under this stub moved the tool this
+                    # call names, and the session has not read the list again.
+                    # A frame with no ``id`` is a notification: never sent, and
+                    # JSON-RPC gives it no answer.
+                    if msg.get("id") is not None:
+                        await _write_json_line(writer, _jsonrpc_error(msg, stale))
+                    continue
                 # ``caller`` itself stays tokenless for the life of the
                 # connection: the token is attached to a per-forward copy,
                 # decided against the backend that receives THIS frame. A
@@ -1173,6 +1193,9 @@ async def _handle_connection(
                         writer,
                         _jsonrpc_error(msg, f"backend restarted mid-call, retry: {exc}"),
                     )
+                elif is_request and (stale := _stale_call_refusal(replacement, stub_uuid, msg)):
+                    # Built against a tool the replacement moved: never sent.
+                    await _write_json_line(writer, _jsonrpc_error(msg, stale))
                 elif is_request:
                     try:
                         await replacement.forward_from_stub(
