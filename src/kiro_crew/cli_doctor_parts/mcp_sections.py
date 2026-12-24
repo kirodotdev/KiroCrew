@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -28,7 +27,6 @@ if TYPE_CHECKING:
         McpServerInfo,
         _agent,
         _read_agent_spec,
-        atomic_write,
         logger,
         may_skip_gate_now,
         mcp_governance_may_apply,
@@ -358,7 +356,9 @@ def _doctor_mcp_tools(
                 agent_data["tools"] = tools
                 agent_data["allowedTools"] = allowed
                 agent_data["mcpServers"] = mcps
-                atomic_write(agent_path, json.dumps(agent_data, indent=2) + "\n")
+                # The spec rebuild's writer: owner-only, since the file carries MCP
+                # credentials, and the shared-home verdict above is the one it asks.
+                _agent._atomic_json_write(agent_path, agent_data)
                 print("  → Auto-fixed agent config")
 
     if not probe_targets:

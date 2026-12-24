@@ -689,8 +689,11 @@ def clean_stale_managed_mcp() -> list[str]:
     return removed
 
 
-def _replace_mcp_json(content: str) -> None:
+def _replace_mcp_json(content: str, path: Path | None = None) -> None:
     """Publish *content* as the global mcp.json by temp file + rename, never in place.
+
+    *path* names the file when the caller holds its own spelling of it (the app
+    bridge's legacy scrub); by default it is :func:`_kiro_mcp_json`.
 
     An in-place rewrite truncates first, and a reader that lands in that window
     sees a 0-byte file -- which the session-start reader deliberately treats as
@@ -711,7 +714,7 @@ def _replace_mcp_json(content: str) -> None:
     folder's inherited one: an owner-only file stays owner-only and a broadly
     inherited one is narrowed. kiro-cli runs as the same user.
     """
-    target = _kiro_mcp_json().resolve()
+    target = (path or _kiro_mcp_json()).resolve()
     src_fd = open_access_control_source(target)
     try:
         info = os.fstat(src_fd) if src_fd is not None else target.stat()
@@ -725,6 +728,7 @@ def _replace_mcp_json(content: str) -> None:
             mode=None if windows else stat.S_IMODE(info.st_mode),
             preserve_access_control_from=src_fd,
             restrict_to_owner=windows,
+            group=None if windows else info.st_gid,
         )
     finally:
         if src_fd is not None:

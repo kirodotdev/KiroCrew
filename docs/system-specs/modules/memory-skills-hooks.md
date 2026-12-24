@@ -10816,7 +10816,10 @@ alias was deleted or a symlink retargeted. Repeat calls avoid a re-walk only thr
   **What the replacement does NOT reproduce**, stated because an inode-replacing
   write is where these get lost silently and the same limits apply to the steering
   and `/api/file-write` update surfaces that adopted `atomic_write` first:
-  - **Ownership.** The fresh inode belongs to the gateway's own uid/gid. An
+  - **Ownership.** The fresh inode belongs to the gateway's own uid. Its group is
+    the source's (`atomic_write` sets it with `fchown` before the mode and any
+    content, `test_atomic_write_staging_order.py`) unless the filesystem or the
+    group refuses that, which keeps the folder's group. An
     unprivileged writer cannot give a file away (`chown` to another user needs
     `CAP_CHOWN`), so a *cross-owned* SKILL.md that the gateway can write changes
     owner on save. Permission bits and the POSIX ACL (on macOS, the extended ACL)

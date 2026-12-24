@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import errno
 import hashlib
 import io
@@ -1376,6 +1377,7 @@ def atomic_write(
     replace_budget_s: float | None = None,
     on_staged: Callable[[int], None] | None = None,
     preserve_windows_dacl: bool = False,
+    group: int | None = None,
 ) -> None:
     """Write *content* to *path* atomically via unique temp file + rename.
 
@@ -1496,6 +1498,14 @@ def atomic_write(
     writer may have replaced it by then. An exception it raises aborts the write
     like any other staging failure.
 
+    *group* is the gid the staged file gets before its mode and content (POSIX
+    only). Left ``None`` with *preserve_access_control_from*, it is that source's
+    group, so a mode carried from the old file names the same group it did. A
+    chown the filesystem refuses keeps the folder's group, as before. On macOS a
+    write whose mode has no group or other bits and no ACL source also empties the
+    temp file's extended ACL, so a grant the folder hands down does not reach an
+    owner-only file; a volume that refuses that call keeps it.
+
     *preserve_windows_dacl* is the Windows half of the carry above, which covers
     POSIX xattrs and the macOS extended ACL only. On Windows the existing file's
     own DACL is read by name before staging and copied exactly onto the temp
@@ -1596,6 +1606,11 @@ def atomic_write(
         pin=pin,
         on_staged=on_staged,
         src_dacl=src_dacl,
+        group=(
+            os.fstat(preserve_access_control_from).st_gid
+            if group is None and preserve_access_control_from is not None
+            else group
+        ),
     )
     if pin is None:
         # Inside a try of its own, so an interrupt that lands after staging
@@ -1677,6 +1692,7 @@ def _stage_temp(
     pin: int | None,
     on_staged: Callable[[int], None] | None = None,
     src_dacl: bytes | None = None,
+    group: int | None = None,
 ) -> str:
     """Write *content* to a new temp file beside *path*, closed; return its name.
 
@@ -1726,15 +1742,27 @@ def _stage_temp(
             # Same spot as the lockdown above, so the content never sits under
             # the folder's wider DACL. Windows only, where pin is always None.
             windows_acl.apply_carried_dacl(tmp, src_dacl)
+        if group is not None and platform_compat.IS_POSIX:
+            # The source's group, before the mode below names what that group may
+            # do. A chown the filesystem or the group refuses keeps the folder's
+            # group, as before.
+            with contextlib.suppress(OSError):
+                os.fchown(fd, -1, group)
         # No-op on Windows (no POSIX permission bits / os.fchmod).
         platform_compat.fchmod_safe(fd, mode)
-        _write_all(fd, _encode(content, newline=newline), path)
+        if acl_source is None and platform_compat.IS_MACOS and not mode & 0o077:
+            # An owner-only write must not keep a grant the folder hands down.
+            # A volume that refuses the call keeps it, as before.
+            with contextlib.suppress(OSError):
+                macos_acl.clear_extended_acl(fd)
         # Carry the source's access-control xattrs onto the replacement inode
-        # before the rename, so the file is never briefly visible without them.
+        # BEFORE the content, so the bytes never sit under only the mode bits (a
+        # POSIX ACL's mask reads as group permission until the ACL itself lands).
         # A refusal raises out to the except below, which reclaims the temp file
         # and leaves the original in place.
         if src_xattrs:
             _carry_xattrs(fd, src_xattrs, path)
+        _write_all(fd, _encode(content, newline=newline), path)
         if fsync:
             os.fsync(fd)
         if on_staged is not None:
