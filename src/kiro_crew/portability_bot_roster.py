@@ -8,7 +8,9 @@ and names every other one with the reason it was skipped (a write that judges no
 skips them all, see :func:`merge_roster`). :func:`imported_bots` then
 derives, for each Bot the import installed or kept (by either mode), the DM-thread
 slot the later steps need, through the dashboard's own slot rule; a Bot it cannot
-resolve gets a roster row ``store_not_owned`` or ``unreadable_record`` instead.
+resolve gets a roster row ``store_not_owned`` or ``unreadable_record`` instead, and
+so does a version-2 Bot whose store on disk is not its own (``store_not_carried``
+when the store is not here, else ``store_not_owned``).
 
 The archive config is untrusted input. A value from it reaches a path only after a
 check: each agent name and ``member_id`` is a single file name
@@ -667,7 +669,13 @@ def imported_bots(
     open of the thread would. A Bot whose store does not resolve as its own
     (``UnknownMemoryStore`` or ``ValueError`` from that rule) is reported with reason
     ``store_not_owned``; any other failure for one Bot with ``unreadable_record``.
-    The second list holds only those rows. Never raises.
+    That rule checks the declarations only, so a version-2 Bot (one with a
+    ``member_id``) must also pass the reader's own check on disk,
+    ``memory_stores.require_member_memory_store``: the store directory, and in it a
+    member database that names this Bot. One that fails it is reported
+    ``store_not_carried`` when no entry is at the store's path under
+    ``memory_stores/``, else ``store_not_owned``. A version-1 Bot has no database
+    identity and is not checked. The second list holds only those rows. Never raises.
     """
     bots: list[ImportedBot] = []
     outcomes: list[PartOutcome] = []
@@ -677,6 +685,7 @@ def imported_bots(
         from kiro_crew import portability_bots
         from kiro_crew.config.paths import config_dir
         from kiro_crew.dashboard.handlers.members import _member_thread_slot
+        from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME, require_member_memory_store
 
         if Path(os.path.realpath(mc)) != Path(os.path.realpath(config_dir())):
             raise ValueError(f"{mc} is not this process's data home")
@@ -712,6 +721,21 @@ def imported_bots(
             logger.warning("import: Bot %r has no derivable DM slot", name, exc_info=True)
             outcomes.append(PartOutcome(name, "roster", "skipped", "unreadable_record"))
             continue
+        if member_id:
+            # The slot rule checks the declarations only. A version-2 Bot is imported
+            # only when its store also passes the reader's own check on disk: the
+            # store directory, and in it a member database that names this Bot.
+            try:
+                require_member_memory_store(cfg, name)
+            except ValueError:  # UnknownMemoryStore included
+                carried = os.path.lexists(mc / MEMORY_STORES_DIR_NAME / store)
+                reason = "store_not_owned" if carried else "store_not_carried"
+                outcomes.append(PartOutcome(name, "roster", "skipped", reason))
+                continue
+            except Exception:
+                logger.warning("import: Bot %r's store could not be checked", name, exc_info=True)
+                outcomes.append(PartOutcome(name, "roster", "skipped", "unreadable_record"))
+                continue
         bots.append(
             ImportedBot(
                 name=name,

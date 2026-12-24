@@ -1911,3 +1911,30 @@ def test_an_unknown_home_counts_no_folder_the_bot_restore_brings(
     installed = (mc / "sessions" / "dashboard_notes.jsonl").read_text(encoding="utf-8")
     assert json.loads(installed.splitlines()[0])["project"] == str(folder)
     assert "home_paths_unmoved" not in summary
+
+
+@pytest.mark.asyncio
+async def test_a_merge_into_a_fresh_home_reports_a_bot_whose_store_the_archive_lacks(
+    homes, tmp_path
+) -> None:
+    # A Merge into a home with no config imports every agent of the config it installs.
+    # The archive carries no member of Atlas's private store (the directory was moved
+    # out of the source before the export), so Atlas has no database here: it is
+    # reported, and the Bot whose store was carried is whole.
+    from kiro_crew.memory_stores import memory_stores_root
+
+    homes.use("a")
+    atlas = create_bot("Atlas")
+    nova = create_bot("Nova")
+    await chat_in_dm(nova, "hello from the first install")
+    apply_dashboard(nova, ATLAS_PAGE)
+    shutil.move(str(memory_stores_root() / atlas.store), str(tmp_path / "moved-out"))
+    archive = export_archive(tmp_path / "a.zip")
+    homes.use("b")
+
+    summary = apply_import_zip(archive, mode="merge")
+
+    row = _row(summary, "Atlas")
+    assert (row["roster"], row["reasons"]) == ("skipped", ["store_not_carried"]), row
+    assert "bots" in summary.get("refused_merges", []), summary
+    _assert_whole(summary, "Nova")

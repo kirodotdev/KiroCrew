@@ -17,7 +17,8 @@ from kiro_crew.config.paths import config_dir
 from kiro_crew.config.sections_session import KiroCrewAgentConfig
 from kiro_crew.dashboard.handlers.members_thread import _member_thread_slot
 from kiro_crew.members import member_slug
-from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.memory_stores import MEMORY_DB_FILE, MEMORY_STORES_DIR_NAME
+from kiro_crew.vector_memory_member import create_member_database
 
 
 def _bot(member_id: str, store: str, workspace: str, **extra) -> dict:
@@ -55,6 +56,8 @@ def home() -> Path:
     # test compares the file: merge_roster's name scans load agent specs.
     KiroCrewConfig.load()
     _invalidate_config_cache()
+    # Atlas is a version-2 Bot of this install, so its store holds its own database.
+    _database(mc, "atlas-mem", "atlas")
     return mc
 
 
@@ -64,10 +67,22 @@ def _read(mc: Path) -> dict:
     return data
 
 
+def _database(mc: Path, store: str, member_id: str) -> None:
+    """The member database of *store*, made by the product's own call for *member_id*."""
+    target = mc / MEMORY_STORES_DIR_NAME / store
+    target.mkdir(parents=True, exist_ok=True)
+    if not (target / MEMORY_DB_FILE).exists():
+        create_member_database(target / MEMORY_DB_FILE, member_id=member_id, store_id=store)
+
+
 def _carry(mc: Path, *stores: str) -> set[str]:
-    """Stand in for the named-store merge: the directories it created here."""
+    """Stand in for the named-store merge: the stores it created here, each with a database.
+
+    The database is made for the member id the store's name gives (``nova-mem`` is
+    ``nova``'s), which is how these tests name the store of a Bot they add.
+    """
     for store in stores:
-        (mc / MEMORY_STORES_DIR_NAME / store).mkdir(parents=True, exist_ok=True)
+        _database(mc, store, store.removesuffix("-mem"))
     return set(stores)
 
 
@@ -152,8 +167,9 @@ def test_the_archive_workspace_dir_is_never_used(home):
 def test_each_collision_is_skipped_with_its_reason(home, name, entry, store_entry, carried, reason):
     store = entry["memory_store"]
     if store == "atlas-mem":
-        # The merge kept this install's own store: it exists, the merge did not create it.
-        (home / MEMORY_STORES_DIR_NAME / store).mkdir(parents=True)
+        # The merge kept this install's own store: it exists (the home fixture made
+        # it), the merge did not create it.
+        assert (home / MEMORY_STORES_DIR_NAME / store).is_dir()
     added = _carry(home, store) if carried and store != "default" else set()
     before = _read(home)
 
@@ -1009,3 +1025,67 @@ def test_a_version_1_bot_already_here_is_kept_and_nothing_is_written(home):
 
     assert (result.kept, result.added, result.skipped) == (["Old"], [], [])
     assert (home / "config.json").read_bytes() == before
+
+
+def _declare(home: Path, name: str, member_id: str, store: str) -> None:
+    """Add a valid version-2 Bot declaration to the installed config; nothing on disk."""
+    update_config_locked(
+        home / "config.json",
+        mutate=lambda d: {
+            **d,
+            "agents": {**d["agents"], name: _bot(member_id, store, f"member-{member_id}")},
+            "memory_stores": {**d["memory_stores"], store: _store(member_id)},
+            "workspaces": {
+                **d["workspaces"],
+                f"member-{member_id}": {"dir": f"workspace-{member_id}"},
+            },
+        },
+    )
+    _invalidate_config_cache()
+
+
+def _rows(outcomes) -> list[tuple[str, str, str, str]]:
+    return [(o.bot, o.part, o.status, o.reason) for o in outcomes]
+
+
+def test_imported_bots_a_v2_bot_whose_store_is_not_here_is_store_not_carried(home):
+    # A version-2 Bot is an imported Bot only when its store passes the reader's own
+    # check, on disk too. No entry at the store's path: the archive did not carry it.
+    _declare(home, "Vega", "vega", "vega-mem")
+
+    bots, outcomes = roster.imported_bots(home, ["Vega", "Atlas"])
+
+    assert [b.name for b in bots] == ["Atlas"]
+    assert _rows(outcomes) == [("Vega", "roster", "skipped", "store_not_carried")]
+
+
+def test_imported_bots_a_v2_bot_whose_store_has_no_database_is_store_not_owned(home):
+    _declare(home, "Vega", "vega", "vega-mem")
+    (home / MEMORY_STORES_DIR_NAME / "vega-mem").mkdir(parents=True)
+
+    bots, outcomes = roster.imported_bots(home, ["Vega", "Atlas"])
+
+    assert [b.name for b in bots] == ["Atlas"]
+    assert _rows(outcomes) == [("Vega", "roster", "skipped", "store_not_owned")]
+
+
+def test_imported_bots_a_v2_bot_whose_database_names_another_bot_is_store_not_owned(home):
+    _declare(home, "Vega", "vega", "vega-mem")
+    _database(home, "vega-mem", "someone-else")
+
+    bots, outcomes = roster.imported_bots(home, ["Vega", "Atlas"])
+
+    assert [b.name for b in bots] == ["Atlas"]
+    assert _rows(outcomes) == [("Vega", "roster", "skipped", "store_not_owned")]
+
+
+def test_imported_bots_a_v2_bot_with_its_own_database_and_a_v1_bot_are_imported(home):
+    # Controls: the check passes for a Bot whose database is its own, and a version-1
+    # Bot, which has no database identity, is not checked.
+    _declare(home, "Vega", "vega", "vega-mem")
+    _database(home, "vega-mem", "vega")
+
+    bots, outcomes = roster.imported_bots(home, ["Vega", "Atlas", "kirocrew"])
+
+    assert outcomes == []
+    assert [b.name for b in bots] == ["Vega", "Atlas", "kirocrew"]

@@ -122,7 +122,9 @@ def test_a_replace_that_keeps_this_installs_config_installs_no_archive_store(
     assert not (folder / "dashboard").exists()
     assert not (mc / "artifacts" / board.package).exists()
     [row] = [r for r in summary["bots"] if r["bot"] == "Atlas"]
-    assert (row["dashboard"], row["briefing"]) == ("not_restored", "not_restored"), row
-    assert row["part_reasons"]["dashboard"] == "carried_for_other_bot", row
-    assert row["part_reasons"]["briefing"] == "carried_for_other_bot", row
+    # The Replace also replaced this install's memory stores with the archive's, so
+    # this install's Atlas has no database of its own here: it is reported at the
+    # roster, and no store step runs for it.
+    assert (row["roster"], row["reasons"]) == ("skipped", ["store_not_carried"]), row
+    assert (row["dashboard"], row["briefing"]) == ("none", "none"), row
     assert "bots" in summary["refused_merges"], summary

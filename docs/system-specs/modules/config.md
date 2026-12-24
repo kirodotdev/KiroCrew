@@ -2221,7 +2221,8 @@ summary are byte-identical to one built without the Bot work.
   loader defaults `""` and `"default"`, equal the entry's; a version-1 Bot matches
   with an empty `member_id` on both sides) is kept when the locked mutation judges it
   (three cases judge none, below): nothing is written for it. Once `prepare_bots`
-  resolves it (else its roster row is `store_not_owned` or `unreadable_record`, as for
+  resolves it (else its roster row is `store_not_owned`, `store_not_carried` or
+  `unreadable_record`, as for
   any Bot the roster step names, below), its roster status is `kept`, which is whole,
   and it is an imported Bot for every
   later step, built from the DESTINATION entry, so a DM transcript this install lost
@@ -2357,7 +2358,12 @@ summary are byte-identical to one built without the Bot work.
   config names as the same Bot. When the installed config cannot be read it falls back to the
   step's or the archive config's names, so every Bot is still reported (a row for each
   of the first 200 by name, the rest counted). A Bot whose
-  store this install does not own is reported `store_not_owned`, and any other
+  store this install does not own is reported `store_not_owned`. A version-2 Bot
+  (one with a `member_id`) is an imported Bot only when its store also passes the
+  reader's own check on disk (`memory_stores.require_member_memory_store`: the store
+  directory, and in it a member database that names this Bot). One that fails it has
+  a roster row and no other part: `store_not_carried` when no entry is at the store's
+  path under `memory_stores/`, else `store_not_owned`. Any other
   failure for one Bot becomes a row with `unreadable_record`, never an exception.
 - After the chats merge, `restore_bots` runs each part once for all Bots inside one
   guard, with no per-Bot retry: when that call raises, every part that unit owns
