@@ -314,6 +314,25 @@ class TestGatewayOriginInjection:
         assert env["KIROCREW_PROXY_SECRET"] == self._SECRET
         assert "KIROCREW_SEL_ROUTE" not in env
 
+    def test_an_app_named_like_a_shared_route_gets_no_audit_route(
+        self, tmp_path, app_env, monkeypatch
+    ):
+        """The scope check refuses ``/api/apps/<name>/_sel`` to an app named like a shared route.
+
+        The list is the scope check's own (``RESERVED_APP_PATH_SEGMENTS``), so the test names
+        its app in that list instead of installing one of the reserved names.
+        """
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.token_auth_app_scope.RESERVED_APP_PATH_SEGMENTS",
+            frozenset({"origin-app"}),
+        )
+        name = self._install_backend_app(tmp_path)
+        self._write_secret(name)
+        monkeypatch.setenv("KIROCREW_BOUND_PORT", "8123")
+        _result, env = self._capture_child_env(monkeypatch, name)
+        assert env["KIROCREW_GATEWAY_ORIGIN"] == "http://127.0.0.1:8123"
+        assert "KIROCREW_SEL_ROUTE" not in env
+
     def test_the_audit_route_signal_needs_the_marker_the_origin_and_the_secret(
         self, tmp_path, app_env, monkeypatch
     ):

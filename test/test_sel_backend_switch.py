@@ -140,6 +140,17 @@ def test_a_non_builtin_spawn_hides_the_key(app_env, tmp_path, monkeypatch) -> No
     assert str(sel_hmac_key_path()) in seen["hidden"]
 
 
+def test_a_routed_spawn_hides_the_legacy_key_leaf_as_well(app_env, tmp_path, monkeypatch) -> None:
+    """A leaf a backend can write at the legacy location is what a later migration would adopt."""
+    import kiro_crew.apps.backend as bmod
+
+    seen = _spy_spawn(bmod, monkeypatch)
+    _install_plain(tmp_path, "plain-app")
+    bmod.start_app_backend("plain-app")
+    trust = sel_hmac_key_path()
+    assert str(trust.parent.parent / "sel_hmac.key") in seen["hidden"]
+
+
 @pytest.mark.parametrize("builtin", ["workflows"])
 def test_a_builtin_spawn_hides_the_key_and_no_carveout_lifts_it(
     app_env, monkeypatch, builtin

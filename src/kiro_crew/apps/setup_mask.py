@@ -16,7 +16,7 @@ from kiro_crew.sel import sel_hmac_key_path
 _KEY_NAME = "sel_hmac.key"
 
 
-def _key_locations() -> tuple[str, ...]:
+def sel_key_locations() -> tuple[str, ...]:
     """The key at ``trust/`` and the legacy leaf beside the log, whichever one is live.
 
     Before the log is built, ``sel_hmac_key_path()`` names the ``trust/`` path without
@@ -30,4 +30,4 @@ def _key_locations() -> tuple[str, ...]:
 
 def app_setup_mask_targets() -> tuple[str, ...]:
     """The gateway secret files and both locations of the audit signing key."""
-    return (*app_backend_secret_mask_targets(), *_key_locations())
+    return (*app_backend_secret_mask_targets(), *sel_key_locations())

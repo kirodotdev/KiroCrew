@@ -44,6 +44,7 @@ import logging
 import os
 import queue
 import re
+import signal
 import threading
 import time
 import urllib.error
@@ -80,6 +81,8 @@ _BOOT_RETRY_SECS = 1.0
 
 #: How long the exit drain waits for the queue before it gives up and counts the rest.
 _EXIT_DRAIN_SECS = 3.0
+#: How long a SIGTERM waits for the queue before the process ends as it would have.
+_SIGTERM_DRAIN_SECS = 2.0
 _QUEUE_MAX = 1000
 _TOOL_NAME_UNSAFE = re.compile(r"[^a-z0-9_.-]")
 _OPERATION_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
@@ -136,6 +139,34 @@ _clients_lock = threading.Lock()
 #: runs, so a child that loads it before its parent has, claims for itself; upgrade if a
 #: backend starts such children before it audits anything.
 KIROCREW_SEL_CLIENT_PID_ENV = "KIROCREW_SEL_CLIENT_PID"
+
+
+def _drain_on_sigterm(signum: int, _frame: Any) -> None:
+    """End the process as an unhandled SIGTERM does, after a bounded send of what is queued.
+
+    A process that ends on the default SIGTERM runs no ``atexit`` hook, so rows still in a
+    queue would vanish without a word: a backend's ordinary stop is that signal.
+    """
+    deadline = time.monotonic() + _SIGTERM_DRAIN_SECS
+    for client in list(_live_clients):
+        client.flush_at_exit(max(0.0, deadline - time.monotonic()))
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+
+
+def _drain_queue_on_sigterm() -> None:
+    """Install the drain when SIGTERM is at its default; a handler the backend set stays.
+
+    Signal handlers can only be set from the main thread, so a client built on another one
+    leaves it to the module load, which runs on the thread that imported it.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return
+    try:
+        if signal.getsignal(signal.SIGTERM) is signal.SIG_DFL:
+            signal.signal(signal.SIGTERM, _drain_on_sigterm)
+    except (ValueError, OSError):  # no signal support here: the exit hook is all there is
+        return
 
 
 def _backend_key() -> tuple[str, str, str] | None:
@@ -217,6 +248,7 @@ class SelClient:
         if urllib.parse.urlsplit(origin).scheme not in ("http", "https") or not secret:
             raise ValueError("a gateway origin and the app secret are required")
         self._app, self._secret, self._timeout = app, secret, timeout
+        _drain_queue_on_sigterm()
         self._origin = origin.rstrip("/")
         self._token = ""
         self._minted = 0.0
@@ -666,5 +698,6 @@ class SelClient:
 # A backend claims the client when it loads this module, before it can start a child.
 if _backend_key() is not None:
     _owns_client()
+    _drain_queue_on_sigterm()
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reclaim_after_fork)

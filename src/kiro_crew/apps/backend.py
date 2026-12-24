@@ -46,7 +46,7 @@ from kiro_crew.apps.interpreter import app_deps_dir, path_command_is_abi_matched
 from kiro_crew.apps.manager import app_dir, get_app_manifest
 from kiro_crew.apps.manifest import file_entry_point_refusal, is_module_style_entry_point
 from kiro_crew.apps.registry import minimal_env
-from kiro_crew.apps.setup_mask import app_setup_mask_targets
+from kiro_crew.apps.setup_mask import app_setup_mask_targets, sel_key_locations
 from kiro_crew.config.loader import config_dir
 from kiro_crew.constants import (
     KIROCREW_SEL_ROUTE_ENV,
@@ -970,7 +970,10 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # The audit route and the key mask rest on this one signal: marker (app token), origin
     # (where to post) and secret (who posts). ``sel_client``, ``sel_trust_root`` and the
     # mask below read it and nothing else. The token mint refuses the local owner's own
-    # subjects (``validate_app_secret``), so an app that carries one keeps the old writer.
+    # subjects (``validate_app_secret``), and the scope check refuses an app that is named
+    # like a shared route (``RESERVED_APP_PATH_SEGMENTS``) its own ``_sel`` path, so an app
+    # that carries one of those names keeps the old writer.
+    from kiro_crew.dashboard.token_auth_app_scope import RESERVED_APP_PATH_SEGMENTS
     from kiro_crew.shared_crew.owner import LOCAL_BOOTSTRAP_SUBJECTS
 
     # The mask names the key's path as it is NOW. The log's init runs the migration of a
@@ -993,6 +996,7 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     if (
         _has_marker
         and app_name not in LOCAL_BOOTSTRAP_SUBJECTS
+        and app_name not in RESERVED_APP_PATH_SEGMENTS
         and gateway_origin
         and _proxy_secret
         and _key_migrated
@@ -1365,7 +1369,7 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     sandboxed_cmd, cleanup_path = wrap_argv(
         spawn_argv,
         mode="standard",
-        extra_hidden_dirs=(str(_sel_hmac_key_path()),) if _sel_route else (),
+        extra_hidden_dirs=sel_key_locations() if _sel_route else (),
         extra_visible_dirs=_visible,
     )
     _unconfined = list(sandboxed_cmd) == list(spawn_argv)
