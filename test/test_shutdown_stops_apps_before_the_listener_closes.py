@@ -69,3 +69,30 @@ async def test_the_listener_still_closes_when_the_app_stop_raises(monkeypatch):
     await orch._shutdown()
 
     orch._dashboard_runner.cleanup.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_that_outlasts_the_bound_is_not_cancelled_or_run_twice():
+    """The listener closes after the bound, and the cleanup hook waits for the same task."""
+    import asyncio
+
+    from kiro_crew.dashboard.server_runtime.app_platform import _once
+
+    release = asyncio.Event()
+    runs: list[str] = []
+
+    async def sweep() -> None:
+        runs.append("started")
+        await release.wait()
+        runs.append("finished")
+
+    start = _once(sweep)
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(asyncio.shield(start()), timeout=0.05)  # the pre-close wait
+    assert runs == ["started"], "the sweep was cancelled by the bound"
+
+    cleanup_hook = asyncio.ensure_future(asyncio.shield(start()))  # the runner's cleanup hook
+    release.set()
+    await cleanup_hook
+
+    assert runs == ["started", "finished"], runs  # one run, not two

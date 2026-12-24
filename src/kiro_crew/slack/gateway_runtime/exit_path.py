@@ -474,11 +474,11 @@ async def _stop_services_and_sessions(
         async def _close_dashboard_after_app_stop() -> None:
             # Backends stop first, while the audit route still answers: a routed backend's
             # SIGTERM drain posts its queued rows there. A stop that does not finish in the
-            # bound (7 s of the 10 s graceful budget) is cancelled and the listener closes;
-            # the cleanup hook sweeps again.
+            # bound (7 s of the 10 s graceful budget) keeps running, shielded, and the
+            # listener closes; the cleanup hook waits for that same stop.
             if app_stop is not None:
                 with contextlib.suppress(Exception):
-                    await asyncio.wait_for(app_stop(), timeout=7.0)
+                    await asyncio.wait_for(asyncio.shield(app_stop()), timeout=7.0)
             await dashboard_runner.cleanup()
 
         cleanup_tasks.append(_close_dashboard_after_app_stop())

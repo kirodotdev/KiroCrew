@@ -19,17 +19,23 @@ from kiro_crew.testing.wait import default_timeout
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
 _CHILD = r"""
-import os, signal, sys, time
+import os, signal, sys, threading, time
 if sys.argv[2] == "own-handler":
     signal.signal(signal.SIGTERM, lambda *_: os._exit(7))
 from kiro_crew.apps import sel_client as sc
 client = sc.from_env()
 assert client is not None
 sent = sys.argv[1]
-def slow(body):
-    time.sleep(0.5)  # a send still under way when the signal lands
+begun = threading.Event()
+flush = client.flush_at_exit
+def flush_then_note(*args):
+    begun.set()  # the drain has begun: now the send may finish
+    return flush(*args)
+client.flush_at_exit = flush_then_note
+def held_send(body):
+    begun.wait(10)  # held until the drain starts, however long the main thread is delayed
     open(sent, "w").write("sent")
-client._send = slow
+client._send = held_send
 client.log_api_access(operation="row", outcome="ok")
 os.kill(os.getpid(), signal.SIGTERM)
 time.sleep(30)

@@ -8,6 +8,7 @@ app's resources), in one wave, with the App SDK gateway hooks system.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -57,6 +58,18 @@ async def _warm_materialized_agents() -> None:
         )
     except Exception:  # noqa: BLE001 — a warm failure only costs one fallback
         logger.debug("Failed to warm materialized agent names", exc_info=True)
+
+
+def _once(run: Callable[[], Awaitable[None]]) -> Callable[[], asyncio.Future[None]]:
+    """A starter that runs *run* as one task, however many times it is called."""
+    box: list[asyncio.Future[None]] = []
+
+    def start() -> asyncio.Future[None]:
+        if not box:
+            box.append(asyncio.ensure_future(run()))
+        return box[0]
+
+    return start
 
 
 async def _start_app_backends(app: web.Application, state: DashboardState) -> None:
@@ -130,12 +143,7 @@ async def _start_app_backends(app: web.Application, state: DashboardState) -> No
 
     app.on_startup.append(_hooks_startup)
 
-    async def _hooks_shutdown(app_: web.Application) -> None:
-        # The gateway's stop runs this once BEFORE it closes the listener (below), so a
-        # routed backend's SIGTERM drain can still post its queued audit rows; the cleanup
-        # hook then finds it done.
-        if getattr(state, "_app_shutdown_done", False):
-            return
+    async def _run_app_shutdown() -> None:
         # Stop the background pollers BEFORE the gateway hook shutdown sweep.
         # The reconciler and the dev-mode watcher can each LOAD/START app hooks
         # on a tick; if either is still live while on_gateway_shutdown() tears
@@ -165,9 +173,17 @@ async def _start_app_backends(app: web.Application, state: DashboardState) -> No
             await on_gateway_shutdown()
         except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
             logger.exception("Gateway hook shutdown sweep failed")
-        state._app_shutdown_done = True
 
-    state._app_shutdown_before_close = lambda: _hooks_shutdown(app)
+    # One shutdown task, shared: the gateway's stop starts it BEFORE it closes the listener,
+    # so a routed backend's SIGTERM drain can still post its queued audit rows, and waits a
+    # bounded time for it. The cleanup hook awaits the same task, so a sweep that outlasts
+    # that wait is neither cancelled nor run again (each app's hook runs once per stop).
+    _shutdown_once = _once(_run_app_shutdown)
+
+    async def _hooks_shutdown(app_: web.Application) -> None:
+        await asyncio.shield(_shutdown_once())
+
+    state._app_shutdown_before_close = _shutdown_once
     app.on_cleanup.append(_hooks_shutdown)
 
 
