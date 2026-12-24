@@ -22,6 +22,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
+from kiro_crew.dashboard import desktop_agent_sessions as das
 from kiro_crew.dashboard import session_activity
 from kiro_crew.dashboard.desktop_agent_sessions import RosterUnavailable, slot_identity
 from kiro_crew.dashboard.handlers import computer_use_desktop_agent as cuda
@@ -344,7 +345,7 @@ async def test_a_find_reads_the_summaries_and_the_chats_under_one_limit(monkeypa
         return entries
 
     async def _find(
-        _log: Any, _entries: Any, _query: str, *, within: float, still: Any
+        _log: Any, _entries: Any, _query: str, *, within: float, **_: Any
     ) -> dict[str, Any]:
         given.append(within)
         return {"say": "", "matches": []}
@@ -677,6 +678,72 @@ async def test_a_session_that_turned_private_during_the_report_is_counted(monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rows", ["none yet", "some"])
+async def test_an_answer_while_the_gateway_opens_its_tabs_says_so(monkeypatch, rows) -> None:
+    who, state = _Who(), _State()
+    state.slot_list_rebuilding = True  # type: ignore[attr-defined]
+    if rows == "none yet":
+        state.rows = []
+
+    client = await _client(who, state)
+    try:
+        _status, found = await _call(client, who, "GET", f"{routes.FIND_PATH}?q=invoices")
+        _status, report = await _call(client, who, "GET", routes.OVERVIEW_PATH)
+        assert found["say"].endswith(das.STILL_OPENING) and das.STILL_OPENING in report["say"]
+        assert report["say"].startswith("No open sessions yet." if rows == "none yet" else "2 ses")
+
+        async def _opened(_state: Any, entries: Any, _within: float) -> Any:
+            state.slot_list_rebuilding = False  # type: ignore[attr-defined]
+            return entries
+
+        monkeypatch.setattr(routes, "with_summaries", _opened)
+        _status, report = await _call(client, who, "GET", routes.OVERVIEW_PATH)
+        assert das.STILL_OPENING in report["say"], "the first of its two reads was partial"
+
+        _status, report = await _call(client, who, "GET", routes.OVERVIEW_PATH)
+        assert das.STILL_OPENING not in report["say"] and "yet" not in report["say"]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["at first", "at last"])
+@pytest.mark.parametrize("path", [routes.OVERVIEW_PATH, f"{routes.FIND_PATH}?q=login+page"])
+async def test_a_session_either_read_could_not_read_is_counted(
+    monkeypatch, tmp_path, path, broken
+) -> None:
+    from kiro_crew.history import ConversationLog
+
+    who, state = _Who(), _State()
+    log = ConversationLog(base_dir=tmp_path / "log")
+    state.conversation_log = log  # type: ignore[assignment]
+    log.append("dashboard:login", "user", "sso")
+    status = log.get_metadata_status
+    unread = [broken == "at first"]
+    monkeypatch.setattr(
+        log,
+        "get_metadata_status",
+        lambda k: ({}, False) if unread[0] and "login" in k else status(k),
+    )
+
+    async def _summaries(_state: Any, entries: Any, _within: float) -> Any:
+        unread[0] = broken == "at last"
+        return entries
+
+    monkeypatch.setattr(routes, "with_summaries", _summaries)
+    client = await _client(who, state)
+    try:
+        _status, answer = await _call(client, who, "GET", path)
+    finally:
+        await client.close()
+    assert "Fix login page" not in json.dumps(answer)
+    said = (
+        "1 session could not be read." if path == routes.OVERVIEW_PATH else "Not read: 1 session."
+    )
+    assert said in answer["say"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("app", ["demo-app", ["demo-app"], ""])
 async def test_an_apps_transcript_resumed_under_a_plain_tab_is_an_apps(tmp_path, app) -> None:
     from kiro_crew.history import ConversationLog
@@ -742,11 +809,15 @@ async def test_a_transcript_another_gateway_made_private_is_not_answered(
     finally:
         await client.close()
     shown = on_disk == "persistent"
+    assert ("Not read: 1 session." in found["say"]) is (on_disk == "unreadable")
     assert ("Fix login page" in json.dumps([report, found])) is shown
     assert [s["target"] for s in report["sessions"]] == [
         _target(key) for key in (("login", "plain") if shown else ("plain",))
     ]
-    assert ("2 private sessions were not read." in report["say"]) is not shown
+    counted = "2 private sessions were not read."
+    if on_disk == "unreadable":
+        counted = "1 private session was not read. 1 session could not be read."
+    assert (counted in report["say"]) is not shown
     assert opened[1]["code"] == ("not_opened" if shown else "unknown_target")
 
 
@@ -1122,3 +1193,24 @@ async def test_the_policy_route_gives_the_tools_to_a_desktop_chat_alone(
     assert "exclude" not in body
     if not given:
         assert "desktop_tools" not in body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["opened", "settings window"])
+async def test_a_sibling_route_answers_the_gates_own_refusal(monkeypatch, route) -> None:
+    from kiro_crew.dashboard.handlers import computer_use_settings_window as window
+
+    class _Falsy(web.Response):
+        def __bool__(self) -> bool:  # as on some aiohttp versions
+            return False
+
+    async def _gate(_request: Any, _operation: str) -> Any:
+        return None, _Falsy(status=403)
+
+    monkeypatch.setattr(routes, "_gate", _gate)
+    monkeypatch.setattr(window, "_gate", _gate)
+    handler = {
+        "opened": routes.api_desktop_agent_opened,
+        "settings window": window.api_desktop_agent_settings_window,
+    }[route]
+    assert (await handler(None)).status == 403  # type: ignore[arg-type]

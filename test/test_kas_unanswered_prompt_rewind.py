@@ -200,12 +200,14 @@ async def test_rewind_is_one_shot() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_refused_revert_reads_false() -> None:
+async def test_a_refused_revert_raises() -> None:
+    """The failed copy stays, which a caller must be able to tell from "no row"."""
     not_found = ([], {"success": False, "error": 'Message "row-1" not found'}, None)
     handle, _runtime = _make([([_row_assigned("row-1")], None, _THROTTLE), not_found])
     await _throttled_prompt(handle)
 
-    assert await handle.discard_unanswered_prompt() is False
+    with pytest.raises(AcpError, match="keeps the failed prompt"):
+        await handle.discard_unanswered_prompt()
 
 
 @pytest.mark.asyncio
@@ -291,12 +293,17 @@ async def test_no_rewind_after_a_steer_landed_in_the_turn() -> None:
     "runtime_kw", [{"checkpoints": False}, {"acp_backend": ACP_BACKEND_KIRO}], ids=str
 )
 async def test_no_rewind_without_checkpoints_or_off_kas(runtime_kw: dict) -> None:
-    """Off KAS no row is recorded at all, so the capability flag alone never sends."""
+    """Off KAS no row is recorded at all, so the capability flag alone never sends.
+    On KAS the recorded row stays, which raises."""
     handle, runtime = _make([([_row_assigned("row-1")], None, _THROTTLE)], **runtime_kw)
     with pytest.raises(AcpError):
         await _prompt(handle, "hello")
 
-    assert await handle.discard_unanswered_prompt() is False
+    if "checkpoints" in runtime_kw:
+        with pytest.raises(AcpError, match="keeps the failed prompt"):
+            await handle.discard_unanswered_prompt()
+    else:
+        assert await handle.discard_unanswered_prompt() is False
     assert [method for method, _ in runtime.requests] == [METHOD_PROMPT]
 
 

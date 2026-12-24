@@ -137,9 +137,13 @@ class TestEveryConfiguredAdmissionValueReachesTheDaemon:
         ],
     )
     async def test_the_daemon_parses_back_the_configured_value(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, expected: dict[str, Any]
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Any,
+        short_sock_dir: Any,
+        expected: dict[str, Any],
     ) -> None:
-        argv, _manager = await _spawn_argv(monkeypatch, tmp_path, **_CONFIGURED)
+        argv, _manager = await _spawn_argv(monkeypatch, tmp_path, short_sock_dir, **_CONFIGURED)
         parsed = _daemon_args(argv)
         assert {dest: getattr(parsed, dest) for dest in expected} == expected
 

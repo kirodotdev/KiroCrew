@@ -54,6 +54,7 @@ from typing import Any
 
 from kiro_crew.apps import flag_grant
 from kiro_crew.apps.agent_turn_sdk import DEFAULT_CANCEL_ACK_SECS, AgentTurnSDK
+from kiro_crew.apps.app_redaction import masks_errors
 from kiro_crew.loop_lock import LoopBoundLock
 
 logger = logging.getLogger(__name__)
@@ -770,6 +771,7 @@ class AppMembersSDK:
         except Exception:  # noqa: BLE001 - the write is durable; staleness only
             logger.debug("app %s: agents folder announce failed", self._app, exc_info=True)
 
+    @masks_errors
     async def run(
         self,
         member_id: str,

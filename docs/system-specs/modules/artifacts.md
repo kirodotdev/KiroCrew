@@ -278,7 +278,10 @@ named assets, comments, Word export, events, upstream status, versions and
 app preview. A Shared Crew teammate passes as
 it does on the other owner routes. The share panel's provider list names no
 artifact and stays open. Pinned by
-`test/test_owner_or_teammate_route_gates.py`.
+`test/test_owner_or_teammate_route_gates.py`. The remote-artifact browse,
+detail and comment reads take the gate of the remote writes (`_non_owner_refusal`),
+before the registry, the comment cache or the provider is asked
+(`test/test_artifacts_owner_gate.py`).
 
 ### Downloading a Bot's Dashboard
 
@@ -2842,6 +2845,13 @@ and `artifact_get_comments`, which both handle `from_app`). Without it they are 
 out, so a tab still running a script from before the stamp existed never shows one
 as a person's nor submits one. A reply in a thread whose root is an app's is left
 out with it, so it never reads as an open thread of its own.
+
+`POST /api/artifacts/{slug}/comments` and its reply route store a comment an installed
+app's own app token sends the same way (`_comment_identity`): the fixed author `app`
+and the grant `app:<name>`, from the app claim token auth verified.
+It is stored `private` and `local_only` and never pushed to a provider, whatever
+scope the request names. The list rules and the comment cap above hold for it, and
+both routes answer 403 `comment_limit_reached`.
 
 **The library, the version list and the comments on the Crew API.**
 `dashboard/crew_api_owner_artifacts.py` serves three Owner reads, each the handler of

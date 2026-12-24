@@ -822,6 +822,8 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # Set at EVENT_COMPLETE when the turn rebuilt the prompt cache (``cache_rewrite``).
     turn._turn_cache_rewrite = False
     turn._turn_cache_likely = False
+    # None = not captured yet (read live); "" = captured, harness reported none.
+    turn._turn_reasoning_effort = None
     # Set once EVENT_COMPLETE has filled the four figures above.
     _turn_stats_captured = False
     turn._turn_stats_captured = _turn_stats_captured
@@ -1191,7 +1193,13 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     from kiro_crew.dashboard import crew_api_chat_list_events, crew_api_chat_stream
 
     # The live turn stream's record first, so a reader told of the start finds it.
-    crew_api_chat_stream.open_turn(turn.state, slot, _crew_log_turn_no, _turn_start_mid or "")
+    crew_api_chat_stream.open_turn(
+        turn.state,
+        slot,
+        _crew_log_turn_no,
+        _turn_start_mid or "",
+        crew_api_chat_stream.sent_ids(turn),
+    )
     crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
     # And the chat's own stream's ``turn.started``, when a caller opened it.
     from kiro_crew.dashboard import crew_api_chat_events

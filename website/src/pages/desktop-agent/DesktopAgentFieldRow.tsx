@@ -6,7 +6,7 @@
  * - One field: the typing, listening and failed faces are this one row, and
  *   the field stays the same element through a change between them, so the
  *   keys, the caret and a word being composed in it stay too. Where other
- *   words stand in its place (a reply read aloud, a failed voice) it is off the screen and still takes what is typed.
+ *   words stand in its place (a reply read aloud, a failed voice) it is off the screen, no stop of Tab, and still takes what is typed.
  * - Listening: Stop listening in the slot, then the words heard, as wide as
  *   they are up to the widest face, so typed and heard words are one request
  *   and Enter sends them; past that face's width the newest stay in view.
@@ -94,6 +94,7 @@ export function RequestField({ panel, className, fieldRef, hidden = false }: Req
         onEnter: () => { if (panel.fieldInView()) void panel.submit() },
       })}
       {...(hidden ? OUT_OF_VIEW : undefined)}
+      tabIndex={hidden ? -1 : undefined}
       data-testid="desktop-agent-field"
       data-desktop-agent-field=""
     />
