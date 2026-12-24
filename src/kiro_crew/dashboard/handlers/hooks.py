@@ -875,6 +875,10 @@ def _capability_refusal_text(
     )
 
 
+class _HookTurnCut(RuntimeError):
+    """The backend ended the turn before it finished; ``args`` is (reason, partial text)."""
+
+
 @trace_surfaces.rooted(trace_surfaces.TRIGGER_WEBHOOK)
 async def _run_hook_inner(
     state: DashboardState,
@@ -890,11 +894,12 @@ async def _run_hook_inner(
 
     ``on_client`` receives the session's provider as soon as it exists, so the
     caller can still read that session's MCP report when this coroutine is
-    cancelled by the timeout or raises.
+    cancelled by the timeout or raises. Raises ``_HookTurnCut`` for a cut turn.
     """
     from dataclasses import replace
 
     from kiro_crew import name_grant
+    from kiro_crew.agent_sdk.drivers import acp_vocab
     from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
     from kiro_crew.channel_spec_hooks import SessionSpecGate
     from kiro_crew.context import _neutralize_structural_markers, session_store_for_turn
@@ -1189,9 +1194,17 @@ async def _run_hook_inner(
                 await _steer_host_deny(client, event, _deny_reason, cause=_deny_cause)
                 await client.reject_tool(event.request_id)
         elif event.kind == EVENT_COMPLETE:
-            _complete_event = event
+            # An interrupted completion carries no stop reason; every reader below needs one.
+            _complete_event = (
+                replace(event, stop_reason="error: tool uses interrupted")
+                if getattr(event, "tool_interrupted", False)
+                else event
+            )
             break
-    state.sessions.record_success(session_key)  # sync; record_failure is async
+    stop = acp_vocab.classify_stop_reason(getattr(_complete_event, "stop_reason", ""))
+    finished = stop.is_success or stop.name == acp_vocab.STOP_CLASS_CANCELLED
+    if finished:
+        state.sessions.record_success(session_key)  # sync; record_failure is async
     # Per-interaction telemetry, only for a completion that landed: the loop
     # above also ends on a failed one (e.g. ``error: compaction failed``).
     from kiro_crew.llm_helpers import record_interaction_event
@@ -1233,7 +1246,14 @@ async def _run_hook_inner(
         logger.debug("usage row (webhook) persist failed", exc_info=True)
 
     # kiro-cli's [STEERING steer-…] ack and a quoted directive marker line are protocol.
-    return strip_quoted_markers(strip_steering_markers(result_text))
+    result_text = strip_quoted_markers(strip_steering_markers(result_text))
+    if not finished:  # raised last, so the cut turn's spend is recorded above
+        # Backend text, bound for the log and the run history: redact, then clip.
+        stop_text, _ = redact_exfiltration_urls(stop.stop_reason)
+        stop_text, _ = redact_credentials(stop_text)
+        reason = f"Stopped early: the turn did not finish (stop reason: {stop_text[:60]})"
+        raise _HookTurnCut(reason, result_text)
+    return result_text
 
 
 async def _run_hook_agent(
@@ -1327,6 +1347,13 @@ async def _run_hook_agent(
         result_text = str(exc)
         detail = result_text
         logger.info("Hook agent %s did not start: %s", session_key, result_text)
+    except _HookTurnCut as cut:
+        # The owner still gets the partial text, behind the reason.
+        outcome = "error"
+        detail, partial = cut.args
+        result_text = f"{detail}\n\n{partial}".rstrip()
+        logger.warning("Hook agent %s: %s", session_key, detail)
+        await state.sessions.record_failure(session_key)
     except asyncio.TimeoutError:
         outcome = "timeout"
         result_text = f"Hook agent timed out after {timeout_secs}s"
