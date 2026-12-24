@@ -1699,8 +1699,8 @@ its partial answer in place (its pause event read `aborted`, with no tombstone).
 `checkpoint_revert` tombstones in such logs follow `error` turns that never
 answered: Crew rewinds that one prompt before it re-sends
 (`discard_unanswered_prompt`), and everything before it stays. So on a harness
-whose `SessionCapabilities.keeps_history_on_unanswered_failure` is set (KAS and
-kiro-cli), a turn that fails before any model output (no text, no tool call: a
+whose `SessionCapabilities.keeps_history_on_unanswered_failure` is set (KAS,
+kiro-cli and Claude Code), a turn that fails before any model output (no text, no tool call: a
 throttle, a dropped connection, an exception) leaves the earlier acknowledgments
 standing, and its own candidates unacknowledged; a turn that failed after output
 still voids every receipt. Every other harness voids every receipt on any failed
@@ -1717,7 +1717,10 @@ evidence (claude-agent-acp 0.113.0 with Claude Code 2.1.331, and 2.1.323): after
 turn cancelled before the model answered, while it streamed, or while a tool ran,
 the next model request still carried every earlier turn and the cancelled prompt,
 followed by Claude Code's `[Request interrupted by user]` line, or
-`[Request interrupted by user for tool use]` when a tool ran.
+`[Request interrupted by user for tool use]` when a tool ran. A failed request behaves
+the same way: a Bot chat whose credentials expired kept every failed prompt, and
+re-sending the member essentials after each of 115 failures grew its history past
+5 million tokens.
 
 A delivery holds one envelope per slot, each with its own acknowledgment. A turn
 that carries member essentials binds those (`ESSENTIALS_SLOT`, the default). Any

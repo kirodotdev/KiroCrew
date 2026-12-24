@@ -15,6 +15,7 @@ from kiro_crew import prompt_trace
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
     EVENT_CLEAR_STATUS,
@@ -452,8 +453,10 @@ async def test_a_kept_cancel_after_output_holds_what_it_carried(env):
         # kiro-cli logs a prompt only once it is answered; KAS rewinds an unanswered one.
         (ACP_BACKEND_KIRO, 0),
         (ACP_BACKEND_KAS, 0),
+        # Claude keeps the failed prompt and every earlier turn: a resend piles up.
+        (ACP_BACKEND_CLAUDE, 0),
         # Nothing shows this harness keeps the conversation: the failure voids them.
-        (ACP_BACKEND_CLAUDE, 1),
+        (ACP_BACKEND_CODEX, 1),
     ],
 )
 async def test_a_turn_that_fails_before_any_output_keeps_earlier_receipts(
