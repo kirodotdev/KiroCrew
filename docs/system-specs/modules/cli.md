@@ -2418,6 +2418,9 @@ on Windows), so `HOME=/` for a non-root container user is named as the cause.
 Every other command gets the same line and exit 1 from `main()`'s
 `ensure_data_home()` call when the home cannot be created
 (`_refuse_uncreatable_data_home`); it adds no probe to them. On
+Windows the probe creates its file through `atomic_write`'s bounded create, not
+`tempfile.mkstemp`, which retries a refused create there, so a home whose access
+list refuses new files fails the probe at once instead of spinning a core. On
 Windows it then exits 1, before `maybe_reexec`, with one `❌ Kiro Crew will not
 start on …` line when the home is not the default `~/.kiro/crew`, sits on a local
 volume, and its folder is owned by neither this account nor the local
