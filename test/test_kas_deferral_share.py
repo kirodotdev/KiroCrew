@@ -43,7 +43,7 @@ class _Specs(_Gate):
         monkeypatch.setattr(
             kas_harness,
             "resolve_projected_spec",
-            lambda agents_dir, agent, work_dir, **_: (self.specs[agent], None),
+            lambda agents_dir, agent, work_dir, **_: (self.specs[agent], agents_dir),
         )
         monkeypatch.setattr(
             chat_runtime_sharing_fabric, "_bundle_engine_version", lambda: "0.66.179-node22.23.4"
@@ -164,10 +164,24 @@ class TestPlacement(_Specs):
         placed, late = asyncio.run(go())
         assert placed is second and late.key.spec_generation == share.surface_of(second)
 
-    def test_an_engine_that_sent_other_settings_takes_nobody_else(self):
-        """The spec moved between the key and the handshake: the founder keeps it."""
-        first, second = self.engine("gpu-other"), self.engine("gpu-a", 7002)
-        assert self._place(["gpu-a", "gpu-a"], first, second) == [first, second]
+    @pytest.mark.parametrize("moved_to", ["gpu-other", "keeps-all"])
+    def test_a_deferring_key_closes_an_engine_that_sent_anything_else(self, moved_to):
+        """The spec moved between the key and the handshake, to another list or to no
+        deferral at all: the founder keeps the engine, and no agent-less key joins it."""
+        first, second = self.engine("gpu-a"), self.engine("gpu-a", 7002)
+        if moved_to == "gpu-other":
+            first._tool_search_wire = self.engine("gpu-other")._tool_search_wire
+        else:
+            first.defers_mcp_tools = False
+        assert self._place(["gpu-a", "gpu-same"], first, second) == [first, second]
+        assert first.chat_joinable is False and second.chat_joinable is True
+
+    def test_a_key_of_its_own_agent_closes_an_engine_that_defers(self, monkeypatch):
+        """The other way round: keyed by its spec, the engine came up deferring."""
+        first, second = self.engine("gpu-a"), self.engine("gpu-a", 7002)
+        second.defers_mcp_tools = False
+        monkeypatch.setattr(kas_engine_loader, "_has_sub_agents", lambda spec: True)
+        assert self._place(["gpu-a"] * 3, first, second) == [first, second, second]
         assert first.chat_joinable is False
 
 
@@ -238,3 +252,42 @@ class TestTheAdmission(_Specs):
     def test_the_confirmation_reads_the_same_value(self, monkeypatch, tmp_path):
         placed = self._resolved(monkeypatch, tmp_path, "gpu-a", 1)
         assert asyncio.run(placed._read_confirmation())[0] == placed.key.spec_generation
+
+    @pytest.mark.parametrize("opts_in", [{"includeMcpJson": True}, {"useLegacyMcpJson": True}])
+    def test_an_engine_that_starts_servers_itself_is_shared_with_nobody(
+        self, monkeypatch, tmp_path, opts_in
+    ):
+        """It would defer, with the same list, and still gets no key: the engine runs one
+        process of an ``mcp.json`` server for every chat on it."""
+        self.specs["gpu-native"] = {**self.spec(), **opts_in}
+        assert self.surface("gpu-native") == self.surface("gpu-a") != ""
+        assert self._resolved(monkeypatch, tmp_path, "gpu-native", 1) is None
+
+    def test_an_opt_in_during_the_placement_takes_an_engine_nobody_joins(
+        self, monkeypatch, tmp_path
+    ):
+        placed = self._resolved(monkeypatch, tmp_path, "gpu-a", 1)
+        other = self._resolved(monkeypatch, tmp_path, "gpu-same", 2)
+        self.specs["gpu-a"] = {**self.spec(), "includeMcpJson": True}
+        first, own, second = (self.engine("gpu-a", 7001 + n) for n in range(3))
+
+        async def go():
+            spawn = spawner(first, own, second)
+            return await placed.place(spawn), await other.place(spawn)
+
+        assert asyncio.run(go()) == (own, second)
+
+    @pytest.mark.parametrize(
+        "roster",
+        [
+            {"toolsSettings": {"subagent": {"availableAgents": ["gpu-same"]}}},
+            {"tools": ["read", "@srv", "@other/pick", "subagent"]},
+            {"tools": ["read", "@srv", "@other/pick", "subagent/gpu-same"]},
+        ],
+    )
+    def test_an_agent_that_starts_sub_agents_keeps_its_own_key(self, monkeypatch, tmp_path, roster):
+        self.specs["gpu-lead"] = {**self.spec(), **roster}
+        assert self.surface("gpu-lead") == ""
+        placed = self._resolved(monkeypatch, tmp_path, "gpu-lead", 1)
+        assert placed is not None and placed.key.agent == "gpu-lead"
+        assert not placed.key.spec_generation.startswith(share.SURFACE_PREFIX)

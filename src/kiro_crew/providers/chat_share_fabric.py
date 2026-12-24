@@ -540,9 +540,10 @@ class ChatSharePlacement:
                     self.session_key,
                 )
                 record_refused(refusal, backend=backend)
-            sent = kas_deferral_share_fabric.surface_of(runtime)
-            if sent and sent != self._spec_generation:
-                # The spec moved before the handshake: what it defers is on no key.
+            keyed = self._spec_generation if self._shares_by_surface else ""
+            if kas_deferral_share_fabric.surface_of(runtime) != keyed:
+                # The spec moved between the key and the handshake, to deferring or from
+                # it: the key does not say what this engine describes up front.
                 runtime.chat_joinable = False
             return runtime
 
