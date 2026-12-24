@@ -57,6 +57,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
+from typing import Any
 
 from aiohttp import web
 
@@ -74,6 +76,7 @@ _CODE_INVALID_BODY = "decisions_consent_invalid_body"
 _CODE_CORRUPT = "decisions_consent_corrupt"
 _CODE_ENDPOINT_CHANGED = "decisions_consent_endpoint_changed"
 _CODE_NO_MODEL = "decisions_consent_no_model"
+_CODE_DISCLOSURE_CHANGED = "decisions_consent_disclosure_changed"
 _CODE_FEEDBACK_INVALID_BODY = "decisions_feedback_invalid_body"
 #: The append did not land -- a full day-file, a read-only home, a directory
 #: someone chmod-ed. 503 rather than 500: the request was valid and the caller may
@@ -93,6 +96,17 @@ def _sel():
     import kiro_crew.dashboard.handlers as _pkg  # noqa: F811 -- circular import
 
     return _pkg.sel()
+
+
+def _tell_dashboards(request: web.Request) -> None:
+    """Have every open dashboard read the Decisions answers again.
+
+    The keystone is no part of ``config.json``, so no config frame announces a change to
+    it, and another window would go on saying what the switch did before.
+    """
+    push = getattr(request.app.get("state"), "push_refresh", None)
+    if push is not None:
+        push("decisions")
 
 
 async def _audit(
@@ -162,9 +176,11 @@ _POINT_NEEDS_SCOPE = "needs_scope"
 #: rather than ``active``, which would name a point that answers none every time.
 _POINT_TOO_SLOW = "too_slow"
 _POINT_OFF = "off"
+#: The administrator's policy refuses every request of this point, whatever is granted.
+_POINT_REFUSED = "refused"
 
 
-def _sampling_admits_anybody() -> bool:
+def _sampling_admits_anybody(config: Any | None = None) -> bool:
     """Whether ``decisions.bucket`` admits ANY session. Never raises.
 
     A share of 0 admits nobody, so no point is ever asked and the seam does nothing
@@ -173,20 +189,21 @@ def _sampling_admits_anybody() -> bool:
     point as running on a config this handler could not parse is the one answer a
     reader has no way to check.
 
-    Reads ``config.json`` synchronously, so it belongs on a worker thread: its only
-    caller is ``_points``, which both routes reach through ``asyncio.to_thread``.
+    Without *config* it reads ``config.json`` synchronously, so it belongs on a worker
+    thread: its only caller is ``_points``, which both routes reach through
+    ``asyncio.to_thread``.
     """
     try:
         from kiro_crew.config.loader import KiroCrewConfig
 
-        decisions = getattr(KiroCrewConfig.load(), "decisions", None)
+        decisions = getattr(config or KiroCrewConfig.load(), "decisions", None)
         return int(getattr(decisions, "bucket", 0)) > 0
     except Exception:
         logger.debug("decisions: sampled share unreadable; reporting no point as running")
         return False
 
 
-def _judge_lane(jev_armed: bool) -> str:
+def _judge_lane(jev_armed: bool, config: Any | None = None) -> str:
     """Which lane :data:`gate.JUDGE_POINT` would use, per the gate. Never raises.
 
     Its own helper beside :func:`_sampling_admits_anybody` and for the same reason:
@@ -206,7 +223,7 @@ def _judge_lane(jev_armed: bool) -> str:
     from kiro_crew.decisions import gate as _gate
 
     try:
-        return str(_gate.judge_lane(endpoint_consented=jev_armed) or _gate.LANE_JEV)
+        return str(_gate.judge_lane(config, endpoint_consented=jev_armed) or _gate.LANE_JEV)
     except Exception:
         logger.debug("decisions: judge lane unreadable; judging the row on the keystone")
         return _gate.LANE_JEV
@@ -231,7 +248,13 @@ def _llm_lane_available() -> bool:
 
 
 def _points(
-    state: dict, *, permits: bool, denied: bool = False, judge_denied: bool | None = None
+    state: dict,
+    *,
+    permits: bool,
+    denied: bool = False,
+    judge_denied: bool | None = None,
+    answers: bool | None = None,
+    config: Any | None = None,
 ) -> list[dict]:
     """One row per decision point this build ships, for the card's overview list.
 
@@ -291,7 +314,11 @@ def _points(
     # Read once for the whole projection rather than per row: it is one config read
     # and every row resolves against the same answer, which is also what keeps the five
     # rows from disagreeing about whether sampling admits anybody.
-    sampled = _sampling_admits_anybody()
+    sampled = _sampling_admits_anybody(config)
+    # A local model whose server is still starting, or failed to, is sent nothing. The gate
+    # gives a loop to the small model meanwhile, on Automatic.
+    if answers is None:
+        answers = _gate.preset_answers(config)
     rows: list[dict] = []
     for name in _gate.DECISION_POINT_NAMES:
         # From the gate's own scope map, so a point that gains a scope is listed with
@@ -316,13 +343,14 @@ def _points(
             # so there is no grant to run on. ``gate._point_scope_granted`` fail-closes
             # exactly here and ``decide`` refuses, so a row reading the absence as
             # armed would report a judge the gate will not run.
-            jev_armed = permits and scope is not None and granted.get(scope, False)
+            agreed = permits and scope is not None and granted.get(scope, False)
+            jev_armed = agreed and answers
             # Which lane the GATE would pick, from the gate's own resolver rather than a
             # second reading of the same config here: ``auto`` is the default and it
             # resolves against Jev being ARMED, so a row deriving the lane on its own
             # could name one the gate does not use. The lane travels to the card on this
             # row, so the word on screen and the oracle that answers come from one read.
-            lane = _judge_lane(jev_armed)
+            lane = _judge_lane(jev_armed, config)
             # The FLEET ceiling binds both lanes, which is why it is read here and not
             # folded into ``permits``: a managed install that pinned
             # ``capabilities.decisions`` off withdrew the seam rather than one
@@ -348,20 +376,29 @@ def _points(
                 # grant is missing instead of calling it active.
                 if jev_armed:
                     status = _POINT_ACTIVE
-                elif permits:
+                elif permits and not agreed:
                     status = _POINT_NEEDS_SCOPE
                 else:
                     status = _POINT_OFF
-        elif not permits or not sampled:
+        elif not permits or not sampled or not answers:
             status = _POINT_OFF
         elif scope is not None and not granted.get(scope, False):
             status = _POINT_NEEDS_SCOPE
-        elif name == _addressed.POINT and not _addressed.qualifies(_gate.capabilities()):
+        elif name == _addressed.POINT and not _addressed.qualifies(_gate.capabilities(config)):
             # The rule the point itself asks by, so the row and the point cannot
             # disagree about a provider slower than the realtime wait.
             status = _POINT_TOO_SLOW
         else:
             status = _POINT_ACTIVE
+        # The administrator's lists can refuse one point, or the configured model or host,
+        # while the seam stays on: ``decide`` then refuses each request, whatever is
+        # granted, so no other status is true. Read with Decisions off too, since the card
+        # says then what turning it on starts. A refusal of the model itself (*denied*) is
+        # said once, above the list.
+        own_lane = lane if name == _gate.JUDGE_POINT else _gate.LANE_ENDPOINT
+        lane_denied = llm_lane_denied if own_lane == _gate.LANE_LLM else denied
+        if not lane_denied and _gate.point_refused(name, lane=own_lane, config=config):
+            status = _POINT_REFUSED
         rows.append(
             {
                 "id": name,
@@ -382,16 +419,35 @@ def _points(
         # would earn.
         if name == _gate.JUDGE_POINT:
             rows[-1]["lane"] = lane
+            # Whether the small model also judges loops that name no condition, so their
+            # text goes too. A build that locks the decision model off keeps doing so under
+            # a yes that stands, while a policy that refuses it does not, and the rest of
+            # this answer reads the same in both.
+            rows[-1]["every_loop"] = (
+                lane == _gate.LANE_LLM
+                and status == _POINT_ACTIVE
+                and _gate.judge_evidence_scope_granted(config=config)
+            )
     return rows
 
 
-def _payload(state: dict, *, denied: bool, judge_denied: bool | None = None) -> dict:
+def _payload(
+    state: dict,
+    *,
+    denied: bool,
+    judge_denied: bool | None = None,
+    config: Any | None = None,
+) -> dict:
     """What both verbs return: the keystone and the endpoint config names now.
 
     *denied* subtracts from ``permits``, the effective answer a caller acts on, and is
     reported beside it as ``withdrawn`` so the card can tell a refusal from a moved
     address. It is passed in rather than probed here because the probe is filesystem
     IO and both callers already have a worker thread to spend it on.
+
+    *config* is the one snapshot the whole answer is about, the one *denied* was probed
+    with: a provider change that lands in between must not pair one model's address with
+    another's abilities.
 
     SYNCHRONOUS ON PURPOSE, and both callers reach it through ``asyncio.to_thread``.
     It reads the configured endpoint and the sampled share from ``config.json``, so
@@ -403,15 +459,23 @@ def _payload(state: dict, *, denied: bool, judge_denied: bool | None = None) -> 
     from kiro_crew import decision_models
     from kiro_crew.decisions import consent
     from kiro_crew.decisions import gate as _gate
+    from kiro_crew.decisions import local_models
 
-    configured = _gate.configured_endpoint()
+    configured = _gate.configured_endpoint(config)
     # An edition's entry the gate does not send to is not sent to here either.
     blocked = decision_models.blocks(configured)
+    answers = _gate.preset_answers(config)
     permits = consent.permits(configured, state) and not denied and not blocked
     return {
         "enabled": consent.is_enabled(state),
         "endpoint": consent.consented_endpoint(state),
         "configured_endpoint": configured,
+        # Beside the address it is about, in one read: the card says "on this machine" or
+        # "over the internet" of the very address its switch then authorizes.
+        "loopback": local_models.is_loopback_endpoint(configured),
+        # The gate's own answer to whether the configured model can answer now: false only
+        # for a local preset whose server the runtime does not attest on that port.
+        "serving": answers,
         # Whether a decision would actually be sent right now: consent given, and
         # for THIS address. False with enabled=true is the redirected-config state.
         # A governance denial makes the gate read the keystone as off, so it lands
@@ -454,15 +518,34 @@ def _payload(state: dict, *, denied: bool, judge_denied: bool | None = None) -> 
         # FALSE when absent under a ``sagemaker://`` consent, and the card draws that.
         "browser": consent.consented_browser(state),
         "browser_images": consent.consented_browser_images(state),
+        # What the browser's steps send this address once consent stands for it, so the
+        # note beside the main switch can say what turning it on lets go. A policy that
+        # refuses the browser here is said by its row: another surface can still send.
+        "browser_sends": consent.browser_sends(
+            state,
+            configured,
+            takes_images=_gate.provider_supports(frozenset({"image"}), config),
+        ),
+        # The scopes whose earlier grant lapsed because their description left out texts
+        # that were already sent, until the owner answers each. Read-only: the card says why the switch is
+        # off, and nothing reads a grant from it.
+        "lapsed_scopes": list(consent.lapsed_scopes(state)),
         # The points this build ships, with the effective status of each. Here
         # rather than on a route of its own because the card reads this payload
         # already and a point's status is a function of the same keystone: a second
         # endpoint would be a second read that could answer differently.
-        "points": _points(state, permits=permits, denied=denied, judge_denied=judge_denied),
+        "points": _points(
+            state,
+            permits=permits,
+            denied=denied,
+            judge_denied=judge_denied,
+            answers=answers,
+            config=config,
+        ),
     }
 
 
-def _seam_withdrawn() -> bool:
+def _seam_withdrawn(config: Any | None = None) -> bool:
     """Whether governance withdraws the seam for the provider configured now. Filesystem IO.
 
     A local preset adds ``capabilities.decisions_local`` on top of
@@ -478,7 +561,8 @@ def _seam_withdrawn() -> bool:
         provider_id,
     )
 
-    endpoint, model = _gate.configured_endpoint(), _gate.configured_provider_model(None)
+    endpoint = _gate.configured_endpoint(config)
+    model = _gate.configured_provider_model(config)
     # Preparing counts: the switch is offered while the chosen preset downloads. An
     # unattested preset shape answers under both rows too, as on the send path, and
     # the local evaluation already holds the hosted row's deny. The configured model's
@@ -499,7 +583,7 @@ def _judge_withdrawn() -> bool:
     return is_decisions_denied()
 
 
-def _withdrawal_message() -> str:
+def _withdrawal_message(config: Any | None = None) -> str:
     """Why :func:`_seam_withdrawn` said yes, in the words a 403 carries. Filesystem IO.
 
     The rows withdrawing the seam (the administrator turned decision models off) and
@@ -510,7 +594,8 @@ def _withdrawal_message() -> str:
     from kiro_crew.decisions import capability as _cap
     from kiro_crew.decisions import gate as _gate
 
-    endpoint, model = _gate.configured_endpoint(), _gate.configured_provider_model(None)
+    endpoint = _gate.configured_endpoint(config)
+    model = _gate.configured_provider_model(config)
     if _cap.edition_refuses(_cap.provider_id(endpoint, model)):
         return "this decision model is turned off in the LTS edition"
     local = _cap.is_local_preset(endpoint, model, serving=False) or _cap.names_local_preset(
@@ -526,16 +611,18 @@ async def api_decisions_consent_get(request: web.Request) -> web.Response:
     denied = await _deny_non_owner(request, OP_CONSENT_GET)
     if denied is not None:
         return denied
+    from kiro_crew.config import live
     from kiro_crew.decisions import consent
 
     state = await asyncio.to_thread(consent.load_state)
+    config = live.snapshot()
     # Off the loop for the same reason as the keystone read: profile resolution may
     # read from disk. Audited by the probe itself. Named ``withdrawn`` because
     # ``denied`` above is the owner gate's refusal, a different decision.
-    withdrawn = await asyncio.to_thread(_seam_withdrawn)
+    withdrawn = await asyncio.to_thread(_seam_withdrawn, config)
     judge_withdrawn = await asyncio.to_thread(_judge_withdrawn)
     payload = await asyncio.to_thread(
-        _payload, state, denied=withdrawn, judge_denied=judge_withdrawn
+        _payload, state, denied=withdrawn, judge_denied=judge_withdrawn, config=config
     )
     # Read audited too: WHO learned whether the owner's messages leave the machine
     # is itself a fact an auditor needs, and it pairs with the denied-read row so
@@ -627,6 +714,17 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
     the contents of their memory store leaving the machine, and any order of those
     answers has to be recordable.
 
+    A yes to ``memory_text`` or ``nudge_evidence`` is taken only in the field named after
+    its stored key (``consent.GRANT_FIELDS``), which moves when the switch's description
+    starts to name more. A page opened before that still shows the earlier description and
+    sends the scope's own name: ``false`` there revokes, and ``true`` is a ``409``
+    (``decisions_consent_disclosure_changed``) that writes nothing of the body, so no yes
+    is recorded for a text its owner did not see. Both names in one body are a ``400``.
+
+    A yes on its own, or a ceiling above 0, also carries ``endpoint``, the address its
+    switch was shown for. Another one than config names, or than the record holds, or none
+    at all, is the ``409`` below. A no, or a ceiling of 0, never needs it.
+
     ``history_budget_chars`` records the prior-conversation CEILING the owner
     reviewed, and it is here for the same reason ``endpoint`` is: the value in force
     lives in agent-writable ``config.json``, so a budget recorded only there could be
@@ -649,7 +747,8 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
     SageMaker host the ceiling's ``endpoints`` list refuses
     (``decisions_capability_denied``); ``409`` when the echoed
     endpoint is not the one config names now, and for a scope-only write against a
-    keystone ENABLED for a different address than config names. A scope-only write
+    keystone ENABLED for a different address than config names, and for a yes under a
+    re-keyed scope's own name. A scope-only write
     against a REVOKED keystone is not a ``409``: it answers ``200`` and records no
     scope, because a scope is only meaningful while the seam is on and there is no
     address to disagree about; ``500`` for a corrupt keystone, which is left
@@ -659,6 +758,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
     denied = await _deny_non_owner(request, OP_CONSENT_PUT)
     if denied is not None:
         return denied
+    from kiro_crew.config import live
     from kiro_crew.decisions import consent
     from kiro_crew.decisions import gate as _gate
 
@@ -697,6 +797,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         "browser",
         "browser_images",
         "history_budget_chars",
+        *consent.GRANT_FIELDS.values(),
     )
     scope_named = isinstance(body, dict) and any(f in body for f in _STANDALONE_FIELDS)
     enabled = body.get("enabled", consent.KEEP_ENABLED) if isinstance(body, dict) else None
@@ -765,12 +866,31 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         ("browser", consent.KEEP_BROWSER),
         ("browser_images", consent.KEEP_BROWSER_IMAGES),
     ):
-        value = body.get(field, keep) if isinstance(body, dict) else keep
-        if value is not keep and not isinstance(value, bool):
+        grant_field = consent.GRANT_FIELDS.get(field, field)
+        named = [name for name in dict.fromkeys((field, grant_field)) if name in body]
+        if len(named) > 1 or any(not isinstance(body[name], bool) for name in named):
             await _audit(request, operation=OP_CONSENT_PUT, outcome="denied", error="invalid_body")
+            once = ", under one name" if len(named) > 1 else ""
             return web.json_response(
-                {"error": f'"{field}" must be true or false', "code": _CODE_INVALID_BODY},
+                {"error": f'"{field}" must be true or false{once}', "code": _CODE_INVALID_BODY},
                 status=400,
+            )
+        value = body[named[0]] if named else keep
+        # A yes from a page that shows the description this scope had before it was
+        # re-keyed. Refused whole and out loud: storing it would record a consent to a
+        # text its owner did not see, and dropping it would leave them a switch that
+        # looks answered.
+        if value is True and named[0] != grant_field:
+            await _audit(
+                request, operation=OP_CONSENT_PUT, outcome="denied", error="disclosure_changed"
+            )
+            return web.json_response(
+                {
+                    "error": "the description of this switch changed; reload the page, "
+                    "read it and turn the switch on there",
+                    "code": _CODE_DISCLOSURE_CHANGED,
+                },
+                status=409,
             )
         scopes[field] = value
 
@@ -778,11 +898,12 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
     # config names now. Equal: consent is for the address on screen, and the one
     # the gate will hold the config to afterwards. Different: the config moved
     # under the owner's review, so refuse and let the card show the new address.
-    endpoint = _gate.configured_endpoint()
+    config = live.snapshot()
+    endpoint = _gate.configured_endpoint(config)
     # ONE probe for this request, resolved before the branch so the refusal below
     # and the ``permits`` value in the response cannot disagree. Off the loop:
     # profile resolution may read from disk.
-    withdrawn = await asyncio.to_thread(_seam_withdrawn)
+    withdrawn = await asyncio.to_thread(_seam_withdrawn, config)
     # What the fleet ceiling is held against is whether this write GRANTS something:
     # consent itself, or an egress scope. Only a grant is gated -- a disabling or
     # revoking PUT stays available so an owner can clear a record written before the pin
@@ -820,7 +941,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         await _audit(request, operation=OP_CONSENT_PUT, outcome="denied", error="capability_denied")
         return web.json_response(
             {
-                "error": await asyncio.to_thread(_withdrawal_message),
+                "error": await asyncio.to_thread(_withdrawal_message, config),
                 "code": _CODE_CAPABILITY_DENIED,
             },
             status=403,
@@ -892,6 +1013,25 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
             if reason is not None:
                 await _audit(request, operation=OP_CONSENT_PUT, outcome="denied", error="entry")
                 return web.json_response({"error": reason, "code": _CODE_NO_MODEL}, status=409)
+    elif scope_only and grants:
+        # The address the switch or the number was shown for, on every yes. The writer then
+        # holds the RECORDED one to the same address under its lock, so nothing is granted
+        # for an address its owner did not have in front of them. None given is a page from
+        # before this rule, which may show another model: refused too, and a reload brings
+        # the page that sends it. A no, or a ceiling of 0, needs none.
+        if consent.normalize_endpoint(body.get("endpoint")) != endpoint:
+            await _audit(
+                request, operation=OP_CONSENT_PUT, outcome="denied", error="endpoint_changed"
+            )
+            return web.json_response(
+                {
+                    "error": "the provider endpoint is not the one this switch was shown for; "
+                    "read it again",
+                    "code": _CODE_ENDPOINT_CHANGED,
+                    "configured_endpoint": endpoint,
+                },
+                status=409,
+            )
     try:
         state = await asyncio.to_thread(
             consent.save_enabled,
@@ -962,9 +1102,12 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
             f"browser_images={consent.consented_browser_images(state)}"
         ),
     )
+    _tell_dashboards(request)
     judge_withdrawn = await asyncio.to_thread(_judge_withdrawn)
     return web.json_response(
-        await asyncio.to_thread(_payload, state, denied=withdrawn, judge_denied=judge_withdrawn)
+        await asyncio.to_thread(
+            _payload, state, denied=withdrawn, judge_denied=judge_withdrawn, config=config
+        )
     )
 
 
@@ -1248,12 +1391,12 @@ def _write_provider(endpoint: str, model: str, timeout_ms: int) -> None:
 _PROVIDER_SWITCH_LOCK = LoopBoundLock()
 
 
-async def resume_local_decision_model() -> str:
+async def resume_local_decision_model(on_serving_change: Callable[[], None]) -> str:
     """Start the preset the provider names, under the provider-switch lock; its id or ""."""
     from kiro_crew.decisions.local_runtime import resume_configured
 
     async with _PROVIDER_SWITCH_LOCK:
-        return await asyncio.to_thread(resume_configured)
+        return await asyncio.to_thread(resume_configured, on_serving_change)
 
 
 def _carry_consent(endpoint: str, model: str) -> bool:
@@ -1433,6 +1576,8 @@ async def api_decisions_provider_put(request: web.Request) -> web.Response:
         outcome="allowed",
         resources=f"decisions.provider endpoint={endpoint} model={model} consent_carried={carried}",
     )
+    # Again after the config frame: the consent carried to the new address came later.
+    _tell_dashboards(request)
     return web.json_response(await asyncio.to_thread(_provider_payload))
 
 

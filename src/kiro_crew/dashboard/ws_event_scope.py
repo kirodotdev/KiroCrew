@@ -317,6 +317,7 @@ _SLOT_SCOPED_EVENTS = frozenset(
         "subagent_waiting",
         "subagent_resumed",
         "subagent_injection_failed",
+        "subagent_computer_use",
         # Slack-gateway driven, slot-scoped
         "autonudge_state",
         "batch_finished",
@@ -344,6 +345,7 @@ _SUBAGENT_EVENTS = frozenset(
         "subagent_waiting",
         "subagent_resumed",
         "subagent_injection_failed",
+        "subagent_computer_use",
     }
 )
 

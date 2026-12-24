@@ -620,6 +620,28 @@ describe('ActivityViewer — subagent card controls', () => {
     )
   })
 
+  it('unfolds a card whose agent works again, and folds it at the next end', () => {
+    vi.useFakeTimers()
+    try {
+      const panel = (status: SubagentActivity['status'], streaming = '') => (
+        <ActivityViewer {...baseProps} view="subagents" subagents={{ s1: mkAgent('s1', { status, streaming }) }} />
+      )
+      const { container, rerender } = renderPanel(panel('done'))
+      expect(cardHeader(container)).toHaveAttribute('aria-expanded', 'false')
+
+      // A running card has no control to unfold it.
+      rerender(panel('running', 'second run'))
+      expect(screen.getByTestId('subagent-output-body')).toHaveTextContent('second run')
+
+      rerender(panel('done'))
+      expect(cardHeader(container)).toHaveAttribute('aria-expanded', 'true')
+      act(() => { vi.advanceTimersByTime(2000) })
+      expect(cardHeader(container)).toHaveAttribute('aria-expanded', 'false')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('cancels a running agent without selecting the card', () => {
     renderPanel(
       <ActivityViewer

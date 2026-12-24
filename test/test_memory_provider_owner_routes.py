@@ -157,6 +157,45 @@ async def test_a_move_plans_runs_lists_and_rolls_back_through_the_routes(served)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["HEAD", "GET"])
+async def test_only_a_delete_cancels_a_move(served, monkeypatch, method) -> None:
+    """The move's GET route also answers HEAD, so a HEAD reads like a GET: it
+    cancels no move, kept or running."""
+
+    def saved(state: str) -> migration.MigrationJob:
+        job = migration.new_job(
+            source="builtin",
+            target=FIXTURE_ID,
+            store="default",
+            kinds=None,
+            include_retired=False,
+            preserve_timestamps=True,
+            dry_run=False,
+            caller="owner",
+        )
+        job.state = state
+        migration.save(job)
+        return job
+
+    async def ask(job_id: str, verb: str = method):
+        request = _owner(served, "/x", method=verb, match_info={"id": job_id})
+        return await moves.api_memory_provider_migration(request)
+
+    kept = saved("paused")
+    read = await ask(kept.id)
+    assert read.status == 200
+    assert migration.get_job(kept.id).state == "paused"
+    assert _json(read).get("state") == "paused"
+    running = saved("running")
+    monkeypatch.setitem(migration._live, running.id, running)
+    assert (await ask(running.id)).status == 200 and running.cancelled is False
+    # A DELETE still cancels both.
+    assert (await ask(running.id, "DELETE")).status == 200 and running.cancelled is True
+    assert (await ask(kept.id, "DELETE")).status == 200
+    assert migration.get_job(kept.id).state == "cancelled"
+
+
+@pytest.mark.asyncio
 async def test_a_plan_cut_short_by_a_restart_is_not_offered_a_resume_the_route_refuses(
     served,
 ) -> None:
@@ -610,6 +649,64 @@ async def test_a_benchmark_plans_runs_reports_compares_and_cleans_up(served) -> 
     assert cleaned.status == 200 and _json(cleaned)["reset_failed"] == []
     # Nothing the run wrote stays in a live store.
     assert served.items() == []
+
+
+def _saved_run(state: str = "planned") -> provider_run.BenchRun:
+    options = provider_run.RunOptions.from_request(
+        {"suite": "isolation", "providers": [FIXTURE_ID], "mode": "retrieval"}
+    )
+    run = provider_run.BenchRun(provider_run.new_run_id(), options, "owner", state=state)
+    provider_run.save(run)
+    return run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["HEAD", "GET"])
+async def test_only_a_delete_cancels_a_benchmark_run(served, monkeypatch, method) -> None:
+    """The run's GET route also answers HEAD, so a HEAD reads like a GET: it cancels
+    no run, resets no scratch store and is audited as a read."""
+    audits: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        handlers, "_audit", lambda _caller, op, outcome, **_k: audits.append((op, outcome))
+    )
+
+    async def ask(run_id: str, verb: str = method, *, owner: bool = True):
+        request = make_request(
+            served.env.state, "/x", method=verb, owner=owner, session="", match_info={"id": run_id}
+        )
+        return await bench.api_bench_run(request)
+
+    # A stored run with a scratch store still to reset.
+    stored = _saved_run()
+    created = {"provider": FIXTURE_ID, "store": f"bench/{stored.id}/iso-a", "op": "created"}
+    provider_run._append(stored.id, ".ledger.jsonl", [created])
+    read = await ask(stored.id)
+    assert read.status == 200
+    assert provider_run.load(stored.id).state == "planned"
+    assert provider_run.read_ledger(stored.id) == [created]
+    assert _json(read).get("scratch_stores") == [created]
+    # A run whose runner is live: the cancel flag is what stops it.
+    live = _saved_run("running")
+    monkeypatch.setitem(provider_run._live, live.id, live)
+    assert (await ask(live.id)).status == 200 and live.cancelled is False
+    # A run whose resume is still being prepared.
+    resuming = _saved_run("paused")
+    assert provider_run.reserve(resuming.id)
+    try:
+        assert (await ask(resuming.id)).status == 200
+        assert resuming.id not in provider_run._cancel_requested
+    finally:
+        provider_run.unreserve(resuming.id)
+    assert audits == []
+    # A caller who is not the owner is refused as a reader.
+    with pytest.raises(handlers.web.HTTPForbidden):
+        await ask(stored.id, owner=False)
+    assert audits == [("bench.runs.get", "denied")]
+    # A DELETE still cancels, and resets what the ledger names.
+    deleted = await ask(stored.id, "DELETE")
+    assert deleted.status == 200 and _json(deleted)["reset_failed"] == []
+    assert provider_run.load(stored.id).state == "cancelled"
+    assert audits[1:] == [("bench.runs.cancel", "allowed")]
 
 
 @pytest.mark.asyncio

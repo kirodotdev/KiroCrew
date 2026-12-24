@@ -89,6 +89,7 @@ if TYPE_CHECKING:
     from kiro_crew.acp.harness.pi_steer import PiSteerChannel
     from kiro_crew.acp.session_mcp import ToolsAllowlist
     from kiro_crew.acp.skill_projection import NativeSkillProjection
+    from kiro_crew.computer_use.live_source import WireTurns
 
 #: The client's own logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.client")
@@ -148,6 +149,9 @@ class AcpClient:
     _agent_turn_held: list[JsonRpcMessage] | None = None
     # Set when that reader has put the held frames back; stream_unsolicited waits on it.
     _agent_turn_hold_end: asyncio.Event | None = None
+    # Numbers the turns the agent starts, for the Computer Use live view
+    # (see _install_idle_reader).
+    _live_wire: WireTurns | None = None
     # _install_idle_reader has bound its steps on this client.
     _idle_reader_installed: bool = False
     # Held by stream_unsolicited while it reads; a prompt waits on it (see
@@ -621,6 +625,9 @@ class AcpClient:
         # Callers that bill or label a turn by the pin read this to learn the
         # pin never ran.
         self.model_pin_refused: str = ""
+        # The pin a launch that takes its model as an argument left off the command
+        # line, as another harness's model, or ``""``. Set by each Strands launch.
+        self.model_pin_scoped_out: str = ""
         # The bare model a ``<model>[<effort>]`` pin landed as when its effort
         # half was refused, or ``""``. Set by ``_push_model_via_effort_split``.
         self.model_pin_partial: str = ""

@@ -264,6 +264,7 @@ from conftest_guards import (  # noqa: E402,F401 -- bound for pytest and importe
 )
 
 # Helpers and opt-in fixtures tests import or request by name.
+from conftest_loop_thread_answers import _run_in_executor  # noqa: E402,F401 -- applied on import
 from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importers
     absent_sysconf,
     ample_host_free_memory,
@@ -626,6 +627,7 @@ from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pyte
 )
 from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401
 from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_detached_pod_children,
     _reset_pod_host_lend_cache,
 )
 from conftest_resets_proxy import _reset_proxy_environment  # noqa: E402,F401
@@ -652,6 +654,7 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
 from conftest_resets_result_tool import _forget_result_tools  # noqa: E402,F401
 from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_first_policy_reads,
     _forget_hook_link_warnings,
     _forget_sandbox_exec_failure,
     _hide_host_session_bus_from_plans,
@@ -674,6 +677,9 @@ from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and 
     _reset_chat_search_cache_stores,
     _reset_search_shown_text_memo,
     _reset_sel_clean_text_memo,
+)
+from conftest_resets_sel_client import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_sel_route_clients,
 )
 from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_session_control_replays,

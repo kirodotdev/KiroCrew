@@ -53,6 +53,7 @@ from kiro_crew.config.loader_builders import (
 from kiro_crew.config.loader_config import KiroCrewConfig
 from kiro_crew.config.loader_document import (
     _SIDECAR_AGENTS_REPAIRED,
+    _SIDECAR_BASE_READ,
     _SIDECAR_BASE_SHADOW,
     _SIDECAR_BASE_UNREADABLE,
     _SIDECAR_OVERLAY_KEYS,
@@ -137,6 +138,7 @@ from kiro_crew.config.sections import (
     BOT_MAX_WORKERS_MIN,
     STAR_ORDER_MAX,
     AgentConfig,
+    AppHostsConfig,
     BrowserConfig,
     ChannelConfig,
     DecisionsConfig,
@@ -159,6 +161,7 @@ from kiro_crew.config.sections import (
     build_channel_servers_config,
     coerce_effort,
     dashboard_replacing_non_object,
+    fail_closed_app_hosts,
     previews_replacing_non_object,
 )
 from kiro_crew.config.superseded_defaults import (
@@ -180,16 +183,13 @@ def _drop_unsafe_agent_rows(data: dict) -> None:
     The row is dropped, not repaired: blanking a ``member_id`` would read as "no identity
     yet" and let the upgrade mint a new one. One log line per row names the key, cut short.
     """
-    from kiro_crew.path_component import is_single_path_component
+    from kiro_crew.path_component import agent_row_has_safe_names
 
     agents = data.get("agents")
     if not isinstance(agents, dict):
         return
     for key, row in list(agents.items()):
-        member_id = row.get("member_id") if isinstance(row, dict) else None
-        if is_single_path_component(key) and not (
-            isinstance(member_id, str) and member_id and not is_single_path_component(member_id)
-        ):
+        if agent_row_has_safe_names(key, row):
             continue
         del agents[key]
         logger.warning(
@@ -395,6 +395,8 @@ class ConfigDocument:
     content_digest: str | None
     #: ``config.json`` was present but unreadable or not a JSON object.
     base_unreadable: bool = False
+    #: ``config.json`` was there to read (its endorsed copy counts), readable or not.
+    base_read: bool = False
     #: ``config.local.json`` was present but unreadable or not a JSON object.
     overlay_unreadable: bool = False
     #: ``config.json`` or ``config.local.json`` exists as a name (``lstat`` finds it)
@@ -504,6 +506,7 @@ def read_config_document() -> ConfigDocument:
             loaded=True,
             content_digest=content_digest,
             base_unreadable=bool(sidecar.get(_SIDECAR_BASE_UNREADABLE, False)),
+            base_read=bool(sidecar.get(_SIDECAR_BASE_READ, False)),
             overlay_unreadable=bool(sidecar.get(_SIDECAR_OVERLAY_UNREADABLE, False)),
             base_shadow=sidecar.get(_SIDECAR_BASE_SHADOW, {}),
             overlay_keys=sidecar.get(_SIDECAR_OVERLAY_KEYS, frozenset()),
@@ -680,6 +683,10 @@ def read_config_document() -> ConfigDocument:
             **local_data,
             "taskrunner": {k: v for k, v in overlay_runner.items() if k != "enabled"},
         }
+    if local_data and "app_hosts" in local_data:
+        # A base ``app_hosts`` that is not an object reads as no launches; the overlay's
+        # keys then change only the fields they name, never the count it closed.
+        fail_closed_app_hosts(data)
     if local_data:
         # Remember the base copy of what the overlay is about to shadow —
         # the last moment both documents exist. See _shadowed_base_sections.
@@ -811,6 +818,7 @@ def read_config_document() -> ConfigDocument:
         _dashboard_section["default_memory_mode"] = _default_memory_mode_from(
             _dashboard_section["default_memory_mode"]
         )
+    fail_closed_app_hosts(data)
     # Validate against JSON Schema (advisory — never fatal)
     agents_named = "agents" in data
     agents_before = data.get("agents")
@@ -866,6 +874,7 @@ def read_config_document() -> ConfigDocument:
                 _SIDECAR_BASE_SHADOW: base_shadow,
                 _SIDECAR_OVERLAY_KEYS: frozenset(local_data),
                 _SIDECAR_BASE_UNREADABLE: base_unreadable,
+                _SIDECAR_BASE_READ: base_doc is not None,
                 _SIDECAR_OVERLAY_UNREADABLE: overlay_unreadable,
                 _SIDECAR_AGENTS_REPAIRED: agents_repaired,
             },
@@ -880,6 +889,7 @@ def read_config_document() -> ConfigDocument:
         loaded=True,
         content_digest=content_digest,
         base_unreadable=base_unreadable,
+        base_read=base_doc is not None,
         overlay_unreadable=overlay_unreadable,
         layer_unread=layer_unread,
         base_shadow=base_shadow,
@@ -1163,15 +1173,18 @@ def build_config(
     power_data = _coerced_section(data, "power", _degraded)
     decisions_data = _coerced_section(data, "decisions", _degraded)
     browser_data = _coerced_section(data, "browser", _degraded)
+    app_hosts_data = _coerced_section(data, "app_hosts", _degraded)
     files_data = _coerced_section(data, "files", _degraded)
     resource_limits_data = _coerced_section(data, "resource_limits", _degraded)
+
+    from kiro_crew.path_component import agent_row_loads, store_row_loads
 
     # Parse agents section into dict[str, KiroCrewAgentConfig]
     raw_agents = data.get("agents", {})
     agents: dict[str, KiroCrewAgentConfig] = {}
     if isinstance(raw_agents, dict):
         for name, entry in raw_agents.items():
-            if isinstance(entry, dict):
+            if agent_row_loads(name, entry):
                 crew = _sections.SectionReader(KiroCrewAgentConfig, entry)
                 # config.json is hand-editable (and agent-writable), so a
                 # non-string model (e.g. `model: 123`) must not survive the
@@ -1357,7 +1370,7 @@ def build_config(
     memory_stores: dict[str, MemoryStoreConfig] = {}
     if isinstance(raw_stores, dict) and raw_stores:
         for name, entry in raw_stores.items():
-            if not isinstance(entry, dict):
+            if not store_row_loads(entry):
                 continue
             defect = memory_store_name_defect(name)
             if defect is not None:
@@ -1529,6 +1542,7 @@ def build_config(
         monitoring=_build_monitoring_config(monitoring_data, monitoring_prefer_structured_arming),
         decisions=DecisionsConfig.from_raw(decisions_data),
         browser=BrowserConfig.from_raw(browser_data),
+        app_hosts=AppHostsConfig.from_raw(app_hosts_data),
         files=FilesConfig.from_raw(files_data),
         skills=_build_skills_config(skills_data),
         session_summary=_build_session_summary_config(session_summary_data),

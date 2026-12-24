@@ -62,6 +62,7 @@ from kiro_crew import platform_compat
 from kiro_crew.computer_use import enable_state
 from kiro_crew.computer_use import overlay as cursor_overlay
 from kiro_crew.computer_use.dispatch_pool import run_dispatch
+from kiro_crew.computer_use.live_source import driving
 from kiro_crew.computer_use.responsible import KEY_RESPONSIBLE, ResponsibleApp, from_wire
 from kiro_crew.computer_use.screencast import (
     COMPUTER_USE_FRAME_EVENT,
@@ -96,7 +97,9 @@ from kiro_crew.config.loader import (
     read_endorsed_config_text,
 )
 from kiro_crew.config.sections import COMPUTER_USE_LIVE_MAX_FPS_CHOICES
+from kiro_crew.dashboard import computer_use_live_runs
 from kiro_crew.edition_locks import LOCKED_BY_POLICY
+from kiro_crew.subagent_persistence import SUBAGENT_CONVERSATION_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -1242,6 +1245,13 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     # operator enabled ``computer_use.cursor_motion`` on macOS or Windows.
     cursor_overlay.bind_gateway_loop()
 
+    # Read here, on the loop: a stop and a new prompt may pass a call that waits for a worker.
+    turn = driving().turn_of(resolved_session)
+    # A chat's own call belongs to no run, and needs nothing of the app to dispatch.
+    run = ""
+    if resolved_session.startswith(SUBAGENT_CONVERSATION_PREFIX):
+        run = computer_use_live_runs.active_run(request.app.get("state"), resolved_session)
+
     def _run() -> str:
         # ``frame_scope`` publishes the calling surface for the duration of this
         # one dispatch so the capture layer's live-view relay can be GOVERNED for
@@ -1261,6 +1271,8 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
             app=resolved_app,
             attested=attested,
             withheld=desktop_agent.screenshots_withheld(resolved_session, attested=attested),
+            turn=turn,
+            run=run,
         ):
             return dispatch_tool(
                 tool,
@@ -1292,6 +1304,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     refuse = functools.partial(
         refuse_while_stopping, tool, session_key=resolved_session, agent=resolved_agent
     )
+    began = time.time()
     try:
         text = await _dispatch_off_loop(_run, refuse)
     except Exception as exc:
@@ -1307,6 +1320,8 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
             error=type(exc).__name__,
         )
         return web.json_response({"text": ERR_DISPATCH_FAILED})
+    if run:
+        computer_use_live_runs.note_driven(request.app["state"], resolved_session, run, began)
     return web.json_response({"text": text})
 
 
@@ -1390,6 +1405,13 @@ async def api_computer_use_frame(request: web.Request) -> web.Response:
     if payload is None:
         _audit(request, operation=OP_FRAME, outcome="invalid_input", resources="no-frame-data")
         return web.json_response({"error": "no frame data", "code": "no_frame_data"}, status=400)
+
+    # A turn that is over by now shows no picture on the next one's card, which would take
+    # it for its own by the time below. An older sender names no turn.
+    turn = body.get("turn")
+    if type(turn) is int and not driving().in_turn(payload.get("session_key", ""), turn):
+        _audit(request, operation=OP_FRAME, outcome="ok", resources="delivered=0")
+        return web.json_response({"ok": True, "subscribers": 0})
 
     # The clock that stamps the transcript rows, so the card can tell a screenshot of
     # its own turn from an earlier one without asking the browser's clock.

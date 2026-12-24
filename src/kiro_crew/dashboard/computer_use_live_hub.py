@@ -166,10 +166,13 @@ class ComputerUseLiveHub:
 
     # ── the routes' side, on the event loop ──
 
-    def set_visible(self, session_key: str, visible: bool, client: str = "") -> None:
-        """The owner's panel *client* (a card in a tab) for *session_key* opened, beat, or closed."""
+    def set_visible(self, session_key: str, visible: bool, client: str = "", run: str = "") -> None:
+        """The owner's panel *client* (a card in a tab) for *session_key* opened, beat, or closed.
+
+        *run* is the sub-agent run the card shows, if it is one's.
+        """
         self._remember_loop()
-        self._source.set_visible(session_key, visible, client)
+        self._source.set_visible(session_key, visible, client, run)
         if visible:
             self._ensure_thread()
 
@@ -353,6 +356,7 @@ class ComputerUseLiveHub:
             out.width,
             out.height,
             app=app_label(out.app_name),
+            **({"run": out.run} if out.run else {}),
         )
         self._to_loop(self._send_frame, encode_frame(header, out.jpeg))
 

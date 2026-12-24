@@ -87,6 +87,14 @@ FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
 #: ``permissions.crewApi`` gets no grant, so it changes nothing for one).
 FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("installed_app_crew_api",)
 
+#: Feature previews that read as off while a config layer cannot be read, since it may
+#: hold the owner's ``false`` (``edition_locks.effective_previews``): each default-on one,
+#: and ``ask_kiro_crew``, whose desktop app holds a global shortcut on this answer.
+FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG: tuple[str, ...] = (
+    *FEATURE_PREVIEW_DEFAULT_ON,
+    "ask_kiro_crew",
+)
+
 
 def previews_replacing_non_object(previews: dict) -> dict:
     """*previews* as it replaces a stored ``dashboard.feature_previews`` that is not an object.
@@ -147,6 +155,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # and every permissions.browser verb.
     "app_browser_sdk",
     "artifact_deploy",
+    # Has server behavior: dashboard.handlers.computer_use_desktop_agent refuses a new
+    # ask while it is off, and its State tells the desktop app whether to offer the panel.
+    "ask_kiro_crew",
     # Has server behavior: dashboard.handlers.automations answers GET /api/automations
     # (the read-only Automations tab of Customize) only while it is on.
     "automations",
@@ -714,7 +725,9 @@ class DashboardConfig:
             "Seconds the gateway's event loop may go silent before it dumps all "
             "thread stacks and exits. Leave unset for the automatic default: "
             "25 seconds for desktop/foreground launches and 90 seconds for a "
-            "managed systemd/launchd service. An explicit value overrides both. "
+            "managed systemd/launchd service, a pod, or a gateway whose own "
+            "supervisor sets KIROCREW_SUPERVISED=1. An explicit value overrides the "
+            "automatic choice. "
             "Raise it on a host that does heavy subprocess work (long builds, "
             "test suites, many child reaps), which can wedge the loop briefly "
             "without being genuinely dead. Clamped to 10s..300s. The desktop app "
@@ -1377,6 +1390,19 @@ class DashboardConfig:
             "Open the Command Bar launcher on the quick-search shortcut (Cmd+K or "
             "Ctrl+K). Off opens the search palette instead, which also searches "
             "knowledge, skills and prompts.",
+        ),
+    )
+    # Off by default: focus mode starts off on every page load, as it always has.
+    # On, the dashboard opens in focus mode where focus mode is offered (a
+    # desktop-size window that is not a touch screen). Read once per page load.
+    focus_mode_default: bool = field(
+        default=False,
+        metadata=_meta(
+            "Start in focus mode",
+            "Open the dashboard in focus mode, with the top bar and nav rail "
+            "hidden until you move the pointer to the window edge. The shortcut "
+            "and the top bar button still turn it off until the next reload. "
+            "This setting does not apply on a phone or a touch screen.",
         ),
     )
     channels_enabled: bool = field(

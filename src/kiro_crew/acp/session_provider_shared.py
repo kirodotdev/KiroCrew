@@ -303,7 +303,7 @@ async def shutdown_shared(self: AcpSessionProvider) -> None:
     try:
         try:
             if self._handle.is_turn_active:
-                await asyncio.wait_for(self._handle.cancel(), timeout=5.0)
+                await asyncio.wait_for(self._handle.cancel(recovery=True), timeout=5.0)
         except Exception:
             logger.debug("AcpSessionProvider.shutdown: shared cancel failed", exc_info=True)
     finally:

@@ -58,6 +58,7 @@ from kiro_crew.sandbox_run_dir import (
 )
 from kiro_crew.sandbox_seals import (
     SandboxCeilingUnsealable,
+    _broken_hook_link_seals,
     _linked_kiro_hook_files,
     _materialize_kiro_hooks_dirs,
     _materialize_kiro_mcp_registry,
@@ -406,14 +407,17 @@ def _live_plan_host(
         rules.fenced_leaves() if permission_rule_leaves is None else permission_rule_leaves
     )
     run_later_kept = namespace and _SESSION_SERVICES_KEPT.get()
-    kiro_cli_targets = (
-        *_resolved_kiro_agents_targets(),
-        *_resolved_kiro_mcp_registry_targets(),
+    kiro_cli_seals = (
+        tuple(_resolved_kiro_agents_targets()),
+        tuple(_resolved_kiro_mcp_registry_targets()),
         # kiro-cli's internal-sandbox switch, a protected settings file. macOS only: on
         # Linux nothing reads it, and the name is writable from the sandbox.
-        *(() if namespace else _resolved_kiro_internal_settings_targets()),
-        *_resolved_kiro_hooks_targets(),
-        *rules.permission_rule_targets(rule_leaves),  # empty while the switch is off
+        () if namespace else tuple(_resolved_kiro_internal_settings_targets()),
+        tuple(_resolved_kiro_hooks_targets()),
+        tuple(rules.permission_rule_targets(rule_leaves)),  # empty while the switch is off
+    )
+    kiro_cli_targets = (
+        *(spelling for seals in kiro_cli_seals for spelling in seals),
         *app_manifest_targets(home),
         # Not for a spawn that keeps the session services (Dev Fleet's pod verbs write
         # their own user units there, and reach the user manager anyway).
@@ -444,16 +448,22 @@ def _live_plan_host(
         return _caller_can_rename(link, -1 if owner_uid is None else owner_uid)
 
     def through_folder_links(
-        walked: tuple[list[str], list[str], list[str]], keep: Callable[[str], bool]
+        walked: tuple[list[str], list[str], list[str]],
+        keep: Callable[[str], bool],
+        *,
+        broken_names: list[str] | None = None,
     ) -> tuple[list[str], list[str], list[str]]:
-        # What the folders a ``link_folder_walk`` returns reach by a link: each folder a
-        # folder link reaches, sealed whole, each file a link reaches outside them that
-        # *keep* keeps, and every link and folder on those chains, guarded. Names inside
-        # the walked folders are sealed with them and add nothing.
+        # What a ``link_folder_walk`` reaches: each linked folder, each file a link
+        # reaches outside those folders that *keep* keeps, and every link and folder on
+        # those chains. Names inside the walked folders are sealed with them.
         folders, linked, dir_links = walked
         trees = [*folders, *linked]
         files, file_links, way = _linked_kiro_hook_files(
-            trees, _resolution_entries, replaceable, is_scanned=None
+            trees,
+            _resolution_entries,
+            replaceable,
+            is_scanned=None,
+            broken_names=broken_names,
         )
         # A folder link's own chain (``user -> ~/current -> ~/dotfiles/units``): each link
         # and folder on its way outside the sealed trees is guarded, so none can be
@@ -488,8 +498,11 @@ def _live_plan_host(
     with contextlib.suppress(OSError, ValueError, RecursionError):
         kept_open.append(os.path.realpath(config_dir()))
 
+    def hook_folder_open(folder: str) -> bool:
+        return replaceable(folder) and not any(_inside_any(k, [folder]) for k in kept_open)
+
     def hook_folder_sealable(link: str, folder: str) -> bool:
-        if replaceable(folder) and not any(_inside_any(k, [folder]) for k in kept_open):
+        if hook_folder_open(folder):
             return True
         _warn_link_once(
             "hooks folder link %s reaches %s, a folder that holds a hooks folder or the "
@@ -499,8 +512,24 @@ def _live_plan_host(
         )
         return False
 
+    broken_hook_names: list[str] = []
     hook_files, hook_links, hook_way_folders = through_folder_links(
-        link_folder_walk(hook_roots, hook_folder_sealable), lambda _name: True
+        link_folder_walk(hook_roots, hook_folder_sealable),
+        lambda _name: True,
+        broken_names=broken_hook_names,
+    )
+    # A hook link that stops at a name that is not there: Seatbelt denies creating the
+    # name, and the namespace plan decides whether its existing holding folder can be
+    # sealed after every mount in the plan is known.
+    broken_hook_folders, absent_hook_names = _broken_hook_link_seals(
+        broken_hook_names,
+        [*hook_roots, *(f for f in hook_files if os.path.isdir(f))],
+        hook_folder_open if namespace else None,
+        work_folders=(
+            *(request.project_folder, request.exec_cwd, *request.extra_writable_dirs),
+            *request.extra_visible_dirs,
+        ),
+        owner_uid=owner_uid,
     )
     spec_files, spec_links, spec_way_folders = _linked_kiro_hook_files(
         _resolved_kiro_agents_targets(),
@@ -584,25 +613,50 @@ def _live_plan_host(
     git_control = resolved_git_control_layout()
     # Shared by every walk below, so one plan build reads an entry their paths share once.
     links: dict[str, str | bool] = {}
-    project_parents = tuple(
-        entry
-        for target in project_targets
-        if target not in policy_files
-        for entry in (os.path.dirname(target), *_resolution_entries(target, links))
-        if os.path.lexists(entry)
-    ) + tuple(
-        entry
-        for name in git_control.names
-        for entry in (os.path.dirname(name), *_resolution_entries(name, links))
-        if os.path.lexists(entry)
+    project_parents = (
+        tuple(
+            entry
+            for target in project_targets
+            if target not in policy_files
+            for entry in (os.path.dirname(target), *_resolution_entries(target, links))
+            if os.path.lexists(entry)
+        )
+        + tuple(
+            entry
+            for _name, folder in broken_hook_folders
+            for entry in (os.path.dirname(folder), *_resolution_entries(folder, links))
+            if os.path.lexists(entry)
+        )
+        + tuple(
+            entry
+            for name in git_control.names
+            for entry in (os.path.dirname(name), *_resolution_entries(name, links))
+            if os.path.lexists(entry)
+        )
     )
     # A folder a hook's chain steps through, one a ``..`` climbs out of included, is
     # guarded against rename on both backends, like a project file's parents.
     project_parents += tuple(entry for entry in hook_way_folders if os.path.lexists(entry))
+    project_parents += () if namespace else tuple(absent_hook_names)
     # A policy file's only guards: its path walked as written, so a ``..`` after a link
     # guards the folder the kernel reaches, not the one the text folds to.
     policy_way = (e for t in policy_files for e in _resolution_entries(t, links, as_written=True))
     project_parents += tuple(entry for entry in policy_way if os.path.lexists(entry))
+    install_root_targets = tuple(_resolved_install_root_targets())
+    # Call-time import, so a helper that only imports the sandbox never loads it.
+    from kiro_crew.sandbox_moved_stores import live_moved_store_targets
+
+    moved_dirs, moved_files, moved_parents, moved_carved = live_moved_store_targets(
+        home,
+        tier_dirs,
+        request,
+        links=links,
+        replaceable=replaceable,
+        crew_root=str(config_dir()),
+        kiro_cli_seals=kiro_cli_seals,
+        install_root_targets=install_root_targets,
+    )
+    project_parents += moved_parents
     if namespace:
         # Each link on a hook chain, pinned as the link itself: a pin does not follow it.
         project_parents += tuple(
@@ -612,7 +666,6 @@ def _live_plan_host(
             if os.path.lexists(entry)
         )
     mate_ledger_targets = tuple(_resolved_mate_ledger_targets())
-    install_root_targets = tuple(_resolved_install_root_targets())
     # A renamed parent carries a seal away on both backends, so every entry resolving a
     # seal steps on is guarded, and so are the parents of its own spelling, which keep a
     # name below one not created yet guarded on Seatbelt (the namespace launcher skips an
@@ -912,10 +965,20 @@ def _live_plan_host(
     from kiro_crew.sandbox_tmux import _tmux_socket_dir
 
     config_file = data_home_display("config.json") if namespace else ""
+    if broken_hook_folders:
+        from kiro_crew import temp_reclaim
+
+        mount_points = temp_reclaim._mount_points()
+        host_mount_points = None if mount_points is None else tuple(mount_points)
+    else:
+        host_mount_points = ()
     host = sandbox_plan.PlanHost(
         home=home,
         cwd=_plan_cwd(request, host_paths),
         tier_dirs=tier_dirs,
+        moved_store_dirs=moved_dirs,
+        moved_store_files=moved_files,
+        moved_store_exposed=moved_carved,
         cc_files=tuple(_CC_FILES),
         cc_expose_files=tuple(_CC_EXPOSE_FILES),
         unlink_exempt_dirs=tuple(_UNLINK_EXEMPT_DIRS),
@@ -947,6 +1010,8 @@ def _live_plan_host(
         voice_runtime_ancestor_guards=voice_runtime_ancestor_guards,
         kiro_agents_targets=kiro_agents_targets,
         project_mcp_targets=project_targets,
+        broken_hook_folders=tuple(broken_hook_folders),
+        host_mount_points=host_mount_points,
         mate_ledger_targets=mate_ledger_targets,
         install_root_targets=install_root_targets,
         readonly_ancestor_guards=readonly_ancestor_guards,
@@ -1061,6 +1126,25 @@ def _spawn_plan(
     host = _live_plan_host(request, permission_rule_leaves=permission_rule_leaves)
     plan = sandbox_plan.plan_confinement(request, host)
     _log_refusals(plan.refusals)
+    for name, folder, reason in plan.broken_hook_folders:
+        if reason:
+            _warn_link_once(
+                "a hook link stops at %s, a name that is not there; %s, the folder that would "
+                "hold it, is kept open because %s; like a shared system folder, Kiro Crew "
+                "does not seal that folder, so whether the name can be created is left to "
+                "the folder's permissions and other sandbox rules",
+                name,
+                folder,
+                reason,
+            )
+        else:
+            _warn_link_once(
+                "a hook link stops at %s, a name that is not there, so the hook cannot load; "
+                "%s, the folder that would hold it, is sealed read-only in the sandbox "
+                "until the link is fixed or removed",
+                name,
+                folder,
+            )
     return plan
 
 

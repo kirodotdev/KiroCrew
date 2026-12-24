@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew.apps.agent_turn_sdk import _KEY_ID_RE
 from kiro_crew.apps.scrub_sdk import ScrubSDK
+from kiro_crew.chat_names import audited, makes_no_chat, usable
 from kiro_crew.execution_context import MEMORY_MODES
 
 if TYPE_CHECKING:
@@ -178,8 +179,10 @@ def _with_usable_send_id(meta: dict[str, Any] | None) -> dict[str, Any] | None:
 
     ``chat_delivery.normalize_send_id``, read when called: the shape (the id
     alphabet, at most ``SEND_ID_MAX_LEN``) and a credential scan that finds nothing.
-    A refused id is removed, never rewritten, as every dashboard send treats it.
+    A refused id is removed, never rewritten, as every dashboard send treats it. An id
+    of the Crew API's own form is removed too (``crew_api_chat_stream``).
     """
+    meta = _host("kiro_crew.dashboard.crew_api_chat_stream", "without_message_ids")(meta) or None
     if not isinstance(meta, dict) or "sendId" not in meta:
         return meta
     normalize = _host("kiro_crew.dashboard.chat_delivery", "normalize_send_id")
@@ -498,6 +501,8 @@ class ChatSlotSDK:
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"{name} must be a string")
         birth_memory_mode = _birth_memory_mode(memory_mode)
+        if not (key := await usable(state, key, self._app, own=True) or ""):
+            raise ValueError(audited("chat_slot_create", self._app))
         existing = state.get_slot(key)
         birth_project = ""
         birth_workspace = ""
@@ -528,6 +533,8 @@ class ChatSlotSDK:
             self._require_own(existing)
             await _load_window(existing)
             return existing, False
+        if makes_no_chat(key):  # its chat closed meanwhile
+            raise ValueError(audited("chat_slot_create", self._app))
         # An empty model leaves the choice to the chat runner, as the route does, and
         # an empty agent or workspace leaves the slot's own default.
         chosen: dict[str, Any] = {

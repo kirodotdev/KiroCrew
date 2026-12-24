@@ -32,6 +32,7 @@ from kiro_crew.acp.claude_settings_sources import (
     a_source_decides_prompt_cache_ttl,
     a_source_decides_thinking,
     a_source_keeps_commands_in_its_sandbox,
+    claude_config_dir,
     environment_loads_user_memory,
     note_found_claude,
 )
@@ -511,6 +512,7 @@ class ClaudeProcessSession(ProcessSession, Protocol):
 
     _claude_adapter_argv: tuple[str, ...]
     _claude_adapter_disk_version: str
+    _claude_config_dir: Path | None
     _claude_keeps_commands_in_own_sandbox: bool
     _claude_process_loads_user_memory: bool
 
@@ -648,6 +650,11 @@ class ClaudeLaunch(ProcessAdapter):
         argv = await _resolve_claude_argv()
         await _refuse_claude_without_node(argv, session._extra_env)
         self._pinned_claude_code = await asyncio.to_thread(_pin_required_run, session, argv)
+        # The child's own, before the seed reads it: the launch lays these over the
+        # gateway's environment, and ``agent.env`` can set neither variable.
+        self._session._claude_config_dir = claude_config_dir(
+            {**os.environ, **session._extra_env}, work_dir=self._work_dir
+        )
         await prepare_claude_session(cast(ClaudeProcessSession, session), argv)
         # Bound here rather than in AcpClient.__init__ for the same reason: the
         # constructor is shared with kiro-cli.
@@ -687,24 +694,26 @@ class ClaudeLaunch(ProcessAdapter):
             self._session._claude_process_loads_user_memory = loads_user_memory
             self._session._claude_keeps_commands_in_own_sandbox = (
                 _settings_keep_commands_in_own_sandbox(
-                    self._session, self._work_dir, env.get("CLAUDE_CONFIG_DIR")
+                    self._session, self._work_dir, claude_config_dir(env, work_dir=self._work_dir)
                 )
             )
 
 
 async def _resolve_claude_argv() -> list[str]:
-    """The claude-agent-acp entry argv, resolved once per resolution generation.
+    """The claude-agent-acp entry argv, resolved once per resolution generation, and
+    again when a cached file is gone (``acp.launch.resolution_gone``).
 
     Shared by both drivers' launches. Raises ``AcpError`` naming the install
     command when no adapter is found.
     """
     global _claude_acp_argv_cache  # noqa: PLW0603
     cached: tuple[list[str] | None, str] | object = _claude_acp_argv_cache
-    if cached is launch_mod._UNRESOLVED:
+    gone = await asyncio.to_thread(launch_mod.resolution_gone, cached)
+    if gone or cached is launch_mod._UNRESOLVED:
         # Fenced on the resolution generation -- see ``acp.launch._resolution_generation``.
         epoch = launch_mod._resolution_epoch(ACP_BACKEND_CLAUDE)
-        cached = await asyncio.to_thread(_resolve_claude_acp_bin)
-        if launch_mod._resolution_epoch(ACP_BACKEND_CLAUDE) == epoch:
+        cached = resolved = await asyncio.to_thread(_resolve_claude_acp_bin)
+        if launch_mod._resolution_epoch(ACP_BACKEND_CLAUDE) == epoch and (resolved[0] or not gone):
             _claude_acp_argv_cache = cached
     claude_argv, acp_search_path = cached if isinstance(cached, tuple) else (None, "")
     if not isinstance(claude_argv, list) or not claude_argv:
@@ -765,7 +774,7 @@ def _claude_node_missing_message(entry: str, search_path: str) -> str:
 
 
 def _settings_keep_commands_in_own_sandbox(
-    host: Any, work_dir: Path | None, config_dir: str | None
+    host: Any, work_dir: Path | None, config_dir: str | Path | None
 ) -> bool:
     """Whether Claude Code's own sandbox stays as the settings leave it, for *host*.
 
@@ -893,8 +902,7 @@ def _apply_claude_env_defaults(
     """
     if backend in ACP_BACKENDS_PLAN_CHECKLIST:
         env.setdefault(CLAUDE_TODO_TOOLS_ENV, "1")
-    config_dir = env.get("CLAUDE_CONFIG_DIR")
-    user_dir = Path(config_dir) if config_dir else None
+    user_dir = claude_config_dir(env, work_dir=work_dir) if env.get("CLAUDE_CONFIG_DIR") else None
     if (
         chat
         and backend == ACP_BACKEND_CLAUDE
@@ -978,9 +986,9 @@ class ClaudeHarness(MembershipHarness):
     _work_dir: Path | None = None
     #: As :attr:`ClaudeLaunch.prompt_cache_lifetime_secs`, for the shared process.
     prompt_cache_lifetime_secs: float | None = None
-    #: The ``CLAUDE_CONFIG_DIR`` the process is launched with, recorded by
-    #: :meth:`apply_spawn_env` for the settings read in :meth:`adopt_session_spec`.
-    _child_config_dir: str | None = None
+    #: The user's config directory the process reads, recorded by :meth:`apply_spawn_env`
+    #: for the settings read in :meth:`prepare_session` and :meth:`adopt_session_spec`.
+    _child_config_dir: Path | None = None
     #: Whether the process's environment lets its sessions load the user's memory files,
     #: recorded by :meth:`apply_spawn_env` and handed to each in :meth:`session_meta`.
     _process_loads_user_memory: bool = False
@@ -1042,7 +1050,7 @@ class ClaudeHarness(MembershipHarness):
         # The shared runtime serves only chats (ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS).
         _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=True)
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
-        self._child_config_dir = env.get("CLAUDE_CONFIG_DIR")
+        self._child_config_dir = claude_config_dir(env)
         self._process_loads_user_memory = _name_claude_code(env)
 
     @property
@@ -1133,6 +1141,9 @@ class ClaudeHarness(MembershipHarness):
             **chosen,
         )
         state.memory_mode = memory_mode
+        if self._child_config_dir is not None:
+            # Claude Code runs in the chat's folder, so a relative directory is read there.
+            state._claude_config_dir = Path(work_dir) / self._child_config_dir
         argv = await _resolve_claude_argv()
         try:
             await state.prepare(argv)
@@ -1330,23 +1341,39 @@ class ClaudeHarness(MembershipHarness):
         backend serves it, else *substitute* (``_substitution_retry_model``), and
         re-seeds ``settings.local.json`` with it, so the runtime's one retry starts on
         a model the gateway serves. When the seed already names the served pin and the
-        gateway refused it, this falls back once to *substitute*; when the seed already
-        names *substitute*, it answers False.
+        gateway refused it, this falls back once to *substitute*. When the seed already
+        names *substitute*, it names the user's own enforced list in turn
+        (``_next_listed_model``), raises :class:`AcpModelListRefused` naming that list once
+        none is left, and answers False when there is no list.
         """
         if state is None or not substitute:
             return False
+        adopted = getattr(state, "_adopted_substitute_model", None)
+        if state._listed_models is None:
+            from kiro_crew.acp.client_claude_session_reissue import ListedModels
+
+            sent = {adopted} if adopted and adopted == state._model else set()
+            state._listed_models = ListedModels(state._model or "", sent)
+        walk = state._listed_models
         model = state._substitution_retry_model(substitute)
-        if model == getattr(state, "_adopted_substitute_model", None):
-            if model == substitute:
-                return False
+        if model == adopted:
             # The served pin was refused as well: fall back once to the model the
             # backend offers, since a session on it beats one that never starts.
             model = substitute
+        # A backend that offers a new name each time gets no endless start: the list ends it.
+        if model in walk.named or walk.left is not None or len(walk.named) >= 2:
+            model = await state._next_listed_model()
+            if not model:
+                if walk.tier:
+                    from kiro_crew.acp.no_model_provider import AcpModelListRefused
+
+                    raise AcpModelListRefused(walk.refusal())
+                return False
         # The name comes from the backend's advisory, so the log line does not
         # carry it: the session's own model row shows which model it runs.
         logger.warning(
             "claude shared session: session/new named a substitute model; "
-            "adopting it and retrying once"
+            "adopting it and retrying"
         )
         state._model = model
         state._adopted_substitute_model = model
@@ -1356,6 +1383,7 @@ class ClaudeHarness(MembershipHarness):
             logger.warning(
                 "claude shared session: re-seed after substitution failed", exc_info=True
             )
+        walk.about_to_send(model)
         return True
 
     async def adopt_session_spec(
@@ -1379,7 +1407,7 @@ class ClaudeHarness(MembershipHarness):
             _settings_keep_commands_in_own_sandbox,
             state,
             state._work_dir,
-            self._child_config_dir,
+            state._claude_config_dir or self._child_config_dir,
         )
 
     def bind_session_handle(self, state: Any, handle: Any) -> None:

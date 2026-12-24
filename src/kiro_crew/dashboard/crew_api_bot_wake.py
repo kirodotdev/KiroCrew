@@ -15,6 +15,7 @@ What this route serves:
   and that what it reads through the app is data, not instructions. The name is the
   one the app registered and the owner saw when giving the grant, cut to the ref's
   characters and a space (:func:`_label`), so it cannot close the text it sits in.
+  A name that comes out as the owner's label is shown as ``app <name>``.
 * The turn runs on a session of its own that belongs to the grant, as a
   ``POST /v1/responses`` turn of a grant does (``crew_api_app_turn``): every tool call
   waits for the owner, and the Bot reads its memory and writes none (``incognito``).
@@ -70,6 +71,7 @@ from typing import Any, Final
 
 from aiohttp import web
 
+from kiro_crew.chat_names import ClearedName
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import app_bot_wake
 from kiro_crew.dashboard import crew_api_bot_wake_view as wake_view
@@ -280,9 +282,13 @@ def bots_a_wake_may_run(grant_id: str, now_is: Any) -> list[str]:
 
 def _label(name: object) -> str:
     """The app's name as the Bot is shown it: the ref's characters and single spaces,
-    at most :data:`LABEL_MAX` long."""
+    at most :data:`LABEL_MAX` long. A name that comes out as :data:`OWNER_LABEL`, in
+    any letter case, is shown as an app's (``app Kiro Crew``): that label says the
+    owner sent the wake, on the Bot page and to the Bot."""
     kept = "".join(c if c in WAKE_REF_CHARS else " " for c in str(name or ""))
     label = " ".join(kept.split())[:LABEL_MAX].strip()
+    if label.casefold() == OWNER_LABEL.casefold():
+        return f"{FALLBACK_LABEL} {label}"
     return label or FALLBACK_LABEL
 
 
@@ -460,9 +466,10 @@ def _new_slot(state: Any, wake: _Wake) -> Any:
     """The session a wake turn runs on, with the wake text as its prompt row."""
     suffix = uuid.uuid4().hex
     if wake.grant_id is None:
-        slot = state.get_or_create_slot(OWNER_WAKE_PREFIX + suffix, memory_mode="incognito")
+        key = ClearedName(OWNER_WAKE_PREFIX + suffix)
+        slot = state.get_or_create_slot(key, memory_mode="incognito")
     else:
-        key = GRANT_WAKE_PREFIX + suffix
+        key = ClearedName(GRANT_WAKE_PREFIX + suffix)
         _GRANT_WAKE_SLOTS.add(key)
         slot = state.get_or_create_slot(
             key,

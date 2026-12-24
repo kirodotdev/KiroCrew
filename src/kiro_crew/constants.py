@@ -25,6 +25,10 @@ if TYPE_CHECKING:
 # identity (PoolKey hashes env).
 KIROCREW_SPAWNED_ENV = "KIROCREW_SPAWNED"
 KIROCREW_SPAWNED_VALUE = "1"
+#: Set in an app backend's environment only when the gateway's audit route is usable for it:
+#: the app holds the owner-enable marker AND got an origin AND a per-app secret. The audit
+#: client, the spawned-tree key rule and the OS key mask all read this one name.
+KIROCREW_SEL_ROUTE_ENV = "KIROCREW_SEL_ROUTE"
 # Per-spawn incarnation of a tree Kiro Crew spawned as its own session leader --
 # an agent runtime, and an app backend -- set on the root's environment and
 # inherited by its whole tree. KIROCREW_SPAWNED says "a Kiro Crew spawned this";

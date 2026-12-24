@@ -201,6 +201,10 @@ class Features(BaseModel):
     """
     Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).
     """
+    chat_edit: bool | None = None
+    """
+    Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used. False to an app credential: only the machine owner changes a chat.
+    """
     client_tools: bool | None = None
     file_uploads: bool | None = None
     """
@@ -239,6 +243,59 @@ class ChatInstance(BaseModel):
     state: str
     """
     An open set: ok (read), unreachable, not_connected, peer_too_old. Only ok is sent yet.
+    """
+
+
+class ChatMessage(BaseModel):
+    """
+    What became of a message sent to a chat. Amendment, 2026-12-23, proposed.
+    """
+
+    chat: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
+    """
+    The chat the message was sent to.
+    """
+    id: Annotated[str, Field(pattern="^msg_[0-9a-f]{32}$")]
+    """
+    The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream.
+    """
+    object: Literal["chat.message"]
+    response_id: str | None
+    """
+    The turn the message started or joined, the id in response.created of GET /v1/crew/chats/{chat_id}/stream; null when no turn is known.
+    """
+    status: Annotated[str, Field(examples=["started", "steered", "queued", "no_turn", "accepted"])]
+    """
+    An open set; a client reads a value it does not know as accepted. started: a turn opened for the message. steered: it joined the running turn; outside a Bot's own chat, an approval that turn was waiting on is declined. In a Bot's own chat that turn is stopped when its agent does not confirm the message within 3 seconds, and the next turn takes it. queued: it waits in the chat's queue for a later turn, whether or not a turn runs now. no_turn: it is settled and no turn will ever open for it, such as /clear answered by Kiro Crew itself, a turn that failed before it started, or a chat that refused to run it. Kiro Crew's own answer is in the chat's items; the error of the other two is only in the chat's own record in the dashboard. Do not send the message again for it. accepted: it was taken, and no turn is confirmed to have opened for it; one can still open. response_id is then null: wait on the chat's stream for the turn whose crew.message_ids hold id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. The status is what was true when the gateway looked at the chat, right after its last save of the message; the chat's stream and items tell what happens later.
+    """
+
+
+class ChatMessageRequest(BaseModel):
+    """
+    The message to send. Amendment, 2026-12-23, proposed.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    text: Annotated[str, Field(min_length=1)]
+    """
+    The message, as typed in the dashboard. Not only white space.
+    """
+
+
+class ChatSummaryCrew(BaseModel):
+    """
+    Amendment, 2026-12-23, proposed: filled only for the machine owner in the answer of PATCH /v1/crew/chats/{chat_id}. No other route gives it, the chat list included.
+    """
+
+    deferred: bool
+    """
+    True while a running turn still uses the language model it started with; `llm` starts with the next turn.
+    """
+    llm: str
+    """
+    The language model the chat is set to, as its agent engine names it; an empty string when the chat follows the default.
     """
 
 
@@ -1384,6 +1441,10 @@ class Crew2(BaseModel):
     """
 
     ignored_parameters: list[str] | None = None
+    message_ids: list[str] | None = None
+    """
+    Amendment, 2026-12-23, proposed: only in GET /v1/crew/chats/{chat_id}/stream. The ids POST /v1/crew/chats/{chat_id}/messages answered for the messages this turn took, all of them, in order; empty when it took none. No other route gives it.
+    """
     omitted_tool_items: Annotated[int | None, Field(ge=0)] = None
     """
     How many tool calls and approvals the turn made that the live output leaves out, because the turn passed the most tool items one answer gives. Present only when not zero, and only in the live answer; the response is then `incomplete` with reason `tool_call_limit`, unless the turn failed, was cancelled or hit another limit first. A stored response holds no count.
@@ -1443,8 +1504,30 @@ class UpdateArtifactRequest(BaseModel):
 
     content: str | None = None
     description: str | None = None
+    expected_token: str | None = None
+    """
+    The content_token of the read this content was made from. When the content changed since, the answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the content is replaced whatever it is now.
+    """
     name: str | None = None
     tags: list[str] | None = None
+
+
+class UpdateChatRequest(BaseModel):
+    """
+    Amendment, 2026-12-23, proposed: exactly one field, the one thing to change.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    llm: str | None = None
+    """
+    The language model, an id the chat's agent engine knows. An empty string follows the default.
+    """
+    title: str | None = None
+    """
+    The chat's new name, 1 to 200 characters once the spaces around it are removed, with no control character. A longer one is refused, not cut.
+    """
 
 
 class UpdateConversationRequest(BaseModel):
@@ -1634,6 +1717,10 @@ class Artifact(BaseModel):
     """
     Returned only when reading a single artifact.
     """
+    content_token: str | None = None
+    """
+    Names the current content. Returned with a read of the current content, a create and a change of content; never for an artifact linked to a file. Send it back as expected_token.
+    """
     created_at: int
     """
     Unix seconds.
@@ -1766,9 +1853,10 @@ class ChatSummary(BaseModel):
     """
     The live slot's creation time, including for a hydrated legacy chat; null when that time is unavailable or invalid.
     """
+    crew: ChatSummaryCrew | None = None
     id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
     """
-    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.
+    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events and the machine owner's routes under /v1/crew/chats/{chat_id} accept it.
     """
     instance: str
     """
@@ -1895,6 +1983,7 @@ class Error1(BaseModel):
                 "method_not_supported",
                 "response_in_progress",
                 "chat_busy",
+                "chat_read_only",
                 "approval_already_resolved",
                 "grant_request_already_resolved",
                 "resync_required",

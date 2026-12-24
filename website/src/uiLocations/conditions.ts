@@ -113,6 +113,8 @@ export const UI_CONDITIONS = {
   mcp_launch_awaiting_approval: "an MCP server's launch waits for approval (it was listed in a config file by hand, or its command changed), so the page shows a card naming it",
   // Settings > Developer > Feature Previews: the Decisions card
   model_route_derive_on: "decisions.model_route_derive is true in config.json (it is false unless someone sets it there; the Settings page does not set it), so the Model for the turn's difficulty panel draws this switch",
+  decisions_consent_stands: "the Decisions switch on Feature Previews is on, its agreement still holds for the address the config names, and the administrator's policy does not refuse that model, so the point's panel draws its consent switch",
+  decisions_browser_outlines_on: "Send outlines of the agent's browser tab is on in the Browser steps: pick and check panel (it is on once consent stands, unless someone turned it off), so the panel draws the screenshot switch",
 } as const
 
 export type UiConditionId = keyof typeof UI_CONDITIONS

@@ -67,8 +67,8 @@ class Facts:
         return self.facts
 
 
-@pytest.fixture
-def facts(monkeypatch: pytest.MonkeyPatch) -> Facts:
+@pytest.fixture(name="facts")
+def facts_fixture(monkeypatch: pytest.MonkeyPatch) -> Facts:
     reader = Facts()
     monkeypatch.setattr(hub_mod, "computer_use_on", lambda: reader.facts.computer_use_enabled)
     monkeypatch.setattr(
@@ -79,8 +79,8 @@ def facts(monkeypatch: pytest.MonkeyPatch) -> Facts:
     return reader
 
 
-@pytest.fixture
-def hub(monkeypatch: pytest.MonkeyPatch, facts: Facts) -> hub_mod.ComputerUseLiveHub:
+@pytest.fixture(name="hub")
+def hub_fixture(monkeypatch: pytest.MonkeyPatch, facts: Facts) -> hub_mod.ComputerUseLiveHub:
     """A fresh hub as the gateway's, which never starts its thread here."""
     registry = ls.DrivingRegistry()
     fresh = hub_mod.ComputerUseLiveHub(

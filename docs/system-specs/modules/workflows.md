@@ -794,7 +794,9 @@ fenced ` ```json ` block, and JSON wrapped in prose. Prose recovery delegates to
 the shared `llm_helpers._extract_json_of_type` scanner (stdlib `raw_decode` over
 successive `{` / `[` offsets), so a stray brace or bracket in the prose does not
 corrupt recovery, and a prose-wrapped array still yields the outer array, not an
-inner object. When the text up to the first later fence is not JSON, a fenced
+inner object. A reply that ends inside its JSON value (cut at the output limit)
+is a parse failure, never its first complete nested element.
+When the text up to the first later fence is not JSON, a fenced
 reply whose fence body opens with one JSON value followed only by the closing
 fence parses to that value, so a string field holding its own code block is not
 cut. `coerce_and_validate` derives a prefer predicate from the schema's
@@ -1998,7 +2000,8 @@ caller class:
   (`require_owner_dashboard_request`, 403 `owner_only`). An `X-Internal-Secret`
   loopback caller (the chat `workflow_*` MCP tools) keeps the controls that already
   govern it. `POST /api/spawn` and `POST /api/crons` gate the dashboard-user class
-  the same way.
+  the same way. `POST /api/workflows/author` does too, before it reads the body:
+  authoring is a model turn whose prompt carries the owner's saved workflow sources.
 - **A start the model asks for** (an `X-Internal-Secret` caller on the four launch
   routes: the `workflow_run` and `workflow_rerun_subtree` tools) is held to the
   sub-agent spawn ladder while the gateway's approval mode

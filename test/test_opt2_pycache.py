@@ -8,7 +8,9 @@ package gets no cache, and the servers keep their plain launch.
 
 from __future__ import annotations
 
+import functools
 import json
+import multiprocessing
 import os
 import py_compile
 import subprocess
@@ -398,8 +400,16 @@ def test_the_compile_script_end_to_end(tmp_path, monkeypatch, capsys):
     (root / "linked.py").symlink_to(tmp_path / "outside.py")
     prefix = tmp_path / "prefix"
     monkeypatch.setattr(sys, "pycache_prefix", str(prefix))
-    # As the fill hands it over: in the env, which spawn-started workers (macOS) read.
+    # As the fill hands it over: in the env, which spawn-started workers read.
     monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(prefix))
+    # The fill is a process of its own; here ``main`` runs in the test worker, where
+    # Linux's default from Python 3.14 (``forkserver``) would keep a server process and
+    # its temp directory until the worker exits.
+    pool = functools.partial(
+        opt2_fill.concurrent.futures.ProcessPoolExecutor,
+        mp_context=multiprocessing.get_context("spawn"),
+    )
+    monkeypatch.setattr(opt2_fill.concurrent.futures, "ProcessPoolExecutor", pool)
     monkeypatch.setattr(opt2_fill.sysconfig, "get_path", lambda name: None)  # no stdlib
     monkeypatch.setattr(opt2_fill.os, "nice", lambda inc: 0)  # leave the test's priority
     assert opt2_fill.main([str(root)]) == 0

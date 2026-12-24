@@ -900,6 +900,7 @@ class TestScrub:
         sees, the same credential-bearing question reaches the provider. So the
         green of the test above is load-bearing on the criteria line, not incidental
         to the prompt or options -- which are clean here."""
+        from kiro_crew.decisions import scan_text as scan_text_mod
         from kiro_crew.decisions import types as types_mod
 
         real_question_texts = types_mod.question_texts
@@ -911,8 +912,8 @@ class TestScrub:
                 return [t for t in texts if t not in dropped]
             return texts
 
-        # ``gate`` imports ``question_texts`` by name, so patch where it is bound.
-        monkeypatch.setattr(gate_mod, "question_texts", _without_criteria)
+        # ``scan_text`` imports ``question_texts`` by name, so patch where it is bound.
+        monkeypatch.setattr(scan_text_mod, "question_texts", _without_criteria)
         oracle = install_impl(_RecordingOracle(value="fine"))
         questions = [
             Choice(

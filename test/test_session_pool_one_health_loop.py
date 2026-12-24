@@ -161,22 +161,61 @@ async def test_starts_whose_fills_overlap_leave_one_health_loop():
 
 
 @pytest.mark.asyncio
-async def test_blocking_start_after_close_starts_one_health_loop():
-    mgr, _ = _manager()
+async def test_blocking_start_after_close_starts_no_health_loop():
+    """``close_all`` is the final drain: a blocking start after it fills nothing."""
+    mgr, factory = _manager()
     try:
         await mgr.start_pool(blocking=False)
         await _settle(mgr)
         boot_loop = mgr._pool_health_task
         await _close(mgr)
         assert boot_loop.done()
+        made_before = factory.call_count
 
         mgr._pool_started = False
         await mgr.start_pool()
         await _settle(mgr)
 
-        assert _health_loops(mgr) == [mgr._pool_health_task]
-        assert mgr._pool_health_task is not boot_loop
+        assert _health_loops(mgr) == []
+        assert mgr._pool_health_task is boot_loop
+        assert factory.call_count == made_before
     finally:
+        await _close(mgr)
+
+
+@pytest.mark.asyncio
+async def test_blocking_start_that_overlaps_close_starts_no_fill_or_health_loop():
+    """The close lands while a blocking start awaits its background session.
+
+    The blocking start runs in its caller's task, which ``close_all`` does not
+    cancel, so the start must see the close itself once its awaits return.
+    """
+    mgr, factory = _manager()
+    mgr._bg_backend_supports_runtime = MagicMock(return_value=False)
+    entered = asyncio.Event()
+    go = asyncio.Event()
+
+    async def held_background() -> None:
+        entered.set()
+        await go.wait()
+
+    mgr._ensure_background = AsyncMock(side_effect=held_background)
+    starting = asyncio.create_task(mgr.start_pool())
+    try:
+        await async_wait_until(
+            entered.is_set, describe=lambda: "the start never reached its background session"
+        )
+        await _close(mgr)
+        go.set()
+        await asyncio.wait_for(starting, timeout=FALLBACK_TIMEOUT_SECS)
+
+        assert mgr._background_tasks == set()
+        assert mgr._pool_health_task is None
+        assert factory.call_count == 0
+        assert mgr._warm_pool.qsize() == 0
+    finally:
+        go.set()
+        await asyncio.gather(starting, return_exceptions=True)
         await _close(mgr)
 
 

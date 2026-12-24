@@ -8,6 +8,7 @@ bearing rather than tidy.
 
 from __future__ import annotations
 
+import re
 import tarfile
 from pathlib import Path
 
@@ -107,7 +108,7 @@ class TestAnUnsoundIncomingDatabaseIsRefusedBeforeMutation:
         assert (home / "memory.db").is_file()
 
     def test_a_database_that_opens_but_fails_integrity_is_refused(self, home, tmp_path, capsys):
-        """The distinct branch: page-level damage behind an intact header.
+        """The distinct branch: damaged content behind an intact header.
 
         SQLite opens this file happily, so nothing short of `PRAGMA integrity_check`
         catches it. Asserting only "refused somehow" would pass on the unopenable path
@@ -125,11 +126,10 @@ class TestAnUnsoundIncomingDatabaseIsRefusedBeforeMutation:
         conn.commit()
         conn.close()
         raw = bytearray(big.read_bytes())
-        assert len(raw) > 8192, "need several pages for page-level damage"
-        # Leave page 1 (header + schema) intact and zero page 2, which is measured to
-        # open cleanly and fail integrity_check with a btreeInitPage error.
-        for off in range(4096, 8192):
-            raw[off] = 0x00
+        # Change one byte of the last index entry, so a row and its index entry differ.
+        # Every SQLite reports that as a row of `integrity_check`; a zeroed page is a
+        # row on some versions and an error on others (3.37 to 3.45 measured).
+        raw[raw.rindex(b"x" * 200)] = ord("y")
         candidate = tmp_path / "candidate.db"
         candidate.write_bytes(bytes(raw))
         c = snap.sqlite3.connect(str(candidate))
@@ -314,5 +314,5 @@ class TestEveryDeclaredDatabaseIsCovered:
 
         src = inspect.getsource(snap.restore_main)
         pre = src.index("_refuse_corrupt_source_databases(")
-        assert pre < src.index("_do_replace(snap, mc, components")
+        assert pre < re.search(r"_do_replace\(\s*snap,\s*mc,\s*components", src).start()
         assert pre < src.index("_do_merge(snap, mc, components")

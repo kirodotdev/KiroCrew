@@ -50,7 +50,7 @@ like `GET /api/file-diff`), and is labelled in `dashboard/route_access.py`:
 | `GET /api/file-diff/summary?path=<abs>&base=<base>&slot=<slot?>&view=<view?>&change=<id?>` | `file_diff.summary.compute` | unstable | `FileDiffSummary` |
 | `GET /api/file-diff/hunks?diff_id=&start=<0-based>&count=<1..200>` | `file_diff.hunks.read` | unstable | `FileDiffHunksPage` |
 | `GET /api/file-diff/lines?diff_id=&side=old\|new&start=<1-based>&count=<1..2000>&offset=<byte?>` | `file_diff.lines.read` | unstable | `FileDiffLinesPage` |
-| `GET /api/file-diff/blob?diff_id=&side=old\|new` | `file_diff.blob.read` | unstable | the raw side of a `media` diff, HTTP Range supported |
+| `GET /api/file-diff/blob?diff_id=&side=old\|new` | `file_diff.blob.read` | unstable | the raw side of a `media` diff, HTTP Range supported, sent from one no-follow open (`safe_open.open_read`), never reopened by name |
 
 - `path` is absolute and normalized as sent, never resolved by the route: a link is
   refused by the checked no-follow open (`_open_checked_file`), not followed. A

@@ -123,6 +123,7 @@ components:
       - method_not_supported
       - response_in_progress
       - chat_busy
+      - chat_read_only
       - approval_already_resolved
       - grant_request_already_resolved
       - resync_required
@@ -945,6 +946,13 @@ components:
                 engine ended the turn, in its own word: end_turn, max_tokens, max_turn_requests, refusal or
                 cancelled (open set). Null while the turn runs, and when the engine gave no reason, as when the
                 gateway ended the turn itself.'
+            message_ids:
+              type: array
+              items:
+                type: string
+              description: 'Amendment, 2026-12-23, proposed: only in GET /v1/crew/chats/{chat_id}/stream. The ids
+                POST /v1/crew/chats/{chat_id}/messages answered for the messages this turn took, all of them, in
+                order; empty when it took none. No other route gives it.'
       description: 'Retention: stored responses (with the stream events used to resume), the event index, resolved
         approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days`
         in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the
@@ -1254,6 +1262,10 @@ components:
               description: Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared
                 Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose
                 create is 403 owner_only (amendment, 2026-12-23, proposed).
+            chat_edit:
+              type: boolean
+              description: 'Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used.
+                False to an app credential: only the machine owner changes a chat.'
         agents:
           type: object
           additionalProperties:
@@ -1949,8 +1961,9 @@ components:
           type: string
           pattern: ^chat_[0-9a-f]{32}$
           description: Opaque and the same for every caller and every grant, across restarts. It does not reverse
-            to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream
-            and the `chat` parameter of GET /v1/crew/events accept it.
+            to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream,
+            the `chat` parameter of GET /v1/crew/events and the machine owner's routes under
+            /v1/crew/chats/{chat_id} accept it.
         object:
           const: chat
         instance:
@@ -2011,6 +2024,98 @@ components:
           - agent
           - null
           description: Who wrote the newest message of the chat's conversation; null before either did.
+        crew:
+          $ref: '#/components/schemas/ChatSummaryCrew'
+    ChatSummaryCrew:
+      type: object
+      required:
+      - llm
+      - deferred
+      description: 'Amendment, 2026-12-23, proposed: filled only for the machine owner in the answer of PATCH
+        /v1/crew/chats/{chat_id}. No other route gives it, the chat list included.'
+      properties:
+        llm:
+          type: string
+          description: The language model the chat is set to, as its agent engine names it; an empty string when the
+            chat follows the default.
+        deferred:
+          type: boolean
+          description: True while a running turn still uses the language model it started with; `llm` starts with the
+            next turn.
+    UpdateChatRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      maxProperties: 1
+      description: 'Amendment, 2026-12-23, proposed: exactly one field, the one thing to change.'
+      properties:
+        title:
+          type: string
+          description: The chat's new name, 1 to 200 characters once the spaces around it are removed, with no
+            control character. A longer one is refused, not cut.
+        llm:
+          type: string
+          description: The language model, an id the chat's agent engine knows. An empty string follows the default.
+    ChatMessageRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - text
+      description: The message to send. Amendment, 2026-12-23, proposed.
+      properties:
+        text:
+          type: string
+          minLength: 1
+          description: The message, as typed in the dashboard. Not only white space.
+    ChatMessage:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - object
+      - chat
+      - status
+      - response_id
+      description: What became of a message sent to a chat. Amendment, 2026-12-23, proposed.
+      properties:
+        id:
+          type: string
+          pattern: ^msg_[0-9a-f]{32}$
+          description: The message's id, the same for every retry with one Idempotency-Key. The turn that takes a
+            queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream.
+        object:
+          const: chat.message
+        chat:
+          type: string
+          pattern: ^chat_[0-9a-f]{32}$
+          description: The chat the message was sent to.
+        status:
+          type: string
+          description: 'An open set; a client reads a value it does not know as accepted. started: a turn opened
+            for the message. steered: it joined the running turn; outside a Bot''s own chat, an approval that turn
+            was waiting on is declined. In a Bot''s own chat that turn is stopped when its agent does not confirm
+            the message within 3 seconds, and the next turn takes it. queued: it waits in the chat''s queue for a
+            later turn, whether or not a turn runs now. no_turn: it is settled and no turn will ever open for it,
+            such as /clear answered by Kiro Crew itself, a turn that failed before it started, or a chat that
+            refused to run it. Kiro Crew''s own answer is in the chat''s items; the error of the other two is only
+            in the chat''s own record in the dashboard. Do not send the message again for it. accepted: it was
+            taken, and no turn is confirmed to have opened for it; one can still open. response_id is then null: wait
+            on the chat''s stream for the turn whose crew.message_ids hold id, or read the chat''s items once that
+            turn has ended. Do not send the message again as a new one, or the chat gets it twice. The status is what was true when the
+            gateway looked at the chat, right after its last save of the message; the chat''s stream and items
+            tell what happens later.'
+          examples:
+          - started
+          - steered
+          - queued
+          - no_turn
+          - accepted
+        response_id:
+          type:
+          - string
+          - 'null'
+          description: The turn the message started or joined, the id in response.created of GET
+            /v1/crew/chats/{chat_id}/stream; null when no turn is known.
     ChatInstance:
       type: object
       required:
@@ -2208,6 +2313,10 @@ components:
         content:
           type: string
           description: Returned only when reading a single artifact.
+        content_token:
+          type: string
+          description: Names the current content. Returned with a read of the current content, a create and a change of content; never
+            for an artifact linked to a file. Send it back as expected_token.
         created_at:
           $ref: '#/components/schemas/Timestamp'
         updated_at:
@@ -2255,6 +2364,11 @@ components:
           type: array
           items:
             type: string
+        expected_token:
+          type: string
+          description: The content_token of the read this content was made from. When the content changed since, the
+            answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the
+            content is replaced whatever it is now.
       description: Changing content creates a new version.
     ArtifactVersion:
       type: object

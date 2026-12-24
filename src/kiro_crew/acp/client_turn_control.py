@@ -587,7 +587,9 @@ async def stream_command(
         yield event
 
 
-async def cancel_session(self: AcpClient, grace_secs: float = 0.0) -> None:
+async def cancel_session(
+    self: AcpClient, grace_secs: float = 0.0, *, recovery: bool = False
+) -> None:
     """Cancel the current in-flight operation via ACP session/cancel.
 
     Per ACP spec, session/cancel is a JSON-RPC notification (no id).
@@ -600,6 +602,9 @@ async def cancel_session(self: AcpClient, grace_secs: float = 0.0) -> None:
     per-cancel grace to ``max(floor, grace_secs)`` so a configured budget
     above the 10s floor genuinely extends the window instead of the loop
     bailing early and forcing a session-losing hard kill.
+
+    ``recovery`` marks a cancel no person asked for (the turn failed): the Agents and
+    Workflows in the background then go on.
     """
     # A cancelled turn's approved mediated-secret calls must not run later on
     # their delivered grants: revoke them first, whatever happens to the cancel.
@@ -610,7 +615,8 @@ async def cancel_session(self: AcpClient, grace_secs: float = 0.0) -> None:
     self._cancelled = True
     self._cancel_ts = time.monotonic()
     self._cancel_grace_secs = max(_CANCEL_GRACE_SECS, grace_secs)
-    workflow_steer.note_stop(self)
+    if not recovery:
+        workflow_steer.note_stop(self)
     logger.debug(
         "cancel_session: sending session/cancel notification (sid=%s, turn_done=%s, proc_alive=%s)",
         self._session_id,
@@ -658,6 +664,8 @@ async def cancel_session(self: AcpClient, grace_secs: float = 0.0) -> None:
     # The same holds for an MCP elicitation still waiting on a person: the
     # engine keeps its tool call open until the ask is answered.
     await self.cancel_pending_elicitations()
+    if not recovery:
+        await workflow_steer.stop_children(self)
     open_requests = list(self._permission_options)
     self._permission_options.clear()
     if not open_requests:

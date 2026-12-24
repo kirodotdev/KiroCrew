@@ -179,6 +179,39 @@ describe('useWebSocket GitLab allowlist invalidation', () => {
     expect(configInvalidations()).toBe(2)
   })
 
+  // A `decisions` frame sent while the socket was down reached nobody. The first frame of
+  // every connection carries the generation (`ws.py`, `slots_frame.py`), and it is taken as
+  // unknown, so an open Decisions card reads both answers again whatever its number is.
+  it('shows a Decisions consent another window changed while the socket was down', async () => {
+    vi.useFakeTimers()
+    let enabled = false
+    const consent = vi.fn(async () => ({ enabled }))
+    const provider = vi.fn(async () => ({ active: 'jev' }))
+    renderHook(() => useWebSocket(), { wrapper })
+    const seen: unknown[] = []
+    const stop = [
+      new QueryObserver(qc, { queryKey: ['decisionsConsent'], queryFn: consent, staleTime: Infinity }).subscribe(r => { seen.push(r.data) }),
+      new QueryObserver(qc, { queryKey: ['decisionsProvider'], queryFn: provider, staleTime: Infinity }).subscribe(() => {}),
+    ]
+    const ws1 = WS_INSTANCES[0]
+    act(() => { ws1.simulateOpen() })
+    act(() => { ws1.simulateMessage({ type: 'slots', data: [], governanceGeneration: 7 }) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(seen.at(-1)).toEqual({ enabled: false })
+    const reads = [consent.mock.calls.length, provider.mock.calls.length]
+
+    act(() => { ws1.onclose?.(new CloseEvent('close')) })
+    enabled = true
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    const ws2 = WS_INSTANCES[1]
+    act(() => { ws2.simulateOpen() })
+    act(() => { ws2.simulateMessage({ type: 'slots', data: [], governanceGeneration: 7 }) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(seen.at(-1)).toEqual({ enabled: true })
+    expect([consent.mock.calls.length, provider.mock.calls.length]).toEqual(reads.map(n => n + 1))
+    stop.forEach(end => end())
+  })
+
   // Both generation arms, and the folder seed plus its generation, can ask for
   // the same key on one frame. Each invalidate cancels the refetch the previous
   // one started and sends another GET, so the frame must invalidate each key once.

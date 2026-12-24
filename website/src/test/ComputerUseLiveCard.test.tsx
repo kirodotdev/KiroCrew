@@ -226,7 +226,7 @@ describe('the card\'s faces', () => {
     expect(screen.getByTestId('cu-live-time')).toHaveTextContent(`Last live picture ${fmtTimeNumeric(at(30))}`)
   })
 
-  it('waiting for another chat\'s window: the frame stays, the badge goes, and the line says so', async () => {
+  it('waiting for another window: the frame stays, the badge goes, and the line says so', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(at(0))
     await show()
     now.mockReturnValue(at(30))
@@ -238,7 +238,7 @@ describe('the card\'s faces', () => {
     expect(state()).toBe('paused')
     expect(screen.queryByTestId('cu-live-badge')).toBeNull()
     expect(inlineCanvas().className).not.toContain('hidden')
-    expect(screen.getByTestId('cu-live-status')).toHaveTextContent(/^Paused: waiting for another chat's window$/)
+    expect(screen.getByTestId('cu-live-status')).toHaveTextContent(/^Live view paused: another window is busy\. Resumes by itself\.$/)
     expect(screen.getByTestId('cu-live-time')).toHaveTextContent(`Last live picture ${fmtTimeNumeric(at(30))}`)
     // Its own next tick returned: live again on the same stream.
     await act(async () => {
@@ -386,8 +386,8 @@ describe('the card\'s faces', () => {
       computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: '', state: 'ended', reason: 'busy' })
     })
     expect(state()).toBe('paused')
-    expect(screen.getByTestId('cu-live-empty')).toHaveTextContent("Starts when another chat's live view ends.")
-    expect(screen.getAllByText("Starts when another chat's live view ends.")).toHaveLength(1)
+    expect(screen.getByTestId('cu-live-empty')).toHaveTextContent("Live view starts when another one ends.")
+    expect(screen.getAllByText("Live view starts when another one ends.")).toHaveLength(1)
     expect(screen.queryByText(/No picture yet/)).toBeNull()
     // The line stands alone: no tip about password windows beside it.
     expect(within(screen.getByTestId('cu-live-empty')).queryByRole('button', { name: 'More information' })).toBeNull()
@@ -396,7 +396,7 @@ describe('the card\'s faces', () => {
     fireEvent.click(screen.getByTestId('cu-live-expand'))
     await settle()
     const sheet = screen.getByTestId('cu-live-sheet')
-    expect(sheet).toHaveTextContent("Starts when another chat's live view ends.")
+    expect(sheet).toHaveTextContent("Live view starts when another one ends.")
     expect(sheet).not.toHaveTextContent(/No picture yet/)
     expect(screen.queryByTestId('cu-live-status')).toBeNull()
   })
@@ -409,7 +409,7 @@ describe('the card\'s faces', () => {
     })
     await settle()
     expect(screen.getByTestId('cu-live-relayed')).toBeInTheDocument()
-    expect(screen.getByTestId('cu-live-status')).toHaveTextContent("Starts when another chat's live view ends.")
+    expect(screen.getByTestId('cu-live-status')).toHaveTextContent("Live view starts when another one ends.")
     expect(screen.queryByTestId('cu-live-empty')).toBeNull()
   })
 })
@@ -1019,6 +1019,44 @@ describe('a chat pane mounts the card for the session it shows', () => {
   it('a list with no session named draws no card, as the embedded chat does', () => {
     renderWithProviders(<ChatMessageList messages={[user, tool('b', 'computer_click')]} running />)
     expect(screen.queryByTestId('computer-use-live-card')).toBeNull()
+  })
+})
+
+describe('a message sent into the running turn', () => {
+  const row = (role: string, content: string, meta: Record<string, unknown> = {}) => ({ role, content, cls: '', meta })
+  const call = (id: string, name: string) => row('tool', `🔧 ${name}`, { tool_call_id: id, tool_name: name })
+  const work = [row('user', 'Fill in the sheet'), call('a', 'computer_get_state')]
+  const steer = row('user', 'In euros, please', { steer: true })
+  const list = (messages: ReturnType<typeof row>[], running = true) => <ChatMessageList messages={messages} running={running} liveSessionKey={KEY} />
+
+  it('leaves its card live, with no second card until the agent\'s next call', async () => {
+    const view = await show(list(work))
+    await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
+    await settle()
+    const first = screen.getByTestId('computer-use-live-card')
+    const watched = visibility.mock.calls.length
+    for (const below of [[steer], [steer, call('b', 'shell')]]) {
+      view.rerender(list([...work, ...below]))
+      await settle()
+      expect(screen.getAllByTestId('computer-use-live-card')).toEqual([first])
+      expect(state()).toBe('live')
+    }
+    // The stream never stopped: the card posted nothing.
+    expect(visibility.mock.calls).toHaveLength(watched)
+    view.rerender(list([...work, steer, call('c', 'computer_click')]))
+    await settle()
+    const [above, below] = screen.getAllByTestId('computer-use-live-card')
+    expect(above).toBe(first)
+    expect(above.dataset.state).toBe('ended')
+    expect(below.dataset.state).not.toBe('ended')
+  })
+
+  it('ends the card with the work', async () => {
+    const view = await show(list([...work, steer]))
+    await act(async () => { pushRelayFrame() })
+    view.rerender(list([...work, steer, row('assistant', 'Done, in euros.')], false))
+    await settle()
+    expect(state()).toBe('ended')
   })
 })
 

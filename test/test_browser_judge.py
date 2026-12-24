@@ -35,7 +35,7 @@ from test_browser_reflex import Game, Provider, _ctx
 from conftest import requires_symlinks
 from kiro_crew.browser_harness import decide as decide_mod
 from kiro_crew.browser_harness import judge, ops
-from kiro_crew.decisions import gate
+from kiro_crew.decisions import consent, gate
 from kiro_crew.decisions.types import Answer, Choice, Noul
 from kiro_crew.testing.synthetic_credentials import github_classic
 
@@ -313,6 +313,19 @@ def test_a_credential_past_the_text_cut_refuses_the_judge(seam, notes, tmp_path)
     assert _judge_calls(seam.provider) == []
 
 
+def test_the_text_cut_leaves_no_piece_of_a_run_escaped_too_deep_to_read(seam, notes, tmp_path):
+    seam.provider = Provider(answers())
+    game = Site()
+    # The cut would end inside the run, on the few escapes that read as the key's start.
+    deep = "\\" + "u005c" * 40 + "n" + "AIza" + "a1B2c3D4e5" * 3
+    lead = "word " * (judge.PAGE_TEXT_CAP // 5)
+    game.words = lead[: judge.PAGE_TEXT_CAP - len(deep) + 9] + " " + deep + " end"
+    _run(GOAL, _ctx(game, tmp_path)[0])
+    (call,) = _judge_calls(seam.provider)
+    assert "word" in call["state"]["text"]
+    assert "u005c" not in call["state"]["text"] and "AIza" not in call["state"]["text"]
+
+
 def test_a_key_the_step_cut_would_halve_is_not_sent_to_the_judge(seam, notes, tmp_path):
     seam.provider = Provider(answers())
     # A step label a plain 160-character cut would end inside a key.
@@ -406,7 +419,7 @@ def test_a_judge_that_raises_leaves_the_loop_result_as_it_is(seam, notes, tmp_pa
 
 
 def test_an_incognito_chat_gets_the_verdict_and_reads_but_keeps_no_note(seam, notes, tmp_path):
-    seam.write(memory_text=True)
+    seam.write(**{consent.STATE_KEY_MEMORY_TEXT: True})
     judge.remember("game.example", ["kept earlier"])
     CHAT.value = "incognito"
     seam.provider = Provider(answers(done_after=3))
@@ -418,7 +431,7 @@ def test_an_incognito_chat_gets_the_verdict_and_reads_but_keeps_no_note(seam, no
 
 
 def test_a_temporary_chat_neither_reads_nor_keeps_notes(seam, notes, tmp_path):
-    seam.write(memory_text=True)
+    seam.write(**{consent.STATE_KEY_MEMORY_TEXT: True})
     judge.remember("game.example", ["kept earlier"])
     CHAT.value = "temporary"
     seam.provider = Provider(answers(done_after=3))
@@ -494,7 +507,7 @@ def test_an_unreadable_store_reads_as_temporary(monkeypatch):
 def test_a_chat_bound_to_another_store_neither_reads_nor_overwrites_its_notes(
     seam, notes, tmp_path
 ):
-    seam.write(memory_text=True)
+    seam.write(**{consent.STATE_KEY_MEMORY_TEXT: True})
     judge.remember("game.example", ["kept by the global store"])
     CHAT.store = "crew-a"
     seam.provider = Provider(answers(done_after=3))
@@ -511,7 +524,7 @@ def test_a_chat_bound_to_another_store_neither_reads_nor_overwrites_its_notes(
 
 
 def test_the_next_loop_and_a_navigate_on_the_site_see_the_notes(seam, notes, tmp_path):
-    seam.write(memory_text=True)
+    seam.write(**{consent.STATE_KEY_MEMORY_TEXT: True})
     judge.remember("game.example", ['Click button "Pay now" was refused (gone)'])
     seam.provider = Provider(answers(lesson=0.02))
     _run(GOAL, _ctx(Site(), tmp_path)[0])
@@ -535,7 +548,7 @@ class Hops(Site):
 
 
 def test_a_step_from_one_site_is_never_kept_for_another(seam, notes, tmp_path):
-    seam.write(memory_text=True)
+    seam.write(**{consent.STATE_KEY_MEMORY_TEXT: True})
     judge.remember("game.example", ["kept for the game"])
     seam.provider = Provider(answers(done_after=3, lesson=0.95))
     result = _run(GOAL, _ctx(Hops(), tmp_path)[0])
@@ -554,7 +567,7 @@ def test_a_step_from_one_site_is_never_kept_for_another(seam, notes, tmp_path):
 
 
 def test_another_site_sees_no_notes(seam, notes, tmp_path):
-    seam.write(memory_text=True)
+    seam.write(**{consent.STATE_KEY_MEMORY_TEXT: True})
     judge.remember("other.example", ["Press ArrowLeft ran"])
     seam.provider = Provider(answers(lesson=0.02))
     _run(GOAL, _ctx(Site(), tmp_path)[0])
@@ -577,7 +590,7 @@ def test_a_request_with_notes_is_refused_when_the_scope_goes_between_check_and_s
     seam, notes, tmp_path, monkeypatch
 ):
     judge.remember("game.example", ["kept earlier"])
-    seam.write(memory_text=False)
+    seam.write(**{consent.STATE_KEY_MEMORY_TEXT: False})
     # The browser's own check says yes; the keystone the gate reads says no.
     monkeypatch.setattr(decide_mod, "notes_may_leave", lambda: True)
     seam.provider = Provider(answers(done_after=3))

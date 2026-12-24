@@ -252,6 +252,19 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/crew-api/turn-result",
         _deferred("crew_api_turn_result", "api_crew_api_turn_result"),
     )
+    # The desktop agent's session tools' gateway legs: strict internal, a desktop agent
+    # chat's attested session only (handlers/desktop_agent_sessions_routes.py).
+    _sessions = "desktop_agent_sessions_routes"
+    app.router.add_get(
+        "/api/desktop-agent-sessions/overview",
+        _deferred(_sessions, "api_desktop_agent_sessions_overview"),
+    )
+    app.router.add_get(
+        "/api/desktop-agent-sessions/find", _deferred(_sessions, "api_desktop_agent_sessions_find")
+    )
+    app.router.add_post(
+        "/api/desktop-agent-sessions/open", _deferred(_sessions, "api_desktop_agent_open_in_app")
+    )
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
     # caller, so it stays on cookie auth — the same split the agent-panel surface

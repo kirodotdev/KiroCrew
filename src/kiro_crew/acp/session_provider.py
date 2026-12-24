@@ -517,6 +517,7 @@ class AcpSessionProvider(LLMProvider):
     kas_telemetry_notice = _handle_str("kas_telemetry_notice")
     kas_withheld_credentials_notice = _handle_str("kas_withheld_credentials_notice")
     shell_refused_notice = _handle_str("shell_refused_notice")
+    model_pin_scoped_out = _handle_str("model_pin_scoped_out")
     kas_notice_names_refusal = property(
         lambda self: getattr(self._handle, "kas_notice_names_refusal", False) is True
     )
@@ -756,7 +757,7 @@ class AcpSessionProvider(LLMProvider):
                 try:
                     if self._handle.is_turn_active:
                         try:
-                            await asyncio.wait_for(self._handle.cancel(), timeout=5.0)
+                            await asyncio.wait_for(self._handle.cancel(recovery=True), timeout=5.0)
                         except Exception:
                             logger.debug(
                                 "AcpSessionProvider.shutdown: session cancel failed", exc_info=True

@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk import CONTEXT_EVENT_COMPACTION
@@ -30,7 +30,14 @@ from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
     TurnUsage,
 )
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    EVENT_ELICITATION_REQUEST,
     EVENT_SUBAGENT_ACTIVITY,
+    EVENT_THINKING_CHUNK,
+    EVENT_TODO_UPDATE,
+    EVENT_TOOL_CALL_FACTS,
+    EVENT_TOOL_CALL_UPDATE,
+    PROMPT_ANSWER_EVENTS,
+    STOP_REASON_CANCELLED,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TIMEOUT,
     STOP_RECOVERY_MAX_RETRIES,
@@ -61,6 +68,8 @@ from kiro_crew.llm_helpers_parts.model_fallback import (
     advance_fallback_candidate,
     probe_fallback_restore,
     reactive_model_candidate,
+    refused_model_notice,
+    swap_refused_model,
 )
 from kiro_crew.llm_helpers_parts.tool_approval import ToolApprovalPolicy, _resolve_permission
 from kiro_crew.llm_helpers_parts.turn_results import parse_llm_json
@@ -76,6 +85,7 @@ from kiro_crew.sel import sel as _sel
 
 if TYPE_CHECKING:
     from kiro_crew.hooks import HookManager
+    from kiro_crew.messaging.switch_notice import SwitchNotice
 
 logger = logging.getLogger("kiro_crew.llm_helpers")
 
@@ -88,8 +98,14 @@ logger = logging.getLogger("kiro_crew.llm_helpers")
 _UNFINISHED_TURN_STOP_REASONS = frozenset({STOP_REASON_TIMEOUT, STOP_REASON_STALE_RECOVER})
 
 
-def unfinished_turn_error(event: LLMEvent, partial_output: str) -> AcpTimeoutError | None:
+def unfinished_turn_error(
+    event: LLMEvent, partial_output: str, *, limits_fail: bool = False
+) -> AcpTimeoutError | None:
     """The prompt-timeout error for a turn the backend never finished, else ``None``.
+
+    With *limits_fail*, a turn cut at its token or request cap
+    (``LIMIT_STOP_REASONS``) is unfinished too: for a caller that needs the whole
+    reply (JSON, a spec). Without it such a turn's text is returned as it is.
 
     Raised, not returned as an answer, so the caller's failure path runs: the text
     collected so far is not a result. It is the same error the per-process
@@ -99,13 +115,17 @@ def unfinished_turn_error(event: LLMEvent, partial_output: str) -> AcpTimeoutErr
     ``EVENT_COMPLETE`` asks this function rather than listing the unfinished
     stop reasons itself.
     """
+    # Function-local: a module-level name here would join the facade's served surface.
+    from kiro_crew.agent_sdk.drivers.acp_vocab import LIMIT_STOP_REASONS
+
     stop_reason = str(getattr(event, "stop_reason", "") or "")
-    if stop_reason not in _UNFINISHED_TURN_STOP_REASONS:
+    if stop_reason in _UNFINISHED_TURN_STOP_REASONS:
+        message = f"ACP prompt timed out: the backend did not finish the turn ({stop_reason})"
+    elif limits_fail and stop_reason in LIMIT_STOP_REASONS:
+        message = f"The turn was cut at a limit before it finished ({stop_reason})"
+    else:
         return None
-    error = AcpTimeoutError(
-        partial_output,
-        message=f"ACP prompt timed out: the backend did not finish the turn ({stop_reason})",
-    )
+    error = AcpTimeoutError(partial_output, message=message)
     error.transient = False
     return error
 
@@ -168,19 +188,110 @@ def _join_continued(before: str, after: str) -> str:
     return f"{before}\n\n{after}" if before and after else before + after
 
 
-async def _discard_failed_prompt(provider: LLMProvider, who: str = "stream_and_collect") -> None:
+async def _discard_failed_prompt(provider: LLMProvider, who: str = "stream_and_collect") -> bool:
     """Drop a prompt that failed before any output from the backend's history before
     it is re-sent, as the dashboard's retry does, so the model does not read every
-    attempt as another request. Fail-soft: the re-send goes out either way. *who*
-    names the retrying turn in the log line.
+    attempt as another request. Never raises; False when the backend still holds the
+    prompt. *who* names the retrying turn in the log line.
     """
     try:
         discarded = await provider.discard_unanswered_prompt() is True
     except Exception:
         logger.info("%s: could not drop the failed prompt", who, exc_info=True)
-        return
+        return False
     if discarded:
         logger.info("%s: dropped the failed prompt before re-sending it", who)
+    return True
+
+
+#: Events after which a turn is never sent again: the ones that answer its prompt, which is
+#: also when the session forgets the row a rewind needs, and the ones that showed the chat
+#: something, asked it something or came from a tool.
+_TURN_ACTED_KINDS = PROMPT_ANSWER_EVENTS | {
+    EVENT_ELICITATION_REQUEST,
+    EVENT_PERMISSION_REQUEST,
+    EVENT_STEER_CONSUMED,
+    EVENT_THINKING_CHUNK,
+    EVENT_TODO_UPDATE,
+    EVENT_TOOL_CALL_FACTS,
+    EVENT_TOOL_CALL_UPDATE,
+    EVENT_TOOL_RESULT,
+}
+
+
+async def retry_refused_model(
+    open_turn: Callable[[str], AsyncIterator[Any]],
+    provider: Any,
+    message: str,
+    *,
+    session_key: str,
+    switched: SwitchNotice,
+    stopped: Callable[[], bool] | None = None,
+    gate: Callable[[], None] | None = None,
+) -> AsyncIterator[Any]:
+    """Yield a channel turn's events, sending *message* once more when its model is refused.
+
+    The channels' counterpart of the dashboard's ``_on_acp_model_access``: the session
+    moves to another model and *open_turn* runs again, once, and only before the turn
+    showed or did anything. Otherwise the refusal raises as before. A replacement refused
+    too raises the first refusal, which names the model the person set; once it did
+    something, its own error stands.
+
+    Nothing is posted here. *switched* gets the line that names both models, and the caller
+    puts it in front of its first answer text that shows. A Stop (*stopped*) ends the turn
+    as cancelled. *gate*, the caller's pre-stream gate, is asked again right before the
+    second prompt, with no await in between.
+    """
+    acted = False
+    candidate = rejected = ""
+    refusal: AcpError | None = None
+    line = ActiveModelLine(message, provider)
+    steer_stamp = getattr(provider, "last_steer_monotonic", None)
+
+    def was_stopped() -> bool:
+        return stopped is not None and stopped()
+
+    def steered() -> bool:
+        # A steer is not in *message*, so a second send would answer without it.
+        return getattr(provider, "last_steer_monotonic", None) != steer_stamp
+
+    try:
+        async for event in open_turn(message):
+            acted = acted or event.kind in _TURN_ACTED_KINDS
+            yield event
+        return
+    except AcpError as exc:
+        refusal, rejected = exc, exc.rejected_model or ""
+        if acted or not rejected or steered():
+            raise
+        if not was_stopped():
+            candidate = await swap_refused_model(provider, exc, session_key) or ""
+            if not candidate or steered():
+                raise
+    if candidate and not was_stopped():
+        if gate is not None:
+            gate()
+        # A message taken out of the backend's history is sent again, whatever was steered
+        # meanwhile. Only a Stop, or the gate refusing (shutdown, a sender without
+        # access), still ends the turn after this. One the backend holds is not sent
+        # twice: the first refusal stands.
+        removed = await _discard_failed_prompt(provider, "model access retry")
+        if not removed and refusal is not None and not was_stopped():
+            raise refusal
+    if not candidate or was_stopped():
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)
+        return
+    if gate is not None:
+        gate()
+    switched.arm(refused_model_notice(rejected, candidate))
+    try:
+        async for event in open_turn(line.current()):
+            acted = acted or event.kind in _TURN_ACTED_KINDS
+            yield event
+    except AcpError as exc:
+        if acted or not exc.rejected_model or refusal is None:
+            raise
+        raise refusal from exc
 
 
 async def stream_and_collect(
@@ -1001,8 +1112,11 @@ async def stream_and_collect_json(
     Combines ``stream_and_collect`` with ``parse_llm_json``, or with *parse*
     when the caller reads the reply itself.
     Returns parsed dict or None on failure. *on_event* and *spec_hooks* are
-    handed to ``stream_and_collect`` unchanged.
+    handed to ``stream_and_collect`` unchanged. A turn cut at its token or request
+    cap raises ``unfinished_turn_error``: a complete record nested in the cut
+    object would otherwise parse as the answer.
     """
+    ended: list[LLMEvent] = []
     text = await stream_and_collect(
         provider,
         message,
@@ -1013,5 +1127,9 @@ async def stream_and_collect_json(
         allow_image=allow_image,
         on_event=on_event,
         spec_hooks=spec_hooks,
+        on_complete=ended.append,
     )
+    cut = unfinished_turn_error(ended[-1], text, limits_fail=True) if ended else None
+    if cut is not None:
+        raise cut
     return (parse or parse_llm_json)(text)

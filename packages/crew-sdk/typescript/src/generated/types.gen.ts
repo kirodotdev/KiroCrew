@@ -90,6 +90,10 @@ export type Artifact = {
      * Returned only when reading a single artifact.
      */
     content?: string;
+    /**
+     * Names the current content. Returned with a read of the current content, a create and a change of content; never for an artifact linked to a file. Send it back as expected_token.
+     */
+    content_token?: string;
     created_at: Timestamp;
     description?: string;
     /**
@@ -353,6 +357,10 @@ export type Capabilities = {
          * Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).
          */
         chat_create?: boolean;
+        /**
+         * Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used. False to an app credential: only the machine owner changes a chat.
+         */
+        chat_edit?: boolean;
         client_tools?: boolean;
         /**
          * Whether POST /v1/files can be used (phase 2).
@@ -424,6 +432,39 @@ export type ChatList = {
 };
 
 /**
+ * What became of a message sent to a chat. Amendment, 2026-12-23, proposed.
+ */
+export type ChatMessage = {
+    /**
+     * The chat the message was sent to.
+     */
+    chat: string;
+    /**
+     * The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream.
+     */
+    id: string;
+    object: 'chat.message';
+    /**
+     * The turn the message started or joined, the id in response.created of GET /v1/crew/chats/{chat_id}/stream; null when no turn is known.
+     */
+    response_id: string | null;
+    /**
+     * An open set; a client reads a value it does not know as accepted. started: a turn opened for the message. steered: it joined the running turn; outside a Bot's own chat, an approval that turn was waiting on is declined. In a Bot's own chat that turn is stopped when its agent does not confirm the message within 3 seconds, and the next turn takes it. queued: it waits in the chat's queue for a later turn, whether or not a turn runs now. no_turn: it is settled and no turn will ever open for it, such as /clear answered by Kiro Crew itself, a turn that failed before it started, or a chat that refused to run it. Kiro Crew's own answer is in the chat's items; the error of the other two is only in the chat's own record in the dashboard. Do not send the message again for it. accepted: it was taken, and no turn is confirmed to have opened for it; one can still open. response_id is then null: wait on the chat's stream for the turn whose crew.message_ids hold id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. The status is what was true when the gateway looked at the chat, right after its last save of the message; the chat's stream and items tell what happens later.
+     */
+    status: string;
+};
+
+/**
+ * The message to send. Amendment, 2026-12-23, proposed.
+ */
+export type ChatMessageRequest = {
+    /**
+     * The message, as typed in the dashboard. Not only white space.
+     */
+    text: string;
+};
+
+/**
  * One of the user's chats, metadata only: never a message, a preview, an option, a tool's label or input, a path or a file (amendment, 2026-12-06, proposed).
  */
 export type ChatSummary = {
@@ -435,8 +476,9 @@ export type ChatSummary = {
      * The live slot's creation time, including for a hydrated legacy chat; null when that time is unavailable or invalid.
      */
     created_at: Timestamp | null;
+    crew?: ChatSummaryCrew;
     /**
-     * Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.
+     * Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events and the machine owner's routes under /v1/crew/chats/{chat_id} accept it.
      */
     id: string;
     /**
@@ -466,6 +508,20 @@ export type ChatSummary = {
      * Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet.
      */
     title: string | null;
+};
+
+/**
+ * Amendment, 2026-12-23, proposed: filled only for the machine owner in the answer of PATCH /v1/crew/chats/{chat_id}. No other route gives it, the chat list included.
+ */
+export type ChatSummaryCrew = {
+    /**
+     * True while a running turn still uses the language model it started with; `llm` starts with the next turn.
+     */
+    deferred: boolean;
+    /**
+     * The language model the chat is set to, as its agent engine names it; an empty string when the chat follows the default.
+     */
+    llm: string;
 };
 
 export type Comment = {
@@ -2187,6 +2243,10 @@ export type Response = {
     crew?: {
         ignored_parameters?: Array<string>;
         /**
+         * Amendment, 2026-12-23, proposed: only in GET /v1/crew/chats/{chat_id}/stream. The ids POST /v1/crew/chats/{chat_id}/messages answered for the messages this turn took, all of them, in order; empty when it took none. No other route gives it.
+         */
+        message_ids?: Array<string>;
+        /**
          * How many tool calls and approvals the turn made that the live output leaves out, because the turn passed the most tool items one answer gives. Present only when not zero, and only in the live answer; the response is then `incomplete` with reason `tool_call_limit`, unless the turn failed, was cancelled or hit another limit first. A stored response holds no count.
          */
         omitted_tool_items?: number;
@@ -2331,8 +2391,26 @@ export type ToolCallLocation = {
 export type UpdateArtifactRequest = {
     content?: string;
     description?: string;
+    /**
+     * The content_token of the read this content was made from. When the content changed since, the answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the content is replaced whatever it is now.
+     */
+    expected_token?: string;
     name?: string;
     tags?: Array<string>;
+};
+
+/**
+ * Amendment, 2026-12-23, proposed: exactly one field, the one thing to change.
+ */
+export type UpdateChatRequest = {
+    /**
+     * The language model, an id the chat's agent engine knows. An empty string follows the default.
+     */
+    llm?: string;
+    /**
+     * The chat's new name, 1 to 200 characters once the spaces around it are removed, with no control character. A longer one is refused, not cut.
+     */
+    title?: string;
 };
 
 export type UpdateConversationRequest = {
@@ -3384,6 +3462,10 @@ export type UpdateArtifactErrors = {
      * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     404: Error;
+    /**
+     * 409: artifact_conflict. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    409: Error;
     /**
      * 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests.
      */
@@ -5049,6 +5131,82 @@ export type CreateChatResponses = {
 
 export type CreateChatResponse = CreateChatResponses[keyof CreateChatResponses];
 
+export type UpdateChatData = {
+    body: UpdateChatRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the caller.
+         */
+        chat_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}';
+};
+
+export type UpdateChatErrors = {
+    /**
+     * 400: invalid_request, a body that does not hold exactly one of the fields, or a value the field does not take. model_unavailable or model_switch_refused, the chat's agent engine does not serve the language model or refused it.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 409: the chat cannot take the change now, and nothing was changed. turn_in_flight, slot_subagents_running or session_rebound: something runs in the chat, or changed it at the same time; send it again later. crewmate_harness_unavailable: the engine of the Bot's chat cannot run. chat_read_only: the chat has no saved file of its own to keep the change. It continues another transcript (a scheduled job's chat, the chat opened on a task's result) or only shows a saved run; or it was never saved, or it was deleted. A new chat that was never saved can be changed once a message in it is saved: send one first. A chat POST /v1/crew/chats made is saved from the start.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type, the Content-Type of the body is not JSON. Nothing was changed.
+     */
+    415: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type UpdateChatError = UpdateChatErrors[keyof UpdateChatErrors];
+
+export type UpdateChatResponses = {
+    /**
+     * The chat after the change, with `crew`: the language model it is set to, and whether that one waits for the running turn to end.
+     */
+    200: ChatSummary;
+};
+
+export type UpdateChatResponse = UpdateChatResponses[keyof UpdateChatResponses];
+
 export type ListChatItemsData = {
     body?: never;
     headers?: {
@@ -5123,6 +5281,90 @@ export type ListChatItemsResponses = {
 };
 
 export type ListChatItemsResponse = ListChatItemsResponses[keyof ListChatItemsResponses];
+
+export type CreateChatMessageData = {
+    body: ChatMessageRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the machine owner.
+         */
+        chat_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}/messages';
+};
+
+export type CreateChatMessageErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. A caller that comes through a relay or a private network can get another code from it. On the web address of an app or of a relayed Crew, and for a request the HTTP server itself refuses, the answer is not this error object. Nothing was sent.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * chat_read_only: the chat shows a finished record and takes no message. idempotency_key_in_use: the first request with this key still runs. Any other code is the dashboard's own refusal of the message. Nothing was sent.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type, the Content-Type of the body is not JSON. unsupported_content_encoding, the body is compressed. Nothing was sent.
+     */
+    415: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers.
+     */
+    422: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateChatMessageError = CreateChatMessageErrors[keyof CreateChatMessageErrors];
+
+export type CreateChatMessageResponses = {
+    /**
+     * The chat took the message. status says what became of it.
+     */
+    202: ChatMessage;
+};
+
+export type CreateChatMessageResponse = CreateChatMessageResponses[keyof CreateChatMessageResponses];
 
 export type GetChatStreamData = {
     body?: never;

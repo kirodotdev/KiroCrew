@@ -679,8 +679,23 @@ card keeps the last picture, says **Ended**, and **View full screen** shows it f
 screen again. A past turn with no picture, such as one in a chat you reopened, shows no
 card. The chat page, a crewmate's chat and each pane of a split view or of the session
 grid show their own card, so several chats that use Computer Use at once each show
-theirs. The side chat, a chat inside an app and the crew chat window show no card. A
-sub-agent works in a session of its own, so the window it drives shows in no chat.
+theirs. The side chat, a chat inside an app and the crew chat window show no card.
+
+When a sub-agent drives a window, its card shows in the chat that started it, under the
+step that started it. The card's top row says which sub-agent it is, such as
+**Sub-agent: Budget**, before the window's app. Two sub-agents have two cards. A
+sub-agent that another sub-agent started shows in the same chat, beside it. The card runs as long as
+the sub-agent does, also after the chat's own turn ends. Only the chat that lists the
+sub-agent shows its window, and only to the people who may watch that chat's own card.
+
+When you send a message while the agent works, the card above your message stays live.
+The agent's next Computer Use step after it starts a new card below your message. A
+crewmate's chat keeps one card for the whole turn, above your message. When you edit and
+resend a message, or regenerate a reply, the cards of the sub-agents that the removed part
+started go with it.
+
+While a scheduled job runs, its chat shows no steps, so it shows no card for the window
+the job or its sub-agents drive.
 
 For a live picture, turn on **Live view of the agent's window** in
 Settings > Computer Use > **More**. It is off by default. On Linux, first check your
@@ -690,8 +705,8 @@ covers the agent's window. While the card is on screen
 (or expanded) in a tab you can see and the agent works, Kiro Crew captures that window
 itself, up to the **Max frame rate** you pick (1, 2 or 5 frames a second). Capturing
 takes at most a quarter of the time, so a large window updates more slowly. Up to three
-chats stream at once, and they share that quarter, so each one updates more slowly than
-one chat alone. Each frame passes the same checks as the agent's own screenshot, and the
+windows stream at once, sub-agents' windows included, and they share that quarter, so
+each one updates more slowly than one alone. Each frame passes the same checks as the agent's own screenshot, and the
 window is read again right after each capture, so a password field that appears during
 one holds that frame too. Frames are never saved or shown to the agent.
 
@@ -719,12 +734,12 @@ one holds that frame too. Frames are never saved or shown to the agent.
   give this line. The card says so from the agent's first Computer Use action
   on, also before any picture, for as long as the turn runs. Once it is undone, the live
   view starts with the agent's next action; until then the card says **agent idle**.
-- When three other chats are already streaming, the card says **Starts when another
-  chat's live view ends.** When another chat's window is slow to answer, the card says
-  **Paused: waiting for another chat's window**, until its own next picture, a few seconds
-  after that window answers. On Linux the agents and the live view share one connection to
-  the desktop's accessibility service, so a card also says so while another chat's agent
-  uses it, and with many chats driving at once it may say so most of the time.
+- When three other windows are already streaming, the card says **Live view starts when
+  another one ends.** When another window is slow to answer, the card says **Live view paused: another window is busy. Resumes by itself.**,
+  until its own next picture, a few seconds after that window answers. On Linux the agents
+  and the live view share one connection to the desktop's accessibility service, so a card
+  also says so while another agent uses it, and with many agents driving at once it may say
+  so most of the time.
 - The line also names a picture that is not live, with its time. **Last live
   picture** is the last one the live view showed, kept until a newer screenshot of the
   agent arrives. **Agent's screenshot** is what the agent itself last looked at. When you
@@ -739,7 +754,8 @@ one holds that frame too. Frames are never saved or shown to the agent.
   **Live view stopped: turned off in Settings** means it ran and then stopped because the
   setting was turned off, and has the same link.
 - The stream stops once no tab shows the card (you scroll it away or hide the tab), ten
-  seconds after the agent's last action, and at the end of its turn.
+  seconds after the agent's last action, and at the end of its turn, or of the sub-agent's
+  run.
 - Every dashboard signed in as this computer's owner gets the frames, including one you
   reach through an app that relays your own dashboard, such as Crew Tunnel. A Shared Crew
   teammate never does, and a request made with an app's own token is refused. An app's
@@ -804,7 +820,16 @@ and the display turns off.
 
 ## The desktop agent (Mac)
 
-On a Mac you can ask Kiro Crew to act on the app in front of you from a small panel
+Ask Kiro Crew is a feature preview, off by default and for macOS only. Turn it on in
+Settings > Developer > Feature Previews > **Ask Kiro Crew**. While it is off,
+Settings shows no setup or shortcut for it, the menu bar has no **Ask Kiro Crew** and
+your shortcut does nothing. What you set up is kept for when you turn it on again, and
+a request that is running when you turn it off keeps its **Stop** until it ends.
+Computer Use in your chats does not depend on it. The switch can be turned on only in the
+Kiro Crew desktop app on a Mac. While your config file cannot be read, Ask Kiro Crew is
+off; it comes back when the file is repaired.
+
+With the preview on, you can ask Kiro Crew to act on the app in front of you from a small panel
 over that app, without switching to the dashboard. Computer Use must be on, and the
 panel comes with the Kiro Crew desktop app when it runs its own gateway: set it up in
 Settings, then press your shortcut or choose **Ask Kiro Crew** from the menu bar icon.
@@ -868,7 +893,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   after you said only its name, or after a reply of its that ended on a question
   has played to its end. Anything else is either taken or ignored by the decision
   model, and only if you turned on **Also send what Kiro Crew hears on the
-  desktop** for **Voice: speech meant for Kiro Crew**, on the Decisions card under
+  desktop so the decision model can tell whether it was meant for it** for **Voice: speech meant for Kiro Crew**, on the Decisions card under
   Settings > Developer > Feature Previews. If you say something else to it while the
   decision model is still judging earlier words, the earlier words are held for
   **Send** instead of going after what you said since. Without that switch, only the speech
@@ -913,11 +938,33 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   place of **Retry** and opens the page that downloads it. You can also just type.
   With Computer Use or **Streaming** off, the microphone records one request at a
   time.
+- **Your sessions.** Ask the panel about your Kiro Crew sessions, such as "report on
+  all my sessions", or to take you to one, such as "take me to the session that was
+  fixing the login page". The agent reads the sessions your sidebar lists, with the
+  titles the sidebar shows (a session with no title yet stays untitled), and answers
+  in its usual reply, which it reads aloud when replies are read aloud. It finds a
+  session from words of its title, its summary, its folder or tags, or what was said
+  in it, and then brings the Kiro Crew window forward on it, as a click in the sidebar
+  does. A page there with unsaved work asks you before it leaves. It can also open a page of Kiro Crew, such as a Settings page. It only reads
+  and opens: it sends nothing to a session and changes no setting. In the Normal
+  approval mode each of these asks you first; in Reads only the opening does. While you have the
+  run paused or stopped, it can still read but not open. A report says what each session
+  is doing with the states of the sidebar's board lanes (running, waiting for you, idle)
+  and names one cut off as interrupted; one that waits for you to pick a choice is
+  waiting for you. It
+  leaves out app sessions, incognito or temporary chats and a crew member's private
+  sessions, and reads a saved summary only while `session_summary.enabled` is on. It says how many it
+  left out, never their titles. A closed
+  chat is not in the report; the agent looks for it in your chat history, as in any
+  chat, and cannot open it for you. With
+  `session.semantic_search` on, it also finds a session by what it was about. The
+  panel itself looks the same: no list is added to it.
 - **Its steps.** Each step it took is listed with a check once it did what it asked.
   A step whose approval was denied, that Kiro Crew refused, or that failed has a cross
   instead, read out as Not done. When you pause or stop the run, its last step says
   Paused or Stopped, so you can tell where it halted. The list keeps the newest step
-  in view; scroll up and it stays where you put it until you scroll back down.
+  in view; scroll up and it stays where you put it until you scroll back down. A
+  finished reply opens at its first line.
 - **What it sees.** By default the agent reads the app's on-screen text only, through
   the accessibility layer: no screenshot is taken and none reaches a live view.
   Screenshots are a separate switch, off by default, that only you can turn on; an

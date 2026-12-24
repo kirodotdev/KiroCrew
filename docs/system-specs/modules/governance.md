@@ -425,7 +425,8 @@ pins ride in the policy file for it:
   (a glob so one pin covers a mirror set, and so non-URL remote shapes —
   SCP-style, local path — are pinnable). Empty = unpinned. A checkout whose
   remote cannot be resolved is **denied when a pin exists**: an admin's pin must
-  not be satisfied by "we could not tell". The `cli.sh` managed venv's update
+  not be satisfied by "we could not tell". A `.` or `..` path component is
+  denied too, read after percent-decoding in a `scheme://` URL as git reads it (`%2e%2e`), and as written in a plain or SCP-style path, which git does not decode. The `cli.sh` managed venv's update
   checks the same pin against the feed and download URLs, so a git-only glob
   blocks that install's updates, mandatory ones included.
 - **`channel`** — the release channel the fleet follows (`stable`, `insider`
@@ -3106,7 +3107,8 @@ real arguments** the ACP event carries:
   `raw_params["path"]` → `filesystem.read`. When every read target the
   arguments name is anchored (a local path that `tool_paths._is_anchored`
   with `require_drive` calls absolute, so with a drive or UNC share on
-  Windows, and spelled so that `~` / `$VAR` / `%VAR%` expansion leaves it
+  Windows (without it a rooted path with no drive counts too, on every Python
+  version, although `ntpath.isabs` rejects one from 3.13), and spelled so that `~` / `$VAR` / `%VAR%` expansion leaves it
   unchanged, since the matcher expands it but the reading tool may not; or a
   guest path its workdir anchors) and every batch `operations` entry names a
   path (an Image entry keeps its title), `gate_decision` judges the read on them and drops the
@@ -4928,6 +4930,10 @@ path that can arm it — and every path that HONOURS an existing grant — refus
   points that honour a LIVE grant. Gating only at arming left an already-armed grant
   running to its own TTL, so an admin who denied `yolo` mid-session kept
   auto-approving every tool for up to 24h.
+- `safety_override.renew` — the one path that can arm a grant that already LAPSED.
+  A deny does not revoke a lapsed grant (there is none to revoke), so its 5-minute
+  renew grace window outlives the install. `renew` refuses under a deny, at entry and
+  again under the lock before it commits, and answers `reason: not_active`.
 
 **A denial REVOKES the grant; it does not merely mask it.** This matters because the
 same predicate answers two different questions. `is_active` is both "may this tool

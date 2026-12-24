@@ -1,15 +1,24 @@
+import type { ReactNode } from 'react'
 import InfoTip from '../../components/InfoTip'
 import { SettingsToggle, SettingsSelect } from '../../components/settings'
+import { WATCHING_LOOP_SETTING_ID } from '../../components/commandPalette/settingsSearchCore'
 import {
-  DECISIONS_LANE_LLM,
   DECISIONS_MODEL_ROUTE_PATH,
   DECISIONS_MODEL_ROUTE_TIERS,
   DECISIONS_NUDGE_WAKE_POINT,
   DECISIONS_NUDGE_WAKE_PROVIDERS,
   POINT_NEEDS_SCOPE,
+  POINT_REFUSED,
+  judgeLaneNote,
   type DecisionPointRow,
+  type JudgeLaneNote,
 } from './decisionsPreview'
 import { i18nT } from '../../i18n/t'
+
+/** What the outline switch says of screenshots while it is off. */
+const IMAGES_RESUME_ID = 'decisions-browser-images-resume'
+/** Why the screenshot switch changes nothing now: the chosen model takes none. */
+const IMAGES_NO_EFFECT_ID = 'decisions-browser-images-no-effect'
 
 /**
  * One decision point's own settings — the DETAIL half of the Decisions card.
@@ -39,8 +48,10 @@ export interface DecisionsPointPanelProps {
   what: string
   /** Label, description and tip for the scope it needs, keyed by the keystone's spelling. */
   scopeLabel: string | undefined
-  scopeDescription: string | undefined
+  scopeDescription: ReactNode
   scopeHint?: string
+  /** Why it is off for an owner who turned it on under a description that named less. */
+  scopeLapsed: string | undefined
   /** Whether THIS point's scope is recorded. Never another point's. */
   scopeGranted: boolean
   /** Whether a scope control may be offered at all: consent stands for the address. */
@@ -49,6 +60,8 @@ export interface DecisionsPointPanelProps {
   onScopeChange: (value: boolean) => void
   /** `browser.step`'s second scope: screenshots of the agent's tab, on with the consent until turned off. */
   browserImages: boolean
+  /** That switch is on and the model in force reads no images, so it changes nothing now. */
+  browserImagesNoEffect: boolean
   onBrowserImagesChange: (value: boolean) => void
   /**
    * `model.route`'s request scope, `tool_args`: a sub-agent start's task is a
@@ -57,7 +70,7 @@ export interface DecisionsPointPanelProps {
    * maps, so the settings registry keeps indexing it through `settingsManual`.
    */
   toolArgsLabel: string
-  toolArgsDescription: string
+  toolArgsDescription: ReactNode
   toolArgs: boolean
   onToolArgsChange: (value: boolean) => void
   /**
@@ -97,11 +110,13 @@ export function DecisionsPointPanel({
   scopeLabel,
   scopeDescription,
   scopeHint,
+  scopeLapsed,
   scopeGranted,
   scopeOffered,
   scopeDisabled,
   onScopeChange,
   browserImages,
+  browserImagesNoEffect,
   onBrowserImagesChange,
   toolArgsLabel,
   toolArgsDescription,
@@ -123,6 +138,21 @@ export function DecisionsPointPanel({
   onJudgeProviderChange,
   onJudgeModelChange,
 }: DecisionsPointPanelProps) {
+  const laneNote = judgeLaneNote(row, judgeProvider, scopeOffered, scopeGranted)
+  const imagesResume = row.id === 'browser.step' && scopeOffered && !scopeGranted && browserImages
+  const LANE_NOTE: Record<JudgeLaneNote, string> = {
+    no_switch: i18nT('pages.developer.featurePreviewsTab.decisions_judge_lane_note'),
+    every_loop: i18nT('pages.developer.featurePreviewsTab.decisions_judge_lane_note_every_loop'),
+    chosen_on: i18nT('pages.developer.featurePreviewsTab.decisions_judge_lane_note_on'),
+    automatic_on: i18nT('pages.developer.featurePreviewsTab.decisions_judge_lane_note_auto_on'),
+  }
+  // The options are short enough to show whole in the closed select; what the chosen one
+  // means stands under it.
+  const PROVIDER_DESC: Record<string, string> = {
+    auto: i18nT('pages.developer.featurePreviewsTab.decisions_judge_provider_auto_desc'),
+    jev: i18nT('pages.developer.featurePreviewsTab.decisions_judge_provider_jev_desc'),
+    llm: i18nT('pages.developer.featurePreviewsTab.decisions_judge_provider_llm_desc'),
+  }
   return (
     <>
       <div className="flex items-baseline justify-between gap-3 text-[13px]">
@@ -141,6 +171,13 @@ export function DecisionsPointPanel({
         />
       </div>
       <p className="text-[12px] text-text m-0">{what}</p>
+      {/* The administrator's policy refuses this point's requests. Said before its switch,
+          whose text says what it would send and whose answer stays the owner's. */}
+      {row.status === POINT_REFUSED && (
+        <p className="text-[12px] text-warn m-0" data-testid="decisions-point-refused">
+          {i18nT('pages.developer.featurePreviewsTab.decisions_point_refused')}
+        </p>
+      )}
       {/* Which control the overview's "needs your OK" chip meant. The chip is on the
           row and the switch is one level down, so without this line a reader is left to
           guess that opening the row was the way to give it — and that guess is the
@@ -150,18 +187,36 @@ export function DecisionsPointPanel({
           {i18nT('pages.developer.featurePreviewsTab.decisions_scope_is_the_ok')}
         </p>
       )}
+      {/* An owner who turned this on under a description that named less finds it off.
+          Said only to them: the gateway reports the scope as lapsed from their own
+          earlier answer, and the line goes once they answer this switch, on or off. */}
+      {row.needsScope && scopeOffered && scopeLapsed && !scopeGranted && row.status !== POINT_REFUSED && (
+        <p className="text-[12px] text-warn m-0" data-testid="decisions-scope-lapsed">
+          {scopeLapsed}
+        </p>
+      )}
       {/* The point's own egress SCOPE, where it has one. Drawn only while consent
           stands: with nothing being sent at all, a second egress control would describe
           a state that cannot happen, and the write would be refused anyway. */}
       {row.needsScope && scopeOffered && (
         <SettingsToggle
           label={scopeLabel ?? row.needsScope}
+          // Its label follows the judge, so a link finds it by this id in either state.
+          settingId={row.id === DECISIONS_NUDGE_WAKE_POINT ? WATCHING_LOOP_SETTING_ID : undefined}
           description={scopeDescription}
           hint={scopeHint}
+          describedBy={imagesResume ? IMAGES_RESUME_ID : undefined}
           checked={scopeGranted}
           onChange={onScopeChange}
           disabled={scopeDisabled}
         />
+      )}
+      {/* The screenshot switch is drawn only with outlines on, but its answer is kept while
+          they are off, so turning them on lets screenshots go too. Said before that click. */}
+      {imagesResume && (
+        <p id={IMAGES_RESUME_ID} className="text-[12px] text-text m-0" data-testid="decisions-browser-images-resume">
+          {i18nT('pages.developer.featurePreviewsTab.decisions_browser_images_resume')}
+        </p>
       )}
       {/* `browser.step` carries a second, narrower egress switch of its own: images
           cannot be scrubbed the way the outline is, so screenshots need their own yes.
@@ -173,7 +228,15 @@ export function DecisionsPointPanel({
           checked={browserImages}
           onChange={onBrowserImagesChange}
           disabled={scopeDisabled}
+          describedBy={browserImagesNoEffect ? IMAGES_NO_EFFECT_ID : undefined}
         />
+      )}
+      {/* The owner's answer stays theirs, and reads on, while the model in force reads no
+          images: this line says so. The switch stays theirs to turn off all the same. */}
+      {row.id === 'browser.step' && scopeOffered && scopeGranted && browserImagesNoEffect && (
+        <p id={IMAGES_NO_EFFECT_ID} className="text-[12px] text-muted m-0" data-testid="decisions-browser-images-no-effect">
+          {i18nT('pages.developer.featurePreviewsTab.decisions_browser_images_no_effect')}
+        </p>
       )}
       {/* Drawn on the terms the point's own scope switch is (consent stands for the
           address in force, or the write would be refused), and only while
@@ -232,10 +295,12 @@ export function DecisionsPointPanel({
               that does it, which lane answers and where the evidence goes. Drawn only
               when that lane is in fact the live one: on the Jev lane the frame above is
               already the whole story, and a second line would answer a question the
-              reader does not have. */}
-          {row.lane === DECISIONS_LANE_LLM && (
-            <p className="text-[12px] text-muted m-0">
-              {i18nT('pages.developer.featurePreviewsTab.decisions_judge_lane_note')}
+              reader does not have. It also says that a
+              loop with conditions of its own sends its text while the scope switch above
+              reads off, or while no switch is drawn. */}
+          {laneNote !== null && (
+            <p className="text-[12px] text-muted m-0" data-testid="decisions-judge-lane-note">
+              {LANE_NOTE[laneNote]}
             </p>
           )}
           <SettingsSelect
@@ -243,6 +308,7 @@ export function DecisionsPointPanel({
             hint={i18nT(
               'pages.developer.featurePreviewsTab.decisions_judge_provider_desc',
             )}
+            description={PROVIDER_DESC[judgeProvider]}
             // A literal: the settings registry reads only literal props.
             configKey="decisions.nudge_wake.provider"
             value={judgeProvider}

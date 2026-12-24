@@ -385,7 +385,7 @@ function Reports({ goals, limit }: { goals: MemberGoals; limit: number }) {
 }
 
 /** The heartbeat's intervals in minutes (`member_goals.HEARTBEAT_INTERVALS`). */
-export const HEARTBEAT_INTERVALS = [30, 60, 120, 240] as const
+export const HEARTBEAT_INTERVALS = [10, 30, 60, 120, 240] as const
 
 /** The most wakes a heartbeat at *minutes* makes in a day inside its active hours
  *  (*from* up to *to*), the bound the user consents to; over the whole day, the

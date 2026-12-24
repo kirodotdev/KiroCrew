@@ -210,6 +210,19 @@ EVENT_MODEL_FALLBACK = "model_fallback"
 #: :attr:`AcpEvent.harness_notice`: ``acp/harness_notices.py``, ``acp/raw_sdk_tasks.py``.
 EVENT_HARNESS_NOTICE = "harness_notice"
 
+#: The events that answer a prompt: text, a tool call, a sub-agent's dispatch or
+#: activity, or the turn's end. A prompt that got one is answered, so its KAS row
+#: is not a failed prompt to rewind.
+PROMPT_ANSWER_EVENTS = frozenset(
+    (
+        EVENT_TEXT_CHUNK,
+        EVENT_TOOL_CALL,
+        EVENT_SUBAGENT_LIST,
+        EVENT_SUBAGENT_ACTIVITY,
+        EVENT_COMPLETE,
+    )
+)
+
 # ── ACP Protocol Methods ──
 
 METHOD_INITIALIZE = "initialize"
@@ -718,6 +731,10 @@ class JsonRpcMessage:
     #: when it arrived: a frame held until its session is known keeps its arrival
     #: time. Not part of the wire format.
     received_at: float = field(default_factory=time.monotonic, compare=False, repr=False)
+    #: The number of the turn this frame starts, when the engine or the agent starts one by
+    #: itself (``live_source.wake_began``); 0 once a queue asked and it starts none. Not part
+    #: of the wire format.
+    live_turn: int | None = field(default=None, compare=False, repr=False)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "JsonRpcMessage":

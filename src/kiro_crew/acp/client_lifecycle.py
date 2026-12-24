@@ -409,11 +409,10 @@ async def _snapshot_process_tree(self: AcpClient) -> None:
 
     new_pids = [p for p in descendants if p not in self._child_pids]
     if new_pids:
-        self._child_pids.update(
-            await _loop.run_in_executor(
-                subprocess_executor(), runtime_process_tree._capture_child_records, new_pids
-            )
+        captured = await _loop.run_in_executor(
+            subprocess_executor(), runtime_process_tree._capture_child_records, new_pids
         )
+        self._child_pids.update(runtime_process_tree._identified_children(captured))
 
     if self._child_pids:
         from kiro_crew.session import _track_child_pids

@@ -4753,7 +4753,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Auto-Add Documents",
-      "help": "Let the agent add documents it comes across during normal work to the Knowledge Library, so they become searchable later. The agent reads the document with its own tools, under your approval, and hands over the text -- Kiro Crew fetches nothing itself, so the doc-ingest host allowlist below does not apply. Added documents appear in a single aggregate 'Auto-added' source you can remove in one click. Off by default: the Library should only hold what you asked it to hold. Renamed from auto_ingest_doc_links, which is still accepted.",
+      "help": "Let the agent add documents it comes across during normal work to the Global library, so every chat can search them later. The agent reads the document with its own tools, under your approval, and hands over the text -- Kiro Crew fetches nothing itself, so the doc-ingest host allowlist below does not apply. Added documents appear in a single aggregate 'Auto-added' source you can remove in one click. Off by default: the Global library should only hold what you asked it to hold. This does not cover a bot's own library, which other bots' searches leave out: a bot can add documents there even when this is off. Renamed from auto_ingest_doc_links, which is still accepted.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -7140,7 +7140,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Keep-Alive Servers",
-      "help": "MCP server names whose shared backend is kept for the whole gateway run instead of being drained after idle_timeout_secs. For a server that keeps its sign-in only in memory, this makes it sign in once per run instead of again after each idle drain. Applies only to a server that is stubbed (stub_servers) and shared (enabled); a server not named here keeps the idle drain, except an enabled app's server, which every chat mounts and is kept without being named. The max_backends cap and a credential-file change can still restart it. Empty by default.",
+      "help": "MCP server names whose shared backend is kept for the whole gateway run instead of being drained after idle_timeout_secs. For a server that keeps its sign-in only in memory, this makes it sign in once per run instead of again after each idle drain. Applies only to a server that is stubbed (stub_servers) and shared (enabled); a server not named here keeps the idle drain, except an enabled app's server, which every chat mounts and is kept without being named. After the server is upgraded, only the build a chat reached last is kept; its older builds drain after idle_timeout_secs. The max_backends cap and a credential-file change can still restart it. Empty by default.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": [],
@@ -8274,6 +8274,86 @@
       "defaultValue": 15
     },
     {
+      "path": "app_hosts",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "App hosts",
+      "help": "Limits on the remote hosts an app launches through its hosts grant: how many at once, how long each stands, and which sizes.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "max_live_per_app": 2,
+        "lifetime_hours": 4,
+        "sizes": [
+          "light",
+          "light-x86"
+        ]
+      }
+    },
+    {
+      "path": "app_hosts.max_live_per_app",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Hosts per app",
+      "help": "The most remote hosts one app may have launched and not removed at once, through an app's hosts grant (for its agent tools). 0 stops apps from launching hosts. Default 2; loads clamped to [0, 20]. Read at each launch.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 2
+    },
+    {
+      "path": "app_hosts.lifetime_hours",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Host lifetime (hours)",
+      "help": "How long a host an app launched stands before Kiro Crew removes it. An app may ask for less, never more. Default 4; loads clamped to [1, 72]. Read at each launch: a host keeps the lifetime it was launched with.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4
+    },
+    {
+      "path": "app_hosts.sizes",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Host sizes apps may use",
+      "help": "The size keys an app may launch a host with (the EC2 tiers are light, balanced, power and their -x86 forms; another lane's keys are its own). Default: the two cheapest EC2 tiers, light and light-x86. Empty stops apps from launching hosts.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": [
+        "light",
+        "light-x86"
+      ]
+    },
+    {
+      "path": "app_hosts.sizes.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
       "path": "files",
       "kind": "core",
       "type": "object",
@@ -9348,7 +9428,7 @@
         "slack"
       ],
       "label": "Trusted Bot Turn Limit",
-      "help": "Maximum consecutive turns a thread may run on trusted-bot messages before a human message is required (loop guard for mutually trusted gateways). A message from an allowed human resets the count. Minimum 1; values below 1 are treated as 1.",
+      "help": "Maximum consecutive turns a thread may run on trusted-bot messages before a human message is required (loop guard for mutually trusted gateways). A message from an allowed human resets the count. Minimum 1; values below 1 are treated as 1. On a Bot connected to Slack through a channel server, the same limit bounds the turns in a row a thread takes from bots heard only through * in allow_senders.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 5
@@ -12142,6 +12222,7 @@
         "show_unread_dot": true,
         "expand_linked_items": false,
         "command_bar_enabled": true,
+        "focus_mode_default": false,
         "channels_enabled": false,
         "schedule_enabled": true,
         "bots_enabled": true,
@@ -12669,6 +12750,20 @@
       "tags": [],
       "label": "Feature preview: artifact_deploy",
       "help": "Turn on the 'artifact_deploy' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.ask_kiro_crew",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: ask_kiro_crew",
+      "help": "Turn on the 'ask_kiro_crew' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -13245,7 +13340,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Loop-stall Hard-exit Budget (secs)",
-      "help": "Seconds the gateway's event loop may go silent before it dumps all thread stacks and exits. Leave unset for the automatic default: 25 seconds for desktop/foreground launches and 90 seconds for a managed systemd/launchd service. An explicit value overrides both. Raise it on a host that does heavy subprocess work (long builds, test suites, many child reaps), which can wedge the loop briefly without being genuinely dead. Clamped to 10s..300s. The desktop app waits up to about five minutes before it restarts a silent gateway (about one minute on a Windows source install).",
+      "help": "Seconds the gateway's event loop may go silent before it dumps all thread stacks and exits. Leave unset for the automatic default: 25 seconds for desktop/foreground launches and 90 seconds for a managed systemd/launchd service, a pod, or a gateway whose own supervisor sets KIROCREW_SUPERVISED=1. An explicit value overrides the automatic choice. Raise it on a host that does heavy subprocess work (long builds, test suites, many child reaps), which can wedge the loop briefly without being genuinely dead. Clamped to 10s..300s. The desktop app waits up to about five minutes before it restarts a silent gateway (about one minute on a Windows source install).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null,
@@ -14121,6 +14216,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "dashboard.focus_mode_default",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Start in focus mode",
+      "help": "Open the dashboard in focus mode, with the top bar and nav rail hidden until you move the pointer to the window edge. The shortcut and the top bar button still turn it off until the next reload. This setting does not apply on a phone or a touch screen.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "dashboard.channels_enabled",

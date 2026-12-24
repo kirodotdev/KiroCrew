@@ -13,8 +13,9 @@ loop (``_run_turn``), so permission cards, tool rows and the turn's terminal are
 the user turn's own.
 
 Only a host with per-session state builds its queues this way
-(``HarnessAdapter.per_session_state``, claude): every other session keeps a
-plain ``asyncio.Queue`` and never reaches this module (harness-parity H13).
+(``HarnessAdapter.per_session_state``, claude): every other session keeps the KAS queue
+(``SessionFrameQueue``), which tells its handle only of a turn the engine starts, for the
+live view (:func:`note_engine_turn`; harness-parity H13).
 
 Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
@@ -31,15 +32,22 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, Callable
+from functools import partial
 from typing import TYPE_CHECKING
 
+from kiro_crew.acp import raw_sdk_tasks
 from kiro_crew.acp.client import _effective_prompt_timeout_async
-from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID, _starts_agent_turn
+from kiro_crew.acp.client_transport import (
+    _AGENT_STARTED_REQUEST_ID,
+    _ends_agent_started_turn,
+    _starts_agent_turn,
+)
 from kiro_crew.acp.kas_background_jobs import is_turn_end, starts_wake_turn
 from kiro_crew.acp.session_frame_queue import SessionFrameQueue
 from kiro_crew.acp.types import METHOD_REQUEST_PERMISSION, AcpEvent, JsonRpcMessage
 from kiro_crew.agent_sdk import background_tasks
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.computer_use.live_source import WireTurns, wake_began
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -62,7 +70,10 @@ class AgentTurnQueue(asyncio.Queue):  # type: ignore[type-arg]
 
     def __init__(self) -> None:
         super().__init__()
-        self.on_frame: Callable[[JsonRpcMessage], None] | None = None
+        #: Told each frame once, as it is queued, whether or not the handle is watched.
+        self.on_queued: Callable[[JsonRpcMessage], None] | None = None
+        #: Called with each frame, and with None for a reader's wake (the process died).
+        self.on_frame: Callable[[JsonRpcMessage | None], None] | None = None
         #: Whether a frame queued now can open a turn its handle reads; None while
         #: unwatched. The runtime asks before routing a child's request here
         #: between turns, so one no turn will read is answered fail-closed instead.
@@ -70,8 +81,11 @@ class AgentTurnQueue(asyncio.Queue):  # type: ignore[type-arg]
 
     def put_nowait(self, item: JsonRpcMessage | None) -> None:
         super().put_nowait(item)
+        # A KAS queue below told its handle already, of a wake's start.
+        if self.on_queued is not None and item is not None and item.live_turn is None:
+            self.on_queued(item)
         hook = self.on_frame
-        if hook is not None and item is not None:
+        if hook is not None:
             hook(item)
 
 
@@ -126,7 +140,47 @@ def watch_agent_turns(self: AcpSessionHandle, callback: Callable[[], None] | Non
     return True
 
 
-def _note_queued_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
+def note_engine_turn(handle: AcpSessionHandle, msg: JsonRpcMessage) -> None:
+    """Number the turn KAS started when *msg*, just queued, opens one.
+
+    A Kiro Workflows wake, a job's wake or a check-in, also when no reader comes for it.
+    A child's own turn is not this session's, nor one that names no session among several.
+    """
+    if not starts_wake_turn(msg) or msg.fanout_no_owner:
+        return
+    if msg.params.get("sessionId") in (None, handle._session_id):
+        wake_began(handle._session_key, msg)
+
+
+def number_agent_turns(handle: AcpSessionHandle, queue: AgentTurnQueue) -> None:
+    """Number each turn the agent starts on *handle* as its first frame is queued."""
+    handle._live_wire = WireTurns()
+    # What the session's start left here is no turn's, and a reader may put it back.
+    for frame in queue._queue:  # type: ignore[attr-defined]
+        if frame is not None:
+            frame.live_turn = 0
+    queue.on_queued = partial(_note_wire_frame, handle)
+
+
+def _note_wire_frame(handle: AcpSessionHandle, msg: JsonRpcMessage) -> None:
+    """Tell the wire's turns about *msg*, once: a reader may put it back later."""
+    wire = handle._live_wire
+    if wire is None or msg.fanout_no_owner:
+        # A frame that names no session among several is no turn of this one.
+        return
+    backend = str(getattr(handle._runtime, "acp_backend", "") or "")
+    wire.frame(
+        getattr(handle, "_session_key", ""),
+        msg,
+        starts=_starts_agent_turn(msg, backend),
+        # The rule its reader ends the turn by (``_dispatch_events``).
+        ends=_ends_agent_started_turn(msg) and msg.id not in handle._awaited_responses,
+    )
+    if msg.live_turn is None:
+        msg.live_turn = 0
+
+
+def _note_queued_frame(self: AcpSessionHandle, msg: JsonRpcMessage | None) -> None:
     """Mark the turn *msg* starts while no turn or request reads this queue.
 
     Runs synchronously on the reader loop, so the callback is scheduled, not
@@ -135,6 +189,12 @@ def _note_queued_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
     (``_abandoned_prompt_id``): its late frames are that prompt's tail, which the
     next turn's drain discards, as :func:`_rearm_agent_turn` holds.
     """
+    if msg is None:
+        # The process died while no turn read: its background work went with it, as on
+        # the per-chat client's idle reader. A running turn's own end handles that.
+        if not self._runtime.is_alive() and self._turn_done.is_set():
+            raw_sdk_tasks.forget_tasks(self)
+        return
     # Only a KAS session's store records job wakes (``holds_job_wake``), so this is a
     # no-op on every other backend.
     _note_job_wake_request(self, msg)
@@ -143,9 +203,11 @@ def _note_queued_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
         or not self._turn_done.is_set()
         or self._awaited_responses
         or self._abandoned_prompt_id is not None
-        or not _opens_agent_turn(
-            msg, str(getattr(self._runtime, "acp_backend", "") or ""), self._session_id
-        )
+    ):
+        return
+    raw_sdk_tasks.note_idle_agent_end(self, msg)
+    if not _opens_agent_turn(
+        msg, str(getattr(self._runtime, "acp_backend", "") or ""), self._session_id
     ):
         return
     self._agent_turn_start = msg
@@ -284,10 +346,14 @@ async def stream_unsolicited(
     timeout = await _effective_prompt_timeout_async(timeout)
     while (hold_end := self._agent_turn_hold_end) is not None and not hold_end.is_set():
         await hold_end.wait()
-    if self._agent_turn_start is None:
+    if (start := self._agent_turn_start) is None:
         return
-    async for event in self._run_turn(_no_request, timeout, agent_started=True):
-        yield event
+    try:
+        async for event in self._run_turn(_no_request, timeout, agent_started=True):
+            yield event
+    finally:
+        if self._live_wire is not None:
+            self._live_wire.reader_left(wake=start.live_turn)
 
 
 async def _no_request() -> tuple[str, dict]:

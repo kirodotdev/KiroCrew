@@ -7,7 +7,7 @@ Moved verbatim from the kirocrew-commands `SKILL.md` core.
 Ephemeral, full-stack Kiro Crew gateways — one per feature worktree — that run on
 their own port + isolated `KIROCREW_HOME` and never touch the live `:5476`
 gateway or shared data. Linux `systemd --user`, macOS `launchd`, Windows Task
-Scheduler. `<wt>` is a worktree name
+Scheduler, or a detached process on Linux not booted with systemd. `<wt>` is a worktree name
 (resolved by directory basename or `feat/<name>` branch convention).
 
 | Command | Description |
@@ -37,8 +37,17 @@ Scheduler. `<wt>` is a worktree name
 | `kirocrew pod api <wt> POST config --data '{…}' --allow-write` | GET and HEAD are permitted by default; every other method needs `--allow-write` |
 
 **Platform:** Linux (`systemd --user`), macOS (`launchd`; no memory/CPU ceiling)
-and Windows (Task Scheduler; no restart on crash, `pod api` unsupported). On a
-host with none of those, every service-manager verb refuses with a one-line
+and Windows (Task Scheduler; no restart on crash, `pod api` unsupported). A Linux
+host not booted with systemd (a plain Docker or hosted dev container, where
+`/run/systemd/system` is missing) runs each pod as a detached process tracked by
+a run record: no memory, CPU or task ceiling and no restart on crash. It needs
+a kernel with pidfd (5.3 or later) and a host that allows `pidfd_send_signal`;
+where a seccomp profile denies it, every pod start refuses, so use
+`./dev-backend.sh` there.
+`pod up` and `pod restart` say so, and `pod status --json` and
+each `pod ls --json` row carry `backend` and `not_enforced`. `KIROCREW_POD_BACKEND=systemd` keeps such a host on the
+systemd backend. A host booted with systemd whose user manager is down keeps
+the systemd refusal. On a host with none of those, every service-manager verb refuses with a one-line
 message pointing at `./dev-backend.sh` — it does not crash, and `pod install`
 writes no unit file. `pod url` works anywhere (pure computation).
 
@@ -61,7 +70,7 @@ public `http(s)` URLs only, plus loopback origins the user listed under
 |----|-------------|
 | `navigate {url}` | Open a page (returns URL and title) |
 | `snapshot` | The page as an outline with element refs (`e5`); re-run after every page change |
-| `read {ref?, offset?}` | Read the page's text, not only the screen; `ref` scopes it to one element and a long page names the next `offset`. An unselected tab or a closed section (`details`) is left out, so click the tab or open the section first. |
+| `read {format?, ref?, offset?}` | Read the page's text, not only the screen; `format: "html"` gives the structure of the top document's light DOM instead, or of `ref`'s subtree (in a same-origin frame or an open shadow root too): its tags with only a fixed set of attributes (ids, classes, roles, links, image sources; no `data-*`, `style` or `title`), each text left out and shown as `…` (the text format gives the words), field values and secrets blanked, no nested shadow roots or frames. `ref` scopes it to one element and a long page names the next `offset`. An unselected tab or a closed section (`details`) is left out, so click the tab or open the section first. |
 | `click {ref \| x,y}` / `type {ref?, text, submit?}` | Act on an element from a snapshot; `type` refuses a password field. `type {ref?, steps: [{text} \| {key, modifiers?}]}` runs ordered text and key steps in one call |
 | `paste {ref?, text, html?}` | Put rich content (a table, headings, lists) into the field as a clipboard paste would, without touching the user's clipboard; refused where `type` is |
 | `upload {ref \| x,y, path, via?}` | Give the page local files: `path` is one absolute path or a list of up to 10, each a file, a folder or a glob (at most 100 files, 25 MiB in all). `via`: `input` (default) for a file field the snapshot marks `[file]`, `chooser` for the file picker a button opens, `drop` for a drop zone; a folder goes into a folder field or onto a drop zone. It asks on a card unless YOLO, trust all tools or an act grant on that site covers it; a file in a folder the strict sandbox hides always asks |

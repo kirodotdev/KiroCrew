@@ -107,9 +107,6 @@ from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_STEER_CONSUMED,
     EVENT_SUBAGENT_ACTIVITY,
-    EVENT_SUBAGENT_LIST,
-    EVENT_TEXT_CHUNK,
-    EVENT_TOOL_CALL,
     EVENT_TOOL_CALL_FACTS,
     METHOD_CANCEL,
     METHOD_COMMANDS_EXECUTE,
@@ -117,6 +114,7 @@ from kiro_crew.acp.types import (
     METHOD_MCP_OAUTH_REQUEST,
     METHOD_PROMPT,
     METHOD_REQUEST_PERMISSION,
+    PROMPT_ANSWER_EVENTS,
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_CONTENT_FILTERED_WIRE,
@@ -132,6 +130,7 @@ from kiro_crew.acp.types import (
     claude_steer_runs,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR
+from kiro_crew.computer_use.live_source import PromptStart
 from kiro_crew.context_assembly.mcp_servers import sign_in_started_block
 from kiro_crew.metrics.chat_runtime_share import (
     chat_leases_on,
@@ -175,19 +174,6 @@ _DRAIN_STATE_UPDATES = frozenset((UPDATE_AVAILABLE_COMMANDS, UPDATE_CONFIG_OPTIO
 # KAS ``session_info_update`` kinds (``_meta.kiro.kind``) that only report state.
 # ``display_error`` has no constant: nothing in Crew reads it.
 _DRAIN_STATE_KAS_KINDS = frozenset((kas_wire.KIND_CONTEXT_USAGE, "display_error"))
-
-# The events that answer a prompt: text, a tool call, a sub-agent's dispatch or
-# activity, or the turn's end. A prompt that got one is answered, so its KAS row
-# is not a failed prompt to rewind.
-_PROMPT_ANSWER_EVENTS = frozenset(
-    (
-        EVENT_TEXT_CHUNK,
-        EVENT_TOOL_CALL,
-        EVENT_SUBAGENT_LIST,
-        EVENT_SUBAGENT_ACTIVITY,
-        EVENT_COMPLETE,
-    )
-)
 
 
 def _is_between_turn_state(msg: JsonRpcMessage | None) -> bool:
@@ -408,7 +394,7 @@ async def prompt(
     turn = self._run_turn(_build, timeout, sign_in_ask=sign_in_ask, prompt_gate=prompt_gate)
     try:
         async for event in turn:
-            if event.kind in _PROMPT_ANSWER_EVENTS:
+            if event.kind in PROMPT_ANSWER_EVENTS:
                 # Forgotten once answered: a retry whose own prompt never went
                 # out (a control-plane timeout) must not rewind this turn.
                 self._kas_prompt_row = None
@@ -1159,13 +1145,11 @@ async def _run_turn(
             if _mark is not None:
                 _mark(self._session_id, True)
             if observe_idle is None:
-                if prompt_gate is None:
-                    req_id = await self._runtime.send_request(_method, _params)
-                else:
-                    # Asked under the write lock, right before the frame goes out.
-                    req_id = await self._runtime.send_request(
-                        _method, _params, before_write=prompt_gate
-                    )
+                # Its gate is asked under the write lock, right before the frame goes out.
+                start = PromptStart(self, prompt_gate)
+                req_id = await self._runtime.send_request(
+                    _method, _params, on_reserved=start.reserved, before_write=start.under_lock
+                )
                 self._prompt_written = True
                 self._first_event_due_since = platform_compat.awake_now()
                 # getattr: a handle built with ``__new__`` has no count of its own yet.
@@ -1223,6 +1207,7 @@ async def _run_turn(
         # A failed request's text must not mark a steer read.
         _turn_events = hold_read_receipts(_turn_events, self)
     _dispatch = drop_end_token(_turn_events)
+    workflow_steer.start_turn(self, prompted=not agent_started)
     try:
         if self._cancelled and self._prompt_written:
             # A Stop that landed while this prompt was being built wrote its
@@ -1361,8 +1346,7 @@ async def _run_turn(
                     # child's redactor still holds goes onto its card now,
                     # whatever ended the turn (an end_turn, a timeout, a stale
                     # recovery). Same choke point, same reason as above. A claude
-                    # child still working keeps its redactor through any ending
-                    # but a cancel, which stops its work too: it outlives this turn.
+                    # child still running keeps its redactor: it outlives this turn.
                     for _held_text in self.flush_native_child_text(
                         keep_working_claude=event.stop_reason != STOP_REASON_CANCELLED
                     ):
@@ -1451,6 +1435,8 @@ async def _run_turn(
         workflow_steer.end_turn(self)
         if not self._turn_done.is_set():
             self._turn_done.set()
+        if self._live_wire is not None and self._abandoned_prompt_id is None:
+            self._live_wire.reader_left(prompt=req_id)
         # A cycle the agent began while this turn read is handed off now: a second
         # Claude cycle, or a second KAS job's wake queued behind the first. A no-op
         # on a queue that reads no agent-started turn (``_rearm_agent_turn``).

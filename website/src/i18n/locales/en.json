@@ -1596,7 +1596,8 @@
       "split_right": "Split right",
       "split_right_d": "Split right ({{shortcut}})",
       "type_to_filter": "Type to filter…",
-      "preparing_catch_up": "Preparing your catch-up…"
+      "preparing_catch_up": "Preparing your catch-up…",
+      "read_only_kept_answer": "Unsent draft in {{name}}'s chat"
     },
     "cliPanel": {
       "copy_selection": "Copy selection"
@@ -3791,7 +3792,7 @@
       "reason_not_driving": "Live view paused: agent idle",
       "reason_consent_pending": "Live view waits for the agent's first screenshot",
       "reason_stalled": "Live view paused: capture too slow",
-      "reason_busy": "Starts when another chat's live view ends.",
+      "reason_busy": "Live view starts when another one ends.",
       "reason_disabled": "Live view stopped: Computer Use off",
       "reason_not_allowed": "Live view stopped: Computer Use not allowed here",
       "reason_live_off": "Live view stopped: turned off in Settings",
@@ -3889,7 +3890,19 @@
       "system_created": "{{by}} created #{{channel}}",
       "system_added": "{{by}} added {{member}} to #{{channel}}",
       "system_removed": "{{by}} removed {{member}} from #{{channel}}",
-      "add_reaction": "React"
+      "add_reaction": "React",
+      "working_transcript": "Working transcript",
+      "back_to_messages": "Back to messages",
+      "unread_count_one": "{{count}} unread message",
+      "unread_count_other": "{{count}} unread messages",
+      "retry": "Retry",
+      "needs_answer": "Answer {{name}}",
+      "home_open_failed": "Couldn't open {{name}}'s messages. Showing its working transcript instead.",
+      "stop": "Stop",
+      "unanswered_here": "{{name}} hasn't replied here.",
+      "unanswered_transcript": "See the working transcript.",
+      "home_ready": "{{name}}'s messages are ready.",
+      "open_home": "Open"
     },
     "agentsPage": {
       "failed": "Failed"
@@ -7300,7 +7313,6 @@
         "merge": "Merge",
         "plan_memory_files": "Plan memory files:",
         "replace": "Replace",
-        "replace_mode_will_overwrite_existing_data_contin": "Replace overwrites this install's data and every settings file the archive carries, including the approval, hook and sandbox settings in those files, and does not pause the archive's message schedules. Import only a backup you made. Continue?",
         "share_memory_confirm": "Export memory",
         "share_memory_intro": "The file holds the items below.",
         "share_memory_item_episodic": "Summaries the agent kept from past conversations (not the chats)",

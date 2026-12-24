@@ -191,6 +191,7 @@ class ProcessSession(Protocol):
     _extra_env: dict[str, str]
     _session_key: str | None
     _model: str
+    model_pin_scoped_out: str
     _agent_version_read: bool
     _session_harness_deny_rules: tuple[str, ...]
     _session_mcp_unhonoured: frozenset[str]

@@ -573,6 +573,7 @@ def apply_consolidation(
     """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+    from kiro_crew.consolidation_semantic_shape import read_delete_flags
 
     _EPISODIC_TEXT_MAX = vm._EPISODIC_TEXT_MAX
     _EPISODIC_TEXT_MIN = vm._EPISODIC_TEXT_MIN
@@ -585,6 +586,7 @@ def apply_consolidation(
         raise ValueError("Consolidation requires a member database and stable source id")
     if type(source_total) is not int or source_total < len(messages):
         raise ValueError("Consolidation source total cannot precede its message count")
+    result = read_delete_flags(result, vm.logger)
     source_count = len(messages)
     source_digest = consolidation_source_digest(messages)
     source = f"consolidation:{session_key}"

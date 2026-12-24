@@ -65,6 +65,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_stt.py`, `config/sections_decisions.py`, `config/sections_telemetry.py` | Speech-to-text and its degradation rules; `decisions`; `telemetry` and `wakatime`. |
 | `config/sections_computer_use.py` | `computer_use`: `ComputerUseConfig`, the accessibility-walk and screenshot limits and the cursor overlay switch. The enable is not a field here (see [Computer use: no `enabled` field here](#computer-use-no-enabled-field-here)). |
 | `config/sections_pods.py` | `pods`: `PodsConfig`, `pods.sign_in` (`host` or `api_key`), how the pods `kirocrew pod up` starts sign in (see [Pod sign-in](#pod-sign-in-podssign_in)). |
+| `config/sections_app_hosts.py` | `app_hosts`: the owner's limits on the remote hosts an app launches through `ctx.hosts` (`max_live_per_app`, `lifetime_hours`, `sizes`), read by `apps/hosts_sdk.py` at each launch; `fail_closed_app_hosts`, called by `loader_pipeline` before schema validation, reads a malformed value as its tightest one; see [cloud.md](cloud.md#hosts-an-app-launches). |
 | `config/sections_files.py` | `files`: the file viewer's on-disk budgets (`files.diff_cache_max_bytes`, read by `dashboard/file_diff/cache.py` at each store; see [file-diff.md](file-diff.md)). |
 | `config/memory_sections.py` | `memory`, `knowledge`, `skills`, `session_summary` and the named `memory_stores` records. |
 | `config/integration_sections.py` | `mcp`, `mcp_gateway` (with the MCP stub roster readers the gateway seed shares), `instances`, `tunnel`, `publish`, `aws` and the external app `registries`. It imports `ComputerUseConfig` from `sections_computer_use.py`, so `integration_sections.ComputerUseConfig` stays the same class. |
@@ -73,7 +74,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/migration.py` | The write-back migration ids, the document transform `apply_document_migrations`, the one-shot `connections_ui` marker name and its pre-launch cohort test, the legacy `skills.lazy_load` cohort test, superseded-default reporting, and the in-memory half of an adoption. |
 | `config/resolution.py` | Raw overlay merging, top-level section classification, and degraded-input tracking. |
 | `config/validation.py`, `config/schema.py` | Schema validation with the validated-data cache, and the JSON schema and restart registry built from the DTOs. |
-| `config/paths.py`, `config/live.py`, `config/unstatable.py`, `config/superseded_defaults.py` | Pure path primitives, the one live-config watcher and applier registry, the watcher's warn-once for a config file that is listed but cannot be stat'ed, and the superseded-default registry with its acknowledgment ledger. |
+| `config/paths.py`, `config/live.py`, `config/unstatable.py`, `config/superseded_defaults.py`, `config/unparsed.py` | Pure path primitives, the one live-config watcher and applier registry, the watcher's warn-once for a config file that is listed but cannot be stat'ed, the superseded-default registry with its acknowledgment ledger, and `read_as_defaults`, which a pass that deletes by a setting asks before it acts on a loaded snapshot (the archive retention sweep, and the memory-backup rotation of the heartbeat and of `kirocrew memory backup` without `--keep`). |
 | `config/loader.py` and `config/loader_*.py` | The loader facade and its nine owners: `KiroCrewConfig` (load, serialize, save, model and provider resolution) and the load core, one responsibility per owner (see "The loader owners" below). |
 
 Imports run one way: `fields`, then the section owners (the `sections_*`
@@ -119,6 +120,7 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 |---|---|
 | `config/loader_credentials.py` | Credential keys (`CRED_*`, `CREDENTIAL_KEYS`, named by [code-style](../common/code-style.md)), the `.env` reader and its decoder, `secret://` env resolution, the `kiro-cli` API-key injection, the dashboard port. |
 | `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `pending_saved_workspace_root` (the gateway boot's "saved root not there yet" check, see [Workspace Root](#workspace-root)), `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
+| `config/bot_loss.py` | `holdings`: the Bots and named memory stores of a document, names only; `bot_loss` / `bot_loss_refusal`: whether a `config.json` write would drop every Bot or every named memory store |
 | `config/loader_document.py` | Document I/O: `_raw_config`, `read_config_for_update`, the publish floor, `write_config_atomically`, `update_config_locked` and its lock, the meta stamp, the unsandboxed-exec policy and `acp_backend_declared` read from the raw document, and the validated-document cache fingerprint. The config-writer scans exempt it with `loader_config.py` (`save`). |
 | `config/write_provenance.py` | The record of the latest `config.json` / `config.local.json` / `refresh_chains.json` inode this gateway process published (read from the staged descriptor, held open), vouched for from each file of the bounded run of its own saves that led to it, with its per-process nonce, read by the Linux launcher's pin (security.md). Written by `write_config_atomically` and the refresh-token store; logs under `kiro_crew.config.loader`. |
 | `config/loader_builders.py` | The load-time field readers, the security clamp and its SEL event, the agent, session, telemetry and dashboard `_build_*` helpers, the harness-choice mapping (`_read_backend_choice`, `_stored_agent_dict`, `_restore_stored_harness_fields`), and the loop-stall and managed-launch readers. |
@@ -1554,9 +1556,25 @@ or restart regenerates or resets it. The routine writers (dashboard PUTs, keyed
 `kirocrew config set`, setup, boot migrations) are locked delta
 read-modify-writes of the keys they own (`update_config_locked`), and the
 whole-document `KiroCrewConfig.save()` refuses to publish a snapshot of a file
-it could not read (see its API entry). Two explicit, user-invoked paths replace
+it could not read (see its API entry), and refuses to replace an existing
+`config.json` from an instance that was not read from one (`_base_read`; which file is not
+recorded, so a link pointed at another file since the load is not detected); it still
+creates a missing one. No write through `write_config_atomically` may drop every Bot at once: it
+compares the new `config.json` with the Bots and named stores of the prior document (`holdings`,
+names only, taken from the caller's read under the lock before the change; a direct write reads the
+file there, and one that cannot be read refuses the write) and refuses it when the file has two or more Bots and none is left (a Bot is matched by `member_id`, or by
+name while its row has none; the built-in `default`, `kirocrew` and `mate` rows count only with one,
+and only the rows the load keeps count, by the load's own rule in `path_component.py`),
+or has a named memory store and none of those names is left (`config/bot_loss.py`). It
+refuses before the endorsed copy or the file changes, and names a pending outside edit first,
+since `config edit` refuses while one is held. `config set --file` runs the same check before it
+records any acknowledged choice. Deleting the last Bot is one row,
+and its store record stays, so it is written. The writes that may drop them all are
+`kirocrew config edit` and the prune of uninstalled package Bots, which pass
+`allow_bot_loss=True`, and Apply or Discard of a pending change. A **Replace** import and a
+snapshot restore install the file directly, so this check does not run on them. Two explicit, user-invoked paths replace
 the document instead: `kirocrew config set --file` installs the given file
-whole (under the same lock, with `on_corrupt="reset"`, so it also overwrites a
+whole (under the same lock and the same Bot check, with `on_corrupt="reset"`, so it also overwrites a
 file that does not parse; one the read cannot open at all, an `OSError`, refuses
 instead and is left as it is; the reset keeps the unreadable bytes in `<file>.unreadable`,
 owner-only because the file can hold inline credentials and replaced by each later
@@ -2098,8 +2116,12 @@ other merge in the product, and it is honest about it
   preferences.
 
 **Replace** is the path that restores the archive's settings over this install's.
-It installs all four documents through `_do_replace`, which first backs up what
-it replaces into a `pre-restore-<ts>/` directory. The staged documents are
+It installs the four documents through `_do_replace`, except that a `config.json`,
+`config.local.json` or `hooks.json` already on this install stays unless the restore
+picks it (`--include-config`, the import dialog's checkbox); a missing one is still
+filled, but `config.local.json` is kept even when absent while `config.json` is kept,
+because that overlay outranks `config.json` (`_keeps_live_settings`). What it does
+install, it first backs up into a `pre-restore-<ts>/` directory. The staged documents are
 owner-only (except `notification_settings.json`, whose live writer uses the
 umask), so a replace never installs a config or ui-prefs document wider than its
 own writer writes. The swap runs inside `ui_prefs.replacing_file()` and
@@ -3221,6 +3243,10 @@ It **fails closed** and writes nothing (raises `ConfigReadError`) in two cases:
   the user's settings, and that holds even if the file has been repaired since.
 - `config.json` exists now and does not parse (read through
   `read_config_for_update()` under the same lock).
+
+It also writes nothing and raises `ConfigWriteRefused` when `config.json` exists and
+this object was not read from one, and when the write would remove every Bot or every
+named memory store (`config/bot_loss.py`).
 
 A missing file is still created, which is what the create-default callers rely
 on.
@@ -4492,7 +4518,7 @@ class MemoryConfig:
 class KnowledgeConfig:
     # Knowledge Library ingestion toggles. Embedding/retrieval settings live
     # under MemoryConfig (shared via create_embedder_from_config).
-    auto_add_documents: bool = False                    # opt-in; agent adds documents it reads (aggregate "Auto-added" source); legacy spelling auto_ingest_doc_links accepted
+    auto_add_documents: bool = False                    # opt-in; agent adds documents it reads to the Global library, does not cover a bot's own library (aggregate "Auto-added" source); legacy spelling auto_ingest_doc_links accepted
     folder_ingest_chunk_budget: int = 300               # chunks per sweep for a folder source; per-source chunk_budget overrides; 0 = unbounded
     dedup_every_n_sweeps: int = 12                      # full dedup pass cadence; 0 disables
     auto_ingest_artifacts: bool = False                 # opt-in; ingest local artifacts into the KB (aggregate "Artifacts" source)
@@ -4566,6 +4592,12 @@ class BrowserConfig:               # config/sections_browser.py; Settings -> Bro
     live: BrowserLiveConfig        # enabled=True, quality="auto"|"high"|"medium"|"low", max_fps=60 (15|30|60; a digit string is accepted; a bool or junk reads as 60), mask_passwords=True; the screencast reads them when a stream starts
     credentials: BrowserCredentialsConfig  # enabled: bool | None = None (None follows the edition provider's default), domains: list[str] = [] (lowercase host names, at most 64; [] follows the provider's default); read by the supervisor at each Kiro Chromium start and before each agent navigation
     # The Preview tab's allowlist is dashboard.browser_local_origins (DashboardConfig): PATCH-editable as a str_list of at most BROWSER_LOCAL_ORIGINS_MAX (32) `host:port` entries (a loopback spelling or an owner-typed host name) matching BROWSER_LOCAL_ORIGIN_PATTERN; the loader's coerce_browser_local_origins drops anything else and caps the list at the same count.
+
+@dataclass
+class AppHostsConfig:              # config/sections_app_hosts.py; load-only (no Settings control)
+    max_live_per_app: int = 2      # DEFAULT_MAX_LIVE_PER_APP; clamped to [0, 20]; 0 refuses every app launch
+    lifetime_hours: int = 4        # DEFAULT_LIFETIME_HOURS; clamped to [1, 72]; stamped on each app launch as expires_at
+    sizes: list[str] = ["light", "light-x86"]  # DEFAULT_SIZES, the two cheapest EC2 tiers; unique non-empty keys, at most 32; one list for every lane, so the owner adds another lane's keys (that lane's own size keys) to it
 
 @dataclass
 class FilesConfig:                 # config/sections_files.py; load-only (no Settings control)

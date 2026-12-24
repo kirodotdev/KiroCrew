@@ -151,11 +151,13 @@ def test_a_key_the_description_cut_would_halve_is_cut_off_whole(captured):
     cut = {"key": "k", "description": "w " * 95 + "\u2026"}
     assert skills_mod.screen_candidates(candidates) == [cut, candidates[1]]
     asyncio.run(skills_mod.select_skills("now", candidates))
-    ((state, _questions, _kwargs),) = captured
-    assert state["candidates"] == [
-        cut,
-        candidates[1],
-    ], "the menu went out with the key's first part"
+    ((state, (question,), _kwargs),) = captured
+    assert state["candidates"] == [{"key": "k"}, {"key": "other"}]
+    assert question.criteria == {
+        "k": cut["description"],
+        "other": "d",
+        skills_mod.NONE_OPTION: skills_mod.NONE_CRITERION,
+    }, "the menu went out with the key's first part"
 
 
 def test_a_long_description_with_no_key_is_cut_at_the_cap():
@@ -241,7 +243,9 @@ def test_a_description_cut_inside_any_key_sends_no_part_of_it(captured):
         if not captured or not captured[0][0]["candidates"]:
             continue  # the skill is left out: nothing of it is sent
         (row,) = captured[0][0]["candidates"]
-        if part_sent(row["description"], whole, len(whole) - len(text) + start):
+        assert row == {"key": "k"}, "a description went out in the state"
+        (question,) = captured[0][1]
+        if part_sent(question.criteria["k"], whole, len(whole) - len(text) + start):
             if _scan(captured)[1] is None:
                 sent.append((case, place))
     assert sent == [], f"{len(sent)} cuts send part of a key the gate lets through: {sent[:5]}"

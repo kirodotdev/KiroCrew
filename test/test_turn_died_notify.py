@@ -21,28 +21,44 @@ choice of note is driven through a real turn (``turn_harness.run_turn``).
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, get_args
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from turn_harness import Raise, TurnContext, TurnScript, run_turn
+from turn_harness import Do, Raise, TurnContext, TurnRecord, TurnScript, run_turn
 
 import kiro_crew.dashboard.chat_runner as cr
+from kiro_crew import session_directive
 from kiro_crew.acp.kas_route import OWN_ENGINE
 from kiro_crew.acp.transport_errors import AcpError
+from kiro_crew.acp.types import (
+    EVENT_COMPLETE,
+    EVENT_TEXT_CHUNK,
+    EVENT_TOOL_CALL,
+    EVENT_TOOL_RESULT,
+    STOP_REASON_END_TURN,
+    STOP_REASON_MAX_TURN_REQUESTS,
+    AcpEvent,
+)
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.dashboard.chat_utils_injected_rows import AUTH_REQUIRED_KIND, KIRO_CLI_SIGN_IN_KIND
+from kiro_crew.hooks import HOOK_EVENT_STOP
 from kiro_crew.notifications.bus import SYSTEM_CHANNELS, NotificationBus
 
 _EN_CATALOG = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
 
 
 class FakeSlot:
-    def __init__(self, key: str = "chat-1-123", app: str = "") -> None:
+    def __init__(self, key: str = "chat-1-123", app: str = "", *, exempt: bool = False) -> None:
         self.key = key
         self._app = app
+        self._dashboard_card_exempt = exempt
 
 
 class FakeTurn:
@@ -58,6 +74,10 @@ class BusState:
 
     def __init__(self, *, fail: bool = False) -> None:
         self.delivered: list[dict[str, Any]] = []
+        # What the producer's privacy check reads: no private chat here.
+        self._restricted_keys: set[str] = set()
+        self._slots: dict[str, Any] = {}
+        self.sessions = None
 
         def _sink(note: dict[str, Any]) -> None:
             if fail:
@@ -68,10 +88,11 @@ class BusState:
 
 
 def _fire(
-    *, app: str = "", key: str = "chat-1-123", session_key: str = "sid-1"
+    *, app: str = "", key: str = "chat-1-123", session_key: str = "sid-1", exempt: bool = False
 ) -> list[dict[str, Any]]:
     state = BusState()
-    cr._notify_turn_died(FakeTurn(FakeSlot(key, app), state, session_key), "chat_stopped_error")
+    slot = FakeSlot(key, app, exempt=exempt)
+    cr._notify_turn_died(FakeTurn(slot, state, session_key), "chat_stopped_error")
     return state.delivered
 
 
@@ -120,6 +141,25 @@ class TestItNotifiesAHumanSession:
     def test_a_session_key_with_unsafe_chars_is_quoted(self) -> None:
         assert _fire(key="dashboard:a b/c")[0]["url"] == "/chat?sid=dashboard%3Aa%20b%2Fc"
 
+    def test_an_ordinary_chat_is_not_marked_restricted(self) -> None:
+        assert "restricted" not in _fire()[0]
+
+    def test_a_chat_whose_privacy_cannot_be_read_still_rings_and_stays_home(self) -> None:
+        # The bell keeps the alert, and an export leaves it out.
+        state = BusState()
+        del state._restricted_keys
+        cr._notify_turn_died(FakeTurn(FakeSlot(), state), "chat_stopped_error")
+        assert state.delivered[0]["restricted"] is True
+
+    def test_a_bots_dm_thread_links_its_members_page_thread(self) -> None:
+        # The chat page does not show a member thread, so its note opens the
+        # Members page by the Bot's exact name.
+        slot = FakeSlot("member-ada-1")
+        slot.mode, slot.agent, slot.executor = "member", "Ada Bot", ""
+        state = BusState()
+        cr._notify_turn_died(FakeTurn(slot, state, "sid-1"), "chat_stopped_error")
+        assert state.delivered[0]["url"] == "/members?member=Ada%20Bot"
+
     def test_group_key_survives_onto_the_delivered_note(self) -> None:
         # group_key must be set on the PAYLOAD, not passed in meta,
         # which the bus drops. The real bus is what proves it lands.
@@ -154,6 +194,11 @@ class TestWhatIsNeverAnnounced:
         """An app owns its chat's continuation, so a dead turn there is the
         app's to handle -- not an operator's to be alerted to."""
         assert _fire(app="mochi") == []
+
+    def test_a_throwaway_api_slot_is_left_out(self) -> None:
+        """One API request's, Bot wake's or scheduled run's session is removed when it
+        returns: nobody follows it, and the note would link to a chat that is gone."""
+        assert _fire(exempt=True) == []
 
 
 class TestItNeverDisturbsTheDyingTurn:
@@ -215,3 +260,179 @@ class TestTheErrorCardNamesASignIn:
         record = await run_turn(TurnScript(events=[Raise(err)], setup=_setup))
         assert (record.rows("error")[-1].get("meta") or {}).get("kind") == row_kind
         assert [note["i18n"] for note in bus.delivered] == [{"id": note_id}]
+
+
+class TestAStepLimitStopRingsTheBell:
+    """The engine cut the turn at its per-turn request cap, and the card it leaves asks
+    for a message. The bell says the chat stopped there, unless the person took the chat
+    back after the card (a Stop, a close) or a Stop hook's continuation carried it on.
+    Driven through a real turn."""
+
+    @staticmethod
+    async def _turn(
+        stop_reason: str = STOP_REASON_MAX_TURN_REQUESTS,
+        *,
+        hook_stdout: str = "",
+        in_stop_hook: Callable[[TurnContext], Any] | None = None,
+        during: Callable[[TurnContext], Any] | None = None,
+        before: Sequence[Any] = (),
+        user_row: bool = True,
+        text: str | None = "Still on step 300.",
+    ) -> tuple[TurnRecord, list[dict[str, Any]]]:
+        bus = BusState()
+
+        def _setup(ctx: TurnContext) -> None:
+            ctx.state.notification_bus = bus.notification_bus
+            if not hook_stdout and in_stop_hook is None:
+                return
+            result = SimpleNamespace(
+                exit_code=0, stdout=hook_stdout, stderr="", hook_name="stop-gate"
+            )
+
+            async def _fire(event: str, *_args: Any, **_kwargs: Any) -> list[Any]:
+                # The Stop hook runs after the step-limit card, before the hand-off.
+                if event != HOOK_EVENT_STOP:
+                    return []
+                if in_stop_hook is not None:
+                    in_stop_hook(ctx)
+                    # A slow hook: the turn is suspended here, where a Stop, a close
+                    # or a cancel reaches it.
+                    await asyncio.sleep(0)
+                return [result]
+
+            store = MagicMock()
+            store.fire = AsyncMock(side_effect=_fire)
+            ctx.state._hook_store = store
+
+        record = await run_turn(
+            TurnScript(
+                events=[
+                    *before,
+                    *([Do(during)] if during is not None else []),
+                    *([AcpEvent(kind=EVENT_TEXT_CHUNK, text=text)] if text else []),
+                    AcpEvent(kind=EVENT_COMPLETE, stop_reason=stop_reason),
+                ],
+                setup=_setup,
+                user_row=user_row,
+                message="keep going" if user_row else "Patrol the board.",
+            )
+        )
+        return record, [note for note in bus.delivered if note["channel"] == "system.turn"]
+
+    @staticmethod
+    def _carded(record: TurnRecord) -> bool:
+        """The step-limit card is posted, whatever the bell does."""
+        return any(
+            (row.get("meta") or {}).get("notice") == "turn_step_limit"
+            for row in record.rows("error")
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_turn_cut_at_the_step_limit_rings_once(self) -> None:
+        record, notes = await self._turn()
+        assert record.stop_reason == STOP_REASON_MAX_TURN_REQUESTS
+        assert self._carded(record)
+        assert [note["i18n"] for note in notes] == [{"id": "chat_stopped_step_limit"}]
+        assert notes[0]["body"] == (
+            "The agent hit its step limit. Open the chat to see where it stopped."
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_ends_on_its_own_rings_nothing(self) -> None:
+        record, notes = await self._turn(STOP_REASON_END_TURN)
+        assert record.stop_reason == STOP_REASON_END_TURN
+        assert record.rows("error") == []
+        assert notes == []
+
+    @pytest.mark.asyncio
+    async def test_a_stop_hook_that_carries_the_chat_on_retracts_it(self) -> None:
+        record, notes = await self._turn(
+            hook_stdout='{"decision": "block", "reason": "Keep going."}'
+        )
+        assert self._carded(record)
+        assert any("Keep going." in str(arg) for call in record.successors for arg in call.args)
+        assert notes == []
+
+    @pytest.mark.asyncio
+    async def test_a_message_queued_behind_the_turn_still_rings(self) -> None:
+        # The note says the turn stopped at the cap and points at where, which holds
+        # whatever runs next: it does not guess what a later turn does with the work.
+        def _queue(ctx: TurnContext) -> None:
+            ctx.slot.queue_append("Also check the logs.", directive_user_origin=True)
+
+        record, notes = await self._turn(during=_queue)
+        assert self._carded(record)
+        [successor] = record.successors
+        assert successor.args[0] == "Also check the logs."
+        assert [note["i18n"] for note in notes] == [{"id": "chat_stopped_step_limit"}]
+
+    @pytest.mark.asyncio
+    async def test_a_stop_pressed_while_the_turn_settles_rings_nothing(self) -> None:
+        # A Stop that resolved during the Stop hook, after the card was posted.
+        def _stop(ctx: TurnContext) -> None:
+            ctx.slot._stop_generation += 1
+
+        record, notes = await self._turn(in_stop_hook=_stop)
+        assert self._carded(record)
+        assert notes == []
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_that_lands_while_it_settles_still_rings(self) -> None:
+        # A cancel reaching the turn in the Stop hook (the turn's ceiling, a shutdown)
+        # leaves the card standing, so the note goes with it. A close removes the chat
+        # before it cancels the turn, and a Stop is the person's own: both ring nothing.
+        def _cancel(_ctx: TurnContext) -> None:
+            task = asyncio.current_task()
+            assert task is not None
+            task.cancel()
+
+        record, notes = await self._turn(in_stop_hook=_cancel)
+        assert self._carded(record)
+        assert [note["i18n"] for note in notes] == [{"id": "chat_stopped_step_limit"}]
+
+    @pytest.mark.asyncio
+    async def test_a_chat_closed_before_its_turn_ends_rings_nothing(self) -> None:
+        def _close(ctx: TurnContext) -> None:
+            ctx.state._slots.pop(ctx.slot.key, None)
+
+        record, notes = await self._turn(in_stop_hook=_close)
+        assert self._carded(record)
+        assert notes == []
+
+    @pytest.mark.asyncio
+    async def test_a_close_still_pending_rings_it(self) -> None:
+        # A close can still fail and leave the chat open at the cap; the slot is
+        # still registered, so a note on it stays out of exports.
+        def _closing(ctx: TurnContext) -> None:
+            ctx.slot._closing += 1
+
+        record, notes = await self._turn(in_stop_hook=_closing)
+        assert self._carded(record)
+        assert [note["i18n"] for note in notes] == [{"id": "chat_stopped_step_limit"}]
+
+    @staticmethod
+    def _quiet() -> list[Any]:
+        """An applied-or-refused ``nothing_to_do`` call and its result."""
+        marker = session_directive.encode("nothing_to_do", {}, "Nothing new to report.")
+        return [
+            AcpEvent(
+                kind=EVENT_TOOL_CALL,
+                tool_call_id="tc-1",
+                title="nothing_to_do",
+                tool_name="nothing_to_do",
+                mcp_server_name=session_directive.CORE_MCP_SERVER,
+            ),
+            AcpEvent(
+                kind=EVENT_TOOL_RESULT, tool_call_id="tc-1", tool_output=marker, tool_final=True
+            ),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_quiet_end_before_the_cap_still_rings(self) -> None:
+        # ``nothing_to_do`` applied on the turn's last request, then the cap: the card
+        # is posted and the dashboard treats its error row as a failure, so the bell
+        # says the same.
+        record, notes = await self._turn(before=self._quiet(), user_row=False, text=None)
+        assert record.stop_reason == STOP_REASON_MAX_TURN_REQUESTS
+        assert self._carded(record)
+        assert [note["i18n"] for note in notes] == [{"id": "chat_stopped_step_limit"}]

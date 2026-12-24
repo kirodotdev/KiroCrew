@@ -211,6 +211,7 @@ async def continue_conversation_async(
     approval_mode: str | None = None,
     silent: bool = False,
     _settings_from: str = "",
+    _live_place: "list[str] | None" = None,
 ) -> SubagentInfo | None:
     original, refusal = self._claim_continuation(conv_id, task, parent_session_key)
     if refusal is not None:
@@ -232,6 +233,7 @@ async def continue_conversation_async(
             approval_mode=approval_mode,
             silent=silent,
             _settings_from=_settings_from,
+            _live_place=_live_place,
         )
         raised = False
     finally:

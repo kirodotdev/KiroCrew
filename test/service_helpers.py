@@ -33,7 +33,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.service.common import SERVICE_NAME
+from kiro_crew.service.common import SERVICE_NAME, ScopeRestart
 
 
 @pytest.fixture(autouse=True)
@@ -152,14 +152,24 @@ class _FakeClock:
         self.now += secs
 
 
+def unit_is_up() -> ScopeRestart:
+    """``linux.confirm_installed_unit`` for a unit that stayed up."""
+    return ScopeRestart("system", True)
+
+
 @pytest.fixture(autouse=True)
 def _restart_settle_without_waiting(_floor_monkeypatch):
     """Every ``restart()`` here confirms the unit through a fake clock: the
     window (``_RESTART_SETTLE_SECS``) is still walked, poll by poll, but takes
-    no wall time. Tests reach the clock as ``svc_linux.time``."""
+    no wall time. Tests reach the clock as ``svc_linux.time``.
+
+    The controller's check after a (stubbed) ``install()`` would ask the host's
+    own systemd, so it answers "up"; ``test_service_running_gateway.py`` runs the
+    real one."""
     from kiro_crew.service import linux as svc_linux
 
     _floor_monkeypatch.setattr(svc_linux, "time", _FakeClock(), raising=False)
+    _floor_monkeypatch.setattr(svc_linux, "confirm_installed_unit", unit_is_up)
 
 
 # The installer's ``$PATH`` as a Linux or macOS shell hands it over.
