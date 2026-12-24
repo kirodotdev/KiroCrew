@@ -1275,7 +1275,7 @@ class TestCrashWhileTheRecordIsSetAside:
         status, body = await _call("GET", "/api/themes", user=_OWNER)
         assert status == 200 and _installed_row(body["themes"])["refreshable"] is True
         assert _record_file(themes_dir).read_bytes() == new  # the live record wins
-        # A live record that no longer reads well still wins over the leftover.
+        # A live record that does not read well still wins over the leftover.
         _record_file(themes_dir).write_text("not json", encoding="utf-8")
         assert th._read_record_recovering("lcars") is None
         assert not _prior_file(themes_dir).exists()
