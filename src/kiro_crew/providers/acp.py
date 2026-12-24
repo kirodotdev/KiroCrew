@@ -649,6 +649,17 @@ class AcpProvider(LLMProvider):
         return notice
 
     @property
+    def withheld_notice_names_refusal(self) -> bool:
+        """Whether a line of ``withheld_credentials_notice`` says a tool, or a setting a
+        tool server needs, was refused or withheld from the agent: as the session start
+        found, or because the start dropped Crew's own servers."""
+        if getattr(self._client, "kas_notice_names_refusal", False) is True:
+            return True
+        # What that property adds to the recorded text is the dropped servers' part.
+        recorded = getattr(self._client, "kas_withheld_credentials_notice", "")
+        return self.withheld_credentials_notice != (recorded if isinstance(recorded, str) else "")
+
+    @property
     def shell_refused_notice(self) -> str:
         """The part of that notice saying the agent's own file refuses every shell
         command, else ``""``. Recorded when the session was created, not on a load."""

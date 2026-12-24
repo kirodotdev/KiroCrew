@@ -524,6 +524,11 @@ class SessionExtras:
     command (``kas_shell_refused``), for a sub-agent run, which carries no other
     part. ``""`` on every other host and when no such rule was found."""
 
+    notice_names_refusal: bool = False
+    """Whether a line of ``withheld_credentials_notice`` says a tool, or a setting a
+    tool server needs, was refused or withheld from the agent. The dashboard keeps
+    that row out of a turn's folded steps; a row that only informs folds."""
+
 
 # ── Seam 5: notification aliases ──
 
