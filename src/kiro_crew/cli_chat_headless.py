@@ -632,10 +632,12 @@ def newest_user_text(messages: list[dict[str, Any]]) -> str:
 def _turn_role(msg: dict[str, Any]) -> Any:
     """The role *msg* plays in a turn's output (see :func:`last_agent_turn`)."""
     from kiro_crew.dashboard.chat_utils_injected_rows import EMPTY_TURN_NOTICE_KIND
-    from kiro_crew.dashboard.system_notices import is_harness_advisory_row
+    from kiro_crew.dashboard.system_notices import is_harness_advisory_row, is_system_notice
 
     role = msg.get("role")
     meta = msg.get("meta")
+    if is_system_notice(role, meta):
+        return "notice"  # an auto-compaction line under an error row is not the turn's answer
     if role == "notice" and is_harness_advisory_row(msg):
         return "assistant"
     if role == "notice" and isinstance(meta, dict):

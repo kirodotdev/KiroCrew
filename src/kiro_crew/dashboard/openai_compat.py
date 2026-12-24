@@ -68,6 +68,7 @@ from kiro_crew.dashboard.slot_ownership import (
     app_owns_slot_session,
 )
 from kiro_crew.dashboard.state import DashboardState, _normalize_slot_key, load_window_off_loop
+from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.dashboard.turn_dispatch import chat_turn_timeout_secs
 from kiro_crew.prompt_segments import (
     SOURCE_INJECTED,
@@ -1034,6 +1035,8 @@ class _TurnOutcome:
                 return
             self.reason = _redact(str(msg.get("content") or "")).strip() or "the turn failed"
             self._pinned = self._pinned or bool(meta.get(TURN_FAILED_META))
+        elif is_system_notice(role, meta):
+            return  # an auto-compaction line under the error row is not a reply
         elif role in ("assistant", "chunk") and msg.get("content") and not self._pinned:
             self.reason = None
 

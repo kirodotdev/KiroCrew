@@ -275,6 +275,24 @@ _TURN_ROW_ROLES = (
 )
 
 
+#: ``meta.kind`` of the assistant rows the gateway writes about a chat, never what its
+#: agent said. The package's ``system_notice_kinds.SYSTEM_NOTICE_KINDS``, spelled here
+#: because this script imports nothing from it; a test keeps the two equal.
+_SYSTEM_NOTICE_KINDS = frozenset(
+    {"compaction", "session_reload", "session_switch", "memory_change", "taskrunner_notice"}
+)
+
+
+def _is_system_notice(entry: dict[str, Any]) -> bool:
+    """Whether *entry* is a gateway status line, such as an auto-compaction's."""
+    meta = entry.get("meta")
+    return (
+        entry.get("role") == "assistant"
+        and isinstance(meta, dict)
+        and meta.get("kind") in _SYSTEM_NOTICE_KINDS
+    )
+
+
 def _turn_end_row(entries: list[dict[str, Any]], last: dict[str, Any]) -> dict[str, Any]:
     """*last*, or the error row it follows when it is the row a turn's file changes ride on.
 
@@ -307,7 +325,8 @@ def _classify(entries: list[dict[str, Any]], err_res: list[re.Pattern[str]]) -> 
     """Return (tag, tail_text) for one session's transcript tail.
 
     Tool rows are dropped first, so an error pattern quoted in a tool title
-    cannot raise ERR on a healthy worker.
+    cannot raise ERR on a healthy worker. System notices go with them, so an
+    auto-compaction line under an error row does not hide the error.
 
     The tag is the newest REPORT, and a sticky report outlives later messages
     (see ``STICKY_TAGS``). The returned tail is the sticky report's OWN text, so
@@ -316,7 +335,11 @@ def _classify(entries: list[dict[str, Any]], err_res: list[re.Pattern[str]]) -> 
     ERR takes precedence, since an errored session must be resumed first; that
     defers a sticky report by one cycle at most.
     """
-    spoken = [entry for entry in entries if str(entry.get("role", "")) not in TOOL_ROLES]
+    spoken = [
+        entry
+        for entry in entries
+        if str(entry.get("role", "")) not in TOOL_ROLES and not _is_system_notice(entry)
+    ]
     last_assistant = ""
     newest_report: tuple[str, str] | None = None
     sticky_report: tuple[str, str] | None = None

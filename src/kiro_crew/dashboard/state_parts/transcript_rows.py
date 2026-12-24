@@ -604,6 +604,8 @@ def newest_error_is_sign_in(messages: list[dict]) -> bool:
             meta = {}
         if role == "error":
             return m.get("kind") in _SIGN_IN_KINDS or meta.get("kind") in _SIGN_IN_KINDS
+        if is_system_notice(role, meta):
+            continue
         if role in ("assistant", "nudge", "subagent") or (role == "user" and not meta.get("steer")):
             return False
         if role == "inject" and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS:

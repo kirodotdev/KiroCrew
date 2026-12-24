@@ -618,9 +618,16 @@ def unsent_resend(
         return None
     error_row, text, meta = record
     # Rows that open, answer or end a turn. Any other row (a preparation chip, a
-    # skill load, a wire-only marker) is passed over on the way back.
+    # skill load, a wire-only marker, a system notice) is passed over on the way back.
     anchor_roles = ("user", "inject", "nudge", "subagent", "assistant", "tool", "error")
-    anchor = next((m for m in reversed(messages) if m.get("role") in anchor_roles), None)
+    anchor = next(
+        (
+            m
+            for m in reversed(messages)
+            if m.get("role") in anchor_roles and not is_system_notice(m.get("role"), m.get("meta"))
+        ),
+        None,
+    )
     if anchor is not error_row:
         return None
     return text, dict(meta)

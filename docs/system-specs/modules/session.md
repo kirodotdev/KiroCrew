@@ -2647,7 +2647,10 @@ against sweep completeness, and are torn down at `close_all`.
   when the turn reset or discarded its session, the key holds another provider, the
   process died, the chat is closing or the gateway is shutting down, nor when a
   message is queued: that message's turn asks at its own end, and a recovery does not
-  wait behind a summary. The chat channels ask on a completed turn only.
+  wait behind a summary. The compaction line then follows the turn's error row, so a
+  reader of how the turn ended looks through system notices
+  (`system_notice_kinds.is_system_notice`): the failed turn still reads as
+  failed, and its error card keeps its own remedy. The chat channels ask on a completed turn only.
   There is no prompt-count fallback on this path — the 40-prompt blind backstop
   belongs to `recycle_background()` alone (see "Context Overflow Protection").
 - **Compaction method** (`session.compaction_method`, default `native`): the
