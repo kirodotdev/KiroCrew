@@ -586,12 +586,13 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
                 value={senders}
                 spellCheck={false}
                 placeholder={ID_EXAMPLE}
-                aria-describedby="bot-channel-senders-hint bot-channel-senders-trust-hint"
+                aria-describedby="bot-channel-senders-hint bot-channel-senders-trust-hint bot-channel-senders-bot-limit-hint"
                 onChange={(e) => { save.reset(); setSenders(e.target.value) }}
                 data-testid="bot-channel-allow_senders"
               />
               <span id="bot-channel-senders-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_hint')}</span>
               <span id="bot-channel-senders-trust-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_trust_hint', { trust: t('components.approvalModePicker.trust_label') })}</span>
+              <span id="bot-channel-senders-bot-limit-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_bot_limit_hint')}</span>
             </label>
             {connection?.senders && <SavedSenders senders={connection.senders} />}
             <label className="flex flex-col gap-1">

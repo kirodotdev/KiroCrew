@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import secrets
+import stat
 import sys as _sys
 import time as _time
 from collections.abc import Callable, Iterator
@@ -370,21 +371,49 @@ class SessionMetadataProjection:
                                 | getattr(os, "O_DIRECTORY", 0)
                                 | getattr(os, "O_NOFOLLOW", 0),
                             )
-                            os.link(
-                                threads_path.name,
-                                threads_staged.name,
-                                src_dir_fd=threads_dir_fd,
-                                dst_dir_fd=threads_dir_fd,
-                                follow_symlinks=False,
-                            )
                             try:
-                                os.unlink(threads_path.name, dir_fd=threads_dir_fd)
-                            except OSError:
-                                # Half a move: drop the second name so the
-                                # sidecar is left exactly as it was.
-                                with contextlib.suppress(OSError):
-                                    os.unlink(threads_staged.name, dir_fd=threads_dir_fd)
-                                raise
+                                os.link(
+                                    threads_path.name,
+                                    threads_staged.name,
+                                    src_dir_fd=threads_dir_fd,
+                                    dst_dir_fd=threads_dir_fd,
+                                    follow_symlinks=False,
+                                )
+                            except OSError as exc:
+                                if not owner_only_files._is_link_unsupported(exc):
+                                    raise
+                                # Linux also answers EPERM for a directory, which
+                                # the purge below cannot unlink: never move one.
+                                if stat.S_ISDIR(
+                                    os.stat(
+                                        threads_path.name,
+                                        dir_fd=threads_dir_fd,
+                                        follow_symlinks=False,
+                                    ).st_mode
+                                ):
+                                    raise
+                                # A data home on FAT/exFAT cannot hard-link. The
+                                # atomic no-replace rename is just as exclusive
+                                # and moves the leaf in one step; a host without
+                                # it still refuses the delete.
+                                try:
+                                    platform_compat.rename_noreplace(
+                                        threads_path.name,
+                                        threads_staged.name,
+                                        src_dir_fd=threads_dir_fd,
+                                        dst_dir_fd=threads_dir_fd,
+                                    )
+                                except NotImplementedError as missing:
+                                    raise exc from missing
+                            else:
+                                try:
+                                    os.unlink(threads_path.name, dir_fd=threads_dir_fd)
+                                except OSError:
+                                    # Half a move: drop the second name so the
+                                    # sidecar is left exactly as it was.
+                                    with contextlib.suppress(OSError):
+                                        os.unlink(threads_staged.name, dir_fd=threads_dir_fd)
+                                    raise
                         else:
                             # os.rename refuses an existing destination on Windows.
                             os.rename(threads_path, threads_staged)

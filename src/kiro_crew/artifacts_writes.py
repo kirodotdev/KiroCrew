@@ -25,7 +25,11 @@ from kiro_crew import milestones
 from kiro_crew.artifact_store import dashboard_package as _dashboard
 from kiro_crew.artifact_store import records as _records
 from kiro_crew.artifact_store import rules as _rules
-from kiro_crew.artifact_store.images import _IMAGE_MIME_EXT, _sniff_image_dimensions
+from kiro_crew.artifact_store.images import (
+    _IMAGE_MIME_EXT,
+    IMAGE_NEEDS_PICTURE,
+    _sniff_image_dimensions,
+)
 from kiro_crew.artifact_store.model import (
     Artifact,
     ArtifactConflictError,
@@ -77,6 +81,10 @@ def _checked_fields(
     Returns ``(name, content, kind, kind_auto, source, description, tags,
     source_path, source_root)``.
     """
+    # Text stored under this kind is a record whose picture never loads: only
+    # :func:`create_image` writes the bytes the page asks for.
+    if kind == "image":
+        raise ArtifactValidationError(IMAGE_NEEDS_PICTURE)
     name = _validate_name(name)
     content = _validate_content(content)
     source_path = _validate_source_path(source_path)

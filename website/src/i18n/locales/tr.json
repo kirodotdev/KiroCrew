@@ -15022,8 +15022,8 @@
         "retry": "Yeniden dene"
       },
       "settings": {
-        "auto_add_desc": "Ajanın normal çalışma sırasında okuduğu belgeleri Bilgi Kitaplığı'na eklemesine izin verin.",
-        "auto_add_label": "Belgeleri otomatik ekle",
+        "auto_add_desc": "Bot, bu kapalıyken de kendi kitaplığına belge ekleyebilir.",
+        "auto_add_label": "Belgeleri Genel'e otomatik ekle",
         "auto_artifacts_desc": "Yapıt olarak kaydettiğiniz belgeleri Bilgi Kitaplığı'na yansıtın.",
         "auto_artifacts_label": "Kaydedilen yapıtları otomatik ekle",
         "backend_default": "Varsayılan",
@@ -15539,7 +15539,8 @@
       "bot_channels_token_kept": "Kaydedildi. Korumak için boş bırak.",
       "bot_channels_senders": "Kimi dinler",
       "bot_channels_senders_hint": "Virgülle ayrılmış Slack üye kimlikleri veya profil bağlantıları. Yalnızca seni dinlemesi için yalnızca kendi kimliğini yaz. Slack'te bir profil aç, More menüsüne tıkla ve Copy member ID veya Copy link to profile'ı seç.",
-      "bot_channels_senders_trust_hint": "{{trust}} modunda, burada listelediğin bir Slack botu, listelediğin bir kişi gibi sana sormadan araç çalıştırabilir. * aşağıdaki kanallardaki ve grup doğrudan mesajlarındaki herkesin de aynısını yapmasını sağlar; hiçbir zaman bir botu ya da birebir doğrudan mesajı kapsamaz.",
+      "bot_channels_senders_trust_hint": "{{trust}} modunda, burada listelediğin bir Slack botu, listelediğin bir kişi gibi sana sormadan araç çalıştırabilir. * aşağıdaki kanallardaki ve grup doğrudan mesajlarındaki her kişinin ve her botun da aynısını yapmasını sağlar; birebir doğrudan mesajı hiçbir zaman kapsamaz.",
+      "bot_channels_senders_bot_limit_hint": "* ile, kimliğiyle listelemediğin bir bot bir ileti dizisinde art arda yalnızca birkaç tur alır (varsayılan olarak 5), sonra orada bir kişi yazana kadar bekler.",
       "bot_channels_conversations": "Hangi kanalları dinler",
       "bot_channels_conversations_hint": "Boş, uygulamanın bulunduğu her kanal demektir; bire bir doğrudan mesajlar her zaman ulaşır. Önce uygulamayı davet et: kanala /invite @ ve adını yaz. Kanal kimliğini kopyalamak için kanal adına tıkla ve About'ta aşağı in.",
       "bot_channels_relay_conversations_hint": "En az bir kanal kimliği yaz: Bot yalnızca bu kanalları dinler, doğrudan mesajları asla.",

@@ -219,8 +219,11 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   ([2026-12-18](docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md)).
   The written id counts whoever posts under it, another Bot or an app included,
   and a `*` in that list is every person in a conversation the Bot's
-  `allow_conversations` lists, never a bot and never a one-to-one direct message
-  ([2026-12-21](docs/decisions/2026-12-21-a-listed-id-a-bots-included-and-everyone-in-a-listed-channel-under-star-follow-a-slack-bots-trust.md)).
+  `allow_conversations` lists, never a one-to-one direct message
+  ([2026-12-21](docs/decisions/2026-12-21-a-listed-id-a-bots-included-and-everyone-in-a-listed-channel-under-star-follow-a-slack-bots-trust.md)),
+  and every other bot there too, with a bound on the turns in a row a thread
+  takes from bots heard only through `*`
+  ([2026-12-23](docs/decisions/2026-12-23-star-in-a-slack-bots-sender-list-includes-other-bots-and-a-thread-takes-a-bounded-run-of-their-posts.md)).
   Proven live is every message that server read from Slack itself in its current
   run: off the socket, from an envelope Slack sent again, or from Slack's history
   on a backfill; one it read back from its own files is not
