@@ -1190,6 +1190,28 @@ def _update_wheel(layout) -> None:
 
         print("\n  ⚠️  This looks like a plain `pip install` in an environment you manage.")
         print("  Re-running the installer would add a second copy and leave this one")
+        # Windows refuses to replace a running kirocrew.exe, so an install into
+        # the environment the gateway runs from fails ("Access is denied") and
+        # leaves the old version. So on Windows the gateway is stopped first and
+        # started again afterwards with the command the person used: a restart
+        # after a stop cannot read the stopped gateway's --headless or --port.
+        # Both commands name this install's interpreter, like the upgrade step,
+        # since a shell that reached kirocrew.exe by full path has no bare
+        # `kirocrew` to run. The stop keeps YOLO and chat Trust grants, as the
+        # desktop's own pre-update stop does: it is a stop for an update, not
+        # one the person chose to end their grants with.
+        windows = sys.platform == "win32"
+        from kiro_crew.kiro_cli_bundle import powershell_single_quoted
+
+        cli = f"& {powershell_single_quoted(sys.executable)} -m kiro_crew"
+        stop = (
+            "stop the gateway (add --port if you started it with one), because\n"
+            f"  Windows cannot replace a running kirocrew.exe:\n    {cli} stop --keeps-grants"
+        )
+        start = (
+            "start the gateway again the way you started it before, for\n"
+            f"  example (add --headless or --port if you used them):\n    {cli} gateway"
+        )
         if upgrade.command is not None:
             # The upgrade command embeds the CDN base, and a userinfo-bearing
             # KIROCREW_CDN_BASE (user:pass@host) passes _SAFE_CDN_BASE_RE — so the
@@ -1198,9 +1220,15 @@ def _update_wheel(layout) -> None:
             # displayed credential is stripped.
             printed_upgrade, _ = redact_credentials(upgrade.command)
             print(f"  on {local_version}. Upgrade this environment in place instead:")
+            if windows:
+                print(f"  First {stop}")
+                print("  Then install the new version:")
             print(f"    {printed_upgrade}")
-            print("  then restart the gateway to use the new version:")
-            print(f"    {restart}")
+            if windows:
+                print(f"  Then {start}")
+            else:
+                print("  then restart the gateway to use the new version:")
+                print(f"    {restart}")
         else:
             # The signed wheel could not be fetched/verified, so there is no
             # safe command to hand over — a name-resolving --extra-index-url form
@@ -1210,8 +1238,12 @@ def _update_wheel(layout) -> None:
             # same credential redaction as the command would.
             printed_note, _ = redact_credentials(upgrade.note)
             print(f"  on {local_version}. The signed upgrade {printed_note}")
-            print("  Once upgraded, restart the gateway to use the new version:")
-            print(f"    {restart}")
+            if windows:
+                print(f"  Before you install it, {stop}")
+                print(f"  Once upgraded, {start}")
+            else:
+                print("  Once upgraded, restart the gateway to use the new version:")
+                print(f"    {restart}")
         sys.exit(1)
 
     # Run the installer
