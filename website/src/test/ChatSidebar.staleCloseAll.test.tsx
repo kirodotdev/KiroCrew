@@ -49,6 +49,12 @@ vi.mock('framer-motion', async () => {
 vi.mock('../components/ProjectPicker', () => ({ default: () => null }))
 
 const deleteChatSlotMock = vi.hoisted(() => vi.fn())
+const viewerIdsMock = vi.hoisted(() => vi.fn((): string[] => []))
+
+vi.mock('../hooks/sharedCrew/cachedViewer', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/sharedCrew/cachedViewer')>(),
+  cachedViewerIds: viewerIdsMock,
+}))
 
 vi.mock('../api/client', () => ({
   SEARCH_MIN_CHARS: 2,
@@ -118,6 +124,7 @@ beforeEach(() => {
   vi.setSystemTime(PIN)
   localStorage.clear()
   deleteChatSlotMock.mockResolvedValue(undefined)
+  viewerIdsMock.mockReturnValue([])
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -159,6 +166,22 @@ describe('chat sidebar — close all sleeping sessions', () => {
     const rows = within(dialog).getAllByTestId('stale-close-all-row')
     expect(rows.map(r => r.firstChild?.textContent)).toEqual(['old conductor', 'old quiet one'])
     expect(within(rows[0]).getByTestId('stale-close-all-busy')).toHaveTextContent('It has open workers, which close with it.')
+    expect(within(rows[1]).queryByTestId('stale-close-all-busy')).toBeNull()
+  })
+
+  it('says who started a listed chat when it is another person, as the row ✕ does', async () => {
+    viewerIdsMock.mockReturnValue(['relay:ana'])
+    const startedBy = (id: string, name: string) => ({
+      attribution: { creator: { id, kind: 'human', display: { name, login: '' } }, availability: 'recorded', created_at: 1 },
+    })
+    const { getByTestId, findByTestId } = renderSidebar([
+      slot('old-1', 'sam chat', 10 * 24, startedBy('relay:sam', 'Sam')),
+      slot('old-2', 'own chat', 12 * 24, startedBy('relay:ana', 'Ana')),
+    ])
+    fireEvent.click(getByTestId('stale-close-all-root'))
+    const dialog = await findByTestId('stale-close-all-dialog')
+    const rows = within(dialog).getAllByTestId('stale-close-all-row')
+    expect(within(rows[0]).getByTestId('stale-close-all-busy')).toHaveTextContent('Sam started this chat. Closing it closes it for everyone in this Crew.')
     expect(within(rows[1]).queryByTestId('stale-close-all-busy')).toBeNull()
   })
 

@@ -10,10 +10,11 @@ import TruncatedText from '../../components/TruncatedText'
 import { Btn } from '../../components/ui'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { crewOf } from '../../hooks/useInstanceSessions'
+import { cachedViewerIds } from '../../hooks/sharedCrew/cachedViewer'
 import { joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { closeBusyReasons, openWorkerCount } from '../../lib/closeBusyGate'
-import { jobsLine, reasonLine, reportingJobNames, workersLine } from '../../lib/closeConfirmPrompt'
+import { jobsLine, otherStarter, reasonLine, reportingJobNames, workersLine } from '../../lib/closeConfirmPrompt'
 import { closeSessionsForReopen } from '../../lib/closedSessionUndo'
 import { store, useAppDispatch, useAppSelector } from '../../store'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
@@ -29,6 +30,10 @@ export function sleepingCloseTargets(staleSlots: readonly Slot[]): Slot[] {
   return staleSlots.filter(s => !isPeerRow(s) && !crewOf(s) && opensElsewhereOf(s) === null)
 }
 
+function starterLine(name: string | null): string[] {
+  return name === null ? [] : [i18nT('hooks.useSessionActions.close_confirm.reason_other_starter', { name })]
+}
+
 /**
  * Lists every session the press closes, each with the live work its row ✕
  * would ask about, and closes them all on Close. The list is the caller's live
@@ -41,7 +46,11 @@ export function CloseSleepingDialog({ sessions, onClose }: { sessions: readonly 
   // Busy lines make rows tall, so the capped list can hide a session it will
   // close: fade its bottom edge while more rows sit below.
   const [attachList, listEdges, , attachListContent] = useScrollEdgesY<HTMLDivElement>()
+  // Read once, as the row ✕ reads it: a chat someone else started closes for
+  // everyone, so its row says who started it, as that ✕'s prompt does.
+  const viewerIds = cachedViewerIds()
   const busy = useAppSelector(state => sessions.map(s => joinSentences([
+    ...starterLine(otherStarter(state, s.key, viewerIds)),
     ...closeBusyReasons(state, s.key).map(reasonLine),
     // The server's count is not read here; the line says workers close with it.
     ...(openWorkerCount(state, s.key) > 0 ? [workersLine(null)] : []),
