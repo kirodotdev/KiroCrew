@@ -19470,8 +19470,11 @@ alone, its files kept for a read that succeeds, since it may be a personal one. 
 `app_consent.note_app_names`, which makes the epoch stale when an app it had named loses or
 changes its name (an uninstall too: the app's data, inbox and all, is kept by default) and
 keeps the names, as digests, in the epoch file, so a move while no gateway ran is seen at
-the next start (`shortcut:` one that moved and back meanwhile is not); a line queued under
-one name is never counted under another; one odd row (an amount out of range, JSON nested too deep) is skipped
+the next start (`shortcut:` one that moved and back meanwhile is not). An app whose install
+record did not read this scan (`PublicAppIds.unread`: a torn or unreadable record, or the
+edition's registry rows) is not a removal: it keeps its last name, the epoch stays, and
+the drain leaves its files until a scan reads it (`feature_usage.app_identity_known`); a
+line queued under one name is never counted under another; one odd row (an amount out of range, JSON nested too deep) is skipped
 alone. What each cap drops is counted and logged once per app per pass, and a pass whose
 app-label refresh fails counts nothing, so its files wait. The drain opens the app folder,
 its data folder, the telemetry folder and the inbox one through the other

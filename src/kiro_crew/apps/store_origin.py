@@ -57,12 +57,20 @@ class PublicAppIds(dict[str, str]):
 
     ``names`` maps an app whose public id is not its own name to that id
     (``<namespace>.<name>``). It travels with the scan it came from, so a caller that
-    labels from its own scan gets that scan's names too.
+    labels from its own scan gets that scan's names too. ``unread`` names the apps whose
+    install record (or registry row) could not be read this scan: whether they have a
+    public id is unknown, not ``no``.
     """
 
-    def __init__(self, ids: "dict[str, str]", names: "dict[str, str]") -> None:
+    def __init__(
+        self,
+        ids: "dict[str, str]",
+        names: "dict[str, str]",
+        unread: "frozenset[str]" = frozenset(),
+    ) -> None:
         super().__init__(ids)
         self.names = names
+        self.unread = unread
 
 
 @dataclass(frozen=True)
@@ -222,6 +230,7 @@ def public_app_ids() -> PublicAppIds:
     loop.
     """
     from kiro_crew.apps.manager import (
+        INSTALLED_META_FILENAME,
         InstalledRecordShapeError,
         _is_sidecar_entry,
         _read_installed,
@@ -231,6 +240,8 @@ def public_app_ids() -> PublicAppIds:
 
     ids = dict(_shipped_builtin_ids())
     names: dict[str, str] = {}
+    unread: set[str] = set()
+    namespaces_unread = False
     # Read only when a record names a registry, so a machine with none never asks.
     namespaces: dict[str, _NamedRegistry] | None = None
     root = apps_dir()
@@ -243,8 +254,13 @@ def public_app_ids() -> PublicAppIds:
             meta = _read_installed(entry.name)
         except (InstalledRecordShapeError, OSError, ValueError) as exc:
             logger.debug("public app ids: skipping %s: %s", entry.name, exc)
+            unread.add(entry.name)
             continue
-        if meta is None or meta.origin != "registry" or meta.dev:
+        if meta is None:
+            if (entry / INSTALLED_META_FILENAME).is_file():
+                unread.add(entry.name)  # a record there that did not read
+            continue
+        if meta.origin != "registry" or meta.dev:
             continue
         # The update check's own reading of a registry record: (sourceUrl, sourceRegistry).
         recorded = _recorded_source(
@@ -264,12 +280,15 @@ def public_app_ids() -> PublicAppIds:
                 namespaces = _registry_namespaces()
             except Exception:  # a bad edition row must not stop the other apps' ids
                 logger.debug("public app ids: registry namespaces unreadable", exc_info=True)
-                namespaces = {}
+                namespaces, namespaces_unread = {}, True
+        if namespaces_unread:
+            unread.add(entry.name)
+            continue
         public = _namespaced_id(recorded[1], entry.name, recorded[0], namespaces)
         if public is not None:
             ids[entry.name] = meta.version
             names[entry.name] = public
-    return PublicAppIds(ids, names)
+    return PublicAppIds(ids, names, frozenset(unread))
 
 
 async def count_install(name: str, via: str, *, was_installed: bool) -> None:

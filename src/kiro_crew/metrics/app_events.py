@@ -868,10 +868,10 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
         # holds, however long this lasts.
         _published(inbox, run)
         return 0
-    if state[0] and _label(app) is None and not feature_usage.personal_app_ids_known():
-        # Personal ids are on and no read of the install records has succeeded since (the
-        # recorder this pass built, or the read failed): this app may be a personal one, so
-        # its files wait, bounded by the queue cap.
+    if state[0] and _label(app) is None and not feature_usage.app_identity_known(app):
+        # The app's name is unknown, not private: its install record did not read this scan,
+        # or personal ids are on and none were read since (the recorder this pass built, or
+        # the read failed). Its files wait, bounded by the queue cap.
         _published(inbox, run)
         return 0
     if not state[0] or _label(app) is None:

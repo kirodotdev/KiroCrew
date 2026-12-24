@@ -173,7 +173,12 @@ def _digests(names: dict[str, str]) -> dict[str, str]:
     return {app: hashlib.sha256(name.encode()).hexdigest()[:16] for app, name in names.items()}
 
 
-def note_app_names(public: dict[str, str], personal: Optional[dict[str, str]]) -> bool:
+def note_app_names(
+    public: dict[str, str],
+    personal: Optional[dict[str, str]],
+    *,
+    unknown: frozenset[str] = frozenset(),
+) -> bool:
     """The exported names the app labels will carry from now on: *public* (each app with a
     public id) and *personal* (each personal app's id, ``None`` while personal ids are not
     named). Call before the new names are published, off the loop; then :func:`persist`.
@@ -182,7 +187,9 @@ def note_app_names(public: dict[str, str], personal: Optional[dict[str, str]]) -
     an uninstall, another registry), the epoch is stale, so a line queued under one name is
     never counted under another. The names are kept in :data:`EPOCH_FILE`, so a name that
     moved while no gateway ran is seen too. Personal ids are compared only while they are
-    named on both sides (whether they are named is in the snapshot). Whether it moved.
+    named on both sides (whether they are named is in the snapshot). An app in *unknown*
+    (its install record did not read this scan) is not a move: its last name is kept until
+    a scan reads it. Whether it moved.
 
     shortcut: every app's queued lines go with a move, not only that app's, and a name that
     moved and moved back while no gateway ran is not seen; key the epoch per app, and vouch
@@ -199,6 +206,8 @@ def note_app_names(public: dict[str, str], personal: Optional[dict[str, str]]) -
         old = _names
         moved = False
         if old is not None:
+            # An unread app keeps the name it had: an incomplete scan is not a removal.
+            pub = {**{a: d for a, d in old["public"].items() if a in unknown}, **pub}
             moved = any(pub.get(app) != d for app, d in old["public"].items())
             if per is not None and old["personal"] is not None:
                 moved = moved or any(per.get(app) != d for app, d in old["personal"].items())

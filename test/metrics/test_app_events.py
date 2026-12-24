@@ -32,6 +32,7 @@ from kiro_crew.metrics.behavioral_metrics import BEHAVIORAL_METRICS, behavioral_
 from kiro_crew.metrics.product_metrics import PRODUCT_METRICS
 from kiro_crew.metrics.temporality import delta_preference
 from kiro_crew.platform.interfaces import OtlpDestination
+from kiro_crew.testing.links import make_dir_link
 
 BLOCK = {
     "lists": {"size": ["0", "1", "2_10", "gt10"]},
@@ -1101,20 +1102,18 @@ def test_a_process_that_does_not_drain_never_writes_the_epoch_file():
     assert not app_consent._path().exists()
 
 
-@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX links")
 def test_a_data_folder_linked_outside_the_app_is_left_alone(tmp_path, spec, rec):
     outside = tmp_path / "outside"
     _publish(outside, _line("el.run_started"), epoch="0" * 16)
     root = tmp_path / "app"
     root.mkdir()
-    (root / "data").symlink_to(outside)
+    make_dir_link(root / "data", outside)  # a junction on Windows
     assert ae.drain_app("experiment-loop", root / "data", spec, app_root=root) == 0
     assert len(_inbox(outside)) == 1
     assert not (outside / ae.TELEMETRY_DIR / ae.CONSENT).exists()
 
 
 @pytest.mark.usefixtures("public")
-@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX links")
 @pytest.mark.parametrize("at", [ae.TELEMETRY_DIR, f"{ae.TELEMETRY_DIR}/{ae.INBOX}"])
 def test_a_link_at_the_telemetry_folder_or_inbox_is_left_alone(tmp_path, spec, rec, at):
     outside = tmp_path / "outside"
@@ -1122,7 +1121,7 @@ def test_a_link_at_the_telemetry_folder_or_inbox_is_left_alone(tmp_path, spec, r
     (outside / "1-ab.jsonl").write_text("keep me")
     data = tmp_path / "app" / "data"
     (data / at).parent.mkdir(parents=True, exist_ok=True)
-    (data / at).symlink_to(outside)
+    make_dir_link(data / at, outside)  # a junction on Windows
     root = tmp_path / "app"
     assert ae.drain_app("experiment-loop", data, spec, app_root=root) == 0
     assert sorted(p.name for p in outside.iterdir()) == ["1-ab.jsonl"]
@@ -1322,7 +1321,7 @@ def test_a_name_check_that_raises_leaves_the_epoch_stale(monkeypatch):
     app_consent.refresh()
     assert app_consent._stale is False
 
-    def broken(*_a):
+    def broken(*_a, **_k):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(app_consent, "note_app_names", broken)
@@ -1389,6 +1388,36 @@ def test_a_failed_personal_id_read_keeps_the_apps_files(tmp_path, spec, rec, mon
     monkeypatch.setattr(personal_app_ids, "ids_for", lambda _installs: dict(named))
     fu.refresh_public_app_ids()  # the scan reads again
     assert fu.personal_app_ids_known() is True
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
+
+
+def test_an_unread_install_record_moves_no_name_and_keeps_its_files(tmp_path, spec, rec):
+    """One app's record did not read this scan: no name moved, so the epoch stays and the
+    app's own files wait until a scan reads it."""
+    app_consent.note_built(True, True, True)
+    assert (
+        app_consent.note_app_names({"experiment-loop": "experiment-loop", "b": "b"}, None) is False
+    )
+    app_consent.refresh()
+    epoch = app_consent._epoch
+    unknown = frozenset({"experiment-loop"})
+    assert app_consent.note_app_names({"b": "b"}, None, unknown=unknown) is False
+    assert app_consent._epoch == epoch and app_consent._stale is False
+    # A later scan without the unread mark is a real removal.
+    assert app_consent.note_app_names({"b": "b"}, None) is True
+
+
+def test_a_drain_waits_for_an_app_whose_record_did_not_read(tmp_path, spec, rec, monkeypatch):
+    monkeypatch.setattr(fu, "_public_app_ids", {"experiment-loop": "0.47.0"})
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    told = _told(tmp_path)
+    _publish(tmp_path, _line("el.run_started"))
+    monkeypatch.setattr(fu, "_public_app_ids", {})
+    monkeypatch.setattr(fu, "_unread_app_ids", frozenset({"experiment-loop"}))
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
+    assert len(_inbox(tmp_path)) == 1 and _told(tmp_path) == told
+    monkeypatch.setattr(fu, "_public_app_ids", {"experiment-loop": "0.47.0"})
+    monkeypatch.setattr(fu, "_unread_app_ids", frozenset())
     assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
 
 
@@ -1601,8 +1630,8 @@ def _spy_name_moves(monkeypatch) -> list[bool]:
     moved: list[bool] = []
     note = app_consent.note_app_names
 
-    def spy(*args):
-        moved.append(note(*args))
+    def spy(*args, **kwargs):
+        moved.append(note(*args, **kwargs))
         return moved[-1]
 
     monkeypatch.setattr(app_consent, "note_app_names", spy)

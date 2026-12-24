@@ -330,6 +330,10 @@ _personal_ids_ever_wanted = False
 #: were last turned on; until then a personal app reads ``private`` though it is not.
 _personal_app_ids_filled = False
 
+#: Apps the last scan could not read the install record of (``PublicAppIds.unread``):
+#: whether they have a public id is unknown until a scan reads them.
+_unread_app_ids: frozenset[str] = frozenset()
+
 #: The last read of the install records failed and said so (one warning per streak).
 _personal_read_warned = False
 
@@ -377,6 +381,12 @@ def personal_app_ids_known() -> bool:
     read leaves it unknown, so an app with no name yet keeps its files (the inbox cap
     bounds them) instead of losing them as private."""
     return not _personal_ids_wanted or _personal_app_ids_filled
+
+
+def app_identity_known(app: str) -> bool:
+    """Whether :func:`app_public_id` names *app* as it will: its install record was read
+    by the last scan and personal ids, when wanted, were read (:func:`personal_app_ids_known`)."""
+    return app not in _unread_app_ids and personal_app_ids_known()
 
 
 def personal_ids_ever_wanted() -> bool:
@@ -429,8 +439,10 @@ def refresh_public_app_ids() -> dict[str, str] | None:
     except Exception:
         logger.debug("public app ids refresh failed", exc_info=True)
         return None
-    global _personal_app_ids, _personal_app_ids_filled
+    global _personal_app_ids, _personal_app_ids_filled, _unread_app_ids
     from kiro_crew.metrics import app_consent
+
+    unread = frozenset(getattr(ids, "unread", frozenset()))
 
     with _personal_app_ids_refresh_lock:
         personal = _read_personal_app_ids(ids)
@@ -438,13 +450,14 @@ def refresh_public_app_ids() -> dict[str, str] | None:
         # line queued under one name is never counted under another (app_consent).
         try:
             moved = app_consent.note_app_names(
-                {app: app_public_id(app, ids) for app in ids}, personal
+                {app: app_public_id(app, ids) for app in ids}, personal, unknown=unread
             )
         except Exception:
             logger.debug("app names not noted for the app-event epoch", exc_info=True)
             moved = True  # whether a name moved is unknown: the epoch goes
         with app_consent.publishing(moved):
             _public_app_ids = ids
+            _unread_app_ids = unread
             if personal is not None:
                 _personal_app_ids = personal
                 _personal_app_ids_filled = True

@@ -176,6 +176,20 @@ def test_a_reinstall_from_a_local_tree_is_private(tmp_path, labels):
     assert fu.app_public_id("weather-app") == "private"
 
 
+def test_an_unreadable_install_record_is_unread_not_removed(tmp_path, labels):
+    """A record there that does not read says nothing about the app's id: the scan names it
+    unread, so its last name is kept rather than taken for an uninstall."""
+    from kiro_crew.apps.manager import INSTALLED_META_FILENAME
+    from kiro_crew.apps.store_origin import public_app_ids
+
+    _install(tmp_path, "weather-app", registry_id="")
+    _install(tmp_path, "other-app", registry_id="")
+    (manager.app_dir("weather-app") / INSTALLED_META_FILENAME).write_text("{torn", encoding="utf-8")
+    ids = public_app_ids()
+    assert "weather-app" not in ids and "other-app" in ids
+    assert ids.unread == frozenset({"weather-app"})
+
+
 def test_an_uninstalled_store_app_drops_out(tmp_path, labels):
     _install(tmp_path, "weather-app", registry_id="")
     labels()
