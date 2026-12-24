@@ -2402,8 +2402,15 @@ published too: when the gateway does not end up holding the address (the bind
 fails with any error but `EADDRNOTAVAIL`, `EAFNOSUPPORT` or an address-family
 lookup error, which mean this host has no such family, or the bound site cannot
 start), it logs a WARNING and writes `run/gateway-<port>.login-host` holding the
-loopback literal it does hold. So does a Windows gateway whose second listener
-dies and cannot be bound again (`_secondary_listener_given_up`).
+loopback literal it does hold. So does a Windows gateway whose primary or second
+listener dies, from the moment it dies (`_listener_lost`), so the record is in
+place while the guard retries; a rebind that binds the address again rewrites it
+from what is still down (`_listener_restored`), and a give-up keeps it
+(`_secondary_listener_given_up`). Only a gateway that bound both families rewrites
+the record this way; one holding a single family keeps what boot wrote, so a guard
+never names or clears an address the gateway never held. A loss whose record cannot be written counts as
+a failed withdrawal, so the guard ends that listener's life instead of serving on
+(`write_login_host` returns whether the write landed).
 `urls.login_link_host` reads it, so every link that names `localhost` for this
 host's listener names that literal instead: the startup link and the auto-open,
 `kirocrew token`, the `kirocrew restart` banner, the Slack DM link and the
@@ -2416,6 +2423,17 @@ configured `dashboard.url` or host is printed as configured. Every other outcome
 removes the record at boot, as `clear_marker()` does at shutdown, so links are
 `localhost` whenever both families are held or the other one does not exist on
 the host.
+
+The desktop app reads the same record (`loopbackNameUncovered` in
+`website/electron/runtime/gateway/token-sources.js`). While it names a literal, or
+cannot be read, a `localhost` origin on that port is not the app's own gateway:
+`ownsLocalListener` answers false, the host-capability IPC gate's port-owner probe
+answers `foreign` without asking the pid probe, and no `mc_token_<port>` cookie is
+borrowed or delivered for it (`mochi-session-token.js`, checked at every send, so a
+cookie cached before the port became shared stays home). The pid-based
+`classifyPortOwner` is not the judge here: it sees listeners by port number, not by
+address, so it cannot tell a holder of the other loopback family from one on a LAN
+address.
 
 The server's host-canonical 302 (`should_canonicalize_host`) converges the
 loopback names AND literals for the SPA's per-origin settings, since every
@@ -2464,7 +2482,9 @@ Two rules keep the two halves paired:
   a cron script from a previous install) know only that path.
   The order and the error handling are both load-bearing. `_write_secret_file`
   raises `OSError` on any failure -- a Windows DACL apply that cannot resolve the
-  invoking SID is one -- and `start_dashboard` answers an `OSError` from
+  invoking SID is one, a Windows program that keeps the file open without write
+  sharing past the bounded retry (`atomic_write.retry_read_sharing_window`, about
+  half a second) is another -- and `start_dashboard` answers an `OSError` from
   publication by tearing the runner down, so the port-keyed credential a booting
   pod waits on is written before anything that could abort. The address-keyed
   write is therefore CONTAINED: it logs the file NAME and continues, because its

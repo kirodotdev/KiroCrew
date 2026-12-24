@@ -520,6 +520,10 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
     monkeypatch.setenv("KIROCREW_WORKSPACE", str(_isolation_dirs("workspace")))
     monkeypatch.setenv("KIROCREW_POD_ROOT", str(_isolation_dirs("pod-root")))
     monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(_isolation_dirs("pods")))
+    # The pod backend is otherwise chosen by how the HOST booted (pod/detached.py):
+    # a CI runner in a container is not booted with systemd and would take the
+    # detached backend under every systemd test. The detached tests set it back.
+    monkeypatch.setenv("KIROCREW_POD_BACKEND", "systemd")
     # Cleared for the test AND removed again at teardown. ``monkeypatch.delenv`` on a
     # variable that is absent records no undo, so a value the code under test WRITES
     # -- ``_export_bound_port`` publishing KIROCREW_BOUND_PORT when a server boots,

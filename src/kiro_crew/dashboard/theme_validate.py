@@ -310,6 +310,9 @@ _THEME_MAX_FONTS = 6
 # is proportional.
 _THEME_FONT_ROLES = frozenset({"sans", "mono"})
 _THEME_FONT_DEFAULT_ROLE = "sans"
+# theme.json `settingsTiles`: the Settings icon tiles keep the fixed system hues
+# (the default, first) or take the pack's palette roles (buildCustomThemeCss).
+_THEME_SETTINGS_TILES = ("fixed", "palette")
 # Font tokens a pack must NOT declare in overrides.css. Declaring them there
 # lands the font on <body>, below where the Font Family preference is applied,
 # which silently swallows the user's Mono/System choice. The supported route is
@@ -1450,6 +1453,11 @@ def _check_theme_dir(
     emoji = manifest.get("emoji", _THEME_DEFAULT_EMOJI)
     if not isinstance(emoji, str):
         problems.append("theme.json 'emoji' must be a string")
+    # Refused at install only, like a bad font role below: the read path keeps an
+    # unknown value loading and treats it as "fixed" (`api_theme_detail`).
+    tiles = manifest.get("settingsTiles", _THEME_SETTINGS_TILES[0])
+    if installing and not (isinstance(tiles, str) and tiles in _THEME_SETTINGS_TILES):
+        problems.append(f"theme.json 'settingsTiles' must be 'fixed' or 'palette' (got {tiles!r})")
     loader_err = _validate_loader_icons(manifest, level)
     if loader_err:
         problems.append(loader_err)

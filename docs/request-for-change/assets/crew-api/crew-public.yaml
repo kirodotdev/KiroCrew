@@ -3104,6 +3104,168 @@ paths:
         before it keeps the answer can leave an empty chat, and a retry after the restart makes another. So can a create
         that ends in 404, 409 session_rebound or 5xx after the chat was made. A request without a key is
         never matched to an earlier one.'
+  /v1/crew/chats/{chat_id}:
+    patch:
+      operationId: patch_v1_crew_chats_chat_id
+      summary: Rename a chat, or change its language model
+      tags:
+      - chats
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: chat_id
+        in: path
+        required: true
+        description: A chat id GET /v1/crew/chats lists to the caller.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 'The chat after the change, with `crew`: the language model it is set to, and whether that one
+            waits for the running turn to end.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChatSummary
+        '400':
+          description: '400: invalid_request, a body that does not hold exactly one of the fields, or a value the
+            field does not take. model_unavailable or model_switch_refused, the chat''s agent engine does not serve
+            the language model or refused it.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                invalid_request:
+                  summary: The body holds two fields.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: invalid_request
+                      message: the body must hold exactly one of title and llm
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          description: '403: owner_only, a caller that is not the machine owner: an app credential, a person the
+            owner let into a Shared Crew, or any other dashboard caller.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                owner_only:
+                  summary: The caller is not the machine owner.
+                  value:
+                    error:
+                      type: permission_error
+                      code: owner_only
+                      message: The caller is not the machine owner.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          description: '409: the chat cannot take the change now, and nothing was changed. turn_in_flight,
+            slot_subagents_running or session_rebound: something runs in the chat, or changed it at the same
+            time; send it again later. crewmate_harness_unavailable: the engine of the Bot''s chat cannot run.
+            chat_read_only: the chat has no saved file of its own to keep the change. It continues another
+            transcript (a scheduled job''s chat, the chat opened on a task''s result) or only shows a saved run;
+            or it was never saved, or it was deleted. A new chat that was never saved can be changed once a
+            message in it is saved: send one first. A chat POST /v1/crew/chats made is saved from the start.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                turn_in_flight:
+                  summary: A turn started while the language model changed.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: turn_in_flight
+                      message: a turn is in flight
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLarge
+        '415':
+          description: '415: unsupported_media_type, the Content-Type of the body is not JSON. Nothing was changed.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                unsupported_media_type:
+                  summary: The body is not declared as JSON.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: unsupported_media_type
+                      message: The body is not declared as JSON.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: []
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_title_explicit.py (the rename)
+      - src/kiro_crew/dashboard/chat_api/slot_model.py (the change of language model)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/UpdateChatRequest
+      description: 'Amendment, 2026-12-23, proposed: (1) The machine owner changes one thing about one chat: its
+        title, or its language model (llm). No scope serves it to an app. The agent that runs the chat and the
+        approval mode are not changed here. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to
+        the caller now; any other id, a closed chat''s included, is 404 not_found. (3) Each change takes the
+        dashboard''s own path, and what the dashboard refuses is refused here. A title is stricter: one over 200
+        characters or with a control character is 400 invalid_request, not cut. (4) While a turn runs,
+        a change of llm is taken: crew.deferred is true, and the new language model starts with the next turn. (5) The 200
+        comes only once the change is saved. When the save is not confirmed the answer is 503: the
+        change can already show in the dashboard, and a retry with the same body is safe. (6) Two changes at once are applied one after the other, and the last one stands; the answer to the first can already show
+        the second.'
   /v1/crew/chats/{chat_id}/items:
     get:
       operationId: get_v1_crew_chats_chat_id_items

@@ -445,11 +445,22 @@ describe("installNavigateReady", () => {
     const other = new EventEmitter();
     const { fn, calls } = fakeDeliver();
     const handler = createDeepLinkHandler({ deliver: fn });
-    installNavigateReady({ app, ipcMain, handler, isDashboardContents: (c) => c === dashboard });
+    const takesRoute = installNavigateReady({ app, ipcMain, handler, isDashboardContents: (c) => c === dashboard });
     app.emit("web-contents-created", {}, dashboard);
     app.emit("web-contents-created", {}, other);
-    return { ipcMain, dashboard, other, handler, calls };
+    return { ipcMain, dashboard, other, handler, calls, takesRoute };
   }
+
+  it("answers for any window's document from its ack until another one commits", () => {
+    const { ipcMain, dashboard, other, takesRoute } = harness();
+    assert.equal(takesRoute(other), false);
+    ipcMain.emit("navigate-ready", { sender: other });
+    // A download starts a navigation and commits none.
+    other.emit("did-start-navigation", {}, "http://localhost:5476/file", false, true);
+    assert.deepEqual([takesRoute(other), takesRoute(dashboard)], [true, false]);
+    other.emit("did-navigate", {}, "http://localhost:5476/");
+    assert.equal(takesRoute(other), false);
+  });
 
   it("counts navigate-ready only from the dashboard view", () => {
     const { ipcMain, dashboard, other, handler, calls } = harness();

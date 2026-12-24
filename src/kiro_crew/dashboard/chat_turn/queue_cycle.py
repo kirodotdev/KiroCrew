@@ -17,6 +17,7 @@ from kiro_crew.dashboard.turn_end_event import announce_turn_end
 from kiro_crew.messaging.driver import strip_steering_markers
 
 if TYPE_CHECKING:
+    from kiro_crew.computer_use.live_source import TurnRecord
     from kiro_crew.dashboard.chat_runner import (
         SYNTHESIS_CLEAR,
         DashboardState,
@@ -767,6 +768,7 @@ class _TurnExit:
         "failed",
         "handed_off",
         "landed",
+        "live_turn",
         "local_command",
         "monitor_wake",
         "outcome",
@@ -792,6 +794,9 @@ class _TurnExit:
         self.handed_off = False
         # The turn landed, so its transcript save ran even inside a shutdown.
         self.landed = False
+        # Holds the live view's number of the turn this runner runs, written as that turn
+        # starts (``live_source.track_turn``); None while the runner tracks none.
+        self.live_turn: TurnRecord | None = None
         self.local_command = ""
         # A structured monitor's wake: depth 1 only to keep recovery inside the
         # watch's one turn, yet the outermost frame on its slot.
@@ -820,12 +825,17 @@ def _end_browser_live_turn(slot: _ChatSlot) -> None:
         logger.debug("browser live turn_ended failed", exc_info=True)
 
 
-def _end_computer_use_live_turn(slot: _ChatSlot) -> None:
-    """End the turn the Computer Use live stream reads, so the stream stops with it."""
+def _end_computer_use_live_turn(own: TurnRecord | None) -> None:
+    """End the runner's *own* turn, which the live stream reads, so the stream stops with it.
+
+    A runner that started none, as one refused before its prompt went out, ends none.
+    """
+    if own is None or own.turn is None:
+        return
     try:
         from kiro_crew.computer_use.live_source import driving
 
-        driving().turn_ended(slot.key)
+        driving().turn_ended(own.session_key, turn=own.turn, final=True)
     except Exception:  # noqa: BLE001 - the stream never fails the turn's hand-off
         logger.debug("computer use live turn_ended failed", exc_info=True)
 
@@ -972,7 +982,7 @@ async def _end_turn_tail(
         _end_browser_live_turn(slot)
         # The Computer Use live stream reads the same end: a session drives only
         # while its turn is open.
-        _end_computer_use_live_turn(slot)
+        _end_computer_use_live_turn(turn_exit.live_turn)
         # So does the desktop agent's run: a running run is done when its turn ends.
         # Not while the queue head is this turn's own retry (a throttle or a
         # transient error requeues it): that is the same turn again, and the

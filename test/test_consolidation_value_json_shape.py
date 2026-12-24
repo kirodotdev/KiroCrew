@@ -234,6 +234,43 @@ async def test_value_json_with_no_readable_fact_is_still_no_value(
         assert f"Semantic consolidation skipped {_KEY!r}: item carries no value" in lines
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["v1", "member"])
+@pytest.mark.parametrize("key", [_KEY, "lesson.ci"])
+@pytest.mark.parametrize("field", ["value", "value_json"])
+async def test_a_pass_reads_a_text_delete_as_the_boolean(
+    path: str, key: str, field: str, tmp_path, monkeypatch, opened
+) -> None:
+    fact = '"GitHub Actions"' if field == "value_json" else "GitHub Actions"
+    item = {"key": key, field: fact, "confidence": 0.9}
+
+    async def left(name: str, **delete: object) -> dict:
+        return await _pass_over(path, tmp_path / name, monkeypatch, opened, {**item, **delete})
+
+    written = await left("bool", delete=False)
+    assert await left("text", delete="false") == written
+    assert (await left("unreadable", delete="maybe"))["rows"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_member_text_delete_raises_a_proposal_only_when_it_reads_as_true(
+    tmp_path, monkeypatch, opened
+) -> None:
+    async def proposals(name: str, delete: object) -> int:
+        store, c = _store_for("member", tmp_path / name, monkeypatch, opened)
+        assert store.set_semantic(_KEY, "GitHub Actions", 0.9, source="user_explicit") is None
+        await _run(c, {"key": _KEY, "value": "GitHub Actions", "delete": delete})
+        with store._db_lock:
+            return store.db.execute(
+                "SELECT count(*) FROM memory_revisions "
+                "WHERE operation = 'forget' AND status = 'conflict'"
+            ).fetchone()[0]
+
+    assert await proposals("true", "true") == 1
+    assert await proposals("false", "false") == 0
+    assert await proposals("unreadable", "maybe") == 0
+
+
 def test_an_answer_with_nothing_to_read_comes_back_unchanged() -> None:
     from kiro_crew.consolidation_semantic_shape import value_from_value_json
 

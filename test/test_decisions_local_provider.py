@@ -1119,10 +1119,10 @@ class TestStartupResumeIsSerialisedWithSwitches:
 
         calls: list = []
         monkeypatch.setattr(
-            local_runtime, "resume_configured", lambda: calls.append("resume") or "laya"
+            local_runtime, "resume_configured", lambda _tell: calls.append("resume") or "laya"
         )
         async with mod._PROVIDER_SWITCH_LOCK:
-            pending = asyncio.ensure_future(mod.resume_local_decision_model())
+            pending = asyncio.ensure_future(mod.resume_local_decision_model(lambda: None))
             await asyncio.sleep(0.05)
             assert not pending.done() and calls == []
         assert await await_until(pending, what="the resume finishing after the switch") == "laya"

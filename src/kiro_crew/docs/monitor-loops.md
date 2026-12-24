@@ -61,7 +61,7 @@ extends a deadline already set.
 A loop can carry a **wake judge**: two plain sentences saying what is worth
 waking for and what is not. Before each cycle, what the watched targets produced
 since the last one — a watched session's new assistant lines, a watched pull
-request's state — is read and answered against those sentences. A cycle the
+request's state, comments and reviews — is read and answered against those sentences. A cycle the
 judge calls quiet costs no turn; the session gets one short notice row instead.
 
 The agent sets it with `judge` on `monitor_start` or `monitor_update`
@@ -80,18 +80,24 @@ verdict.
 
 A gated loop that names no criteria of its own is screened under a built-in
 brief only once you grant the `nudge_evidence` scope on the Decisions card in
-Settings. That scope sends a watched session's transcript tail and a pull
-request's typed facts to the decision service, so it is off until you turn it
-on. With the scope off, such a loop runs as a plain timer. A loop whose
+Settings. That scope covers a watched session's newest assistant messages, and a
+pull request's state and checks with up to six of its newest comments and
+reviews: the text of each, who wrote it and each review's verdict. They go to
+the decision model, or to your model provider when that decides instead, so it
+is off until you turn it on. A loop with criteria of its own does not wait for
+that scope: without it, the same text goes to your model provider, which judges
+the loop, unless the decision model is chosen to decide, until the loop stops or
+drops its criteria. The scope you grant covers both destinations: if the judge
+changes later, the text goes to the other one with no new question. With the
+scope off, a loop with no criteria runs as a plain timer. A loop whose
 instruction names no session and no pull request, such as a conductor's patrol,
-gives the built-in brief nothing to read, so it runs as it does with the scope off.
-The built-in brief also leaves out a named session that has been closed or
+gives the built-in brief nothing to read, so it runs as it does with the scope
+off. The built-in brief also leaves out a named session that has been closed or
 deleted and judges the loop on what is still open. Once a session the judge has
 already read is closed, the next cycle still fires, because nothing that session
-wrote since the last read can be read; later cycles leave it out. A loop
-whose named sessions have all gone runs as it does with the scope off too. A
-session that is still open but cannot be read on a cycle still makes that cycle
-fire.
+wrote since the last read can be read; later cycles leave it out. A loop whose
+named sessions have all gone runs as it does with the scope off too. A session
+that is still open but cannot be read on a cycle still makes that cycle fire.
 
 A loop never switches its session to a cheaper model for a check. The judge is a
 separate small call, not a turn of the loop's own session, and every cycle that
@@ -101,7 +107,7 @@ work would need a second turn to hand it back, which can cost more than the
 cheaper model saves. The judge reads only watched dashboard sessions and
 github.com pull requests, so it does not screen a loop that watches anything
 else, such as a ticket or a build outside a pull request. To make the judge's own
-call cheaper, pick a model in **Model for the small-model judge**
+call cheaper, pick a model in **Model at your model provider**
 (`decisions.nudge_wake.llm_model`), in the **Quiet check-ins: wake or skip**
 panel of the Decisions card (Settings > Developer > Feature Previews). Empty, the
 default, uses the background agent's model (`agent.role_models.background`).

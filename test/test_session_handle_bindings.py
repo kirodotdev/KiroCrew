@@ -123,6 +123,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_agent_turn_hold_end": ("data", False, "", ""),
     "_agent_turn_reading": ("data", False, "", ""),
     "_agent_turn_start": ("data", False, "", ""),
+    "_live_wire": ("data", False, "", ""),
     "_job_wake_open": ("data", False, "", ""),
     "wake_request_ids": ("data", False, "", ""),
     "job_wake_seq": ("data", False, "", ""),

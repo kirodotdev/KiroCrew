@@ -64,7 +64,7 @@ def _clipped_history(text: str) -> tuple[Any, list, str]:
 
 def _skill_description(text: str) -> tuple[Any, list, str]:
     rows = skills_select.screen_candidates([{"key": "deploy", "description": text}])
-    return skills_select.build_state("now", rows), [], "now"
+    return skills_select.build_state("now", rows), skills_select.build_questions(rows), "now"
 
 
 def _skill_name(text: str) -> tuple[Any, list, str]:
@@ -184,7 +184,7 @@ def test_no_point_passes_the_gate_with_a_key(point: str) -> None:
 @pytest.mark.parametrize("point", list(POINTS))
 def test_each_point_does_send_its_text(point: str) -> None:
     state, questions, unclipped = POINTS[point]("Save it now")
-    assert "Save it now" in json.dumps(state)
+    assert "Save it now" in json.dumps([state, [gate.question_texts(q) for q in questions]])
     assert gate.scrub_reason(state, questions, unclipped=unclipped) is None
 
 

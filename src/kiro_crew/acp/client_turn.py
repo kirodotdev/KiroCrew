@@ -139,6 +139,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
     prompt_command_issue,
 )
+from kiro_crew.computer_use.live_source import PromptStart
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.metrics.chat_runtime_share import record_turn_started
 from kiro_crew.platform.context import redact_log_via_context
@@ -1858,20 +1859,13 @@ async def _send_prompt(
         # reads and base64 encoding must not block the event loop.
         "prompt": blocks,
     }
-    if prompt_gate is None:
-        req_id = await self._send_request(METHOD_PROMPT, params)
-    else:
 
-        def _gate_under_lock() -> None:
-            try:
-                prompt_gate()
-            except BaseException:
-                # Nothing was sent: release a caller waiting on this turn's end.
-                self._turn_done.set()
-                raise
-
-        # Asked under the write lock, right before the frame goes out.
-        req_id = await self._send_request(METHOD_PROMPT, params, before_write=_gate_under_lock)
+    # Its gate is asked under the write lock, right before the frame goes out. A refusal
+    # sent nothing: it releases a caller waiting on this turn's end.
+    start = PromptStart(self, prompt_gate, refused=self._turn_done.set)
+    req_id = await self._send_request(
+        METHOD_PROMPT, params, on_id=start.reserved, before_write=start.under_lock
+    )
     self._sent_images_req = req_id
     self._sent_images_staged = staged
     return req_id

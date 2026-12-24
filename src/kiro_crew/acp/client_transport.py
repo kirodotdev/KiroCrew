@@ -89,6 +89,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS,
     ADVERTISED_PROMPT_TYPE,
 )
+from kiro_crew.computer_use.live_source import WireTurns, own_turn
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_gateway.claim import send_agent_binding, stub_entry_agents
 from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
@@ -214,7 +215,8 @@ def _ends_agent_started_turn(msg: JsonRpcMessage) -> bool:
     if not isinstance(meta, dict) or "_claude/origin" not in meta:
         return "cost" in update
     origin = meta["_claude/origin"]
-    return isinstance(origin, dict) and origin.get("kind") in _CLAUDE_AUTONOMOUS_ORIGIN_KINDS
+    source = origin.get("kind") if isinstance(origin, dict) else None
+    return isinstance(source, str) and source in _CLAUDE_AUTONOMOUS_ORIGIN_KINDS
 
 
 def _supersedes(newer: JsonRpcMessage, older: JsonRpcMessage) -> bool:
@@ -548,6 +550,7 @@ def _install_idle_reader(self: AcpClient) -> None:
     if self._idle_reader_installed:
         return
     self._idle_reader_installed = True
+    self._live_wire = WireTurns()
     gate = self._agent_turn_gate = asyncio.Lock()
     read_message, prompt_loop, kill_process, reset_state = (
         self._read_message,
@@ -596,6 +599,7 @@ def _install_idle_reader(self: AcpClient) -> None:
 
     def reset() -> None:
         self._cancel_idle_reader()
+        self._live_wire = WireTurns()
         reset_state()
 
     # A prompt entry point resets _cancelled and _turn_done and writes its
@@ -717,6 +721,7 @@ async def _read_turn(
     """
     first_unsent_id = self._next_id
     unanswered_steering = self._unanswered_steering_ids()
+    start = self._agent_turn_start if req_id == _AGENT_STARTED_REQUEST_ID else None
     await self._claim_stdout()
     try:
         # An end marker read before this turn's first activity belongs to an
@@ -736,6 +741,7 @@ async def _read_turn(
                 if msg.method is None and isinstance(msg.id, int) and msg.id >= first_unsent_id:
                     self._buffer.appendleft(msg)
                 else:
+                    own_turn(getattr(self, "_session_key", ""), msg)
                     yield action, msg
                     saw_activity = saw_activity or _starts_agent_turn(msg, self.backend)
                     if saw_activity:
@@ -753,6 +759,8 @@ async def _read_turn(
                 yield "complete", JsonRpcMessage(id=req_id, result=result)
                 return
     finally:
+        if self._live_wire is not None:
+            self._live_wire.reader_left(prompt=req_id, wake=start.live_turn if start else None)
         self._release_stdout()
 
 
@@ -1004,6 +1012,16 @@ async def _read_message(
             or self.backend in ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS
         ):
             self._note_advertised_commands(msg)
+        # Here, the one place a frame leaves the wire: what _buffer replays was told already.
+        # Not while a session starts, whose load replays the turns it had.
+        if self._live_wire is not None and self._session_id:
+            self._live_wire.frame(
+                getattr(self, "_session_key", ""),
+                msg,
+                starts=_starts_agent_turn(msg, self.backend),
+                # A reply may answer a later request here, which ends no turn (``_read_turn``).
+                ends=msg.method is not None and _ends_agent_started_turn(msg),
+            )
         return msg
 
 

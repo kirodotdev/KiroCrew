@@ -149,7 +149,16 @@ function createRunStopper({
     return runNotGoing(await call("GET", STATE_PATH));
   }
 
+  /** Whether the gateway says that the open *openId* may show now: the run that asked is
+   *  going, and the session is the same one and listed. No answer is no. Never rejects. */
+  async function mayOpen(openId) {
+    if (typeof openId !== "string" || !openId) return false;
+    const body = await call("GET", `${STATE_PATH}?open=${encodeURIComponent(openId)}`);
+    return Boolean(body && body.open === true);
+  }
+
   return {
+    mayOpen,
     stop,
     previewOn,
     /** Forget the preview read's session: this app does not run that gateway now. */

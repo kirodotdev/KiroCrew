@@ -106,6 +106,29 @@ def hold_refusal(tool_name: str, caller: DesktopCaller) -> "str | None":
         return hold.REFUSAL_STOPPED if tool_name in MUTATING_TOOLS else None
 
 
+def open_refusal(session_key: str, run: int) -> "str | None":
+    """BLOCKING (a takeover may still be settling). The hold's refusal for the desktop
+    chat *session_key*'s ``open_in_app``, asked in *run* (:func:`run_generation`), or
+    ``None``. Never raises.
+
+    The latch the mutating ``computer_*`` verbs pass: the open raises the main window, so
+    it waits out a pause and a stop as they do. *session_key* is the attested caller.
+    """
+    try:
+        caller = desktop_caller(session_key, attested=True)
+        refusal = hold.get_hold().run_refusal(caller.root)
+        # A Resume or a newer ask while the open was read: that run did not ask for it.
+        return refusal or (None if run_generation() == run else hold.REFUSAL_NOT_RUNNING)
+    except Exception:
+        logger.debug("desktop agent hold read failed", exc_info=True)
+        return hold.REFUSAL_STOPPED
+
+
+def run_generation() -> int:
+    """Which run the hold is in now: every ask and every Resume makes a new one."""
+    return hold.get_hold().snapshot().generation
+
+
 def approval_declined(session_key: str) -> bool:
     """Whether an approval request from *session_key* is declined at once. Never raises.
 
@@ -190,6 +213,8 @@ __all__ = [
     "identity",
     "is_desktop_session",
     "note_target",
+    "open_refusal",
+    "run_generation",
     "own_input",
     "pointer_refusal",
     "screenshots_withheld",
