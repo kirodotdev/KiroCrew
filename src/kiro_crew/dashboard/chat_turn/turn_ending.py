@@ -316,20 +316,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
     # escalate = stop retrying here and say so). The classification is the
     # ACP layer's (``client.last_infra_error``), not a regex over the text
     # here. Same stop / steer / follow-up guards as every sibling recovery.
-    elif (
-        _prompt_depth == 0
-        and not _agent_started
-        and _stop_reason == STOP_REASON_END_TURN
-        # isinstance, not a None check: like ``last_compaction_transient``
-        # this attribute is read through getattr on whichever client class
-        # serves the slot, and a provider (or test stand-in) that exposes an
-        # auto-created attribute must not be read as a verdict.
-        and isinstance(getattr(client, "last_infra_error", None), InfraError)
-        and not _should_suppress_requeue(slot)
-        and getattr(slot, "_stop_generation", _stop_gen_turn_start) == _stop_gen_turn_start
-        and not _has_user_queued_followup(slot)
-        and not person_pending_steers(slot)
-    ):
+    elif _capacity_retry_owed(turn):
         _infra = client.last_infra_error
         _l1 = default_ladder().observe_failure(
             L1_TOOL_CALL,

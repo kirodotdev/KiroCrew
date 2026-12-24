@@ -47,6 +47,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     SOURCE_CHANNELS_KEY,
     source_channels_of,
 )
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -1046,13 +1047,16 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
     state = turn.state
     _steers_before_settle = list(getattr(slot, "_pending_steers", None) or ())
     _user_steers = [s for s in _steers_before_settle if slot._steer_user_origin.get(s)]
+    _person_steers_before = person_pending_steers(slot)
     _consumed_wake = _settle_consumed_steers(slot, event.text or "", state)
     if _consumed_wake is not None:
         # This turn took a loop's steered wake, so it carries that loop's cycle: a
         # fault that ends it is charged to the loop. It gains no wake authority. The
         # steer names the slot's live loop at its current generation.
         turn._wake_cycle = _consumed_wake
-    _had_person_steer = bool(_steers_before_settle)
+    # A cron's steer is not a person stepping in: it neither marks the turn as one
+    # a person steered nor vetoes a stall or compaction replay of their prompt.
+    _had_person_steer = bool(_person_steers_before)
     if _had_person_steer:
         # A person's steer is in this turn (kiro-cli echoes
         # consumption BEFORE the model's reply streams). Whether
