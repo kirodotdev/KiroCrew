@@ -1143,6 +1143,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # A Bot's helper records the Bot's thread as the owner, as the Bot's own
         # cron_add would; only the gateway route sets it, from the live lineage.
         owner_key = getattr(current_caller(), "bot_thread_key", "") or session_key
+        # Before a folder or a chat-folder hold is made for the create: a
+        # restricted caller, or one recording under a restricted owner, leaves
+        # neither. The store keeps the same refusal for the owner.
+        from kiro_crew.cron_service.identity import restricted_creator_refusal
+
+        for creator in dict.fromkeys((session_key, owner_key)):
+            if restricted := restricted_creator_refusal(creator):
+                return f"Error: {restricted}"
         persistent_session = args.get("persistent_session")
         new_chat_per_run = args.get("new_chat_per_run") is True
         if not isinstance(persistent_session, bool):

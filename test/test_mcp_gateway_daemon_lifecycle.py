@@ -646,10 +646,10 @@ class TestCodeDriftGate:
 
     @pytest.mark.asyncio
     async def test_a_fit_but_stale_incumbent_is_asked_to_stand_down(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Targets cover everything; only the code differs. That alone must act."""
-        manager = _manager(tmp_path)
+        manager = _manager(short_sock_dir)
         monkeypatch.setattr(
             manager,
             "_ping_payload",
@@ -692,7 +692,10 @@ class TestCodeDriftGate:
 
     @pytest.mark.asyncio
     async def test_a_daemon_owned_by_a_live_gateway_is_never_adopted(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+        self,
+        short_sock_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """Targets fit, code matches -- and it still belongs to someone else.
 
@@ -700,7 +703,7 @@ class TestCodeDriftGate:
         restart racing the old gateway's exit, adopt a daemon whose owner
         sweeper is about to shut it down mid-traffic. The start refuses the
         broker instead; stubs fall back to per-session exec."""
-        manager = _manager(tmp_path)
+        manager = _manager(short_sock_dir)
         monkeypatch.setattr(mgr.platform_compat, "pid_exists", lambda pid: pid == 4242)
         monkeypatch.setattr(
             manager,
@@ -727,14 +730,14 @@ class TestCodeDriftGate:
 
     @pytest.mark.asyncio
     async def test_an_orphan_is_replaced_not_adopted(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Owner dead, same code, same stems: still not adopted.
 
         Its owner sweeper will end it within two probes; adopting hands every
         session a broker that exits under them. It is asked to stand down on
         the orphan ground and replaced with a daemon this process owns."""
-        manager = _manager(tmp_path)
+        manager = _manager(short_sock_dir)
         monkeypatch.setattr(mgr.platform_compat, "pid_exists", lambda pid: False)
         monkeypatch.setattr(
             manager,

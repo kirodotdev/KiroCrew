@@ -39,7 +39,10 @@ approval (:func:`_gateway_result_call`).
 
 :func:`open_turn` also keeps the ``meta.mid`` of the last row the chat held when the turn
 opened, until :func:`close_turn`; :func:`turn_start` reads it for
-``crew_api_chat_items``, which leaves the running turn's own rows out.
+``crew_api_chat_items``, which leaves the running turn's own rows out. It also keeps the
+ids of the messages sent with ``POST /v1/crew/chats/{chat_id}/messages`` that the turn
+answers (:func:`sent_ids`), and wakes the send that waits for one (:func:`expect`).
+While a send waits, it also keeps the turn a steered message joins (:func:`joined`).
 
 A cron-born tab's turns run elsewhere: the scheduler runs the job on the tab's
 ``cron:<id>`` session, outside the slot (``_ChatSlot.linked_turn_running``). That run
@@ -66,7 +69,9 @@ edit-resend or a rewind runs the turn on a copy of the slot under the same key.
 What a reader gets: ``response.created`` and ``response.in_progress`` with a
 ``Response`` whose id is the record's (``resp_``, made when the turn opened) and whose
 ``metadata`` names the chat and the crew-log turn number (the ``turn`` of
-``chat.turn.started`` and ``chat.turn.completed``); then, in turn order, one
+``chat.turn.started`` and ``chat.turn.completed``), and whose ``crew.message_ids`` lists
+every message sent through the Crew API that the turn took, in order (``[]`` for none;
+the terminal event's ``Response`` carries the same); then, in turn order, one
 ``message`` output item per text segment, one ``mcp_call`` item per tool call and one
 ``mcp_approval_request`` item per approval the turn raised; then the terminal event by
 the turn's result, after which the stream closes. A record that left calls or approvals
@@ -214,6 +219,9 @@ _CALL_FIELDS: Final = ("server", "tool_name", "title", "arguments")
 #: bound guards its memory. Its size holds any server or tool name an MCP server gives.
 LABEL_MAX: Final = 256
 _LABEL_CUT: Final = " [cut]"
+#: The id ``crew_api_chat_send`` gives a message, as the row's ``meta.sendId`` keeps it.
+#: The dashboard's own send ids have another shape and are never shown.
+MESSAGE_ID: Final = re.compile(r"msg_[0-9a-f]{32}")
 
 #: Reads the approval records of the requests waiting on the slot, as
 #: ``crew_api_approvals.record_raised`` returns them; never raises.
@@ -285,6 +293,8 @@ class _Turn:
     data_size: int = 0
     #: The engine's own word for why the turn ended, redacted, else ``None``.
     stop_reason: str | None = None
+    #: The ids of the messages sent through the Crew API that the turn answers.
+    message_ids: tuple[str, ...] = ()
 
     def add(self, kind: str, text: Any = "", size: int | None = None) -> None:
         cost = (len(text) or 1) if size is None else size
@@ -383,6 +393,11 @@ class _Book:
     #: Per watched slot key, the records of its turns in the order they opened, kept
     #: after each turn ends (:func:`watch`).
     watched: dict[str, list[_Turn]] = field(default_factory=dict)
+    #: Per message id a send waits on, what its turn's record resolves (:func:`expect`).
+    expected: dict[str, asyncio.Future[_Turn]] = field(default_factory=dict)
+    #: Per message id of ``expected``, its slot key and the turn it joins when it is
+    #: steered (:func:`joined`).
+    joins: dict[str, tuple[str, _Turn | None]] = field(default_factory=dict)
 
 
 _BOOKS: weakref.WeakKeyDictionary[Any, _Book] = weakref.WeakKeyDictionary()
@@ -436,9 +451,82 @@ def unwatch(state: Any, key: str) -> None:
         records.watched.pop(key, None)
 
 
-def open_turn(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
+def meta_message_ids(meta: Any) -> list[str]:
+    """The Crew API message ids a row's or queue entry's *meta* names: ``sendId``, and
+    on a row that merges several sends ``sendIds``."""
+    if not isinstance(meta, dict):
+        return []
+    many = meta.get("sendIds")
+    named = [*(many if isinstance(many, list) else []), meta.get("sendId")]
+    return list(dict.fromkeys(i for i in named if isinstance(i, str) and MESSAGE_ID.fullmatch(i)))
+
+
+def without_message_ids(meta: Any) -> Any:
+    """*meta* as a client sent it, without an id that only ``crew_api_chat_send`` gives:
+    the client's message would pass for one sent through the Crew API."""
+    if not meta_message_ids(meta):
+        return meta
+
+    def ours(value: Any) -> bool:
+        return isinstance(value, str) and MESSAGE_ID.fullmatch(value) is not None
+
+    kept = {key: value for key, value in meta.items() if key != "sendId" or not ours(value)}
+    if isinstance(many := kept.get("sendIds"), list):
+        kept["sendIds"] = [value for value in many if not ours(value)]
+    return kept
+
+
+def sent_ids(turn: Any) -> tuple[str, ...]:
+    """The Crew API message ids that *turn* (``turn_locals``) answers: those of each
+    queue entry it took and of the row it was started on. Never raises."""
+    entries = getattr(turn, "_queued_entries", None)
+    sources = [
+        *(entries if isinstance(entries, (list, tuple)) else []),
+        getattr(turn, "_current_message", None),
+    ]
+    metas = [source.get("meta") for source in sources if isinstance(source, dict)]
+    return tuple(dict.fromkeys(i for meta in metas for i in meta_message_ids(meta)))
+
+
+def expect(state: Any, key: str, message_id: str) -> asyncio.Future[_Turn]:
+    """A future of the record of the turn that will answer the message *message_id*, sent
+    to the slot *key*.
+    Made before the message is sent, as a turn can open and end before its sender looks;
+    :func:`forget` drops it."""
+    waiting: asyncio.Future[_Turn] = asyncio.get_running_loop().create_future()
+    records = book(state)
+    if records is not None:
+        records.expected[message_id] = waiting
+        records.joins[message_id] = (key, records.turns.get(key))
+    return waiting
+
+
+def joined(state: Any, message_id: str) -> _Turn | None:
+    """The record of the turn *message_id* joins when it is steered, ended or not: the
+    last one that opened in its chat before the steer was written, or ``None``. Read as
+    the send returns, before a next turn can open."""
+    records = book(state)
+    return records.joins.get(message_id, ("", None))[1] if records is not None else None
+
+
+def forget(state: Any, message_id: str) -> None:
+    """Drop what :func:`expect` made for *message_id*."""
+    records = book(state)
+    if records is not None:
+        records.expected.pop(message_id, None)
+        records.joins.pop(message_id, None)
+
+
+def open_turn(
+    state: Any,
+    slot: Any,
+    turn: int,
+    start_mid: str = "",
+    message_ids: tuple[str, ...] = (),
+) -> None:
     """Open the record of crew-log turn *turn* of *slot*, whose last row when the
-    turn opened has the ``meta.mid`` *start_mid*. Never raises."""
+    turn opened has the ``meta.mid`` *start_mid* and which answers the messages
+    *message_ids* (:func:`sent_ids`). Never raises."""
     try:
         from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 
@@ -458,7 +546,17 @@ def open_turn(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
             response_id="resp_" + uuid.uuid4().hex,
             created_at=int(time.time()),
             model=agent if isinstance(agent, str) else "",
+            message_ids=message_ids,
         )
+        for message_id in message_ids:
+            waiting = records.expected.pop(message_id, None)
+            if waiting is not None and not waiting.done():
+                waiting.set_result(record)
+        # A steer already written went to the turn before this one.
+        written = set(getattr(slot, "_steer_send_ids", {}).values()) if records.joins else ()
+        for message_id, (key, _) in records.joins.items():
+            if key == slot.key and message_id not in written:
+                records.joins[message_id] = (key, record)
         if slot.key in records.watched:
             kept = records.watched[slot.key]
             if kept:
@@ -1141,7 +1239,10 @@ class _Builder:
             "incomplete_details": None if incomplete is None else {"reason": incomplete},
             "metadata": {"chat": self._chat, "turn": str(record.turn)},
             "usage": None,
-            "crew": {"stop_reason": record.stop_reason if status != "in_progress" else None},
+            "crew": {
+                "stop_reason": record.stop_reason if status != "in_progress" else None,
+                "message_ids": list(record.message_ids),
+            },
         }
 
     def start(self) -> list[dict[str, Any]]:

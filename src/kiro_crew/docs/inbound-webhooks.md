@@ -387,7 +387,7 @@ curl -G http://127.0.0.1:5476/api/hooks/agent/status \
 
 | Field | Meaning |
 |---|---|
-| `outcome` | `completed`, `degraded` (the turn ran without a declared MCP server), `timeout` or `error` |
+| `outcome` | `completed`, `degraded` (the turn ran without a declared MCP server), `timeout` (it outlasted `timeoutSeconds`) or `error` (it failed, or [was cut before it finished](#session-lifecycle)) |
 | `startedAt`, `endedAt` | Unix seconds |
 | `missingServers` | The declared MCP servers the run went without; `[]` otherwise |
 
@@ -466,6 +466,11 @@ needs authorization. Nobody can reconnect a slow server by hand in a webhook
 run. A run that still lacks a declared server ends with outcome `degraded`
 instead of `completed`, and its detail names the server. The run list and the
 notification show it, so you can see which run to retry.
+
+A turn the agent's backend ended before it finished (its output or step limit,
+a refusal, interrupted tools, a backend timeout or error) ends with outcome `error`. Its detail
+names the stop reason, and the notification carries that reason followed by the
+text written so far.
 
 When the turn ends, the result is redacted for credentials, inside URLs too,
 before it leaves the gateway. Delivery, when `deliver` is true, is a dashboard

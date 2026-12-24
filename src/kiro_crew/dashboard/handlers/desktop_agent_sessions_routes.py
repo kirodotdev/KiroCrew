@@ -44,6 +44,7 @@ from kiro_crew.dashboard.desktop_agent_sessions import (
     DASHBOARD_PREFIX,
     LOCATION_PREFIX,
     SESSION_CLOSED,
+    STILL_OPENING,
     Entry,
     OpenTarget,
     Roster,
@@ -200,6 +201,12 @@ async def api_desktop_agent_sessions_overview(request: web.Request) -> web.Respo
     entries = [named.get(e.slot) or replace(e, summary_unread=True) for e in roster.entries]
     try:
         whole = await still_roster(request.app["state"], entries)
+        # Only what both reads hold is reported, so it is as partial as either.
+        whole = replace(
+            whole,
+            opening=whole.opening or roster.opening,
+            unreadable=max(whole.unreadable, roster.unreadable),
+        )
     except RosterUnavailable as exc:
         return _refuse("roster_unavailable", 503, str(exc))
     from kiro_crew.skills_body_reads import kas_read_budget
@@ -232,11 +239,20 @@ async def api_desktop_agent_sessions_find(request: web.Request) -> web.Response:
     end = loop.time() + finder.CONTENT_WAIT_S
     entries = await with_summaries(state, roster.entries, finder.CONTENT_WAIT_S)
     log = getattr(state, "conversation_log", None)
-    still = partial(still_listed, state)
+    still = partial(still_roster, state)
     try:
-        payload = await finder.find(log, entries, query, within=end - loop.time(), still=still)
+        payload = await finder.find(
+            log,
+            entries,
+            query,
+            within=end - loop.time(),
+            still=still,
+            unreadable=roster.unreadable,
+        )
     except RosterUnavailable as exc:
         return _refuse("roster_unavailable", 503, str(exc))
+    if roster.opening:
+        payload["say"] += f" {STILL_OPENING}"
     return web.json_response({"ok": True, **payload})
 
 
@@ -364,7 +380,7 @@ async def api_desktop_agent_opened(request: web.Request) -> web.Response:
     """POST /api/computer-use/desktop-agent/opened ``{"id", "opened"}``: the panel's answer."""
     agent, refused = await _gate(request, OP_OPENED)
     if refused is not None or agent is None:
-        return refused or _refuse("not_found", 404)
+        return refused if refused is not None else _refuse("not_found", 404)
     body, error = await read_bounded_json(request, max_bytes=MAX_BODY_BYTES)
     if error is not None:
         return error

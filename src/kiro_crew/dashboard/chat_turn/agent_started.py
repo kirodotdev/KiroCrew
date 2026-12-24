@@ -16,6 +16,7 @@ Design record: ``docs/request-for-change/rfc-agent-started-turns.md``.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk import watch_agent_turns
@@ -81,21 +82,27 @@ def _agent_turn_still_pending(client: Any) -> bool:
         return False
 
 
-async def _close_agent_turn_stream(turn: _ChatTurn) -> None:
-    """Close the agent-started turn's event stream, whatever ended the turn.
+async def _close_event_stream(turn: _ChatTurn) -> asyncio.CancelledError | None:
+    """Close the turn's event stream, whatever ended the turn.
 
-    The client holds the next prompt back while that stream is open, so a turn
-    that leaves its loop early (a Stop, a raise, a ``break``) must not leave it
-    for the garbage collector to close.
+    The client holds the next prompt back while that stream is open, and reads
+    nothing between turns, so a turn that leaves its loop early (its completion, a
+    Stop, a raise) must not leave it for the garbage collector to close.
+
+    A cancellation landing on the close is HELD and returned, as
+    ``_turn_flush_file_changes`` does: raised here it would skip the session's release.
     """
-    stream = turn._agent_turn_stream
+    stream = turn._event_stream
     if stream is None:
-        return
-    turn._agent_turn_stream = None
+        return None
+    turn._event_stream = None
     try:
         await stream.aclose()
+    except asyncio.CancelledError as exc:
+        return exc
     except Exception:
-        logger.debug("closing the agent-started turn stream failed", exc_info=True)
+        logger.debug("closing the turn's event stream failed", exc_info=True)
+    return None
 
 
 async def _send_owed_agent_cancel(turn: _ChatTurn, client: Any, event: Any) -> None:

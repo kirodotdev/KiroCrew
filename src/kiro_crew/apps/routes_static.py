@@ -592,6 +592,10 @@ async def handle_app_ui_file(request: web.Request) -> web.StreamResponse:
                             read_chunk, min(_UI_STREAM_CHUNK, remaining)
                         )
                         if not chunk:
+                            # Shrank under the open descriptor: an identity body
+                            # is now shorter than its Content-Length, so this
+                            # connection cannot carry another response.
+                            resp.force_close()
                             break
                         remaining -= len(chunk)
                         if compressor is not None:

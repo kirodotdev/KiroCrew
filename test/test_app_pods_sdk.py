@@ -283,6 +283,9 @@ def test_the_trust_prompt_the_install_summary_and_an_update_show_it() -> None:
     summary = format_permissions_summary(_manifest(pods=True))
     assert "Pods:" in summary and "checkout it" in summary
     assert "an agent can" in summary and "writes" in summary
+    # The owner reads that the pod's code reaches their files (a condition of the approval).
+    said = "The pod runs the code in that checkout outside the sandbox, so that code can read "
+    assert said + "and change your files" in " ".join(summary.split())
     assert "Pods:" not in format_permissions_summary(_manifest())
     assert "pods" in widened_permissions({}, {"pods": True})
     assert "pods" not in widened_permissions({"pods": True}, {"pods": True})

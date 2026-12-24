@@ -5504,9 +5504,12 @@ slow remote link the raw bytes outlast the frame's `READY_TIMEOUT_MS`; the frame
 then torn down mid-download, the partial module is never cached, and every later
 hover starts the same download again and fails the same way (§18a).
 
-`/api/apps/blob` (`handle_blob_proxy`) serves registry art, `.svg` included, through
-`web.FileResponse` from a cache the gateway itself wrote, not an app-owned install
-tree. It answers with the same `default-src 'none'; sandbox` policy, because those
+`/api/apps/blob` (`handle_blob_proxy`) serves registry art, `.svg` included, from a
+cache the gateway itself wrote, not an app-owned install tree. That cache is
+agent-writable, so the file is sent from one open (`dashboard/opened_file_response.py`:
+`open_checked`, then `OpenedFileResponse`), never reopened by name: a link at the name,
+a descriptor whose real path is not the checked path, or a file with a second name is
+answered 404. It answers with the same `default-src 'none'; sandbox` policy, because those
 bytes come from a registry author's repo and a top-level open would otherwise run
 them as a document on this origin.
 
@@ -10023,6 +10026,23 @@ unredacted, and the lease is released as on every failure. This is the app-facin
 boundary only: the dashboard, CLI and channel replies have their own redaction and are
 unchanged.
 
+**The error of a failed turn is a clean copy.** `run`, a pooled task's `run`, `run_oneshot`
+and `ctx.members.run` are wrapped whole by `apps/app_redaction.masks_errors`, the opening of
+the session included. The app gets a new exception of the same type, so its `except` clauses
+work as before. The message and the attributes keep their plain values, each string through
+`redacted_for_app` (`AcpTimeoutError.partial_output` for one); a path becomes its text, a
+dict, list, tuple or set is `None` (the engine's frame in `AcpRuntimeError.rpc_error` among
+them), and another object is `None` as an attribute and its masked text in the message,
+because masking keys and values apart misses a secret only its key names. The
+log of the original runs in a worker thread, off the event loop. The copy has no
+`__cause__`, no `__context__` and no traceback of the original. When masking the text or making
+the copy fails, the app gets the same type with a fixed message in `args` and no other text (a
+type that prints its own fields, `UnicodeDecodeError` for one, prints them empty or as `None`
+instead of the message). The original, traceback included, goes to the gateway log, a cancelled
+turn's at debug level, under the log's own redaction rules; one the log cannot format leaves a
+fixed line there, and the app still gets its clean copy
+(`test/test_app_agent_turn_error_redaction.py`).
+
 **The turn pool (level 38).** `ctx.turns.pool(max_concurrent=0)`
 (`apps/agent_turn_pool.AgentTurnPool`) is the public form of what a former built-in's
 review pool reached by private name (its own `AcpRuntime`, `build_acp_provider`, the
@@ -14200,9 +14220,18 @@ such residual there.
 `KIROCREW_APP_NAME`, which the gateway sets on every spawned backend, or for an
 explicit `app_name`. With neither it raises `LookupError` when the writer is built,
 so rows are never attributed to nobody, and `record` itself still never raises. The
-attribution is cooperative, as it is for `ctx.audit`. The SEL log is written
-cross-process under its chain lock (`sel_chain_lock`), so a spawned backend's row and
-the gateway's own interleave safely.
+attribution is cooperative, as it is for `ctx.audit`. A spawned backend that has the gateway
+route (the owner-enable marker, an origin and the app secret, signalled by the one variable `KIROCREW_SEL_ROUTE`) does not hold the SEL key, and one without it keeps the key
+and signs locally with a warning: `sel()` returns `apps/sel_client.py`, which posts the row to the
+gateway's `POST /api/apps/{name}/_sel` route with the app-scoped token, and the
+gateway signs and appends it as `app:<name>`. The operation is normalized by
+`sel_client.normalize_operation`, which both the client and the route call: every
+character outside `[A-Za-z0-9_.-]` becomes `_`, the result is clipped to 64
+characters, and an empty one is stored as `unnamed`. The row is kept. The client
+sends through `loopback_urlopen`, so no system proxy is used. A failed send is logged at warning level
+(never debug) and the row is dropped after two retries; `record` still never raises. Each queued row
+carries a random id the gateway remembers (the last 1024 per app, in memory), so a retry after a lost
+response is answered 204 without a second row. The gateway always files a row under `<app>.`, so `publish` and `docs.publish` from app `docs` stay two operations. The setup steps that run app-controlled code before a backend starts (the npm install, a pip source build, the interpreter probe) hide the SEL key as well as the gateway secret files, whether or not the backend will have the route (`apps/setup_mask.py`).
 `record_or_raise` (level 17) is the fail-closed form, for an action that must not run
 unrecorded: the row `record` writes (`app:<name>`, `<name>.<operation>`, source `app`,
 `api_access`), written synchronously with `critical=True`, so the write's own error
@@ -14214,9 +14243,9 @@ a tool invocation, and it writes only under the name the gateway gave the app:
 `KIROCREW_APP_NAME` the gateway set. A writer for a name the app chose refuses it with
 `LookupError` before writing, so no public spelling writes a fail-closed row as another
 app (constructing `AuditSDK` directly, or reaching `sel()`, stays outside what an
-in-process API prevents). A spawned backend whose process cannot open the log gets that
-error, which is the fail-closed answer; `POST /api/apps/<name>/_sel` with `critical:
-true` (`apps/sel_routes.py`) is the gateway-written form of the same row.
+in-process API prevents). In a spawned backend the row goes through the `_sel` route
+with `critical: true` (`apps/sel_routes.py`), and the client raises `SelClientError`
+when the gateway did not take it, which is the fail-closed answer.
 `record_tool_invocation` (level 92) is the tool row's own method, for an app whose MCP
 server runs its own stdio loop instead of `serve_mcp_tools`: the `tool_invocation` row
 that loop writes for each call (`sel.log_tool_invocation` with `session_key`
@@ -16815,7 +16844,9 @@ and an adopted copy that declares more is `permission_widening` (E9). Sage's rep
 copy runs its two poster commands from its own code through this seam. The trust prompt lists every declared id (`trust-github-cli`),
 the catalog discloses them before a store install (`_disclosed_permissions_manifest`), and
 the CLI install summary prints them. `ctx.github_cli` is `None` unless the manifest
-declares a catalog id.
+declares a catalog id. The hook contexts are built from the declared list
+(`approved_manifest_permissions` keeps it), so the seam is there while every id waits, and
+an approval reaches a loaded app with no restart.
 
 **A call** (`GithubCliSDK.run(args, *, timeout, input_text, pin_host)`, blocking, so an
 app on the loop calls it through `asyncio.to_thread`), in a fixed order, a refusal at any
@@ -16873,8 +16904,13 @@ kind and App identity on that same credential before the call. A first-party ses
 is the exit code and the redacted output, each stream cut to 1 MiB after redaction; once
 `gh` may have started it is 200 even when it did not finish (`error`), and a call that ran
 nothing because no trusted `gh` is installed or the audit log refused its first row is
-`503 instance_unavailable`. A refusal of the SDK is `403 command_refused` with the SDK's
-code as `reason`. `ctx.github_cli` is unchanged. Not built: a repository limit (as for
+`503 instance_unavailable`. An App whose credential does not hold once `gh` ended, or that may
+not make this very call then (its manifest, the owner's enable and approval, the listed hosts,
+the branch prefix; `GithubCliSDK._refusal_since`), is
+told the exit code alone: `stdout` and `stderr` are empty and `truncated` is true, since a
+refusal would read as a command that never ran. A refusal of the SDK is `403 command_refused`
+with the SDK's code as `reason`; a credential that does not hold by then gets its own refusal
+in its place, since the reason tells what the owner approved. `ctx.github_cli` is unchanged. Not built: a repository limit (as for
 `ctx.github_cli`), a per-grant concurrency cap, stopping a `gh` that already started when
 the App is turned off, and a bound on `gh`'s output before the cut (`run_gh` holds it whole).
 
@@ -16939,6 +16975,10 @@ under the prefix (`branch_not_owned`); a read that fails or does not parse is
 something after it and is a plain short name of `[A-Za-z0-9._/-]`, not `refs/`-led, with no
 `..`, no empty or `.`-led segment, no `.lock` segment end and no trailing `/` or `.`. A pull request's head
 ref and head repository do not change after it opens, so the read and the write agree.
+The read lasts as long as GitHub takes, so the call is judged once more after it
+(`GithubCliSDK._refusal_since`, and for the Crew API route the App's credential): a write
+whose approval went meanwhile is not sent, and is refused with that reason. There an
+update of the App in flight takes nothing away: it is waited out first.
 `PATCH repos/{owner}/{repo}/pulls/{number}` (`EDIT_PULL`) is held the same way, with the
 re-request review's REST read and refusals, when the app has an approved prefix; an app
 with none owns no pull request, so its edit is not held. A later
@@ -16989,7 +17029,10 @@ stored before this host knew the key, holds it until the owner approves it on th
 page: the app row carries `awsCliGrant` (`approved`, `staged`;
 `aws_cli_operations.aws_cli_grant_row`), the detail page lists the held operations
 (`staged-aws-cli`), and approving sends them as `grantsConsent.awsCli` to the enable
-route, which takes every registered point-grant family. Every call reads the grant again: the live manifest must still
+route, which takes every registered point-grant family. The hook contexts are built from
+the declared list (`approved_manifest_permissions` keeps it), so `ctx.aws_cli` is there
+while every operation waits, and an approval reaches a loaded app with no restart. Every
+call reads the grant again: the live manifest must still
 declare that call's own operation (`not_declared`), the owner's approved set must hold it
 (`staged_app_grants`, `not_approved`), and the owner's enable must stand, read from the sandbox-sealed marker `host_exec_grants.host_exec_granted`
 (`not_enabled`); a grant that cannot be read is `not_enabled`. An adopted former built-in
@@ -19214,7 +19257,7 @@ preview off, or the owner's approval, read and settled, keeps none of its scopes
 (`crew_api_grant.settled_scopes`), as when the write that narrows it failed. An approval
 or record that cannot be read, an update in flight in any process (its marker or its
 open tree swap) and a re-registration that can still roll back stop none. A rollback stops
-none, and a narrowing that keeps a scope stops only a background turn that lost what it
+none, and a narrowing that keeps a scope stops only a `POST /v1/responses` turn that lost what it
 needs (`crew_api_response_background.stop_withdrawn`: `responses:write`, `bots:chat` or
 its Bot, and for a local grant also the work folder it runs in), which ends `incomplete` with `grant_unverified`; a local
 grant is otherwise judged as before (`works_now`). The sweep stops the turns live when it starts, before it

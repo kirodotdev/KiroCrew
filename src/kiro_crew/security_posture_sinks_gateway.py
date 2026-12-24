@@ -1273,6 +1273,17 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "redactors before it reaches the owner's browser.",
     ),
     (
+        "App backend audit rows",
+        "apps/sel_client.py",
+        "Every audit row a spawned app backend posts to the gateway's `_sel` route, "
+        "where the gateway signs it into the security log. Each text field (outcome, "
+        "resources, error and an event's metadata values) passes `_redact_and_clip` "
+        "before the row is queued or sent, so a credential cannot ride in the row and "
+        "the row stays under the route's body cap. That pass runs both scanners, "
+        "exfiltration URLs and credentials, in the client, and the gateway "
+        "redacts the row again when it signs it.",
+    ),
+    (
         "App Kiro call error bodies",
         "apps/kiro_calls.py",
         "The Kiro BFF's own error message, passed back to the app that made the call "
@@ -1406,7 +1417,10 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "`ctx.turns.run_oneshot` (App Kit seam level 2). The whole reply passes "
         "`redacted_for_app` in a worker thread, the app pass the gh output takes too: the "
         "active credential policy, both scanners, under `always_scan`, so a secret the model "
-        "repeats from a file or a tool result is masked before the app reads it.",
+        "repeats from a file or a tool result is masked before the app reads it. The error a "
+        "failed turn raises, of `ctx.turns.pool().run` and `ctx.members.run` too, is a new "
+        "exception whose message and attributes take the same pass "
+        "(`app_redaction.masks_errors`), with no cause, context or traceback of the original.",
     ),
     (
         "A pooled agent turn's tool titles",

@@ -15,6 +15,7 @@ import os
 import socket
 import sys
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -24,12 +25,15 @@ from kiro_crew import (
     sandbox_seals,
     sandbox_seatbelt,
     sandbox_tiers,
+    temp_reclaim,
     terminal_safe,
 )
 from kiro_crew.config import config_path
 from kiro_crew.sandbox_plan import (
     BACKEND_NAMESPACE,
     BACKEND_SEATBELT,
+    CarveoutProbe,
+    PlanHost,
     SandboxRequest,
     plan_confinement,
 )
@@ -49,26 +53,27 @@ def hooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(sandbox, "config_dir", lambda: crew)
     monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: home / ".kiro" / "agents")
     monkeypatch.setattr(agent, "_DEFAULT_KIRO_HOOKS_DIR", home / ".kiro" / "hooks")
+    monkeypatch.setattr(temp_reclaim, "_mount_points", lambda: [])
     return home / ".kiro" / "hooks"
 
 
-def _scan(hooks: Path) -> tuple[list[str], list[str]]:
-    """The hooks folder's scan with the plan's own walk and rename check."""
+def _scan(hooks: Path, uid: int | None = None) -> tuple[list[str], list[str]]:
+    """The hooks folder's scan with the plan's own walk and rename check, as *uid*."""
+    caller = os.getuid() if uid is None else uid
     return sandbox._linked_kiro_hook_files(
         [str(hooks)],
         sandbox._resolution_entries,
-        lambda link: sandbox._caller_can_rename(link, os.getuid()),
+        lambda link: sandbox._caller_can_rename(link, caller),
     )
 
 
-def _linked(hooks: Path) -> list[str]:
+def _linked(hooks: Path, uid: int | None = None) -> list[str]:
     """The files the plan seals for the hooks folder, without the links it guards."""
-    return _scan(hooks)[0]
+    return _scan(hooks, uid)[0]
 
 
 def _namespace_plan() -> object:
-    request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
-    return plan_confinement(request, sandbox._live_plan_host(request))
+    return sandbox._spawn_plan(BACKEND_NAMESPACE, "standard")
 
 
 def _plans() -> tuple[object, object, str]:
@@ -287,9 +292,9 @@ def test_every_link_of_a_relative_hook_chain_is_pinned(hooks: Path) -> None:
         assert f'(deny file-write* (literal "{name}"))' in profile
 
 
-def _chain_links(hooks: Path) -> list[str]:
+def _chain_links(hooks: Path, uid: int | None = None) -> list[str]:
     """The links outside the hooks folder that the plan guards on its hooks' chains."""
-    return _scan(hooks)[1]
+    return _scan(hooks, uid)[1]
 
 
 @_POSIX_ONLY
@@ -314,9 +319,7 @@ def test_a_link_in_a_read_only_folder_its_owner_can_reopen_is_guarded(hooks: Pat
 
 @_POSIX_ONLY
 @pytest.mark.skipif(sys.platform != "win32" and os.geteuid() == 0, reason="root writes anywhere")
-def test_a_system_link_the_agent_cannot_replace_is_not_guarded(
-    hooks: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_system_link_the_agent_cannot_replace_is_not_guarded(hooks: Path) -> None:
     """A link in a read-only folder someone else owns, like macOS's /tmp, cannot be replaced."""
     locked = hooks.parents[2] / "locked"
     real = hooks.parents[2] / "real"
@@ -327,10 +330,9 @@ def test_a_system_link_the_agent_cannot_replace_is_not_guarded(
     locked.chmod(0o555)
     try:
         (hooks / "gate.json").symlink_to(locked / "tmp" / "gate.json")
-        owner = os.getuid()
-        monkeypatch.setattr(os, "getuid", lambda: owner + 1)  # as if root owned the folder
-        assert _chain_links(hooks) == []
-        assert str(real / "gate.json") in _linked(hooks)  # the file it reaches is sealed
+        other = os.getuid() + 1  # as if root owned the folder
+        assert _chain_links(hooks, other) == []
+        assert str(real / "gate.json") in _linked(hooks, other)  # the file it reaches is sealed
     finally:
         locked.chmod(0o755)
 
@@ -446,6 +448,54 @@ def test_seatbelt_denies_creating_the_missing_target_of_a_dangling_hook_link(
 
 
 @_POSIX_ONLY
+def test_a_dangling_agent_spec_keeps_its_missing_final_target(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = hooks.parents[1]
+    agents = home / ".kiro" / "agents"
+    agents.mkdir()
+    target_parent = home / "agent-targets"
+    target_parent.mkdir()
+    linked_parent = home / "linked-agent-targets"
+    linked_parent.symlink_to(target_parent)
+    written = linked_parent / "missing.json"
+    resolved = target_parent / "missing.json"
+    link = agents / "dangling.json"
+    link.symlink_to(written)
+    monkeypatch.setattr(sandbox, "_resolved_kiro_agents_targets", lambda: [str(agents)])
+
+    resolution_way = sandbox._resolution_entries(str(link))
+    assert str(resolved) not in resolution_way
+    assert os.path.realpath(written) == str(resolved)
+
+    _plan, host, profile = _plans()
+
+    assert {str(written), str(resolved)} <= set(host.project_mcp_targets)
+    for target in (written, resolved):
+        assert f'(deny file-write* (literal "{target}"))' in profile
+
+
+@_POSIX_ONLY
+def test_an_agent_spec_through_a_removed_folder_keeps_its_missing_target(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = hooks.parents[1]
+    agents = home / ".kiro" / "agents"
+    agents.mkdir()
+    target_parent = home / "agent-targets"
+    target_parent.mkdir()
+    written = target_parent / "retired" / "spec.json"
+    link = agents / "retired.json"
+    link.symlink_to(written)
+    monkeypatch.setattr(sandbox, "_resolved_kiro_agents_targets", lambda: [str(agents)])
+
+    _plan, host, profile = _plans()
+
+    assert str(written) in host.project_mcp_targets
+    assert f'(deny file-write* (literal "{written}"))' in profile
+
+
+@_POSIX_ONLY
 def test_a_dangling_hook_link_warns_and_the_spawn_goes_ahead(
     hooks: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -506,6 +556,24 @@ def test_a_hook_link_chain_past_the_kernels_hop_limit_seals_nothing(
     # The links the agent could shorten the chain through stay guarded.
     assert str(chain / "1") in host.project_ancestor_guards
     assert f'(deny file-write* (literal "{chain / "1"}"))' in profile
+
+
+@_POSIX_ONLY
+def test_a_hook_link_chain_past_the_hop_limit_does_not_seal_a_missing_target(
+    hooks: Path,
+) -> None:
+    chain = hooks.parents[2] / "chain"
+    chain.mkdir()
+    target = hooks.parents[1] / "x" / "gate.sh"
+    target.parent.mkdir()
+    links = 40
+    for hop in range(links):
+        (chain / str(hop)).symlink_to(chain / str(hop + 1) if hop + 1 < links else target)
+    (hooks / "gate.sh").symlink_to(chain / "0")
+
+    plan = _namespace_plan()
+
+    assert str(target.parent) not in plan.readonly
 
 
 @_POSIX_ONLY
@@ -837,6 +905,475 @@ def test_a_hook_link_through_a_file_on_the_way_says_so(
     assert warned
     assert all("not a folder" in m for m in warned)
     assert not any("does not exist" in m for m in warned)
+
+
+def _broken_link(hooks: Path, shape: str) -> tuple[Path, Path]:
+    """A hook link that cannot load: the name that is not there, and the folder holding it."""
+    dotfiles = hooks.parents[1] / "dotfiles"
+    dotfiles.mkdir()
+    if shape == "missing-folder":  # the link names a folder that is not there before ``..``
+        (dotfiles / "gate.sh").write_text("exit 0\n", encoding="utf-8")
+        (hooks / "gate.sh").symlink_to(f"{dotfiles}/missing/../gate.sh")
+        return dotfiles / "missing", dotfiles
+    (hooks / "gate.json").symlink_to(dotfiles / "gone.json")  # the file it reaches is gone
+    return dotfiles / "gone.json", dotfiles
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("seatbelt", [False, True])
+def test_broken_hook_link_seals_resolve_no_kept_folders_without_a_linux_decision(
+    hooks: Path, seatbelt: bool
+) -> None:
+    """No broken name, and Seatbelt's name deny, need no work or tool folder lookup."""
+    work = hooks.parents[2] / "workspace"
+    work.mkdir()
+    missing = hooks.parents[2] / "dotfiles" / "gone.json"
+    missing.parent.mkdir()
+    read: list[str] = []
+
+    class RecordedWorkFolder:
+        """The work folder, recording each read of its path. The work and tool folders
+        are resolved together, so no read means neither was looked up. Nothing is
+        patched, so no other code sees the recording."""
+
+        def __fspath__(self) -> str:
+            read.append(str(work))
+            return str(work)
+
+    names = [str(missing)] if seatbelt else []
+    sealable = None if seatbelt else lambda _folder: True
+
+    assert sandbox_seals._broken_hook_link_seals(
+        names,
+        [],
+        sealable,
+        work_folders=(cast(str, RecordedWorkFolder()),),
+    ) == ([], names)
+    assert read == []
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("shape", ["missing-folder", "missing-file"])
+def test_a_broken_hook_link_seals_the_folder_that_would_hold_the_name(
+    hooks: Path, shape: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Linux: whatever the agent created at the absent name would load as the hook, and a
+    bind cannot cover a name that is not there, so the folder that would hold it is sealed."""
+    _absent, folder = _broken_link(hooks, shape)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        plan = _namespace_plan()
+    assert str(folder) in plan.readonly
+    assert any("sealed read-only" in r.getMessage() for r in caplog.records)
+
+
+@_POSIX_ONLY
+def test_each_broken_hook_name_in_one_folder_is_reported_once(hooks: Path) -> None:
+    dotfiles = hooks.parents[1] / "dotfiles"
+    dotfiles.mkdir()
+    old = dotfiles / "old"
+    retired = dotfiles / "retired"
+    (hooks / "a.sh").symlink_to(old / ".." / "a.sh")
+    (hooks / "b.sh").symlink_to(retired / ".." / "b.sh")
+
+    plan = _namespace_plan()
+
+    assert plan.broken_hook_folders == (
+        (str(old), str(dotfiles), ""),
+        (str(retired), str(dotfiles), ""),
+    )
+    assert plan.readonly.count(str(dotfiles)) == 1
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("shape", ["missing-folder", "missing-file"])
+def test_a_broken_hook_link_denies_creating_the_name_on_seatbelt(hooks: Path, shape: str) -> None:
+    """macOS: a path rule covers a name not created yet, so only the name is denied."""
+    absent, folder = _broken_link(hooks, shape)
+    _plan, _host, profile = _plans()
+    assert f'(deny file-write* (literal "{absent}"))' in profile
+    assert f'(deny file-write* (subpath "{folder}"))' not in profile
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("holder", ["home", "project"])
+def test_an_existing_hook_target_past_a_missing_name_keeps_its_seal(
+    hooks: Path, holder: str
+) -> None:
+    home = hooks.parents[1]
+    root = home if holder == "home" else home / "workspace"
+    target = root / "dotfiles" / "gate.sh"
+    target.parent.mkdir(parents=True)
+    target.write_text("exit 0\n", encoding="utf-8")
+    (hooks / "gate.sh").symlink_to(root / "missing" / ".." / "dotfiles" / "gate.sh")
+    project = root / "project"
+    project.mkdir(exist_ok=True)
+    request = SandboxRequest(
+        tier="standard",
+        backend=BACKEND_NAMESPACE,
+        project_folder=str(project) if holder == "project" else "",
+    )
+
+    host = sandbox._live_plan_host(request)
+    plan = plan_confinement(request, host)
+
+    assert str(target) in host.project_mcp_targets
+    assert str(target) in plan.readonly
+    assert str(target.parent) in host.project_ancestor_guards
+
+
+@_POSIX_ONLY
+def test_a_broken_hook_link_ignores_names_after_the_first_missing_component(
+    hooks: Path,
+) -> None:
+    home = hooks.parents[1]
+    old = home / "old"
+    archive = home / "archive"
+    old.mkdir()
+    archive.mkdir()
+    missing = old / "missing"
+    lexical_target = archive / "gate.sh"
+    (hooks / "gate.sh").symlink_to(old / "missing" / ".." / ".." / "archive" / "gate.sh")
+
+    plan, _host, profile = _plans()
+
+    assert str(old) in plan.readonly
+    assert str(archive) not in plan.readonly
+    assert f'(deny file-write* (literal "{missing}"))' in profile
+    assert f'(deny file-write* (literal "{lexical_target}"))' in profile
+
+
+@_POSIX_ONLY
+def test_a_hook_link_stops_before_names_after_a_regular_file(hooks: Path) -> None:
+    home = hooks.parents[1]
+    old = home / "old"
+    archive = home / "archive"
+    old.write_text("not a folder\n", encoding="utf-8")
+    archive.mkdir()
+    absent = archive / "missing"
+    (hooks / "gate.sh").symlink_to(old / ".." / "archive" / "missing" / "gate.sh")
+
+    plan, host, profile = _plans()
+
+    assert str(old) in host.project_ancestor_guards
+    assert str(archive) in host.project_ancestor_guards
+    assert f'(deny file-write* (literal "{old}"))' in profile
+    assert str(archive) not in plan.readonly
+    assert f'(deny file-write* (literal "{absent}"))' not in profile
+
+
+@_POSIX_ONLY
+def test_a_broken_hook_link_into_the_home_seals_nothing_whole(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The home holds the hooks folder: it is never sealed, and the gap is logged."""
+    home = hooks.parents[1]
+    (hooks / "gate.json").symlink_to(home / "gone.json")
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        plan = _namespace_plan()
+    assert str(home) not in plan.readonly
+    assert any(
+        "Kiro Crew does not seal that folder; whether the name can be created is left to "
+        "the folder's permissions and other sandbox rules" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    ("field", "via_link"),
+    [
+        ("project_folder", False),
+        ("project_folder", True),
+        ("exec_cwd", False),
+        ("extra_writable_dirs", False),
+        ("extra_visible_dirs", True),
+    ],
+)
+def test_a_broken_hook_link_never_seals_a_folder_the_spawn_works_in(
+    hooks: Path, field: str, via_link: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The folder that would hold the name is wherever the first missing one sits, so a
+    deleted repo next to the spawn's project must not turn the project read-only, also
+    when the link names it through a linked folder (``~/ws -> ~/real``)."""
+    home = hooks.parents[1]
+    src = home / "real" / "src" if via_link else home / "src"
+    (src / "project").mkdir(parents=True)
+    if via_link:
+        (home / "ws").symlink_to(home / "real")
+    written = home / "ws" / "src" if via_link else src
+    (hooks / "gate.sh").symlink_to(written / "toolrepo" / "hooks" / "gate.sh")
+    project = str(src / "project")
+    value = (project,) if field.startswith("extra_") else project
+    request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE, **{field: value})
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        plan = plan_confinement(request, sandbox._live_plan_host(request))
+    assert not {str(src), str(written)} & set(plan.readonly)
+    assert str(src) in _namespace_plan().readonly  # with no spawn folder under it, sealed
+    assert any(
+        "Kiro Crew does not seal that folder; whether the name can be created is left to "
+        "the folder's permissions and other sandbox rules" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+@_POSIX_ONLY
+def test_a_broken_hook_link_never_seals_over_an_operator_writable_exception(
+    hooks: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sandbox_tiers, "_READONLY_LAYER_CACHE", {}, raising=False)
+    monkeypatch.setattr(sandbox_tiers, "_READONLY_LAYER_WARNED", set(), raising=False)
+    archive = hooks.parents[1] / "archive"
+    exports = archive / "exports"
+    exports.mkdir(parents=True)
+    (hooks / "gate.sh").symlink_to(archive / "gate.sh")
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "agent": {
+                    "sandbox_readonly_paths": [str(archive)],
+                    "sandbox_readonly_exceptions": [str(exports)],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        plan = _namespace_plan()
+
+    assert str(archive) not in plan.readonly
+    assert any(
+        str(archive) in record.getMessage() and "does not seal that folder" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@_POSIX_ONLY
+def test_a_rejected_operator_exception_does_not_keep_a_broken_hook_folder_open(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sandbox_tiers, "_READONLY_LAYER_CACHE", {}, raising=False)
+    monkeypatch.setattr(sandbox_tiers, "_READONLY_LAYER_WARNED", set(), raising=False)
+    archive = hooks.parents[1] / "archive"
+    exports = archive / "exports"
+    control = hooks.parents[1] / "control"
+    exports.mkdir(parents=True)
+    control.mkdir()
+    (hooks / "gate.sh").symlink_to(archive / "gate.sh")
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "agent": {
+                    "sandbox_readonly_paths": [str(control)],
+                    "sandbox_readonly_exceptions": [str(exports)],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    plan = _namespace_plan()
+
+    assert str(exports) not in plan.operator_writable
+    assert str(archive) in plan.readonly
+
+
+@_POSIX_ONLY
+def test_a_private_window_below_a_broken_hook_folder_keeps_it_open(hooks: Path) -> None:
+    tools = hooks.parents[1] / "tools"
+    sdk = tools / "sdk"
+    sdk.mkdir(parents=True)
+    (hooks / "gate.sh").symlink_to(tools / "missing.sh")
+    request = SandboxRequest(
+        tier="standard",
+        backend=BACKEND_NAMESPACE,
+        extra_hidden_dirs=(str(tools),),
+        extra_private_dirs=(str(sdk),),
+    )
+
+    plan = plan_confinement(request, sandbox._live_plan_host(request))
+
+    assert str(sdk) in plan.windows
+    assert str(tools) not in plan.readonly
+
+
+def test_broken_hook_folder_decision_uses_only_mounts_in_the_final_plan(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    folder = home / "dotfiles"
+    absent = folder / "missing.sh"
+    request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
+    masked_host = PlanHost(
+        home=str(home),
+        tier_dirs=("dotfiles/masked",),
+        broken_hook_folders=((str(absent), str(folder)),),
+        host_mount_points=(),
+    )
+
+    masked_plan = plan_confinement(request, masked_host)
+
+    assert str(folder) not in masked_plan.readonly
+    assert masked_plan.broken_hook_folders == (
+        (str(absent), str(folder), "the sandbox places a mount at or below it"),
+    )
+
+    readonly_host = PlanHost(
+        home=str(home),
+        kiro_agents_targets=(str(folder / "already-sealed"),),
+        broken_hook_folders=((str(absent), str(folder)),),
+        host_mount_points=(),
+    )
+
+    readonly_plan = plan_confinement(request, readonly_host)
+
+    assert {str(folder), str(folder / "already-sealed")} <= set(readonly_plan.readonly)
+    assert readonly_plan.broken_hook_folders == ((str(absent), str(folder), ""),)
+
+
+def test_a_moved_store_mask_keeps_its_broken_hook_folder_open(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    folder = home / "dotfiles"
+    absent = folder / "missing.sh"
+    moved_store_file = folder / "credentials"
+    request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
+    host = PlanHost(
+        home=str(home),
+        moved_store_files=(str(moved_store_file),),
+        broken_hook_folders=((str(absent), str(folder)),),
+        host_mount_points=(),
+    )
+
+    plan = plan_confinement(request, host)
+
+    assert str(moved_store_file) in plan.files
+    assert str(folder) not in plan.readonly
+    assert plan.broken_hook_folders == (
+        (str(absent), str(folder), "the sandbox places a mount at or below it"),
+    )
+
+
+def test_a_write_carve_out_above_a_broken_hook_folder_keeps_it_open(tmp_path: Path) -> None:
+    run = tmp_path / "crew" / "run"
+    checkout = run / "checkout"
+    folder = checkout / "hooks-target"
+    absent = folder / "missing.sh"
+    request = SandboxRequest(
+        tier="standard", backend=BACKEND_NAMESPACE, extra_writable_dirs=(str(checkout),)
+    )
+    host = PlanHost(
+        home=str(tmp_path / "home"),
+        voice_runtime_parents=(str(run),),
+        carveout_probes=(
+            CarveoutProbe(
+                raw=str(checkout),
+                lexical=str(checkout),
+                canonical=str(checkout),
+                is_dir=True,
+            ),
+        ),
+        broken_hook_folders=((str(absent), str(folder)),),
+        host_mount_points=(),
+    )
+
+    plan = plan_confinement(request, host)
+
+    assert str(checkout) in plan.writable
+    assert str(folder) not in plan.readonly
+    assert plan.broken_hook_folders == (
+        (str(absent), str(folder), "a writable sandbox mount covers it"),
+    )
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("caller_owns_folder", [False, True])
+def test_a_broken_hook_link_in_a_sticky_parent_only_seals_an_owned_folder(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch, caller_owns_folder: bool
+) -> None:
+    shared = hooks.parents[2] / "shared-cache"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    cache = shared / "build-cache"
+    cache.mkdir()
+    (hooks / "gate.sh").symlink_to(cache / "missing.sh")
+    caller_uid = os.getuid() if caller_owns_folder else os.getuid() + 1
+    monkeypatch.setattr(sandbox.platform_compat, "effective_uid", lambda: caller_uid)
+
+    plan = _namespace_plan()
+
+    assert (str(cache) in plan.readonly) is caller_owns_folder
+
+
+@_POSIX_ONLY
+def test_a_broken_hook_link_folder_with_a_mount_below_stays_open(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    tools = hooks.parents[1] / "tools"
+    (tools / "sdk").mkdir(parents=True)
+    (hooks / "gate.sh").symlink_to(tools / "missing.sh")
+    monkeypatch.setattr(temp_reclaim, "_mount_points", lambda: [str(tools / "sdk")])
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        mounted_plan = _namespace_plan()
+
+    assert str(tools) not in mounted_plan.readonly
+    assert any(
+        "is kept open because" in record.getMessage()
+        and "filesystem is mounted" in record.getMessage()
+        for record in caplog.records
+    )
+
+    caplog.clear()
+    monkeypatch.setattr(temp_reclaim, "_mount_points", lambda: None)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        unreadable_plan = _namespace_plan()
+    assert str(tools) not in unreadable_plan.readonly
+    assert any(
+        "is kept open because the host mount table could not be read; like a shared "
+        "system folder" in record.getMessage()
+        for record in caplog.records
+    )
+
+    monkeypatch.setattr(temp_reclaim, "_mount_points", lambda: [])
+    assert str(tools) in _namespace_plan().readonly
+
+
+@_POSIX_ONLY
+def test_a_broken_hook_link_never_seals_a_per_user_tool_folder(hooks: Path) -> None:
+    """``~/.config`` is written by every session's tools: a hook linked into an app's
+    folder there that was then removed seals nothing whole."""
+    config = hooks.parents[1] / ".config"
+    config.mkdir(exist_ok=True)
+    (hooks / "gate.sh").symlink_to(config / "toolx" / "hooks" / "gate.sh")
+    assert str(config) not in _namespace_plan().readonly
+
+
+@_POSIX_ONLY
+def test_a_relative_xdg_tool_folder_does_not_exempt_a_broken_hook_folder(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = hooks.parents[1]
+    dotfiles = home / "dotfiles"
+    dotfiles.mkdir()
+    (hooks / "gate.sh").symlink_to(dotfiles / "missing" / "gate.sh")
+    monkeypatch.chdir(home)
+    monkeypatch.setenv("XDG_CACHE_HOME", "dotfiles/cache")
+
+    assert str(dotfiles) in _namespace_plan().readonly
+
+
+@_POSIX_ONLY
+def test_a_hook_link_that_loads_seals_no_folder_for_it(hooks: Path) -> None:
+    """A working link seals only the file it reaches, never the folder around it."""
+    dotfiles = hooks.parents[1] / "dotfiles"
+    (dotfiles / "work").mkdir(parents=True)
+    (dotfiles / "gate.sh").write_text("exit 0\n", encoding="utf-8")
+    (hooks / "gate.sh").symlink_to(f"{dotfiles}/work/../gate.sh")
+    plan, _host, profile = _plans()
+    assert str(dotfiles) not in plan.readonly
+    assert f'(deny file-write* (subpath "{dotfiles}"))' not in profile
 
 
 @_POSIX_ONLY

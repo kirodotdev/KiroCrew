@@ -72,6 +72,8 @@ export interface ThemeEntry {
   custom?: boolean
   /** True for themes installed from a folder/GitHub (read-only), vs editor-created customs. */
   installed?: boolean
+  /** True for a pack that ships with Kiro Crew: it can be picked, not edited or deleted. */
+  official?: boolean
   /**
    * True when `label` came from the catalog (`THEME_LABEL_KEY`). Every other name
    * is a verbatim proper noun, so a picker marks it `translate="no"` and
@@ -881,7 +883,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
         })
         .catch(() => null)
     : Promise.resolve(null)
-  let res: { themes?: Array<{ slug: string; name: string; emoji: string; source?: string }> }
+  let res: { themes?: Array<{ slug: string; name: string; emoji: string; source?: string; official?: boolean }> }
   try {
     res = await api.themes()
   } catch (e) {
@@ -902,6 +904,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
     label: `${t.emoji} ${t.name}`,
     custom: true,
     installed: t.source === 'installed',
+    official: t.official === true,
   }))
   const catalogSlugs = new Set<string>(entries.map((t) => t.slug))
   const early = await earlyDetail

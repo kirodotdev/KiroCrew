@@ -31,7 +31,7 @@ import logging
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
-from typing import Any, Awaitable, Callable, Coroutine, Mapping, TypeVar
+from typing import Any, Awaitable, Callable, Collection, Coroutine, Mapping, TypeVar
 
 from kiro_crew.config.sections_shared_crew import EffectiveLimits
 from kiro_crew.loop_lock import LoopBoundLock
@@ -362,7 +362,7 @@ class AdmissionService:
             OrderedDict()
         )
         self._child_probe = child_probe
-        self._storage = storage or (StorageAccount(store.tasks, clock=clock) if store else None)
+        self._storage = storage or (StorageAccount(store) if store else None)
         self._create_rate = SessionCreateRate(limits.session_creates_per_minute)
         self._live: dict[str, _Live] = {}
         self._sessions: OrderedDict[str, tuple[str, str]] = OrderedDict()
@@ -661,6 +661,7 @@ class AdmissionService:
                             self._deadline_for(work_class, now) if state is S.ADMITTED else None
                         ),
                         extra=accept_extra or None,
+                        request_bytes=request_bytes,
                     )
                 except IdempotencyConflict as exc:
                     return Admission(
@@ -681,11 +682,6 @@ class AdmissionService:
                     self._live[root].children.add(work_id)
                 if state is S.ADMITTED:
                     live.admitted.set()
-                if request_bytes > 0 and self._storage is not None:
-                    try:
-                        await self._storage.charge(budget_key, request_bytes)
-                    except Exception:
-                        logger.debug("shared crew: storage charge failed", exc_info=True)
                 handed_off = True
             finally:
                 if not handed_off:
@@ -747,9 +743,10 @@ class AdmissionService:
             return None
         return self._refusal(ReasonCode.SESSION_CREATE_RATE, budget_key, retry_after=retry)
 
-    async def charge_storage(self, budget_key: str, nbytes: int) -> None:
-        if self.enabled and self._storage is not None and nbytes:
-            await self._storage.charge(budget_key, nbytes)
+    async def release_session_storage(self, stems: Collection[str]) -> None:
+        """Free the storage counted for a deleted session's work (``release_session``)."""
+        if self._storage is not None:
+            await self._storage.release_session(stems)
 
     async def _existing(self, request: AdmissionRequest) -> Admission | None:
         return await self._existing_scope(request.scope, request.request_digest, request.budget_key)

@@ -103,7 +103,11 @@ export function FolderBody({
         minWidth: 0,
         visibility: open ? 'visible' : 'hidden',
         opacity: open ? 1 : 0,
-        contentVisibility: layoutSuppressed ? 'hidden' : 'visible',
+        // Read with `open` so the opening render already lays the rows out:
+        // the effect's restore lands a render later, after a parent's effect
+        // may have focused a field inside (which `content-visibility: hidden`
+        // refuses).
+        contentVisibility: layoutSuppressed && !open ? 'hidden' : 'visible',
         padding: open ? padding : 0,
       }}>{children}</div>
     </div>

@@ -403,6 +403,7 @@ def update(
     expected_token: str | None = None,
     snapshot_token: str | None = None,
     expect_created_at: str | None = None,
+    refuse_if_linked: bool = False,
 ) -> Artifact:
     """Update an artifact in place. Content writes always update the live
     state (source_path on disk for file-backed artifacts, current.html
@@ -441,6 +442,10 @@ def update(
     change, as it does for :meth:`ArtifactStore.delete`: when the slug now holds
     another one (deleted and made again meanwhile), this raises
     :class:`ArtifactReplacedError` and writes nothing.
+
+    ``refuse_if_linked`` raises :class:`ArtifactConflictError` and writes nothing
+    when the artifact is a live file-backed one, where ``expected_token`` is
+    ignored: for a caller whose token must never lead to a write of the file.
     """
     slug = _validate_slug(slug)
     for label, value in (
@@ -499,6 +504,10 @@ def update(
         # deploy route writes `webapp_metadata`, neither can move a page to another
         # owner, and neither reads the record first.
         live_pointer = self._is_live_pointer(art)
+        if refuse_if_linked and live_pointer:
+            raise ArtifactConflictError(
+                f"artifact {slug!r} is linked to a file; nothing was written", current_token=""
+            )
         dashboard_fence = (
             not live_pointer
             and art.kind == _dashboard.DASHBOARD_KIND
@@ -674,6 +683,10 @@ def update(
                 live = self._try_read_source_path(art.source_path, art.source_root)
                 if live is not None:
                     art.content = live
+                    # The file's text replaces the store's copy below. Without a new
+                    # token, one read before the link would match again once the link
+                    # is cleared, and its save would overwrite this text.
+                    art.content_token = self._rotate_content_token_locked(slug)
                 else:
                     # Same dead-pointer flag as get(): a snapshot taken off
                     # the fallback must not look like it captured live state.

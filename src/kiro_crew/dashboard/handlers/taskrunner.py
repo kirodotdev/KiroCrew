@@ -1570,10 +1570,10 @@ async def _run_refine(
                 )
                 await client.reject_tool(event.request_id)
             elif event.kind == EVENT_COMPLETE:
-                # A refine the backend never finished is not a finished spec: the
-                # error branch below sets status "error", and the partial text is
-                # still broadcast with it, so it reads as cut off.
-                unfinished = unfinished_turn_error(event, state._refine_text)
+                # A refine the backend never finished, or cut at a limit, is not a
+                # finished spec: the error branch below sets status "error", and the
+                # partial text is still broadcast with it, so it reads as cut off.
+                unfinished = unfinished_turn_error(event, state._refine_text, limits_fail=True)
                 if unfinished is not None:
                     raise unfinished
                 break

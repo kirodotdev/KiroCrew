@@ -418,7 +418,10 @@ def _is_anchored(path: str, *, require_drive: bool = False, pathmod: ModuleType 
 
     for expand in (pathmod.expandvars, _tool_expandvars):
         expanded = pathmod.expanduser(expand(path))
-        if not pathmod.isabs(expanded):
+        # ``ntpath.isabs`` counts a rooted path with no drive up to Python 3.12 only, so
+        # the root is read here: *require_drive* decides about the drive, not the interpreter.
+        rooted = pathmod is ntpath and expanded[:1] in ("\\", "/")
+        if not rooted and not pathmod.isabs(expanded):
             return False
         if require_drive and pathmod is ntpath and not ntpath.splitdrive(expanded)[0]:
             return False

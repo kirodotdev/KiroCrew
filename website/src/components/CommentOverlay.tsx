@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect, useCallback, useId } from 'react'
-import { MessageSquare, MessageSquarePlus, X, Pencil, Check, Send } from 'lucide-react'
-import { SendBtn } from './ui'
+import { ChevronDown, ChevronRight, MessageSquare, MessageSquarePlus, X, Pencil, Check, Send } from 'lucide-react'
+import { Btn, SendBtn } from './ui'
 import TruncatedText from './TruncatedText'
+import FolderBody from './FolderBody'
 import { offlineProps } from '../utils/offline'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { useSubmitCommentsChord } from './submitCommentsShortcut'
@@ -170,6 +171,13 @@ const extraPromptDrafts = new Map<string, {
  *  taken the instruction up again. Keyed like `extraPromptDrafts`; a list
  *  with no key shares with nobody. */
 const instructionToggles = new Map<string, number>()
+/** The documents whose pending list the user folded to its header row, keyed
+ *  like `extraPromptDrafts`: in memory for this page's lifetime only. A list
+ *  with no key starts open and remembers nothing. */
+const foldedLists = new Set<string>()
+/** Dispatched (bubbling) on a pending comment row to open its list when it is
+ *  folded: a click on the comment's highlight or image box shows the row. */
+export const REVEAL_COMMENT_ROW_EVENT = 'kirocrew:reveal-comment-row'
 /** The lists on screen for a document, each ready to take back an instruction
  *  that was not sent. A send can outlive the list that started it (the panel
  *  goes full screen and mounts another), so it hands back by document. */
@@ -181,6 +189,9 @@ const instructionTakers = new Map<string, Set<(note: string, sent: ReadonlySet<s
  *  next one. */
 function handInstructionBack(key: string, kept: boolean, mark: number, note: string, sent: ReadonlySet<string>): void {
   if ((instructionToggles.get(key) ?? 0) !== mark) return
+  // The instruction comes back to be read again, never into a folded list,
+  // whether a list takes it now or a later one picks up the draft.
+  foldedLists.delete(key)
   const takers = instructionTakers.get(key)
   if (takers?.size) for (const take of takers) take(note, sent)
   else if (kept) extraPromptDrafts.set(key, { text: note, open: true, sent })
@@ -218,6 +229,24 @@ function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPromp
   // The comments a handed-back instruction was sent with, until the user edits
   // the instruction or sends it again.
   const [handedBackFor, setHandedBackFor] = useState<ReadonlySet<string> | null>(kept?.sent ?? null)
+  // Folded to the header row (count, instruction toggle, Submit All). The rows
+  // and the instruction box stay mounted in a closed `FolderBody`, so an open
+  // edit and a typed instruction survive a fold, and Submit All still sends both.
+  const [folded, setFolded] = useState(() => draftKey !== undefined && foldedLists.has(draftKey))
+  // A tab body can stay mounted while its chat (and so `draftKey`) changes:
+  // the fold then follows the panel now shown.
+  const [foldKey, setFoldKey] = useState(draftKey)
+  if (foldKey !== draftKey) {
+    setFoldKey(draftKey)
+    setFolded(draftKey !== undefined && foldedLists.has(draftKey))
+  }
+  const setFold = (next: boolean) => {
+    setFolded(next)
+    if (draftKey === undefined) return
+    if (next) foldedLists.add(draftKey)
+    else foldedLists.delete(draftKey)
+  }
+  const bodyId = useId()
   // Kept only while the box is open with text and comments to send it with:
   // closing the box or removing every comment is a discard, and Submit All
   // empties it.
@@ -255,6 +284,8 @@ function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPromp
       setExtraPrompt(note)
       setShowExtraPrompt(true)
       setHandedBackFor(sent)
+      // Shown, not left under a fold (`handInstructionBack` forgets the fold).
+      setFolded(false)
     }
     const takers = instructionTakers.get(shareKey) ?? new Set()
     instructionTakers.set(shareKey, takers.add(take))
@@ -288,25 +319,44 @@ function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPromp
   // The chord presses the button itself, so it sends what a click sends (the
   // open instruction included) and a button that is off refuses it the same way.
   const listRef = useRef<HTMLDivElement>(null)
+  const hasComments = comments.length > 0
+  useEffect(() => {
+    const root = listRef.current
+    if (!root) return
+    const reveal = () => {
+      setFolded(false)
+      if (draftKey !== undefined) foldedLists.delete(draftKey)
+    }
+    root.addEventListener(REVEAL_COMMENT_ROW_EVENT, reveal)
+    return () => root.removeEventListener(REVEAL_COMMENT_ROW_EVENT, reveal)
+  }, [draftKey, hasComments])
   const submitRef = useRef<HTMLButtonElement>(null)
   const chord = useSubmitCommentsChord(shortcut && comments.length > 0, { root: listRef, submit: submitRef, instruction: extraPromptRef }, connected && !submitting)
   if (comments.length === 0) return null
   return (
     <div ref={listRef} className="border-t border-border bg-chrome px-3 py-2">
-      <div className="flex items-center justify-between mb-2">
+      <div className="flex items-center justify-between">
         {/* The hint is a line of its own under the count and the toggle. `w-0
             min-w-full` keeps it out of the row's width, so it cannot wrap the
             controls in a language where it is the longest text here. */}
         <div className="flex flex-col min-w-0">
         <div className="flex items-center gap-2">
-          <span className="text-[13px] font-semibold text-text">{i18nT('components.commentOverlay.comments_pending', { count: comments.length })}</span>
+          {/* The count is the fold toggle: its name is the count, its state
+              `aria-expanded`. The text sits directly in the button. */}
+          <Btn
+            type="button"
+            aria-expanded={!folded}
+            aria-controls={bodyId}
+            onClick={() => setFold(!folded)}
+            className="gap-1 p-0 border-none rounded-sm font-semibold hover:bg-transparent hover:text-accent focus-ring"
+          >{folded ? <ChevronRight size={13} aria-hidden="true" className="shrink-0" /> : <ChevronDown size={13} aria-hidden="true" className="shrink-0" />}{i18nT('components.commentOverlay.comments_pending', { count: comments.length })}</Btn>
           {enableExtraPrompt && (
             <button
               type="button"
               aria-label={i18nT('components.commentOverlay.toggle_additional_prompt')}
               title={i18nT('components.commentOverlay.overall_instruction_hint')}
               aria-pressed={showExtraPrompt}
-              onClick={() => { handedBack.current = false; countToggle(); setShowExtraPrompt(v => !v) }}
+              onClick={() => { handedBack.current = false; countToggle(); if (!showExtraPrompt) setFold(false); setShowExtraPrompt(v => !v) }}
               className={`flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-medium border cursor-pointer transition-all ${showExtraPrompt ? 'border-accent text-accent bg-accent-subtle' : 'border-border text-muted hover:text-text hover:border-border-strong'}`}
             ><MessageSquarePlus className="lucide-inline" /> {i18nT('components.commentOverlay.add_instruction')}</button>
           )}
@@ -316,6 +366,12 @@ function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPromp
         {/* `aria-disabled` after the offline props: online they report it false, which would hide the busy state. */}
         <SendBtn ref={submitRef} disabled={!connected} busy={submitting} aria-keyshortcuts={chord.ariaKeyshortcuts} {...offlineProps(connected, i18nT('utils.offline.submit_comments'), i18nT('components.commentOverlay.submit_all'), connecting)} aria-disabled={!connected || submitting} onClick={submit}>{i18nT('components.commentOverlay.submit_all')} <Send className="lucide-inline" /></SendBtn>
       </div>
+      {/* `FolderBody` animates the fold; with reduced motion asked for it
+          snaps (the class beats its inline transition). */}
+      <div id={bodyId} className="motion-reduce:*:transition-none!">
+      <FolderBody open={!folded} padding="0">
+      {/* The gap under the header is inside the fold, so it closes with it. */}
+      <div className="pt-2">
       <div className="space-y-1.5 max-h-[200px] overflow-y-auto">
         {comments.map((c, i) => <CommentRow key={c.id} comment={c} number={i + 1} onEdit={onEdit} onRemove={onRemove} onEditingChange={onEditingChange} draftKey={draftKey} />)}
       </div>
@@ -330,6 +386,9 @@ function CommentList({ comments, onEdit, onRemove, onSubmitAll, enableExtraPromp
           className="mt-2 w-full bg-bg-elevated border border-border rounded-md px-2.5 py-1.5 text-text text-[13px] font-body outline-hidden resize-none focus-ring leading-[18px]"
         />
       )}
+      </div>
+      </FolderBody>
+      </div>
     </div>
   )
 }

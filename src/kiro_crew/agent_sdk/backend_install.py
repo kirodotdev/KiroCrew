@@ -287,9 +287,9 @@ def _probe_claude() -> BackendInstallState:
     adapter, the verdict is ``INSTALLED`` with ``restart_required`` -- see
     ``drivers.acp.claude_adapter_cached_negative`` for why that beats both
     bypassing the cache and invalidating it. The opposite skew (a cached POSITIVE
-    for an adapter since removed) needs no special case: the fresh resolve reports
-    ``MISSING``, which is what the spawn will effectively be, since the cached
-    argv now points at a path that is gone.
+    for an adapter since removed or moved) needs no special case: the spawn resolves
+    again when a cached file is gone (``acp.launch.resolution_gone``), so it finds
+    what this fresh resolve finds.
     """
     adapter_present, claude_cli_present = acp_driver.claude_components_resolve()
 
