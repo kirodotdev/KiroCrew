@@ -53,9 +53,10 @@ export interface SessionIntent {
  *  frontend never re-implements the turn threshold.
  *
  *  `ready` — offer the button. `too_few_turns` — say so and offer nothing, since
- *  a click could only fail. `unavailable` — the feature is off, a pass is already
- *  running, or the session is incognito and must not leave a durable artifact. */
-export type SummaryGenerateState = 'ready' | 'too_few_turns' | 'unavailable'
+ *  a click could only fail. `private` — the session is incognito or temporary and
+ *  is never summarized. `unavailable` — the feature is off, or a pass is already
+ *  running. */
+export type SummaryGenerateState = 'ready' | 'too_few_turns' | 'private' | 'unavailable'
 
 export interface SessionSummary {
   /** False when the feature is switched off. The panel explains itself rather

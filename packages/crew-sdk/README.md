@@ -109,7 +109,9 @@ The samples leave these cases to the caller:
 - A newer turn of that chat is already running: the stream carries that one. To tell, compare
   `response.metadata.turn` of the `response.created` event, a string, with `data.turn` of the
   start event, a number. A regenerated turn runs again under the same number, so equal numbers
-  do not prove it is the same run; `response.id` is new for each run.
+  do not prove it is the same run; `response.id` is new for each run. A message you queued
+  with `createChatMessage` is in this turn when its `id` is in `response.crew.message_ids`, a
+  list of every id the turn took, in order.
 - The event stream ends before a turn starts, as when the gateway stops: the loop ends with no
   turn followed. Open the event stream again.
 - The chat is closed while its turn streams: the reply is cut off. The stream ends with
@@ -128,6 +130,13 @@ in TypeScript, `stream_events(crew, chat=chat_id, since=seq)` in Python, and
 `EventsFilter { chat, since, .. }` in Rust. Resume with the last `seq` as `since`; a cursor the
 server cannot continue from raises `CrewApiError` with status `410` and code
 `resync_required`. All three refuse `conversation` and `chat` together before sending.
+
+To send a dashboard chat a message, the machine owner uses `createChatMessage`
+(`create_chat_message` in Python and Rust) with `{ text }`, then follows the turn its
+`response_id` names. Give each message its own `Idempotency-Key`, so that a retry within 24
+hours does not send it twice. When a retry answers `404 idempotency_result_gone`, the message
+can still wait in the chat, where the chat's items do not show it: within the 24 hours retry
+with the same key, not with a new one. After them the same key sends the message again.
 
 ## Names
 

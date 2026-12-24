@@ -13,6 +13,7 @@ import os
 import stat
 from collections.abc import Sequence
 from pathlib import Path
+from threading import RLock
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -280,8 +281,8 @@ def _arm_listener_guard(
         # a rebind window is a stretch of time when nobody holds it. The
         # port-keyed credential is deliberately untouched -- it names the
         # generation, not a listener, and a booting pod waits on it.
-        on_listener_lost=lambda: _withdraw_listener_sidecar(state, "primary"),
-        on_listener_restored=lambda: _republish_listener_sidecar(state, "primary"),
+        on_listener_lost=lambda: _listener_lost(state, "primary"),
+        on_listener_restored=lambda: _listener_restored(state, "primary"),
     )
     guard.arm()
     state._listener_guard = guard
@@ -418,12 +419,93 @@ def _arm_secondary_listener_guard(
         secondary.site,
         shutdown_event,
         bind_factory=_bind_once,
-        on_listener_lost=lambda: _withdraw_listener_sidecar(state, "secondary"),
-        on_listener_restored=lambda: _republish_listener_sidecar(state, "secondary"),
+        on_listener_lost=lambda: _listener_lost(state, "secondary"),
+        on_listener_restored=lambda: _listener_restored(state, "secondary"),
         on_give_up=lambda reason: _secondary_listener_given_up(state, port, secondary, reason),
     )
     guard.arm()
     state._secondary_listener_guard = guard
+
+
+def _login_host_lock(state: DashboardState) -> RLock:
+    """The lock that serializes the two Windows guards' writes of the login-host record.
+
+    Made on first use; ``dict.setdefault`` is atomic, so two guards firing at once
+    still share one lock.
+    """
+    # A local import: owner functions run against the facade's globals.
+    from threading import RLock
+
+    lock: RLock = vars(state).setdefault("_login_host_rlock", RLock())
+    return lock
+
+
+def _loopback_literal(address: str) -> str:
+    """The loopback literal of *address*'s family: ``::1`` for v6, else ``127.0.0.1``."""
+    return "::1" if ":" in address else "127.0.0.1"
+
+
+def _sync_login_host(state: DashboardState) -> bool:
+    """Write the login-host record from which listeners are down right now.
+
+    Only a gateway that bound BOTH loopback families owns the record here: one that
+    holds a single family keeps whatever boot wrote (``_start_secondary_loopback_site``
+    records a refused family, and no record means the host lacks it), so a guard
+    never names, or clears the warning for, an address this gateway never held.
+    Nothing down clears the record; one listener down names the literal the other
+    still holds; both down leaves the record as it was. Returns whether the write
+    landed. Serialized, because the two guards' hooks can run at once.
+    """
+    with _login_host_lock(state):
+        sidecars = getattr(state, "_listener_sidecars", {})
+        if "primary" not in sidecars or "secondary" not in sidecars:
+            return True
+        down: set[str] = getattr(state, "_listeners_down", set())
+        port = sidecars["primary"][0]
+        held = [
+            _loopback_literal(claim[1]) for which, claim in sidecars.items() if which not in down
+        ]
+        if len(held) == len(sidecars):
+            return run_marker.write_login_host(port, "")
+        if not held:
+            return True
+        return run_marker.write_login_host(port, held[0])
+
+
+def _listener_lost(state: DashboardState, which: str) -> bool:
+    """A listener died: stop advertising it and record at once that ``localhost`` is shared.
+
+    The guard retries the bind for a while before it gives up, and through those
+    retries the freed address can already be another process's. So the login-host
+    record (``run_marker.write_login_host``) changes from the moment of the loss,
+    not only at the give-up, and clients that read it stop treating ``localhost``
+    as this gateway's. Returns False when either step did not land, which the
+    guard answers by ending this listener's life.
+    """
+    if not _withdraw_listener_sidecar(state, which):
+        return False
+    with _login_host_lock(state):
+        down: set[str] | None = getattr(state, "_listeners_down", None)
+        if down is None:
+            down = set()
+            setattr(state, "_listeners_down", down)
+        down.add(which)
+        return _sync_login_host(state)
+
+
+def _listener_restored(state: DashboardState, which: str) -> None:
+    """A rebind bound the address again: re-advertise it and update the record.
+
+    A record that cannot be rewritten while a listener is still down would keep
+    naming the address that is down, which another process may hold, so that ends
+    the gateway the way a lost primary does.
+    """
+    _republish_listener_sidecar(state, which)
+    with _login_host_lock(state):
+        down: set[str] = getattr(state, "_listeners_down", set())
+        down.discard(which)
+        if not _sync_login_host(state) and down:
+            _request_listener_lost_exit(state, "the login-host record could not be updated")
 
 
 async def _entry_listener_probe(host: str, port: int, *, timeout: float) -> bool:
@@ -643,7 +725,26 @@ def _secondary_listener_given_up(
         _request_listener_lost_exit(state, reason)
         return
     held = "127.0.0.1" if secondary.address == "::1" else "::1"
-    run_marker.write_login_host(port, held)
+    with _login_host_lock(state):
+        # The secondary stays down for good, so later primary events keep the warning.
+        down: set[str] | None = getattr(state, "_listeners_down", None)
+        if down is None:
+            down = set()
+            setattr(state, "_listeners_down", down)
+        down.add("secondary")
+        written = run_marker.write_login_host(port, held)
+    if not written:
+        logger.critical(
+            "The second loopback listener on [%s]:%d is gone (%s) and the login-host "
+            "record could not be written, so clients would still trust localhost; "
+            "exiting with status %d instead of serving on",
+            secondary.address,
+            port,
+            reason,
+            LISTENER_LOST_EXIT_CODE,
+        )
+        _request_listener_lost_exit(state, reason)
+        return
     logger.warning(
         "The second loopback listener on [%s]:%d is not coming back (%s). The gateway "
         "keeps serving its primary listener; clients dialling a name that resolves to "

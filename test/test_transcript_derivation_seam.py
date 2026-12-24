@@ -110,6 +110,9 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/dashboard/chat_threads.py", "read_messages_chained"),
         # A thread's context rows before a parent near the start of the live rows.
         ("kiro_crew/dashboard/chat_threads.py", "read_messages_chained_full"),
+        # A retried send: a yes/no "does the owner's chat hold this message id"; no
+        # rows leave.
+        ("kiro_crew/dashboard/crew_api_chat_send.py", "read_newest_first"),
         # A job tab's fresh reopen copying the rows it hides to their History chat,
         # as a fork copies them, under the same memory mode.
         ("kiro_crew/dashboard/cron_inject.py", "read_messages_chained_full"),

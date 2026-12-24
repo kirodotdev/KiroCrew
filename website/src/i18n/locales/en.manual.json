@@ -6231,6 +6231,7 @@
       "sessionSummary": {
         "empty_body": "A summary is written when a turn finishes. Send a message to get one for this session.",
         "empty_generate_body": "This session has not been summarized yet.",
+        "empty_private": "Incognito and temporary chats are not summarized.",
         "empty_title": "No summary yet",
         "empty_too_few": "Send a couple of messages first — there is not enough here to summarize.",
         "failed": "Try again, or reload the page if it keeps failing.",

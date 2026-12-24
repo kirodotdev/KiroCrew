@@ -11459,6 +11459,7 @@
       "sessionSummary": {
         "empty_body": "Le résumé est écrit à la fin d'un tour. Envoyez un message pour en obtenir un pour cette session.",
         "empty_generate_body": "Cette session n'a pas encore été résumée.",
+        "empty_private": "Les discussions incognito et temporaires ne sont pas résumées.",
         "empty_title": "Pas encore de résumé",
         "empty_too_few": "Envoyez d'abord quelques messages — il n'y a pas encore assez de matière à résumer.",
         "failed": "Réessayez, ou rechargez la page si l'échec persiste.",

@@ -468,14 +468,14 @@ async def test_the_panel_counts_a_steer_superseded_across_the_rotation_once(tmp_
 
 
 @pytest.mark.asyncio
-async def test_the_panel_says_unavailable_when_the_transcript_withholds_derivation(
+async def test_the_panel_says_private_when_the_transcript_withholds_derivation(
     tmp_path, monkeypatch
 ):
     """The archive is counted through the seam the generator reads, which refuses a
     restricted line the slot's own mode has not caught up with."""
 
     assert await _panel_generate_state(tmp_path, monkeypatch, _turns_then_an_incognito_line) == (
-        "unavailable"
+        "private"
     )
 
 

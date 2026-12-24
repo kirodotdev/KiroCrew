@@ -11459,6 +11459,7 @@
       "sessionSummary": {
         "empty_body": "Il riepilogo viene scritto quando un turno finisce. Invia un messaggio per ottenerne uno per questa sessione.",
         "empty_generate_body": "Questa sessione non è ancora stata riassunta.",
+        "empty_private": "Le chat in incognito e temporanee non vengono riassunte.",
         "empty_title": "Nessun riepilogo per ora",
         "empty_too_few": "Invia prima un paio di messaggi — qui non c'è ancora abbastanza da riassumere.",
         "failed": "Riprova, o ricarica la pagina se continua a non funzionare.",
