@@ -715,6 +715,25 @@ is the Computer Use live stream, which goes only to host-owner sockets
 route refuses them with `owner_only`. A test fails when a Terminal route is
 registered outside those prefixes.
 
+Of the Crew API's chat routes (`/v1/crew/chats…`) a teammate is served two reads
+(`dashboard/crew_api_teammate.py`, `test_crew_api_teammate_chats.py`):
+`GET /v1/crew/chats` and one chat's `/items`. A chat's `/stream` answers them
+`403 owner_only`, so a client reads the items again for a turn's reply once it has ended.
+
+- **Which chats.** The live chats of every person, as the dashboard shows them. An
+  incognito or temporary chat, an app's, a channel's and an API turn's short-lived chat
+  are not listed, and an id that is not listed is the same 404 as an unknown one. Where
+  the list served each chat is kept apart from the owner's (`_teammate_places`), so an
+  id a teammate was served tells the owner nothing.
+- **What they carry.** Each saved row is redacted on its own, whatever the owner's
+  setting. A tool call's `output` is null and its `arguments` are empty, which does not
+  mean the call had none. A call's `name` is the tool's recorded name, or `tool`,
+  never its title, and a refused call's `error` is `refused`: a shell call's title is
+  its command. The dashboard shows a teammate more than this. Any other text of a call that holds a cut mark, its id included, is
+  that mark alone. A chat title that may
+  have been cut (`crew_api_chat_rows.maybe_cut`) is null. The fields the dashboard does not send a teammate (`crew_tool_data.FIELDS`) are null.
+- **How long.** Each request is judged anew.
+
 `/api/managed-environments/*` is owner-only for teammates through
 `teammate_access.is_owner_only_for_teammates`; `/api/cloud/*` refuses a teammate on a
 `kiro_managed_env` job. So is the live-target cutover, `POST

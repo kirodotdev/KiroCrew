@@ -172,7 +172,7 @@ def test_the_route_is_owner_only_in_every_table() -> None:
     assert route_access.ROUTES[ROUTE_KEY].action == items_mod.OPERATION
     op = _PUBLIC["paths"][names.ITEMS_PATH]["get"]
     assert op["operationId"] == names.ITEMS_OPERATION_ID
-    assert (op["x-crew-tier"], op["x-crew-available-to"]) == ("public", ["owner"])
+    assert (op["x-crew-tier"], op["x-crew-available-to"]) == ("public", ["owner", "teammate"])
 
 
 # ── what the owner reads ─────────────────────────────────────────────────────

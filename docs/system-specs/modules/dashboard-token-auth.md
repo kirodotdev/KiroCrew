@@ -1115,13 +1115,17 @@ do the same, under `crew_api.bots.goals.read` and `crew_api.bots.reports.resolve
 `GET /v1/crew/chats/{chat_id}/items` (`crew_api_chat_items`) is in `OWNER_ONLY_PUBLIC_ROUTES`
 under `crew_api.chats.items.list` and in no key of `APP_SERVED_ROUTES`, and passes no
 `app_route`: every app credential, whatever it holds (`chats:list` included), gets
-`403 owner_only` before the handler, and the handler then asks for the machine owner
-(`_host_owner_refusal`), so a person the owner let into a Shared Crew is refused too.
-Its scope-table row names no scope.
+`403 owner_only` before the handler. Its scope-table row names no scope.
 `GET /v1/crew/chats/{chat_id}/stream` (`crew_api_chat_stream_route`) is in
 `OWNER_ONLY_PUBLIC_ROUTES` under `crew_api.chats.stream.read` and passes no `app_route`:
 no app credential reaches it, and its handler asks for the machine owner, so a Shared
 Crew teammate gets `403 owner_only`.
+Past the owner gate, `GET /v1/crew/chats` and a chat's `/items` ask
+`crew_api_teammate.chat_reader_refusal`, which admits a Shared Crew teammate
+(`teammate_access.teammate_passes_owner_gate`) and otherwise asks for the machine owner
+(`_host_owner_refusal`). They are the only chat routes that serve a teammate
+(`crew_api_teammate.ROUTES`); a chat's `/stream` and `POST /v1/crew/chats` answer
+them `403 owner_only` ([shared-crew.md](shared-crew.md), "What a teammate may do").
 `POST /v1/crew/chats` (`crew_api_chat_create`) shares its path's row in
 `OWNER_ONLY_PUBLIC_ROUTES` with the `GET`, but only `("GET", "/v1/crew/chats")` is in
 `APP_SERVED_ROUTES`: it passes no `app_route`, so no app credential reaches it,
