@@ -150,7 +150,7 @@ def create(alias: object) -> tuple[str, str]:
 def revoke(invite_id: str, on_gone: Callable[[], None] | None = None) -> bool:
     """Delete an invite. ``False`` when there was none.
 
-    *on_gone* runs under this store's lock once the file no longer holds the invite;
+    *on_gone* runs under this store's lock once the invite is out of the file;
     it must not call back into this module, and one that raises is only logged.
     """
     with _LOCK:
