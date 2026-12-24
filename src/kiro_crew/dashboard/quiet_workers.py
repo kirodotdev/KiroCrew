@@ -136,10 +136,20 @@ async def startup_seed(app: Any) -> None:
         task.add_done_callback(tasks.discard)
 
 
+def _shown(state: Any) -> set[str]:
+    """The slots some connected dashboard shows now."""
+    from kiro_crew.dashboard.slot_retention import foreground_slot_keys  # noqa: PLC0415 -- cycle
+
+    return foreground_slot_keys(state)
+
+
 async def unopened_worker(state: Any, slot: Any) -> bool:
     """True for a chat bound to a work item that no person has opened."""
     key = getattr(slot, "key", "")
     if not key or not runtime_fabric_on() or key in _opened(state):
+        return False
+    if key in _shown(state):  # focused before its slot was there
+        note_person_opened(state, key)
         return False
     if key in _bound(state):
         return True
@@ -147,6 +157,15 @@ async def unopened_worker(state: Any, slot: Any) -> bool:
         return False
     note_bound(state, key)
     return True
+
+
+def note_shown_are_open(state: Any) -> None:
+    """The open-tab restore is done: each chat a dashboard shows was opened by its person.
+
+    A dashboard that reconnects reports its chat before the restore has built the slot, and
+    does not report it again while the chat stays on screen."""
+    for key in _shown(state):
+        note_person_opened(state, key)
 
 
 def note_person_opened(state: Any, slot_key: object) -> None:
@@ -178,7 +197,7 @@ def note_person_opened(state: Any, slot_key: object) -> None:
             lambda: {effective_session_key(s) for s in list(state._slots.values())},
         )
     if slot is None:
-        return  # marked opened by the first focus that finds the slot
+        return  # marked opened once its slot is there (``note_shown_are_open``)
     opened.add(slot_key)
     if len(opened) > _MAX_OPENED:
         _keep_open(state, opened)

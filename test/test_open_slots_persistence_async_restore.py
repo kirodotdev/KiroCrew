@@ -991,3 +991,25 @@ def test_an_older_close_does_not_block_an_open_slot_restore(tmp_path, monkeypatc
 
     assert asyncio.run(restore_open_slots_async(state2)) == 1
     assert "chat-1-reopened" in state2._slots
+
+
+def test_the_restore_marks_the_chat_on_screen_as_opened(tmp_path, monkeypatch, fabric_off_and_on):
+    """A dashboard that stayed on it across the restart reported it before its slot was
+    back, and does not again (``quiet_workers.note_shown_are_open``)."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    state = _make_state(tmp_path / "sessions")
+    for key in ("chat-1-shown", "chat-1-hidden"):
+        _seed_session(state, key)
+    (tmp_path / "open_slots.json").write_text(
+        json.dumps({"keys": ["chat-1-shown", "chat-1-hidden"], "ts": 0.0})
+    )
+    state2 = _make_state(tmp_path / "sessions")
+
+    async def restart() -> None:
+        state2._foreground_slots[1] = "chat-1-shown"
+        assert await restore_open_slots_async(state2) == 2
+        await asyncio.gather(*list(state2._background_tasks))
+
+    asyncio.run(restart())
+    opened = getattr(state2, "_person_opened_slots", set())
+    assert opened == ({"chat-1-shown"} if fabric_off_and_on else set())

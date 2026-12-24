@@ -170,6 +170,30 @@ class TestSummary:
         assert calls == ["summary"]
         assert await quiet_workers.unopened_worker(state, slot) is False
 
+    async def test_a_worker_on_screen_across_a_restart_is_summarized_once_restored(
+        self, summary_env, monkeypatch
+    ):
+        """The dashboard reports it before the restore built the slot, and not again."""
+        state, slot, calls, cfg = summary_env
+        _bind(WORKER)
+        monkeypatch.setattr(chat_summary.KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+        del state._slots[WORKER]
+        slot_retention.note_foreground(state, 1, WORKER)
+        assert WORKER not in state._person_opened_slots
+        state._slots[WORKER] = slot
+        quiet_workers.note_shown_are_open(state)
+        await asyncio.gather(*list(state._background_tasks))
+        assert calls == ["summary"]
+        quiet_workers.note_shown_are_open(state)
+        assert not [t for t in state._background_tasks if not t.done()], "once"
+
+    async def test_a_worker_on_screen_is_never_unopened(self, summary_env):
+        """However its slot came back, a chat on screen is not held as an unread one."""
+        state, slot, _calls, _cfg = summary_env
+        _bind(WORKER)
+        state._foreground_slots[1] = WORKER
+        assert await quiet_workers.unopened_worker(state, slot) is False
+
 
 def test_opening_tells_the_consolidator(tmp_path):
     _, cons = _consolidator(tmp_path)

@@ -922,6 +922,10 @@ async def restore_open_slots_async(state: DashboardState) -> int:
         # list. Either way the writers stay in merge mode, where they cannot prune --
         # see DashboardState._persist_open_slots.
         state.open_slots_restored = enumerated and bool(getattr(state, "open_slots_knowable", True))
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.quiet_workers import note_shown_are_open  # noqa: PLC0415
+
+        note_shown_are_open(state)
     return restored
 
 
