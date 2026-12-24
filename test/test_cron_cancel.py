@@ -745,7 +745,7 @@ class TestCronServiceCancel:
         """A sequential run's earlier agent, kept alive for its sub-agents, is ended beside the hung newest.
 
         Mirrors the reaper (``TestEveryKeyOfTheRunIsEnded``): both keys the run
-        registered are reset and their processes killed, newest first, and the
+        registered are reset, newest first, and their processes killed, and the
         audit lists every key ended. A cancel that ended the newest key alone
         recorded ``cancelled`` while the earlier agent's session still ran.
         """
@@ -782,7 +782,8 @@ class TestCronServiceCancel:
         ):
             assert await svc.cancel("seq1") is True
 
-        assert [called.args[0] for called in group_kill.call_args_list] == [6002, 6001], (
+        # The keys end concurrently, each kill on its own thread: any order is right.
+        assert sorted(called.args[0] for called in group_kill.call_args_list) == [6001, 6002], (
             "cancel ended only the newest agent's key and recorded cancelled while the earlier "
             "agent's session, kept alive for its pending sub-agents, still runs"
         )
