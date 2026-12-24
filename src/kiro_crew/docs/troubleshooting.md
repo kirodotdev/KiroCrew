@@ -67,8 +67,9 @@ bundle copy, and so can the note you write, which counts as one entry. A file ov
 keeps its last 4 MiB from the first line there that starts an entry, skipping one that
 comes right after a line ending with `:`, `=` or `=>` (blank lines aside), the line the
 cut fell in included, or right after a cut line whose end cannot be told, such as one that
-holds only blanks, since a value may start there; a file with no such line, such as a crash
-dump, then keeps only the line that says it was cut. The logs on disk are
+holds only blanks, since a value may start there. When the cut falls inside a private key,
+the rest of that key goes too, if its last line follows. A file with no line that starts an
+entry, such as a crash dump, keeps only the line that says it was cut. The logs on disk are
 unchanged. A secret written in prose, a value with
 no name in front of it, or one written after its name and a comma, such as
 `setdefault("ACME_TOKEN", ...)` or a `("X-Acme-Key", ...)` pair, can remain.

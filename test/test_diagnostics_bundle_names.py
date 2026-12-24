@@ -814,6 +814,69 @@ def test_bundle_cut_log_drops_a_record_a_dropped_line_may_open(
     assert cut == "...[truncated: showing last %d bytes]...\n" % size + _NEXT
 
 
+def _key_log(kind: str, stamped: bool, lead: str) -> tuple[str, list[str]]:
+    """A log that holds one made-up private key, and the key's body lines."""
+    chars = string.ascii_letters + string.digits + "+/"
+    body = [synth(64, chars, seed=200 + i) for i in range(6)]
+    block = ["-----BEGIN %s-----" % kind, *body, "-----END %s-----" % kind]
+    stamp = "02:09:5%d INFO x: " if stamped else ""
+    lines = [stamp % (i % 10) + line if stamped else line for i, line in enumerate(block)]
+    return "02:09:49 INFO %s\n" % lead + "\n".join(lines) + "\n" + _NEXT, body
+
+
+@pytest.mark.parametrize("lead", ["loading key:", "key =>", "loaded"])
+@pytest.mark.parametrize("stamped", [True, False], ids=["stamped", "plain"])
+@pytest.mark.parametrize("kind", ["RSA PRIVATE KEY", "PRIVATE KEY", "PGP PRIVATE KEY BLOCK"])
+def test_bundle_cut_log_keeps_no_part_of_a_private_key(kind, stamped, lead):
+    """Wherever a cut falls before, on or in a private key, no line of its body stays, and
+    the record after the key does."""
+    log, body = _key_log(kind, stamped, lead)
+    note = "...[truncated: showing last 9 bytes]...\n"
+    for at in range(len(log) - len(_NEXT)):
+        # The window as `_read_log_tail` hands it over: the byte before the cut kept.
+        cut = diagnostics._begin_at_event_boundary(note + log[at:], bundle=True)
+        clean = diagnostics._scrub_bundle(cut)[0]
+        # Any 12 characters of a body line in a row.
+        left = [b for b in body if any(b[k : k + 12] in clean for k in range(0, 52, 4))]
+        assert not left, (at, clean)
+        # A cut right before the last line break leaves a blank cut line, after which a value
+        # may start, so that one cut costs the next record.
+        assert clean.endswith(_NEXT) or log[at:] == "\n" + _NEXT, (at, clean)
+
+
+def test_bundle_cut_log_keeps_no_line_after_a_key_that_a_cut_name_s_value_goes_on_in():
+    """A key inside a value whose name the cut took does not start the window: the value's
+    lines after the key have no name either."""
+    log, body = _key_log("PRIVATE KEY", False, "x")
+    secret = synth(20, seed=210)
+    block = log.split("\n", 1)[1].removesuffix(_NEXT)
+    note = "...[truncated: showing last 9 bytes]...\n"
+    cut = note + 'n": |\n' + block + "  %s\n" % secret + _NEXT
+    assert diagnostics._begin_at_event_boundary(cut, bundle=True) == note + _NEXT
+
+
+def test_bundle_cut_log_with_a_key_that_never_ends_is_redacted_from_its_begin_line():
+    """With no END line, the window starts at the BEGIN line, so the scrub finds the key."""
+    log, body = _key_log("PRIVATE KEY", True, "loading key:")
+    log = log[: log.index("02:09:57")]  # the END line and what follows never came
+    note = "...[truncated: showing last 9 bytes]...\n"
+    cut = diagnostics._begin_at_event_boundary(note + log[5:], bundle=True)
+    assert cut.startswith(note + "-----BEGIN PRIVATE KEY-----\n")
+    clean = diagnostics._scrub_bundle(cut)[0]
+    assert not [b for b in body if b[:12] in clean or b[-12:] in clean], clean
+
+
+def test_bundle_cut_log_with_an_end_line_alone_loses_at_most_a_key_s_length():
+    """A lone END line far after the cut is no key the cut fell in, so nothing goes for it."""
+    from kiro_crew import diagnostics_bundle_names
+
+    note = "...[truncated: showing last 9 bytes]...\n"
+    line = "02:09:51 INFO " + "ordinary words " * 6 + "\n"
+    before = line * (diagnostics_bundle_names._key_markers()[2] // len(line) + 1)
+    kept = before + "02:09:52 INFO -----END PRIVATE KEY-----\n" + _NEXT
+    assert diagnostics._begin_at_event_boundary(note + "x\n" + kept, bundle=True) == note + kept
+
+
 @pytest.mark.parametrize("sep", [s for _, s in _SPELLINGS], ids=[name for name, _ in _SPELLINGS])
 def test_bundle_a_line_that_ends_with_a_separator_may_open_a_value(sep):
     """A line that ends with any separator, or with one and blanks, may open a value on the

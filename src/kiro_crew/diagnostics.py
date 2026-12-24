@@ -977,10 +977,14 @@ def _begin_at_event_boundary(text: str, bundle: bool = False) -> str:
     dropped after it pass the next record start over too when
     :func:`diagnostics_bundle_names.opens_value` says a value may start there. The
     window then starts only where a value read from its name would have ended
-    anyway. The bundle splits lines at ``\\n`` alone, as its name rules read lines, and
-    judges each line as :func:`_scrub` will read it, hidden characters stripped; the
-    agent-facing reader's split is unchanged. The cost is the cut record's
-    remaining lines, or the whole window for a member whose lines never start a record.
+    anyway. A private key is found by its BEGIN line alone, so a key goes whole when the cut
+    fell in it or the trim drops its BEGIN line
+    (:func:`diagnostics_bundle_names.lines_of_a_cut_key`); one with no END near is kept from
+    its BEGIN on, where the scrub replaces the rest of the text. The bundle splits lines at
+    ``\\n`` alone, as its name rules read lines, and judges each line as :func:`_scrub`
+    will read it, hidden characters stripped; the agent-facing reader's split is unchanged.
+    The cost is the cut record's remaining lines, or the whole window for a member whose
+    lines never start a record.
     """
     lines = re.split(r"(?<=\n)", text) if bundle else text.splitlines(keepends=True)
     if not lines or not lines[0].startswith(_TRUNCATION_NOTE_PREFIX):
@@ -988,19 +992,37 @@ def _begin_at_event_boundary(text: str, bundle: bool = False) -> str:
     note, rest = lines[0], lines[1:]
     # The bundle drops the cut line, and a record after a dropped line that may open a value.
     opens = False
+    i = 0
     if bundle and rest:
         opens = diagnostics_bundle_names.opens_value(strip_hidden_unicode(rest.pop(0)), cut=True)
-    for i, line in enumerate(rest):
-        seen = strip_hidden_unicode(line) if bundle else line
+        i = _cut_key_lines(rest, 0)
+        if i:
+            opens = diagnostics_bundle_names.opens_value(strip_hidden_unicode(rest[i - 1]))
+    while i < len(rest):
+        seen = strip_hidden_unicode(rest[i]) if bundle else rest[i]
         # A record START, not merely a leading digit: a frame's JSON array of bare
         # numbers would pass that looser test and let the trim stop inside the frame.
         if (bundle and not opens and diagnostics_bundle_names.starts_record(seen)) or (
-            not bundle and _record_timestamp(line) is not None
+            not bundle and _record_timestamp(seen) is not None
         ):
             return note + "".join(rest[i:])
+        if bundle and (key := diagnostics_bundle_names.key_opens_at(seen)) >= 0:
+            key_lines = _cut_key_lines(rest, i + 1)
+            if not key_lines:
+                return note + seen[key:] + "".join(rest[i + 1 :])
+            i += key_lines
+            seen = strip_hidden_unicode(rest[i])
         if bundle and seen.strip():
             opens = diagnostics_bundle_names.opens_value(seen)
+        i += 1
     return note
+
+
+def _cut_key_lines(lines: list[str], start: int) -> int:
+    """How many of *lines* from *start* on belong to a private key that began before them."""
+    return diagnostics_bundle_names.lines_of_a_cut_key(
+        strip_hidden_unicode(lines[k]) for k in range(start, len(lines))
+    )
 
 
 def _looks_like_protocol_frames(text: str) -> bool:

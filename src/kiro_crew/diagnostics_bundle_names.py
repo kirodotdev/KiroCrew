@@ -67,6 +67,11 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kiro_crew.security.redaction_structured.table import ArmourRow
 
 _TAG = "[REDACTED"
 _REPLACEMENT = "[REDACTED]"
@@ -366,6 +371,62 @@ def opens_value(line: str, cut: bool = False) -> bool:
         or _ENDS_IN_SEPARATOR.search(line, 0, len(line) - at) is not None
         or (cut and _SPLIT_START.fullmatch(rev, at) is not None)
     )
+
+
+def _marker(lead: str, row: ArmourRow) -> str:
+    kind = f"[{re.escape(row.type_chars)}]{{0,{row.type_max}}}" if row.type_max else ""
+    return re.escape(lead) + kind + re.escape(row.suffix)
+
+
+def _markers(rows: tuple[ArmourRow, ...]) -> tuple[re.Pattern[str], re.Pattern[str], int]:
+    return (
+        re.compile("|".join(_marker(row.begin, row) for row in rows)),
+        re.compile("|".join(_marker(row.end, row) for row in rows)),
+        4 * max(row.max_block for row in rows),
+    )
+
+
+def _key_markers() -> tuple[re.Pattern[str], re.Pattern[str], int]:
+    """The BEGIN and the END line of a private key, PEM or PGP, from the shared rule's own
+    rows, and the characters after a cut in which a key it fell in must end: the longest
+    block that rule reads, four times over, since each key line can be a record of its own."""
+    # Deferred, as in `_identifiers`: importing the table builds it.
+    from kiro_crew.security.redaction_structured.charsets import cached
+    from kiro_crew.security.redaction_structured.table import TABLE
+
+    return cached(TABLE.armour, _markers)
+
+
+def key_opens_at(line: str) -> int:
+    """Where a private key begins in *line* that does not end on it, else ``-1``."""
+    begins, ends, _ = _key_markers()
+    for m in begins.finditer(line):
+        if not ends.search(line, m.end()):
+            return m.start()
+    return -1
+
+
+def lines_of_a_cut_key(lines: Iterable[str]) -> int:
+    """How many of the first *lines* after a cut belong to a private key the cut fell in.
+
+    The shared rule finds a key by its BEGIN line, so the rest of a key whose BEGIN line is
+    gone would stay. Such a rest shows as an END line with no BEGIN before it: every line up
+    to and with that one counts, also when another key begins on it, whose own END then
+    comes next. A log that only mentions an END line loses at most the characters
+    :func:`_key_markers` bounds this by.
+    """
+    begins, ends, most = _key_markers()
+    cut = size = 0
+    for i, line in enumerate(lines, start=1):
+        size += len(line)
+        if size > most:
+            break
+        begin, end = begins.search(line), ends.search(line)
+        if end and not (begin and begin.start() < end.start()):
+            cut = i
+        elif begin:
+            break
+    return cut
 
 
 def _ends_item(text: str, at: int) -> bool:
