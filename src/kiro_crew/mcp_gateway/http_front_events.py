@@ -18,6 +18,7 @@ bounded by count and by bytes:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import secrets
@@ -71,11 +72,11 @@ class CopyCalls(dict):  # type: ignore[type-arg]
 
     def note_not_run(self, req_id: Any) -> None:
         """The daemon answers *req_id* itself and did not send it on. Before the answer."""
-        self._not_run.add(json.dumps(req_id, sort_keys=True))
+        self._not_run.add(id_key(req_id))
 
     def take_not_run(self, req_id: Any) -> bool:
         """Whether the answer to *req_id* is the daemon's :meth:`note_not_run` one. Once."""
-        key = json.dumps(req_id, sort_keys=True)
+        key = id_key(req_id)
         noted = key in self._not_run
         self._not_run.discard(key)
         return noted
@@ -88,8 +89,17 @@ ID_IN_FLIGHT = {"code": -32600, "message": "this request id is still in flight h
 CANCELLED = {"code": -32603, "message": "request cancelled"}
 
 
+#: An id's JSON up to this length is its own key, a longer one goes by its digest.
+_ID_KEY_CHARS = 128
+
+
 def id_key(value: Any) -> str:
-    return json.dumps(value, sort_keys=True)
+    """The key a table keeps the JSON-RPC id *value* under: never longer than a digest,
+    since the client picks the id and a table outlives the call."""
+    text = json.dumps(value, sort_keys=True)
+    if len(text) <= _ID_KEY_CHARS:
+        return text
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
 #: Calls a session keeps on record as still owed an answer nobody waits for, oldest out first.
@@ -140,10 +150,11 @@ class CallNames:
         if not call.done() or call.cancelled() or call.result().get("error") is CANCELLED:
             self._keep(sent_key)
 
-    def owe(self, sent_id: Any) -> str:
-        """A cancel ends the call sent under *sent_id*, which may be answered all the same."""
-        self._keep(key := id_key(sent_id))
-        return key
+    def cancelled(self, sent_key: str) -> dict[str, Any]:
+        """What the call sent under *sent_key* is answered now that its client cancelled it.
+        The server may answer it all the same, so that answer is owed."""
+        self._keep(sent_key)
+        return {"jsonrpc": "2.0", "error": CANCELLED}
 
     def _keep(self, sent_key: str) -> None:
         self._owed[sent_key] = None

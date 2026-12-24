@@ -111,7 +111,6 @@ from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
     turn_away_late,
 )
 from kiro_crew.mcp_gateway.http_front_events import (
-    CANCELLED,
     ID_IN_FLIGHT,
     CallNames,
     CopyCalls,
@@ -922,9 +921,9 @@ class _VirtualSession:
         params = msg.get("params")
         if msg.get("method") == "notifications/cancelled" and isinstance(params, dict):
             # The server answers no cancelled call (``mcp_shared_dispatch``): its POST ends now.
-            waiter = self.waiters.pop(self.names.owe(params.get("requestId")), None)
+            waiter = self.waiters.pop(key := _id_key(params.get("requestId")), None)
             if waiter is not None and not waiter.done():  # a close may have failed it
-                waiter.set_result({"jsonrpc": "2.0", "error": CANCELLED})
+                waiter.set_result(self.names.cancelled(key))
 
     def close(self) -> None:
         if self.closed:

@@ -143,3 +143,39 @@ async def test_a_cancel_of_the_retry_names_it_as_the_server_knows_it():
     assert written[-1]["params"]["requestId"] == name
     assert (await await_until(retry, what="the retry's end"))["error"]["message"]
     session.close()
+
+
+@pytest.mark.asyncio
+async def test_a_session_keeps_a_long_id_at_a_fixed_size_and_still_matches_its_late_answer():
+    """The client picks the id, and what is owed under it outlives the call."""
+    session, reader, written = _session()
+    long_id = "x" * 50_000
+    first = asyncio.ensure_future(session.request(_call(long_id)))
+    await asyncio.sleep(0)
+    await session.send(_cancel(long_id))
+    assert "error" in await await_until(first, what="the cancelled call")
+    assert len(session.names._owed) == 1
+    assert max(map(len, session.names._owed)) < 200
+    again = asyncio.ensure_future(session.request(_call(long_id)))
+    await asyncio.sleep(0)
+    assert written[-1]["id"] != long_id  # under a name of its own while one is owed
+    _answer(reader, long_id, "late")
+    _answer(reader, written[-1]["id"], "again")
+    assert (await await_until(again, what="the retry"))["result"] == {"tag": "again"}
+    assert not session.names._owed
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_of_no_call_in_flight_is_not_kept():
+    """Such cancels would push out what is owed to calls that were really sent."""
+    session, _reader, written = _session()
+    for n in range(3):
+        await session.send(_cancel(f"never-sent-{n}"))
+    assert not session.names._owed and len(written) == 3
+    session.close()
+
+
+def _cancel(req_id) -> dict:
+    params = {"requestId": req_id}
+    return {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params}
