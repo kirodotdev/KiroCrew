@@ -88,7 +88,7 @@ A package may carry a `refresh` list (`artifact_store/dashboard_refresh.py`): up
 writes `custom.latest.<type>` with `ctx.crew_log_append`. The list is part of the
 layout fingerprint, so a script change is a new version and a rollback restores the
 older script with its page. `dashboard_save` stores it (left out, the stored list is
-kept, as `widgets` is) and runs the same body scan a `cron_add` script gets. A script the Schedule page would show masked (credential-shaped text or an outside URL) is refused, since the owner could not review what they turn on; a granted refresh job is checked against the page's digest before its grant's pin.
+kept, as `widgets` is) and runs the same body scan a `cron_add` script gets. A script the Schedule page would show masked (credential-shaped text, such as a token in a URL; an ordinary https address is shown as it is) is refused, since the owner could not review what they turn on; a granted refresh job is checked against the page's digest before its grant's pin.
 When a page refresh and a user's own script cron both write the same type, the
 record folded last wins: `custom.latest.<type>` keeps one row per type and each
 write replaces it, whoever the writer (`projection_dashboard`).

@@ -220,15 +220,16 @@ def validate_refresh(raw: Any) -> list[dict[str, Any]]:
             raise _refuse(f"{path}.script", vetted)
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
-        # The owner reviews it in Schedule, which masks credential-shaped text and
-        # exfiltration URLs: a script Schedule cannot show as it is cannot be reviewed
+        # The owner reviews it in Schedule, which masks credential-shaped text (and
+        # the URLs the exfiltration filter matches; an ordinary https address is
+        # shown as it is): a script Schedule cannot show as it is cannot be reviewed
         # (its turn-on would bless bytes the owner never saw), so it is not stored.
         if redact_credentials(redact_exfiltration_urls(script)[0])[0] != script:
             raise _refuse(
                 f"{path}.script",
-                "holds text the Schedule page masks (a credential-shaped value or an "
-                "outside URL), so the owner could not review it; read it from the "
-                "environment or a file at run time instead",
+                "holds text the Schedule page masks (a credential-shaped value, such as "
+                "a token in a URL), so the owner could not review it; keep secrets out "
+                "of the script",
             )
         out[type_name] = {"type": type_name, "every_min": every, "script": script}
     return [out[name] for name in sorted(out)]

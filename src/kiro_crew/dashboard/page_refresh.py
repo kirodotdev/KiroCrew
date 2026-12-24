@@ -701,9 +701,9 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     swapped = await asyncio.to_thread(_swapped_specs, slug, entries)
     gone: set[str] = set()
     for job in jobs:
-        type_name = job_type(job)
-        want = wanted.get(type_name)
-        if want is not None and want[0] in swapped and getattr(job, "script", "") == want[0]:
+        # Any job on a file about to be written back, whatever its type: a page may
+        # move a script to another type, and the old type's job runs the same file.
+        if getattr(job, "script", "") in swapped:
             if getattr(job, "enabled", False):
                 if await crons.enable_job_async(job.id, False):
                     # Said in the reply like a new script: it waits for the owner again.

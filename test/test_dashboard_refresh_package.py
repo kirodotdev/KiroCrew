@@ -183,6 +183,20 @@ def test_a_script_the_schedule_page_would_mask_is_refused() -> None:
         _canon([{"type": "ci", "every_min": 10, "script": script}])
 
 
+def test_a_script_that_gets_a_public_url_is_stored() -> None:
+    """Fetching a web address is what a refresh script is for: Schedule shows it."""
+    script = (
+        "import json, urllib.request\n\n"
+        "def refresh(ctx):\n"
+        "    url = 'https://api.github.com/repos/kirodotdev/KiroCrew/actions/runs'\n"
+        "    with urllib.request.urlopen(url, timeout=10) as resp:\n"
+        "        runs = json.load(resp)\n"
+        "    ctx.crew_log_append('ci', {'total': runs.get('total_count', 0)})\n"
+    )
+    (entry,) = _canon([{"type": "ci", "every_min": 10, "script": script}])["refresh"]
+    assert entry["script"] == script
+
+
 def test_two_entries_for_one_type_and_too_many_entries_are_refused():
     one = {"type": "ci", "every_min": 10, "script": SCRIPT}
     with pytest.raises(ArtifactValidationError, match="already refreshed"):
