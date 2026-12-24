@@ -687,11 +687,39 @@ async def api_file_kinds(request: web.Request) -> web.Response:
     return web.json_response({"kinds": {p: v[0] for p, v in zip(unique, verdicts)}})
 
 
-def _file_write_blocking(path: str, content: str) -> str | None:
+def _holds_text(path: str, fd: int | None, size: int, expected: str) -> bool:
+    """Whether the file holds exactly *expected* as UTF-8, or a BOM plus it.
+
+    The buffer came from a strict decode with no newline translation, and the
+    browser's text decode drops a leading BOM. A size mismatch answers without
+    a read, and the read stops one byte past the longest match, so a file
+    that grows meanwhile is not read whole. *fd* is the open leaf descriptor
+    (left at its end; afterwards it serves metadata only); ``None`` reads by
+    name.
+    """
+    want = expected.encode("utf-8", errors="surrogatepass")
+    bom = b"\xef\xbb\xbf"
+    if size not in (len(want), len(want) + len(bom)):
+        return False
+    limit = len(want) + len(bom) + 1
+    if fd is None:
+        with open(path, "rb") as f:
+            data = f.read(limit)
+    else:
+        chunks = []
+        while limit > 0 and (chunk := os.read(fd, min(limit, 1 << 20))):
+            chunks.append(chunk)
+            limit -= len(chunk)
+        data = b"".join(chunks)
+    return data in (want, bom + want)
+
+
+def _file_write_blocking(path: str, content: str, expected: str | None = None) -> str | None:
     """Replace *path*'s contents atomically, carrying its access controls.
 
     Returns ``None`` on success or ``"notfound"`` when the target was rejected;
-    any other failure propagates for the caller to log.
+    any other failure propagates for the caller to log. A file that does not
+    hold *expected* is left alone with ``"changed"`` (check, then replace).
 
     Split out of :func:`api_file_write` so the whole transaction runs OFF the
     event loop. Every call in here is a blocking filesystem call, and on a
@@ -749,6 +777,8 @@ def _file_write_blocking(path: str, content: str) -> str | None:
         # always hands back a descriptor, so the mode comes from the same inode
         # the ACL does and neither is re-resolved.
         src_stat = os.fstat(src_fd) if src_fd is not None else os.stat(path)
+        if expected is not None and not _holds_text(path, src_fd, src_stat.st_size, expected):
+            return "changed"
         # mode= carries copymode's permission bits, and
         # preserve_access_control_from is ADDITIVE to it: bits alone drop a named
         # POSIX ACL (system.posix_acl_access) the owner set, silently, the moment
