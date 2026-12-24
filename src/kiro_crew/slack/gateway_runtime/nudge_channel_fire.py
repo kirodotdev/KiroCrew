@@ -551,6 +551,9 @@ async def _fire_slack_inner_nudge(
         raise
     except (_ThreadPrivate, asyncio.TimeoutError) as cut:
         if isinstance(cut, _ThreadPrivate):
+            if _prompt_ran:
+                # Before the first await, as below: a gateway stop then waits for the row.
+                _open_bookkeeping()
             refused = await _refusal(restore=False)
             if not _prompt_ran:
                 # No prompt of this wake ran: nothing was sent, nothing is posted.

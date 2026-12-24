@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -22,7 +24,7 @@ from kiro_crew import (
 )
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.transport_errors import AcpPromptBusy
-from kiro_crew.acp.types import STOP_REASON_TOOL_STALL
+from kiro_crew.acp.types import STOP_REASON_TOOL_STALL, AcpPromptStats
 from kiro_crew.autonudge import AutoNudgeService
 from kiro_crew.autonudge_authz import LOOP_HOSTING_REFUSED_ERROR as REFUSED
 from kiro_crew.dashboard.handlers import autonudge as handlers
@@ -377,51 +379,70 @@ async def test_a_mode_landing_inside_the_driver_is_refused_at_the_handoff(monkey
 
 MONITOR_WAKE = "[Monitor wake]"
 STALL = "verdict=unknown; idle_secs=301; silence_timer=builtin: no frame for this call in 301s"
+SENT, DENIED = MonitorDispatchResult.DISPATCHED, MonitorDispatchResult.UNAVAILABLE
+#: wake, what cuts the turn, the wake's answer, usage rows, credits on the row, drain and SEL order
 CUTS = [
-    (None, "first", False, 0),
-    (None, "busy", False, 0),
-    (None, "continuation", False, 1),
-    (MONITOR_WAKE, "first", MonitorDispatchResult.UNAVAILABLE, 0),
-    (MONITOR_WAKE, "continuation", MonitorDispatchResult.DISPATCHED, 1),
+    (None, "first", False, 0, None, ["monitor_fire"]),
+    (None, "busy", False, 0, None, ["monitor_fire"]),
+    (None, "continuation", False, 1, 2.0, ["drain", "monitor_fire"]),
+    (None, "timeout", False, 1, 2.0, ["drain"]),
+    (MONITOR_WAKE, "first", DENIED, 0, None, ["monitor_fire"]),
+    (MONITOR_WAKE, "continuation", SENT, 1, 0.0, ["drain", "monitor_fire"]),
+    (MONITOR_WAKE, "timeout", SENT, 1, 0.0, ["drain"]),
 ]
 
 
-@pytest.mark.parametrize(("wake", "case", "answer", "rows"), CUTS)
+@pytest.mark.parametrize(("wake", "case", "answer", "rows", "credits", "order"), CUTS)
 @pytest.mark.asyncio
-async def test_a_gate_refusal_is_settled_by_whether_a_prompt_ran(
-    monkeypatch, wake, case, answer, rows
+async def test_a_cut_turn_is_settled_by_whether_a_prompt_ran(
+    monkeypatch, caplog, audits, wake, case, answer, rows, credits, order
 ):
-    """The real collector and driver: a first prompt, a prompt-busy retry, a continuation."""
+    """The real collector and driver: a refused first prompt, prompt-busy retry and
+    continuation, and a real timeout on a continuation, which takes the path main has."""
     orch, _calls = _wake(monkeypatch)
     monkeypatch.setattr(gw, "stream_and_collect", llm_helpers.stream_and_collect)
     monkeypatch.setattr(llm_helpers, "_PROMPT_BUSY_DELAY", 0)
     monkeypatch.setattr(gw, "build_tool_gate", lambda *_a, **_kw: None)
+    if case == "timeout":
+        monkeypatch.setattr(gw, "_NUDGE_TURN_TIMEOUT", 0.2)
     usage_row, saved = AsyncMock(), AsyncMock()
     monkeypatch.setattr(gw, "_persist_turn_row", usage_row)
     monkeypatch.setattr(gw, "save_conversation_turn_off_loop", saved)
     orch.conv_log = MagicMock()
+    orch._bookkeeping_section = lambda: audits.append({"tool_name": "drain"}) or nullcontext()
     claim = AsyncMock(return_value=True)
     hook = MonitorCompletionHook("loop-1", "fp", AsyncMock(), authorization_callback=claim)
     orch._monitor_completion_hook = lambda loop: hook if wake else None
     sent = []
 
     class _Client:
+        """Resets its per-turn counters before each prompt, as the session handle does."""
+
+        last_prompt_stats = AcpPromptStats()
+
         async def cancel(self):
             return None
 
-        async def stream(self, message, *, prompt_gate, **_kw):
-            if case == "first" or sent:
+        async def stream(self, message, *, prompt_gate=lambda: None, **_kw):
+            self.last_prompt_stats = self.last_prompt_stats.carry_over()
+            if case == "first" or (sent and case != "timeout"):
                 privacy_mode.mark_temporary(THREAD)  # lands before this write
             prompt_gate()
             sent.append(message)
             if case == "busy":
                 raise AcpPromptBusy("prompt already in progress")
+            if case == "timeout" and len(sent) == 2:
+                await asyncio.Event().wait()
+            self.last_prompt_stats.credits = 2.0
             yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="partial")
             yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_TOOL_STALL, text=STALL)
 
     orch.sessions.get_or_create = AsyncMock(return_value=(_Client(), True, False))
     assert await orch._fire_slack_nudge(_loop(THREAD), wake) is answer
-    assert len(sent) == (0 if case == "first" else 1) and usage_row.await_count == rows
+    assert len(sent) == {"first": 0, "timeout": 2}.get(case, 1) and usage_row.await_count == rows
+    assert credits is None or usage_row.await_args.kwargs["usage"].credits == credits
+    assert [a["tool_name"] for a in audits] == order
+    assert ("timed out after" in caplog.text) is (case == "timeout")
     orch.slack.post_message.assert_not_awaited()
     saved.assert_not_awaited()
 
