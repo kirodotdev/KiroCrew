@@ -443,6 +443,16 @@ finalizers where there is stack, `gc.disable()` around the walk, re-enable and
 collect in `finally` (`no_cyclic_gc_at_the_recursion_limit`). Reference counting
 still frees the walk's own objects; only cycles wait for teardown.
 
+Take the depth of a document the JSON codec must refuse from
+`test/stray_line_helpers.py`, never from a number. CPython 3.12 counts levels and
+refuses near 10,000. 3.14 measures the C stack of the calling thread instead, so
+the ceiling moves with `ulimit -s`: about 16,000 levels in a 2 MiB thread and
+65,000 on an 8 MiB main thread, and a fixed 10,000 or 20,000 parses there and tests
+nothing. `too_deep_to_decode()` and `too_deep_to_encode(**dumps_kwargs)` probe the
+running thread. An `indent=2` dump grows with the square of the depth and takes
+close to 4 GiB at the 8 MiB ceiling, so a test that reaches it carries
+`@on_a_small_stack`, which runs it in a 2 MiB thread on 3.14.
+
 ### Mocking kiro-cli
 Never spawn real `kiro-cli` in tests. Mock the subprocess:
 ```python

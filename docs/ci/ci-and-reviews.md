@@ -3677,6 +3677,11 @@ from both of `pr-readiness.yml`'s lists, so a red run here holds no merge;
 | `sweep` | every non-draft pull request, `workflow_dispatch` | installs `.[voice,desktop,otlp]` and the `dev` group on 3.14 (a dependency with no 3.14 wheel fails here), then `scripts/ci/python_next_import_sweep.py`: every `.py` compiles with no `SyntaxWarning` (PEP 765's `return`/`break`/`continue` in `finally`), and every module in a regular `kiro_crew` package imports |
 | `tests` | `workflow_dispatch`, and a pull request that carries `ci:py314` or changes `python-next.yml` or the sweep script | the backend suite in eight file shards, four at a time, `--no-cov`, on the large CodeBuild fleet for an admitted run and `kirocrew-linux-4-core` otherwise. The label is read at the next push |
 
+The test step sets `ulimit -s 8192`. From 3.14 the C stack decides how deep a JSON
+document may nest, and the fleet's container allows far more than those 8 MiB, the
+ordinary Linux limit: without the line `json.loads` accepts 2^18 levels there, and
+every test that needs a document it refuses fails.
+
 The suite is not scheduled yet: it still has known 3.14 failures (#43307), and a
 nightly that is red every night reports nothing new. The schedule, and a row in
 `scheduled-failure-watch.yml`, come once the suite is green on 3.14. A 3.14 change

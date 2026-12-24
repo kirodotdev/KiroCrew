@@ -4191,7 +4191,7 @@ view: a stage opened for another of its sessions closes the older one.
   "Heartbeat (each run uses credits)", whose value when it turns on always
   names how often and the daily bound, the default too ("On, every 1 hr (up to
   24 runs a day)"), and "Every 1 hr (up to 24 runs a day)" for a changed
-  interval (`member_goals.wakes_per_day`: 48, 24, 12 or 6 over the whole day, and
+  interval (`member_goals.wakes_per_day`: 144, 48, 24, 12 or 6 over the whole day, and
   the wakes inside the Heartbeat's active hours when it has them, read off the
   snapshot's `heartbeat_hours` (`change_card_catalog_kinds.HEARTBEAT_HOURS_KEY`) or
   the goal card's `heartbeat.hours` -- the window is the Schedules tab's, never a
@@ -4307,12 +4307,12 @@ view: a stage opened for another of its sessions closes the older one.
   with `heartbeat` off and `interval` 60, and with no `heartbeat_offer` (the
   answer to a goal card's Heartbeat checkbox, `accepted` or `declined`; any
   other stored value reads as none). Its `interval` is one of
-  `member_goals.HEARTBEAT_INTERVALS` (30, 60, 120, 240 minutes; anything
+  `member_goals.HEARTBEAT_INTERVALS` (10, 30, 60, 120, 240 minutes; anything
   else is refused `invalid_interval`, and a stored value outside the list reads
   as 60), and its one schedule (`goal-heartbeat:<slug>`, removed with the
   Bot by `crew_removal._remove_goal_check_ins` like the others) runs on the
-  clock's marks (`goal_reminder.cron_expr_for`: `*/30 * * * *`, `0 * * * *`,
-  `0 */2 * * *`, `0 */4 * * *`), never at the shared time of day. Its active
+  clock's marks (`goal_reminder.cron_expr_for`: `*/10 * * * *`, `*/30 * * * *`,
+  `0 * * * *`, `0 */2 * * *`, `0 */4 * * *`), never at the shared time of day. Its active
   hours (`member_goals_hours.active_hours`), `active_from` (a whole hour, 0-23)
   up to but not including `active_to` (1-24), in the zone the schedule runs in
   (the record's timezone when it names one, else the gateway's default zone:

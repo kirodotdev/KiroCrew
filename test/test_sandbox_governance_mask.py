@@ -761,6 +761,10 @@ class TestThirdPartyCredentialsKeepTheirExistingTiering:
         pod_home = "/pods/x/os-home"
         monkeypatch.setenv("KIROCREW_POD", "1")
         monkeypatch.setenv("KIROCREW_OS_HOME", pod_home)
+        from kiro_crew.sandbox_moved_stores import _MOVED_STORE_VARS
+
+        for _rel, name, _leaf, _is_file in _MOVED_STORE_VARS:  # pin the tier list alone
+            monkeypatch.delenv(name, raising=False)
         profile = sandbox._build_seatbelt_profile(mode)
 
         prefix = '(deny file-write-unlink (subpath "'
