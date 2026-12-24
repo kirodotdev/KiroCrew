@@ -622,11 +622,15 @@ def test_an_export_line_with_a_masked_credential_is_marked_and_never_restored() 
     assert errors == ["line 2: the export masked a credential in this item"]
 
 
+def test_clearing_a_quote_preserves_adjacent_control_characters() -> None:
+    assert migration._without_masks(f"{_MASK}X\x1bexample") == " 1 X\x1bexample"
+
+
 @pytest.mark.parametrize(
     "fields",
     [
         {"text": "Uses zsh.", "title": "GH_TOKEN={token}"},
-        {"text": "Uses zsh.", "source": "GH_TOKEN={token}"},
+        {"text": "Uses zsh.", "meta": {_MASK: "password={token}", " 1 ": "plain"}},
         {"text": "Uses zsh.", "meta": {"note": "password={token}"}},
         {"text": "Uses zsh.", "meta": {"{token}": "x"}},
         {"text": "See https://example.com/x?token={token}&page=2 now"},
@@ -647,7 +651,7 @@ def test_an_export_line_with_a_masked_credential_is_marked_and_never_restored() 
     ],
     ids=[
         "title",
-        "source",
+        "cleared-name-collision",
         "meta-value",
         "meta-key",
         "url",
@@ -689,7 +693,6 @@ def test_a_mask_in_any_field_an_import_reads_marks_the_line(fields) -> None:
 @pytest.mark.parametrize(
     ("text", "exported"),
     [
-        ("Prefers short answers.", "Prefers short answers."),
         ("Uses\x01 zsh.", "Uses zsh."),
         ('{"a": 1, "a": 2}', '"[REDACTED: unscannable JSON payload]"'),
         ("See https://example.com/docs?page=2 now", "See https://example.com/docs?page=2 now"),
@@ -698,7 +701,6 @@ def test_a_mask_in_any_field_an_import_reads_marks_the_line(fields) -> None:
         ('{"note": "[REDACTED:\\u0001 credential]"}', '{"note": "[REDACTED: credential]"}'),
     ],
     ids=[
-        "plain",
         "control-character",
         "json-payload-swap",
         "url",

@@ -1217,19 +1217,21 @@ def _unique_names(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _without_masks(value: Any, fill: Iterator[int] | None = None) -> Any:
-    """Replace quoted placeholders, including in names, with distinct spaced numbers.
+    """*value* with only the placeholders its strings quote replaced, names included.
 
-    Read JSON documents decoded and strings without invisible characters, as the scrub does.
+    Each gets a number of its own; names that end up alike come back as a list of pairs.
     """
     fill = itertools.count(1) if fill is None else fill
     if isinstance(value, dict):
-        return {_without_masks(k, fill): _without_masks(v, fill) for k, v in value.items()}
+        pairs = [(_without_masks(k, fill), _without_masks(v, fill)) for k, v in value.items()]
+        obj = dict(pairs)
+        return obj if len(obj) == len(pairs) else [list(pair) for pair in pairs]
     if isinstance(value, list):
         return [_without_masks(item, fill) for item in value]
     if not isinstance(value, str):
         return value
     from kiro_crew.security import CREDENTIAL_REDACTION_TAGS
-    from kiro_crew.terminal_safe import normalize_for_scanning
+    from kiro_crew.terminal_safe import strip_control_characters
 
     if value.lstrip().startswith(("{", "[", '"')):
         try:
@@ -1238,10 +1240,13 @@ def _without_masks(value: Any, fill: Iterator[int] | None = None) -> Any:
             return value if cleared_doc == decoded else json.dumps(cleared_doc)
         except (ValueError, RecursionError):
             pass
-    text = normalize_for_scanning(value)
-    quoted = re.compile("|".join(map(re.escape, CREDENTIAL_REDACTION_TAGS)))
-    cleared = quoted.sub(lambda _match: f" {next(fill)} ", text)
-    return value if cleared == text else cleared
+    if "[" not in value:
+        return value
+    # A control character inside a quoted placeholder goes with it, as the scrub drops it.
+    dropped = "".join(c for c in map(chr, range(0xA0)) if not strip_control_characters(c))
+    gap = f"[{re.escape(dropped)}]*"
+    quoted = "|".join(gap.join(map(re.escape, tag)) for tag in CREDENTIAL_REDACTION_TAGS)
+    return re.sub(quoted, lambda _match: f" {next(fill)} ", value)
 
 
 async def export_lines(
@@ -1254,11 +1259,7 @@ async def export_lines(
     crew_version: str = "",
     scrub: Callable[[dict[str, Any]], dict[str, Any]] = lambda record: record,
 ) -> AsyncIterator[str]:
-    """The export, one JSON record per line; *scrub* runs on each record before encoding.
-
-    *scrub* leaves the record it is given as it was, and a line whose credential it
-    masked is marked.
-    """
+    """The export, one JSON record per line; *scrub* runs on each record before encoding."""
     include = [
         name for name, on in (("retired", include_retired), ("revisions", include_revisions)) if on
     ]
