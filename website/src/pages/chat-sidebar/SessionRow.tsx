@@ -1852,6 +1852,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             </>}>
             <div
               data-session-title
+              data-offline-readable=""
               className={`${ROW_TITLE_CLS} font-semibold text-text ${renamingHere ? '' : cardLineClass(cardLines.title)} ${agentLineInline ? AGENT_LINE_TITLE_CLS : ''}`}
               {...(renamingHere ? {} : offlineProps(connected, i18nT('utils.offline.rename_sessions'), undefined, gatewayConnecting))}
               // AFTER the spread, deliberately: `offlineProps` would otherwise

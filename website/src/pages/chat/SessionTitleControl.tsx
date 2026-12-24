@@ -517,7 +517,7 @@ export default function SessionTitleControl({
           list of split-view panes reads as titles, not as N identical verbs.
           The memory-mode text follows, so the glyph's meaning survives the
           label and a click on the glyph still opens the editor. */}
-      <Clickable className="group/title flex min-w-0 items-center gap-1" aria-label={triggerLabel} {...uiLocation('chat.session-title', titleTriggerRef)} {...offlineProps(connected, i18nT('utils.offline.rename_sessions'), triggerLabel, connecting)} onClick={(e) => {
+      <Clickable className="group/title flex min-w-0 items-center gap-1" data-offline-readable="" aria-label={triggerLabel} {...uiLocation('chat.session-title', titleTriggerRef)} {...offlineProps(connected, i18nT('utils.offline.rename_sessions'), triggerLabel, connecting)} onClick={(e) => {
         // An auto-repeat keydown from the Enter still held since the commit is
         // not a request to rename again (Clickable passes the keyboard event
         // through; a pointer click has no `repeat`).

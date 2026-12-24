@@ -20,9 +20,12 @@ describe('offline dim', () => {
     expect(document.getElementById('row')!.matches(dimSelector)).toBe(false)
   })
 
-  it('marks the session row, the session tab and the chat title readable', () => {
-    for (const file of ['src/pages/chat-sidebar/SessionRow.tsx', 'src/components/SessionTabStrip.tsx', 'src/pages/chat/ChatHeaderMenu.tsx']) {
-      expect(readFileSync(resolve(process.cwd(), file), 'utf-8'), file).toContain('data-offline-readable=""')
-    }
+  it('marks the session row and its title, the session tab and both chat title controls readable', () => {
+    const count = (file: string) => readFileSync(resolve(process.cwd(), file), 'utf-8').split('data-offline-readable=""').length - 1
+    // The row and its title, each marked offline on its own.
+    expect(count('src/pages/chat-sidebar/SessionRow.tsx')).toBe(2)
+    expect(count('src/components/SessionTabStrip.tsx')).toBe(1)
+    expect(count('src/pages/chat/ChatHeaderMenu.tsx')).toBe(1)
+    expect(count('src/pages/chat/SessionTitleControl.tsx')).toBe(1)
   })
 })
