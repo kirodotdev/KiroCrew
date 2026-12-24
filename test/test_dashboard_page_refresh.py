@@ -750,6 +750,21 @@ def test_a_refresh_link_the_resolver_refuses_is_refused_not_failed(monkeypatch, 
     assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
 
 
+def test_a_repaired_job_a_new_type_replaces_is_not_also_counted_as_waiting(
+    monkeypatch, tmp_path
+) -> None:
+    """``ci`` is renamed ``checks`` over the same script while ``ci``'s file is gone:
+    the reply counts the one job Schedule holds, not the removed one as well."""
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    store.jobs[0].enabled = True
+    page_refresh._spec_file(store.jobs[0].script).unlink()
+    _applied(monkeypatch, tmp_path, 4, [{"type": "checks", "every_min": 10, "script": _SRC}])
+    counts = asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert counts.get("turned_off", 0) + counts["added"] == len(store.jobs) == 1
+
+
 def test_an_apply_that_turns_a_swapped_job_off_says_it_waits(monkeypatch, tmp_path) -> None:
     from kiro_crew import mcp_panel
 
