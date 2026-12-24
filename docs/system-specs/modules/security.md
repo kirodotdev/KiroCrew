@@ -7677,22 +7677,18 @@ reconcile. The orphaned-line discard runs in each reader rather than in the byte
 helper they share, each for its own reason: the agent-facing reader drops a cut window's
 leading lines because they may be another session's frame, and the bundle drops them because
 a cut can take a credential's name and leave its value, which no name rule then finds. The
-bundle starts a cut member at the first line its name rules treat as a record start
+bundle also reads 1 MiB more than it keeps, scrubs it all, and only then leaves that lead-in
+out, at a line break (`diagnostics._without_lead_in`), so a value or a private key that begins
+before the kept text is found by the rule that knows it. Not covered: what is left of one that
+goes on for more than the lead-in. Before the scrub, the bundle starts a cut member at the
+first line its name rules treat as a record start
 (`diagnostics_bundle_names.starts_record`), so the window starts only where a value read
 from its name would have ended; a cut member none of whose lines starts a record keeps only
 the cut notice. The line the cut fell in is read too, then dropped: when it, or the last
 line dropped after it that is not blank, ends with a separator, or the cut line's end cannot
 be told (it holds only blanks, or what may be the rest of an escape, a `=>` or a character
 the cut split), a value may start on the next record (`diagnostics_bundle_names.opens_value`),
-so that record is dropped as well. A private key is found by its BEGIN line, so when the trim
-drops the cut line or a line with a BEGIN, every line up to the last END line of any kind that
-starts within 64,000 characters goes too, and again from there
-(`diagnostics_bundle_names.dropped_with_a_key`, with the shared rule's PEM and PGP rows). A line
-that starts in that distance is read whole, however long it is. It does not ask which END is whose, since keys can be
-logged into each other. When a BEGIN among those lines has no later END of its own kind there,
-the window starts at that BEGIN, and the scrub replaces what follows. Not covered: a key whose
-BEGIN line the cut took and with no END line in reach. The cost is the ordinary lines before and
-between keys that close to a cut. Each of these tests reads the line as the scrub will,
+so that record is dropped as well. Each of these tests reads the line as the scrub will,
 after `validation.strip_hidden_unicode`; the kept lines are the original text.
 
 So a new channel arrives with four things stated: its source list, the content property

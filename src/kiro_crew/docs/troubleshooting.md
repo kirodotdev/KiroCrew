@@ -63,16 +63,13 @@ the shared redaction reads whole as an identifier, such as an AWS access key ID,
 as it is unless it is a URL or a Git object name; inside an object or an entry replaced to
 its end, such an identifier written as a whole quoted string, such as an ARN, stays too.
 A log entry that holds a redacted value can lose the rest of that line or entry in the
-bundle copy, and so can the note you write, which counts as one entry. A file over 4 MiB
-keeps its last 4 MiB from the first line there that starts an entry, skipping one that
-comes right after a line ending with `:`, `=` or `=>` (blank lines aside), the line the
-cut fell in included, or right after a cut line whose end cannot be told, such as one that
-holds only blanks, since a value may start there. When the cut falls inside a private key,
-the rest of that key goes too, if its last line starts within 64,000 characters after the
-cut; otherwise lines of the key can remain, so look for them before you share. Lines before
-and between keys that close to the cut go with them. A file with no line that starts an
-entry, such as a crash dump, keeps only the line that says it was cut. The logs on disk are
-unchanged. A secret written in prose, a value with
+bundle copy, and so can the note you write, which counts as one entry. A file over 5 MiB
+keeps about its last 4 MiB: the 1 MiB before that is read and redacted with it, then left
+out, so a value or a private key that begins there is still found. Only one that goes on for
+more than 1 MiB can leave its last lines, so look through a large log before you share it.
+Such a file with no line that starts an entry, such as a crash dump, keeps only the line
+that says it was cut. A private key whose last line is missing is replaced to the end of the
+file. The logs on disk are unchanged. A secret written in prose, a value with
 no name in front of it, or one written after its name and a comma, such as
 `setdefault("ACME_TOKEN", ...)` or a `("X-Acme-Key", ...)` pair, can remain.
 Chat text and personal details such as e-mail addresses are kept, apart

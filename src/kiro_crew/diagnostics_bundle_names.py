@@ -67,11 +67,6 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from kiro_crew.security.redaction_structured.table import ArmourRow
 
 _TAG = "[REDACTED"
 _REPLACEMENT = "[REDACTED]"
@@ -371,69 +366,6 @@ def opens_value(line: str, cut: bool = False) -> bool:
         or _ENDS_IN_SEPARATOR.search(line, 0, len(line) - at) is not None
         or (cut and _SPLIT_START.fullmatch(rev, at) is not None)
     )
-
-
-def _marker(lead: str, row: ArmourRow) -> str:
-    kind = f"[{re.escape(row.type_chars)}]{{0,{row.type_max}}}" if row.type_max else ""
-    return re.escape(lead) + kind + re.escape(row.suffix)
-
-
-def _markers(rows: tuple[ArmourRow, ...]) -> tuple[re.Pattern[str], int]:
-    begins = "|".join(_marker(row.begin, row) for row in rows)
-    ends = "|".join(_marker(row.end, row) for row in rows)
-    return re.compile(f"(?P<begin>{begins})|{ends}"), 4 * max(row.max_block for row in rows)
-
-
-def _key_markers() -> tuple[re.Pattern[str], int]:
-    """The BEGIN (group ``begin``) and END lines of a private key, PEM or PGP, from the
-    shared rule's own rows, and how many characters after a cut or an END line another END
-    line may still be a cut key's: the longest block that rule reads, four times over,
-    since each key line can be a record of its own."""
-    # Deferred, as in `_identifiers`: importing the table builds it.
-    from kiro_crew.security.redaction_structured.charsets import cached
-    from kiro_crew.security.redaction_structured.table import TABLE
-
-    return cached(TABLE.armour, _markers)
-
-
-def holds_key_begin(line: str) -> bool:
-    """Whether a private key's BEGIN line is on *line*."""
-    return any(m["begin"] for m in _key_markers()[0].finditer(line))
-
-
-def dropped_with_a_key(lines: Iterable[str]) -> tuple[int, tuple[int, int] | None]:
-    """What goes with the first of *lines*, which the trim drops: ``(count, begin)``.
-
-    The shared rule finds a key by its BEGIN line, so the rest of a key whose BEGIN line is
-    dropped would stay. Which END line is that key's cannot be told, since keys can be logged
-    into each other, so the first *count* lines go, up to and with the last END line of any
-    kind in reach (:func:`_key_markers`) of the start or of the END line before it. The reach
-    says which lines are read, never how much of one: a line that starts in it is read whole,
-    since every marker on a dropped line goes with it. When a BEGIN among them has no later
-    END of its own kind there, the first such one is *begin*, its line and column: the window
-    starts at it, and the shared rule replaces what follows up to that key's END, or to the
-    end of the text. The cost is the ordinary lines before and between keys. Each line is
-    read once.
-    """
-    markers, reach = _key_markers()
-    count = 1
-    since = 0
-    opened: dict[str, tuple[int, int]] = {}  # each kind's first BEGIN with no END after it
-    for i, line in enumerate(lines):
-        if since >= reach:
-            break
-        ended = False
-        for m in markers.finditer(line):
-            kind = m[0].split(" ", 1)[1]
-            if m["begin"]:
-                opened.setdefault(kind, (i, m.start()))
-            else:
-                ended = True
-                opened.pop(kind, None)
-        if ended:
-            count = i + 1
-        since = 0 if ended else since + len(line)
-    return count, min((at for at in opened.values() if at[0] < count), default=None)
 
 
 def _ends_item(text: str, at: int) -> bool:

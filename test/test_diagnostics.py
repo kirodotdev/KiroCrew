@@ -817,6 +817,7 @@ def test_tail_truncation_keeps_credentials_attached_to_their_anchor(tmp_path, mo
     home = tmp_path / "home"
     _isolate(monkeypatch, home)
     monkeypatch.setattr(diagnostics, "_MAX_MEMBER_BYTES", 200)
+    monkeypatch.setattr(diagnostics, "_LEAD_IN_BYTES", 0)
 
     secret = "TAILboundaryLEAK123456789abcdefXYZ"
     # Pad so the 200-byte window starts partway through the padding line.

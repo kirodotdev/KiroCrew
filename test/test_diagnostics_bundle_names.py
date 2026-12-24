@@ -752,6 +752,7 @@ def test_bundle_cut_log_starts_at_its_first_record_start(tmp_path, monkeypatch, 
     tail = "  %s\n" % secret + rest
     # The window starts five bytes before the end of the line that names the value.
     monkeypatch.setattr(diagnostics, "_MAX_MEMBER_BYTES", len(tail) + 5)
+    monkeypatch.setattr(diagnostics, "_LEAD_IN_BYTES", 0)
     named = '02:09:53 INFO x: "passphrase": |\n'
     (home / "gateway.log").write_text("x" * 50 + "\n" + named + tail, newline="")
     uncut = "  continued\n" + rest
@@ -806,6 +807,7 @@ def test_bundle_cut_log_drops_a_record_a_dropped_line_may_open(
     # The window is the text after *before*, in bytes.
     size = len(window.encode())
     monkeypatch.setattr(diagnostics, "_MAX_MEMBER_BYTES", size)
+    monkeypatch.setattr(diagnostics, "_LEAD_IN_BYTES", 0)
     log = "x" * 50 + "\n" + before + window
     (home / "gateway.log").write_text(log, encoding="utf-8", newline="")
 
@@ -816,119 +818,57 @@ def test_bundle_cut_log_drops_a_record_a_dropped_line_may_open(
     assert cut == "...[truncated: showing last %d bytes]...\n" % size + _NEXT
 
 
-_MARKER_WORDS = (("B", "BEGIN"), ("E", "END"))
+def _cut_member(window: str, monkeypatch: pytest.MonkeyPatch, lead_in: int) -> str:
+    """What the bundle keeps of a cut log whose last bytes, lead-in included, are *window*."""
+    monkeypatch.setattr(diagnostics, "_LEAD_IN_BYTES", lead_in)
+    note = "...[truncated: showing last %d bytes]...\n"
+    read = diagnostics._MAX_MEMBER_BYTES + lead_in
+    clean = diagnostics._scrub_member(note % read + window)[0]
+    assert clean.startswith(note % diagnostics._MAX_MEMBER_BYTES)
+    return clean.partition("\n")[2]
 
 
-def _key_log(kind: str, stamped: bool, lead: str) -> tuple[str, list[str]]:
-    """A log that holds one made-up private key, and the key's body lines."""
-    chars = string.ascii_letters + string.digits + "+/"
-    body = [synth(64, chars, seed=200 + i) for i in range(6)]
-    block = ["-----BEGIN %s-----" % kind, *body, "-----END %s-----" % kind]
-    stamp = "02:09:5%d INFO x: " if stamped else ""
-    lines = [stamp % (i % 10) + line if stamped else line for i, line in enumerate(block)]
-    return "02:09:49 INFO %s\n" % lead + "\n".join(lines) + "\n" + _NEXT, body
-
-
-@pytest.mark.parametrize("lead", ["loading key:", "key =>", "loaded"])
-@pytest.mark.parametrize("stamped", [True, False], ids=["stamped", "plain"])
-@pytest.mark.parametrize("kind", ["RSA PRIVATE KEY", "PRIVATE KEY", "PGP PRIVATE KEY BLOCK"])
-def test_bundle_cut_log_keeps_no_part_of_a_private_key(kind, stamped, lead):
-    """Wherever a cut falls before, on or in a private key, no line of its body stays, and
-    the record after the key does."""
-    log, body = _key_log(kind, stamped, lead)
-    note = "...[truncated: showing last 9 bytes]...\n"
-    for at in range(len(log) - len(_NEXT)):
-        # The window as `_read_log_tail` hands it over: the byte before the cut kept.
-        cut = diagnostics._begin_at_event_boundary(note + log[at:], bundle=True)
-        clean = diagnostics._scrub_bundle(cut)[0]
-        # Any 12 characters of a body line in a row.
-        left = [b for b in body if any(b[k : k + 12] in clean for k in range(0, 52, 4))]
-        assert not left, (at, clean)
-        # A cut right before the last line break leaves a blank cut line, after which a value
-        # may start, so that one cut costs the next record.
-        assert clean.endswith(_NEXT) or log[at:] == "\n" + _NEXT, (at, clean)
-
-
-def test_bundle_cut_log_keeps_no_line_after_a_key_that_a_cut_name_s_value_goes_on_in():
-    """A key inside a value whose name the cut took does not start the window: the value's
-    lines after the key have no name either."""
-    log, body = _key_log("PRIVATE KEY", False, "x")
-    secret = synth(20, seed=210)
-    block = log.split("\n", 1)[1].removesuffix(_NEXT)
-    note = "...[truncated: showing last 9 bytes]...\n"
-    cut = note + 'n": |\n' + block + "  %s\n" % secret + _NEXT
-    assert diagnostics._begin_at_event_boundary(cut, bundle=True) == note + _NEXT
-
-
-def _kept_key_lines(window: str, body: list[str]) -> tuple[list[str], str]:
-    """The lines of *body* a bundle keeps any 12 characters of, and the bundle's text."""
-    note = "...[truncated: showing last 9 bytes]...\n"
-    clean = diagnostics._scrub_bundle(diagnostics._begin_at_event_boundary(note + window, True))[0]
-    return [b for b in body if any(b[k : k + 12] in clean for k in range(0, 52, 4))], clean
-
-
-def test_bundle_cut_log_with_a_key_that_never_ends_is_redacted_from_its_begin_line():
-    """With no END line, wherever the cut falls before the BEGIN line, the window starts at
-    it, so the scrub finds the key."""
-    log, body = _key_log("PRIVATE KEY", True, "loading key:")
-    log = log[: log.index("02:09:57")]  # the END line and what follows never came
-    for at in range(log.index("-----BEGIN") + 1):
-        left, clean = _kept_key_lines(log[at:], body)
-        assert not left, (at, clean)
-
-
-def test_bundle_cut_log_drops_a_key_whose_end_line_goes_on():
-    """A long field after the END line does not hide it from the trim."""
-    log, body = _key_log("PRIVATE KEY", True, "loaded")
-    end = "-----END PRIVATE KEY-----"
-    log = log.replace(end, end + " " + "field " * 20_000)
-    left, clean = _kept_key_lines(log[log.index(body[1]) :], body)
-    assert not left and clean.endswith(_NEXT)
-
-
-@pytest.mark.parametrize("ends", [True, False], ids=["ended", "never ended"])
-@pytest.mark.parametrize("before", ["", "x\n02:09:49 INFO x: -----END RSA PRIVATE KEY----- "])
-def test_bundle_cut_log_finds_a_key_that_begins_far_into_a_dropped_line(before, ends):
-    """A dropped line is read to its end: the cut line, and one a cut key ends on."""
-    log, body = _key_log("PRIVATE KEY", True, "loaded")
-    lines = log[log.index("-----BEGIN") :]
-    if not ends:
-        lines = lines[: lines.index("02:09:57")]
-    left, clean = _kept_key_lines(before + "field " * 20_000 + lines, body)
-    assert not left
-    assert clean.endswith(_NEXT) or not ends
-
-
-def test_bundle_cut_log_finds_an_end_line_behind_a_long_field():
-    """The reach picks the lines, not how much of one is read."""
-    log, body = _key_log("PRIVATE KEY", True, "loaded")
-    log = log.replace("-----END", "field " * 20_000 + "-----END")
-    left, clean = _kept_key_lines(log[log.index(body[1]) :], body)
-    assert not left and clean.endswith(_NEXT)
-
-
-def test_bundle_cut_log_drops_two_keys_far_into_a_dropped_line():
-    """Two open keys of one kind and one END line there: the other key's END line still counts."""
-    log, body = _key_log("PRIVATE KEY", True, "loaded")
-    lines = log[log.index("-----BEGIN") :]
-    begin, end = ("-----%s PRIVATE KEY----- " % word for word in ("BEGIN", "END"))
-    left, clean = _kept_key_lines("field " * 20_000 + begin + begin + end + lines, body)
-    assert not left and clean.endswith(_NEXT)
+def _left_of(body: list[str], clean: str) -> list[str]:
+    """The lines of *body* any 12 characters of which are in *clean*."""
+    return [b for b in body if any(b[k : k + 12] in clean for k in range(0, 52, 4))]
 
 
 _KEY_KINDS = ("PRIVATE KEY", "RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK")
+_FILLER = "02:09:4%d INFO x: an ordinary line of the log\n"
+
+
+@pytest.mark.parametrize("stamped", [True, False], ids=["stamped", "plain"])
+@pytest.mark.parametrize("kind", _KEY_KINDS)
+def test_bundle_cut_log_keeps_no_part_of_a_private_key_or_of_the_value_around_it(
+    kind, stamped, monkeypatch
+):
+    """A named value over many lines holds a private key. Wherever the read starts, and so
+    wherever the kept text starts, before, on, in or after them, no part of either stays."""
+    chars = string.ascii_letters + string.digits + "+/"
+    body = [synth(64, chars, seed=200 + i) for i in range(6)]
+    block = ["-----BEGIN %s-----" % kind, *body[:5], "-----END %s-----" % kind]
+    stamp = "02:09:50 INFO x: " if stamped else ""
+    # A key with a stamp on each line ends the value; without, the value goes on after it.
+    after = [] if stamped else ["  " + body[5]]
+    secret = '02:09:50 INFO x: "passphrase": |\n' + "".join(stamp + li + "\n" for li in block)
+    secret += "".join(li + "\n" for li in after)
+    before = "".join(_FILLER % (i % 10) for i in range(len(secret) // len(_FILLER) + 2))
+    log = before + secret + _NEXT * 30
+    for start in range(0, len(before + secret), 5):
+        clean = _cut_member(log[start:], monkeypatch, lead_in=len(secret))
+        assert not _left_of(body, clean), (start, clean)
+        assert clean.endswith(_NEXT), (start, clean)
 
 
 @pytest.mark.parametrize("ends", list(itertools.product((True, False), repeat=2)))
 @pytest.mark.parametrize(
     "kinds", [*((k, k) for k in _KEY_KINDS), *itertools.permutations(_KEY_KINDS, 2)]
 )
-def test_bundle_cut_log_with_two_keys_in_every_order_keeps_only_what_no_line_marks(kinds, ends):
-    """Two keys logged into each other line by line, in every order and cut at every line.
-
-    Two things may stay, and nothing else: a key whose BEGIN line the cut took and that has
-    no END line, and what the scrub leaves of the same log without a cut (of two keys of
-    one kind, the first END line ends the first BEGIN line's key)."""
+def test_bundle_cut_log_with_two_keys_in_every_order_keeps_no_more_than_the_whole_log(
+    kinds, ends, monkeypatch
+):
+    """Two keys logged into each other line by line, in every order, the read started at
+    every line: no key line stays that the scrub of the same log without a cut replaces."""
     names = [[hashlib.sha256(b"%d-%d" % (k, i)).hexdigest() for i in range(2)] for k in range(2)]
     body = names[0] + names[1]
     keys = [
@@ -938,38 +878,84 @@ def test_bundle_cut_log_with_two_keys_in_every_order_keeps_only_what_no_line_mar
     total = len(keys[0]) + len(keys[1])
     for first in itertools.combinations(range(total), len(keys[0])):
         turns = [iter(keys[0]), iter(keys[1])]
-        owner = [0 if at in first else 1 for at in range(total)]
-        log = ["02:09:51 INFO x: %s\n" % next(turns[k]) for k in owner]
-        whole = diagnostics._scrub_bundle("".join(log) + _NEXT)[0]
-        for cut in range(total):
-            left, clean = _kept_key_lines("x\n" + "".join(log[cut:]) + _NEXT, body)
-            unmarked = {b for k in (0, 1) if k in owner[:cut] and not ends[k] for b in names[k]}
-            assert not [b for b in left if b not in unmarked and b not in whole], (owner, cut)
+        secret = ["02:09:51 INFO x: %s\n" % next(turns[at not in first]) for at in range(total)]
+        lead_in = len("".join(secret))
+        before = [_FILLER % 1] * (lead_in // len(_FILLER) + 2)
+        log = before + secret + [_NEXT] * 20
+        whole = _left_of(body, diagnostics._scrub_bundle("".join(log))[0])
+        for start in range(0, len(before) + total, 2):
+            window = "x\n" + "".join(log[start:])
+            left = _left_of(body, _cut_member(window, monkeypatch, lead_in))
+            assert not set(left) - set(whole), (first, start)
 
 
-def test_bundle_cut_log_full_of_keys_is_trimmed_in_linear_time():
-    """Each line is read once, however many keys, open or ended, follow the cut."""
-    lines = ["-----BEGIN %s-----" % kind for kind in _KEY_KINDS]
-    unit = "\n".join([*lines, "-----END PRIVATE KEY-----"]) + "\n"
-    note = "...[truncated: showing last 9 bytes]...\n"
+def test_bundle_cut_log_counts_its_lead_in_from_the_start_of_the_scrubbed_text(monkeypatch):
+    """A lead-in the scrub shortens costs lines after it, and one it lengthens keeps the
+    kept text behind the cut key at its start. Neither reaches back to the raw cut."""
+    body = [hashlib.sha256(b"%d" % i).hexdigest() for i in range(40)]
+    end = "02:09:50 INFO x: -----END PRIVATE KEY-----\n"
+    cut_key = "".join("02:09:50 INFO x: %s\n" % li for li in body[:5]) + end
+    whole_key = "02:09:50 INFO x: -----BEGIN %s-----\n" % _KEY_KINDS[0]
+    whole_key += "".join("02:09:50 INFO x: %s\n" % li for li in body[5:]) + end
+    short_values = "02:09:51 INFO x: ACME_TOKEN=ab\n" * 100
+    lines = "".join("02:09:52 INFO x: line %03d\n" % i for i in range(100))
+    for lead in (whole_key, short_values):
+        window = "x\n" + cut_key + lead + lines
+        scrubbed = diagnostics._scrub_bundle(window[2:])[0]
+        assert abs(len(scrubbed) - len(window)) > 500
+        clean = _cut_member(window, monkeypatch, lead_in=len(cut_key) + 200)
+        assert clean and scrubbed.endswith("\n" + clean)
+        assert len(scrubbed) - len(clean) >= len(cut_key) + 200
+        assert not _left_of(body, clean)
 
-    def trim(size: int) -> None:
-        diagnostics._begin_at_event_boundary(note + "x\n" + unit * size, True)
 
-    trim(1)  # the first call builds the shared rule table
-    work = [_interpreter_work(lambda: trim(size)) for size in (200, 400, 600)]
-    assert _linear_work(work), work
+def test_bundle_cut_log_keeps_only_the_notice_when_no_line_starts_after_the_lead_in(monkeypatch):
+    window = "x\n02:09:51 INFO x: " + "field " * 100 + "\n"
+    assert _cut_member(window, monkeypatch, lead_in=300) == ""
+    assert _cut_member(window.removesuffix("\n"), monkeypatch, lead_in=300) == ""
+    assert _cut_member(window + _NEXT, monkeypatch, lead_in=300) == _NEXT
 
 
-def test_bundle_cut_log_with_an_end_line_alone_loses_at_most_a_key_s_length():
-    """A lone END line far after the cut is no key the cut fell in, so nothing goes for it."""
-    from kiro_crew import diagnostics_bundle_names
+def test_bundle_keeps_a_log_that_was_cut_when_it_was_copied(tmp_path, monkeypatch):
+    """A kept copy of an exited runtime's log starts with the note of its own cut. The bundle
+    reads it whole, so it has no lead-in: its lines stay, with that note."""
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    monkeypatch.setattr(diagnostics, "_LEAD_IN_BYTES", 400)
+    monkeypatch.setattr(diagnostics, "_MAX_MEMBER_BYTES", 1600)
+    note = "...[truncated: showing last 400 bytes]...\n"
+    kept = "".join(_FILLER % (i % 10) for i in range(8))
+    (home / "gateway.log").write_text(note + "of a line\n" + kept, newline="")
 
-    note = "...[truncated: showing last 9 bytes]...\n"
-    line = "02:09:51 INFO " + "ordinary words " * 6 + "\n"
-    before = line * (diagnostics_bundle_names._key_markers()[1] // len(line) + 1)
-    kept = before + "02:09:52 INFO -----END PRIVATE KEY-----\n" + _NEXT
-    assert diagnostics._begin_at_event_boundary(note + "x\n" + kept, bundle=True) == note + kept
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        assert z.read("gateway.log").decode() == note + kept
+
+
+def test_bundle_reads_a_lead_in_and_leaves_it_out_only_when_the_log_is_cut(tmp_path, monkeypatch):
+    """The bundle ships a log that the kept size and the lead-in hold whole, with no notice.
+    One line more, and it is cut: the lead-in is scrubbed with the rest, then left out."""
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    secret = synth(20, seed=171)
+    log = _FILLER % 1 + '02:09:52 INFO x: "passphrase": |\n  %s\n  %s\n' % (secret, secret)
+    named = len(_FILLER % 1) + len('02:09:52 INFO x: "passphrase": |\n')
+    log += _NEXT * 3
+    monkeypatch.setattr(diagnostics, "_LEAD_IN_BYTES", named)
+    monkeypatch.setattr(diagnostics, "_MAX_MEMBER_BYTES", len(log) - named)
+    (home / "gateway.log").write_text(_FILLER % 0 + log, newline="")
+    (home / "gateway.log.prev").write_text(log, newline="")
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+
+    with zipfile.ZipFile(r.zip_path) as z:
+        cut, whole = (z.read(name).decode() for name in ("gateway.log", "gateway.log.prev"))
+    assert whole == diagnostics._scrub_bundle(log)[0]
+    assert secret not in cut + whole and "[REDACTED]" in whole
+    note = "...[truncated: showing last %d bytes]...\n" % (len(log) - named)
+    assert cut.startswith(note) and cut.endswith(_NEXT)
+    assert _FILLER % 0 not in cut
 
 
 @pytest.mark.parametrize("sep", [s for _, s in _SPELLINGS], ids=[name for name, _ in _SPELLINGS])

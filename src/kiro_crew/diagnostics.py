@@ -85,6 +85,10 @@ _MAX_KEPT_BUNDLES = 10
 # Per-member byte cap for text sources — tail the last N bytes of a giant log
 # rather than shipping (and scrubbing) hundreds of MB.
 _MAX_MEMBER_BYTES = 4 * 1024 * 1024
+# What a cut member is read with in front of those bytes: scrubbed with them, then left out
+# (`_without_lead_in`), so a secret that begins before the kept text is still found. Bytes
+# when read, characters when left out, so a log in Chinese, say, loses more ordinary text.
+_LEAD_IN_BYTES = 1024 * 1024
 
 
 # ── Extra redaction rules ────────────────────────────────────────────────────
@@ -809,7 +813,7 @@ def _tail_fd(fd: int, max_bytes: int, keep_cut_line: bool = False) -> bytes | No
         # From a byte before the window, so one opening right after a newline keeps its first line.
         os.lseek(fd, max(0, size - max_bytes - 1), os.SEEK_SET)
         if size > max_bytes:
-            marker = b"...[truncated: showing last %d bytes]...\n" % max_bytes
+            marker = _cut_note(max_bytes).encode()
             raw = bounded_read.bounded_read_fd(fd, max_bytes + 1)
             # Drop the partial line the offset landed inside (line-boundary cut), or keep it.
             nl = raw.find(b"\n")
@@ -977,13 +981,10 @@ def _begin_at_event_boundary(text: str, bundle: bool = False) -> str:
     dropped after it pass the next record start over too when
     :func:`diagnostics_bundle_names.opens_value` says a value may start there. The
     window then starts only where a value read from its name would have ended
-    anyway. A private key is found by its BEGIN line alone, so with a dropped line the rest
-    of a key goes too (:func:`diagnostics_bundle_names.dropped_with_a_key`), and a key that
-    does not end near is kept from its BEGIN on, for the scrub. The bundle splits lines at
-    ``\\n`` alone, as its name rules read lines, and judges each line as :func:`_scrub`
-    will read it, hidden characters stripped; the agent-facing reader's split is unchanged.
-    The cost is the cut record's remaining lines, or the whole window for a member whose
-    lines never start a record.
+    anyway. The bundle splits lines at ``\\n`` alone, as its name rules read lines, and
+    judges each line as :func:`_scrub` will read it, hidden characters stripped; the
+    agent-facing reader's split is unchanged. The cost is the cut record's
+    remaining lines, or the whole window for a member whose lines never start a record.
     """
     lines = re.split(r"(?<=\n)", text) if bundle else text.splitlines(keepends=True)
     if not lines or not lines[0].startswith(_TRUNCATION_NOTE_PREFIX):
@@ -991,39 +992,53 @@ def _begin_at_event_boundary(text: str, bundle: bool = False) -> str:
     note, rest = lines[0], lines[1:]
     # The bundle drops the cut line, and a record after a dropped line that may open a value.
     opens = False
-    i = 0
-    while i < len(rest):
-        seen = strip_hidden_unicode(rest[i]) if bundle else rest[i]
-        cut_line = bundle and i == 0
+    if bundle and rest:
+        opens = diagnostics_bundle_names.opens_value(strip_hidden_unicode(rest.pop(0)), cut=True)
+    for i, line in enumerate(rest):
+        seen = strip_hidden_unicode(line) if bundle else line
         # A record START, not merely a leading digit: a frame's JSON array of bare
         # numbers would pass that looser test and let the trim stop inside the frame.
-        if (
-            not cut_line
-            and not opens
-            and (
-                diagnostics_bundle_names.starts_record(seen)
-                if bundle
-                else _record_timestamp(seen) is not None
-            )
+        if (bundle and not opens and diagnostics_bundle_names.starts_record(seen)) or (
+            not bundle and _record_timestamp(line) is not None
         ):
             return note + "".join(rest[i:])
-        if bundle:
-            # The line goes, and a key the cut fell in or that begins on the line with it.
-            if cut_line or diagnostics_bundle_names.holds_key_begin(seen):
-                count, begin = diagnostics_bundle_names.dropped_with_a_key(
-                    strip_hidden_unicode(rest[k]) for k in range(i, len(rest))
-                )
-                if begin:
-                    at = i + begin[0]
-                    kept = strip_hidden_unicode(rest[at])[begin[1] :]
-                    return note + kept + "".join(rest[at + 1 :])
-                if count > 1:
-                    i += count - 1
-                    seen, cut_line = strip_hidden_unicode(rest[i]), False
-            if cut_line or seen.strip():
-                opens = diagnostics_bundle_names.opens_value(seen, cut=cut_line)
-        i += 1
+        if bundle and seen.strip():
+            opens = diagnostics_bundle_names.opens_value(seen)
     return note
+
+
+def _cut_note(max_bytes: int) -> str:
+    """The line :func:`_read_log_tail` puts before the last *max_bytes* of a longer log."""
+    return f"{_TRUNCATION_NOTE_PREFIX}: showing last {max_bytes} bytes]...\n"
+
+
+def _without_lead_in(clean: str) -> str:
+    """A cut member's scrubbed text without its first :data:`_LEAD_IN_BYTES` characters.
+
+    A rule finds a credential by what comes before it: a value by its name, a private key
+    by its BEGIN line. So the cut a reader sees is made after the scrub, at a line break,
+    and only what is left of a secret longer than the lead-in can follow it. The lead-in is
+    counted from the START of the scrubbed text, as the scrub changes lengths: a count from
+    the end would reach back to the raw cut when the scrub shortens the text. A lead-in that
+    shrinks costs ordinary lines after it instead.
+    """
+    rest = clean.partition("\n")[2]
+    # The first line that starts at or after the lead-in's end, or nothing.
+    start = ("\n" + rest).find("\n", _LEAD_IN_BYTES)
+    return _cut_note(_MAX_MEMBER_BYTES) + (rest[start:] if start >= 0 else "")
+
+
+def _scrub_member(text: str) -> tuple[str, int, int]:
+    """:func:`_scrub_bundle` for a log as :func:`_read_log_tail` read it for the bundle.
+
+    A cut one is scrubbed from a record start, so no value is kept without its name, and
+    cut again after the scrub. A copy that was cut when it was kept, whose first line is
+    that cut's note, was read whole here: it has no lead-in and keeps its own note.
+    """
+    clean, secrets, collapses = _scrub_bundle(_begin_at_event_boundary(text, bundle=True))
+    if text.startswith(_cut_note(_MAX_MEMBER_BYTES + _LEAD_IN_BYTES)):
+        clean = _without_lead_in(clean)
+    return clean, secrets, collapses
 
 
 def _looks_like_protocol_frames(text: str) -> bool:
@@ -1762,13 +1777,11 @@ def collect_bundle(
             # /tmp/kiro-log, so the O_NOFOLLOW|O_NONBLOCK open plus the fstat
             # regular-file check are what make the bytes provably come from the
             # path that was validated. Returns None (skip) instead of raising.
-            text = _read_log_tail(src, _MAX_MEMBER_BYTES, keep_cut_line=True)
+            text = _read_log_tail(src, _MAX_MEMBER_BYTES + _LEAD_IN_BYTES, keep_cut_line=True)
             if text is None:
                 result.skipped.append(member)
                 continue
-            # A cut member starts at a record start, so no value is kept without its name.
-            text = _begin_at_event_boundary(text, bundle=True)
-            clean, secrets, collapses = _scrub_bundle(text)
+            clean, secrets, collapses = _scrub_member(text)
             zf.writestr(member, clean)
             result.included.append(member)
             result.redaction_summary[member] = secrets
