@@ -745,7 +745,8 @@ def _reset_agent_budget():
     waits while it is short. A loaded CI runner had under 1 GB free, so every test that
     started a session with the fabric on waited there until its timeout. A test about
     memory patches the reading (``subagent._available_memory_gb`` or
-    ``check_memory_available``) or the budget's own reader, and that answer is used.
+    ``check_memory_available``) or the budget's own reader, and that answer is used;
+    ``healthy_host_memory``, which only says the host has room, keeps the fixed one.
     Imported here, once per worker: the first test to claim is pinned too. So is
     ``claims_fabric``, which binds the budget by name: first imported while a test stands
     a fake budget in, it would keep that fake for the worker's life.
@@ -759,9 +760,10 @@ def _reset_agent_budget():
         from kiro_crew import subagent
         from kiro_crew.subagent_parts import host_memory
 
-        return (
-            subagent._available_memory_gb is not host_memory._available_memory_gb
-            or subagent.check_memory_available is not host_memory.check_memory_available
+        check = subagent.check_memory_available
+        return subagent._available_memory_gb is not host_memory._available_memory_gb or (
+            check is not host_memory.check_memory_available
+            and not getattr(check, "host_is_healthy", False)
         )
 
     def read_free() -> int:

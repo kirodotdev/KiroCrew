@@ -443,6 +443,9 @@ def healthy_host_memory(monkeypatch: pytest.MonkeyPatch) -> None:
             return real_check(path=path)
         return real_check(min_gb=min_gb, path=path)
 
+    # The agent budget's floor keeps its own fixed reading under this stand-in
+    # (``conftest_floor_restores``), so no run waits for the machine's memory either.
+    _pinned_check.host_is_healthy = True  # type: ignore[attr-defined]
     monkeypatch.setattr(subagent, "check_memory_available", _pinned_check)
 
 
