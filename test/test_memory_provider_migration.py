@@ -28,8 +28,10 @@ from kiro_crew.memory_provider.contract import (
     Page,
     ProviderScope,
     ProviderUnavailable,
+    Revision,
     WriteResult,
 )
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 pytestmark = pytest.mark.xdist_group("memory_provider")
 
@@ -576,6 +578,188 @@ def test_an_export_with_a_unicode_line_break_imports_again() -> None:
 
     items, errors, _ = migration.parse_import("".join(asyncio.run(export())).encode())
     assert errors == [] and [i.text for i in items] == [text]
+
+
+#: The placeholder the scrub writes where it masked a credential.
+_MASK = "[REDACTED: credential]"
+_ENCODED_MASK = "[REDACTED: encoded credential]"
+
+
+def _owner_export(source: _Memory, **options) -> list[str]:
+    """The export as the owner's download writes it: every record through the scrub."""
+    from kiro_crew.dashboard.handlers._shared import _redact_memory_field
+    from kiro_crew.dashboard.handlers.memory_provider import _scrub_meta_keys
+
+    async def export() -> list[str]:
+        return [
+            line
+            async for line in migration.export_lines(
+                source,
+                "src",
+                TARGET,
+                scrub=lambda record: _redact_memory_field(_scrub_meta_keys(record)),
+                **options,
+            )
+        ]
+
+    return asyncio.run(export())
+
+
+def test_an_export_line_with_a_masked_credential_is_marked_and_never_restored() -> None:
+    token = github_classic(seed=13)
+    source = _Memory(
+        [
+            MemoryItem(id="a", kind="fact", text=f"Deploy with GH_TOKEN={token}"),
+            MemoryItem(id="b", kind="fact", text="Prefers short answers."),
+        ]
+    )
+    lines = _owner_export(source)
+    masked, whole = json.loads(lines[1]), json.loads(lines[2])
+    assert token not in "".join(lines) and masked["text"] == f"Deploy with GH_TOKEN={_MASK}"
+    assert masked["masked"] is True and "masked" not in whole
+    items, errors, _ = migration.parse_import("".join(lines).encode())
+    assert [item.text for item in items] == ["Prefers short answers."]
+    assert errors == ["line 2: the export masked a credential in this item"]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"text": "Uses zsh.", "title": "GH_TOKEN={token}"},
+        {"text": "Uses zsh.", "source": "GH_TOKEN={token}"},
+        {"text": "Uses zsh.", "meta": {"note": "password={token}"}},
+        {"text": "Uses zsh.", "meta": {"{token}": "x"}},
+        {"text": "See https://example.com/x?token={token}&page=2 now"},
+        {"text": '{{"deploy": "GH_TOKEN={token}"}}'},
+        {"text": "GH_TOKEN={token_split_by_a_control_character}"},
+        {"text": "The export writes [REDACTED: credential], and GH_TOKEN={token}"},
+        # The scrub withholds the payload that quotes the placeholder, in another field.
+        {"text": "GH_TOKEN={token}", "meta": {"note": "{quote}"}},
+        {"text": "Uses zsh.", "meta": {"old": "{quote}", "note": "password={token}"}},
+        {"text": "{document}"},
+        # The masked name becomes one the item already has, so the scrub withholds an entry.
+        {"text": "Uses zsh.", "meta": {"{token}": "x", "[REDACTED: credential]": "y"}},
+        # A name the scrub joins to one already there takes its quoted placeholder away.
+        {"text": "Uses zsh.", "meta": {"a": "1", "a\x01": _MASK, "note": "password={token}"}},
+        # Two names that are both placeholders stay two entries when they are taken out.
+        {"text": "Uses zsh.", "meta": {_MASK: "password={token}", _ENCODED_MASK: "example"}},
+        {"text": "{named}"},
+    ],
+    ids=[
+        "title",
+        "source",
+        "meta-value",
+        "meta-key",
+        "url",
+        "json",
+        "split",
+        "quoted-too",
+        "text-beside-a-withheld-quote",
+        "meta-beside-a-withheld-quote",
+        "json-beside-a-withheld-quote",
+        "meta-key-that-becomes-one-already-there",
+        "meta-beside-a-dropped-quote",
+        "meta-under-two-placeholder-names",
+        "json-under-two-placeholder-names",
+    ],
+)
+def test_a_mask_in_any_field_an_import_reads_marks_the_line(fields) -> None:
+    token = github_classic(seed=13)
+    quote = '{"a": "[REDACTED: credential]", "a": 2}'
+    spellings = {
+        "token": token,
+        "token_split_by_a_control_character": f"{token[:9]}\x01{token[9:]}",
+        "quote": quote,
+        "document": json.dumps({"deploy": f"GH_TOKEN={token}", "old": quote}),
+        "named": json.dumps({_MASK: f"GH_TOKEN={token}", _ENCODED_MASK: "example"}),
+    }
+
+    def spelled(value):
+        if isinstance(value, dict):
+            return {spelled(k): spelled(v) for k, v in value.items()}
+        return value.format(**spellings)
+
+    source = _Memory([MemoryItem(id="a", kind="fact", **spelled(fields))])
+    lines = _owner_export(source)
+    assert token not in "".join(lines) and json.loads(lines[1])["masked"] is True
+    items, errors, _ = migration.parse_import("".join(lines).encode())
+    assert items == [] and errors == ["line 2: the export masked a credential in this item"]
+
+
+@pytest.mark.parametrize(
+    ("text", "exported"),
+    [
+        ("Prefers short answers.", "Prefers short answers."),
+        ("Uses\x01 zsh.", "Uses zsh."),
+        ('{"a": 1, "a": 2}', '"[REDACTED: unscannable JSON payload]"'),
+        ("See https://example.com/docs?page=2 now", "See https://example.com/docs?page=2 now"),
+        (f"The export writes {_MASK} for a key.", f"The export writes {_MASK} for a key."),
+        ("It writes [REDACTED:\x01 credential] there.", f"It writes {_MASK} there."),
+    ],
+    ids=[
+        "plain",
+        "control-character",
+        "json-payload-swap",
+        "url",
+        "quotes-the-placeholder",
+        "quotes-it-around-a-control-character",
+    ],
+)
+def test_a_line_the_scrub_masked_no_credential_in_imports_as_before(text, exported) -> None:
+    lines = _owner_export(_Memory([MemoryItem(id="a", kind="fact", text=text)]))
+    assert "masked" not in json.loads(lines[1])
+    items, errors, _ = migration.parse_import("".join(lines).encode())
+    assert errors == [] and [item.text for item in items] == [exported]
+
+
+def test_a_mask_in_history_alone_leaves_the_line_unmarked() -> None:
+    token = github_classic(seed=13)
+
+    class _WithHistory(_Memory):
+        def capabilities(self) -> Capabilities:
+            return replace(CAPS, ops=CAPS.ops | {"revisions"})
+
+        def blocking_revisions(self, scope, item_id) -> list[Revision]:
+            return [Revision(revision=1, at=1.0, op="put", source=f"GH_TOKEN={token}")]
+
+    source = _WithHistory([MemoryItem(id="a", kind="fact", text="Uses zsh.")])
+    lines = _owner_export(source, include_revisions=True)
+    record = json.loads(lines[1])
+    # An import drops the history, so the item it restores is whole.
+    assert record["revisions"][0]["source"] == f"GH_TOKEN={_MASK}" and "masked" not in record
+    items, errors, _ = migration.parse_import("".join(lines).encode())
+    assert errors == [] and [item.text for item in items] == ["Uses zsh."]
+
+
+def test_an_export_with_no_scrub_carries_no_mark_and_restores_the_value() -> None:
+    text = f"Deploy with GH_TOKEN={github_classic(seed=13)}"
+    source = _Memory([MemoryItem(id="a", kind="fact", text=text)])
+
+    async def export() -> list[str]:
+        return [line async for line in migration.export_lines(source, "src", TARGET)]
+
+    lines = asyncio.run(export())
+    assert "masked" not in json.loads(lines[1])
+    items, errors, _ = migration.parse_import("".join(lines).encode())
+    assert errors == [] and [item.text for item in items] == [text]
+
+
+def test_an_import_refuses_only_a_line_marked_masked() -> None:
+    def parse(*records: dict) -> tuple[list[str], list[str]]:
+        raw = "\n".join(json.dumps(r) for r in ({"format": migration.EXPORT_FORMAT}, *records))
+        items, errors, _ = migration.parse_import(raw.encode())
+        return [item.text for item in items], errors
+
+    line = {"id": "a", "kind": "fact", "text": f"GH_TOKEN={_MASK}"}
+    refusal = "the export masked a credential in this item"
+    # The mark refuses the line. The placeholder alone does not: real text may quote it.
+    assert parse(line) == ([line["text"]], [])
+    assert parse({**line, "masked": False}, {**line, "masked": "true"}) == ([line["text"]] * 2, [])
+    assert parse({**line, "masked": True}) == ([], [f"line 2: {refusal}"])
+    assert parse({**line, "masked": True}, {**line, "id": "b", "text": "Uses zsh."}) == (
+        ["Uses zsh."],
+        [f"line 2: {refusal}"],
+    )
 
 
 def test_a_failed_first_save_leaves_the_move_free_to_resume(monkeypatch) -> None:
