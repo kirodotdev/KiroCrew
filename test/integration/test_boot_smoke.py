@@ -545,6 +545,9 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     # refresh_public_app_ids swaps in a new dict read from that boot's install
     # records, so no earlier boot's map carries over.
     ("kiro_crew.metrics.feature_usage", "_public_app_ids"): "rebuilt by each boot",
+    # The exported app names the app-event epoch was issued under: the same refresh
+    # hands them to app_consent.note_app_names, which swaps in a new dict of digests.
+    ("kiro_crew.metrics.app_consent", "_names"): "rebuilt by each boot",
     # When telemetry consent was last re-read, and whether a re-read is in
     # flight: a boot that outlasts the recheck window starts one. The consent
     # itself (``_built_consent``) does not change here.
