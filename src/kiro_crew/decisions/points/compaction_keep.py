@@ -987,8 +987,8 @@ async def score_compaction(
 
     The return value is for tests and logging; nothing branches on it, since the
     compaction is already decided and there is no apply path. ``None`` means "no card
-    line" for any reason (seam off, unsampled, unconsented, unreadable, too large,
-    partial, timeout, refused row).
+    line" for any reason (seam off, unsampled, unconsented, local preset, unreadable,
+    too large, partial, timeout, refused row).
 
     *before* is the boundary captured when the compaction was decided; it is passed in
     because this runs beside the compaction (see :func:`read_rows`).
