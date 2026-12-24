@@ -1027,13 +1027,20 @@ def _file_reader(request: web.Request) -> FileReader | None:
     return read
 
 
+def _unread(_file_id: str) -> tuple[str, str]:
+    """An ``input_file`` part's checks before the key: no name, no text, no read."""
+    return "", ""
+
+
 async def _respond(request: web.Request) -> web.StreamResponse:
     try:
         body = await request.json()
     except ValueError:
         raise _invalid("the body must be JSON") from None
-    # Off the loop: an input_file part reads a file from disk.
-    parsed = await asyncio.to_thread(parse_request, body, _file_reader(request))
+    files = _file_reader(request)
+    # The body's checks read no file: a file is read only for a fresh key, so a keyed
+    # retry replays its first answer even after the input_file it named is deleted.
+    shape = await asyncio.to_thread(parse_request, body, None if files is None else _unread)
     credential = request.get(CREDENTIAL_KEY)
     grant: GrantTurn | None = None
     # Judged for every turn: no turn is allowed by what an earlier one was.
@@ -1041,18 +1048,24 @@ async def _respond(request: web.Request) -> web.StreamResponse:
         try:
             # Off the loop: it reads the Bot roster and the grant record.
             grant = await asyncio.to_thread(
-                crew_api_grant_turn.admit_response, credential, parsed.model
+                crew_api_grant_turn.admit_response, credential, shape.model
             )
         except crew_api_grant_turn.TurnRefused as refused:
             raise Refusal(refused.status, refused.code, refused.message) from None
-    elif parsed.model not in {row["id"] for row in await usable_models_off_loop()}:
+    elif shape.model not in {row["id"] for row in await usable_models_off_loop()}:
         raise Refusal(404, "model_not_found", "no agent or Bot has that name")
+
+    async def _fresh() -> web.StreamResponse:
+        # Off the loop: an input_file part reads a file from disk.
+        parsed = await asyncio.to_thread(parse_request, body, files)
+        return await (_background if parsed.background else _respond_parsed)(request, parsed, grant)
+
     # After the checks above, so they answer a retry as they answer any request. An
     # app's keys are its grant's (``crew_api_idempotency._caller``).
     return await idempotency.run_once(
         request,
         body,
-        lambda: (_background if parsed.background else _respond_parsed)(request, parsed, grant),
+        _fresh,
         result=idempotency.TURN,
         replay=replay_turn,
     )
