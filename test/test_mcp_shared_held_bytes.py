@@ -75,7 +75,7 @@ def test_a_frame_counts_its_wire_length_whatever_it_holds(f, unit):
     line = text % ",".join([unit] * 2000)
     req = _read(f, line)
     assert req[fab.WIRE_BYTES] == len(line) + 1
-    assert req["params"]["arguments"][fab.WIRE_BYTES] == len(line) + 1
+    assert req["params"]["arguments"].wire_bytes == len(line) + 1
 
 
 class _NoWalk:
@@ -115,7 +115,7 @@ def test_many_tiny_calls_are_admitted_up_to_the_count(f):
 def test_one_frame_sized_call_alone_is_admitted_pending_and_parked(f):
     big = _read(f, _call(1, "t", "x" * (MAX_CONTENT_LENGTH_BYTES - 200)))
     assert f.pending_max(big) == fab.FABRIC_PENDING_CALLS_MAX
-    pool = OnStepPool(lambda: "x", big["params"]["arguments"][fab.WIRE_BYTES])
+    pool = OnStepPool(lambda: "x", big["params"]["arguments"].wire_bytes)
     assert f.parked_max(pool) == fab.FABRIC_DEFERRED_PARKED_MAX
 
 
@@ -184,7 +184,7 @@ def test_a_parked_call_keeps_its_size_through_any_number_of_later_frames(f):
     pool = call("t", big["params"]["arguments"])
     assert pool.held_bytes == _wire(_call(1, "t", "x" * (4 * MIB))) > 4 * MIB
     pool.step()
-    assert fab.WIRE_BYTES not in seen[0]  # the tool never sees the size
+    assert fab.WIRE_BYTES not in seen[0]
 
 
 def test_no_phantom_bytes_after_a_dispatched_call(f):
@@ -339,7 +339,26 @@ def test_a_client_cannot_send_its_own_size(f):
     frame[fab.WIRE_BYTES] = 0
     frame["params"]["arguments"][fab.WIRE_BYTES] = 0
     req = _read(f, frame)
-    assert req[fab.WIRE_BYTES] == req["params"]["arguments"][fab.WIRE_BYTES] == _wire(frame) > 1000
+    assert req[fab.WIRE_BYTES] == req["params"]["arguments"].wire_bytes == _wire(frame) > 1000
+
+
+@pytest.mark.parametrize("offload", [True, False])
+def test_a_tool_gets_its_arguments_as_the_client_sent_them(offload):
+    """Whatever the client names one: none of its keys is the reader's to use."""
+    loop = fab.LoopFabric(
+        "t", step_workers=None, pending_wait_max_secs=None, offload_calls=offload, deferred={}
+    )
+    try:
+        frame = _call(1, "t", "x")
+        frame["params"]["arguments"][fab.WIRE_BYTES] = "mine"
+        seen: list[dict] = []
+        call = loop.wrap_call(lambda _name, args: seen.append(args) or "x")
+        ran = call("t", _read(loop, frame)["params"]["arguments"])
+        if offload:
+            ran.step()
+        assert seen == [frame["params"]["arguments"]]
+    finally:
+        loop.shutdown()
 
 
 def test_a_content_length_frame_counts_header_and_body(f):
@@ -349,7 +368,7 @@ def test_a_content_length_frame_counts_header_and_body(f):
     stdin = types.SimpleNamespace(buffer=io.BytesIO(data))
     req = wire_sized.read_frame(stdin)
     assert isinstance(req, dict)
-    assert req[fab.WIRE_BYTES] == req["params"]["arguments"][fab.WIRE_BYTES] == len(data)
+    assert req[fab.WIRE_BYTES] == req["params"]["arguments"].wire_bytes == len(data)
 
 
 #: A size a client spelled under the reader's key, and what the fabric counts for it.
@@ -373,7 +392,7 @@ def test_a_size_the_client_spelled_counts_as_a_bounded_int(f, spelled, counted):
     f.note_pending({"id": 1, fab.WIRE_BYTES: spelled})
     assert f.pending_total == counted
     boxed = f.wrap_call(lambda _n, _a: "x")("t", {fab.WIRE_BYTES: spelled})
-    assert boxed.held_bytes == counted
+    assert boxed.held_bytes == 0  # an argument, never a size
 
 
 def _carried(monkeypatch, *frames) -> None:

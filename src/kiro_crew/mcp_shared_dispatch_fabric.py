@@ -150,18 +150,13 @@ class LoopFabric:
     def wrap_call(self, call_tool_fn: Callable[..., Any]) -> Callable[..., Any]:
         """Every call off the one tool thread (``OnStepPool``) when the server offloads:
         one shared backend serves every session, so a call that held the thread held
-        them all. Either way the tool never sees the reader's size key."""
+        them all."""
         inner = call_tool_fn
         if not self.offload_calls:
-
-            def plain(name: str, args: dict[str, Any]) -> Any:
-                args.pop(WIRE_BYTES, None)
-                return inner(name, args)
-
-            return plain
+            return inner
 
         def offloaded(name: str, args: dict[str, Any]) -> "str | DeferredTool":
-            return OnStepPool(lambda: inner(name, args), _size(args.pop(WIRE_BYTES, 0)))
+            return OnStepPool(lambda: inner(name, args), _size(getattr(args, "wire_bytes", 0)))
 
         return offloaded
 

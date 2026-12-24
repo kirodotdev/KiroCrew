@@ -6,10 +6,16 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-#: The key a frame's wire bytes ride under on its request and on a call's arguments. The
-#: reader sets it after the parse, so a client that sends it is overwritten;
-#: ``LoopFabric.wrap_call`` takes it off the arguments before the tool runs.
+#: The key a frame's wire bytes ride under on its request, beside the JSON-RPC members and
+#: never in what a tool is given. The reader sets it after the parse, so a client that
+#: sends it is overwritten.
 WIRE_BYTES = "\x00kirocrew-wire-bytes"
+
+
+class SizedArgs(dict):  # type: ignore[type-arg]
+    """A call's arguments as its client sent them, and the wire bytes of their frame."""
+
+    wire_bytes = 0
 
 
 class _Counted:
@@ -37,10 +43,10 @@ def read_sized(read: Callable[[Any], Any], stdin: Any) -> Any:
         msg[WIRE_BYTES] = counted.n
         params = msg.get("params")
         if msg.get("method") == "tools/call" and isinstance(params, dict):
-            if params.get("arguments") is None:  # main reads both as a fresh {}
-                params["arguments"] = {}
-            if isinstance(params["arguments"], dict):
-                params["arguments"][WIRE_BYTES] = counted.n
+            args = params.get("arguments")  # None: main reads it as a fresh {}
+            if args is None or isinstance(args, dict):
+                sized = params["arguments"] = SizedArgs(args or {})
+                sized.wire_bytes = counted.n
     return msg
 
 

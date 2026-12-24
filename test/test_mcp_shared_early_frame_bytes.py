@@ -170,14 +170,14 @@ elif mode == "early":
     server = listing.StdioServer("t", "0", lambda: [{"name": "t", "inputSchema": {}}])
     listing.serve_before_handlers(server, wait_secs=5.0)
     call = [f for f in listing.take_early_frames().pending if f is not None][-1]
-    print("RESULT " + json.dumps([call[ws.WIRE_BYTES], call["params"]["arguments"][ws.WIRE_BYTES]]))
+    print("RESULT " + json.dumps([call[ws.WIRE_BYTES], call["params"]["arguments"].wire_bytes]))
 elif mode == "relay":
     from kiro_crew import mcp_listing_relay as relay
     answers = relay.Listing({"protocolVersion": "2024-11-05", "capabilities": {}}, [])
     mp.setattr(relay, "fetch_listing", lambda _c: (answers, ""))
     frames = relay.relay_before_boot("mcp-work", wait_secs=5.0)
     call = [f for f in frames.pending if f is not None][-1]
-    print("RESULT " + json.dumps([call[ws.WIRE_BYTES], call["params"]["arguments"][ws.WIRE_BYTES]]))
+    print("RESULT " + json.dumps([call[ws.WIRE_BYTES], call["params"]["arguments"].wire_bytes]))
 elif mode == "facade":
     mp.setattr(mcp_shared, "_read_message", lambda _s: {"patched": True})
     print("RESULT " + json.dumps([mcp_shared_wire._frame_within(sys.stdin, None, None)]))
