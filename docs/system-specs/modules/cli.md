@@ -702,8 +702,18 @@ A hook in the staged `hooks.json` that has a `command` is restored with `enabled
 `portability_vetting._disable_imported_script_hooks`, which parses the file's bytes the
 way the hook store does, keeps every other top-level key (webhook resume contexts) and
 leaves skill-only hooks alone; the dashboard import
-calls it too and lists the names in `disabled_hooks`. The restore prints the paused,
-disabled and dropped names, and where to switch each back on (Schedules, Hooks). A paused
+calls it too and lists the names in `disabled_hooks`. A server in the staged data-home
+`mcp.json` that is not already muted and carries any key but `timeout` and `timeoutMs` (an
+entry with no launch of its own is merged over a same-named server another file declares,
+so its `args`, `env`, `autoApprove`, `disabled` or `disabledTools` would change that server) gets `disabled` true from
+`portability_vetting._disable_imported_mcp_servers`, which parses the bytes the way
+`user_json.read_user_json_object` does (comments and trailing commas allowed) and keeps
+every other entry and key, refusing a rewrite that would discard comments or trailing
+commas; the server is named when the file is installed (a replace, or a merge
+into a home with none), and the dashboard import, where only a replace installs it, lists
+the names in `disabled_mcp_servers`. The restore prints the paused,
+disabled and dropped names, and where to switch each back on (Schedules, Hooks, MCP
+Servers). A paused
 `command` cron the platform can never run (native Windows,
 `mcp_cron_vet._command_cron_platform_refusal`) is kept and paused the same way, but the
 sanitizer returns it in a third list, `unrunnable`, audited with that refusal: the restore
