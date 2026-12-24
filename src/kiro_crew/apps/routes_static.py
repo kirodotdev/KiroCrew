@@ -587,6 +587,12 @@ async def handle_app_ui_file(request: web.Request) -> web.StreamResponse:
                 # worker thread already opened, so a deadline around the open
                 # would leak the fd it is meant to protect.
                 async with asyncio.timeout(stream_timeout):
+                    if request.method == "HEAD":
+                        # aiohttp drops a HEAD body only for web.Response: a streamed
+                        # body would reach the socket as the client's next response.
+                        # Inside the deadline: write_eof still waits on the peer.
+                        await resp.write_eof()
+                        return resp
                     while remaining > 0:
                         chunk = await asyncio.to_thread(
                             read_chunk, min(_UI_STREAM_CHUNK, remaining)
