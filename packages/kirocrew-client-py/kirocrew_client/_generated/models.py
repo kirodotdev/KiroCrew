@@ -217,6 +217,10 @@ class Features(BaseModel):
     """
     Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used. False to an app credential: only the machine owner changes a chat.
     """
+    chat_message_files: bool | None = None
+    """
+    Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: whether POST /v1/crew/chats/{chat_id}/messages takes files. False to an app credential: only the machine owner sends to a chat.
+    """
     client_tools: bool | None = None
     file_uploads: bool | None = None
     """
@@ -363,9 +367,13 @@ class ChatMessageRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    text: Annotated[str, Field(min_length=1)]
+    files: Annotated[list[str] | None, Field(max_length=20, min_length=1)] = None
     """
-    The message, as typed in the dashboard. Not only white space.
+    The ids of files the machine owner uploaded with POST /v1/files, to attach to the message. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529.
+    """
+    text: str
+    """
+    The message, as typed in the dashboard. Not empty and not only white space, unless files is given.
     """
 
 

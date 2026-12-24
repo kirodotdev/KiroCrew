@@ -288,8 +288,11 @@ from kiro_crew.dashboard.chat_turn.queue_report import (  # noqa: F401
     turn_reported_agent,
 )
 from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
+    _ECHO_FILE_PREFIX,
+    _ECHO_IMAGE_PREFIX,
     MIRROR_ECHO_OWED_META_KEY,
     _authorize_recipient,
+    _local_file_name,
     _mirror_upload_roots,
     _name_local_attachments,
     _recipient_principal,

@@ -378,6 +378,10 @@ export type Capabilities = {
          * Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used. False to an app credential: only the machine owner changes a chat.
          */
         chat_edit?: boolean;
+        /**
+         * Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: whether POST /v1/crew/chats/{chat_id}/messages takes files. False to an app credential: only the machine owner sends to a chat.
+         */
+        chat_message_files?: boolean;
         client_tools?: boolean;
         /**
          * Whether POST /v1/files can be used (phase 2).
@@ -543,7 +547,11 @@ export type ChatMessage = {
  */
 export type ChatMessageRequest = {
     /**
-     * The message, as typed in the dashboard. Not only white space.
+     * The ids of files the machine owner uploaded with POST /v1/files, to attach to the message. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529.
+     */
+    files?: Array<string>;
+    /**
+     * The message, as typed in the dashboard. Not empty and not only white space, unless files is given.
      */
     text: string;
 };
