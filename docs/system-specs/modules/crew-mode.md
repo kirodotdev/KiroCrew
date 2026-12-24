@@ -6952,7 +6952,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   What is left is a program that the user's own profile starts and that is written for
   this: it can read the token, say an id and readiness early, and end a run typed in that
   moment. An id put in the environment would be open to the same program, and to every
-  later one through `/proc`; this one is in no program's environment. Only the shell's
+  later one through `/proc` on Linux; this one is in no program's environment. Only the shell's
   own variables hold it (`set` shows it). `exec bash` loses it with the hook, a nested
   Bash has neither, and a reconnect keeps the tab's shell, id and count. A recording holds none: another tab's
   has another id, and this tab's own output never has its marks. The marks go to the
@@ -6965,12 +6965,15 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   shell's editor reads, or a line sent under a run of several lines, and no later mark
   completes it, since that may be a later command's. An answer typed into a running
   command of one line changes nothing: the next mark is its own. The
-  output ends at the mark, so no prompt is looked for. "Paste marks" below are the line
+  run is over once the output is quiet after the mark, too, unless a job runs on: what
+  goes through a reader (`make > >(tee log)`) comes later than the mark. The output ends
+  at the mark, or takes in what came after it when that is more than a prompt, and it is
+  kept from that moment (`run_end_held`), so nothing printed later pushes it out. "Paste marks" below are the line
   editor's: Bash 5.1+ writes them unless the user turned them off.
 
   | Command | Our mark came | Paste marks | Ended | Exit code |
   |---|---|---|---|---|
-  | One line: plain, loop, `$(...)`, comment, `read` or `sudo` answered | yes | either | at the first mark | known, unless a tool hid it |
+  | One line: plain, loop, `$(...)`, comment, `read` or `sudo` answered | yes | either | at the first mark | known, unless another prompt hook runs before ours (direnv; starship and bash-preexec keep it) |
   | One line that asks (`read -e`) or is unfinished, also once answered | no, or not counted | either | no | - |
   | One line Bash refuses before it runs (`!x`: event not found) | no | either | no | - |
   | N lines, each a command | N marks | either | at mark N | the last one's |
@@ -6978,17 +6981,17 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | The same | fewer than N | no (Bash before 5.1, macOS 3.2) | no: a missed turn | - |
   | A block whose last line asks | fewer than N | either | no | - |
   | `cmd &`, the job still running | yes | either | at once, as started in the background | not told |
-  | `(cmd &)`: the shell cannot see the job | yes | either | at once, "may have left a job running" | known |
-  | Suspended by Ctrl-Z | yes, 128 + `SIGTSTP` | either | no | - |
+  | `(cmd &)`, `cmd & disown`: no job in the shell's table | yes | either | at the mark, with no word of a job | known |
+  | Ctrl-Z was typed into it | any | either | no | - |
   | It exits its shell | no | either | with the shell; a Bot's own thread hears that the tab closed | the shell's |
   | Any, the hook lost before the shell was ready | - | - | it is never typed (#7657) | - |
   | Any, no random source, `set -T`, or `BASH_XTRACEFD` with `set -x` | no | either | by what the terminal shows | another tool's mark, else not known |
   | Any, the hook lost after that (`exec bash`) | no more | either | by what the terminal shows | another tool's mark, else not known |
 
   A mark says `bg` when a job started since the tab was ready still runs (`$!` changed,
-  and that job or another is alive), so a `wait` on a later line clears it. Only the
-  command's text shows a subshell's job, so there the agent gets the exit code and that a
-  job may be running (`user_action.terminal_maybe_background`). The agent is then told
+  and the newest running job in the shell's table is not one from before that), so a `wait` on a later line clears it.
+  A subshell's job is not in that table, so `(cmd &)` ends with its exit code and no word
+  of a job, and so does `cmd & disown`. The agent is then told
   the command was started in the background and may still be running, never that it
   finished (`user_action.terminal_status_background`, `PROMPT_BACKGROUND`), and the row
   says "Command started in the background". A job another program starts (`bash -c 'x &'`,

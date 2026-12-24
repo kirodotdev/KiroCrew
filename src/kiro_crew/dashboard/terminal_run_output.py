@@ -108,8 +108,6 @@ class RunOutput:
     confirmed: bool = True
     #: The command left a job running: it was started, and is not known to be finished.
     background: bool = False
-    #: It may have, by its text; its shell cannot tell.
-    maybe_background: bool = False
 
     def as_note(self) -> dict[str, Any]:
         return {
@@ -122,7 +120,6 @@ class RunOutput:
             "closed": self.closed,
             "confirmed": self.confirmed,
             "background": self.background,
-            "maybe_background": self.maybe_background,
         }
 
 
@@ -431,10 +428,6 @@ def _prompt_again(raw: bytes, prompt: list[str]) -> bool:
     return len(lines) >= 2 and _shape(lines[-1]) == _shape(prompt[-1])
 
 
-#: A lone ``&``, looked for outside quotes and comments. After a ``(``, a subshell may
-#: have left a job behind (``(x &)``), which the shell itself does not see.
-_LONE_AMP = re.compile(r"(?<![&<>|])&(?![&>])")
-_QUOTED = re.compile(r"\\.|'[^']*'|\"(?:[^\"\\]|\\.)*\"|(?<!\S)#[^\n]*", re.DOTALL)
 #: One piece of a plain word: a character, a closed quote, or a variable.
 _PIECE = (
     r"(?:[^\s;&|<>()`'\"\\$!]|\\[^\n]|'[^'\n]*'|\$(?:\w+|\{\w+\}|[?#@*])"
@@ -478,12 +471,6 @@ def _is_plain(command: str) -> bool:
                 return False
             at = joined.end()
     return bool(lines)
-
-
-def _may_leave_a_job(command: str) -> bool:
-    """Whether *command*'s text may start a job in a subshell."""
-    _, _, rest = _QUOTED.sub("_", command).partition("(")
-    return _LONE_AMP.search(rest) is not None
 
 
 def _drawn_prompt(raw: bytes, command: str) -> list[str]:
@@ -742,7 +729,13 @@ def _read(
     raw = _taken(sess, start) if typed is None else sess.run_output_typed_at
     upto = sess.output_bytes if typed is None else typed
     if end is not None and end < upto:
-        raw, upto = raw[: max(len(raw) - (upto - end), 0)], end
+        # What came after the mark is the next prompt, unless it is more than that.
+        after = b"" if typed is not None or sess.run_background else _taken(sess, end)
+        late = [ln for ln in _plain_lines(after.decode("utf-8", errors="replace")) if ln.strip()]
+        if len(late) > max(len(prompt), 1):
+            raw = sess.run_end_held + after
+        else:
+            raw, upto = sess.run_end_held, end
     wrapped = upto - start > len(raw)
     # The scrollback may have let go of the mark that says the command was taken
     # (a long first line of a block): what is held is then all after it.
@@ -774,7 +767,6 @@ def _read(
         closed=closed,
         confirmed=closed or done or bool(getattr(sess, "run_output_accepted", False)) or seen_child,
         background=marked_end and sess.run_background,
-        maybe_background=marked_end and _may_leave_a_job(command),
     )
 
 

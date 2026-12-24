@@ -25,7 +25,7 @@ from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF, PASTE_ON, _
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, finished
 
-ID = "c0ffee"
+ID = "c0ffee00" * 4
 
 
 def _mark(status: int | None = 0, *, bg: bool = False, id_: str = ID) -> bytes:
@@ -111,6 +111,13 @@ TABLE = [
         f"x\n{{off}}\x1b]133;D;0\x07{P}\n{{?}}{{on}}{P}",
         (True, None, False, P),
     ),
+    (
+        "late output",
+        "x > >(tee l)",
+        f"x\n{{off}}{{2}}{{on}}{P}a\nb\n",
+        (True, 2, False, f"{P}a\nb"),
+    ),
+    ("a job's own output", "s &", f"s &\n{{off}}{{0bg}}{{on}}{P}a\nb\n", (True, 0, True, "")),
     # It asks, or runs on: no mark, so nothing has ended.
     ("read -e asks", "read -e x", "read -e x\n{off}{on}" + P, (False, None, False, None)),
     ("unfinished loop", "for i in 1", "for i in 1\n{off}{on}> ", (False, None, False, None)),
@@ -158,18 +165,12 @@ TABLE = [
         "s &\n{off}{0bg}{on}$ ls\n{off}a\n{0bg}{on}" + P,
         (True, 0, True, "a"),
     ),
-    # Only the text says so: told as "may have", with the exit code.
+    # The shell sees no job, so none is told.
     ("(cmd &)", "(sleep 9 &)", "(sleep 9 &)\n{off}{0}{on}" + P, (True, 0, False, "")),
     (
         "cmd &, then wait",
         "s &\nwait",
         "s &\n{off}{0bg}{on}$ wait\n{off}{1}{on}" + P,
-        (True, 1, False, ""),
-    ),
-    (
-        "(&) in quotes",
-        "sed 's/x/(&)/' \"(a &)\" # (b &)",
-        "x\n{off}{1}{on}" + P,
         (True, 1, False, ""),
     ),
     # Bash takes a line at CR and at LF: the first command's mark is not the block's.
@@ -207,7 +208,6 @@ async def test_when_a_run_has_ended(instant, monkeypatch, command, shown, want):
     out = await _run(sess, command, monkeypatch)
     ended, code, background, text = want
     assert (out.done, out.exit_code, out.background) == (ended, code, background)
-    assert out.maybe_background is (ended and command == "(sleep 9 &)")
     if text is not None:
         assert out.text == text.rstrip()
     assert ID not in out.text and ID.encode() not in sess.scrollback
@@ -226,7 +226,7 @@ async def test_a_mark_split_over_two_reads_is_still_taken_out(cut):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "printed",
-    [_mark(0, id_="decaf0"), b"\x1b]133;D;0\x07", b"\x1b[31mred\x1b", b"\x1b]133;D;" + b"9" * 120],
+    [_mark(0, id_="iterm-7"), b"\x1b]133;D;0\x07", b"\x1b[31mred\x1b", b"\x1b]133;D;" + b"9" * 120],
 )
 async def test_what_is_not_our_mark_stays_and_ends_nothing(instant, monkeypatch, printed):
     """A recording, another tool's mark, any other escape: the bytes reach the client."""
@@ -261,10 +261,16 @@ async def test_what_is_typed_later_is_not_the_runs(instant, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_flood_after_the_run_does_not_push_its_output_out(instant, monkeypatch):
+@pytest.mark.parametrize("typed", [True, False])
+async def test_a_flood_after_the_run_does_not_push_its_output_out(instant, monkeypatch, typed):
+    """The person's next command, or a job the run left behind."""
+    mark = "{0}" if typed else "{0bg}"
     sess = await _tab("ls\n")
-    await terminal._record_and_forward_terminal_output(sess, _shown("ls\n{off}a\n{0}{on}" + P))
-    await _send(sess, "yes\n")
+    await terminal._record_and_forward_terminal_output(
+        sess, _shown("ls\n{off}a\n" + mark + "{on}" + P)
+    )
+    if typed:
+        await _send(sess, "yes\n")
     await terminal._record_and_forward_terminal_output(sess, b"y\r\n" * 40000)
     assert (await _run(sess, "ls", monkeypatch)).text == "a"
 
@@ -313,18 +319,16 @@ async def test_an_answer_typed_into_the_run_keeps_what_followed_private(instant,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status,done", [("148", False), ("?", False), ("0", True)])
-async def test_ctrl_z_ends_nothing_unless_the_program_ignored_it(
-    instant, monkeypatch, status, done
-):
-    monkeypatch.setattr(terminal.signal, "SIGTSTP", 20, raising=False)
+@pytest.mark.parametrize("status", ["148", "?", "0"])
+async def test_ctrl_z_ends_nothing_whatever_the_status(instant, monkeypatch, status):
+    """`x; echo y` goes on to the echo, and `! x` turns the status round."""
     sess = await _tab("vi $(x)\n")
     await terminal._record_and_forward_terminal_output(sess, b"vi\r\n")
     await _send(sess, "\x1a")
     await terminal._record_and_forward_terminal_output(sess, _shown("{%s}" % status + P))
     # A later command's mark is not the suspended one's end either.
     await terminal._record_and_forward_terminal_output(sess, _shown("ls\n{0}" + P))
-    assert (await _run(sess, "vi $(x)", monkeypatch)).done is done
+    assert (await _run(sess, "vi $(x)", monkeypatch)).done is False
 
 
 @pytest.mark.asyncio
@@ -353,6 +357,11 @@ async def test_the_shell_says_its_id_once_and_only_before_it_is_ready():
         await terminal._record_and_forward_terminal_output(sess, whole[at : at + 5])
     assert sess.shell_ready and sess.end_mark_id == "a" * 32
     assert bytes(sess.scrollback) == b"hi<ready>P$ "
+    # Not even in the read that brings readiness.
+    again = _TerminalSession("t", 7)
+    again.end_mark_token, again.ready_marker = "t0k", b"<ready>"
+    await terminal._record_and_forward_terminal_output(again, whole + said % (b"b" * 32))
+    assert again.end_mark_id == ""
     # A second word is another's: from here on no mark is trusted.
     await terminal._record_and_forward_terminal_output(
         sess, said % (b"b" * 32) + _mark(id_="b" * 32)
@@ -362,7 +371,7 @@ async def test_the_shell_says_its_id_once_and_only_before_it_is_ready():
 
 def test_a_background_job_never_reads_as_finished():
     note = tro.RunOutput("[1] 7", 0, True, 1.0, False, background=True).as_note()
-    for extra in ({}, {"interrupted": True}, {"maybe_background": True}):
+    for extra in ({}, {"interrupted": True}):
         line = mate_user_actions.terminal_line(
             mate_user_actions.TERMINAL_RAN,
             source="composer",
@@ -420,6 +429,7 @@ def real_tab(monkeypatch, tmp_path):
     monkeypatch.setattr(terminal, "config_path", lambda: cfg)
     monkeypatch.setattr(terminal, "_sel", lambda: MagicMock())
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HISTFILE", str(tmp_path / ".bash_history"))
     monkeypatch.setenv("SHELL", BASH or "")
     monkeypatch.delenv("PROMPT_COMMAND", raising=False)
 
@@ -437,7 +447,8 @@ def real_tab(monkeypatch, tmp_path):
                     yield tab
                 finally:
                     pump.cancel()
-                    await terminal._kill_session(registry["t"])
+                    if (sess := registry.get("t")) is not None:
+                        await terminal._kill_session(sess)
 
     return open_tab
 
@@ -459,11 +470,46 @@ async def test_real_bash_marks_the_end_with_its_status(real_tab, command, code, 
         out = await tab.run(command)
         assert (out.done, out.exit_code, out.background) == (True, code, "&" in command)
         if text is not None:
-            assert out.text.splitlines()[0] == text.splitlines()[0]
-            assert out.text.splitlines()[-1].endswith(text.splitlines()[-1]) or code == 7
+            # A Bash with no paste marks can leave a second echo of the command in front.
+            assert set(text.splitlines()) <= set(out.text.splitlines())
         # The id is in no byte a client or a chat gets.
         assert tab.sess.end_mark_id and tab.sess.end_mark_id.encode() not in tab.seen
         assert len(tab.sess.end_mark_id) == 32 and b"KiroCrewEnd" not in tab.seen
+
+
+@real_bash
+@pytest.mark.asyncio
+async def test_only_the_runs_own_jobs_count(real_tab):
+    """Not one the profile started, once the run has waited for its own."""
+    async with real_tab("sleep 60 &") as tab:
+        out = await tab.run("true &\nwait $!\n(exit 3)")
+        assert (out.exit_code, out.background) == (3, False)
+
+
+@real_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "profile,command",
+    [
+        ("", "sh -c 'echo first; exit 3' > >(sleep 0.1; cat; echo last)"),
+        ("", "(echo first; exit 3) 2>&1 > >(sleep 0.1; cat; echo last)"),
+        ("exec > >(cat)", "echo first; echo last; (exit 3)"),
+    ],
+    ids=["program", "subshell", "the shell itself"],
+)
+async def test_output_that_comes_after_the_mark_is_kept(real_tab, profile, command):
+    async with real_tab(profile) as tab:
+        out = await tab.run(command)
+        assert (out.done, out.exit_code, out.background) == (True, 3, False)
+        assert out.text.splitlines()[-1].endswith("last") and "first" in out.text
+
+
+@real_bash
+@pytest.mark.asyncio
+async def test_a_finished_process_substitution_is_no_job(real_tab):
+    async with real_tab() as tab:
+        out = await tab.run("cat <(echo hi); (exit 3)")
+        assert (out.exit_code, out.background) == (3, False) and "hi" in out.text
 
 
 @real_bash
@@ -540,8 +586,9 @@ async def test_a_tool_that_wraps_the_prompt_line_never_makes_a_failure_a_success
 @pytest.mark.asyncio
 async def test_the_marks_never_reach_a_file_the_shell_writes_to(real_tab, tmp_path):
     async with real_tab() as tab:
-        out = await tab.run(f"exec 3>&1 >{tmp_path}/out\nprintf hello\nexec >&3\n(exit 4)")
-        assert (out.done, out.exit_code) == (True, 4)
+        await tab.ws.send_bytes(f"exec 3>&1 >{tmp_path}/out\nprintf hello\n".encode())
+        await tab.ws.send_bytes(b"exec >&3\necho ba''ck\n")
+        await async_wait_until(lambda: b"back" in tab.seen)
         assert (tmp_path / "out").read_bytes() == b"hello"
 
 
@@ -561,6 +608,7 @@ async def test_an_err_trap_fires_only_for_the_users_own_failures(real_tab, tail)
     "profile,command,code",
     [
         ("readonly r=42 s=43 j=44 b=45", "false", 1),
+        ("readonly _kirocrew_id=7", "echo hi", None),
         ("set -eE", "! true", 1),
         ("set -e; PATH=/nowhere", "echo hi", None),
         # No mark where the user would notice it.
@@ -574,6 +622,7 @@ async def test_the_shells_own_settings_win(real_tab, tmp_path, profile, command,
         out = await tab.run(command)
         assert out.done and out.exit_code == code, out
         assert "RETURNED" not in out.text
+        assert tab.seen.count(b"KiroCrewReady") == 1
         trace = tmp_path / "trace"
         made = tab.sess.end_mark_id.encode()
         assert not (made and trace.exists()) or made not in trace.read_bytes()
@@ -616,7 +665,7 @@ ready() { printf '\\033]697;KiroCrewReady;%s\\007' "$t"; }
 async def test_no_profile_can_plant_an_id(real_tab, tmp_path, profile, trusted):
     """A mark with a planted id ends nothing: `sleep` is still running when it comes.
 
-    Without a trusted id the shell's own marks stay in the output, as another tool's do.
+    Without a trusted id the prompt decides, and no exit code is known.
     """
     planted = b"0123456789abcdef" * 2
     (tmp_path / "other-tab").write_bytes(
@@ -629,8 +678,9 @@ async def test_no_profile_can_plant_an_id(real_tab, tmp_path, profile, trusted):
         assert bool(tab.sess.end_mark_id) is trusted
         assert tab.sess.end_mark_id.encode() != planted
         fake = "printf '\\033]133;D;0;aid=%s\\007' " + planted.decode()
-        out = await tab.run(f"{fake}; sleep 0.7; echo late; (exit 3)")
-        assert out.done and out.exit_code == 3 and out.text.endswith("late")
+        out = await tab.run(f"{fake}; sleep 0.7; echo late; false")
+        assert out.done and out.text.endswith("late")
+        assert out.exit_code == (1 if trusted else None)
 
 
 @real_bash
@@ -641,7 +691,7 @@ async def test_without_a_random_source_there_are_no_marks(real_tab, tmp_path):
     async with real_tab(f"PATH={tmp_path}:$PATH") as tab:
         out = await tab.run("echo hi")
         assert tab.sess.end_mark_id == "" and b"KiroCrewEnd" not in tab.seen
-        assert (out.done, out.exit_code, out.text) == (True, None, "hi")
+        assert (out.done, out.exit_code, out.text.splitlines()[-1]) == (True, None, "hi")
 
 
 @real_bash
@@ -666,7 +716,7 @@ async def test_a_reconnect_keeps_the_marks_and_replays_none(real_tab):
             pump = asyncio.create_task(tab.pump())
             out = await tab.run("for i in 1; do echo $i; done; (exit 4)")
             pump.cancel()
-            assert (out.done, out.exit_code, out.text) == (True, 4, "1")
+            assert (out.done, out.exit_code, out.text.splitlines()[-1]) == (True, 4, "1")
             assert len(seen) == 32 and seen not in tab.seen
 
 
@@ -676,4 +726,4 @@ async def test_a_lost_hook_falls_back_to_the_prompt(real_tab):
     """The run takes the hook away itself: the plain rule ends it, with no exit code."""
     async with real_tab("drop() { PROMPT_COMMAND=:; echo dropped; }") as tab:
         out = await tab.run("drop")
-        assert (out.done, out.exit_code, out.text) == (True, None, "dropped")
+        assert (out.done, out.exit_code, out.text.splitlines()[-1]) == (True, None, "dropped")

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import os
 import re
-import signal
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.handlers.terminal_session import run_editor_open
@@ -48,20 +47,24 @@ _kirocrew_r=${STARSHIP_CMD_STATUS-${__bp_last_ret_value-}}
 fi
 case $- in *u*) _kirocrew_j=$(builtin set +u; builtin printf %%s "$!");; *) _kirocrew_j=$!;; esac
 if [[ "$_kirocrew_j" != "$_kirocrew_job" ]]; then
-if builtin kill -0 "$_kirocrew_j" || [[ -n "$(builtin jobs -rp)" ]]; then _kirocrew_b=';bg'; fi
+_kirocrew_b=$(builtin jobs -rp)
+_kirocrew_b=${_kirocrew_b##*$'\n'}
+case $'\n'"$_kirocrew_jobs"$'\n' in *$'\n'"$_kirocrew_b"$'\n'*) _kirocrew_b=;; esac
+_kirocrew_b=${_kirocrew_b:+;bg}
 fi
 builtin printf '\033]133;D;%%s;aid=%%s%%s\007' "$_kirocrew_r" "$_kirocrew_id" "$_kirocrew_b" >/dev/tty
 builtin return "$_kirocrew_s"
 }
 case $- in *u*) _kirocrew_job=$(builtin set +u; builtin printf %%s "$!");; *) _kirocrew_job=$!;; esac
-_kirocrew_id=
-if [[ -z "${BASH_XTRACEFD-}" ]] && _kirocrew_id=$(builtin command od -An -v -N16 -tx1 /dev/urandom)
-then _kirocrew_id=${_kirocrew_id//[!0-9a-f]/}; fi
-if [[ ${#_kirocrew_id} == 32 ]] &&
+_kirocrew_jobs=$(builtin jobs -rp)
+%(var)s='(exit "$?")'
+if [[ -z "${BASH_XTRACEFD-}" ]] &&
+_kirocrew_id=$(builtin command od -An -v -N16 -tx1 /dev/urandom) &&
+_kirocrew_id=${_kirocrew_id//[!0-9a-f]/} && [[ ${#_kirocrew_id} == 32 ]] &&
 builtin printf '\033]697;KiroCrewEnd;%(token)s;%%s\007' "$_kirocrew_id" >/dev/tty
 then %(var)s='case $-${BASH_XTRACEFD+F} in *T*|*x*F) (exit "$?") && builtin :;; *) _kirocrew_end "$?" && builtin :;; esac'
-else _kirocrew_id= %(var)s='(exit "$?")'; fi
-builtin export -n %(var)s _kirocrew_job _kirocrew_id
+fi
+builtin export -n %(var)s _kirocrew_job _kirocrew_jobs _kirocrew_id
 builtin export -fn _kirocrew_end
 if [[ "${PROMPT_COMMAND-}" == '%(line)s' && -z "${PROMPT_COMMAND[1]+x}" ]]; then
 builtin export -n PROMPT_COMMAND
@@ -133,23 +136,23 @@ def _take_end_marks(
         return data, []
     data, sess.end_mark_held = sess.end_mark_held + data, b""
     said_head = b"\x1b]697;KiroCrewEnd;" + sess.end_mark_token.encode("ascii") + b";"
+    ready_at = data.find(sess.ready_marker) if sess.ready_marker else -1
     for said in re.finditer(re.escape(said_head) + rb"([0-9a-f]{32})\x07", data):
         data = data.replace(said[0], b"")
-        if sess.shell_ready:
+        if sess.shell_ready or 0 <= ready_at < said.start():
             # The shell says it once, just before it is ready. A second word, or one that
             # comes later, is another's: no mark can be trusted, so none is.
             sess.end_mark_id, sess.run_end, sess.run_lines = "", None, 0
         else:
             sess.end_mark_id = said[1].decode("ascii")
-    if not sess.end_mark_id:
-        return _hold_back(sess, data, said_head), []
     out, marks = bytearray(), []
     at = 0
-    pattern = rb"\x1b\]133;D;(\d{0,3});aid=" + sess.end_mark_id.encode("ascii") + rb"(;bg)?\x07"
-    for mark in re.finditer(pattern, data):
+    # Taken out even when its id is no longer trusted; only a trusted one counts.
+    for mark in re.finditer(rb"\x1b\]133;D;(\d{0,3});aid=([0-9a-f]{32})(;bg)?\x07", data):
         out += data[at : mark.start()]
         at = mark.end()
-        marks.append((len(out), int(mark[1]) if mark[1] else None, mark[2] is not None))
+        if mark[2].decode("ascii") == sess.end_mark_id:
+            marks.append((len(out), int(mark[1]) if mark[1] else None, mark[3] is not None))
     return bytes(out + _hold_back(sess, data[at:], b"\x1b]133;D;", said_head)), marks
 
 
@@ -181,8 +184,9 @@ def _note_end_mark(sess: _TerminalSession, at: int, status: int | None, backgrou
     sess.run_took_line = False
     if sess.run_marks >= sess.run_lines:
         return
-    if sess.run_suspended and status in (None, 128 + signal.SIGTSTP):
-        # Ctrl-Z: the command is suspended, and no later mark is surely its own.
+    if sess.run_suspended:
+        # Ctrl-Z may have left the command suspended, whatever the line's status is
+        # (`x; echo` goes on to the echo), and no later mark is surely its own.
         sess.run_end, sess.run_lines = None, 0
         return
     sess.run_marks += 1
@@ -194,13 +198,15 @@ def run_marked_end(sess: _TerminalSession, *, quiet: bool) -> bool:
     """Whether the tab's own end marks say that the run is over.
 
     One mark for each line sent: every line is done. Fewer, as for a loop over several
-    lines: only once the line editor reads a new line after the last mark, has taken
-    none since, and the output is *quiet* (its paste marks say so, Bash 5.1+).
+    lines: only once the line editor reads a new line after the last mark and has taken
+    none since (its paste marks say so, Bash 5.1+). Either way once the output is
+    *quiet*: what goes through a reader (``x > >(tee log)``) comes after the mark. A job
+    left behind may never be quiet, and typing ends what is read, so neither waits.
     """
     if sess.run_end is None:
         return False
     if sess.run_marks >= sess.run_lines:
-        return True
+        return quiet or sess.run_background or sess.run_output_next is not None
     return quiet and sess.run_editor_reading and not sess.run_took_line
 
 
