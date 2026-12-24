@@ -131,6 +131,12 @@ globalThis.document = {
   head: { appendChild: (s) => {
     globalThis.inlineRuns.push({ type: s.type, nonce: s.nonce });
     globalThis.inlineTexts.push(s.textContent);
+    // A page policy without this module's hash: the browser reports and skips it.
+    if (globalThis.BLOCK_INLINE) {
+      const v = { target: s, disposition: 'enforce', effectiveDirective: 'script-src-elem', blockedURI: 'inline' };
+      setTimeout(() => (listeners.securitypolicyviolation || []).forEach((f) => f(v)), 0);
+      return;
+    }
     import('data:text/javascript,' + encodeURIComponent(s.textContent)).catch((e) => (listeners.error || []).forEach((f) => f({ error: e })));
   } },
   createElement: () => ({}),
@@ -185,12 +191,17 @@ _ACTIVATE_ONLY = (
 
 
 def _run(
-    config: dict[str, Any], answer_js: str, fetch_path: str = "", base: str = "/mnt"
+    config: dict[str, Any],
+    answer_js: str,
+    fetch_path: str = "",
+    base: str = "/mnt",
+    block_inline: bool = False,
 ) -> dict[str, Any]:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed")
     prelude = (
+        f"globalThis.BLOCK_INLINE = {json.dumps(block_inline)};\n"
         f"globalThis.CONFIG = {json.dumps(config)};\n"
         f"globalThis.RELAY_ANSWER = {answer_js};\n"
         f"globalThis.FETCH_PATH = {json.dumps(fetch_path)};\n"
@@ -250,6 +261,17 @@ def test_a_registering_module_loads_through_the_relay_when_its_import_is_refused
     # one the gateway computes.
     assert result["inlineTexts"] == [lp.inline_module_text(_REGISTERS)]
     assert script_hash(result["inlineTexts"][0]) == app_module_hash(_REGISTERS.encode("utf-8"))
+
+
+def test_a_module_the_page_policy_blocks_reports_failed_instead_of_waiting() -> None:
+    """A page loaded before the app changed lacks the module's hash. The frame says it
+    failed, so the dashboard shows its usual failure, and a reload fixes it."""
+    result = _run(_config(_REFUSED), _serving(_REGISTERS), block_inline=True)
+    failed = [m for m in result["posted"] if m["type"] == "failed"]
+    assert failed, result
+    assert "blocked by the page policy" in failed[0]["message"]
+    assert "ready" not in [m["type"] for m in result["posted"]]
+    assert result["activations"] == 0
 
 
 def test_a_module_that_only_exports_activate_still_fails_behind_the_proxy() -> None:

@@ -10,14 +10,20 @@ dashboard page's policy as well as carrying its own, and two inline scripts run 
   the dashboard and runs it inline: the bytes the UI route serves plus a fixed suffix
   (:func:`kiro_crew.apps.app_frame.inline_module_text`).
 
-The page's ``script-src`` allows both today only through ``'unsafe-inline'``. These
-functions compute the ``'sha256-…'`` source of each, so the policy can name them once
-``'unsafe-inline'`` is gone.
+The page's ``script-src`` has no ``'unsafe-inline'``, so it names both by hash. This
+module publishes the ``'sha256-…'`` sources of both, for every enabled app's frame
+entries, as the string the dashboard's ``script-src`` appends
+(:func:`frame_script_src_extra`).
 
-shortcut: computed, not yet published. A hash or nonce in a ``script-src`` makes browsers
-ignore ``'unsafe-inline'`` there, so adding these to today's policy would block every other
-inline script that policy still allows. The change that removes ``'unsafe-inline'`` from
-the dashboard's ``script-src`` publishes them, beside the policy that reads them.
+The scan runs wherever the frame origins are republished
+(:func:`kiro_crew.apps.frame_sources.refresh_frame_sources` calls it): on update, enable,
+disable and uninstall (an install leaves the app disabled), and on every hook-reconciler
+tick, so an entry edited in place (a dev-mode app) is picked up on the next tick. The
+reconciler's first scan runs when its task starts; until then nothing is published and a
+fallback frame does not run. An app's
+module is read through the UI route's own checks
+(:func:`kiro_crew.apps.routes_static.served_ui_bytes`), so the bytes hashed are the bytes
+the relay would fetch.
 
 A hash admits nothing new: each covers an app's own UI module that ``script-src 'self'``
 already lets the dashboard import by URL, plus a constant.
@@ -27,6 +33,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
+import threading
+
+logger = logging.getLogger(__name__)
 
 
 def script_hash(text: str) -> str:
@@ -62,9 +72,83 @@ def app_module_hash(data: bytes) -> str:
     return script_hash(app_frame.inline_module_text(served_text(data)))
 
 
+def _app_hashes(name: str) -> set[str]:
+    """The hashes of *name*'s frame entries that a frame would be served for."""
+    from kiro_crew.apps import app_frame  # noqa: PLC0415
+    from kiro_crew.apps.manager import _read_installed, get_app_manifest  # noqa: PLC0415
+    from kiro_crew.apps.routes import served_ui_bytes  # noqa: PLC0415
+
+    # A disabled app is skipped before anything reads its manifest, as the frame
+    # origin scan does; the resolver below makes the full check for the rest.
+    unchecked = _read_installed(name, check_consent=False)
+    if unchecked is None or not unchecked.enabled:
+        return set()
+    manifest = get_app_manifest(name)
+    if manifest is None:
+        return set()
+    found: set[str] = set()
+    for point in app_frame.registered_frame_points():
+        for contribution in getattr(manifest.contributes, point, None) or ():
+            point_id = getattr(contribution, "id", None)
+            if not isinstance(point_id, str):
+                continue
+            # The mint's own resolver: enabled, declared, granted.
+            entry = app_frame._point_entry(name, point, point_id)
+            if entry is None:
+                continue
+            data = served_ui_bytes(entry[2], entry[0])
+            if data is not None:
+                found.add(app_module_hash(data))
+    return found
+
+
+def _scan() -> list[str]:
+    from kiro_crew.apps.manager import _is_sidecar_entry, apps_dir  # noqa: PLC0415
+
+    hashes = set(bootstrap_hashes())
+    root = apps_dir()
+    if root.is_dir():
+        for entry in root.iterdir():
+            if _is_sidecar_entry(entry.name) or not entry.is_dir():
+                continue
+            try:
+                hashes |= _app_hashes(entry.name)
+            except Exception:  # noqa: BLE001 - one damaged app must not drop the others
+                logger.warning("App %s: frame script hash scan failed", entry.name, exc_info=True)
+    return sorted(hashes)
+
+
+#: Serializes scan and publication, so an older scan never publishes over a newer one.
+_lock = threading.Lock()
+_published = ""
+
+
+def frame_script_src_extra() -> str:
+    """The published hashes as a ``script-src`` suffix (each preceded by a space)."""
+    return _published
+
+
+def refresh_frame_script_hashes() -> str:
+    """Rescan and publish the hashes. Blocking disk I/O.
+
+    A scan that fails as a whole publishes none (fail closed: a fallback frame then fails
+    to run rather than the policy admitting a stale script) and logs it.
+    """
+    global _published
+    with _lock:
+        try:
+            _published = "".join(f" {h}" for h in _scan())
+        except Exception:  # noqa: BLE001 - fail closed
+            _published = ""
+            logger.warning("frame script hash scan failed", exc_info=True)
+        return _published
+
+
 __all__ = [
     "app_module_hash",
     "bootstrap_hashes",
+    "frame_script_src_extra",
+    "refresh_frame_script_hashes",
     "script_hash",
     "served_text",
 ]
