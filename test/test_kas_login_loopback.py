@@ -15,6 +15,7 @@ design; the rootdir conftest cancels its close task with the test's loop.
 from __future__ import annotations
 
 import asyncio
+import errno
 import socket
 import threading
 import urllib.parse
@@ -814,18 +815,37 @@ def test_a_sign_in_listener_keeps_a_stranger_off_ipv6_localhost(monkeypatch):
 
 @needs_ipv6
 def test_a_sign_in_skips_a_port_whose_ipv6_localhost_is_taken(monkeypatch):
-    stranger = _v6_listener(0)
-    taken = stranger.getsockname()[1]
+    """A candidate whose ``[::1]`` hold is refused is closed, and the next one is tried.
+
+    The refusal is made at the hold seam so the OS's choice of ports cannot decide the
+    outcome; the real ``[::1]`` reservation is checked by the listener-lifetime test.
+    """
+    held: list[int] = []
+
+    def hold(port: int) -> None:
+        held.append(port)
+        if len(held) == 1:
+            raise OSError(errno.EADDRINUSE, "address already in use")
+        return None
+
+    monkeypatch.setattr(portal.ssm, "hold_loopback_port", hold)
+    # Port 0: the OS picks each port at bind time, so no other listener can take it first.
+    monkeypatch.setattr(portal, "CALLBACK_PORTS", (0, 0))
+    sock, port = portal.bind_allowed_port()
     try:
-        monkeypatch.setattr(portal, "CALLBACK_PORTS", (taken, 0))
-        sock, port = portal.bind_allowed_port()
-        try:
-            assert port == 0
-            assert sock.getsockname()[1] != taken
-        finally:
-            sock.close()
+        assert port == 0
+        assert len(held) == 2
+        assert sock.getsockname()[1] == held[1]
+        assert not _port_is_closed(held[1])
+        # The skipped candidate's IPv4 socket was closed, so its port is free again.
+        if held[0] != held[1]:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                probe.bind(("127.0.0.1", held[0]))
+            finally:
+                probe.close()
     finally:
-        stranger.close()
+        sock.close()
 
 
 def test_a_host_without_ipv6_loopback_still_signs_in(monkeypatch):
