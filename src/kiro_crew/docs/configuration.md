@@ -1110,7 +1110,7 @@ inside its sandbox.
 | `skills.max_auto_skills` | Hard cap (backstop) on the number of live auto-generated skills. When exceeded, the least-valuable (by recency + frequency) are archived — never hard-deleted — down to the cap (≥1). | `100` |
 | `skills.stale_after_days` | An auto-skill with no recorded use for this many days is marked stale (≥1). Never-used skills younger than this window are exempt (grace floor). | `30` |
 | `skills.archive_after_days` | An auto-skill inactive for this many days is archived (recoverable, never deleted). Must be ≥ stale_after_days. | `90` |
-| `skills.pending_ttl_days` | Unapproved skill candidates older than this are auto-cleaned from the pending queue (≥1). | `30` |
+| `skills.pending_ttl_days` | Unapproved skill candidates older than this are auto-cleaned from the pending queue (≥1). While a config load is marked unread (a `config.json` or `config.local.json` that does not read or parse), no candidate is removed by age | `30` |
 | `skills.generate_scripts` | When true, deterministic procedures may generate a validated Python helper script alongside the SKILL.md. Script-bearing skills always require approval. | `true` |
 
 ### Hooks
