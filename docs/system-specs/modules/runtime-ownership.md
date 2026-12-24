@@ -1539,7 +1539,7 @@ A server gatewayd keeps one copy per chat runs, once the chat has called it, as 
 | Trigger | Path |
 |---|---|
 | the gateway revokes the session's grant (`http_session.revoke_http_session`) | `http_front_stop.apply_revoke` -> `_drop` -> `http_per_chat.release` |
-| the session's engine is gone or its pid recycled (every 30 s and on a full grant table) | `http_front_stop.sweep_gone` -> `_drop` -> `http_per_chat.release` |
+| the session's engine is gone or its pid recycled (every 30 s) | `http_front_stop.sweep_gone` -> `_drop` -> `http_per_chat.release` |
 
 `release` ends the copy only when no live grant holds its key (a chat and the sub-agents on its process share one copy), and `PerChatCopy.close` closes its daemon connection; `connection._teardown_connection` then hands the backend to the pool's tracked reap (`pool.spawn_shutdown`), the path every connection-private backend takes. A gatewayd restart ends every copy with the daemon (`pool.shutdown_all`, and the next daemon's reap of the backend record for one that died without it): the person loses that copy's state, a browser server's open page included, and the chat's next call after the re-grant starts a fresh copy. `test_http_per_chat_grant.py` pins the release on revoke, on the sweep, and the copy kept while a sub-agent's grant still holds it.
 

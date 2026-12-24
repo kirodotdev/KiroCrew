@@ -11,8 +11,10 @@ A pid whose start id differs from the recorded one is a gone runtime too (reused
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -22,9 +24,10 @@ from pid_lifecycle_helpers import reaped_pid
 from kiro_crew import platform_compat
 from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway import backend_caller_scope as caller_scope
-from kiro_crew.mcp_gateway import folder_scope
+from kiro_crew.mcp_gateway import folder_scope, folder_scope_fabric
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway.daemon import control
+from kiro_crew.testing.wait import finished
 
 ME = os.getpid()
 START = platform_compat.get_process_start_id(ME)
@@ -257,3 +260,39 @@ async def test_a_trusted_claim_keys_its_folder_to_the_claiming_runtime(tmp_path:
     await control._apply_claim(frame, folder_trusted=True)
     assert folder_scope._FOLDERS["dashboard:chat-z"] == str(tmp_path)
     assert folder_scope_fabric._RUNTIMES["dashboard:chat-z"] == (4321, "st")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_on_the_daemons_loop_a_full_table_is_probed_on_a_worker_thread(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """The loop answers every session's calls, so no write to a table probes processes
+    there. The gone entries go when the thread is back, each engine probed once."""
+    from kiro_crew.mcp_gateway import live_bound
+    from kiro_crew.mcp_gateway.daemon import identity
+
+    gone = 2**22 + 77
+    probed: list[tuple[int, bool]] = []
+
+    def exists(pid: int) -> bool:
+        probed.append((pid, threading.current_thread() is threading.main_thread()))
+        return pid != gone
+
+    monkeypatch.setattr(live_bound.platform_compat, "pid_exists", exists)
+    monkeypatch.setattr(folder_scope, "_MAX_SESSIONS", 3)
+    monkeypatch.setattr(identity, "_MAX_TOKEN_BINDINGS", 3)
+    for n, pid in enumerate([gone, gone, ME, ME, ME]):
+        folder_scope.record_session_folder(f"k{n}", str(tmp_path / f"k{n}"), pid=pid)
+        gw._bind_token(f"tok-{n}", CallerContext(session_key=f"k{n}"), pid)
+        gw._bind_agents(f"tok-{n}", frozenset({"kirocrew"}), pid)
+    # Claimed again by a live engine while the thread probes: kept.
+    folder_scope.record_session_folder("k0", str(tmp_path / "k0"), pid=ME)
+    await finished(asyncio.gather(*live_bound._PASSES), "the passes")
+    assert not [pid for pid, on_loop in probed if on_loop]
+    assert "k0" in folder_scope._FOLDERS and "k1" not in folder_scope._FOLDERS
+    assert list(folder_scope._FOLDERS) == list(folder_scope_fabric._RUNTIMES)
+    assert folder_scope._EVICTED[0] == 1
+    assert "tok-0" not in gw._TOKEN_BINDINGS and "tok-4" in gw._TOKEN_BINDINGS
+    assert "tok-0" not in gw._AGENT_BINDINGS and "tok-4" in gw._AGENT_BINDINGS
+    assert [pid for pid, _ in probed].count(gone) <= 3, "once per table's pass"

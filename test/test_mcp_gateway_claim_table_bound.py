@@ -59,8 +59,8 @@ def test_fifty_reclaims_at_1000_live_probe_each_table_once(probes: list[int]) ->
     for i in range(50):
         _reclaim(f"tok{i:06d}")
 
-    # One pass per table, not 50 x 1,000 per table.
-    assert len(probes) == 2 * 1000
+    # One pass per table, not 50, and the one runtime all 1,000 share is probed once in it.
+    assert len(probes) == 2
     assert len(claim_mod._SENT_CLAIMS) == len(claim_mod._BOUND_AGENTS) == 1000
 
 

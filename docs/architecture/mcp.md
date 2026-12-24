@@ -3145,7 +3145,7 @@ only from the peer the kernel names as its owner (`facade._OWNER_PID`), and
 answers `401` with no body for a missing, unknown or revoked token, a `Host` that
 is not its own loopback address, or any `Origin`. A grant ends with
 `http_revoke`, or when its runtime pid is gone or carries another start token;
-gatewayd sweeps for such grants every 30 s (`http_front_stop.sweep_gone_off_loop`, one
+gatewayd sweeps for such grants every 30 s (`http_front_stop.sweep_gone`, one
 probe per engine process, on a worker thread), since a
 virtual session's in-process socket never fails a write, and closes their sessions.
 One grant keeps at most the larger of 32 and twice its servers open MCP sessions,
@@ -3189,8 +3189,8 @@ its list is not granted again, and a re-grant whose session ended while it was o
 wire is revoked again, owed the same way. So a stub token's revoke ends every grant of
 it whatever order it and a re-grant reach gatewayd in, on every daemon
 (`test_mcp_http_revoke_owed.py`). A full table (65536 grants) makes room by dropping
-grants whose runtime is gone first, then the oldest grant whose MCP sessions were
-opened and have all closed; a grant not opened yet or with an open session is never
+the oldest grant whose MCP sessions were opened and have all closed (one whose runtime is
+gone is the sweep's); a grant not opened yet or with an open session is never
 dropped, so with every grant live the new grant is refused and that session keeps
 its stubs (`http_front_stop._make_room`). A restarted gatewayd has no grant,
 while each KAS session keeps the URL and token it was given, so the gateway keeps

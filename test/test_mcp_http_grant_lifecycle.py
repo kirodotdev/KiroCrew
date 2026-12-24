@@ -4,7 +4,7 @@ Final review I1: nothing sent ``http_revoke``, so every session start (each chat
 cron, sub-agent, every resume) left a grant behind, and at 512 the oldest went
 whether or not a session still used it: the first long-lived chat lost
 ``kirocrew-core`` for good. A session's end now revokes its grants by stub token,
-and making room drops grants of gone processes, then unused ones, before any other.
+and making room drops only unused ones.
 """
 
 from __future__ import annotations
@@ -79,19 +79,28 @@ def test_a_full_table_makes_room_from_a_closed_session_grant(monkeypatch):
     assert late in hf._GRANTS
 
 
-def test_a_full_table_drops_grants_of_a_gone_process_first(monkeypatch):
+@pytest.mark.asyncio
+async def test_a_full_table_probes_no_process_and_the_sweep_frees_the_gone_ones(monkeypatch):
     monkeypatch.setattr(hf, "_MAX_GRANTS", 64)
     gone = 2**22 + 4321
-    monkeypatch.setattr(
-        "kiro_crew.platform_compat.pid_exists", lambda pid: pid != gone, raising=True
-    )
     keep = _grant("dashboard:main-chat", "stub-main")
     dead = [_grant(f"cron:{i}", f"stub-dead-{i}", pid=gone) for i in range(3)]
-    for i in range(hf._MAX_GRANTS - 3):
+    for i in range(hf._MAX_GRANTS - 4):
         _grant(f"subagent:{i}", f"stub-{i}")
-    _grant("subagent:last", "stub-last")
-    assert keep in hf._GRANTS
-    assert not any(d in hf._GRANTS for d in dead)
+    on_loop: list[int] = []
+
+    def exists(pid: int) -> bool:
+        if threading.current_thread() is threading.main_thread():
+            on_loop.append(pid)
+        return pid != gone
+
+    monkeypatch.setattr("kiro_crew.platform_compat.pid_exists", exists)
+    late = grant_frame(secrets.token_hex(32), "stub-late", "subagent:late")
+    assert hf.apply_grant(late, ME, ME) == {"type": "http-refused", "reason": "full"}
+    assert await hf.sweep_gone() == 3
+    assert hf.apply_grant(late, ME, ME)["type"] == "http-granted"
+    assert keep in hf._GRANTS and not any(d in hf._GRANTS for d in dead)
+    assert on_loop == []
 
 
 def test_revoking_a_stub_token_ends_its_grants_and_closes_their_sessions():
@@ -152,7 +161,8 @@ async def test_a_session_s_end_sends_the_revoke_for_its_stub_token(monkeypatch):
     assert len(sent) == 1
 
 
-def test_the_sweep_ends_the_sessions_of_a_kas_that_exited(monkeypatch):
+@pytest.mark.asyncio
+async def test_the_sweep_ends_the_sessions_of_a_kas_that_exited(monkeypatch):
     """I2 (final review): a KAS that died without closing its MCP sessions left each
     virtual session, and the pooled backend it holds, attached for gatewayd's life."""
     gone = 2**22 + 999
@@ -161,7 +171,7 @@ def test_the_sweep_ends_the_sessions_of_a_kas_that_exited(monkeypatch):
     live = _grant("dashboard:b", "stub-b")
     session = _OpenSession()
     hf._GRANTS[dead].sessions["s"] = session  # type: ignore[assignment]
-    assert hf.sweep_gone() == 1
+    assert await hf.sweep_gone() == 1
     assert session.closed and dead not in hf._GRANTS and live in hf._GRANTS
 
 
@@ -201,7 +211,7 @@ async def test_the_periodic_sweep_probes_each_engine_once_and_off_the_loop(monke
 
 @pytest.mark.asyncio
 async def test_a_grant_given_to_a_new_engine_during_the_probe_is_kept(monkeypatch):
-    from kiro_crew.mcp_gateway import http_front_stop, live_bound
+    from kiro_crew.mcp_gateway import live_bound
 
     gone = 2**22 + 999
     digest = _grant("dashboard:a", "stub-a", pid=gone)
@@ -211,7 +221,7 @@ async def test_a_grant_given_to_a_new_engine_during_the_probe_is_kept(monkeypatc
         return set(runtimes)
 
     monkeypatch.setattr(live_bound, "gone_among", probe)
-    assert await http_front_stop.sweep_gone_off_loop() == 0
+    assert await hf.sweep_gone() == 0
     assert digest in hf._GRANTS
 
 

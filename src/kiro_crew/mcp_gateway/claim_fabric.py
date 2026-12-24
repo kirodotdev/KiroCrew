@@ -33,10 +33,14 @@ def _drop_dead_over_cap(
     if len(table) <= _NEXT_PASS.get(name, 0):
         return []
     dropped: list[str] = []
+    alive: dict[int, bool] = {}  # a shared engine is asked for once, not per session
     for token, kept in list(table.items()):
         if len(table) <= claim.MAX_SESSION_BINDINGS:
             break
-        if not platform_compat.pid_exists(pid_of(kept)):
+        pid = pid_of(kept)
+        if pid not in alive:
+            alive[pid] = platform_compat.pid_exists(pid)
+        if not alive[pid]:
             table.pop(token, None)
             dropped.append(token)
     if len(table) <= claim.MAX_SESSION_BINDINGS:  # the overflow ended: no mark, no line

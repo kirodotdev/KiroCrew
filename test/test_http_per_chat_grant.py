@@ -350,13 +350,14 @@ def test_the_copy_ends_with_the_last_grant_that_holds_it(front) -> None:
     assert "c-browser" not in http_per_chat._COPIES and "c-browser" not in http_per_chat._HOLDERS
 
 
-def test_the_copy_ends_when_the_sweep_finds_its_engine_gone(
+@pytest.mark.asyncio
+async def test_the_copy_ends_when_the_sweep_finds_its_engine_gone(
     front, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     http_front.apply_grant(_frame({"browser": ["--poolable"]}), ME, ME, _prepared())
     copy, virtual = _started_copy(next(iter(http_front._GRANTS.values())))
     monkeypatch.setattr("kiro_crew.mcp_gateway.live_bound.runtime_gone", lambda pid, start: True)
-    assert http_front.sweep_gone() == 1
+    assert await http_front.sweep_gone() == 1
     assert virtual.closed and copy.closed
 
 

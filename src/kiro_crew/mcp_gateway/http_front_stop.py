@@ -63,17 +63,15 @@ def _runtime_gone(grant: _Grant) -> bool:
 
 
 def _make_room() -> bool:
-    """Free one place under :data:`_MAX_GRANTS`; ``False`` when every grant is live.
+    """Free one place under :data:`_MAX_GRANTS`; ``False`` when every grant is in use.
 
-    First every grant whose process is gone, then the oldest grant whose MCP
-    sessions were opened and have all closed. A grant not opened yet, or with an
-    open session, belongs to a live session and is never dropped.
+    The oldest grant whose MCP sessions were opened and have all closed goes. A grant not
+    opened yet, or with an open session, belongs to a live session and is never dropped.
+    One whose process is gone is the sweep's (:func:`sweep_gone`): asking for each grant's
+    process here would hold the daemon's loop.
     """
     from kiro_crew.mcp_gateway import http_front as front
 
-    front.sweep_gone()
-    if len(front._GRANTS) < front._MAX_GRANTS:
-        return True
     for digest, grant in list(front._GRANTS.items()):
         if grant.opened and not grant.sessions and not grant.opening:
             front._drop(digest, "idle, room needed")
@@ -82,16 +80,14 @@ def _make_room() -> bool:
     return len(front._GRANTS) < front._MAX_GRANTS
 
 
-def _runtimes() -> dict[str, tuple[int, Optional[str]]]:
+def _runtimes() -> dict[str, live_bound.Runtime]:
     """Each grant's KAS process, as (pid, start id), by the grant's digest."""
     from kiro_crew.mcp_gateway import http_front as front
 
     return {digest: (g.pid, g.pid_start_id) for digest, g in front._GRANTS.items()}
 
 
-def _drop_gone(
-    seen: dict[str, tuple[int, Optional[str]]], gone: set[tuple[int, Optional[str]]]
-) -> int:
+def _drop_gone(seen: dict[str, live_bound.Runtime], gone: set[live_bound.Runtime]) -> int:
     """Drop the grants of *seen* whose process is in *gone*. Returns how many.
 
     A grant given again since *seen* was taken, to another process, is kept.
@@ -107,19 +103,14 @@ def _drop_gone(
     return dropped
 
 
-def sweep_gone() -> int:
+async def sweep_gone() -> int:
     """Drop every grant whose KAS process is gone, closing its sessions. Returns how many.
 
     A virtual session is an in-process socket pair, which a write never fails on,
     so nothing else notices a KAS that died without closing its sessions: each one
-    would keep its pooled backend attached for the daemon's life.
+    would keep its pooled backend attached for the daemon's life. Each process is
+    probed once, on a worker thread.
     """
-    seen = _runtimes()
-    return _drop_gone(seen, live_bound.gone_among(seen.values()))
-
-
-async def sweep_gone_off_loop() -> int:
-    """:func:`sweep_gone` with the process probes on a worker thread."""
     seen = _runtimes()
     if not seen:
         return 0
@@ -135,7 +126,7 @@ async def _sweep_loop() -> None:
             from kiro_crew.mcp_gateway import gatewayd as facade
 
             facade.flush_front_refusals()
-            dropped = await sweep_gone_off_loop()
+            dropped = await front.sweep_gone()
         except Exception:  # noqa: BLE001 - one failed pass leaves the next to run
             logger.debug("http MCP grant sweep failed", exc_info=True)
             continue

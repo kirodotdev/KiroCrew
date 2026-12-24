@@ -19,7 +19,7 @@ from kiro_crew.mcp_gateway import folder_scope, live_bound
 
 #: session key -> (the claiming runtime's pid, that pid's start id), in ``_FOLDERS``' order.
 #: With no pid (0) an entry counts as gone, so past the bound the write that made it may
-#: drop it at once; the claim and the grant always pass theirs.
+#: drop it; the claim and the grant always pass theirs.
 _RUNTIMES: "OrderedDict[str, tuple[int, Optional[str]]]" = OrderedDict()
 
 
@@ -37,14 +37,26 @@ def record(
     folders[session_key] = os.path.normpath(clean)
     _RUNTIMES.pop(session_key, None)
     _RUNTIMES[session_key] = (pid, pid_start_id)
-    dropped = live_bound.drop_gone_over(
-        _RUNTIMES, folder_scope._MAX_SESSIONS, lambda v: v, "folder scope"
+    _forget_dropped(
+        live_bound.drop_gone_over(
+            _RUNTIMES,
+            folder_scope._MAX_SESSIONS,
+            lambda v: v,
+            "folder scope",
+            guard=folder_scope._LOCK,
+            dropped_later=_forget_dropped,
+        )
     )
+    return True
+
+
+def _forget_dropped(dropped: int) -> None:
+    """Forget the folders of the *dropped* runtimes and count them; under ``_LOCK``."""
+    folders = folder_scope._FOLDERS
     if dropped:
         for key in [key for key in folders if key not in _RUNTIMES]:
             del folders[key]
     folder_scope._EVICTED[0] += dropped
-    return True
 
 
 def forget_ended(session_keys: Iterable[str]) -> None:
