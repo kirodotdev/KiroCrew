@@ -309,7 +309,7 @@ def test_a_plugin_or_custom_tool_refuses_a_side_session(tmp_path):
     work.mkdir()
     env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
     assert opencode_mod.opencode_side_shadow_issue(env, str(work)) == ""
-    issue = opencode_mod.opencode_side_shadow_issue(env, str(work), config_plugins=("some-plugin",))
+    issue = opencode_mod.opencode_side_shadow_issue(env, str(work), has_config_plugins=True)
     assert "plugin(s) in the resolved config" in issue
     assert "some-plugin" not in issue
     tool_dir = home / ".config" / "opencode" / "tool"

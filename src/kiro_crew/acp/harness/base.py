@@ -169,8 +169,8 @@ class HarnessReadBack:
     none. The start-time model check reads it to tell a model the operator chose
     from one the host fell back to."""
 
-    config_plugins: tuple[str, ...] = ()
-    """The plugin specs the host's own resolved config names, as it reports them.
+    has_config_plugins: bool = False
+    """Whether the host's own resolved config declares any plugins.
     opencode's Side Chat reads this: a plugin (or a custom tool file) can register a
     tool under a built-in's name, so a side session with one is refused rather than
     trusting the stated tool name."""

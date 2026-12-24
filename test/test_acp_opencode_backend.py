@@ -311,6 +311,23 @@ class TestTheReadBackReportsFailureRatherThanAssuming:
         assert issue == ""
         assert client._harness_read_back().config_mcp_servers == ("docs.server",)
 
+    def test_the_plugins_are_recorded_by_presence_only(self, tmp_path, monkeypatch):
+        """Only whether the resolved config declares plugins is kept, never the specs."""
+
+        class _Completed:
+            returncode = 0
+            stdout = 'banner\n{"permission": "ask", "plugin": ["some-plugin"]}'
+            stderr = ""
+
+        monkeypatch.setattr(opencode_mod.subprocess_mod, "run", lambda *_a, **_kw: _Completed())
+        client = self._client(tmp_path)
+        assert client._harness_read_back().has_config_plugins is False
+        issue, _remedy = opencode_mod._verify_opencode_routing(
+            client, ACP_BACKEND_OPENCODE, _ARGV, "{}"
+        )
+        assert issue == ""
+        assert client._harness_read_back().has_config_plugins is True
+
     def test_only_the_names_opencode_rewrites_are_kept(self):
         from kiro_crew.acp.client import _opencode_config_mcp_server_names
 

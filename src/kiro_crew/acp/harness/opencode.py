@@ -792,10 +792,8 @@ def _verify_opencode_routing(
     configured_model = resolved.get("model")
     read_back.config_model = configured_model.strip() if isinstance(configured_model, str) else ""
     plugins = resolved.get("plugin")
-    read_back.config_plugins = (
-        tuple(str(plugin) for plugin in plugins if isinstance(plugin, str))
-        if isinstance(plugins, list)
-        else ()
+    read_back.has_config_plugins = isinstance(plugins, list) and any(
+        isinstance(plugin, str) for plugin in plugins
     )
     seeded_denies = _opencode_seeded_deny_rules(config_content, setting_key)
     # Which of Crew's deny rules the harness's own resolution keeps in force. A rule
@@ -1169,9 +1167,7 @@ def _opencode_config_plugins(env: Any, work_dir: str) -> list[str]:
     return found
 
 
-def opencode_side_shadow_issue(
-    env: Any, work_dir: str, *, config_plugins: Collection[str] = ()
-) -> str:
+def opencode_side_shadow_issue(env: Any, work_dir: str, *, has_config_plugins: bool = False) -> str:
     """Why an opencode Side Chat session may not trust its stated tool names, or ``""``.
 
     opencode's built-in names (``read``, ``grep``, ``glob``) prove a call only while
@@ -1187,7 +1183,7 @@ def opencode_side_shadow_issue(
     refuse too. Blocking: reads directories and config files only.
     """
     found: list[str] = []
-    if config_plugins:
+    if has_config_plugins:
         found.append("plugin(s) in the resolved config")
     found.extend(_opencode_config_plugins(env, work_dir))
     try:
@@ -1410,7 +1406,7 @@ class OpencodeLaunch(ProcessAdapter):
                 opencode_side_shadow_issue,
                 shadow_env,
                 session._spawn_work_dir,
-                config_plugins=session._harness_read_back().config_plugins,
+                has_config_plugins=session._harness_read_back().has_config_plugins,
             )
             if shadow_issue:
                 raise AcpSideConfinementRefused(
