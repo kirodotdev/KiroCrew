@@ -1156,13 +1156,20 @@ def _save_skipped(state: Any, asked: tuple[HeldMode, ...]) -> None:
     try:
         writer = getattr(state, _WRITER_ATTR, None)
         if isinstance(writer, _Writer) and not record_acknowledged(state):
+            want = {entry.key: entry for entry in asked}
+            with writer.commit:
+                # What is on disk stays only when it holds, for each skipped chat, no entry
+                # or the one asked for it (its old mode is neither): a write that landed
+                # since then is such a record. ``written`` never names less than the disk.
+                if any(e != want[e.key] for e in writer.written if e.key in want):
+                    if kept_grants.remove_record(kept_grants.CHATS_RECORD):
+                        writer.written = frozenset()
+                if not writer.written.isdisjoint(asked):
+                    return  # the entries are on disk after all
             names = ", ".join(entry.key for entry in asked[:20])
             logger.warning(
                 "Could not save the Normal entry of %d skipped chat(s): %s", len(asked), names
             )
-            with writer.commit:
-                if kept_grants.remove_record(kept_grants.CHATS_RECORD):
-                    writer.written = frozenset()
     except Exception:
         logger.warning("Could not save the Normal entries of the skipped chats", exc_info=True)
 

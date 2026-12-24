@@ -1045,8 +1045,9 @@ def _prefetch_recent_session(
     """
     from kiro_crew.history_metadata_line import METADATA_LINE_CORRUPT
 
-    meta, readable = conv_log.get_metadata_status(key)
-    if not readable and conv_log.metadata_line_state(key) == METADATA_LINE_CORRUPT:
+    # One read gives both: a second one could see another file than the first did.
+    meta, line = conv_log._read_metadata_state(key)
+    if line == METADATA_LINE_CORRUPT:
         raise OSError("its first line cannot be read")
     if not meta:
         # No metadata line at all. ``list_sessions()`` is a SNAPSHOT taken one

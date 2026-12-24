@@ -241,35 +241,50 @@ async def test_chats_skipped_past_the_count_are_named_in_one_warning(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("driver", ["async", "sync"])
-async def test_a_first_line_damaged_between_two_reads_is_not_left_out_in_silence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, driver: str
+@pytest.mark.parametrize("swap", ["healthy-to-damaged", "damaged-to-healthy"])
+async def test_a_file_swapped_between_two_reads_of_its_first_line_gives_one_answer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    swap: str,
+    driver: str,
 ) -> None:
-    """A sync tool swaps the file for a damaged copy right after the driver's read of its
-    first line said readable. No later read of that line may then answer "nothing to build"."""
+    """A sync tool swaps the file for a damaged copy, or a damaged file for a healthy one,
+    right after the prefetch's read of its first line. That one read decides: no later read
+    of the line may answer "nothing to build" and leave the chat out in silence."""
     state = _make_state(tmp_path, monkeypatch)
     path = _write(tmp_path, BAD, text=ROW_TEXT)
+    good = path.read_bytes()
+    if swap == "damaged-to-healthy":
+        _bad_first_line(path, monkeypatch)
     log = state.conversation_log
-    real = log.get_metadata_status
-    # The async driver judges every chat once before its loop; the swap follows the loop's read.
-    reads_left = [2 if driver == "async" else 1]
+    real = log._read_metadata_state  # every read of a first line goes through this
+    prefetch = cp._prefetch_recent_session
+    reading: list[str] = []  # the chat whose prefetch runs; "swapped" once the swap is done
 
-    def status(key: str) -> tuple[dict, bool]:
+    def read(conv_log: ConversationLog, key: str, *args: object, **kwargs: object):
+        reading[:] = [key] if "swapped" not in reading else reading
+        return prefetch(conv_log, key, *args, **kwargs)
+
+    def status(key: str) -> tuple[dict, str]:
         answer = real(key)
-        if key == BAD_KEY:
-            reads_left[0] -= 1
-            if reads_left[0] == 0:
-                _bad_first_line(path, monkeypatch)
+        if reading == [BAD_KEY] and key == BAD_KEY:
+            reading.append("swapped")
+            path.write_bytes(good) if swap == "damaged-to-healthy" else _bad_first_line(path, None)
         return answer
 
-    monkeypatch.setattr(log, "get_metadata_status", status)
+    monkeypatch.setattr(cp, "_prefetch_recent_session", read)
+    monkeypatch.setattr(log, "_read_metadata_state", status)
     with caplog.at_level(logging.WARNING, logger=LOGGER):
         restored = await _restore(state, driver)
 
-    assert reads_left[0] <= 0 and real(BAD_KEY) == ({}, False), "the swap did not happen"
-    # The sync driver reads every row next, meets the damaged line and skips the chat by
-    # name; the async one builds a row from the tail, with the line as it was read.
+    assert "swapped" in reading, "the swap did not happen"
+    # Damaged at that read: skipped by name. Healthy at it: the sync driver reads every row
+    # next, meets the damaged line and skips the chat by name; the async one builds a row
+    # from the tail, with the line as it was read.
     skipped = BAD in getattr(state, chat_trust_restart._SKIPPED_ATTR, ())
-    assert skipped is (driver == "sync") and (BAD in state._slots) is not skipped
+    assert skipped is (swap == "damaged-to-healthy" or driver == "sync")
+    assert (BAD in state._slots) is not skipped
     assert (restored, len(_skip_records(caplog))) == (len(GOOD) + (not skipped), int(skipped))
 
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -76,6 +77,22 @@ async def _started_holding(base: Path, mode: str) -> Path:
     slot._mode_own_pick = mode == "normal-own-pick"
     if mode == "approve_for_me":
         approve_for_me_keys(state).add(effective_session_key(slot))
+    await _stop(state)
+    return next(p for p in (base / "sessions").glob("*.jsonl") if KEY in p.name)
+
+
+OTHER = "chat-1-other"
+
+
+async def _started_beside_a_trust_chat(base: Path, mode: str) -> Path:
+    """As :func:`_started_holding`, with a second open chat that holds Trust."""
+    log = _make_state(base / "sessions").conversation_log
+    log.append(_history_key_for(OTHER), "user", "x")
+    (base / "open_slots.json").write_text(json.dumps({"keys": [KEY, OTHER], "ts": 0.0}))
+    state = await _start(base)
+    state.get_slot(KEY)._trust = mode == "trust"
+    state.get_slot(KEY)._mode_own_pick = mode == "normal-own-pick"
+    state.get_slot(OTHER)._trust = True
     await _stop(state)
     return next(p for p in (base / "sessions").glob("*.jsonl") if KEY in p.name)
 
@@ -395,6 +412,148 @@ async def test_disk_refuses_then_crash_before_move_then_move(
     assert named == [(1, KEY)] and (slot._trust, slot._mode_own_pick) == (True, False)
 
 
+def _pick(state, save: bool, **change: bool) -> None:
+    """A pick on the OTHER chat, as ``apply_approval_mode`` makes it; *save*: it widens."""
+    other = state.get_slot(OTHER)
+    chat_trust_restart.note_mode_pick(state, other)
+    saved = chat_trust_restart.propose(state, [other], "trust", owner_set=True) if save else None
+    for name, value in change.items():
+        setattr(other, name, value)
+    if saved is not None:
+        saved()
+
+
+# What lands between the failed save and its cleanup, and the chat after a crash right there,
+# a repair and an owed one-time move: Normal and marked while its entry is on disk.
+KEPT, LOST = (False, True), (True, False)
+GAP = {
+    "nothing": (lambda state: None, KEPT),
+    "a-pick-that-moves-no-mode": (lambda state: _pick(state, False, _mode_own_pick=True), KEPT),
+    "a-widening-pick-as-the-move-makes-it": (lambda s: _pick(s, True, _trust_owner_set=True), KEPT),
+    # Main's own rule removes the whole record at once (see the parity test below).
+    "trust-turned-off": (lambda state: _pick(state, False, _trust=False), LOST),
+}
+
+
+@pytest.mark.parametrize("damage", [*DAMAGE, "twin"])
+@pytest.mark.parametrize("lands", list(GAP))
+async def test_a_record_written_after_a_failed_save_stays_as_main_keeps_its_twins(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch, lands: str, damage: str
+) -> None:
+    """The save of a skipped chat's entry fails, a write from another path then commits, and
+    something lands before the cleanup takes its lock. The cleanup leaves that record alone,
+    whatever landed. ``twin``: a healthy chat with its own Normal and no failed save, through
+    the same events; it passes on main, and the skipped chat ends as it does."""
+    (event, after), gap = GAP[lands], [True]
+    twin = damage == "twin"
+    path = await _started_beside_a_trust_chat(data_home, "normal-own-pick" if twin else "trust")
+    good = path.read_bytes()
+
+    save = chat_trust_restart.record_acknowledged
+
+    def failed_then_a_write_lands(state) -> bool:
+        if not gap:
+            return save(state)  # a pick's own save, later
+        gap.clear()
+        assert chat_trust_restart.record(state)  # the timer's write, after the failed save
+        event(state)
+        return False  # the save itself failed and wrote nothing
+
+    if twin:
+        failed_then_a_write_lands(await _start(data_home))
+    else:
+        path.write_bytes(good.replace(*DAMAGE[damage], 1))
+        with monkeypatch.context() as patch:
+            patch.setattr(chat_trust_restart, "record_acknowledged", failed_then_a_write_lands)
+            assert (await _start(data_home)).get_slot(KEY) is None
+    # The process dies here: no later write.
+    on_disk = {(e["key"], e["mode"], e["own_pick"]) for e in _entries(data_home)}
+    assert ((KEY, "normal", True) in on_disk) is (after == KEPT)
+    path.write_bytes(good)
+    assert yolo_migration.mark("test")
+
+    slot = (await _start(data_home)).get_slot(KEY)
+
+    assert (slot._trust, slot._mode_own_pick) == after
+
+
+# What is on disk when the save fails, and what the cleanup then leaves for the skipped chat.
+SAVE_FAILS = {
+    "after-a-flush-in-the-boot-window": None,  # that record holds the old Trust: removed
+    "with-no-signing-key": None,  # the write path removed the record and told nobody
+    "as-the-sync-fails-after-the-rename": None,  # the record is gone, ``written`` not cleared yet
+    "and-the-unlink-is-refused-too": "trust",  # a stated limit: the last record stays
+}
+
+
+@pytest.mark.parametrize("case", list(SAVE_FAILS))
+async def test_a_failed_save_leaves_no_record_that_holds_the_skipped_chats_old_mode(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, case: str
+) -> None:
+    path = await _started_beside_a_trust_chat(data_home, "trust")
+    path.write_bytes(path.read_bytes().replace(*DAMAGE["row"], 1))
+    save, entries = chat_trust_restart.record_acknowledged, chat_trust_restart._skipped_entries
+
+    def flush_lands_first(state, held):
+        # Before the skipped chats' entries replace their old ones, a flush finds another
+        # chat's entry changed and writes: a record of this start that holds the old Trust.
+        state.get_slot(OTHER)._trust_owner_set = True
+        assert chat_trust_restart.record(state)
+        assert (KEY, "trust") in {(e["key"], e["mode"]) for e in _entries(data_home)}
+        return entries(state, held)
+
+    def fails(state) -> bool:
+        if case == "with-no-signing-key":
+            with monkeypatch.context() as no_key:
+                no_key.setattr(kept_grants, "_mac_key", lambda: None)
+                return save(state)
+        if case == "as-the-sync-fails-after-the-rename":
+            assert chat_trust_restart.record(state)
+            _record(data_home).unlink()
+        return False
+
+    with monkeypatch.context() as patch, caplog.at_level(logging.WARNING):
+        patch.setattr(chat_trust_restart, "record_acknowledged", fails)
+        if case == "after-a-flush-in-the-boot-window":
+            patch.setattr(chat_trust_restart, "_skipped_entries", flush_lands_first)
+        if case == "and-the-unlink-is-refused-too":
+            patch.setattr(kept_grants, "remove_record", lambda name: False)
+        assert (await _start(data_home)).get_slot(KEY) is None
+
+    assert [e["mode"] for e in _entries(data_home) if e["key"] == KEY] == [
+        mode for mode in [SAVE_FAILS[case]] if mode
+    ]
+    named = [r.args for r in caplog.records if "Could not save the Normal entry" in r.getMessage()]
+    assert named == ([] if case == "as-the-sync-fails-after-the-rename" else [(1, KEY)])
+
+
+@pytest.mark.parametrize("chat", ["twin", "skipped"])
+async def test_an_entry_this_release_cannot_read_stays_on_disk_as_it_does_on_main(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch, chat: str
+) -> None:
+    """The one entry the disk can hold that the writer does not know of: a mode of a later
+    release. No start of this release gives it back. A healthy ``twin`` leaves the record as
+    it is (this case passes on main), and so does a skipped chat whose save fails."""
+    path = await _started_beside_a_trust_chat(data_home, "trust")
+    body = json.loads(_record(data_home).read_text())["body"]
+    next(e for e in body["chats"] if e["key"] == KEY)["mode"] = "a-later-mode"
+    always = {"lock": threading.Lock(), "still": lambda: True}
+    assert kept_grants.commit_then_publish(
+        kept_grants.CHATS_RECORD, "chats", lambda: body, **always
+    )
+    if chat == "skipped":
+        path.write_bytes(path.read_bytes().replace(*DAMAGE["row"], 1))
+        monkeypatch.setattr(chat_trust_restart, "record_acknowledged", lambda state: False)
+
+    state = await _start(data_home)
+
+    assert (state.get_slot(KEY) is None) is (chat == "skipped") and state.get_slot(OTHER)._trust
+    assert {(e["key"], e["mode"]) for e in _entries(data_home)} == {
+        (KEY, "a-later-mode"),
+        (OTHER, "trust"),
+    }
+
+
 async def test_a_pick_during_the_restore_keeps_a_place_for_a_chat_the_last_record_held(
     data_home: Path,
 ) -> None:
@@ -413,9 +572,12 @@ async def test_a_pick_during_the_restore_keeps_a_place_for_a_chat_the_last_recor
     assert getattr(state, chat_trust_restart._SKIPPED_LEFT_ATTR, 0) == 0
 
 
-OTHER = "chat-1-other"
 # What the chat is at the second start, and what it held at the first.
-PARITY = {"healthy": "own-normal", "skipped": "own-normal", "skipped-after-trust": "trust"}
+PARITY = {
+    "healthy": "normal-own-pick",
+    "skipped": "normal-own-pick",
+    "skipped-after-trust": "trust",
+}
 
 
 @pytest.mark.parametrize("chat", list(PARITY))
@@ -427,16 +589,7 @@ async def test_a_record_main_removes_ends_a_skipped_chat_as_it_ends_a_healthy_on
     after a crash and never more. A crash in between leaves no entry for any chat. A healthy
     chat then loses its own pick of Normal (the ``healthy`` case passes on main too), and a
     skipped chat loses its kept entry the same way: an owed one-time move reaches both."""
-    _make_state(data_home / "sessions").conversation_log.append(
-        _history_key_for(OTHER), "user", "x"
-    )
-    (data_home / "open_slots.json").write_text(json.dumps({"keys": [KEY, OTHER], "ts": 0.0}))
-    state = await _start(data_home)
-    state.get_slot(KEY)._trust = PARITY[chat] == "trust"
-    state.get_slot(KEY)._mode_own_pick = PARITY[chat] == "own-normal"
-    state.get_slot(OTHER)._trust = True
-    await _stop(state)
-    path = next(p for p in (data_home / "sessions").glob("*.jsonl") if KEY in p.name)
+    path = await _started_beside_a_trust_chat(data_home, PARITY[chat])
     good = path.read_bytes()
     if chat != "healthy":
         path.write_bytes(good.replace(*DAMAGE["row"], 1))
