@@ -638,7 +638,11 @@ default for a new install — an existing `config.json` keeps whatever value it
 already stores, which for installs created before this default changed is
 `90.0`; check with `kirocrew config get session.autocompact_pct`). The KAS
 backend is the exception: it decides when to compact on its own, and this
-setting does not change that. If compaction fires often:
+setting does not change that. With the `background_compaction` Feature
+Preview on, a KAS dashboard chat (not a cron chat) is the exception to that:
+with this setting capped at 80% as the switch line, Crew writes a summary in
+the background from ten points below it, and at the line switches the chat
+to a fresh session seeded with the summary, between two turns. If compaction fires often:
 
 - Reduce always-on skills, which consume context in every session
 - Check memory size: large preferences and project files eat into the budget
@@ -652,9 +656,10 @@ setting does not change that. If compaction fires often:
   turns, with no summary call. Older turns leave the agent's memory; the
   transcript on screen stays whole. It does not change a Claude Code chat,
   which always compacts in place, an idle compaction, which always runs
-  native, or a KAS chat that follows the global threshold or that the background
-  compaction preview covers, where KAS summarizes on its own (see above) and
-  Crew does not compact at all. When the fresh session would not free enough context, or is not
+  native, a KAS chat that follows the global threshold, where KAS summarizes on its
+  own (see above), or a KAS chat the background compaction preview covers,
+  where Crew writes a summary in the background and switches sessions between
+  turns. When the fresh session would not free enough context, or is not
   allowed (another chat type, held background work), native compaction runs
   instead; if the fresh session fails to start, the chat keeps its old session
   and context and tries again later
