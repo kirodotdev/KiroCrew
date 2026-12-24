@@ -137,7 +137,7 @@ nothing it did not verify, and a module planted beside the live file is never im
 error. A run of a retired job is stopped
 (`end_removed_runs`). Files no entry names are deleted last, and a sync that
 fails part-way leaves each remaining job its file. Only names this module writes
-(`<sha256>.py`) are ever deleted, so a helper kept in the folder stays, and every
+(`<sha256>.py`) are ever deleted, so a helper kept in the folder stays (the folder is the gateway's own and may be cleaned: a user cron pointed at a file in it can lose that file), and every
 write, listing and delete goes through the folder pinned from the data home down with no
 link on the way (`platform_compat.pinned_directory`, from the data home's real path, since the owner may
 make the data home itself a link): `crons/` is writable by agents and
@@ -155,8 +155,9 @@ idempotent; the scheduler's start runs it for every Bot (`sync_all`) and removes
 jobs and scripts folder of a Bot that is gone. The ROSTER decides which Bots exist
 (`member_roster.roster_slugs`, the base of the delete path's `_member_slug_is_claimed`),
 never a DM binding, so a Bot whose DM was never opened keeps its jobs and is synced. A
-roster that cannot be read whole, holds a crew whose identity does not resolve, or reads
-empty removes nothing, and each removal is decided again under the Bot's sync lock. A
+roster that cannot be read whole, may miss a crew (an identity that does not resolve, a
+repaired `agents` section, a config layer unreadable or read as absent), or reads empty
+removes nothing, the delete path's check answers claimed for it too, and each removal is decided again under the Bot's sync lock. A
 pinned page that cannot be read, or a record whose `package` pin is not well formed
 (`Instance.package_malformed`), or one behind a link (which the store reads as no
 record), changes no job; one Bot's failure is logged and the rest go on. A gone Bot's
