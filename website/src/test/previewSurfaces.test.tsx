@@ -54,6 +54,7 @@ import {
   PREVIEW_VISUAL_REFRESH,
   PREVIEW_CREW_REPLY_STATUS,
   PREVIEW_CREW_API_DATA,
+  PREVIEW_FIRST_RUN_CARDS,
   PREVIEW_WEBHOOKS,
   PREVIEW_BRIDGE_APPROVALS,
   PREVIEW_APP_BROWSER_SDK,
@@ -719,6 +720,18 @@ describe('Settings > Developer > Feature Previews', () => {
     const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
       .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
     expect(written).toEqual([PREVIEW_CREW_REPLY_STATUS])
+  })
+
+  it('has a first-run cards switch that starts off and writes only its own key', async () => {
+    expect(readPreviewFlag(PREVIEW_FIRST_RUN_CARDS)).toBe(false)
+    renderTab()
+    const toggle = () => screen.getByRole('switch', { name: /^three starter cards on a new chat$/i })
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    await act(async () => { toggle().click() })
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
+      .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
+    expect(written).toEqual([PREVIEW_FIRST_RUN_CARDS])
   })
 
   it('has an Artifacts via Crew API switch that starts off and writes only its own key', async () => {

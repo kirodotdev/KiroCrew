@@ -17,7 +17,7 @@ import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BACKGROUND_COMPACTION, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BACKGROUND_COMPACTION, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -148,6 +148,7 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_CREW_API_DATA: return i18nT('pages.developer.featurePreviewsTab.crew_api_data')
     case PREVIEW_ASK_KIRO_CREW: return i18nT('desktopAgent.ask')
     case PREVIEW_AUTOMATIONS: return i18nT('pages.developer.featurePreviewsTab.automations')
+    case PREVIEW_FIRST_RUN_CARDS: return i18nT('pages.developer.featurePreviewsTab.first_run_cards')
     case PREVIEW_CREW_CLIENT: return i18nT('pages.developer.featurePreviewsTab.crew_client')
     case PREVIEW_APP_BROWSER_SDK: return i18nT('pages.developer.featurePreviewsTab.app_browser_sdk')
     case PREVIEW_INSTALLED_APP_CREW_API: return i18nT('pages.developer.featurePreviewsTab.installed_app_crew_api')
@@ -298,6 +299,7 @@ export function FeaturePreviewsSection() {
   const crewReplyStatus = usePreviewFlag(PREVIEW_CREW_REPLY_STATUS)
   const crewApiData = usePreviewFlag(PREVIEW_CREW_API_DATA)
   const automationsPage = usePreviewFlag(PREVIEW_AUTOMATIONS)
+  const firstRunCards = usePreviewFlag(PREVIEW_FIRST_RUN_CARDS)
   const askKiroCrew = usePreviewFlag(PREVIEW_ASK_KIRO_CREW)
   const askKiroCrewOffered = useDesktopAgentOffered()
   const askKiroCrewWorksHere = useDesktopAgentWorksHere()
@@ -584,6 +586,17 @@ export function FeaturePreviewsSection() {
             hint={i18nT('pages.developer.featurePreviewsTab.automations_desc')}
             checked={automationsPage}
             onChange={v => setPreviewFlag(PREVIEW_AUTOMATIONS, v)}
+          />
+        )}
+        {/* First-run cards (`first_run_cards`): dashboard-only.
+            NO ingress button: the cards appear on a new chat's start screen. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
+            label={i18nT('pages.developer.featurePreviewsTab.first_run_cards')}
+            hint={i18nT('pages.developer.featurePreviewsTab.first_run_cards_desc')}
+            checked={firstRunCards}
+            onChange={v => setPreviewFlag(PREVIEW_FIRST_RUN_CARDS, v)}
           />
         )}
         {/* Kiro Managed Environments (`crew_client`): a gateway switch read by the
