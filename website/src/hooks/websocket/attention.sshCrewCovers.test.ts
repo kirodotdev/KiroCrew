@@ -6,9 +6,11 @@ import { store } from '../../store'
 import { setActiveSlot, switchSlot } from '../../store/chatSlice'
 import { markSlotRead, markSlotUnread, sseSlots } from '../../store/dashboardSlice'
 import { relayOpenStarted, relayPaneClosed, relayPaneOpened, setActiveId } from '../../store/instancesSlice'
-import type { ChatSlot } from '../../types'
+import { addNotification } from '../../store/notificationsSlice'
+import type { ChatSlot, Notification } from '../../types'
 import { _resetSlotReadRelayForTest, shownHere } from '../../lib/slotReadRelay'
 import { setSheetCoversTranscript } from '../../lib/sheetCover'
+import { markCrewWindowShown } from '../../pages/chat/crew-window/crewWindowStore'
 import { attachFocusRelay, attendArrival, isSlotOnScreen, recordShown } from './attention'
 import type { SocketConnection } from './connection'
 import { renderHookWithProviders } from '../../test/helpers'
@@ -50,7 +52,7 @@ describe('an SSH Crew covering the local Crew', () => {
     focus.mockRestore()
     _resetSlotReadRelayForTest()
     window.history.pushState({}, '', oldPath || '/')
-    for (const a of [setActiveId(null), relayPaneClosed('r1'), markSlotRead('slot-s'), markSlotRead('slot-r'), setActiveSlot(null), sseSlots([])]) store.dispatch(a)
+    for (const a of [setActiveId(null), relayOpenStarted(undefined), relayPaneClosed('r1'), markSlotRead('slot-s'), markSlotRead('slot-r'), setActiveSlot(null), sseSlots([])]) store.dispatch(a)
   })
 
   it.each([
@@ -66,6 +68,25 @@ describe('an SSH Crew covering the local Crew', () => {
     expect(reads(slot)).toHaveLength(shown ? 1 : 0)
   })
 
+  it.each([
+    ["the bell's detail card", () => {
+      store.dispatch(addNotification({ kind: 'agent', ts: '1700000000.000002', title: 'Note', body: 'b', acked: false } as Notification))
+      const { result, unmount } = renderHookWithProviders(() => useNotificationSheet(), { store: store as never })
+      act(() => { result.current.openPanelOn('1700000000.000002') })
+      expect(result.current.selected).not.toBeNull()
+      return unmount
+    }],
+    ['a crew window', () => markCrewWindowShown(() => {})],
+  ] as const)('with Local in front, a reply under %s is read, as on main', (_name, open) => {
+    const close = open()
+    try {
+      sendIfOpen.mockClear()
+      arrive('slot-s', '2026-12-17T10:09:00Z')
+      expect(store.getState().dashboard.unreadSlots ?? []).not.toContain('slot-s')
+      expect(reads('slot-s')).toHaveLength(1)
+    } finally { act(() => { close() }) }
+  })
+
   it('a window parked behind another app under an SSH Crew keeps no "shown here" read for the reply', () => {
     act(() => { store.dispatch(setActiveId('ssh-1')) })
     focus.mockReturnValue(false)
@@ -74,14 +95,24 @@ describe('an SSH Crew covering the local Crew', () => {
     expect(store.getState().dashboard.unreadSlots).toContain('slot-s')
   })
 
-  it('window focus and a tab reveal under an SSH Crew relay no read of the local chat', () => {
-    ssh()
-    act(() => { window.dispatchEvent(new Event('focus')) })
-    hidden.mockReturnValue(true)
-    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-    hidden.mockReturnValue(false)
-    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-    expect(reads('slot-s')).toHaveLength(0)
+  it.each([
+    ['an SSH Crew', (on: boolean) => { store.dispatch(setActiveId(on ? 'ssh-1' : null)) }],
+  ] as const)('under %s, focus, a reveal and a reply read nothing, and the cover going reads the chat once', async (_name, cover) => {
+    try {
+      act(() => { cover(true) }); sendIfOpen.mockClear()
+      act(() => { window.dispatchEvent(new Event('focus')) })
+      hidden.mockReturnValue(true)
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+      hidden.mockReturnValue(false)
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+      arrive('slot-s', '2026-12-17T10:04:00Z')
+      expect(store.getState().dashboard.unreadSlots).toContain('slot-s')
+      expect(reads('slot-s')).toHaveLength(0)
+      act(() => { cover(false) })
+      await Promise.resolve()
+      expect(reads('slot-s')).toHaveLength(1)
+      expect(store.getState().dashboard.unreadSlots).not.toContain('slot-s')
+    } finally { act(() => { cover(false) }) }
   })
 
   it('coming back to the local Crew reads the chat a reply badged under the SSH Crew, at its buffered last_ts', async () => {
@@ -116,14 +147,41 @@ describe('an SSH Crew covering the local Crew', () => {
     } finally { if (typeof settle === 'function') settle() }
   })
 
+  it.each([
+    ['a modal dialog', () => {
+      const d = document.body.appendChild(document.createElement('div')); d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); return () => d.remove()
+    }],
+  ] as const)('coming back to Local under %s reads nothing, and a later focus under it reads the chat, as on main', async (_name, mount) => {
+    underSsh()
+    const unmount = mount()
+    try {
+      act(() => { store.dispatch(setActiveId(null)) })
+      await Promise.resolve()
+      expect(reads('slot-s')).toHaveLength(0)
+      act(() => { window.dispatchEvent(new Event('focus')) })
+      expect(reads('slot-s')).toHaveLength(1)
+    } finally { unmount() }
+  })
+
   it("Review on an approval banner reads the chat only once the bell's detail card stops covering it", async () => {
     underSsh()
-    act(() => { setSheetCoversTranscript(true); store.dispatch(setActiveId(null)) })
+    act(() => { setSheetCoversTranscript(true, true); store.dispatch(setActiveId(null)) })
     await Promise.resolve()
     expect(reads('slot-s')).toHaveLength(0)
     setSheetCoversTranscript(false)
+    await Promise.resolve()
     expect(reads('slot-s')).toHaveLength(1)
     expect(store.getState().dashboard.unreadSlots).not.toContain('slot-s')
+  })
+
+  it('a relay open a later pick superseded hides nothing: bringing Local forward reads the chat', async () => {
+    act(() => { store.dispatch(relayPaneOpened({ id: 'r1', name: 'R1' })) })
+    arrive('slot-s', '2026-12-17T10:06:00Z')
+    sendIfOpen.mockClear()
+    act(() => { store.dispatch(relayOpenStarted({ id: 'r2', name: 'R2' })); store.dispatch(setActiveId(null)) })
+    await Promise.resolve()
+    expect(store.getState().dashboard.unreadSlots).not.toContain('slot-s')
+    expect(reads('slot-s')).toHaveLength(1)
   })
 
   it('Review on a note already gone from the feed sets no cover, and the next uncover reads the chat', async () => {

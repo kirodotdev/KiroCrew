@@ -22,7 +22,7 @@ import { slotLastTsOf } from '../../store/slotLastTs'
 import { markSlotRead } from '../../store/dashboardSlice'
 import { localCovered } from '../../store/instancesSlice'
 import { OPEN_RELAY_CREW_PARAM } from '../../lib/paneRelayCrews'
-import { sheetCoversTranscript, subscribeSheetCover } from '../../lib/sheetCover'
+import { sheetHoldsRead, subscribeSheetCover } from '../../lib/sheetCover'
 import { paneCovered } from '../paneVisibility'
 import { selectPageLoaded } from '../../store/chatSlice'
 import type { SocketConnection } from './connection'
@@ -111,8 +111,9 @@ export const isSlotOnScreen = (slot: string): boolean =>
   !localCrewCovered() && ((slot === store.getState().chat.activeSlot && isActiveSlotRendered()) || slot === getViewedThreadSlot())
 
 /** A remote Crew in front covers every local chat view (a relay tab fills <main>,
- *  an SSH Crew's pane the whole local pane), so nothing local under it is on screen. */
-const localCrewCovered = (): boolean => localCovered(store.getState())
+ *  an SSH Crew's pane the whole local pane), so nothing local under it is on screen;
+ *  so does the bell's detail card a banner tap opened over the chat it brought forward. */
+const localCrewCovered = (): boolean => localCovered(store.getState()) || sheetHoldsRead()
 /** The read-relay twin of `isSlotOnScreen`: true when THIS window is rendering
  *  *slot* on a surface the user can see -- a chat route showing the active
  *  slot, or the registered viewed thread (registration already implies a
@@ -299,9 +300,8 @@ export function attachFocusRelay({ socket, flushSlotActivity, onActiveSlotChange
     }
   }
   // The active chat on screen in a focused window is read: on a reveal, and when
-  // a remote Crew (a relay tab or an SSH Crew) that covered it goes away with
-  // nothing else in front. Only the latter clears this window's badge, which a
-  // reply landing under the cover lit. Leaving a relay tab for an SSH Crew
+  // a cover (a remote Crew, then the detail card a banner tap opened over it) goes away. Only the
+  // latter clears this window's badge, which a reply landing under the cover lit. Leaving a relay tab for an SSH Crew
   // keeps the local chat covered, so it reads nothing.
   const readActiveSlotIfShown = (clearBadge: boolean) => {
     const active = store.getState().chat.activeSlot
@@ -309,23 +309,26 @@ export function attachFocusRelay({ socket, flushSlotActivity, onActiveSlotChange
     if (clearBadge && store.getState().dashboard.unreadSlots?.includes(active)) store.dispatch(markSlotRead(active))
     emitSlotRead(active, slotLastTsOf(store.getState().dashboard, active))
   }
-  let covered = localCrewCovered(), readOnSheetClose: (() => void) | null = null
-  const unsubCover = store.subscribe(() => {
+  let covered = localCrewCovered()
+  const onCoverChange = () => {
     const now = localCrewCovered()
     if (now === covered) return
     covered = now
     // Covered is the chat leaving the screen, as on going hidden: no pending
     // trailing read may fire under the tab and clear a later reply's badge.
-    if (now) { flushSlotRead(); readOnSheetClose = null }
-    // Read once the uncovering action ran, with no modal, marked cover or relay open over the chat (a
-    // link may then leave it, ask for a relay Crew over it, switch to a chat whose own fetch reads it, or open
-    // the bell's detail card over it, which defers the read to its close), after a recency flush.
-    else if (!document.hidden) queueMicrotask(() => { if (sheetCoversTranscript()) readOnSheetClose = readOnUncover; else readOnUncover() })
-  })
-  const unsubSheet = subscribeSheetCover(() => { const read = readOnSheetClose; if (read && !sheetCoversTranscript()) { readOnSheetClose = null; read() } })
+    if (now) flushSlotRead()
+    // Read once the uncovering action ran, with no modal, marked cover or current relay open over
+    // the chat (a link may then leave it, ask for a relay Crew over it, switch to a chat whose own fetch reads it,
+    // or open the bell's detail card over it, whose close then reads), after a recency flush.
+    else if (!document.hidden) queueMicrotask(() => { if (!localCrewCovered()) readOnUncover() })
+  }
+  const unsubCover = store.subscribe(onCoverChange)
+  const unsubSheet = subscribeSheetCover(onCoverChange)
   const readOnUncover = () => {
     const st = store.getState(), relayAsked = new URLSearchParams(window.location.search).has(OPEN_RELAY_CREW_PARAM)
-    if (!relayAsked && !st.instances?.relayOpening && !paneCovered() && (!st.chat.activeSlot || selectPageLoaded(st, st.chat.activeSlot))) { flushSlotActivity(); readActiveSlotIfShown(true) }
+    // An open a later pick superseded draws no connecting cover (RelayCrewPaneHost), so it hides nothing.
+    const opening = st.instances?.relayOpening, relayCovers = !!opening && opening.gen === (st.instances?.pickSeq ?? 0)
+    if (!relayAsked && !relayCovers && !paneCovered() && (!st.chat.activeSlot || selectPageLoaded(st, st.chat.activeSlot))) { flushSlotActivity(); readActiveSlotIfShown(true) }
   }
   document.addEventListener('visibilitychange', onVisibility)
   // Also on window focus: the passive-relay gate requires hasFocus(), and
