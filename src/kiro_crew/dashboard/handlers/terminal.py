@@ -1487,11 +1487,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.terminal_bash_prompt import (  # noqa: F401
         _END_MARK_MAX,
         _PROMPT_CODE_VAR,
-        _PROMPT_HEAD,
         _PROMPT_LINE,
-        _PROMPT_LINE_BEFORE,
         _PROMPT_SETUP,
-        _PROMPT_TAIL,
         _hold_back,
         _note_end_mark,
         _settle_run_end,

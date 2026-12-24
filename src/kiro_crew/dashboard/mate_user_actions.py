@@ -159,7 +159,7 @@ def terminal_line(
     line was submitted to the tab first, so the read stopped there) and
     ``confirmed`` (False: the shell never marked that it took the command) and
     ``closed`` (the tab closed or its shell ended before the command did) and
-    ``background`` (it left a job running). With it the head says how
+    ``background`` (it left a job running) and ``maybe_background`` (it may have). With it the head says how
     the run ended and the text follows the command, fenced as data.
     """
     if output is not None and outcome == TERMINAL_RAN:
@@ -209,6 +209,8 @@ def _terminal_output_lines(*, source: str, command: str, output: Mapping[str, An
         status = crewmate_prompts.fill("user_action.terminal_status_exit", code=str(code))
     else:
         status = crewmate_prompts.text("user_action.terminal_status_done")
+    if output.get("maybe_background") and not output.get("background"):
+        status += " " + crewmate_prompts.text("user_action.terminal_maybe_background")
     if source == TERMINAL_SOURCE_COMPOSER:
         head = crewmate_prompts.fill("user_action.terminal_typed_output", status=status)
     else:

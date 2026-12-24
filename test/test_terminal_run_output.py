@@ -68,7 +68,7 @@ class _Sess:
         self.run_line_ended = False
         self.killed = False
         self.run_end = None
-        self.run_marks = 0
+        self.run_marks = self.run_lines = 0
 
     def submit(self, out: bytes) -> None:
         """The command line is submitted, then *out* is printed."""

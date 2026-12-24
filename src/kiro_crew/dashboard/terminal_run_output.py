@@ -108,6 +108,8 @@ class RunOutput:
     confirmed: bool = True
     #: The command left a job running: it was started, and is not known to be finished.
     background: bool = False
+    #: It may have, by its text; its shell cannot tell.
+    maybe_background: bool = False
 
     def as_note(self) -> dict[str, Any]:
         return {
@@ -120,6 +122,7 @@ class RunOutput:
             "closed": self.closed,
             "confirmed": self.confirmed,
             "background": self.background,
+            "maybe_background": self.maybe_background,
         }
 
 
@@ -413,11 +416,10 @@ def _watchable(sess: Any, slot_key: str) -> bool:
     )
 
 
-def _taken(sess: Any, start: int, end: int | None = None) -> bytes:
-    """The tab's output from offset *start* to *end* (now), as far as it is held."""
+def _taken(sess: Any, start: int) -> bytes:
+    """The tab's output from offset *start* to now, as far as it is held."""
     size = max(sess.output_bytes - start, 0)
-    held = bytes(sess.scrollback[-size:]) if size else b""
-    return held if end is None else held[: max(len(held) - (sess.output_bytes - end), 0)]
+    return bytes(sess.scrollback[-size:]) if size else b""
 
 
 def _prompt_again(raw: bytes, prompt: list[str]) -> bool:
@@ -429,9 +431,9 @@ def _prompt_again(raw: bytes, prompt: list[str]) -> bool:
     return len(lines) >= 2 and _shape(lines[-1]) == _shape(prompt[-1])
 
 
-#: A job a subshell leaves behind, which the shell itself does not count: ``(x &)``.
-#: Looked for outside quotes and comments.
-_SUBSHELL_JOB = re.compile(r"(?<!\$)\([^()]*[^()&>|\\]&\s*\)")
+#: A lone ``&``, looked for outside quotes and comments. After a ``(``, a subshell may
+#: have left a job behind (``(x &)``), which the shell itself does not see.
+_LONE_AMP = re.compile(r"(?<![&<>|])&(?![&>])")
 _QUOTED = re.compile(r"\\.|'[^']*'|\"(?:[^\"\\]|\\.)*\"|(?<!\S)#[^\n]*", re.DOTALL)
 #: One piece of a plain word: a character, a closed quote, or a variable.
 _PIECE = (
@@ -476,6 +478,12 @@ def _is_plain(command: str) -> bool:
                 return False
             at = joined.end()
     return bool(lines)
+
+
+def _may_leave_a_job(command: str) -> bool:
+    """Whether *command*'s text may start a job in a subshell."""
+    _, _, rest = _QUOTED.sub("_", command).partition("(")
+    return _LONE_AMP.search(rest) is not None
 
 
 def _drawn_prompt(raw: bytes, command: str) -> list[str]:
@@ -730,12 +738,12 @@ def _read(
     """What the run that began at offset *start* has printed, up to the first key
     typed after its command, or to *end*, where its shell marked its end."""
     marked_end = end is not None
-    if end is not None and not interrupted:
-        raw = _taken(sess, start, end)
-    else:
-        end = sess.run_output_next
-        raw = _taken(sess, start) if end is None else sess.run_output_typed_at
-    wrapped = (sess.output_bytes if end is None else end) - start > len(raw)
+    typed = sess.run_output_next
+    raw = _taken(sess, start) if typed is None else sess.run_output_typed_at
+    upto = sess.output_bytes if typed is None else typed
+    if end is not None and end < upto:
+        raw, upto = raw[: max(len(raw) - (upto - end), 0)], end
+    wrapped = upto - start > len(raw)
     # The scrollback may have let go of the mark that says the command was taken
     # (a long first line of a block): what is held is then all after it.
     taken = wrapped and bool(getattr(sess, "run_output_accepted", False))
@@ -765,8 +773,8 @@ def _read(
         interrupted=interrupted,
         closed=closed,
         confirmed=closed or done or bool(getattr(sess, "run_output_accepted", False)) or seen_child,
-        background=marked_end
-        and (sess.run_background or _SUBSHELL_JOB.search(_QUOTED.sub("_", command)) is not None),
+        background=marked_end and sess.run_background,
+        maybe_background=marked_end and _may_leave_a_job(command),
     )
 
 

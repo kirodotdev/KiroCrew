@@ -192,7 +192,7 @@ class TestBashShellReadiness:
         setup = env[terminal._PROMPT_CODE_VAR]
         assert "]697;KiroCrewReady;abc123" in setup
         # The line is compared inside single quotes there.
-        assert "'" not in terminal._PROMPT_LINE + terminal._PROMPT_LINE_BEFORE
+        assert "'" not in terminal._PROMPT_LINE
         # No Bash 5.1-only syntax: /bin/bash on macOS is 3.2 and must parse this.
         assert "@a}" not in setup and "@A}" not in setup
 
@@ -203,7 +203,7 @@ class TestBashShellReadiness:
         trailing whitespace can be escaped, so it is not stripped either."""
         monkeypatch.setenv("PROMPT_COMMAND", inherited)
         env = terminal._bash_ready_env("abc123")
-        assert env["PROMPT_COMMAND"] == f"{terminal._PROMPT_LINE_BEFORE}\n{inherited}"
+        assert env["PROMPT_COMMAND"] == f"{terminal._PROMPT_LINE}\n{inherited}"
 
     def test_a_blank_inherited_prompt_command_is_ignored(self, monkeypatch):
         monkeypatch.setenv("PROMPT_COMMAND", "   ")

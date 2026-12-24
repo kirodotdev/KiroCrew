@@ -6943,38 +6943,52 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   [learn-cron-dashboard.md](learn-cron-dashboard.md), "Terminal input readiness"). The
   transport takes each mark out of the output as it is read (`_take_end_marks`), so the
   id reaches no client, scrollback, log or chat, and counts it for the run
-  (`run_marks`, `run_end`). The shell makes the id itself from `/dev/urandom`, new for
-  each tab, and says it once before it is ready (that is taken out too), so it is in no
-  program's environment and nothing a command prints is taken for a mark. Only the
-  shell's own variables hold it (`set` shows it). A recording holds none: another tab's
+  (`run_marks`, `run_end`). The shell makes the id itself: 16 bytes of `/dev/urandom`
+  read with `od`, on every Bash, never `$RANDOM`. When that cannot be read there is no id
+  and no mark, and the second rule decides. It says the id once, with the tab's random
+  token, just before it is ready (that is taken out too). A recording, a profile's text
+  and a file shown with `cat` do not have that token. An id said before the shell's own
+  is replaced by it, and one said after readiness ends all trust in marks for that tab.
+  What is left is a program that the user's own profile starts and that is written for
+  this: it can read the token, say an id and readiness early, and end a run typed in that
+  moment. An id put in the environment would be open to the same program, and to every
+  later one through `/proc`; this one is in no program's environment. Only the shell's
+  own variables hold it (`set` shows it). `exec bash` loses it with the hook, a nested
+  Bash has neither, and a reconnect keeps the tab's shell, id and count. A recording holds none: another tab's
   has another id, and this tab's own output never has its marks. The marks go to the
   terminal, not to the shell's output, which `exec >file` may have moved. Bash writes
   one mark for each complete command, a blank or comment line included, so a run of N
   lines writes at most N. The run is over (`run_marked_end`) once there is a mark for
   each line sent, or, with fewer, once the line editor reads a new line after the last
   mark, has taken none since, and the output is quiet (its paste marks say so, Bash
-  5.1+). At the first key typed while the shell reads a line, a run that has fewer is
-  settled for good (`_settle_run_end`): a later command's mark never completes it. The
+  5.1+). Typing settles a run that has fewer (`_settle_run_end`): a key while the
+  shell's editor reads, or a line sent under a run of several lines, and no later mark
+  completes it, since that may be a later command's. An answer typed into a running
+  command of one line changes nothing: the next mark is its own. The
   output ends at the mark, so no prompt is looked for. "Paste marks" below are the line
   editor's: Bash 5.1+ writes them unless the user turned them off.
 
   | Command | Our mark came | Paste marks | Ended | Exit code |
   |---|---|---|---|---|
-  | One line: plain, loop, `$(...)`, comment, `read` answered | yes | either | at the first mark | known, unless a tool hid it |
-  | One line that asks (`read -e`) or is unfinished | no | either | no | - |
+  | One line: plain, loop, `$(...)`, comment, `read` or `sudo` answered | yes | either | at the first mark | known, unless a tool hid it |
+  | One line that asks (`read -e`) or is unfinished, also once answered | no, or not counted | either | no | - |
+  | One line Bash refuses before it runs (`!x`: event not found) | no | either | no | - |
   | N lines, each a command | N marks | either | at mark N | the last one's |
   | A loop, here-document or `read` over several lines | fewer than N | yes | the editor reads again | the last one's |
   | The same | fewer than N | no (Bash before 5.1, macOS 3.2) | no: a missed turn | - |
   | A block whose last line asks | fewer than N | either | no | - |
-  | `cmd &`, `(cmd &)`, the job still running | yes | either | at once, as started in the background | not told |
+  | `cmd &`, the job still running | yes | either | at once, as started in the background | not told |
+  | `(cmd &)`: the shell cannot see the job | yes | either | at once, "may have left a job running" | known |
   | Suspended by Ctrl-Z | yes, 128 + `SIGTSTP` | either | no | - |
   | It exits its shell | no | either | with the shell; a Bot's own thread hears that the tab closed | the shell's |
   | Any, the hook lost before the shell was ready | - | - | it is never typed (#7657) | - |
-  | Any, the hook lost after that | no more | either | by what the terminal shows | another tool's mark, else not known |
+  | Any, no random source, `set -T`, or `BASH_XTRACEFD` with `set -x` | no | either | by what the terminal shows | another tool's mark, else not known |
+  | Any, the hook lost after that (`exec bash`) | no more | either | by what the terminal shows | another tool's mark, else not known |
 
   A mark says `bg` when a job started since the tab was ready still runs (`$!` changed,
-  and that job or another is alive), so a `wait` on a later line clears it; a subshell's
-  job is read from the command's text, outside quotes and comments. The agent is then told
+  and that job or another is alive), so a `wait` on a later line clears it. Only the
+  command's text shows a subshell's job, so there the agent gets the exit code and that a
+  job may be running (`user_action.terminal_maybe_background`). The agent is then told
   the command was started in the background and may still be running, never that it
   finished (`user_action.terminal_status_background`, `PROMPT_BACKGROUND`), and the row
   says "Command started in the background". A job another program starts (`bash -c 'x &'`,

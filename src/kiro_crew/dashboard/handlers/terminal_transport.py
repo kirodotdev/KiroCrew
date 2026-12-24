@@ -603,8 +603,8 @@ async def _write_terminal_input(
             printed = sess.output_bytes - sess.run_output_from
             sess.run_output_typed_at = bytes(sess.scrollback[-printed:]) if printed else b""
             sess.run_editor_reading_at_next = run_editor_open(sess)
-        if sess.run_marks and not _is_terminal_reply(data) and run_editor_open(sess):
-            _settle_run_end(sess)
+        if sess.run_output_next is not None and not _is_terminal_reply(data):
+            _settle_run_end(sess, data)
         if sess.run_output_next is not None and b"\x1a" in data:
             sess.run_suspended = True
         if sess.winpty is not None:
