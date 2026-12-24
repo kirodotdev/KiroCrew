@@ -893,14 +893,18 @@ async def regrant_after_restart(
     over = False
     await _resend_revokes(socket_path)
     await http_rule.resend_owed(socket_path, daemon_pid)
+    rows = sorted(_GRANTED.items(), key=_pass_rank)
+    # Each engine is asked for once, off the loop: one holds many chats' records.
+    pids = {int(r.frame.get("pid") or 0) for _, r in rows if r.socket_path == socket_path}
+    gone = await asyncio.to_thread(lambda: {pid for pid in pids if not pid_exists(pid)})
     try:
-        for stub, record in sorted(_GRANTED.items(), key=_pass_rank):
+        for stub, record in rows:
             if _GRANTED.get(stub) is not record:
                 # The session ended after the pass took its list; its revoke is owed.
                 continue
             if record.socket_path != socket_path:
                 continue
-            if not pid_exists(int(record.frame.get("pid") or 0)):
+            if int(record.frame.get("pid") or 0) in gone:
                 # Its engine exited without ending the session: nothing else drops the row.
                 _GRANTED.pop(stub, None)
                 continue

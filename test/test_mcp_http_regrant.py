@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from typing import Any
 
 import aiohttp
@@ -120,7 +121,15 @@ async def test_an_ended_or_gone_session_is_not_granted_again(front, monkeypatch)
     runtime = SimpleNamespace(_mcp_gateway_socket="")
     http_session.note_http_session(runtime, "sid-a", "stub-a")
     http_session.revoke_http_session(runtime, "sid-a")
-    monkeypatch.setattr("kiro_crew.platform_compat.pid_exists", lambda pid: pid != gone)
+    on_loop: list[int] = []
+
+    def exists(pid: int) -> bool:
+        if threading.current_thread() is threading.main_thread():
+            on_loop.append(pid)
+        return pid != gone
+
+    monkeypatch.setattr("kiro_crew.platform_compat.pid_exists", exists)
     http_listener.note_spawned("/run/gw.sock", NEW_DAEMON)
     assert await http_session.regrant_after_restart("/run/gw.sock", NEW_DAEMON) == 0
     assert http_session._GRANTED == {}
+    assert on_loop == [], "the gateway's loop serves every chat meanwhile"

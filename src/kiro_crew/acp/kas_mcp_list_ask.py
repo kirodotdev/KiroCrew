@@ -88,7 +88,7 @@ async def _ask_one(path: Path) -> bool | None:
     except ConnectionRefusedError:
         # A launcher that was killed leaves its socket file behind.
         try:
-            path.unlink()
+            await asyncio.to_thread(path.unlink)
         except OSError:
             return False
         return None
