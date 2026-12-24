@@ -283,6 +283,7 @@ _NOT_CARRIED = {
     "launch_snapshots": "the MCP launch state, caught inside the session code",
     "prereg_clients": "the MCP launch state, caught inside the session code",
     "refusal": "an error object: its text is already in args",
+    "error": "a Connection call refusal's own error, caught inside call_connection_tool",
     "upstream": "a dict of the upstream body: its message is already in args",
     "cmd": "a child's command line, a list: args names the failure",
     "stdout": "a child's output, bytes: args names the failure",
