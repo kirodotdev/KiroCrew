@@ -1,10 +1,10 @@
 ---
 title: Task profiles decide their own agent's script hooks
-status: draft
+status: accepted
 author: rnoack1
 created: 2026-12-17
-last-audited: 2026-12-17
-audited-at: a26d74c57ef
+last-audited: 2026-12-24
+audited-at: 9c4c4f5f930e
 doc-pr:
 implementation-prs: [54399]
 tracking-issues: [54398]
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Task profiles decide their own agent's script hooks
 
-Status: draft. The code is in [#54399](https://github.com/kirodotdev/KiroCrew/pull/54399), held for this decision. It ships option B; widening waits on open question 1. Nothing is on main. Measured at main `a26d74c57ef`.
+Status: accepted by maintainer bolichen97 on 2026-12-22 ([decision](https://github.com/kirodotdev/KiroCrew/pull/54399#issuecomment-7940607270)): option C. The code is in [#54399](https://github.com/kirodotdev/KiroCrew/pull/54399). Nothing is on main. Measured at main `9c4c4f5f930e`.
 
 ## Summary
 
@@ -96,17 +96,17 @@ decision. The options:
 | Option | A `task` row that enables hooks, on a surface that refuses them | A `task` row that refuses hooks, on a surface that allows them |
 | --- | --- | --- |
 | A. Replace | runs | refused |
-| B. Intersect (the messaging/browse rule; what #54399 ships) | refused | refused |
-| C. Replace for user-level specs, intersect for project specs | runs for a `user` spec hook, refused for a `project` spec hook | refused |
+| B. Intersect (the messaging/browse rule) | refused | refused |
+| C. Replace for user-level specs, intersect for project specs (decided; #54399 ships it) | runs for a `user` spec hook, refused for a `project` spec hook | refused |
 | D. Surface opt-in: the surface profile lists the agents whose `task` profile may widen it | runs only if the surface names the agent | refused |
 
-**Recommendation: C.**
+**Decision: C** ([bolichen97, 2026-12-22](https://github.com/kirodotdev/KiroCrew/pull/54399#issuecomment-7940607270)).
 
 - It keeps the tool-call rule for hooks the owner wrote: a `user`-origin spec lives
   under the owner's own agents folder, and the `task` profile lives in `profiles/`,
   which agents and their code cannot write (the governance trust root in
   `src/kiro_crew/docs/blocked-commands.md`). Widening there needs two files only the owner
-  controls.
+  controls. That holds only where Kiro Crew's sandbox seals the agents folder against agents, so a `user` spec widens only on such a host (`user_specs_sealed`).
 - It applies the messaging rule to hooks a repository supplied. A `project` spec's
   hooks load only when the checkout is trusted to run commands
   (`session_mcp.trusted_project_agent_spec`), but a trusted checkout that ships a
@@ -118,12 +118,11 @@ decision. The options:
 
 ## Migration plan
 
-1. **Phase 1, #54399.** Ship the names-the-row rule as B: `deciding_agents(agent)`
-   asks the surface and then the agent's `task` profile alone, and refuses when
-   either refuses. Widening, under C or D, waits on open question 1.
+1. **Phase 1, #54399.** Ship option C. `deciding_agents(agent, spec_origin)` asks a `user` spec's hook of the agent's `task` profile alone, on a sealed host,
+   and every other hook of the surface and then that profile alone, refusing when either refuses.
    Exit criteria: with a `cron` surface that disables hooks and a `task` profile
-   that enables them, a `user` and a `project` spec hook are both refused
-   (`test/test_governance_hook_agent_profile.py::test_the_agents_profile_cannot_turn_on_a_hook_its_surface_refuses`);
+   that enables them, a `user` spec hook runs and a `project` one, or one on an unsealed host, is refused
+   (`test/test_governance_hook_agent_profile.py::test_a_user_spec_hook_runs_and_a_project_spec_hook_of_the_same_agent_does_not`);
    with a `task` profile that omits the row, both follow the surface; a policy that
    disables hooks refuses both; an LTS build with no policy row refuses both.
 2. **Phase 2 (optional).** A startup or audit warning for a `task` profile whose
@@ -163,5 +162,5 @@ changes.
 
 ## Open questions
 
-1. Which option? This decides Phase 1's final shape.
+1. Which option? Resolved: C ([decision](https://github.com/kirodotdev/KiroCrew/pull/54399#issuecomment-7940607270)).
 2. Should Phase 2's warning ship with Phase 1?

@@ -1,0 +1,2 @@
++320
+The rm floor and the self-protection floors also read a command the way bash expands it before the program runs: a brace group expanded, a glued substitution that may print nothing dropped (one that only echoes words read as those words), and the program and launcher words in any case. Two reader helpers in shell_commands (substitutions_read_out, brace_expanded), the rm floor argv loop split into one per-argv helper so each reading is judged, and the empty-substitution reduction moved before the wrapper strip in _normalize_operand.

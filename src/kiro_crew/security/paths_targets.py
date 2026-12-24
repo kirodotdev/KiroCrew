@@ -68,6 +68,7 @@ from .paths_resolver import (
     _resolved_forms_bounded,
     _resolved_spellings_inline,
     _run_resolution_bounded,
+    _running_event_loop,
     _spelling_joins,
     _stall_prefix,
     _trim_windows_name_ends,
@@ -239,7 +240,7 @@ class _BuiltTargets(set[str]):
     root first, so the symlink has to sit BELOW the resolved root -- which is why
     relocating the exported config root alone does not trip it while a symlinked
     ``goose`` directory under it does. Nor can a WSL Windows profile that is a link: the
-    listing resolves it whenever it lists its drive, and a repointed one is seen then.
+    listing resolves it with the roots, and it keys the set as they do.
 
     The LEAF-BEARING override roots are ``KIROCREW_HOME``, ``KIRO_HOME``, and every
     variable in ``host_auth.home_override_env_vars()``. That table is the
@@ -263,10 +264,8 @@ class _BuiltTargets(set[str]):
     carried. A resolved path that comes back different came through a symlink at
     or below a resolved root, and THAT is the entry a repoint can move out from
     under a cached set. When nothing resolved differently there is no
-    resolution-derived entry to go stale but the folder a WSL Windows profile link
-    resolves to, and repointing that link takes Windows administrator rights, so the long
-    adaptive expiry is safe; when one did, the expiry is pinned to the floor. See
-    :func:`_home_targets_ttl`.
+    resolution-derived entry to go stale, so the long adaptive expiry is safe;
+    when one did, the expiry is pinned to the floor. See :func:`_home_targets_ttl`.
 
     The roots cannot trip it. Every root reaching the builder is already
     canonical (:func:`_resolve_root_anchors` resolved them), so re-resolving one
@@ -377,13 +376,11 @@ def _home_dir_targets_uncached(
     """
     resolved = roots if roots is not None else _resolved_root_key()
     wanted: dict[str, str | None] = {}
-    # Both passes spell the same paths, so the second reads the first's joins, and anchor
-    # the same WSL listing.
+    # Both passes spell the same paths, so the second reads the first's joins.
     spelled: dict[tuple[str, str], str] = {}
-    wsl: list[tuple[_Profiles, _Anchors, tuple[str, ...]]] = []
-    _anchor_targets(home_dirs, resolved, wanted, spelled, wsl)
+    _anchor_targets(home_dirs, resolved, wanted, spelled)
     answers = dict(zip(wanted, _realpaths_or_none(list(wanted))))
-    return _anchor_targets(home_dirs, resolved, answers, spelled, wsl)
+    return _anchor_targets(home_dirs, resolved, answers, spelled)
 
 
 def _anchor_targets(
@@ -391,7 +388,6 @@ def _anchor_targets(
     resolved: _ResolvedRoots,
     resolved_paths: dict[str, str | None],
     spelled: dict[tuple[str, str], str] | None = None,
-    wsl: list[tuple[_Profiles, _Anchors, tuple[str, ...]]] | None = None,
 ) -> set[str]:
     """One pass of :func:`_home_dir_targets_uncached`, reading answers from *resolved_paths*.
 
@@ -401,14 +397,9 @@ def _anchor_targets(
     *spelled* holds each ``(root, entry)`` this BUILD has already joined into a path, so
     the same spelling is joined once across both passes. It is lexical only -- no answer
     from the filesystem is kept in it -- and it never outlives the build.
-
-    *wsl* holds this build's :func:`_wsl_windows_profiles` answer once a pass has taken it,
-    so a drive is listed (and waited for, at most) once per build; it never outlives the build.
     """
     if spelled is None:
         spelled = {}
-    if wsl is None:
-        wsl = []
     listed = frozenset(home_dirs)
 
     def _spelled_under(root: str, d: str) -> str:
@@ -495,9 +486,7 @@ def _anchor_targets(
     # parents (not a write-only row): each is anchored there and resolved, as under ``$HOME``.
     # A profile that is a link is resolved under the folder the listing resolved it to.
     anchored = [d for d in _SENSITIVE_HOME_DIRS + _KEYSTONE_ARTIFACT_PARENTS if d in listed]
-    if anchored and not wsl:
-        wsl.append(_wsl_windows_profiles())
-    profiles, drives, fenced = wsl[0] if anchored else ((), (), ())
+    profiles, drives, fenced = resolved.wsl_profiles if anchored else ((), (), ())
     for p, real in profiles:
         for d in anchored:
             full, under = _spelled_under(p, d), _spelled_under(real, d)
@@ -735,8 +724,10 @@ _HOME_TARGETS_TTL_SECS = 0.1
 # both repoint an ANCHOR and every anchor is part of the cache KEY: a repointed
 # ``$HOME`` or ``KIROCREW_HOME`` re-keys and misses the cache at any expiry,
 # which ``test_repointed_home_symlink_is_not_served_from_cache_at_the_longest_expiry``
-# pins at the maximum expiry as well as at the floor. The WSL Windows profiles are the
-# anchor roots outside the key: the build lists them, and resolves a profile link, itself.
+# pins at the maximum expiry as well as at the floor. So does a repointed WSL Windows
+# profile link: the listing, with the folder each profile resolves to, is in the key,
+# and a check answers from a users folder's newest listing while it began under this ceiling
+# (8 s if longer) and, off the event loop, finished under ``_WSL_LISTING_TTL_SECS`` ago.
 #
 # Both inputs are NAMED constants, each pinned by a test, and each an OPERATOR
 # KNOB read once at import and fail-soft to its reviewed default:
@@ -864,8 +855,7 @@ def _home_targets_ttl(rebuild_secs: float, *, resolution_differed: bool = True) 
     floor, so that window stays at 0.1s and does not grow.  False means nothing
     resolved differently, so the set holds nothing a repoint can stale WITHOUT
     first creating a symlink at a protected entry or inside the crew home, which
-    is a write the write gate refuses, or changing a WSL Windows profile link,
-    which takes Windows administrator rights; the adaptive expiry applies.  It defaults
+    is a write the write gate refuses; the adaptive expiry applies.  It defaults
     to True so every caller that cannot prove otherwise gets the short expiry.
 
     A STALLED rebuild never reaches here -- it raises and no entry is written --
@@ -1068,6 +1058,9 @@ class _ResolvedRoots(NamedTuple):
     #: Each ``_PROFILE_FOLDER_ENVS`` variable, its root as configured (``_qualified_env_root``) and
     #: where root resolution found it (``None``: not looked up or not found); refused under both.
     profile_roots: tuple[tuple[str, str | None, str | None], ...] = ()
+    #: :func:`_wsl_windows_profiles`'s answer (every drive's profiles, each with the folder it
+    #: resolves to, and the fenced users folders), so a repointed profile link re-keys the set.
+    wsl_profiles: tuple[_Profiles, _Anchors, tuple[str, ...]] = ((), (), ())
 
 
 #: Sensitive leaf -> the ``$HOME``-override VARIABLES that move it, and its spelling under each.
@@ -1128,7 +1121,7 @@ _OVERRIDE_ROOT_ENVS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
+def _resolve_root_anchors(logical_home: str, *, profiles: bool = True) -> _ResolvedRoots:
     """Resolve every root the target set anchors on, in ONE child round trip.
 
     ``$HOME``, the override roots, every declared harness home and each profile-folder root as
@@ -1139,6 +1132,7 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     home's drive, which is never probed.  Stalls are charged to the logical home's prefix: the
     mount every root ordinarily lives under, as the crash dumps named.  A named policy file is a
     second request, sent only while one is set (:func:`_realpaths_of_files_in_folders`).
+    *profiles* also lists the WSL Windows profiles; the bounded gate lists them in its own hop.
     """
     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
     configured = {env: _qualified_env_root(env) for env in _PROFILE_FOLDER_ENVS}
@@ -1171,6 +1165,9 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
         **{field: _root(root) for field, root in overrides.items()},
         policy_files=tuple(found[path] if path else None for path in files),
         profile_roots=tuple((e, r, answers.get(r) if r else None) for e, r in configured.items()),
+        wsl_profiles=(
+            _wsl_windows_profiles(oldest=_HOME_TARGETS_TTL_MAX_SECS) if profiles else ((), (), ())
+        ),
     )
 
 
@@ -1178,8 +1175,7 @@ def _resolved_root_key() -> _ResolvedRoots:
     """Return the roots the target set is anchored on.
 
     Mirrors how :func:`_home_dir_targets_uncached` derives its anchors, so the
-    cache key changes exactly when the anchors would, except for a WSL Windows profile:
-    the build lists those itself and resolves a profile link there. Falls back to the
+    cache key changes exactly when the anchors would. Falls back to the
     unresolved form on OSError/ValueError the same way the builder does.
 
     ``kiro_home`` is the resolved ``KIRO_HOME`` override (kiro-cli's own home
@@ -1222,24 +1218,33 @@ def _resolved_root_key() -> _ResolvedRoots:
     from under its own gate.
     """
     logical_home = str(Path.home())
-    # Bounded (see _rebuild_targets_bounded): this runs on the event loop once per
-    # is_sensitive_path call, and an inline resolve of a slow-to-stat $HOME is
-    # exactly the stall the watchdog dumps caught.  All seven roots resolve in
-    # ONE pool hop (_resolve_root_anchors).
+    # Bounded (see _rebuild_targets_bounded): this runs on the event loop once per is_sensitive_path
+    # call, and an inline resolve of a slow-to-stat $HOME is exactly the stall the watchdog dumps
+    # caught.  All seven roots resolve in ONE pool hop; on WSL the profiles are listed in a second,
+    # under the rebuild budget, so a slow users folder but /mnt/c/Users is fenced, the rest decided.
     #
-    # INVARIANT: the gate only ever compares against anchors resolved FRESH,
-    # canonically, within the budget.  Anything else -- a stall, an open
-    # cooldown, a pinned or faulted pool -- raises, and every gate turns that
-    # into a refusal, exactly as it does for a stalled candidate.  Three
-    # weaker fallbacks are each open: lexical spellings (a
-    # symlinked override root on another mount loses its canonical target), a
-    # UNC skip (same, via a junction in a UNC home), and serving the previous
-    # canonical resolution (a symlink repointed during the stall moves the
-    # credential out from under the stale anchor).  Refusing for the cooldown
-    # is the one outcome none of those reach.
+    # INVARIANT: the gate only ever compares against anchors resolved FRESH, canonically, within
+    # the budget, bar the WSL profiles (see _wsl_windows_profiles).  Anything else -- a stall,
+    # an open cooldown, a pinned or faulted pool -- raises, and every gate refuses, as for a
+    # stalled candidate.  Three weaker fallbacks are each open: lexical spellings (a symlinked
+    # override root on another mount loses its canonical target), a UNC skip (same, via a
+    # junction in a UNC home), and serving the previous canonical resolution (a symlink
+    # repointed during the stall moves the credential out from under the stale anchor).
+    # Refusing for the cooldown is the one outcome none of those reach.
+    from kiro_crew.sandbox_probe import is_wsl  # call-time: see _wsl_windows_profiles
+
     cause = StallCause.RESOLUTION_FAILED
     try:
-        roots = _run_resolution_bounded(logical_home, _resolve_root_anchors)
+        unlisted = functools.partial(_resolve_root_anchors, profiles=False)
+        roots = _run_resolution_bounded(logical_home, unlisted)
+        if roots is not None and is_wsl():  # off WSL nothing is listed: no second hop
+            budget = _PATH_RESOLVE_REBUILD_TIMEOUT_SECS
+            # A listing begun within the sets' longest expiry answers: off the loop, while fresh.
+            wsl = functools.partial(_wsl_windows_profiles, loop=_running_event_loop())
+            listed = _run_resolution_bounded(
+                logical_home, lambda _home: wsl(oldest=_HOME_TARGETS_TTL_MAX_SECS), budget=budget
+            )
+            roots = None if listed is None else roots._replace(wsl_profiles=listed)
     except PathResolutionStalled as exc:
         roots, cause = None, exc.cause
     if roots is None:
@@ -1256,7 +1261,9 @@ def _decision_roots(*, inline: bool = False) -> _ResolvedRoots:
     masks, the keystone artifact parents). A gate resolves the roots here once
     and hands the answer to every :func:`_home_dir_targets` lookup, so no lookup
     resolves them on its own. Nothing is kept past the decision, so the
-    roots are still fresh for each one. *inline* is :func:`_home_dir_targets`'s.
+    roots are still fresh for each one; the ``/mnt/c/Users`` listing among them began under
+    ``_HOME_TARGETS_TTL_MAX_SECS`` (8 s if longer) ago unless the inline gate listed it, and,
+    off the loop, finished within ``_WSL_LISTING_TTL_SECS``. *inline* as :func:`_home_dir_targets`.
     """
     if inline:
         return _resolve_root_anchors(str(Path.home()))
@@ -1288,7 +1295,10 @@ def _home_dir_targets(
 
     *roots* is :func:`_decision_roots`'s answer, from a gate that looks up several
     lists for one decision; ``None`` resolves them here. Either way they were
-    resolved for this decision, never kept across decisions.
+    resolved for this decision, never kept across decisions (a WSL users folder's listing in
+    them answers until it is ``_WSL_LISTING_TTL_SECS`` old, and on the event loop until a newer
+    one returns: ``/mnt/c/Users``'s, either way, for under ``_HOME_TARGETS_TTL_MAX_SECS`` (8 s if
+    longer) from its start, but for one the inline gate listed itself for the decision).
 
     ponytail: the returned set is the cached instance, not a copy — both
     callers only iterate it. A future caller that MUTATES the result would

@@ -14,7 +14,7 @@ import hashlib
 import json
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from kiro_crew.config.loader import config_dir
@@ -1942,11 +1942,16 @@ def _resolve_theme_asset(slug: str, subpath: str) -> tuple[Path | None, str | No
 
     Returns ``(path, None)`` for an existing regular file inside the theme dir,
     or ``(None, error)``. Rejects unsafe slugs, absolute/`..` paths, symlinks,
-    and anything resolving outside the theme directory.
+    and anything resolving outside the theme directory. A subpath that names a
+    root, a drive or a UNC share on either platform is refused before any
+    filesystem call, by the rule the dist resolver's ``_is_anchored`` applies:
+    on Windows, resolving a UNC subpath would already reach for that share.
     """
     safe = _safe_theme_slug(slug)
     if not safe:
         return None, "invalid theme slug"
+    if subpath.startswith(("/", "\\")) or PureWindowsPath(subpath).anchor:
+        return None, "invalid path"
     if not subpath or subpath.startswith("/") or ".." in subpath.split("/"):
         return None, "invalid path"
     base = _theme_pack_dir(safe).resolve()

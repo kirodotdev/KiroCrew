@@ -1,6 +1,6 @@
 import type { ReactNode, Ref, RefObject } from 'react'
 import { useInRouterContext } from 'react-router-dom'
-import { AppWindow } from 'lucide-react'
+import { AppWindow, Bot } from 'lucide-react'
 
 import { Dialog, DialogContent, DialogTitle } from '../../components/ui/dialog'
 import InfoTip from '../../components/InfoTip'
@@ -32,6 +32,26 @@ export function AppPill({ app }: { app: string | null }) {
       <span className="font-medium text-text-strong truncate" title={label} data-testid="cu-live-app">{label}</span>
     </div>
   )
+}
+
+/** Which sub-agent drives the window. Beside the app's name where there is room; in a
+ *  narrow card (its `@container`) on a line of its own, so neither is cut to nothing. */
+export function AgentName({ name, first = false }: { name: string; first?: boolean }) {
+  const label = agentLabel(name)
+  return (
+    <span className={`inline-flex min-w-0 w-full @md:w-auto @md:max-w-[50%] ${first ? 'order-first @md:order-none' : ''} items-center gap-1.5 text-[13px] font-medium text-text-strong`} title={label} data-testid="cu-live-agent">
+      <Bot size={14} aria-hidden="true" className="text-muted shrink-0" />
+      {/* The ended card's column is narrow beside its picture: two lines there. */}
+      <span className={first ? 'truncate' : 'line-clamp-2 @md:line-clamp-1'}>{label}</span>
+    </span>
+  )
+}
+
+/** The words for that sub-agent: its own name after "Sub-agent", or that word alone. */
+export function agentLabel(name: string): string {
+  return name
+    ? i18nT('components.computerUseLiveView.sub_agent_named', { name })
+    : i18nT('components.computerUseLiveView.sub_agent')
 }
 
 /** The picture filling its box: the canvas the live stream paints (mounted always, so a
@@ -103,7 +123,7 @@ export function CaptionLine({ caption }: { caption: CardCaption }) {
  *  own canvas takes the last frame back when it closes. A Radix dialog: it owns the
  *  focus trap and Escape. Its focus restore would aim at the button that opened it,
  *  which left the card meanwhile, so the sheet hands focus to `returnFocus`. */
-export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption, relayFrame, live, oneLine }: {
+export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption, relayFrame, live, oneLine, agent }: {
   onClose: () => void
   /** The card's button that takes keyboard focus once the sheet is closed. */
   returnFocus: RefObject<HTMLButtonElement>
@@ -114,6 +134,8 @@ export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption,
   /** No picture yet and the caption's line says all there is: it takes the
    *  picture's place and the caption line goes (`EmptyPicture`'s `line`). */
   oneLine: boolean
+  /** The sub-agent that drives the window, for a card of one. */
+  agent?: string
 }) {
   return (
     <Dialog open onOpenChange={o => { if (!o) onClose() }}>
@@ -138,9 +160,12 @@ export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption,
       >
         <DialogTitle className="sr-only">{i18nT('components.computerUseLiveView.live_desktop_view')}</DialogTitle>
         {/* The header row makes room for the dialog's close button. */}
-        <div className="flex items-center gap-2 px-3 py-2 pr-12 border-b border-border min-h-[44px] shrink-0">
-          {live && <LiveBadge label={i18nT('pages.chat.browserLiveCard.live')} />}
-          <AppPill app={caption.app} />
+        <div className="@container shrink-0">
+          <div className="flex flex-wrap items-center gap-2 px-3 py-2 pr-12 border-b border-border min-h-[44px]">
+            {live && <LiveBadge label={i18nT('pages.chat.browserLiveCard.live')} />}
+            {agent !== undefined && <AgentName name={agent} first />}
+            <AppPill app={caption.app} />
+          </div>
         </div>
         <div className="relative flex-1 min-h-0 bg-bg">
           <DesktopPicture

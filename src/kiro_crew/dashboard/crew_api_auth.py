@@ -21,7 +21,10 @@ outside :data:`OWN_LIMIT_ROUTES`, and ``429 rate_limited`` past them.
 
 :func:`app_credential_refusal_for` judges an admitted app credential again, for a
 request that stays open (an event stream, a wait): the 401 or 403 the credential
-would get now, or ``None`` while it still holds.
+would get now, or ``None`` while it still holds. :func:`route_refusal_now` asks the
+same by a route's own row: ``crew_api_owner.owner_route`` calls it for the app routes it
+serves once a request's body is read, and again before an answer that
+``crew_api_owner.judged_answer`` names leaves.
 
 :data:`OWNER_ONLY_PUBLIC_ROUTES` names the Public routes (``/v1/models``,
 ``/v1/responses``, the two that read a response back and the one that cancels it,
@@ -38,11 +41,12 @@ it has always read.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import math
 import time
 from collections import deque
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from typing import Final
 
 from aiohttp import web
@@ -241,6 +245,21 @@ INSTALLED_PREVIEW_ROUTES: Final = frozenset({("POST", "/v1/crew/bots")})
 #: ``403 grant_paused``.
 PAUSED_SERVED_ROUTES: Final = frozenset({("GET", "/v1/crew/grant")})
 GRANT_PAUSED: Final = "grant_paused"
+
+#: The app routes that change nothing though their method is not ``GET``.
+_READS_BY_POST: Final = frozenset(
+    {("POST", "/v1/crew/memory/recall"), ("POST", "/v1/crew/knowledge/search")}
+)
+
+
+def only_reads(key: tuple[str, str]) -> bool:
+    """Whether route *key* only reads. Its answer is judged again before it leaves,
+    whatever it says. A route that changes something is judged before the change instead:
+    once the change is made its answer says so, or the app would take it as not done and
+    send it again."""
+    return key[0] == "GET" or key in _READS_BY_POST
+
+
 _GRANT_PAUSED_MESSAGE = (
     "This grant is paused and the user has to resume it; do not retry automatically."
 )
@@ -423,14 +442,67 @@ async def _refused_app_credential(request: web.Request, credential: str) -> web.
     return contract_error(401, code, message, request_id_for(request), {"X-Auth-Required": "true"})
 
 
-async def app_credential_refusal_now(request: web.Request) -> web.Response | None:
-    """:func:`app_credential_refusal_for` for a request that asks for no scope again:
-    whether the credential and its grant still work, and nothing more."""
-    return await app_credential_refusal_for(request, ())
+def credential_holds(
+    request: web.Request, needs: Collection[str], entitlements: Collection[str] = ()
+) -> bool:
+    """Whether the app credential *request* was let in with still works and holds every
+    scope of *needs* and all of *entitlements*, its token's expiry aside. Blocks; writes
+    no audit row."""
+    admitted = request[crew_api_scopes.CREDENTIAL_KEY]
+    found = local_authorization.gateway_local_authorization().verify(
+        crew_api_bearer(request) or "", expired_ok=True
+    )
+    return (
+        found is not None
+        and found.grant_id == admitted.grant_id
+        and not found.paused
+        and set(needs) <= found.scopes
+        and set(entitlements) <= found.entitlements
+    )
+
+
+#: The key, on a refusal of an open request, that says the request was just judged.
+_JUST_JUDGED: Final = "crew_api_just_judged"
+
+
+def _just_judged(refusal: web.Response) -> web.Response:
+    refusal[_JUST_JUDGED] = True
+    return refusal
+
+
+def mark_judged(answer: web.StreamResponse) -> web.StreamResponse:
+    """*answer*, marked as one the open request's judgement just let stand."""
+    answer[_JUST_JUDGED] = True
+    return answer
+
+
+def says_refused(answer: web.StreamResponse) -> bool:
+    """Whether *answer* is the refusal a judgement of the open request gave, or an answer
+    it let stand: judging it again would judge twice, and may write a second ``denied``
+    row."""
+    return bool(answer.get(_JUST_JUDGED))
+
+
+async def refused_again(request: web.Request, status: int, code: str, message: str) -> web.Response:
+    """The refusal of an open request for a reason the credential does not carry (a Bot or
+    a folder taken away), with its ``denied`` row. A grant that was paused, or a scope that
+    went, reads as nothing given: the route's own row is asked first, by the judgement the
+    shell left on the request or else by the row of the route it matched, and is the
+    answer when it refuses."""
+    judge = request.get(crew_api_scopes.JUDGE_AGAIN_KEY) or functools.partial(
+        route_refusal_now, request, crew_api_scopes.route_key(request)
+    )
+    if (denied := await judge(expired_ok=True)) is not None:
+        return denied
+    admitted = request[crew_api_scopes.CREDENTIAL_KEY]
+    await _audit_app_credential(
+        request, f"{APP_CREDENTIAL_USER_PREFIX}{admitted.grant_id}", code, request.path
+    )
+    return _just_judged(contract_error(status, code, message, request_id_for(request)))
 
 
 async def app_credential_refusal_for(
-    request: web.Request, needs: Collection[str]
+    request: web.Request, needs: Collection[str], *, expired_ok: bool = False
 ) -> web.Response | None:
     """The answer an admitted app credential's request would get now, or ``None``.
 
@@ -441,48 +513,106 @@ async def app_credential_refusal_for(
     the scopes the open request still uses: a credential that lost any of them, as an
     App update or the owner may take one away while the token stays good, is
     ``403 insufficient_scope``. A request
-    that carries no app credential is ``None``: its own admission judges it.
+    that carries no app credential is ``None``: its own admission judges it. With
+    *expired_ok* the token's own expiry refuses nothing.
     """
+
+    def lost(found: local_authorization.LocalCredential) -> crew_api_scopes.Refusal | None:
+        gone = sorted(set(needs) - found.scopes)
+        if not gone:
+            return None
+        return crew_api_scopes.Refusal(
+            "insufficient_scope", f"needs {' and '.join(gone)}", "insufficient_scope"
+        )
+
+    return await credential_refusal(request, lost, expired_ok=expired_ok)
+
+
+async def route_refusal_now(
+    request: web.Request, key: tuple[str, str], *, expired_ok: bool = False
+) -> web.Response | None:
+    """The refusal route *key*'s own row gives the request's app credential now, or
+    ``None``: any one of the row's scopes is enough, as when it was let in. *expired_ok*
+    is for work already done, which may outlast the token."""
+
+    def refused(found: local_authorization.LocalCredential) -> crew_api_scopes.Refusal | None:
+        return crew_api_scopes.refusal_for(
+            key, found.scopes, app_owner_only_routes(), found.entitlements
+        )
+
+    return await credential_refusal(
+        request, refused, expired_ok=expired_ok, paused_ok=key in PAUSED_SERVED_ROUTES
+    )
+
+
+async def credential_refusal(
+    request: web.Request,
+    judge: Callable[[local_authorization.LocalCredential], crew_api_scopes.Refusal | None],
+    *,
+    expired_ok: bool,
+    paused_ok: bool = False,
+) -> web.Response | None:
+    """The refusal of an open request whose app credential does not work now, whose grant is
+    paused, or that *judge* refuses as the credential reads now; else ``None``. An update of
+    an installed App in flight is waited out (``holds_once_settled``)."""
+    from kiro_crew.dashboard import crew_api_response_background as backgrounds
+
     admitted = request.get(crew_api_scopes.CREDENTIAL_KEY)
     if admitted is None:
         return None
     credential = crew_api_bearer(request) or ""
-    try:
-        found = await asyncio.to_thread(
-            lambda: local_authorization.gateway_local_authorization().verify(credential)
+    found: local_authorization.LocalCredential | None = None
+    refusal: crew_api_scopes.Refusal | None = None
+
+    def holds() -> bool:
+        nonlocal found, refusal
+        refusal = None
+        found = local_authorization.gateway_local_authorization().verify(
+            credential, expired_ok=expired_ok
         )
+        if found is None or found.grant_id != admitted.grant_id:
+            return False
+        # The order of a fresh admission: what the credential lacks first, a pause last.
+        refusal = judge(found)
+        if refusal is None and found.paused and not paused_ok:
+            refusal = crew_api_scopes.Refusal(GRANT_PAUSED, _GRANT_PAUSED_MESSAGE, GRANT_PAUSED)
+        return refusal is None
+
+    def ask() -> bool | None:
+        if holds():
+            return True
+        if found is None or found.paused or found.kind != local_authorization.KIND_INSTALLED:
+            return False
+        return backgrounds.told_once_settled(holds, admitted.grant_id)
+
+    try:
+        if await backgrounds.holds_once_settled(ask):
+            return None
     except Exception:
         logger.warning("Crew API app credential check failed")
         found = None
-    if found is not None and found.grant_id == admitted.grant_id:
-        lost = sorted(set(needs) - found.scopes)
-        if found.paused:
-            refusal = crew_api_scopes.Refusal(GRANT_PAUSED, _GRANT_PAUSED_MESSAGE, GRANT_PAUSED)
-        elif lost:
-            refusal = crew_api_scopes.Refusal(
-                "insufficient_scope", f"needs {' and '.join(lost)}", "insufficient_scope"
-            )
-        else:
-            return None
+    if found is not None and found.grant_id == admitted.grant_id and refusal is not None:
         await _audit_app_credential(
             request,
             f"{APP_CREDENTIAL_USER_PREFIX}{admitted.grant_id}",
             refusal.audit,
             request.path,
         )
-        return refusal.response(request)
+        return _just_judged(refusal.response(request))
     refused = await _refused_app_credential(request, credential)
     if refused is not None:
-        return refused
+        return _just_judged(refused)
     await _audit_app_credential(
         request, f"{APP_CREDENTIAL_USER_PREFIX}{admitted.grant_id}", "token-invalid", request.path
     )
-    return contract_error(
-        401,
-        "invalid_token",
-        "The access token is not valid.",
-        request_id_for(request),
-        {"X-Auth-Required": "true"},
+    return _just_judged(
+        contract_error(
+            401,
+            "invalid_token",
+            "The access token is not valid.",
+            request_id_for(request),
+            {"X-Auth-Required": "true"},
+        )
     )
 
 
@@ -496,13 +626,17 @@ async def recheck_app_credential(request: web.Request) -> web.Response | None:
     if answer is ADMITTED:
         return None
     if isinstance(answer, web.Response):
-        return answer
-    return contract_error(
-        401,
-        "invalid_token",
-        "The access token is not valid.",
-        request_id_for(request),
-        {"X-Auth-Required": "true"},
+        return _just_judged(answer)
+    caller = f"{APP_CREDENTIAL_USER_PREFIX}{request[crew_api_scopes.CREDENTIAL_KEY].grant_id}"
+    await _audit_app_credential(request, caller, "token-invalid", request.path)
+    return _just_judged(
+        contract_error(
+            401,
+            "invalid_token",
+            "The access token is not valid.",
+            request_id_for(request),
+            {"X-Auth-Required": "true"},
+        )
     )
 
 

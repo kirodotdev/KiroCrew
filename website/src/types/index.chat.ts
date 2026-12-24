@@ -753,6 +753,12 @@ export interface SubagentActivity {
    *  uses it to fetch this node's own context-trace so each node shows the
    *  composition of ITS window, not the parent's. Absent for native cards. */
   childSession?: string
+  /** Set once the run drove a window (`subagent_computer_use`, or the replay snapshot):
+   *  when its first such call began and when the run did, ms on the gateway's clock. The
+   *  chat that shows the run then draws that window's live view, below `row`: the row of
+   *  that chat the gateway stamped as the run started, for a nested run the one that `top`,
+   *  the run the chat started, has. */
+  computerUse?: { since: number; started: number; row?: { mid: string; ts: string }; top?: string }
   status: 'pending' | 'running' | 'tool' | 'done' | 'error' | 'stopped'
   /** Why a pending spawn approval waits on a person, as the gateway wrote it
    *  ahead of the prompt's `spawn_run(...)`; drawn above the card's Approve and
