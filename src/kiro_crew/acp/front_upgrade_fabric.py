@@ -20,11 +20,16 @@ It runs on its stubs, as on main, until its session ends. Kiro Crew's own server
 theirs on disk (``session_hibernate.holds_tool_state``), and one no call reached holds
 nothing of the chat's.
 
+The load connects every server of the chat again and the engine rebuilds the chat's tool
+list at each (``engine_start_load_fabric``), while the person waits. So a chat with more
+than :data:`SERVERS_AT_A_TURN` is never moved: it keeps its stubs, as every chat on main.
+
 Once per chat, and never where it could cost work: not for a session whose start recorded
 no set to compare, which main closes before it composes the new one; not for one the
-re-injection would take off its shared engine; not at the first turn after a start, which a
-person already waited on; not with a sub-agent, a background command, a loop or a
-completion event of the chat live; not on a surface that does not run a turn again whose
+re-injection would take off its shared engine; not at a turn that follows no answered one,
+which a person already waited on: the first after a start, or one sent again after a
+throttle; not with a sub-agent, a background command, a loop or a completion event of the
+chat live; not on a surface that does not run a turn again whose
 session was lost, a Slack or Discord chat among them (``engine_native_leave._must_stay``).
 """
 
@@ -32,10 +37,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from kiro_crew.acp._dispatch import _kiro_mcp_server_name
 from kiro_crew.acp.engine_native_leave import _must_stay
+from kiro_crew.acp.types import STOP_REASON_STALE_RECOVER
+from kiro_crew.engine_start_load_fabric import SERVERS_AHEAD
 from kiro_crew.fabric_session_verdict import Tri, read_engine_native
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway import http_session
@@ -46,6 +53,10 @@ if TYPE_CHECKING:
     from kiro_crew.acp.session_provider import AcpSessionProvider
 
 logger = logging.getLogger("kiro_crew.acp.session_provider")
+
+#: The most MCP servers a chat may connect again at a turn: a third of what a start may
+#: wait behind, so under 2 s of the engine's thread.
+SERVERS_AT_A_TURN: Final = SERVERS_AHEAD // 3
 
 #: The chats already moved, or marked to be, oldest first, each with the stub token of the
 #: session it left.
@@ -140,8 +151,12 @@ async def _upgrade(self: AcpSessionProvider) -> None:
     kept.moving = False
     if _MOVED.get(key, token) != token:
         return
-    first, kept.turned = not kept.turned, True
-    if first or kept.called or getattr(self, "_mcp_reinject_pending", False):
+    if getattr(self._handle, "_last_stop_reason", "") in ("", STOP_REASON_STALE_RECOVER):
+        return  # its last prompt got no answer, so this turn is that one again, or the first
+    declared = getattr(getattr(self._handle, "_mcp_report", None), "declared", ())
+    if max(len(declared), len(kept.servers)) > SERVERS_AT_A_TURN:
+        return
+    if kept.called or getattr(self, "_mcp_reinject_pending", False):
         return  # a pending re-send asks for a grant of its own
     if not getattr(self._handle, "mcp_projection_fingerprint", ""):
         return

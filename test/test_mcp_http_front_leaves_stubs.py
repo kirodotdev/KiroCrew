@@ -171,7 +171,10 @@ async def test_rf_row_54_a_start_notes_the_stubs_the_front_could_serve():
 
 def _on_stubs(token: str) -> SimpleNamespace:
     return SimpleNamespace(
-        session_id="sid", stub_session_token=token, mcp_projection_fingerprint="sent"
+        session_id="sid",
+        stub_session_token=token,
+        mcp_projection_fingerprint="sent",
+        _last_stop_reason="",
     )
 
 
@@ -203,9 +206,10 @@ def chat(monkeypatch):
     return says
 
 
-async def _turn(says: Any) -> bool:
-    """One turn's start; whether it sends the session's set again."""
+async def _turn(says: Any, ends: str = "end_turn") -> bool:
+    """One turn that *ends* so ("" for no answer); whether it sent the session's set again."""
     await upgrade.upgrade_at_turn(says.provider)
+    says.provider._handle._last_stop_reason = ends
     marked, says.provider._mcp_reinject_pending = says.provider._mcp_reinject_pending, False
     return marked
 
@@ -216,6 +220,31 @@ async def test_rf_row_54_a_chat_on_a_stub_moves_once_at_a_later_turn(chat):
     assert await _turn(chat)
     # A set that kept its stub again is not tried again.
     assert not await _turn(chat)
+
+
+@pytest.mark.parametrize("ends", ["", "stale_recover"])
+@pytest.mark.asyncio
+async def test_a_message_sent_again_after_a_throttle_is_no_later_turn(chat, ends):
+    """The person still waits for the first one's answer, so the resend moves nothing."""
+    assert not await _turn(chat, ends)
+    assert not await _turn(chat, ends) and not await _turn(chat)
+    assert chat.asked == 0
+    assert await _turn(chat)
+
+
+@pytest.mark.parametrize("more, moves", [(0, True), (1, False)])
+@pytest.mark.parametrize("where", ["declared", "stubs"])
+@pytest.mark.asyncio
+async def test_a_chat_with_many_servers_is_never_moved(chat, more, moves, where):
+    """Each server the load connects again rebuilds the chat's tools while the person waits."""
+    names = [f"s{n}" for n in range(upgrade.SERVERS_AT_A_TURN + more)]
+    if where == "declared":
+        chat.provider._handle._mcp_report = SimpleNamespace(declared=tuple(names))
+    else:
+        http_session._KEPT_STUBS["tok"].servers = {name: _argv(name) for name in names}
+    await _turn(chat)
+    assert await _turn(chat) is moves
+    assert chat.asked == moves
 
 
 @pytest.mark.asyncio
@@ -399,7 +428,7 @@ def running(chat, monkeypatch, runtime_fabric_on):
     provider, sent, _batch = _session(monkeypatch)
     provider._handle.stub_session_token = "tok"
     provider._handle.mcp_projection_fingerprint = "sent"
-    http_session._KEPT_STUBS["tok"].turned = True
+    provider._handle._last_stop_reason = "end_turn"
     now = SimpleNamespace(provider=provider, handle=provider._handle, sent=sent, tries=0, says=chat)
 
     async def compose(*_a: Any, **_kw: Any) -> Any:

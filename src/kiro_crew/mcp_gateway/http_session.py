@@ -335,8 +335,6 @@ class KeptStubs:
         self.socket_path = socket_path
         self.pid = pid
         self.servers = servers
-        #: Whether a turn of the session has begun since that start.
-        self.turned = False
         #: Whether the session called a server not Kiro Crew's own since that start.
         self.called = False
         #: What gatewayd would serve when a move was last tried and changed nothing.
