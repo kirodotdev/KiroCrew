@@ -258,13 +258,14 @@ def _workspace_copy_guards(source, root, screen, refused: list[str]):
     ``copytree`` reaches each entry by name after *screen* judged that name, so an entry
     replaced by a link in between is copied as what the link points at. These two walk
     from *root*, the resolved path of *source* that the caller's containment check
-    judged, without following a link at any step. ``ignore`` walks to each folder before
-    *screen* sees its entries and checks it is the folder ``copytree`` listed.
-    ``copy_function`` walks to each file, judges the path it walked with the
-    sensitive-path gate, and copies the bytes and ``copy2``'s metadata from that
-    descriptor. A hardlinked file is copied as before: its other names cannot be read
-    from the descriptor. A refused entry raises ``OSError`` naming its path relative to
-    *source*, which fails the whole copy, and that path is appended to *refused*.
+    judged, without following a link at any step, the folders above *root* included.
+    ``ignore`` walks to each folder before *screen* sees its entries and checks it is
+    the folder ``copytree`` listed. ``copy_function`` walks to each file, judges the
+    path it walked with the sensitive-path gate, and copies the bytes and ``copy2``'s
+    metadata from that descriptor. A hardlinked file is copied as before: its other
+    names cannot be read from the descriptor. A refused entry raises ``OSError`` naming
+    its path relative to *source*, which fails the whole copy, and that path is appended
+    to *refused*.
     """
     # Read here, not at module level: the facade's import inventory is frozen.
     import errno
@@ -281,6 +282,9 @@ def _workspace_copy_guards(source, root, screen, refused: list[str]):
 
     flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
 
+    class _LinkAbove(OSError):
+        """A folder on the way to *root* is a link."""
+
     def _refusal(relative: str, why: str) -> OSError:
         refused.append(relative)
         return OSError(f"refusing to copy {relative!r}: {why}")
@@ -290,14 +294,15 @@ def _workspace_copy_guards(source, root, screen, refused: list[str]):
         *folders, name = relative.split(os.sep)
         at = -1
         try:
-            at = os.open(root, pinned_fs.dir_flags())
+            at = pinned_fs.pin_parent(str(root), what="copy source", refusal=_LinkAbove)
             for folder in folders:
                 below = os.open(folder, pinned_fs.dir_flags(), dir_fd=at)
                 os.close(at)
                 at = below
             return os.open(name, last, dir_fd=at)
         except OSError as exc:
-            if exc.errno in (errno.ELOOP, errno.EMLINK, errno.ENOTDIR):
+            changed = (errno.ELOOP, errno.EMLINK, errno.ENOTDIR)
+            if isinstance(exc, _LinkAbove) or exc.errno in changed:
                 why = "it, or a folder on the way to it, changed during the copy"
                 raise _refusal(relative, why) from None
             raise
@@ -524,6 +529,14 @@ def _handle_workspace(args: argparse.Namespace) -> None:
                         # protected: no workspace is made from a copy like that.
                         if not removed:
                             _name_left_copy(staging)
+                        sel().log_api_access(
+                            caller="cli",
+                            operation="workspace.create",
+                            outcome="denied",
+                            source="cli",
+                            resources=args.name,
+                            error=f"copy refused: {refused[0]}",
+                        )
                         print(
                             f"Error: refused to copy '{safe_terminal_line(refused[0])}' from "
                             f"source workspace '{copy_from}': it changed during the copy or "

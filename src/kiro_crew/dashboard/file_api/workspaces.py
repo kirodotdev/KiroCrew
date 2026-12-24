@@ -316,10 +316,12 @@ async def api_workspaces_create(request: web.Request) -> web.Response:
 
         staging = dst_path.parent / f".{dst_path.name}.staging-{uuid.uuid4().hex[:8]}"
 
+        refused: list[str] = []
+
         def _copy_staged() -> None:
             # An entry the guards refuse fails the whole copy: nothing is installed.
             ignore, copy_entry = _workspace_copy_guards(
-                src_path, src_resolved, _ignore_sensitive, []
+                src_path, src_resolved, _ignore_sensitive, refused
             )
             shutil.copytree(
                 src_path, staging, symlinks=True, ignore=ignore, copy_function=copy_entry
@@ -343,6 +345,15 @@ async def api_workspaces_create(request: web.Request) -> web.Response:
             await drained_to_thread(_copy_staged)
         except BaseException:
             await drained_to_thread(_drop_staging)
+            if refused:
+                _sel().log_api_access(
+                    caller=request.get("user", "dashboard"),
+                    operation="workspace.create",
+                    outcome="denied",
+                    source="dashboard",
+                    resources=name,
+                    error=f"copy refused: {refused[0]}",
+                )
             raise
         staged_path = staging
         install_dst = dst_path

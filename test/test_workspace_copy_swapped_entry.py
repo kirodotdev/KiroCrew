@@ -33,6 +33,21 @@ def _mock_sel():
 
 
 @pytest.fixture
+def audit(monkeypatch: pytest.MonkeyPatch) -> unittest.mock.MagicMock:
+    """The security event log both creates write to."""
+    log = unittest.mock.MagicMock()
+    monkeypatch.setattr("kiro_crew.cli_commands.sel", lambda: log)
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.sel", lambda: log)
+    return log.log_api_access
+
+
+def _denied(audit: unittest.mock.MagicMock, refused: str) -> None:
+    event = audit.call_args.kwargs
+    assert event["outcome"] == "denied" and event["error"].startswith(f"copy refused: {refused}")
+    assert "outside" not in event["error"] and "names-only" not in event["error"]
+
+
+@pytest.fixture
 def home(tmp_path: Path) -> Path:
     """A data home with a source workspace and two folders outside it."""
     _source(tmp_path)
@@ -106,18 +121,19 @@ def _nothing_was_made(home: Path) -> None:
 @pytest.mark.parametrize("case", list(_CASES))
 class TestAnEntryThatChangedAfterItsScreenFailsTheCreate:
     def test_cli_exits_non_zero_and_names_the_entry(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch, capsys, case: str
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, capsys, audit, case: str
     ) -> None:
         refused = _arrange(monkeypatch, home, case)
         assert _create_with_cli(home)[0] == "exit 1; registered=False"
         err = capsys.readouterr().err
         assert f"refused to copy '{refused}" in err and "nothing was copied" in err
         assert "outside" not in err and "names-only" not in err, "the link's target was printed"
+        _denied(audit, refused)
         _nothing_was_made(home)
 
     @pytest.mark.asyncio
     async def test_dashboard_raises_and_installs_nothing(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch, case: str
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, audit, case: str
     ) -> None:
         refused = _arrange(monkeypatch, home, case)
         with pytest.raises(OSError) as failed:
@@ -125,6 +141,7 @@ class TestAnEntryThatChangedAfterItsScreenFailsTheCreate:
         assert "refusing to copy " + (repr(refused) if refused else "'") in str(failed.value)
         for target in ("outside", "names-only"):
             assert str(home / target) not in str(failed.value), "the link's target was printed"
+        _denied(audit, refused)
         _nothing_was_made(home)
 
 
@@ -202,7 +219,8 @@ def test_the_copied_tree_is_the_tree_copy2_made(tmp_path: Path) -> None:
     assert refused == []
     # Access times first, before anything below reads a file: a read can move one.
     for path in src.rglob("*"):
-        if path.is_file() and not path.is_symlink():
+        # One name only: reading a second name of a hardlinked file can move its time.
+        if path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1:
             copied = tmp_path / "by-descriptor" / path.relative_to(src)
             assert copied.stat().st_atime_ns == path.stat().st_atime_ns, path
     assert _entry_facts(tmp_path / "by-descriptor") == _entry_facts(tmp_path / "by-copy2")
