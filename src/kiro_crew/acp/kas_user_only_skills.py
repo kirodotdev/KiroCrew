@@ -1,36 +1,47 @@
-"""The deny rules that keep a user-only skill out of what KAS offers the model.
+"""The skills KAS must not offer the model because only the user may start them.
 
 KAS loads its default trees by itself and does not read ``disable-model-invocation``
 (:func:`kiro_crew.frontmatter.user_only`), so without a rule it lists such a skill for
 the model to start. The user's ``$name`` still loads it: Crew puts that body in the turn.
-A skill Crew's catalog does not hold gets no rule, because nothing else could load it.
+A skill Crew cannot load gets no rule, because nothing else could load it.
 """
 
 from __future__ import annotations
 
 import glob
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 
-def user_only_names(globs: list[str]) -> set[str]:
-    """The names KAS gives the user-only skills *globs* match. Blocking.
+def is_user_only(text: str) -> bool:
+    """:func:`kiro_crew.frontmatter.user_only` of a skill file's *text*, BOM or not."""
+    from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter, user_only
 
-    A name that another matched skill also has, one the model may start, is left out:
-    a rule names skills, not files, and would take that skill away too. Every match is
-    read: a scan that stopped early would leave the rest offered with nothing to say so.
+    return user_only(parse_frontmatter(text.removeprefix("\ufeff"), SKILL_LOADER))
+
+
+def user_only_names(globs: list[str], *, whole_catalog: bool = False) -> set[str]:
+    """The names KAS gives the user-only skills *globs* match, where Crew loads the skill
+    instead (:func:`crew_loads`). Blocking.
+
+    A name that another matched skill also has, one KAS is to offer, is left out: a rule
+    names skills, not files, and would take that skill away too. Every match is read: a
+    scan that stopped early would leave the rest offered with nothing to say so.
     """
     from kiro_crew.acp import kas_skill_scope as scope
     from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
-    from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter, user_only
     from kiro_crew.hooks import safe_read_prefix
 
     held: set[str] = set()
     offered: set[str] = set()
     seen: set[str] = set()
+    loads: Callable[[str], bool] | None = None
     for pattern in globs:
-        # On Windows a link is vetted before anything is listed or stat-ed through it.
-        if scope._SCREENS_WINDOWS_LINKS:
+        # On Windows a link is vetted before anything is listed or stat-ed through it. That
+        # walk reads ``**`` as one folder, so such a pattern, which only a mapping holds, is
+        # read as :func:`kas_skill_scope.skill_names` reads it to allow the names.
+        if scope._SCREENS_WINDOWS_LINKS and "**" not in Path(pattern).parts:
             matches = scope._matches(pattern)
         else:
             matches = ((match, match) for match in glob.iglob(pattern, recursive=True))
@@ -39,46 +50,46 @@ def user_only_names(globs: list[str]) -> set[str]:
                 continue
             seen.add(match)
             raw = safe_read_prefix(_share_as_drive(probe), scope._FRONTMATTER_BYTES)
-            if raw is None:
+            name = scope._name_in(raw, Path(match)) if raw is not None else None
+            if raw is None or not name or not scope._literal(name):
                 continue
-            name = scope._name_in(raw, Path(match))
-            if name and scope._literal(name):
-                head = raw.decode("utf-8-sig", errors="replace")
-                target = held if user_only(parse_frontmatter(head, SKILL_LOADER)) else offered
-                target.add(name)
+            if is_user_only(raw.decode("utf-8", errors="replace")):
+                loads = loads or crew_loads(whole_catalog=whole_catalog)
+                (held if loads(match) else offered).add(name)
+            else:
+                offered.add(name)
     return held - offered
 
 
-def served_trees(trees: list[str], *, whole_catalog: bool) -> list[str]:
-    """The default-tree globs *trees* whose skills Crew itself can load. Blocking.
+def crew_loads(*, whole_catalog: bool) -> Callable[[str], bool]:
+    """Whether Crew itself can load the skill file at a path KAS matched. Blocking.
 
-    Kiro cloud's replica never is one. An agent with a skill scope of its own reaches
-    ``~/.kiro/skills`` through that scope. A *whole_catalog* agent reads Crew's catalog,
-    which holds that folder only as an extra skill path (the user's, or the edition's). A
-    workspace tree is in *trees* only for a trusted project, which both serve.
+    Never one of Kiro cloud's replica. An agent with a skill scope of its own reaches
+    every other file through that scope. A *whole_catalog* agent reads Crew's catalog,
+    which holds a ``~/.kiro/skills`` file only where the catalog's own walk of an extra
+    skill path (the user's, or the edition's) finds it. A workspace file is matched only
+    for a trusted project, which both serve.
     """
     from kiro_crew.config import paths
     from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.kiro_cloud_skills import replica_skill_globs
-    from kiro_crew.skills import skills_dir
+    from kiro_crew.kiro_cloud_skills import replica_dir
+    from kiro_crew.skills import _iter_skill_files, skills_dir
     from kiro_crew.skills_discovery import _read_edition_paths, _screen_extra_paths
 
-    unserved = set(replica_skill_globs())
-    if not whole_catalog:
-        return [tree for tree in trees if tree not in unserved]
+    replica = Path(os.path.realpath(replica_dir()))
     folder = paths.kiro_home() / "skills"
-    extra = _screen_extra_paths(KiroCrewConfig.load())
-    roots = {skills_dir().resolve(), *extra, *(_read_edition_paths(extra) or [])}
-    if folder.resolve() not in roots:
-        unserved.add(str(Path(glob.escape(str(folder))) / "*" / "SKILL.md"))
-    return [tree for tree in trees if tree not in unserved]
+    served: set[str] = set()
+    if whole_catalog:
+        real = Path(os.path.realpath(folder))
+        extra = _screen_extra_paths(KiroCrewConfig.load())
+        for root in (skills_dir().resolve(), *extra, *(_read_edition_paths(extra) or [])):
+            if real.is_relative_to(root) or root.is_relative_to(real):
+                served |= {os.path.realpath(path) for _key, path in _iter_skill_files(root)}
 
+    def loads(match: str) -> bool:
+        target = os.path.realpath(match)
+        if Path(target).is_relative_to(replica):
+            return False
+        return not whole_catalog or not Path(match).is_relative_to(folder) or target in served
 
-def held_in_default_trees(trees: list[str], *, whole_catalog: bool) -> set[str]:
-    """:func:`user_only_names` of the :func:`served_trees` among *trees*, less a name that
-    a skill of the other trees has. Blocking."""
-    from kiro_crew.acp.kas_skill_scope import skill_names
-
-    served = served_trees(trees, whole_catalog=whole_catalog)
-    held = user_only_names(served)
-    return held - skill_names([tree for tree in trees if tree not in served]) if held else held
+    return loads

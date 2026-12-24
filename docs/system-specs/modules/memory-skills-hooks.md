@@ -9181,7 +9181,7 @@ with a note that it needs the user's request, never with a project skill's body.
 not read the field, so `kas_skill_scope.skill_scope_rules` denies each such skill by
 name (`kas_user_only_skills.user_only_names`) in every scope, except a name that a
 skill the model may start also has. A whole-catalog scope denies one only where Crew's
-catalog serves it too: `~/.kiro/skills` is there only as an extra skill path, and a deny
+catalog walk finds it too (`crew_loads`): `~/.kiro/skills` is there only below an extra skill path, and a deny
 on a skill nothing else can load would take it from the user. `always: true` wins over the field.
 
 Ordinary mapped and project skills are activated on demand. `skill_search` always

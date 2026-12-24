@@ -16,6 +16,7 @@ from skills_helpers import (  # noqa: F401
     _settled,
 )
 
+from conftest import requires_symlinks
 from kiro_crew.acp import kas_skill_scope
 from kiro_crew.acp.kas_user_only_skills import user_only_names
 from kiro_crew.config import paths as paths_mod
@@ -123,6 +124,7 @@ def test_a_search_finds_one_whose_name_is_no_search_term(tmp_path, name):
     held = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
 
     assert [r["key"] for r in held.search_skills_report(name).matches] == [name]
+    assert [r["key"] for r in held.search_skills_report(f"{name} skill").matches] == [name]
 
 
 def test_browsing_still_lists_it_marked(loader):
@@ -224,10 +226,10 @@ def _kas_agent(name: str, spec: dict) -> None:
     (agents / f"{name}.json").write_text(json.dumps({"name": name, "prompt": "p", **spec}))
 
 
-def _in_catalog(monkeypatch, home) -> None:
+def _in_catalog(monkeypatch, home, root=None) -> None:
     """Crew's catalog serves ``~/.kiro/skills``: the user added it as an extra skill path."""
     home.skills.mkdir(parents=True, exist_ok=True)
-    cfg = KiroCrewConfig(skills=SkillsConfig(extra_paths=[str(home.skills)]))
+    cfg = KiroCrewConfig(skills=SkillsConfig(extra_paths=[str(root or home.skills)]))
     monkeypatch.setattr(KiroCrewConfig, "load", lambda *_a, **_k: cfg)
 
 
@@ -301,6 +303,49 @@ def test_the_scan_probes_only_what_the_windows_link_screen_admits(monkeypatch, t
     monkeypatch.setattr(kas_skill_scope, "_matches", lambda _pattern: iter([(vetted, vetted)]))
 
     assert user_only_names([pattern]) == {"vetted"}
+    # That walk reads ``**`` as one folder; the names a mapping allows span any number.
+    assert user_only_names([str(tmp_path / "share" / "**" / "SKILL.md")]) == {"share"}
+
+
+@pytest.mark.asyncio
+async def test_a_byte_order_mark_does_not_hide_the_field_from_the_repair(
+    monkeypatch, kas_skill_home  # noqa: F811
+):
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    home.skill("open")
+    home.skill("Held Too", FLAG)
+    path = home.skills / "Held Too" / "SKILL.md"
+    path.write_text("\ufeff" + path.read_text(encoding="utf-8"), encoding="utf-8")
+    _kas_agent("mapped", {"tools": ["*"], "resources": [f"skill://{home.skills}/*/SKILL.md"]})
+
+    assert kas_offers(home, await home.entry("mapped")) == {"open"}
+
+
+@pytest.mark.asyncio
+async def test_an_extra_path_above_the_folder_serves_it_too(
+    monkeypatch, kas_skill_home  # noqa: F811
+):
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home, root=home.skills.parent)
+    home.skill("held", FLAG)
+    _kas_agent("kirocrew-worker", {"tools": ["*"]})
+
+    assert kas_offers(home, await home.entry("kirocrew-worker")) == set()
+
+
+@requires_symlinks
+@pytest.mark.asyncio
+async def test_kas_keeps_one_whose_link_the_catalog_refuses(
+    monkeypatch, kas_skill_home, tmp_path  # noqa: F811
+):
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    _create_skill(tmp_path / "elsewhere", "held", HELD.format("held", FLAG))
+    (home.skills / "held").symlink_to(tmp_path / "elsewhere" / "held")
+    _kas_agent("kirocrew-worker", {"tools": ["*"]})
+
+    assert skill_rules(await home.entry("kirocrew-worker")) == []
 
 
 @pytest.mark.asyncio

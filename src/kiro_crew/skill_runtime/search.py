@@ -252,7 +252,8 @@ def search_skills_report(
         return SkillSearchReport(
             sorted(rows, key=lambda s: str(s["key"]))[offset : offset + limit], building
         )
-    # A skill only the user may start answers a search that names it, and no other.
+    # A skill only the user may start answers a search that names it, and no other. It
+    # then comes first, whatever its words score: a name can be one letter or a stop word.
     rows = [
         row
         for row in _listing._dedupe_identical_skills(rows)
@@ -260,7 +261,6 @@ def search_skills_report(
     ]
     terms = sorted(sk.recall_terms((query or "").strip().lower()))
     if not terms:
-        # A name can be all stop words or one letter; the user still asked for it.
         named = [row for row in rows if row.get("user_only")]
         return SkillSearchReport(named[offset : offset + limit], building)
     # Ask every term across both surfaces: a metadata hit must not suppress
@@ -290,9 +290,16 @@ def search_skills_report(
         hits = matched.get(key, set())
         rarity = sum(math.log1p(len(rows) / max(1, frequencies[t])) for t in hits)
         usage = loader._usage.score(key)[0] if loader._usage else 0.0
-        return (-len(hits), -rarity, -meta_counts.get(key, 0), -usage, key)
+        return (
+            not row.get("user_only"),
+            -len(hits),
+            -rarity,
+            -meta_counts.get(key, 0),
+            -usage,
+            key,
+        )
 
-    candidates = [s for s in rows if str(s["key"]) in matched]
+    candidates = [s for s in rows if s.get("user_only") or str(s["key"]) in matched]
     return SkillSearchReport(
         sorted(candidates, key=rank)[offset : offset + limit], building or bodies_incomplete
     )

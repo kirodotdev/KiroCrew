@@ -861,20 +861,20 @@ def skill_scope_rules(
     scope is then the default trees as Crew admits them. An empty scope denies every
     skill. A skill only the user may start (:func:`user_only_names`) is denied in every
     scope, the whole catalog included, where Crew can load it for the user
-    (:func:`held_in_default_trees`, which *whole_catalog*, :func:`reads_whole_catalog`, is
-    for). *also_allowed* are names in scope that *globs* do not show: the copies
-    :func:`refused_skill_copies` made. *session_dir* is the ``cwd`` the session
+    (``kas_user_only_skills.crew_loads``, told *whole_catalog* by
+    :func:`reads_whole_catalog`). *also_allowed* are names in scope that *globs* do not
+    show: the copies :func:`refused_skill_copies` made. *session_dir* is the ``cwd`` the session
     is created with, whose ``.kiro/skills`` KAS loads; *work_dir* when ``None``. A
     sub-agent on its parent's runtime may run in another checkout than the
     runtime's *work_dir*.
     """
-    from kiro_crew.acp.kas_user_only_skills import held_in_default_trees, user_only_names
+    from kiro_crew.acp.kas_user_only_skills import user_only_names
 
     if globs is None:
         trees = _default_tree_globs(session_dir or work_dir)
         if not _unadmitted_workspace_skills(session_dir or work_dir):
-            return _denied_by_name(held_in_default_trees(trees, whole_catalog=whole_catalog))
-        globs, held = trees, held_in_default_trees(trees, whole_catalog=whole_catalog)
+            return _denied_by_name(user_only_names(trees, whole_catalog=whole_catalog))
+        globs, held = trees, user_only_names(trees, whole_catalog=whole_catalog)
     else:
         held = user_only_names(globs)
     names = sorted(n for n in (skill_names(globs) - held) | also_allowed if _literal(n))
@@ -1462,11 +1462,10 @@ def refused_skill_copies(
     (:func:`_skill_facts`). A skill that cannot be read or written gets no copy
     and stays dropped, as before.
     """
-    from kiro_crew.acp.kas_user_only_skills import served_trees
+    from kiro_crew.acp.kas_user_only_skills import crew_loads, is_user_only
     from kiro_crew.atomic_write import atomic_write
     from kiro_crew.build_reuse import reuse
     from kiro_crew.config import paths
-    from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter, user_only
     from kiro_crew.kiro_cloud_skills import replica_dir
 
     native = set(_kept_files(_default_tree_globs(work_dir)))
@@ -1493,16 +1492,13 @@ def refused_skill_copies(
             refused.append(path)
     copies: list[SkillCopy] = []
     root = paths.data_home() / COPY_DIR_NAME
-    trees = _default_tree_globs(work_dir)
     whole = reads_whole_catalog(agent, spec, agents_dir=agents_dir, work_dir=work_dir)
     for path in refused:
         read = _kept_skill_read(path)
         if read is None or read[0] > _MAX_COPY_BYTES:
             continue
         _size, text, front, body, _st, _seen = read
-        if user_only(parse_frontmatter(text, SKILL_LOADER)) and (
-            globs is not None or path in _kept_files(served_trees(trees, whole_catalog=whole))
-        ):
+        if is_user_only(text) and crew_loads(whole_catalog=whole)(str(path)):
             continue  # Crew loads it for the user, and KAS must not offer it
         # Every name a rule may have been written against: kiro-cli's (read
         # whether or not KAS accepts the front matter), the folder, the path.
