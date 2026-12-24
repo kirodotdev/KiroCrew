@@ -91,7 +91,7 @@ function scene(over: Partial<Omit<RowScene, 'local'>> & { local?: Partial<RowSce
     crewWindow: null, shell: SHELL, drag: null,
     ...over,
     local: {
-      recentRank: new Map(), subagentCounts: {}, subagentApprovalCounts: {}, poppedOut: new Set(), digits: null,
+      recentRank: new Map(), subagentCounts: {}, subagentApprovalCounts: {}, poppedOut: new Set(), sharedChats: new Set(), digits: null,
       renaming: { key: null, scope: null, value: '' }, revealFlash: null, nativeDragKey: null,
       ...over.local,
     },
@@ -110,7 +110,7 @@ const FULL_LOCAL: SidebarRowInputs['local'] = {
   manualRank: new Map([['k', 0]]), drawnIndex: new Map([['k', 0]]), openKey: 'k',
 }
 const FULL_SCENE_LOCAL: RowScene['local'] = {
-  recentRank: new Map([['k', 1]]), subagentCounts: { k: 2 }, subagentApprovalCounts: { k: 1 }, poppedOut: new Set(['k']),
+  recentRank: new Map([['k', 1]]), subagentCounts: { k: 2 }, subagentApprovalCounts: { k: 1 }, poppedOut: new Set(['k']), sharedChats: new Set(['k']),
   digits: new Map([['k', '1']]), renaming: { key: 'k', scope: 'list', value: 'draft' },
   revealFlash: { kind: 'session', key: 'k', fading: false }, nativeDragKey: 'k',
 }

@@ -141,6 +141,37 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/deploy/verify"),
         ("POST", "/api/deploy/recall"),
         ("POST", "/api/deploy/destroy"),
+        # The Kiro Crew Servers a computer is signed in to, the runners and shared
+        # folders they give it and its agents' sign-ins are its owner's: a relayed pane
+        # has none of its own to show or change.
+        ("DELETE", "/api/connected-servers/shares/one"),
+        ("DELETE", "/api/connected-servers/{server_id}"),
+        ("DELETE", "/api/harness-remote-login/{harness}"),
+        ("DELETE", "/api/harness-remote-login/{harness}/{login_id}"),
+        ("GET", "/api/connected-servers"),
+        ("GET", "/api/connected-servers/connect/status"),
+        ("GET", "/api/connected-servers/shares"),
+        ("GET", "/api/connected-servers/shares/chats"),
+        ("GET", "/api/connected-servers/shares/one"),
+        ("GET", "/api/connected-servers/shares/people"),
+        ("GET", "/api/connected-servers/{server_id}/desktop-runner"),
+        ("GET", "/api/connected-servers/{server_id}/folders"),
+        ("GET", "/api/connected-servers/{server_id}/folders/{folder_id}/sessions"),
+        ("GET", "/api/connected-servers/{server_id}/harness-sign-ins"),
+        ("GET", "/api/connected-servers/{server_id}/idle"),
+        ("GET", "/api/connected-servers/{server_id}/pools"),
+        ("GET", "/api/connected-servers/{server_id}/secrets"),
+        ("GET", "/api/harness-keys"),
+        ("GET", "/api/harness-remote-login"),
+        ("GET", "/api/harness-remote-login/{harness}/{login_id}"),
+        ("POST", "/api/connected-servers/probe"),
+        (
+            "POST",
+            "/api/connected-servers/{server_id}/folders/{folder_id}/sessions/{session_id}/catch-up",
+        ),
+        ("PUT", "/api/connected-servers/shares/one"),
+        ("PUT", "/api/connected-servers/{server_id}/desktop-runner"),
+        ("PUT", "/api/connected-servers/{server_id}/idle"),
         # Cancelling a workflow run controls work on the host machine.
         ("POST", "/api/workflows/runs/{run_id}/cancel"),
         # Bot messaging is owner_only (crew_api_bot_messaging) and baseline

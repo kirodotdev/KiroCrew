@@ -321,6 +321,11 @@ class SafetyOverride:
         """True when the live grant has no expiry at all."""
         return bool(self._permanent) and bool(self._active)
 
+    def held_from(self, source: str) -> bool:
+        """True when the grant that exists now was armed by *source*, policy aside."""
+        with self._lock:
+            return self._active and self._source == source
+
     @property
     def is_declared(self) -> bool:
         """True when the live grant is the operator's DECLARED config grant.

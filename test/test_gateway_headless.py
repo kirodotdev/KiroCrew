@@ -814,6 +814,10 @@ async def test_live_get_routes_never_return_a_headless_dashboard(
                         # Vendor OAuth completion page, not dashboard sign-in or its shell.
                         assert response.status == 400
                         assert "This sign-in link is not the current one." in await response.text()
+                    elif canonical == "/api/connected-servers/callback":
+                        # The same kind of page, for a Kiro Crew Server's sign-in.
+                        assert response.status == 400
+                        assert "connect again from Kiro Crew" in await response.text()
                     else:
                         assert response.content_type != "text/html", (
                             canonical,

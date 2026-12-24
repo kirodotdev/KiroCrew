@@ -64,11 +64,13 @@ export function AgentPickerRow({
       }`}
     >
       <label
-        className={`flex cursor-pointer items-center justify-between gap-3 px-3 py-2 transition-colors ${
+        className={`flex cursor-pointer flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 transition-colors ${
           selected ? 'bg-accent-subtle' : 'bg-card hover:bg-bg-hover'
         }`}
       >
-        <span className="flex min-w-0 items-center gap-2.5">
+        {/* The name keeps its width and a status that does not fit beside it
+            wraps under it, so a long badge never cuts the name short. */}
+        <span className="flex min-w-0 max-w-full shrink-0 items-center gap-2.5">
           <input
             type="radio"
             name={group}
@@ -93,7 +95,9 @@ export function AgentPickerRow({
           {icon}
           <span className="truncate text-sm font-medium text-text-strong">{label}</span>
         </span>
-        {status}
+        {/* Never wider than the row: a status too long for one line wraps inside
+            the row's padding instead of running past it. */}
+        <span className="ml-auto flex min-w-0 max-w-full items-center">{status}</span>
       </label>
       {showDetail && (
         <div id={detailId} className="space-y-3 border-t border-accent/30 bg-card p-4" data-testid={detailTestId}>

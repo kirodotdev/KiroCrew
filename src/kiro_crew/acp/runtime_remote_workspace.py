@@ -16,6 +16,7 @@ import fnmatch
 import logging
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.acp.remote_engine import carried_agents, carried_servers
 from kiro_crew.acp.session_handle import AcpRuntimeError
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 
@@ -224,7 +225,7 @@ async def _write_remote_token(self: AcpRuntime) -> None:
 def _remote_session_servers(self: AcpRuntime, servers: list[Any]) -> list[Any]:
     """The session's MCP array: unchanged, plus the remote workspace server."""
     if self._remote_workspace is None:
-        return servers
+        return carried_servers(self, servers)
     from kiro_crew.session_environment import LOCAL_ONLY_SERVERS
 
     entry = self._remote_workspace["server"]
@@ -264,7 +265,7 @@ def _remote_workspace_agents(
     starts and only the hand-off to it fails.
     """
     if self._remote_workspace is None or not agents:
-        return agents
+        return carried_agents(self, agents)
     name = self._remote_workspace["server"]["name"]
     workdir = self._remote_workspace["workdir"]
     # A connected computer brings its own wording: its git uses that computer's

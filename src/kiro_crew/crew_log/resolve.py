@@ -48,9 +48,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from kiro_crew.connected_servers.hosted_sessions import hosted_conversation
 from kiro_crew.crew_log.emit import session_id_of
 
-__all__ = ["UNKNOWN", "ChildRecord", "child_record", "unit_for_session_key"]
+__all__ = [
+    "UNKNOWN",
+    "ChildRecord",
+    "child_record",
+    "unit_for_client",
+    "unit_for_session_key",
+]
 
 #: What every function here returns when the key has no live ACP session. The
 #: emitter's own no-op guard is ``not session_id``, so this value flows straight
@@ -72,22 +79,37 @@ def unit_for_session_key(sessions: Any, session_key: str) -> str:
     ``subagent:`` all carry one), so a bare slot name is retried in its dashboard
     form. A key that already carries a namespace is never rewritten -- doing so is
     how ``slack:<ts>`` becomes the nonexistent ``dashboard:slack:<ts>``.
+
+    A chat whose agent runs under a runner's session host has no provider here until
+    this gateway runs a turn on it, though its agent is at work and calls tools. The
+    host names the conversation it holds, whose log is open from then on
+    (``dashboard.handlers.runner_host``), and that is the unit while no provider is live.
     """
-    if not session_key or sessions is None:
+    if not session_key:
         return UNKNOWN
+    keys = (session_key,) if ":" in session_key else (session_key, f"dashboard:{session_key}")
+    live = next(filter(None, (_live_unit(sessions, key) for key in keys)), UNKNOWN)
+    return live or next(filter(None, map(hosted_conversation, keys)), UNKNOWN)
+
+
+def _live_unit(sessions: Any, session_key: str) -> str:
+    """The unit of the provider the registry holds for exactly *session_key*."""
     get_provider = getattr(sessions, "get_provider", None)
     if not callable(get_provider):
         return UNKNOWN
     try:
-        found = session_id_of(get_provider(session_key))
+        return session_id_of(get_provider(session_key))
     except Exception:
         return UNKNOWN
-    if found or ":" in session_key:
-        return found
-    try:
-        return session_id_of(get_provider(f"dashboard:{session_key}"))
-    except Exception:
-        return UNKNOWN
+
+
+def unit_for_client(client: Any, session_key: str) -> str:
+    """The unit *client*, a slot's own handle, is serving, for a caller that holds the slot.
+
+    With no handle it is the conversation a runner's session host holds for
+    *session_key*, as in :func:`unit_for_session_key`; :data:`UNKNOWN` for neither.
+    """
+    return session_id_of(client) or hosted_conversation(session_key)
 
 
 class UnitSearchFailed(Exception):

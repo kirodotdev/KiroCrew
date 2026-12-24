@@ -131,7 +131,21 @@ export const QUOTED_OPERAND_CONFIRM_KEYS = [
   'components.appstore.trustAppModal.title', // bare {{app}} on the code-execution grant #5725
   'pages.appsPage.uninstall_app_title', // app-name operand of the Library and App detail uninstall confirmations, quoted per locale
   'components.artifactFolderDeleteDialog.delete_folder', // already quoted; pin #5725
+  'components.share.stop_title', // names a person's chat or folder
   'pages.schedulePage.delete_named_job', // ASCII quotes → locale pair #5725
+  // The server's own confirms: every name in them was typed by a person.
+  'kiroCrewServer.groups.delete_title',
+  'kiroCrewServer.home.disconnect_title',
+  'kiroCrewServer.keys.revoke_title',
+  'kiroCrewServer.machines.end_title',
+  'kiroCrewServer.memberGroups.delete_title',
+  'kiroCrewServer.members.disable_title',
+  'kiroCrewServer.monitoring.revoke_title',
+  'kiroCrewServer.pools.delete_title',
+  'kiroCrewServer.pools.revoke_title',
+  'kiroCrewServer.runners.remove_title',
+  'kiroCrewServer.signInSettings.remove_title',
+  'kiroCrewServer.users.reset_title',
 ]
 
 /**

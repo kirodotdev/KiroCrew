@@ -180,7 +180,7 @@ export default function ChatTranscriptView({
         <motion.div
           key="welcome-hero"
           // `position`, not a full `layout`: the box now changes SIZE on
-          // every dock resize (`marginBottom: dockH` below), and a full
+          // every dock resize (its bottom margin tracks `dockH`), and a full
           // layout animation would scale the greeting and cards through
           // each change -- the 0 -> dockH first measurement included --
           // instead of moving them. Position still animates.
@@ -203,8 +203,11 @@ export default function ChatTranscriptView({
           // and a tap there is ambiguous (maintainer ruling on #15820). A
           // column taller than the box scrolls inside it, never under the
           // dock; the memory-mode chip is part of the dock and so sits
-          // below the box too.
-          style={{ marginBottom: dockH }}
+          // below the box too. The transcript's clearance keeps it off the
+          // dock's top edge: a phone's column scrolls in this box, and its
+          // cut edge sat flush on a card stacked over the composer (the
+          // Kiro sign-in strip).
+          style={{ marginBottom: dockH + DOCK_CLEARANCE_PX }}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}

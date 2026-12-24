@@ -114,6 +114,9 @@ function appImportMapPlugin(): Plugin {
     transformIndexHtml: {
       order: 'post',
       handler(html, ctx) {
+        // The Kiro Crew Server portal loads no apps, and its server's
+        // Content-Security-Policy allows no inline script: no import map.
+        if (ctx.path === '/kirocrew-server.html') return html
         const tag = `<script type="importmap">${JSON.stringify(vendorImportMap(base))}</script>`
         // Only the dashboard shell registers the service worker; app windows do not.
         const shell = base === '/' || ctx.path !== '/index.html' ? html : withoutServiceWorker(html)
@@ -744,6 +747,8 @@ function appWindowAssetChunk(id: string): string | null {
   return match ? `${match[1]}-assets` : null
 }
 
+const KIROCREW_SERVER_ENTRY = fileURLToPath(new URL('./kirocrew-server.html', import.meta.url))
+
 function appWindowEntries(): Record<string, string> {
   const entries: Record<string, string> = {}
   if (!existsSync(APP_WINDOWS_ROOT)) return entries
@@ -1079,6 +1084,9 @@ export default defineConfig({
       input: {
         main: fileURLToPath(new URL('./index.html', import.meta.url)),
         ...appWindowEntries(),
+        // The Kiro Crew Server's portal (src/kiroCrewServer), served
+        // by `kiro_crew.kirocrew_server.portal`, not by the gateway.
+        'kirocrew-server': KIROCREW_SERVER_ENTRY,
       },
       // rolldown's "avoid redundant chunk loads" pass moves a lazy page's small
       // shared modules into a bigger chunk the page then has to load whole. Once the
@@ -1302,7 +1310,7 @@ export default defineConfig({
             // keeps each chunk near 1 MB, so that cost stays where it was.
             ...firstLoadGroups({
               mainEntryId: fileURLToPath(new URL('./index.html', import.meta.url)),
-              otherEntryIds: Object.values(appWindowEntries()),
+              otherEntryIds: [...Object.values(appWindowEntries()), KIROCREW_SERVER_ENTRY],
               layers: 4,
               priority: 1,
             }),

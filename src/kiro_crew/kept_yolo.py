@@ -47,9 +47,11 @@ from kiro_crew.config.loader import config_dir
 
 logger = logging.getLogger(__name__)
 
-#: Sources armed again by every boot, so never recorded: the declared config grant and
-#: ``gateway --approval yolo``.
-_NOT_KEPT_SOURCES = frozenset({"config", "cli"})
+#: The YOLO a runner chat brought to its own gateway (``handlers.runner_host``).
+RUNNER_SOURCE = "runner-chat"
+#: Sources armed again without a record, so never recorded: the declared config grant,
+#: ``gateway --approval yolo``, and a runner chat's, which its host hands over again.
+_NOT_KEPT_SOURCES = frozenset({"config", "cli", RUNNER_SOURCE})
 #: Longest source name a record may carry; every real source is a short word.
 _MAX_SOURCE_LEN = 64
 #: The ``scope`` a record of this release carries; a record without one is older.

@@ -28,6 +28,13 @@ vi.mock('../pages/settings/BrowserPanel', () => ({ BrowserPanel: () => <div data
 // throw during render.
 vi.mock('../pages/settings/ComputerUsePanel', () => ({ ComputerUsePanel: () => <div data-testid="computer-use-panel" /> }))
 vi.mock('../pages/settings/SessionEnvironmentsCard', () => ({ SessionEnvironmentsCard: () => <div data-testid="session-environments-panel" /> }))
+vi.mock('../pages/settings/ConnectedServerEnvironments', () => ({ default: () => <div data-testid="connected-server-environments" /> }))
+// Whether this build shows Kiro Crew Servers: hidden unless a test offers them.
+const connectedServersState = vi.hoisted(() => ({ hidden: true }))
+vi.mock('../hooks/useConnectedServers', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../hooks/useConnectedServers')>(),
+  useConnectedServers: () => ({ hidden: connectedServersState.hidden, loading: false, servers: [], error: null }),
+}))
 vi.mock('../pages/settings/WebhooksPanel', () => ({ WebhooksPanel: () => <div data-testid="webhooks-panel" /> }))
 vi.mock('../pages/settings/InstancesPanel', () => ({ InstancesPanel: () => <div data-testid="instances-panel" /> }))
 vi.mock('../pages/settings/SecurityPanel', () => ({ SecurityPanel: () => <div data-testid="security-panel" /> }))
@@ -120,6 +127,18 @@ describe('SettingsPage tabs', () => {
 
   it('gives Settings search no entry that opens the Advanced page', () => {
     expect(SETTINGS_REGISTRY.filter(e => e.tab === 'advanced')).toEqual([])
+  })
+
+  it('keeps Session Environments hidden without its preview, even with servers connected', () => {
+    connectedServersState.hidden = false
+    try {
+      renderAt('/settings/session-environments')
+      expect(screen.queryByRole('button', { name: 'Session Environments' })).not.toBeInTheDocument()
+      expect(screen.queryByTestId('connected-server-environments')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('session-environments-panel')).not.toBeInTheDocument()
+    } finally {
+      connectedServersState.hidden = true
+    }
   })
 
   it('hides Session Environments and its deep link until enabled', () => {

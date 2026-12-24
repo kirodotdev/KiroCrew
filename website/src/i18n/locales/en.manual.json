@@ -13058,11 +13058,21 @@
       "unknownProfile": "That profile is no longer set up in Settings.",
       "environmentLocked": "A chat's environment is fixed once its first message is sent.",
       "appliesNext": "Fixed once you send the first message. To run somewhere else, start a new chat.",
+      "movesNext": "Moves to {{name}} with your next message, once any subagents finish",
+      "appliesNextMessage": "Switches with your next message.",
       "stage": {
         "checking": "Checking profile",
         "provisioning": "Starting workspace",
         "connecting": "Connecting",
-        "starting_agent": "Starting agent"
+        "starting_agent": "Starting agent",
+        "waiting_for_runner": "Waiting for a runner"
+      },
+      "availability": {
+        "none": "No runners are online in {{pool}}. Pick another pool, or start a runner for this one.",
+        "scaling": "No runner is up in {{pool}} yet. One is being started.",
+        "busy": "Runners busy in {{pool}}: {{used}} of {{capacity}}. Your place in line: {{position}}.",
+        "waiting": "Waiting for a free runner in {{pool}}. Your place in line: {{position}}.",
+        "typicalWait": "Typical wait: {{wait}}."
       },
       "startingTitle": "Starting {{name}}: {{stage}} ({{elapsed}})",
       "lockedTitle": "Runs on {{name}}. Fixed for this chat.",
@@ -13070,7 +13080,9 @@
       "stepDone": "done",
       "stepSkipped": "skipped, not needed",
       "stepPending": "not started yet",
-      "startingHeader": "Setting up {{name}}"
+      "startingHeader": "Setting up {{name}}",
+      "serverPool": "{{server}} · {{free}} free",
+      "serverPoolMachines": "{{server}} · {{machines}} · {{free}} free"
     },
     "remoteFiles": {
       "panelLoadFailed": "The Files view couldn't load. Check the connection to the gateway, then try again.",
@@ -13226,6 +13238,7 @@
     "checkBoxdOk": "{{name}}: signed in to boxd on this computer",
     "checkSpritesTokenOk": "{{name}}: Sprites API token accepted",
     "coder": "Coder",
+    "kiroCrewServer": "{{productName}} Server",
     "profilesBoxdHint": "A boxd profile sets an optional starting snapshot, a machine size and the working folder. Choose it in the “Run this chat on” menu next to the message box.",
     "profilesSpritesHint": "A Sprites profile names the secret that holds your Sprites API token, and the working folder. Choose it in the “Run this chat on” menu next to the message box.",
     "provider": "Provider",
@@ -13246,7 +13259,14 @@
     "managementHintSprites": "Each chat gets its own sprite, which keeps its files and hibernates when idle. If you archive the chat, the sprite and its files are removed 7 days later.",
     "managementHintBoxd": "Each chat gets its own boxd machine, which keeps its files and hibernates when idle. If you archive the chat, the machine hibernates, and 7 days later the machine and its files are removed.",
     "computeSurvivesStopMicroVm": "Not sure? Leave it on unless this template's files are lost when a workspace stops.",
-    "checkCoderLogin": "To sign in, run <code>coder login</code> in a terminal on this machine."
+    "checkCoderLogin": "To sign in, run <code>coder login</code> in a terminal on this machine.",
+    "connectedServer": {
+      "title": "{{productName}} Servers",
+      "pools": "Runners",
+      "noPools": "No runners you can use on {{name}}.",
+      "free": "{{free}} free",
+      "refresh": "Refresh"
+    }
   },
   "crewEditorNext": {
     "section_general": "General",

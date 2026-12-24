@@ -254,6 +254,14 @@ async def _remove_slot_for_history_key(
     # Replays carry no proof of their chat, so only the row's own spellings are removed.
     await _remove_browser_recordings(state, key, row_slots)
 
+    # Call-time, as above: keeps the runner modules out of this import graph.
+    from kiro_crew.dashboard.deleted_runner_chat import end_lease_of
+
+    own_stems = set(transcript_stems(key)) | {transcript_stem(key)}
+    await end_lease_of(
+        state, lambda held: transcript_stem(held) in own_stems, live_runtime_owns_session
+    )
+
     # Cron ownership is different from the independent sidecars above: every key
     # here came from the strict store scan or from linked_session_key while the
     # transcript lock was held. Re-check the live slot and SessionManager

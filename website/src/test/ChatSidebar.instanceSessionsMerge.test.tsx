@@ -257,6 +257,21 @@ describe('ChatSidebar – remote crew sessions in the live list', () => {
     localStorage.clear()
   })
 
+  it('lists a runner chat’s threads with the preview off, and no other crew’s', async () => {
+    localStorage.removeItem(PREVIEW_INSTANCE_SESSIONS)
+    listInstancesMock.mockResolvedValue({
+      instances: [DEFAULT_INSTANCE],
+      runner_chats: [{ id: 'runner-1', name: 'Plan', connection_method: 'runner', status: { state: 'connected' } }],
+    })
+    instanceChatSlotsMock.mockImplementation(async (id: string) => [
+      { ...DEFAULT_REMOTE_SLOT, row_identity: `${id}:chat-9`, title: `thread on ${id}` },
+    ])
+    const { container } = renderSidebar({ warmInstances: true })
+    await waitFor(() => expect(container.textContent).toContain('thread on runner-1'))
+    expect(container.textContent).toContain('Plan')
+    expect(instanceChatSlotsMock.mock.calls.every(call => call[0] === 'runner-1')).toBe(true)
+  })
+
   it('files a remote row under its crew group, after every local LIVE session', async () => {
     localStorage.setItem(PREVIEW_INSTANCE_SESSIONS, '1')
     const { container } = renderSidebar()

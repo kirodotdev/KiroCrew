@@ -225,8 +225,8 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
       put('/api/chat/slots/' + encodeURIComponent(slot) + '/environment/file', { path, content, ...(expected !== undefined ? { expected } : {}), ...(workdir !== undefined ? { workdir } : {}) }).then(j) as Promise<{ ok: boolean; path: string }>,
     /** Bind (or, with `null`, unbind) the slot's session to a profile. Applies at
      *  the session's next start; an idle runtime is reset so it cannot linger. */
-    setChatSlotEnvironment: (slot: string, profile: string | null) =>
-      put('/api/chat/slots/' + encodeURIComponent(slot) + '/environment', { profile }).then(j) as Promise<{ profile: string | null; applies: string }>,
+    setChatSlotEnvironment: (slot: string, profile: string | null, folderSession?: string) =>
+      put('/api/chat/slots/' + encodeURIComponent(slot) + '/environment', { profile, ...(folderSession ? { folderSession } : {}) }).then(j) as Promise<{ profile: string | null; applies: string }>,
     chatSlotWorkspace: (slot: string, workspace: string) =>
       post('/api/chat/slots/' + encodeURIComponent(slot) + '/workspace', { workspace }).then(j),
     // Relaunch the slot's agent process in place (fresh agent spec, env, and MCP

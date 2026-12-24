@@ -160,6 +160,7 @@ from kiro_crew.config.sections import (
     _validate_activation,
     build_channel_servers_config,
     coerce_effort,
+    connected_servers_config_from,
     dashboard_replacing_non_object,
     fail_closed_app_hosts,
     previews_replacing_non_object,
@@ -1171,6 +1172,7 @@ def build_config(
     watchdog_data = _coerced_section(data, "watchdog", _degraded)
     work_ledger_data = _coerced_section(data, "work_ledger", _degraded)
     power_data = _coerced_section(data, "power", _degraded)
+    connected_servers_data = _coerced_section(data, "connected_servers", _degraded)
     decisions_data = _coerced_section(data, "decisions", _degraded)
     browser_data = _coerced_section(data, "browser", _degraded)
     app_hosts_data = _coerced_section(data, "app_hosts", _degraded)
@@ -1459,6 +1461,7 @@ def build_config(
         watchdog=_build_watchdog_config(watchdog_data),
         work_ledger=_build_work_ledger_config(work_ledger_data),
         power=_build_power_config(power_data),
+        connected_servers=connected_servers_config_from(connected_servers_data),
         resource_limits=ResourceLimitsConfig.from_raw(resource_limits_data),
         telemetry=_build_telemetry_config(telemetry_data),
         channel_servers=build_channel_servers_config(channel_servers_data),

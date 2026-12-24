@@ -587,3 +587,16 @@ def in_process_path_resolution(request: pytest.FixtureRequest, monkeypatch: pyte
         return outcome["value"]
 
     monkeypatch.setattr(paths_resolver, "_resolve_on_calling_thread", _resolve_in_process)
+
+
+@pytest.fixture
+def held_flag(monkeypatch):
+    """Restore the rebuild's held-spec memo after the test changes it."""
+    import kiro_crew.agent as agent_mod
+
+    monkeypatch.setattr(agent_mod, "_conductor_spec_held", False)
+    monkeypatch.setattr(agent_mod, "_main_spec_unreadable", False)
+    monkeypatch.setattr(agent_mod, "_main_spec_episode_revision", 0)
+    monkeypatch.setattr(agent_mod, "_main_spec_skip_generation", None)
+    monkeypatch.setattr(agent_mod, "_main_spec_held_pass_at", None)
+    return agent_mod

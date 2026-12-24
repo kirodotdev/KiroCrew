@@ -319,9 +319,9 @@
       "api.kirocrewConfig"
     ],
     "src/pages/developer/StrandsSetupCard.test.tsx": [
+      "api.harnessKeySave",
       "api.kirocrewConfig",
-      "api.patchConfig",
-      "api.secretsSave"
+      "api.patchConfig"
     ],
     "src/pages/members/BotSessionListSwitches.test.tsx": [
       "mockApi.kirocrewConfig"

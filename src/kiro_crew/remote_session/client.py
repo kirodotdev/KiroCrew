@@ -2,6 +2,9 @@
 
 ``--pipe HOST:PORT --token-file F`` pipes bytes through a gateway
 ``WorkspaceRelay``; exits 0 when the relay ends the stream, 75 when unreachable.
+With ``--mcp-tunnel`` (a chat on a server runner) it carries lines instead and
+runs the chat's MCP servers here for the runner's harness
+(:mod:`kiro_crew.connected_servers.runner_mcp_tunnel`).
 """
 
 from __future__ import annotations
@@ -156,12 +159,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     q = argparse.ArgumentParser(prog="kiro_crew.remote_session.client")
     q.add_argument("--pipe", required=True, help="HOST:PORT of a gateway workspace relay")
     q.add_argument("--token-file", required=True)
+    q.add_argument("--mcp-tunnel", action="store_true", help="run the chat's MCP servers here")
     pargs = q.parse_args(argv)
     host, port = _parse_pipe(pargs.pipe)
     token = _read_token(pargs.token_file)
     # Raw os.read: a daemon thread still blocked on a buffered reader's lock at
     # exit aborts the interpreter (SIGABRT).
     fd = sys.stdin.fileno()
+    if pargs.mcp_tunnel:
+        from kiro_crew.connected_servers import runner_mcp_tunnel
+
+        return asyncio.run(
+            runner_mcp_tunnel.pipe(host, port, token, lambda n: os.read(fd, n), _write_all)
+        )
     return asyncio.run(pipe(host, port, token, lambda n: os.read(fd, n), _write_all))
 
 

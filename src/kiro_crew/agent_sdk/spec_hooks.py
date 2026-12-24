@@ -1731,6 +1731,7 @@ async def hook_projection_stale(
         return False
     from kiro_crew.acp.kas_subagent_targets import registered_unprompted
     from kiro_crew.acp.kas_target_hooks import native_targets_stale
+    from kiro_crew.agent_sdk.live_pre_tool_matchers import live_pre_tool_matchers
 
     agent_id = session_agent(provider, agent_id)
     session_key = provider_session_key(provider)
@@ -1745,9 +1746,6 @@ async def hook_projection_stale(
         return True
 
     def _covered() -> set[str]:
-        # circular import: the ACP layer imports the config loader, which sits
-        # below this module; resolved at call time like the other seams here.
-        from kiro_crew.acp.kas_agents import pre_tool_hook_matchers
         from kiro_crew.acp.kas_hook_mcp import approved_mcp_servers
         from kiro_crew.acp.kas_permissions import (
             cached_mcp_tool_names,
@@ -1755,12 +1753,12 @@ async def hook_projection_stale(
             hook_gated_capabilities,
         )
 
-        # A built-in mode with no spec: only the Hooks page's hooks count.
-        checkout = kas_hook_checkout(provider) if project_hooks else None
-        folder = kas_session_folder(provider)
-        spec = _agent_spec(agent_id, None, session_key, kas_checkout=checkout, kas_folder=folder)
-        matchers = pre_tool_hook_matchers(
-            agent_id, spec, session_key=session_key, checkout=checkout, store_hooks=store_hooks
+        matchers = live_pre_tool_matchers(
+            provider,
+            agent_id,
+            session_key,
+            project_hooks=project_hooks,
+            store_hooks=store_hooks,
         )
         still: set[str] = set()
         for part in parts:

@@ -1,0 +1,52 @@
+# A Kiro Crew Server runner pool on Kubernetes (EKS or any cluster with KEDA).
+#
+#   helm install kirocrew-runners ./kirocrew-runner-pool \
+#     --namespace kirocrew-runners --create-namespace \
+#     --set enrollmentToken=pcs_pool_... --set scaleToken=pcs_scale_...
+#
+# KEDA (https://keda.sh) must be installed in the cluster. It reads the pool's
+# demand from the server with the scale token and starts runners to match.
+
+# The Kiro Crew Server's public https URL.
+server: https://crews.example.com
+# The pool's id (p-...), from the Runners page.
+poolId: p-REPLACE-WITH-POOL-ID
+
+# The pool's tokens. Give them here, or name a Secret you made yourself with the
+# keys enrollment-token and scale-token.
+enrollmentToken: ""
+scaleToken: ""
+existingSecret: ""
+
+# The runner image, or your own built FROM it with the toolchains leases need.
+image: ghcr.io/kirodotdev/kirocrew-runner:stable
+imagePullPolicy: IfNotPresent
+
+# job: one Kubernetes Job per runner; each serves one lease and exits, so a
+#      scale-in never removes a runner that holds one. Make the pool with
+#      isolation "ephemeral".
+# deployment: warm pods kept by a Deployment; a busy pod raises its own
+#      deletion cost so a scale-in removes idle pods first.
+mode: job
+
+# The most runners at once; match the pool's autoscale maximum.
+maxRunners: 20
+pollingInterval: 15
+# deployment mode only: seconds of no demand before scaling to zero.
+cooldownPeriod: 300
+
+resources:
+  requests:
+    cpu: "2"
+    memory: 4Gi
+  limits:
+    memory: 8Gi
+
+# Each runner's workspace disk, an ephemeral volume that lives as long as its pod.
+storage:
+  size: 50Gi
+  storageClassName: ""
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

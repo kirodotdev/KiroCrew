@@ -417,6 +417,7 @@ async def apply_approval_mode(
     cascade_may_raise: bool = True,
     owner_set: bool = False,
     clears_wake_mark: int | None = None,
+    arm_yolo: Callable[[], Any] | None = None,
 ) -> web.Response:
     """Apply an approval mode to ONE resolved slot (or every slot when ``slot`` is None).
 
@@ -444,6 +445,9 @@ async def apply_approval_mode(
     *clears_wake_mark* is set only for the owner's own pick on this one chat, to the
     chat's foreign-write count when the pick began: a ``trust`` that took effect also
     clears *slot*'s job-wake mark, unless a foreign write came since.
+
+    *arm_yolo* arms the grant of a ``yolo`` in place of the dashboard's own ad-hoc one: a
+    runner chat brings the time its YOLO still has (``handlers.runner_host``).
     """
     # Every caller reaches the mutation through here, so the session-mode policy is
     # checked here too, not only in ``api_chat_mode``.
@@ -523,6 +527,8 @@ async def apply_approval_mode(
 
         def _read_stops_then_arm() -> tuple[Callable[..., str], Any]:
             stops = _deny_scope.rule_stops_now()
+            if arm_yolo is not None:
+                return stops, arm_yolo()
             return stops, safety_override().activate("dashboard")
 
         _stop_of, result = await asyncio.to_thread(_read_stops_then_arm)
@@ -942,6 +948,10 @@ def sync_session_policies(state: DashboardState) -> None:
         policy = "auto" if trust_reaches_subagents(slot) or yolo else ""
         state.sessions.set_approval_policy(effective_session_key(slot), policy)
     chat_yolo.mark_synced(ended)
+    # A chat on a runner has these modes there too, so its runner is told now.
+    from kiro_crew.connected_servers import runner_crew
+
+    runner_crew.approvals_changed()
 
 
 def _sweep_pending_approvals(

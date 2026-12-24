@@ -61,9 +61,7 @@ export function SetupShell({
             panelBody:
               asideBody
               ?? i18nT('components.kiroPrerequisiteGate.install_kiro_cli_sign_in_once_and_kiro_crew_will'),
-            panelFootnote: i18nT(
-              'components.kiroPrerequisiteGate.secure_setup_on_your_gateway_host',
-            ),
+            panelFootnote: i18nT('components.kiroPrerequisiteGate.secure_setup_on_your_gateway_host'),
           }}
         />
         {/* Same scroll structure as the chapters: the panel height is fixed and

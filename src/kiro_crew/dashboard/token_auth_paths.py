@@ -214,6 +214,14 @@ AGENT_HOOK_STATUS_PATH = "/api/hooks/agent/status"
 #: fixed page. GET only.
 CREW_OAUTH_CALLBACK_PATH = "/api/connections/oauth/callback"
 
+#: A Kiro Crew Server's redirect back to this gateway when the owner
+#: connects to it (``dashboard.handlers.connected_servers``). The browser arrives
+#: from that server holding no Crew credential (the desktop app opens the system
+#: browser); the handler admits only a pending connect's ``state`` (constant-time,
+#: single use, 600 s), redeems the code with a PKCE verifier that never leaves the
+#: gateway, and answers a fixed page. GET only.
+CONNECTED_SERVER_CALLBACK_PATH = "/api/connected-servers/callback"
+
 #: The relay viewer's access token mint for the desktop app's main process, which
 #: holds the local secret and no dashboard token. Its handler (api_relay_viewer_token)
 #: admits only loopback or the same-user unix socket, the X-Local-Secret and a
@@ -322,6 +330,7 @@ _BYPASS_EXACT_METHODS: dict[str, frozenset[str]] = {
     LOCAL_AUTH_REVOKE_PATH: frozenset({"POST"}),
     AGENT_HOOK_STATUS_PATH: frozenset({"GET"}),
     CREW_OAUTH_CALLBACK_PATH: frozenset({"GET"}),
+    CONNECTED_SERVER_CALLBACK_PATH: frozenset({"GET"}),
     RELAY_VIEWER_TOKEN_PATH: frozenset({"POST"}),
     TEAMS_WEBHOOK_PATH: _SELF_AUTH_WEBHOOK_METHODS,
     UPDATE_REVALIDATE_PATH: _SELF_AUTH_WEBHOOK_METHODS,

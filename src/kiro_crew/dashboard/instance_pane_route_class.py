@@ -320,6 +320,36 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/apps/market/registries/{id}/signin"),
         ("POST", "/api/cloud/launch/{id}/signin"),
         ("POST", "/api/cloud/launch/{id}/signin/restart"),
+        # A Kiro Crew Server this computer is signed in to: signing in, the agent
+        # sign-ins and the secrets it keeps for the owner's chats, and an agent's own
+        # sign-in or key on this computer. Each stores a credential.
+        ("DELETE", "/api/connected-servers/{server_id}/harness-sign-ins/{harness}"),
+        ("DELETE", "/api/connected-servers/{server_id}/secrets/{secret_id}"),
+        ("PATCH", "/api/connected-servers/{server_id}/secrets/{secret_id}"),
+        ("POST", "/api/connected-servers/chat-secrets"),
+        ("POST", "/api/connected-servers/connect"),
+        ("POST", "/api/connected-servers/connect/finish"),
+        ("POST", "/api/connected-servers/{server_id}/secrets"),
+        ("POST", "/api/harness-keys"),
+        ("POST", "/api/harness-remote-login/{harness}"),
+        ("POST", "/api/harness-remote-login/{harness}/{login_id}/code"),
+        ("PUT", "/api/connected-servers/{server_id}/harness-sign-ins/{harness}"),
+        # A Kiro Crew Server this computer is signed in to: signing in, the agent
+        # sign-ins and the secrets it keeps for the owner's chats, and an agent's own
+        # sign-in or key on this computer. Each stores a credential.
+        ("DELETE", "/api/connected-servers/{server_id}/harness-sign-ins/{harness}"),
+        ("DELETE", "/api/connected-servers/{server_id}/secrets/{secret_id}"),
+        ("PATCH", "/api/connected-servers/{server_id}/secrets/{secret_id}"),
+        ("POST", "/api/connected-servers/chat-secrets"),
+        ("POST", "/api/connected-servers/connect"),
+        ("POST", "/api/connected-servers/connect/finish"),
+        ("POST", "/api/connected-servers/runner-run"),
+        ("POST", "/api/connected-servers/runner-targets"),
+        ("POST", "/api/connected-servers/{server_id}/secrets"),
+        ("POST", "/api/harness-keys"),
+        ("POST", "/api/harness-remote-login/{harness}"),
+        ("POST", "/api/harness-remote-login/{harness}/{login_id}/code"),
+        ("PUT", "/api/connected-servers/{server_id}/harness-sign-ins/{harness}"),
         # Registering an external app mints its secret, or returns the stored one
         # for an app already registered.
         ("POST", "/api/apps/register"),

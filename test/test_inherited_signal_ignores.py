@@ -484,6 +484,8 @@ _HANDOVER_EXECS = {
     "src/kiro_crew/kas_env_shim.py::main": "a launch shim becoming the agent engine",
     "src/kiro_crew/managed_env/mint_and_attach.py::main": "becomes the credential plugin it attaches",
     "src/kiro_crew/mcp_gateway/stub_fallback.py::fallback_exec": "the stub becomes the MCP server it fronts",
+    "src/kiro_crew/kirocrew_server/sandboxes/lease_deepseek.py::main": "becomes a lease's harness",
+    "src/kiro_crew/kirocrew_server/sandboxes/lease_kas_engine.py::main": "becomes a lease's engine",
     "src/kiro_crew/sandbox_launcher_parts/exec_lockdown.py::exec_agent": "the sandbox launcher becomes the agent",
 }
 

@@ -310,9 +310,9 @@ grants and eval commands.
 
 Read `references/security-and-governance.md` for the governance policy commands.
 
-## Cloud (Bring-Your-Own AWS)
+## Cloud (Bring-Your-Own AWS) and Kiro Crew Server
 
-Read `references/cloud-network-desktop.md` for the `kirocrew cloud` commands.
+Read `references/cloud-network-desktop.md` for `kirocrew cloud` and `server`.
 
 ## Tailnet (Tailscale)
 

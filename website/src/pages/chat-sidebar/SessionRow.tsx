@@ -71,6 +71,7 @@ import { SessionCreatorByline } from './SessionCreatorByline'
 import { CODE_CHANNEL_AGENT_FIT } from '../../components/CodeChannelBadge'
 import { CodeChannelCrewLine, CodeChannelRowMarks } from './CodeChannelCrewRow'
 import { CrewRootSummaryLine } from './CrewRootSummaryLine'
+import SharedMark from '../../components/SharedMark'
 import { COMPACT_WIDE_ACTION_CLS, CompactCrewMarks, CompactMarkView, CompactSessionStateMarks, CompactTitleRow, compactAttentionMark } from './compactTitleMarks'
 import { ExecutorCrewChip } from './ExecutorCrewChip'
 
@@ -247,7 +248,7 @@ interface SessionRowProps {
 
 export const SessionRow = memo(function SessionRow({ view, actions }: SessionRowProps) {
   const {
-    slot: s, dividerNext, scope, navScope, holdContainer, crewWindowCovers, isOut, isPinned, isRunning, heldUnread,
+    slot: s, dividerNext, scope, navScope, holdContainer, crewWindowCovers, isOut, isShared, isPinned, isRunning, heldUnread,
     recent, subagentCount, subagentApprovalCount, digitBadge,
     isRenaming, renamingHere, renameValue, revealFlash, pinnedOrderIndex, drawnOrderIndex, pinnedReorderEnabled, rowAnimEnabled,
     rowMotionHeld, opensElsewhere, peerId, peerName,
@@ -536,7 +537,8 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // only under Manual: in another sort its chord stays the page's (the
     // transcript's turn step).
     const keyboardMovable = dndRow && pinnedReorderEnabled && (isPinned || manualSort) && !manualOff
-    const agentName = s.agent || defaultAgent || ''
+    // A shared chat not open here says who started it where a row names its agent.
+    const agentName = s.shared ? s.shared.by : s.agent || defaultAgent || ''
     // What the row SHOWS, kept separate from `agentName` on purpose. That value
     // is a resolution KEY — it feeds the source tint lookup, the divergence
     // comparison and the span's React key — so a decorated string in it would
@@ -563,7 +565,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // A crewmate's own thread is named by the title below, so the chip does not
     // print the same name a second time; the line keeps its height and the
     // Members-page chip.
-    const agentDisplay = agentName && memberTitle === null ? withMemorySource(agentOrDefaultLabel(s.agent, defaultAgent, s.agent_kind), memoryTag) : ''
+    const agentDisplay = s.shared ? s.shared.by : agentName && memberTitle === null ? withMemorySource(agentOrDefaultLabel(s.agent, defaultAgent, s.agent_kind), memoryTag) : ''
     // A DIVERGENCE, not a status: the row is advertising `agentName` while a
     // different agent answers the session — usually an app agent that was
     // removed, or one whose registration has not landed yet. Shown because the
@@ -1049,7 +1051,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         // opened locally the local slot wins the identity dedupe, `peerId` is
         // gone, and the line goes with it.
         key: 'peer_not_open_here',
-        when: !!peerId,
+        when: !!peerId && !s.shared,
         build: () => (
           <div className={ROW_STATUS_LINE_MUTED_CLS} data-testid="session-peer-not-open-here">
             {/* Inside a crew group the header already names the machine. */}
@@ -1164,7 +1166,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // turns run on another machine. A row never has both (see the agent line).
     // A title-only card keeps it on its title line, since it changes where the
     // session runs.
-    const peerChip = peerId && !inCrewGroup ? (
+    const peerChip = peerId && !s.shared && !inCrewGroup ? (
       <RemoteCrewChip name={peerName || ''} label={i18nT('pages.chatSidebar.on_instance', { name: peerName || '' })}
         title={i18nT('pages.chatSidebar.opens_here_runs_on_instance', { name: peerName || '' })} />
     ) : null
@@ -1367,7 +1369,9 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             //
             // A row that opens elsewhere makes a DIFFERENT promise -- the click
             // leaves this page -- and says so, since nothing else on the row does.
-            peerId
+            s.shared
+              ? i18nT('components.connectedServers.folders_session_started', { name: s.shared.by })
+              : peerId
               ? i18nT('pages.chatSidebar.opens_here_runs_on_instance', { name: peerName })
               : onOpenElsewhere
                 ? i18nT('pages.chatSidebar.opens_on_members_page')
@@ -1796,7 +1800,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                *  both read as a stutter. Folder membership is carried by the tree
                *  itself in folder view; in flat view the row's own context menu
                *  still names it, and a search names it beside the time. */}
-              {slotActivityTs(s) || isPinned || s.muted || s.process === 'released' || conductorMeta ? (
+              {slotActivityTs(s) || isPinned || isShared || s.muted || s.process === 'released' || conductorMeta ? (
                 <RowTrailingMeta slot={s}>
                   {/* FIRST in the group, so it sits immediately left of the timestamp
                    *  and the timestamp keeps the position it has in every other lane.
@@ -1809,6 +1813,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                    *  pushing the agent name off its own start edge. */}
                   {/* At rest, not hover-only: a muted session must read differently
                    *  from a quiet one. Beside the pin, the other state marker. */}
+                  {isShared && <SharedMark testId="session-row-shared" />}
                   {s.muted && <span className="shrink-0" data-testid="session-row-muted" role="img" aria-label={i18nT('pages.chatSidebar.muted')} title={i18nT('pages.chatSidebar.muted')}><VolumeX size={10} className="text-muted" /></span>}
                   {s.process === 'released' && <span className="shrink-0" data-testid="session-row-released" role="img" aria-label={i18nT('pages.chatSidebar.process_released')} title={i18nT('pages.chatSidebar.process_released')}><Moon size={10} className="text-muted" /></span>}
                   {isPinned && <span className="shrink-0" role="img" aria-label={i18nT('pages.chatSidebar.pinned')} title={i18nT('pages.chatSidebar.pinned')}><Pin size={10} className="text-accent" /></span>}
@@ -1846,7 +1851,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                   <CodeChannelRowMarks info={s.code_channel} crew={crew} isUnread={isUnread} iconPx={ROW_ICON_PX} onToggle={() => toggleConductor(rowIdentity)} />
                 </span>
               )}
-              <CompactSessionStateMarks out={isOut} memoryMode={s.memory_mode} released={s.process === 'released'} pinned={isPinned} iconPx={ROW_ICON_PX} />
+              <CompactSessionStateMarks out={isOut} shared={isShared} memoryMode={s.memory_mode} released={s.process === 'released'} pinned={isPinned} iconPx={ROW_ICON_PX} />
             </>}>
             <div
               data-session-title

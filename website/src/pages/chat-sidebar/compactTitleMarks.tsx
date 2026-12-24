@@ -3,7 +3,7 @@
  *  a crew that works, keeps one mark after its title, with the glyph and label
  *  the full card's line already uses. `SessionRow` places them. */
 import type { ReactNode } from 'react'
-import { Bot, ExternalLink, EyeOff, Goal, Hand, MessageCircleQuestionMark, Moon, Pause, Pin, TriangleAlert, VenetianMask, Zap } from 'lucide-react'
+import { Bot, ExternalLink, EyeOff, Goal, Hand, MessageCircleQuestionMark, Moon, Pause, Pin, Share2, TriangleAlert, VenetianMask, Zap } from 'lucide-react'
 import MonitorRadar from '../../components/MonitorRadar'
 import { attentionGlyph } from '../../lib/attentionIcon'
 import { i18nT } from '../../i18n/t'
@@ -63,7 +63,7 @@ export function CompactMarkView({ mark }: { mark: CompactMark }) {
 }
 
 /** The session-state markers a title-only card would lose with its agent and
- *  metadata lines: popped out, incognito or temporary, process released and
+ *  metadata lines: popped out, incognito or temporary, shared, process released and
  *  pinned, each with the full card's glyph and label, in the full card's
  *  order. `SessionRow` puts them last on the title line. Their own clipping
  *  group shrinks far ahead of its siblings (`shrink-[1000]`), so on a short
@@ -71,13 +71,14 @@ export function CompactMarkView({ mark }: { mark: CompactMark }) {
  *  runs-elsewhere chip) does, and every earlier mark keeps its place. Its
  *  negative left margin cancels the line's gap before it, and its first mark
  *  carries that gap inside the clip, so a fully clipped group takes no width. */
-export function CompactSessionStateMarks({ out, memoryMode, released, pinned, iconPx }: {
-  out: boolean; memoryMode: string | undefined; released: boolean; pinned: boolean; iconPx: number
+export function CompactSessionStateMarks({ out, shared, memoryMode, released, pinned, iconPx }: {
+  out: boolean; shared: boolean; memoryMode: string | undefined; released: boolean; pinned: boolean; iconPx: number
 }) {
   const marks = [
     out && { id: 'popped-out', label: i18nT('pages.chatSidebar.popped_out_to_a_separate_window'), glyph: <ExternalLink size={iconPx} className="shrink-0 text-accent" aria-hidden /> },
     memoryMode === 'incognito' && { id: 'incognito', label: i18nT('pages.chatSidebar.incognito_no_memory_writes'), glyph: <EyeOff size={iconPx} className="shrink-0 text-muted" aria-hidden /> },
     memoryMode === 'temporary' && { id: 'temporary', label: i18nT('pages.chatSidebar.temporary_no_memory_reads_or_writes'), glyph: <VenetianMask size={iconPx} className="shrink-0 text-aim" aria-hidden /> },
+    shared && { id: 'shared', label: i18nT('components.share.shared'), glyph: <Share2 size={iconPx} className="shrink-0 text-muted" aria-hidden /> },
     released && { id: 'released', label: i18nT('pages.chatSidebar.process_released'), glyph: <Moon size={iconPx} className="shrink-0 text-muted" aria-hidden /> },
     pinned && { id: 'pinned', label: i18nT('pages.chatSidebar.pinned'), glyph: <Pin size={iconPx} className="shrink-0 text-accent" aria-hidden /> },
   ]

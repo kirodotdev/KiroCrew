@@ -363,12 +363,17 @@ def watch_agent_turns(self: AcpProvider, callback: Callable[[], None] | None) ->
 
     A backend in ``ACP_BACKENDS_AGENT_STARTED_TURNS`` sees such a turn on a direct
     ``AcpClient`` (its idle reader) and on a chat of the shared runtime (its
-    session handle's queue); any other session registers nothing and returns
-    False. The callback runs synchronously on the event loop, and the turn is
+    session handle's queue), and so does a chat of any backend that joined a
+    conversation on a runner (``remote_engine.joins_by_ask``): the turns it did not
+    prompt are another client's. Any other session registers nothing and returns False. The callback runs synchronously on the event loop, and the turn is
     read with :func:`stream_unsolicited`.
     """
+    from kiro_crew.acp.remote_engine import joins_by_ask
+
     client = self._client
-    if getattr(client, "backend", None) not in ACP_BACKENDS_AGENT_STARTED_TURNS:
+    starts = getattr(client, "backend", None) in ACP_BACKENDS_AGENT_STARTED_TURNS
+    handle = getattr(client, "_handle", None)
+    if not starts and not joins_by_ask(getattr(handle, "_runtime", None)):
         return False
     if not isinstance(client, AcpClient):
         # A chat on the shared runtime: its session handle sees such a turn in

@@ -1998,6 +1998,14 @@ which is the private target the shared-home write guard exempts. A test that
 edits the agents directory waits for the managed `kirocrew.json` first (the
 spec rebuild runs after the dashboard is serving).
 
+`test_kirocrew_server_journeys.py` is the one file whose seam lies between
+programs: it runs a Kiro Crew Server, its runner and a stand-in sandbox service as
+processes of their own beside the booted gateway (`test/kirocrew_server_rig.py`,
+`test/kirocrew_server_sandbox_stand_in.py`; Linux only, no container and no network)
+and holds connecting, a chat on a runner across a gateway restart, sharing it, and a
+suspended chat that comes back. Use the rig when a test needs a server that really
+answers; a rule inside the server is tested on its own app (`kirocrew_server_helpers`).
+
 `gw.registered_routes()` is every `(METHOD, canonical path)` the live router
 serves -- the same reading the coverage ratchet counts -- so a sweep over
 "every route of a kind" (`test_route_sweep.py`: every parameter-less `GET`

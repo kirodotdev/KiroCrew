@@ -17,7 +17,8 @@ Two halves:
 The rule both enforce (critique B1): a CAPACITY verdict -- memory, the macOS
 kernel memory-pressure hold, a full cap, a paused cap, the stagger -- always
 queues; only the policy gates (memory identity, cwd, governance, the parent
-spec's allowlist) and a store that cannot hold the row refuse. The one capacity
+spec's allowlist), a start larger than the machine's whole memory (nothing to wait
+for) and a store that cannot hold the row refuse. The one capacity
 terminal is the pressure hold's bound: a start it kept past
 ``agent.subagent_queue_max_wait_secs`` is ended "never started", after its caller was
 told it was queued, never as the answer to its submission.
@@ -66,6 +67,9 @@ _POLICY_REFUSALS = frozenset(
         "rejected_spawn",
         # The parent's turn was started by a Dashboard card (CARD_TURN_POLICY).
         "rejected_card_origin_turn",
+        # Needs more memory than the machine has in all: a fact about the host, which no
+        # wait changes, not a capacity verdict.
+        "rejected_memory_never_fits",
         "rejected_batch_owner",  # app/parent ownership conflicts, never capacity
     }
 )
@@ -160,6 +164,7 @@ _REFUSAL_TEXTS = frozenset(
         "spawn refused: task store unavailable ({})",
         "spawn refused: the task store could not record this start's memory wait ({})",
         "<owner_err>",  # an app spawn of another app's agent
+        "<never>",  # more memory than the machine has in all
         "<err>",  # an agent name that does not resolve
         "spawn rejected: no approval mechanism configured",
         "spawn refused: a turn started by a Dashboard card cannot start a sub-agent",

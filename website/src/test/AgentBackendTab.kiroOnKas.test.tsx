@@ -27,6 +27,10 @@ vi.mock('../api/client', () => ({
   },
 }))
 
+// The connected-servers sign-in card is pinned in RemoteSignInCard.test.tsx; it
+// reads the connected-servers API this file does not mock.
+vi.mock('../pages/developer/RemoteSignInCard', () => ({ RemoteSignInCard: () => null }))
+
 vi.mock('../components/settingRef/useConfigSchema', () => ({
   useConfigSchema: () => schemaMock(),
 }))

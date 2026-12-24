@@ -480,6 +480,17 @@ async def api_session_directive(request: web.Request) -> web.Response:
             status=400,
         )
     kind, args = derived
+    from kiro_crew.connected_servers import hosted_sessions
+    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+
+    slot_name = dashboard_slot_key(session_key)
+    slot = request.app["state"].get_slot(slot_name) if slot_name else None
+    # A runner chat's own gateway: its loops run here, whoever shows the chat.
+    applied = await hosted_sessions.apply_runner_directive(
+        request.app["state"], slot, session_key, kind, args
+    )
+    if applied is not None:
+        return web.json_response({"ok": True, "applied": applied})
     input_digest = session_directive.call_input_digest(tool, raw_args)
     try:
         record_id = directive_queue.publish(session_key, kind, args, input_digest)

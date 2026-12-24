@@ -70,6 +70,7 @@ if TYPE_CHECKING:
         _terminal_error_meta,
         _turn_retry_outcomes,
     )
+    from kiro_crew.dashboard.chat_turn.sign_in_row import chat_harness, sign_in_row
     from kiro_crew.dashboard.chat_turn.turn_entry import _session_stop_generation, _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (
         _prompt_hooks_ran,
@@ -191,8 +192,14 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
     # store the row stays a plain error. The prose is unchanged.
     # Stays English: ``_auth_msg`` is the harness's own exception text, carried
     # verbatim; a token would localize no fixed frame of ours.
-    slot.append("error", _auth_msg, "msg msg-err", meta=_terminal_error_meta(exc))
-    _mark_kiro_signed_out(state)
+    # A chat on a server's runner ran on the sign-in shared with that server, not this
+    # computer's, so its row names the server and the card offers that one (``sign_in_row``).
+    _auth_msg, _auth_meta = await asyncio.to_thread(
+        sign_in_row, session_key, _auth_msg, _terminal_error_meta(exc)
+    )
+    slot.append("error", _auth_msg, "msg msg-err", meta=_auth_meta)
+    if not (isinstance(_auth_meta, dict) and _auth_meta.get("server")):
+        _mark_kiro_signed_out(state)
     turn.died_notice = "chat_stopped_signed_out"
     await _deliver_linked_slack_message(state, slot, sessions, session_key, _auth_msg)
 
@@ -507,6 +514,9 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             and not _stop_pressed(turn)
         ):
             _unentitled_meta = {ERROR_KIND_META_KEY: THROTTLE_ERROR_KIND}
+        _card_text, _unentitled_meta = await asyncio.to_thread(
+            sign_in_row, session_key, _card_text, _unentitled_meta
+        )
         slot.append(
             "error",
             _card_text,
@@ -522,6 +532,7 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
         turn.died_notice = (
             "chat_stopped_signed_out"
             if (_unentitled_meta or {}).get("kind") in (AUTH_REQUIRED_KIND, KIRO_CLI_SIGN_IN_KIND)
+            or (_unentitled_meta or {}).get("server")
             else "chat_stopped_error"
         )
         # Record a STRUCTURAL terminal outcome for this slot's last turn,
@@ -712,30 +723,11 @@ def _harness_unsupported_text(session_key: str) -> str:
 
 
 def _chat_harness_name(session_key: str) -> str:
-    """The name of the harness *session_key* runs on, for the tool-limits row.
+    """The name of the harness *session_key* runs on, for the tool-limits row."""
+    from kiro_crew.crewmate_harness import harness_label
 
-    Asked of the one selection gate, as the slash-command reader asks it: the
-    session's own pick, else its Bot's pin, else the member route or the default.
-    """
-    from kiro_crew.acp_backends import backend_to_stored
-    from kiro_crew.crewmate_harness import crewmate_backend_pin, harness_label
-    from kiro_crew.members import select_provider_backend, session_backend_pick
-
-    try:
-        cfg = KiroCrewConfig.load()
-        pick = session_backend_pick(session_key)
-        backend = select_provider_backend(
-            session_key,
-            cfg.agent.member_acp_backend,
-            cfg.agent.acp_backend,
-            backend_override=pick,
-            crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
-            required_pick=None,
-        )
-    except Exception:  # noqa: BLE001 - the row must still be written
-        logger.debug("Reading %s's harness failed", session_key, exc_info=True)
-        return "an unknown harness"
-    return harness_label(backend_to_stored(backend))
+    harness = chat_harness(session_key)
+    return harness_label(harness) if harness else "an unknown harness"
 
 
 def _chat_crewmate(session_key: str) -> str:

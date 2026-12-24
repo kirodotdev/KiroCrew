@@ -55,6 +55,9 @@ _EXEMPT: set[str] = {
     "yarl",
     # httpx is optional for quip connector; guarded.
     "httpx",
+    # Comes with signxml, the kirocrew-server-saml extra; the modules that import it
+    # load only for a SAML provider, once config_saml found the extra installed.
+    "lxml",
 }
 
 # Sub-trees within kiro_crew that are NOT core startup and have their own

@@ -81,7 +81,7 @@ import { useCallback, useMemo, useRef } from 'react'
 import { useQueries, type UseQueryResult } from '@tanstack/react-query'
 import { api, type InstanceView } from '../api/client'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
-import { hasDashboardPane } from '../utils/remoteCrew'
+import { isRunnerChat, keepsSessions } from '../utils/remoteCrew'
 
 /** The fields this hook reads off a peer slot; everything else is ignored.
  *  Types mirror `slot_projection.py` — verified against the serializer, not
@@ -301,13 +301,16 @@ export function peerFoldersOf(data: unknown): PeerFolder[] {
  *  behind the forward. A fargate crew is connected without one, so asking it
  *  for slots would only ever report it as unreachable. */
 function listsSessions(inst: InstanceView): boolean {
-  return isConnected(inst) && hasDashboardPane(inst)
+  return isConnected(inst) && keepsSessions(inst)
 }
 
 /** The badge a crew group header shows, from `TunnelStatus.state`. There is
  *  no "needs auth" badge: an auth failure diagnoses the same as an unreachable
  *  host today. `disconnected` and `stopped` both read as offline. */
-export type CrewBadge = 'online' | 'reconnecting' | 'error' | 'offline' | 'disabled'
+export type CrewBadge = 'online' | 'reconnecting' | 'error' | 'offline' | 'disabled' | 'asleep'
+
+/** `RUNNER_ASLEEP_CODE` in src/kiro_crew/instances/constants.py. */
+const RUNNER_ASLEEP = 'runner_asleep'
 
 export function crewBadge(state: string | undefined): CrewBadge | null {
   if (state === 'connected') return 'online'
@@ -357,23 +360,26 @@ export function crewGroupsFor(
     if (id) owned.add(id)
   }
   return instances
-    // A disabled crew keeps its group, so the Enable action stays in reach.
-    .filter(inst => listsSessions(inst) || owned.has(inst.id) || !!inst.disabled)
+    // A disabled crew keeps its group, so the Enable action stays in reach. A
+    // runner chat has one only while it has sessions it opened: the chat itself is a row here.
+    .filter(inst => owned.has(inst.id) || (!isRunnerChat(inst) && (listsSessions(inst) || !!inst.disabled)))
     .map(inst => ({
       id: inst.id,
       name: inst.name || inst.id,
-      badge: inst.disabled ? 'disabled' : crewBadge(inst.status?.state),
+      badge: inst.disabled ? 'disabled' : inst.status?.error_code === RUNNER_ASLEEP ? 'asleep' : crewBadge(inst.status?.state),
       offline: !isConnected(inst),
       disabled: !!inst.disabled,
-      ...(inst.status?.error ? { error: inst.status.error } : {}),
+      // A sleeping runner is routine, not a failure: its chat's next message wakes it.
+      ...(inst.status?.error && inst.status.error_code !== RUNNER_ASLEEP ? { error: inst.status.error } : {}),
       ...(folders.has(inst.id) ? { folders: folders.get(inst.id) } : {}),
       ...(folderFailures.has(inst.id) ? { foldersError: folderFailures.get(inst.id) } : {}),
     }))
 }
 
 /**
- * @param enabled the preview flag. When false this issues NO request at all —
- *   not a request whose rows are discarded. The flag gates the wire, because this
+ * @param enabled whether any crew here is listed: the preview flag is on, or a
+ *   runner chat has a Kiro Crew of its own. When false this issues NO request at
+ *   all — not a request whose rows are discarded. The flag gates the wire, because this
  *   hook runs inside a sidebar every dashboard user mounts.
  * @param instances the caller's OWN `['instances']` result. Deliberately a
  *   parameter rather than a second `useQuery` here: the sidebar already holds this
@@ -397,7 +403,7 @@ export function useInstanceSessions(
   // Every crew that runs a dashboard, connected or not: the observer is what keeps
   // a disconnected crew's last answer in the cache. Only connected ones FETCH.
   const listed = useMemo(
-    () => (enabled ? instances.filter(hasDashboardPane) : []),
+    () => (enabled ? instances.filter(keepsSessions) : []),
     [enabled, instances],
   )
 

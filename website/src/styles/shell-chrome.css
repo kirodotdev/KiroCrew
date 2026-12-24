@@ -604,3 +604,11 @@ body.mc-focus-mode.mc-focus-rail .focus-chrome-rail{
 .scrollbar-none{scrollbar-width:none}
 .scrollbar-none::-webkit-scrollbar{display:none}
 
+
+/* Phone form: the Crew switcher's chip and caret draw 24px high, inside the
+   header's own row, so each gets a 44px touch target from an invisible
+   overhang instead of a taller box: the caret 10px on every side (24 + 20),
+   the chip 10px above and below. */
+.topbar-phone .tb-crew-active-chip,.topbar-phone .tb-crew-caret{position:relative}
+.topbar-phone .tb-crew-caret::after{content:"";position:absolute;inset:-10px}
+.topbar-phone .tb-crew-active-chip::after{content:"";position:absolute;inset:-10px 0}

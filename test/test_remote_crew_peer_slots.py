@@ -139,7 +139,8 @@ def _manager(
 
 
 def _state(mgr, slots: dict[str, _ChatSlot] | None = None, registered=("nobita",)):
-    registry = SimpleNamespace(get=lambda i: object() if i in registered else None)
+    peer = SimpleNamespace(connection_method="ssh")
+    registry = SimpleNamespace(get=lambda i: peer if i in registered else None)
     return SimpleNamespace(instances_manager=mgr, instances_registry=registry, _slots=slots or {})
 
 

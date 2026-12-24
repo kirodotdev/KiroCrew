@@ -236,6 +236,20 @@ def _register_mcp_routes(app: web.Application) -> None:
     # The ``aws_access`` tool's gateway leg: strict internal, the caller's attested
     # session only. It answers only against an approval the permission gate recorded.
     app.router.add_post("/api/aws-access", _deferred("aws_access", "api_aws_access"))
+    # The ``runner_targets`` and ``runner_run`` tools' gateway legs: strict internal,
+    # the caller's attested session only, while Session Environments is on.
+    app.router.add_post(
+        "/api/connected-servers/runner-targets",
+        _deferred("connected_server_runners", "api_runner_targets"),
+    )
+    app.router.add_post(
+        "/api/connected-servers/runner-run", _deferred("connected_server_runners", "api_runner_run")
+    )
+    # The ``server_secrets`` tool's gateway leg: the same callers and switch.
+    app.router.add_post(
+        "/api/connected-servers/chat-secrets",
+        _deferred("connected_server_secrets", "api_chat_secrets"),
+    )
     # The ``permissions`` tool's gateway leg: strict internal, the caller's attested
     # session only. It answers a card request only for a turn the owner's own Slack
     # message opened; the owner's press on the card is what stores anything.
@@ -661,6 +675,10 @@ def _register_mcp_routes(app: web.Application) -> None:
     # serves the same MCP surface as the dashboard; every one is on
     # _STRICT_INTERNAL_API_PATHS, which test_session_control_routes_are_strict_internal
     # pins by deriving the route set from the router rather than a hand-copied list.
+    app.router.add_post("/api/runner-host/adopt", _deferred("runner_host", "api_runner_host_adopt"))
+    app.router.add_get(
+        "/api/runner-host/activity", _deferred("runner_host", "api_runner_host_activity")
+    )
     app.router.add_post(
         "/api/session-control/create", _deferred("session_control", "api_session_control_create")
     )

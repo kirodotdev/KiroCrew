@@ -37,6 +37,7 @@ import type { useSearchMatches } from './search'
 import type { SearchScope } from './searchScope'
 import type { useSessionCleanup } from './sessionCleanup'
 import type { SessionSortError } from './sessionSort'
+import type { useSharedRows } from './sharedRows'
 import type { useSessionSources } from './sessionSources'
 import type { useStaleCollapse } from './stale'
 import type { useHoldPinnedHeaderOnCollapse } from './stickyCollapse'
@@ -488,6 +489,8 @@ export interface SidebarScope {
   // From `useFolderVisibility`
   slotFolders: ReturnType<typeof useFolderVisibility>['slotFolders']
   foldersWithActiveSubtree: ReturnType<typeof useFolderVisibility>['foldersWithActiveSubtree']
+  /** What is shared through a server: other people's folders, and which of yours are. */
+  shared: ReturnType<typeof useSharedRows>
   isFolderHidden: ReturnType<typeof useFolderVisibility>['isFolderHidden']
   pinnedFolderSubtree: ReturnType<typeof useFolderVisibility>['pinnedFolderSubtree']
   pinnedFolderAncestors: ReturnType<typeof useFolderVisibility>['pinnedFolderAncestors']

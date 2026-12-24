@@ -1,0 +1,29 @@
+# The server at crews.example.com. Runners long-poll it and lease sessions are
+# long-lived WebSockets, so the proxy's read timeout is raised; the annotations
+# below are for ingress-nginx, adapt them to yours.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: kirocrew-server
+  namespace: kirocrew-server
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "64m"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - crews.example.com
+      secretName: kirocrew-crews-tls
+  rules:
+    - host: crews.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: kirocrew-server
+                port:
+                  name: http

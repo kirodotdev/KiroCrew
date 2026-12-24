@@ -110,6 +110,7 @@ _SOURCES = (
     _SRC / "computer_use/screencast.py",
     _SRC / "doctor_checks/workload.py",
     _SRC / "subagent_read_collected.py",
+    _SRC / "kirocrew_server/sandboxes/session_crew.py",
     *sorted((_SRC / "mcp_tools").rglob("*.py")),
 )
 

@@ -94,6 +94,7 @@ _AWS_REGION_RE = re.compile(r"^[a-z]{2}(-gov)?-[a-z]+-[0-9]{1,2}\Z|^\Z")
 _SSM_RUN_AS_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}\Z")
 # Shared with both token minters (see constants.TTL_PATTERN).
 _TTL_RE = re.compile(TTL_PATTERN)
+_RUNNER_LEASE_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}/[A-Za-z0-9._-]{1,128}\Z")
 _DEFAULT_SSM_RUN_AS = "ec2-user"
 
 #: Provisioner ids whose crews are HEADLESS: they serve a turn route and have no
@@ -138,8 +139,12 @@ INSTANCE_NAME_MAX = 200
 # needing only IAM + the SSM agent, no inbound SSH port or key. "fargate" is the
 # same SSM forward aimed at an ECS task (``ssm_target`` =
 # ``ecs:<cluster>_<task-id>_<runtime-id>``) whose only listener is the turn API:
-# no dashboard, no token to mint, nothing to run ``kirocrew`` on.
-CONNECTION_METHODS: tuple[str, ...] = ("ssh", "ssm", "fargate")
+# no dashboard, no token to mint, nothing to run ``kirocrew`` on. "runner" is the
+# gateway a runner chat has in its lease (``runner_lease`` =
+# ``<server id>/<lease id>``); the dashboard adds and removes those rows itself
+# (``dashboard.runner_crew_rows``).
+RUNNER_METHOD = "runner"
+CONNECTION_METHODS: tuple[str, ...] = ("ssh", "ssm", "fargate", RUNNER_METHOD)
 _DEFAULT_CONNECTION_METHOD = "ssh"
 # The methods whose forwarder is ``aws ssm start-session``; they share the
 # ``ssm_target`` / ``aws_profile`` / ``aws_region`` coordinates.
@@ -239,7 +244,8 @@ class Instance:
     ``ssh_host``/``remote_bin``) or ``"ssm"`` (uses ``ssm_target`` — an EC2/SSM
     managed-instance id — plus optional ``aws_profile``/``aws_region``; no SSH
     key or inbound port needed). ``"fargate"`` is the SSM forward aimed at an ECS
-    task target; it has no dashboard, so no token is ever minted for it. All
+    task target; it has no dashboard, so no token is ever minted for it.
+    ``"runner"`` (uses ``runner_lease``) is a runner chat's own gateway. All
     methods share ``remote_port``/``ttl``.
     """
 
@@ -250,7 +256,7 @@ class Instance:
     local_port: int = _UNALLOCATED_PORT
     ttl: str = _DEFAULT_TTL
     remote_bin: str = ""
-    # "ssh" (default), "ssm" or "fargate" -- see CONNECTION_METHODS.
+    # "ssh" (default), "ssm", "fargate" or "runner" -- see CONNECTION_METHODS.
     connection_method: str = _DEFAULT_CONNECTION_METHOD
     # SSM-transport fields. ssm_target is an EC2 instance id (i-...) or SSM
     # managed instance id (mi-...) for "ssm", an ECS task target (ecs:...) for
@@ -259,6 +265,8 @@ class Instance:
     ssm_target: str = ""
     aws_profile: str = ""
     aws_region: str = ""
+    # The lease a "runner" row reaches, ``<server id>/<lease id>``.
+    runner_lease: str = ""
     # Remote POSIX user for SSM commands (mint / restart / probe), which
     # cloud.ssm.run_command wraps in `sudo -u <user> -i`. Defaults to the
     # launcher-provisioned AL2023 user; set "ubuntu" (or whoever runs the remote
@@ -352,6 +360,11 @@ class Instance:
                     f"an ECS task target (ecs:<cluster>_<task-id>_<runtime-id>)"
                 )
             self._validate_aws_coordinates()
+        elif self.connection_method == RUNNER_METHOD:
+            if not _RUNNER_LEASE_RE.match(self.runner_lease):
+                raise InvalidInstanceError(
+                    "a runner crew is added by the chat that runs there, not by hand"
+                )
         else:  # ssm
             # ``ssm_target_matches`` admits the ECS task shape too (it is the
             # shared SSM-transport charset), but an ECS task has no SSM agent to
@@ -501,6 +514,7 @@ class Instance:
             "ssm_target": self.ssm_target,
             "aws_profile": self.aws_profile,
             "aws_region": self.aws_region,
+            "runner_lease": self.runner_lease,
             "ssm_run_as": self.ssm_run_as,
             "provisioner_id": self.provisioner_id,
             "via_instance_id": self.via_instance_id,
@@ -541,6 +555,7 @@ class Instance:
             ssm_target=str(data.get("ssm_target", "")),
             aws_profile=str(data.get("aws_profile", "")),
             aws_region=str(data.get("aws_region", "")),
+            runner_lease=str(data.get("runner_lease", "") or ""),
             # `or _DEFAULT_SSM_RUN_AS` (not just a dict default): a record written
             # by an older build has no key, and one written with an explicit
             # empty string would fail validation — both mean "use the default".
@@ -894,6 +909,7 @@ class InstancesRegistry:
         ssm_target: str = "",
         aws_profile: str = "",
         aws_region: str = "",
+        runner_lease: str = "",
         ssm_run_as: str = _DEFAULT_SSM_RUN_AS,
         provisioner_id: str = "",
         via_instance_id: str = "",
@@ -907,7 +923,7 @@ class InstancesRegistry:
         to disambiguate collisions. Raises :class:`DuplicateInstanceError` if an
         explicit id already exists, or :class:`InvalidInstanceError` on bad input.
 
-        *connection_method* selects the transport ("ssh", "ssm" or "fargate"); the
+        *connection_method* selects the transport ("ssh", "ssm", "fargate" or "runner"); the
         fields required depend on it -- see :meth:`Instance.validate`.
 
         *via_instance_id* / *via_remote_port* / *via_remote_id* make the record
@@ -946,6 +962,7 @@ class InstancesRegistry:
                 ssm_target=ssm_target,
                 aws_profile=aws_profile,
                 aws_region=aws_region,
+                runner_lease=runner_lease,
                 ssm_run_as=ssm_run_as or _DEFAULT_SSM_RUN_AS,
                 provisioner_id=provisioner_id,
                 via_instance_id=via_instance_id,

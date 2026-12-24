@@ -20,7 +20,7 @@ import { ReactReduxContext } from 'react-redux'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../../api/client'
 import { appDisplayName } from '../../../components/appstore/appManifest'
-import { appSender, bylineFor, bylineSelfId, messageAuthor, principalName } from '../../../api/sharedCrewUi'
+import { appSender, bylineFor, bylineSelfId, messageAuthor, principalName, sharedChatSender } from '../../../api/sharedCrewUi'
 import { useSharedCrewMode, useSharedCrewViewer, useTeamAttributionState } from '../../../hooks/sharedCrew/useSharedCrew'
 import type { PublicPrincipal } from '../../../api/sharedCrew'
 import { parseSessionSeed, seedSender, type SeedRow, type SeedSender } from '../../../lib/crewSeed'
@@ -99,6 +99,7 @@ interface Reader {
 export function useOwnMessage(meta: Record<string, unknown> | undefined): boolean {
   const team = useTeamAttributionState()
   const reader = useReader()
+  if (sharedChatSender(meta) !== null) return false
   const author = messageAuthor(meta)
   if (!author) return true
   const drawn = otherSender(author, team, reader)
@@ -182,6 +183,8 @@ export function AppSenderByline({ meta }: { meta?: Record<string, unknown> }) {
 export function MessageSenderName({ meta, fallback }: { meta?: Record<string, unknown>; slotKey?: string; fallback: string }) {
   const app = appSender(meta)
   if (app) return <AppName id={app.name} fallback={fallback} />
+  const shared = sharedChatSender(meta)
+  if (shared !== null) return <>{shared || i18nT('sharedCrew.unattributed')}</>
   const author = messageAuthor(meta)
   if (!author) return <>{fallback}</>
   return <AuthorName author={author} fallback={fallback} />
@@ -202,6 +205,8 @@ function AuthorName({ author, fallback }: { author: PublicPrincipal; fallback: s
  *  app's label is not part of a run: it shows on every row an app sent. */
 export function MessageByline({ meta, continuesRun = false }: { meta?: Record<string, unknown>; slotKey?: string; continuesRun?: boolean }) {
   if (appSender(meta)) return <AppSenderByline meta={meta} />
+  const shared = sharedChatSender(meta)
+  if (shared !== null) return continuesRun ? null : <SenderLine name={shared || i18nT('sharedCrew.unattributed')} />
   const author = messageAuthor(meta)
   if (!author || continuesRun) return null
   return <AuthoredBy author={author} />
@@ -241,6 +246,8 @@ export function SpeakerHeading({ meta, relayedFrom }: {
 }) {
   const app = appSender(meta)
   if (app) return <AppSpeakerHeading id={app.name} />
+  const shared = sharedChatSender(meta)
+  if (shared !== null) return <SpeakerHeadingText text={shared || i18nT('sharedCrew.unattributed')} />
   if (relayedFrom) return <SpeakerHeadingText text={relayedFrom} />
   const author = messageAuthor(meta)
   if (!author) return <SpeakerHeadingText text={i18nT('pages.chat.userMessage.speaker_heading')} />
@@ -302,6 +309,8 @@ export function useUserRowSpeakers(
       const meta = m ?? undefined
       const app = appSender(meta)
       if (app) return { speaker: appNameIn(apps, app.name) || i18nT('sharedCrew.sent_by_an_app'), own: false }
+      const shared = sharedChatSender(meta)
+      if (shared !== null) return { speaker: shared || i18nT('sharedCrew.unattributed'), own: false }
       const { relay, seed, key } = seeds[i]
       const seedFrom = key ? seedLabel(roleOf[i] ?? '') : ''
       const relayedFrom = (relay && sessions ? sessions.get(relay.senderKey) : undefined) || seedFrom
@@ -349,6 +358,7 @@ function OtherSenderTone({ author, children }: { author: PublicPrincipal; childr
  *  someone else's but left on its side, unnamed. Never both. A message with no
  *  author stamp is neither and runs no Shared Crew query. */
 export function OtherSenderBubble({ meta, children }: { meta?: Record<string, unknown>; slotKey?: string; children: DrawBubble }) {
+  if (sharedChatSender(meta) !== null) return <>{children(true, false)}</>
   const author = messageAuthor(meta)
   if (!author) return <>{children(false, false)}</>
   return <OtherSenderTone author={author}>{children}</OtherSenderTone>

@@ -780,6 +780,9 @@ class TestEmbedTokenEndpoint:
 
         class _App(dict):
             router = _Router()
+            on_startup: list = []
+            on_shutdown: list = []
+            on_cleanup: list = []
 
         connections.register(_App())  # type: ignore[arg-type]
 

@@ -58,12 +58,17 @@ export default defineConfig({
   // with two storage states for two DIFFERENT verified principals, which the
   // shared-gateway run cannot provide. A harness that builds them opts the specs
   // back in with PLAYWRIGHT_RUN_SHARED_CREW=1.
+  //
+  // @kirocrew-server needs a server, a runner and a sandbox service beside its
+  // gateway. test/e2e/test_kirocrew_server_ui.py starts them and opts the spec
+  // in with PLAYWRIGHT_RUN_KIROCREW_SERVER=1.
   grepInvert: new RegExp(
     [
       '@needs-live-agent',
       ...(process.env.PLAYWRIGHT_RUN_AGENT_SPECS ? [] : ['@needs-agent']),
       ...(process.env.PLAYWRIGHT_RUN_MEMORY_EVIDENCE ? [] : ['@memory-evidence']),
       ...(process.env.PLAYWRIGHT_RUN_SHARED_CREW ? [] : ['@shared-crew']),
+      ...(process.env.PLAYWRIGHT_RUN_KIROCREW_SERVER ? [] : ['@kirocrew-server']),
     ].join('|'),
   ),
   use: {

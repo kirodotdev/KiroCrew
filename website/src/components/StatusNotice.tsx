@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Info, TriangleAlert, X } from 'lucide-react'
+import { CircleCheck, Info, TriangleAlert, X } from 'lucide-react'
 
 import { i18nT } from '../i18n/t'
 
@@ -20,7 +20,8 @@ export default function StatusNotice({
 }: {
   /** Human notice text. Falsy renders nothing. */
   message?: string | null
-  tone?: 'warn' | 'info'
+  /** `ok` says something finished as asked (a connect that landed). */
+  tone?: 'warn' | 'info' | 'ok'
   onDismiss?: () => void
   className?: string
   testId?: string
@@ -29,18 +30,18 @@ export default function StatusNotice({
 }) {
   if (!message) return null
   const dismissName = i18nT('components.errorNotice.dismiss')
-  const Icon = tone === 'warn' ? TriangleAlert : Info
+  const Icon = tone === 'warn' ? TriangleAlert : tone === 'ok' ? CircleCheck : Info
+  const frame = tone === 'warn' ? 'border-warn/30 bg-warn/10' : tone === 'ok' ? 'border-ok/30 bg-ok-subtle' : 'border-border bg-card'
+  const iconTone = tone === 'warn' ? 'text-warn' : tone === 'ok' ? 'text-ok-text' : 'text-muted'
   const text = <span className="min-w-0 flex-1 whitespace-pre-wrap" style={{ overflowWrap: 'anywhere' }}>{message}</span>
   return (
     <div
       role="status"
       data-testid={testId}
       data-tone={tone}
-      className={`rounded-lg border px-3 py-2 flex items-start gap-2 text-[13px] text-text ${
-        tone === 'warn' ? 'border-warn/30 bg-warn/10' : 'border-border bg-card'
-      } ${className}`}
+      className={`rounded-lg border px-3 py-2 flex items-start gap-2 text-[13px] text-text ${frame} ${className}`}
     >
-      <Icon size={14} className={`mt-[2px] shrink-0 ${tone === 'warn' ? 'text-warn' : 'text-muted'}`} aria-hidden="true" />
+      <Icon size={14} className={`mt-[2px] shrink-0 ${iconTone}`} aria-hidden="true" />
       {footer ? <div className="min-w-0 flex-1">{text}{footer}</div> : text}
       {onDismiss && (
         <button

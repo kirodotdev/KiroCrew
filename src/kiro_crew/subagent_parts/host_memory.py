@@ -926,6 +926,27 @@ def agent_memory_total_gb() -> float:
     return _read_agent_memory_total_gb()
 
 
+def spawn_memory_total_gb() -> float:
+    """The most a free-memory reading of the spawn floor can ever be (GB), or ``-1.0``.
+
+    :func:`agent_memory_total_gb`, or a smaller Linux ``MemTotal``: a container that is
+    shown its own ``/proc/meminfo`` has its size there, while ``sysconf`` still answers
+    for the machine around it, and the floor reads free memory from that file.
+    """
+    total = agent_memory_total_gb()
+    if platform_compat.IS_LINUX:
+        try:
+            with open("/proc/meminfo", encoding="utf-8") as handle:
+                for line in handle.read().splitlines():
+                    if line.startswith("MemTotal:"):
+                        shown = int(line.split()[1]) / (1024 * 1024)
+                        total = shown if total < 0 else min(total, shown)
+                        break
+        except (OSError, ValueError, IndexError):
+            pass  # the other readings still bound it
+    return total
+
+
 def _read_agent_memory_total_gb() -> float:
     totals: list[float] = []
     try:

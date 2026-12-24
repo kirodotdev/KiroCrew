@@ -1,0 +1,16 @@
+# The CloudWatch agent's Prometheus scrape of a Kiro Crew Server on
+# ECS (mounted at /etc/cwagentconfig/prometheus.yaml beside cloudwatch-agent.json).
+# The token is an admin-minted pcs_metrics_ token, delivered to the agent's task
+# as a secret file; never put it in this file.
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+scrape_configs:
+  - job_name: kirocrew-server
+    scheme: https
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/pcs-metrics-token
+    static_configs:
+      - targets: ["crews.example.com"]

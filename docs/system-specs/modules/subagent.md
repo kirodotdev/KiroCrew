@@ -1542,6 +1542,8 @@ The spawn gate is `_GateMixin` in `subagent_manager/admission/gate.py`, which ho
 and a spawn approval prompt, and a first-pass spawn's origin pins). Each owner's member is a module-level function taking
 `self`, so its `__qualname__` is the bare function name and its `__module__` the
 owner; nothing reads either. New work for one of those concerns goes to its owner.
+`memory_words.py` holds plain functions that word what a start the memory floor
+holds, or a runner can never admit, is told.
 
 Admission order (`subagent_manager/admission/gate.py::spawn_impl`):
 1. Policy refusals that leave no durable trace: empty task, memory identity,
@@ -4735,8 +4737,19 @@ Specified in [taskq.md](taskq.md); this section is the manager's side of it.
   line naming the queue depth and store state, so a hold that is never released
   is visible instead of presenting as rows accepted but never claimed.
 - **Memory pressure defers.** See admission order step 4. SEL outcome:
-  `deferred_low_memory`, durable or not; no capacity outcome is a refusal
-  (`test_spawn_admission_verdict_census.py`). The macOS kernel pressure
+  `deferred_low_memory`, durable or not. One capacity outcome is a refusal, and only
+  in a runner lease's own gateway (`hosted_sessions.HOSTED`), where the machine may
+  be small and nobody can close anything to free some: a start whose own bar (the
+  floor plus its price, nothing else
+  warming) is more than all the memory agents there can have (`spawn_memory_total_gb`:
+  `agent_memory_total_gb`, or a smaller `MemTotal` where a container is shown its own
+  `/proc/meminfo`; read off the loop once a reading comes back short) is refused `memory_never_fits` (SEL
+  `rejected_memory_never_fits`, `admission/memory_words.py`), and an accepted
+  row fails with it. An unknown total refuses nothing, and every other gateway
+  queues the start whatever its machine has. Where the server says the lease's sandbox
+  can be copied (`copies`, a cloud sandbox) the text names `session_create` with
+  `fork_sandbox`: a subagent shares its parent's sandbox, while that session runs in
+  its own and never meets this gate (`test_spawn_memory_never_fits.py`). The macOS kernel pressure
   hold is a capacity-style wait (step 5), audited `deferred_memory_pressure`.
 - **A memory deferral has a max wait** (owner decision, RFC Q10):
   `agent.subagent_queue_max_wait_secs`, default

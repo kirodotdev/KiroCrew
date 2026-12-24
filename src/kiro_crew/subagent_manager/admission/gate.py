@@ -17,12 +17,10 @@ if TYPE_CHECKING:
     from ...subagent import (
         _MAX_SPAWN_DEPTH,
         AGENT_NOT_AVAILABLE_CODE,
-        MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE,
         MEMORY_CAUSE_READ_UNANSWERED,
         MEMORY_PRESSURE_DETAIL,
         MEMORY_PRESSURE_NEVER_STARTED,
         QUEUED_REASON_CONCURRENCY_LIMIT,
-        QUEUED_REASON_LOW_MEMORY,
         QUEUED_REASON_MEMORY_PRESSURE,
         QUEUED_WAIT_EXPIRED_TEXT,
         AgentCheck,
@@ -52,6 +50,7 @@ if TYPE_CHECKING:
         redact_credentials,
         redact_exfiltration_urls,
         sel,
+        spawn_memory_total_gb,
         time,
         validate_cwd,
     )
@@ -132,7 +131,7 @@ class _GateMixin(ManagerComponent):
         _agent_check: "AgentCheck | None" = None,
         _recovering_row: bool = False,
         _stop_before_memory_read: bool = False,
-        _memory_reading: "tuple[float, str] | None" = None,
+        _memory_reading: "tuple[float, str] | tuple[float, str, float] | None" = None,
         _depth: int | None = None,
         _root_session_key: str | None = None,
         _live_place: "list[str] | None" = None,
@@ -1130,6 +1129,7 @@ class _GateMixin(ManagerComponent):
         # runs on the loop), so a start that may bind another profile than its
         # parent (``aws.project_profiles``) is priced dedicated.
         candidate_price: float | None = None
+        alone_gb = 0.0  # what this start needs free with nothing else warming
         priced_shared = False
         # A nested start that will share its parent's runtime: its
         # parent is a live runtime of ours, already paid for and often waiting
@@ -1210,7 +1210,9 @@ class _GateMixin(ManagerComponent):
             # the next controller sample: this start at its own price, and each
             # row still warming at the price it was admitted at. Memory used by
             # work a run launches later is not priced here.
-            min_mem = (0.0 if remote_child else min_mem) + _startup_memory_reserve_gb(
+            own_floor = 0.0 if remote_child else min_mem
+            alone_gb = own_floor + (0.0 if nested_shared else candidate_price)
+            min_mem = own_floor + _startup_memory_reserve_gb(
                 agents_snapshot,
                 running_count=self._manager._running_count,
                 cost_gb=start_cost,
@@ -1235,6 +1237,7 @@ class _GateMixin(ManagerComponent):
             and not _is_child
             and self._manager._admission.lane_share_holds(parent_session_key, agent_id)
         )
+        total_gb = -1.0
         if lane_held:
             mem_ok, avail_gb, memory_cause = False, -1.0, self.MEMORY_CAUSE_LANE_SHARE
         elif _dispatch_now or floor_off:
@@ -1245,7 +1248,8 @@ class _GateMixin(ManagerComponent):
             # against the bar recomputed above, so a start admitted while the
             # read ran is charged. -1 is the reader's "unmeasurable": fail open.
             # A worker that never answered read nothing at all: it waits.
-            avail_gb, memory_cause = _memory_reading
+            avail_gb, memory_cause = _memory_reading[:2]
+            total_gb = _memory_reading[2] if len(_memory_reading) > 2 else -1.0
             mem_ok = memory_cause != MEMORY_CAUSE_READ_UNANSWERED and (
                 avail_gb < 0 or avail_gb >= min_mem
             )
@@ -1258,27 +1262,52 @@ class _GateMixin(ManagerComponent):
             pop_memory_check_cause()  # drop a cause left by any earlier reading
             mem_ok, avail_gb = check_memory_available(min_gb=min_mem)
             memory_cause = pop_memory_check_cause()
+            total_gb = -1.0 if mem_ok else spawn_memory_total_gb()
         # A non-durable start that does not fit waits in the in-memory window
         # (the capacity queue below), labelled and re-checked like a durable one.
         memory_wait: dict[str, Any] | None = None
         memory_detail = ""
         if not mem_ok:
+            # Imported here: this function runs on the subagent module's namespace.
+            from kiro_crew.subagent_manager.admission.memory_words import (
+                MEMORY_NEVER_FITS_CODE,
+                floor_wait_words,
+                never_fits_error,
+            )
+
+            never = never_fits_error(total_gb, alone_gb)
+            if never:
+                # No wait can end: it is a refusal, and fails an accepted row.
+                logger.warning("Subagent %s: %s", agent_id, never)
+                sel().log_tool_invocation(
+                    session_key=parent_session_key or "",
+                    source="subagent",
+                    tool_name="spawn_run",
+                    outcome="rejected_memory_never_fits",
+                    metadata={"total_gb": total_gb, "min_gb": alone_gb, **_task_audit},
+                )
+                self._manager._forget_pending_start(agent_id)
+                self._manager._admission.taskq_fail(agent_id, never, memory_mode=_memory_mode)
+                return self._manager._announce_rejection(
+                    SubagentInfo(
+                        id=agent_id,
+                        task=_redacted_task,
+                        memory_mode=_memory_mode,
+                        agent=agent,
+                        app=app,
+                        parent_session_key=parent_session_key,
+                        done=True,
+                        error=never,
+                        error_code=MEMORY_NEVER_FITS_CODE,
+                        batch_id=batch_id,
+                        batch_total=max(0, int(batch_total)),
+                    )
+                )
             # An unreadable cgroup usage file, or an off-loop read that never
             # answered, still defers; only the words change.
-            unknown_note = {
-                MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE: (
-                    "memory headroom unknown: a finite cgroup memory limit is set but its "
-                    "usage is unreadable; restore read access to memory.current / "
-                    "memory.usage_in_bytes"
-                ),
-                MEMORY_CAUSE_READ_UNANSWERED: (
-                    "memory headroom unknown: the host memory reading did not answer in time"
-                ),
-                self.MEMORY_CAUSE_LANE_SHARE: (
-                    "waiting for memory: subagents of another chat are waiting for memory "
-                    "and this chat already runs its share"
-                ),
-            }.get(memory_cause, "")
+            unknown_note, memory_detail, memory_wait = floor_wait_words(
+                memory_cause, avail_gb=avail_gb, min_gb=min_mem
+            )
             unknown_usage = bool(unknown_note)
             # The record keeps what this start charges, which the event wake's
             # fit pass rebuilds the bar from.
@@ -1323,40 +1352,10 @@ class _GateMixin(ManagerComponent):
                     **_task_audit,
                 },
             )
-            if lane_held:
-                memory_detail = unknown_note
-            elif unknown_usage:
-                memory_detail = f"{unknown_note}; need {min_mem:.1f} GB"
-            else:
-                memory_detail = (
-                    f"low memory: {avail_gb:.1f} GB free, needs {min_mem:.1f} GB; "
-                    "close other apps to free some"
-                )
             # A floor wait carries no pressure clock (the hold below is not
             # evaluated for it): one an earlier hold started is dropped, so time
             # spent below the floor never counts toward the hold's bound.
             self._manager._forget_pressure_clock(agent_id)
-            headroom_unknown = memory_cause in (
-                MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE,
-                MEMORY_CAUSE_READ_UNANSWERED,
-            )
-            memory_wait = {
-                "reason": QUEUED_REASON_LOW_MEMORY,
-                # No figure when nothing was read: -1 is not an amount. An
-                # unreadable cgroup usage file reads as 0, which is not an amount
-                # either. Both name their cause, so the chip says free memory is
-                # unknown, or that the reading did not answer, instead of naming
-                # a shortage nothing measured. A start the lane share holds
-                # names no bar either: the bar is not what holds it, so the UI
-                # says "waiting for memory" figure-less.
-                **(
-                    {"available_gb": round(float(avail_gb), 2)}
-                    if avail_gb >= 0 and not headroom_unknown
-                    else {}
-                ),
-                **({} if lane_held else {"required_gb": round(float(min_mem), 2)}),
-                **({"cause": memory_cause} if headroom_unknown else {}),
-            }
             if _durable:
                 # Built ahead of the deferral, not after it: a durable defer the
                 # store could not write -- no row behind a ``_queue`` entry, or

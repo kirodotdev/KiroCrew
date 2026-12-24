@@ -266,6 +266,8 @@ export interface RowScene {
     subagentCounts: Readonly<Record<string, number>>
     subagentApprovalCounts: Readonly<Record<string, number>>
     poppedOut: ReadonlySet<string>
+    /** Open chats other people can read (`./sharedRows`). */
+    sharedChats: ReadonlySet<string>
     /** The chat-jump digits while the modifier is held, else null. */
     digits: ReadonlyMap<string, string> | null
     /** The inline rename in progress: which slot, in which placement, and its draft. */
@@ -313,6 +315,8 @@ export interface SessionRowView {
    *  Scene-global, carried per-row so the menu's availability tracks it. */
   crewWindowCovers: boolean
   isOut: boolean
+  /** Other people can open this chat: the row wears the shared mark. */
+  isShared: boolean
   isPinned: boolean
   /** A peer row reports its own `running`; a local row the widened running set. */
   isRunning: boolean
@@ -510,10 +514,15 @@ const NO_CREATOR_COUNTS: CreatorCounts = { matching: 0, hidden: 0 }
 // share that call's whole scope -- its rows, and the previous result it was given -- so
 // an output reused across builds would hold every earlier build alive behind it.
 
+/** A board column holds this gateway's rows; a crew's are counted in a notice instead. */
+function omittedFromBoard(slot: Slot): boolean {
+  return isPeerRow(slot) && !slot.shared
+}
+
 function makeFolderOf(slotFolders: Readonly<Record<string, string>>): SidebarRows['folderOf'] {
   return slot => {
     const key = localKeyOf(slot)
-    return key === null ? undefined : slotFolders[key]
+    return key === null ? slot.shared?.container : slotFolders[key]
   }
 }
 
@@ -1081,9 +1090,9 @@ export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRow
   const ungrouped = reuse(prev?.ungrouped, [lane, slotFolders], () =>
     lane.filter(slot => !folderOf(slot)))
   const board = reuse(prev?.board, [lane, hidden], () =>
-    lane.filter(slot => !isPeerRow(slot) && !hidden(slot)))
+    lane.filter(slot => !omittedFromBoard(slot) && !hidden(slot)))
   const boardPeerCount = reuse(prev?.boardPeerCount, [lane], () =>
-    lane.filter(isPeerRow).length)
+    lane.filter(omittedFromBoard).length)
   const folderTree = reuse(prev?.folderTree, [lane, rows, slotFolders], () =>
     makeFolderTree(lane, rows, folderOf))
 
@@ -1152,6 +1161,7 @@ function rowView(slot: Slot, placement: RowPlacement, scene: RowScene, model: Vi
     // reference into — withhold "Reference in chat" on every row, same reason as
     // the no-active-slot case.
     crewWindowCovers: scene.crewWindow !== null,
+    isShared: local === null ? !!slot.shared : scene.local.sharedChats.has(local),
     isOut: local !== null && scene.local.poppedOut.has(local),
     isPinned: local !== null && model.pinned.has(local),
     isRunning: model.isRunning(slot),
@@ -1193,7 +1203,7 @@ const VIEW_FIELDS: Record<keyof SessionRowView, true> = {
   slot: true, identity: true, localKey: true, peerId: true, peerName: true, scope: true, navScope: true,
   holdContainer: true, dividerNext: true, rowAnimEnabled: true, rowMotionHeld: true, conductor: true,
   folderConductor: true, crew: true,
-  crewWindowCovers: true, isOut: true, isPinned: true, isRunning: true, heldUnread: true, recent: true,
+  crewWindowCovers: true, isOut: true, isShared: true, isPinned: true, isRunning: true, heldUnread: true, recent: true,
   subagentCount: true, subagentApprovalCount: true, digitBadge: true, isRenaming: true, renamingHere: true,
   renameValue: true, revealFlash: true, pinnedOrderIndex: true, drawnOrderIndex: true, pinnedReorderEnabled: true,
   opensElsewhere: true, shell: true,

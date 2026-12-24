@@ -498,6 +498,8 @@ SESSION_CREATE_SCHEMA = ToolSchema(
         # ``default``: an absent switch keeps its group, and only ``False`` is sent.
         FieldSpec("include_memory", bool, required=False),
         FieldSpec("include_lessons", bool, required=False),
+        # Start in a copy of the caller's own cloud sandbox instead of an empty one.
+        FieldSpec("fork_sandbox", bool, required=False),
     ],
 )
 

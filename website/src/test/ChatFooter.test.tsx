@@ -69,6 +69,27 @@ describe('ChatFooter', () => {
     expect(steps[3]).toHaveTextContent('not started yet')
   })
 
+  it('says under the waiting step what the wait for a server runner is on', () => {
+    render(
+      <ChatFooter
+        {...base}
+        running={true}
+        lastRole="user"
+        statusLabel={{
+          label: 'Setting up Build on Acme',
+          stage: 'Waiting for a runner',
+          elapsed: '3s',
+          steps: [{ key: 'waiting_for_runner', label: 'Waiting for a runner', state: 'current' }],
+          note: 'No runners are online in Build. Pick another pool, or start a runner for this one.',
+          noteEmpty: true,
+        }}
+      />,
+    )
+    const note = screen.getByTestId('environment-start-note')
+    expect(note).toHaveTextContent('No runners are online in Build.')
+    expect(note).toHaveClass('text-warn')
+  })
+
   it('stays visible in the post-tool gap (lastRole is tool)', () => {
     const { container } = render(<ChatFooter {...base} running={true} lastRole="tool" />)
     expect(container.querySelector('.csb4')).toBeInTheDocument()

@@ -4529,6 +4529,32 @@ answers `tools/list` from):
   its own permission gate recorded an approval for that very call, so
   a pre-approved call is refused. Local sessions only. Contract:
   [rfc-aws-owner-granted-access](../request-for-change/rfc-aws-owner-granted-access.md) §8)
+- **Borrowed pool runners:** `runner_targets` (optional `server`) lists the
+  machines the person may borrow from the runner pools of a connected Kiro
+  Crew Server: per pool, each kind of machine, how many are free and the
+  typical wait. `runner_run` (`command`; optional `requires`, `pool`, `workdir`,
+  `send`, `bring_back`, `timeout_seconds`, `keep`, `continue`, `server`) packs
+  the files to send in its own process (by default the folder's git-tracked
+  files, each read through `safe_read_file_bytes_nolink`, none whose real path
+  leaves `workdir`), and the gateway borrows an `aux` lease as the person who
+  connected the server, runs the command there and unpacks the `bring_back`
+  paths into `workdir`. A runner the same chat borrowed for the same
+  requirement and is still held is taken back. A long wait answers
+  `waiting` or `running` with a `continue` value, so the tool keeps no state.
+  Strict session identity only, attested by the transport
+  (`handlers/connected_server_runners.py`); listed and answered only while runner
+  pools are on (the Session Environments switches). `runner_run` is local-only, since it
+  reads and writes this machine's disk, except for a chat on a server runner, whose
+  lease sends and receives the files
+  ([kirocrew-server](../system-specs/modules/kirocrew-server.md), "An agent on a runner
+  borrows one"))
+- **Secrets on a connected server:** `server_secrets` (`action`: `list`, `save`,
+  `on`, `off`, `remove`; `name`, `kind`, `fields`, `server`) manages the secrets
+  the person's chats on a server's runners start with. No action answers a
+  value. Strict session identity only, refused for a chat other people write in,
+  listed while runner pools are on (`handlers/connected_server_secrets.py`).
+  Contract: [kirocrew-server](../system-specs/modules/kirocrew-server.md), "Secrets
+  for chats".
 - **Sessions and history:** `list_sessions`, `get_chat_session`,
   `search_chat_history`
 - **App Store:** `app_store_search` searches the store's listing for keywords

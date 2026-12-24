@@ -208,6 +208,37 @@ describe('SessionEnvironmentChip', () => {
     expect(item(/Older gateway/).querySelector('[data-testid^="provider-mark-"]')).toBeNull()
   })
 
+  it("lists a connected server's runner pool with the server mark, its machines and what is free", async () => {
+    const pool = { id: 'ps-aaaaaaaaaaaa_p-build', name: 'Build', provider: 'connected_server_pool', workdir: '', server: 'Example Crews', free: 2, machines: 'arm64 · macOS, x86_64 · Linux' }
+    mockEnv(envResponse('dev', [DEV, pool]))
+    const u = userEvent.setup()
+    chip()
+    await u.click(await button('Runs on Coder MicroVM'))
+    const row = await radio(/Build/)
+    expect(row).toHaveTextContent('Example Crews')
+    expect(row).toHaveTextContent('Example Crews · arm64 · macOS, x86_64 · Linux · 2 free')
+    // Long details wrap instead of being cut off.
+    expect(row.querySelector('.truncate')).toBeNull()
+    expect(row.textContent).toContain('2\u00A0free')
+    expect(row.querySelector('.lucide-server')).not.toBeNull()
+  })
+
+  it('names the pool and runner a shared folder chat uses, not the folder', async () => {
+    const folder = { id: 'ps-aaaaaaaaaaaa_f-site', name: 'Sharing test', provider: 'connected_server_folder', workdir: '', server: 'Example Crews', pool_name: 'Build' }
+    mockEnv({
+      ...envResponse(folder.id, [DEV, folder]), provider: 'connected_server_folder',
+      runs_on: { pool: 'Build', runner: 'build-1', server: 'Example Crews' },
+    })
+    const u = userEvent.setup()
+    chip()
+    const picker = await button('Runs on Build · build-1 · Example Crews')
+    expect(picker).toHaveTextContent(/^Build · build-1$/)
+    expect(picker.querySelector('.lucide-server')).not.toBeNull()
+    await u.click(picker)
+    // The picker still offers the folder by its own name, with where it runs under it.
+    expect(await radio(/Sharing test/)).toHaveTextContent('Build · Example Crews')
+  })
+
   it('unbinds back to this machine with null, and re-picking the current one sends nothing', async () => {
     devEnv()
     const put = vi.spyOn(api, 'setChatSlotEnvironment').mockResolvedValue({ profile: null, applies: 'next_start' })
@@ -265,6 +296,28 @@ describe('SessionEnvironmentChip', () => {
     expect(chipEl()).toHaveTextContent('This machine')
     await act(async () => { await vi.advanceTimersByTimeAsync(START_POLL_MS * 3) })
     expect(get).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes a pick for the next message while a server runner chat works', async () => {
+    const pool = (id: string, name: string) => ({ ...DEV, id, name, provider: 'connected_server_pool' })
+    let next: SlotEnvironment['next'] = null
+    vi.spyOn(api, 'chatSlotEnvironment').mockImplementation(async () => (
+      { profile: 'a', provider: 'connected_server_pool', profiles: [pool('a', 'Pool A'), pool('b', 'Pool B')], attached: true, next }))
+    const put = vi.spyOn(api, 'setChatSlotEnvironment').mockImplementation(async (_slot, profile) => {
+      next = profile === 'a' ? null : { profile }
+      return { profile, applies: 'next_message' }
+    })
+    const u = userEvent.setup()
+    chip(true)
+    await u.click(await button('Runs on Pool A'))
+    expect(screen.getByText('Switches with your next message.')).toBeInTheDocument()
+    await u.click(await radio(/Pool B/))
+    const moves = 'Moves to Pool B with your next message, once any subagents finish'
+    await u.click(await button(moves))
+    // Picking the runner it is on takes the waiting pick back.
+    await u.click(await radio(/Pool A/))
+    expect(put.mock.calls.map((c) => c[1])).toEqual(['b', 'a'])
+    expect(await button('Runs on Pool A')).toBeInTheDocument()
   })
 
   it('is a fixed status, not a picker, once the session has started', async () => {
@@ -580,6 +633,21 @@ describe('useEnvironmentStartLabel steps', () => {
     devEnv({ attached: false })
     wrap(<Steps />)
     expect(await screen.findByText('checking:current')).toBeInTheDocument()
+  })
+
+  it('names a server chat in words when the live list no longer lists its pool', async () => {
+    function Label() {
+      const start = useEnvironmentStartLabel('chat-1', true)
+      return <span>{start?.label ?? ''}</span>
+    }
+    mockEnv({
+      ...envResponse('ps-0123456789ab_p-abc', []),
+      profile_name: 'Static runners on Team',
+      starting: agentStarting(),
+    })
+    wrap(<Label />)
+    expect(await screen.findByText('Setting up Static runners on Team')).toBeInTheDocument()
+    expect(screen.queryByText(/ps-0123456789ab/)).toBeNull()
   })
 
   it('marks later stages pending while an earlier one runs', async () => {

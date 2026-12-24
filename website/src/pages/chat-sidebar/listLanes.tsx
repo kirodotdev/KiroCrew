@@ -20,6 +20,8 @@ import { ChatDropZones, RootDropHint, SortableFolderBlock, FolderDragGhost, Sess
 import { dropPinsSession, type SessionDragData } from './dnd/pinDrop'
 import type { Slot } from './types'
 import { isPeerRow, sessionRowIdentity } from './rowIdentity'
+import { isSharedFolderRowId } from './sharedRows'
+import type { SharedFolderBlocks } from './sharedFolderBlocks'
 import { citedCreatorOf } from './conductor'
 import { creatorParent } from '../../lib/creatorParent'
 import { crewSignalsFrom, foldCodeChannelCrews } from './codeChannelCrew'
@@ -74,7 +76,7 @@ const offsetSessionDragGhost: Modifier = ({
 const SESSION_DRAG_GHOST_MODIFIERS = [offsetSessionDragGhost]
 
 /** The list lane renderers for one shell render. */
-export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
+export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks & SharedFolderBlocks) {
   const { activeDrag, dragOpenSlot, allHiddenFolders, citedCreatorExists, conductorExpanded,
     conductorMatching, conductorRows, dndSensors, flatSlots, folderCreateError, folderCreateMountAbsent,
     folderDragWithheld, folderNameMatchIds, folderReorderable, folderSubtrees, folders,
@@ -82,15 +84,15 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
     heldDisplacedRef, heldLane, hiddenByContainer, hoverPinRef, keepCrewWorkerShown, kindSections, laneRowWindow, laneScrollMemory,
     laneSlots, lineage, listNarrowed, localGroupHeader, localSlots, onDropSessionRef, onShowSessionInPane,
     renderCrewGroups, renderFolderBlock, renderFolderCreateError, renderHiddenReveal,
-    renderOlderSessionsHint, renderSessionRow, renderStaleSection, reportDndActive, rootFolderIds,
+    renderOlderSessionsHint, renderSessionRow, renderSharedFolders, renderStaleSection, reportDndActive, rootFolderIds,
     rootFolders, rowAnimEnabled, searchHeader, searchLaneActive, searchRanked, setLaneScrollEl, shownCrewGroups, shownCrewRowCount,
     sidebarRows, slotFilter, slotFolders, sortKey, splitStale, staleExpanded, startsAutomaticSection,
-    subagentApprovalCounts, unfiledAboveFolders, ungroupedSlots, unreadSet, visibleRootFolders, pinnedBandCaption, searchScope } = shell
+    subagentApprovalCounts, unfiledAboveFolders, ungroupedSlots, unreadSet, visibleRootFolders, pinnedBandCaption, searchScope, shared } = shell
   const noMatchText = noSessionsMatchText(searchScope)
   // True while actively dragging a session that currently lives in a folder.
   // Used to reveal the empty-state drop placeholder inside the "No folder"
   // group so there's always a reachable ungroup target.
-  const draggingFolderedSession = activeDrag?.type === 'session' && !!slotFolders[activeDrag.id]
+  const draggingFolderedSession = activeDrag?.type === 'session' && !!slotFolders[activeDrag.id] && !isSharedFolderRowId(slotFolders[activeDrag.id])
   // WHY the session being dragged may not be referenced into the open chat, or
   // null when it may be. Carries the reason rather than a boolean because the two
   // refusals read differently to the user (a privacy guard vs a self-drop no-op).
@@ -557,6 +559,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                     <SortableContext items={rootFolderIds} strategy={verticalListSortingStrategy}>
                       {visibleRootFolders.map(f => <SortableFolderBlock key={f.id} folder={f} subtree={[...(folderSubtrees.get(f.id) ?? collectFolderSubtreeIds(folders, f.id))]} siblings={rootFolderIds} reorderable={folderReorderable} dragWithheld={folderDragWithheld} renderFolderBlock={renderFolderBlock} />)}
                     </SortableContext>
+                    {renderSharedFolders()}
                     {/* Bottom of the ROOT folder list. For a top-level hide this
                      *  is the sidebar's own bottom, which is exactly the "single
                      *  footer row" shape — the nested case is what needs depth. */}
@@ -596,7 +599,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                      *  height. Its rows then paint outside its box, dnd-kit measures
                      *  no target under them, and a session dropped on the unfiled
                      *  rows stays in its folder. */}
-                    {(rootFolders.length > 0 || ungroupedSlots.length > 0 || shownCrewGroups.length > 0) && (unfiledAboveFolders
+                    {(rootFolders.length > 0 || shared.sharedFolders.length > 0 || ungroupedSlots.length > 0 || shownCrewGroups.length > 0) && (unfiledAboveFolders
                       ? (
                         <DndDroppable id="root-lane-tail" data={{ type: 'folder-drop', folderId: null }}>
                           {({ setNodeRef: setLaneTailRef, isOver }) => (

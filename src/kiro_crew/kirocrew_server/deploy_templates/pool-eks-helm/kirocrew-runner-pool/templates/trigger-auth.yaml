@@ -1,0 +1,15 @@
+{{- if not (has .Values.mode (list "job" "deployment")) }}
+{{- fail "mode is job or deployment" }}
+{{- end }}
+# The scale token KEDA presents to GET /runner/v1/pools/{id}/scale. It reads
+# demand only: it cannot enroll a runner or see a lease.
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: {{ include "runnerPool.name" . }}-scale
+  labels: {{- include "runnerPool.labels" . | nindent 4 }}
+spec:
+  secretTargetRef:
+    - parameter: token
+      name: {{ include "runnerPool.secret" . }}
+      key: scale-token

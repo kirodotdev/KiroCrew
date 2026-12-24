@@ -27,6 +27,7 @@ from kiro_crew.acp import session_handle_permissions as sh_permissions
 from kiro_crew.acp.harness import deepseek as deepseek_mod
 from kiro_crew.acp.harness import harness_for
 from kiro_crew.acp.harness.base import SpawnContext
+from kiro_crew.acp.runner_gate import say_held
 from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
@@ -196,6 +197,33 @@ def test_the_child_gets_the_vault_key_and_not_kiros_model_key(monkeypatch):
     assert "KIRO_API_KEY" not in env
     # The resolver's plaintext is emptied once copied onto the child's env.
     assert resolved == {}
+
+
+def test_a_chat_on_a_runner_starts_nothing_here(launch_seams, tmp_path, monkeypatch):
+    harness = harness_for(ACP_BACKEND_DEEPSEEK)
+    plan = asyncio.run(harness.resolve_spawn(_ctx(tmp_path, remote_engine=True)))
+    # No binary of this computer's is looked up and no gate is checked here: the runner
+    # does both where the harness runs. The pipe to it gets no provider key either.
+    assert launch_seams == {} and plan.child_env == {}
+    env = {"PATH": "/bin", "KIRO_API_KEY": "kiro-key"}
+    harness.apply_spawn_env(env)
+    assert env == {"PATH": "/bin"}
+
+
+def test_the_tripwire_is_the_runners_only_where_the_runner_says_so(launch_seams, tmp_path):
+    held = say_held({"agentCapabilities": {"sessionCapabilities": {}}})["agentCapabilities"]
+    ran = _completed("call-1")
+
+    def trips(remote: bool, capabilities: dict[str, Any]) -> bool:
+        harness = harness_for(ACP_BACKEND_DEEPSEEK)
+        if remote:
+            asyncio.run(harness.resolve_spawn(_ctx(tmp_path, remote_engine=True)))
+        harness.note_handshake(capabilities)
+        return bool(harness.session_update_issue(asyncio.run(_prepare(harness)), ran))
+
+    assert not trips(True, held)
+    # An older runner says nothing, and a harness on this computer has no say in it.
+    assert trips(True, {}) and trips(False, held)
 
 
 def test_the_runtime_puts_the_spawns_child_env_on_the_child_before_the_host_answers():

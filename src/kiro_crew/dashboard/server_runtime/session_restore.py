@@ -128,6 +128,10 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # Give the kept ones their mode back, and tell the owner which came back
         # without it.
         await chat_trust_restart.restore_or_report(state, held_modes)
+        # A mode that ended while this gateway was down ends on the chats' runners now.
+        from kiro_crew.connected_servers import runner_crew
+
+        runner_crew.approvals_changed()
         from kiro_crew.dashboard import yolo_migration
 
         # An old YOLO the YOLO restore moved to Trust on all chats, once the chats

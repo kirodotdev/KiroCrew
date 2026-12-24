@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { InstanceView } from '../api/client'
 import type { WarmConn } from '../store/instancesSlice'
-import { hasDashboardPane, shortenEcsTarget, usesSsmTransport } from '../utils/remoteCrew'
+import { hasDashboardPane, keepsSessions, shortenEcsTarget, usesSsmTransport } from '../utils/remoteCrew'
 import { visibleInstanceTabs } from '../components/InstanceTabBar'
 
 /** Minimal InstanceView; only the fields the switcher rule reads matter. */
@@ -38,6 +38,13 @@ describe('remote crew transport predicates', () => {
     expect(hasDashboardPane(inst('c', 'fargate'))).toBe(false)
     // An older record with no method at all is an ssh crew and keeps its pane.
     expect(hasDashboardPane({})).toBe(true)
+  })
+
+  it('a runner chat’s own Kiro Crew keeps sessions but has no pane', () => {
+    expect(hasDashboardPane({ connection_method: 'runner' })).toBe(false)
+    expect(keepsSessions({ connection_method: 'runner' })).toBe(true)
+    expect(keepsSessions({ connection_method: 'ssh' })).toBe(true)
+    expect(keepsSessions({ connection_method: 'fargate' })).toBe(false)
   })
 })
 

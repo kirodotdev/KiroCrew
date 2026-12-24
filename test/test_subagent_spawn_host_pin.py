@@ -91,6 +91,7 @@ class TestTheSpawnHostMemoryPinRatchet:
         # Runs the REAL memory check over fabricated /proc and cgroup files; the
         # pin would replace the check under test.
         "test_spawn_memory_cause.py": "feeds the real memory check fabricated kernel files",
+        "test_spawn_memory_never_fits.py": "feeds the real memory check fabricated kernel files",
         # A shared fake, not a collected test module: ``ManagerHarness`` pins
         # the host-memory reading itself for as long as it is open, so every
         # module that spawns through it is pinned without naming the fixture.

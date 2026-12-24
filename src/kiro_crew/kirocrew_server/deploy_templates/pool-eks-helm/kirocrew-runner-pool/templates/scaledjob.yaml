@@ -1,0 +1,32 @@
+{{- if eq .Values.mode "job" }}
+# One job per runner the pool wants; each enrolls, serves one lease, and exits.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata:
+  name: {{ include "runnerPool.name" . }}
+  labels: {{- include "runnerPool.labels" . | nindent 4 }}
+spec:
+  pollingInterval: {{ .Values.pollingInterval }}
+  maxReplicaCount: {{ .Values.maxRunners }}
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 5
+  jobTargetRef:
+    backoffLimit: 0
+    template:
+      metadata:
+        labels: {{- include "runnerPool.selector" . | nindent 10 }}
+      spec:
+        restartPolicy: Never
+        # The runner needs no Kubernetes API: no token is mounted for a lease to read.
+        automountServiceAccountToken: false
+        {{- include "runnerPool.podSpec" . | nindent 8 }}
+  triggers:
+    - type: metrics-api
+      authenticationRef:
+        name: {{ include "runnerPool.name" . }}-scale
+      metadata:
+        url: {{ include "runnerPool.scaleUrl" . | quote }}
+        valueLocation: desired_runners
+        targetValue: "1"
+        authMode: bearer
+{{- end }}

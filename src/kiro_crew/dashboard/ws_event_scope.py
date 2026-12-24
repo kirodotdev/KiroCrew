@@ -254,6 +254,8 @@ _SLOT_SCOPED_EVENTS = frozenset(
         "chat_append",
         "chat_message_update",
         "chat_variant_switch",
+        # A teammate's turns of a shared chat were added (``connected_servers.incoming``).
+        "chat_rows_added",
         # Side-conversation channel (``broadcast_side_result``); carries ``slot``.
         "chat.side_result",
         # Reply-thread channel (``broadcast_thread_reply``); carries ``slot``.

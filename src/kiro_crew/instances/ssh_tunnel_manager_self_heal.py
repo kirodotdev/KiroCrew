@@ -29,6 +29,9 @@ from typing import TYPE_CHECKING
 from kiro_crew.instances.constants import (
     DEFAULT_RECOVER_BACKOFF_MAX_SECS as _RECOVER_BACKOFF_MAX_SECS,
 )
+from kiro_crew.instances.constants import (
+    RUNNER_AWAY_CODES,
+)
 from kiro_crew.instances.registry import Instance, is_headless_provisioner
 from kiro_crew.instances.ssh_tunnel_manager_child import TunnelState, _SshTunnel
 from kiro_crew.instances.ssh_tunnel_manager_transport import _Mint, _TransportParams
@@ -209,6 +212,14 @@ def _retry_recovery(self: SshTunnelManager, instance_id: str, delay: float) -> N
     """
     if self._shut_down:
         return
+    tunnel = self._tunnels.get(instance_id)
+    if tunnel is not None and tunnel.status.error_code in RUNNER_AWAY_CODES:
+        # Nothing to retry: the chat's next message wakes its runner, and the
+        # dashboard connects this row again then.
+        logger.info("Self-heal for %s stops: %s", instance_id, tunnel.status.error)
+        self._recover_attempts.pop(instance_id, None)
+        self._recover_since.pop(instance_id, None)
+        return
     name = _recovery_task_name(instance_id)
     current = asyncio.current_task()
     if any(
@@ -301,7 +312,7 @@ async def _rebuild(
     if old is not None:
         with contextlib.suppress(Exception):
             await old.stop()
-    tunnel = self._tunnel_factory(
+    tunnel = params.tunnel_factory(self._tunnel_factory)(
         inst.id,
         params.ssh_host,
         local_port,

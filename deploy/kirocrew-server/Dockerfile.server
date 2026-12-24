@@ -1,0 +1,29 @@
+# The Kiro Crew Server: portal, API and runner pools.
+#
+#   docker build -f deploy/kirocrew-server/Dockerfile.server -t <registry>/kirocrew-server:<tag> .
+#
+# The server is part of the kirocrew package, so this is the published Kiro Crew
+# image run as `kirocrew server serve`. Its state (server.json, the signing
+# keys and the database) lives under KIROCREW_SERVER_HOME, which a volume
+# keeps. Create it once before the first start:
+#
+#   docker run --rm -v crews-server:/home/kirocrew <image> \
+#       init --public-url https://crews.example.com
+#
+# then add the sign-in provider and the sandbox profiles to server.json
+# (docs/system-specs/modules/kirocrew-server.md section 7).
+ARG KIROCREW_IMAGE=ghcr.io/kirodotdev/kirocrew:stable
+FROM ${KIROCREW_IMAGE}
+
+USER kirocrew
+WORKDIR /home/kirocrew
+ENV KIROCREW_SERVER_HOME=/home/kirocrew/.kiro/kirocrew-server
+
+# server.json's listen section decides the port; 8443 is its default. Set
+# "listen": {"host": "0.0.0.0"} so the published port reaches it.
+EXPOSE 8443
+
+# The server holds no channel credential, so the gateway entrypoint's scrub has
+# nothing to do here; tini reaps and forwards signals.
+ENTRYPOINT ["tini", "--", "kirocrew", "server"]
+CMD ["serve"]

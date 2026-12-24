@@ -117,6 +117,13 @@ async def _require_machine_owner(request: web.Request, operation: str) -> web.Re
     )
 
 
+def _browser_is_remote(request: web.Request) -> bool:
+    """Whether *request* came through the Kiro relay, from a browser on another machine."""
+    from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
+
+    return published_relay_caller(request) is not None
+
+
 def _caller(request: web.Request) -> str:
     user = request.get("user", "")
     return str(user) if user else "dashboard-user"
@@ -226,6 +233,12 @@ async def api_kas_login_status(request: web.Request) -> web.Response:
         body["company_sign_in"] = await asyncio.to_thread(_company_sign_in)
         body["local_agent_off_start_urls"] = await asyncio.to_thread(_local_agent_off_start_urls)
         body["organisation_only"] = _sign_in_policy().require_profile
+        if _browser_is_remote(request):
+            # A relayed browser never shares this machine's loopback, so the card
+            # starts the device flow whatever the install shape says.
+            from kiro_crew.auth.shape import transport_for_request
+
+            body["transport"] = transport_for_request(browser_is_remote=True).value
         return web.json_response(body)
     except TokenStoreError as err:
         # A refused (e.g. linked) token-store directory is a coded storage
@@ -576,6 +589,15 @@ async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
     refused = _refuse_ineligible_provider(provider)
     if refused is not None:
         return refused
+    if _browser_is_remote(request):
+        # The portal would redirect to this machine's loopback, which a browser on
+        # another machine cannot reach: the same 409 that sends the card to the
+        # device flow.
+        await _audit(request, "kas_login_begin_loopback", "failed", error="remote browser")
+        return web.json_response(
+            {"error": "Loopback sign-in is not available here.", "code": "loopback_unavailable"},
+            status=409,
+        )
     try:
         result = await service.begin_loopback(
             provider,

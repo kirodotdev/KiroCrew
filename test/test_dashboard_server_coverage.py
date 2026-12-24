@@ -534,18 +534,21 @@ class TestReviveIntendedInstances:
                         was_connected=True,
                         disabled=False,
                         cloud_stopped=False,
+                        connection_method="ssh",
                     ),
                     SimpleNamespace(
                         id="degraded",
                         was_connected=True,
                         disabled=False,
                         cloud_stopped=False,
+                        connection_method="ssh",
                     ),
                     SimpleNamespace(
                         id="ok",
                         was_connected=True,
                         disabled=False,
                         cloud_stopped=False,
+                        connection_method="ssh",
                     ),
                 ]
             )
@@ -584,7 +587,13 @@ class TestReviveIntendedInstances:
     @staticmethod
     def _intended(*ids: str) -> MagicMock:
         rows = [
-            SimpleNamespace(id=i, was_connected=True, disabled=False, cloud_stopped=False)
+            SimpleNamespace(
+                id=i,
+                was_connected=True,
+                disabled=False,
+                cloud_stopped=False,
+                connection_method="ssh",
+            )
             for i in ids
         ]
         return MagicMock(list=MagicMock(return_value=rows))

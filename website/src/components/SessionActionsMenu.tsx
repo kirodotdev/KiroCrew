@@ -7,6 +7,7 @@ import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
 import { useFolderSortMode } from '../hooks/useFolderSortMode'
 import SendToInstanceSubmenu from './SendToInstanceSubmenu'
 import ExportSessionItem from './ExportSessionItem'
+import ShareMenuItem from './ShareMenuItem'
 import ImportSessionItem from './ImportSessionItem'
 import CrewBoardMenuItem from './CrewBoardMenuItem'
 import SessionColorSwatches from './SessionColorSwatches'
@@ -600,6 +601,11 @@ export default function SessionActionsMenu({
       // rather than the tab-modifier group above because it changes nothing
       // about this tab — the peer gets its own copy under its own key.
       // Self-hiding when no instances are configured.
+      // Share this chat on a server: it keeps running here and its turns are posted
+      // there. Not for an incognito or temporary chat, which promises nothing is kept.
+      ...(slot?.memory_mode === 'incognito' || slot?.memory_mode === 'temporary' ? [] : [
+        <ShareMenuItem key="share" Item={Item} target={{ kind: 'session', id: slotKey, name: slot?.title ?? '' }} testId="session-menu-share" />,
+      ]),
       <SendToInstanceSubmenu
         key="send-instance"
         slotKey={slotKey}

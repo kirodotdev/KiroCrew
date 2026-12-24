@@ -1,0 +1,57 @@
+# Kiro Crew Server on one machine: the server and one registered runner.
+#
+#   docker compose -f deploy/kirocrew-server/compose.yaml run --rm server \
+#       init --public-url https://crews.example.com
+#   (edit server.json in the crews-server volume: sign-in provider, profiles,
+#    "listen": {"host": "0.0.0.0"}, tls_cert/tls_key or trusted_proxies)
+#   docker compose -f deploy/kirocrew-server/compose.yaml up -d server
+#   (an admin mints a runner registration token in the portal)
+#   RUNNER_TOKEN=pcreg_... docker compose -f deploy/kirocrew-server/compose.yaml up -d runner
+#
+# DNS: crews.example.com must reach the server, and its certificate must cover
+# it (docs/system-specs/modules/kirocrew-server.md section 7). The runner talks to the server at its public https:// URL: a
+# runner refuses plain http to anything but loopback, because its token rides
+# every request.
+
+services:
+  server:
+    build:
+      context: ../..
+      dockerfile: deploy/kirocrew-server/Dockerfile.server
+    restart: unless-stopped
+    ports:
+      - "443:8443"
+    volumes:
+      - crews-server:/home/kirocrew
+
+  runner:
+    # The runner image brings its own container engine (Dockerfile.runner):
+    # privileged, its entrypoint starts Docker in Docker, so leases run in
+    # containers of this same image. Without --privileged it falls back to
+    # rootless Podman, then to running lease commands as plain processes.
+    build:
+      context: ../..
+      dockerfile: deploy/kirocrew-server/Dockerfile.runner
+    privileged: true
+    restart: unless-stopped
+    depends_on:
+      - server
+    environment:
+      # A registration token is used once; the runner then keeps its own runner
+      # token, owner-only, in its state directory, and ignores this.
+      KIROCREW_SERVER_RUNNER_TOKEN: ${RUNNER_TOKEN:-}
+    command:
+      - --server
+      - ${CREWS_PUBLIC_URL:-https://crews.example.com}
+      - --name
+      - compose-runner
+      - --capacity
+      - "1"
+      - --state-dir
+      - /home/kirocrew/.kiro/kirocrew-server-runner
+    volumes:
+      - crews-runner:/home/kirocrew
+
+volumes:
+  crews-server:
+  crews-runner:

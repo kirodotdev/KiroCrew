@@ -24,7 +24,7 @@
  * (`_entry` in `src/kiro_crew/dashboard/handlers/relay_viewer.py`); add them
  * here once CPS and the route return them.
  */
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { useInRouterContext } from 'react-router-dom'
@@ -69,6 +69,84 @@ function KiroAccountLink() {
  *  open was refused (none for a seen-state save that failed). */
 interface RowRefusal { text: string; code?: string }
 
+/** One openable Crew row: the Crew's name, a status line, and an Open mark. The
+ *  whole row is the Open button. Shared by the Kiro relay's rows below and a
+ *  Kiro Crew Server's rows, so both read the same. */
+export function CrewOpenRow({ name, online, live = online, statusText, status, mark, typeLabel, ownWindowMark, onOpen, testId = 'shared-crew-row', detail, busy = false, children }: {
+  name: string
+  /** Openable now; a row that isn't stays focusable and its tooltip says why. */
+  online: boolean
+  /** Running and reachable now, which the status dot shows; a Crew that starts
+   *  when opened is openable without being live. Defaults to `online`. */
+  live?: boolean
+  statusText: string
+  /** Drawn in place of the status dot and `statusText`, such as a state badge. */
+  status?: ReactNode
+  /** Drawn in place of the generic people tile, such as the Crew's own ghost. */
+  mark?: ReactNode
+  typeLabel: string
+  /** The Crew opens in a window of its own, so the row says so. */
+  ownWindowMark: boolean
+  onOpen: () => void
+  testId?: string
+  /** One more fact on the status line, such as who shared it. */
+  detail?: string
+  /** An open is on its way; a second click waits for it. */
+  busy?: boolean
+  /** Shown under the row: why its last open was refused. */
+  children?: ReactNode
+}) {
+  const { t } = useTranslation()
+  return (
+    <li>
+      <button
+        type="button"
+        data-testid={testId}
+        data-online={online ? 'true' : 'false'}
+        // Focusable while offline, so its tooltip still says why it won't open.
+        aria-disabled={online && !busy ? undefined : true}
+        aria-busy={busy || undefined}
+        aria-label={t('components.relayCrews.open_crew', { name })}
+        // With the pane calls the Crew opens in this window, so no own-window title or mark.
+        title={online ? (ownWindowMark ? t('components.relayCrews.opens_own_window') : undefined) : t('components.relayCrews.refusal_offline')}
+        onClick={() => { if (online && !busy) onOpen() }}
+        className={`w-full flex items-center gap-3 px-2 py-2 rounded-md text-left ${online ? 'hover:bg-bg-hover' : 'opacity-70 cursor-default'}`}
+      >
+        {mark ?? (
+          <span className="w-8 h-8 shrink-0 grid place-items-center rounded-md bg-accent-subtle text-accent" aria-hidden>
+            <Users size={16} />
+          </span>
+        )}
+        <span className="flex flex-col min-w-0 flex-1">
+          {/* The name wraps rather than truncates, and the status line wraps its
+              parts: on a phone the Open label beside them leaves a narrow column,
+              and a line that cannot wrap runs under that label. */}
+          <span className="text-sm font-medium text-text-strong break-words" data-testid="crew-open-row-name">{name}</span>
+          <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0 text-[12px] text-muted" data-testid="crew-open-row-status">
+            {status ?? (
+              <>
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${live ? 'bg-[var(--ok)]' : 'bg-[var(--muted)]'}`} aria-hidden />
+                <span className="truncate">{statusText}</span>
+              </>
+            )}
+            <span aria-hidden>·</span>
+            <span className="shrink-0 text-[11px] px-1.5 rounded border border-border">{typeLabel}</span>
+          </span>
+          {/* Its own line, so a phone keeps the status words whole. */}
+          {detail && <span className="text-[12px] text-muted break-words">{detail}</span>}
+        </span>
+        {/* The whole row is the Open button; this is its visible label. */}
+        {online && (
+          <span className="shrink-0 inline-flex items-center gap-1 rounded-md bg-accent text-accent-fg text-[12px] font-medium px-2.5 py-1" aria-hidden>
+            {ownWindowMark ? t('components.sharedCrews.open_new_window') : t('components.sharedCrews.open')} {ownWindowMark && <ExternalLink size={12} />}
+          </span>
+        )}
+      </button>
+      {children}
+    </li>
+  )
+}
+
 function SharedCrewRow({ crew, refusal, onOpen }: {
   crew: RelayCrewEntry
   refusal: RowRefusal | undefined
@@ -82,38 +160,14 @@ function SharedCrewRow({ crew, refusal, onOpen }: {
     ? t('components.relayCrews.type_team')
     : kind === 'PERSONAL' ? t('components.relayCrews.type_personal') : crew.crewType
   return (
-    <li>
-      <button
-        type="button"
-        data-testid="shared-crew-row"
-        data-online={online ? 'true' : 'false'}
-        // Focusable while offline, so its tooltip still says why it won't open.
-        aria-disabled={online ? undefined : true}
-        aria-label={t('components.relayCrews.open_crew', { name: crew.name })}
-        // With the pane calls the Crew opens in this window, so no own-window title or mark.
-        title={online ? (inWindow ? undefined : t('components.relayCrews.opens_own_window')) : t('components.relayCrews.refusal_offline')}
-        onClick={() => { if (online) onOpen(crew.endpointId) }}
-        className={`w-full flex items-center gap-3 px-2 py-2 rounded-md text-left ${online ? 'hover:bg-bg-hover' : 'opacity-70 cursor-default'}`}
-      >
-        <span className="w-8 h-8 shrink-0 grid place-items-center rounded-md bg-accent-subtle text-accent" aria-hidden>
-          <Users size={16} />
-        </span>
-        <span className="flex flex-col min-w-0 flex-1">
-          <span className="truncate text-sm font-medium text-text-strong">{crew.name}</span>
-          <span className="flex items-center gap-1.5 min-w-0 text-[12px] text-muted">
-            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${online ? 'bg-[var(--ok)]' : 'bg-[var(--muted)]'}`} aria-hidden />
-            <span className="truncate">{relayCrewStatusText(crew)}</span>
-            <span aria-hidden>·</span>
-            <span className="shrink-0 text-[11px] px-1.5 rounded border border-border">{type}</span>
-          </span>
-        </span>
-        {/* The whole row is the Open button; this is its visible label. */}
-        {online && (
-          <span className="shrink-0 inline-flex items-center gap-1 rounded-md bg-accent text-accent-fg text-[12px] font-medium px-2.5 py-1" aria-hidden>
-            {t('components.sharedCrews.open')} {!inWindow && <ExternalLink size={12} />}
-          </span>
-        )}
-      </button>
+    <CrewOpenRow
+      name={crew.name}
+      online={online}
+      statusText={relayCrewStatusText(crew)}
+      typeLabel={type}
+      ownWindowMark={!inWindow}
+      onOpen={() => onOpen(crew.endpointId)}
+    >
       {refusal && (isSignedOutRefusal(refusal.code) ? (
         <StatusNotice tone="info" message={refusal.text} className="mx-2 mb-1" testId="shared-crew-refusal" footer={<div className="mt-1"><KiroAccountLink /></div>} />
       ) : (
@@ -121,7 +175,7 @@ function SharedCrewRow({ crew, refusal, onOpen }: {
         // forms) live in the store, so the hand-off's navigation loses nothing.
         <ErrorNotice variant="inline" message={refusal.text} className="px-2 pb-1" testId="shared-crew-refusal" askAgent />
       ))}
-    </li>
+    </CrewOpenRow>
   )
 }
 

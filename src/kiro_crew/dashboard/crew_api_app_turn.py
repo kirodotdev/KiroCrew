@@ -35,6 +35,10 @@ LOCAL_GRANT_APP_PREFIX: Final = "local-grant:"
 
 APP_ROW_REPLAY_MESSAGE: Final = "This message came from an app. Start a new message instead."
 APP_ROW_REPLAY_CODE: Final = "app_message_replay_refused"
+SHARED_ROW_REPLAY_MESSAGE: Final = (
+    "Someone this chat is shared with sent this message. Start a new message instead."
+)
+SHARED_ROW_REPLAY_CODE: Final = "shared_message_replay_refused"
 
 
 def app_row_replay_refused(slot: Any, row: Any) -> bool:
@@ -62,7 +66,19 @@ def app_row_replay_refused(slot: Any, row: Any) -> bool:
 
 
 def app_row_replay_refusal(slot: Any, row: Any) -> web.Response | None:
-    """The dashboard's 409 for stored app text outside a grant's session."""
+    """The dashboard's 409 for a stored row that must not run again here.
+
+    That is app text outside a grant's session, and a row copied from a shared
+    chat's transcript (``connected_servers.incoming``): a teammate's prompt ran on
+    their side, so this chat's agent has no turn to re-run or edit it in.
+    """
+    from kiro_crew.connected_servers.mirror import SHARED_ENTRY_META_KEY
+
+    meta = row.get("meta") if isinstance(row, dict) else None
+    if isinstance(meta, dict) and SHARED_ENTRY_META_KEY in meta:
+        return web.json_response(
+            {"error": SHARED_ROW_REPLAY_MESSAGE, "code": SHARED_ROW_REPLAY_CODE}, status=409
+        )
     if not app_row_replay_refused(slot, row):
         return None
     return web.json_response(

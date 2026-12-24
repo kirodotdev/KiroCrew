@@ -233,6 +233,11 @@ def _forget_fork_child_binding(child_key: str) -> None:
     from kiro_crew.history import ConversationLog
 
     clear_session_execution(child_key)
+    from kiro_crew.dashboard.session_control_parts.session_create_environment import (
+        forget_placement,
+    )
+
+    forget_placement(child_key)
     try:
         # The same log the bind wrote through (``bind_session_execution``).
         log = ConversationLog()
@@ -1448,7 +1453,19 @@ async def fork_slot(
     else:
         fork_mode = slot.mode
 
+    from kiro_crew.dashboard.session_control_parts.caller_access import SessionControlError
+    from kiro_crew.dashboard.session_control_parts.session_create_environment import (
+        environment_for_child,
+        place_child,
+    )
     from kiro_crew.memory_stores import UnknownMemoryStore
+
+    try:
+        environment = await environment_for_child(slot)
+    except SessionControlError as refused:
+        return web.json_response(
+            {"error": refused.message, "code": "environment_unavailable"}, status=409
+        )
 
     def _source_identity_unchanged() -> bool:
         return state._slots.get(slot.key) is slot and source_memory_identity == (
@@ -1525,6 +1542,8 @@ async def fork_slot(
                     effective_session_key(new_slot),
                     inherited_execution,
                 )
+                # Before it can start: the child runs where its source does.
+                await drained_to_thread(place_child, effective_session_key(new_slot), environment)
                 if recheck is not None:
                     # The bind suspended; re-assert the caller's containment answers
                     # first, so a source that became unaddressable meanwhile is

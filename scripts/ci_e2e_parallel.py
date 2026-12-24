@@ -1,9 +1,10 @@
 """Run the two gateway-backed browser lanes of the E2E job side by side.
 
-Smoke (``setup.py test_e2e``, the Playwright suite) and the memory UI evidence
-suite. The i18n render gate is ci.yml's own ``i18n-render`` job: it needs no
-gateway, and its two DEV builds plus a two-tree Chromium render starve the
-Playwright suite past its wall-clock ceiling on a hosted 4-vCPU runner.
+Smoke (``setup.py test_e2e``, the Playwright suite) and the journeys that need
+gateways of their own: the memory UI evidence and Kiro Crew Server. The i18n
+render gate is ci.yml's own ``i18n-render`` job: it needs no gateway, and its
+two DEV builds plus a two-tree Chromium render starve the Playwright suite past its
+wall-clock ceiling on a hosted 4-vCPU runner.
 
 The E2E job is sharded: every leg runs the smoke lane, which takes its part of
 the Playwright suite from ``KIROCREW_E2E_SHARD`` (``<i>/<K>``), and the memory UI
@@ -24,7 +25,7 @@ import sys
 import time
 from pathlib import Path
 
-MEMORY_UI_TIMEOUT = 12 * 60
+MEMORY_UI_TIMEOUT = 15 * 60
 COMMANDS = {
     "smoke": [sys.executable, "setup.py", "test_e2e"],
     "memory-ui": [
@@ -38,6 +39,7 @@ COMMANDS = {
         "no:cacheprovider",
         "--timeout=600",
         "test/e2e/test_memory_ui_evidence.py",
+        "test/e2e/test_kirocrew_server_ui.py",
     ],
 }
 
@@ -144,7 +146,7 @@ def _supervise(commands: dict[str, list[str]], *, timeout=None, grace=2.0) -> in
                     except ChildProcessError:
                         pass
             if pending and timeout is not None and time.monotonic() - started >= timeout:
-                print("::error::Memory UI lane exceeded its 12-minute budget", flush=True)
+                print("::error::Memory UI lane exceeded its 15-minute budget", flush=True)
                 result = 124
                 break
             if pending:
@@ -185,7 +187,7 @@ def main() -> int:
     if len(sys.argv) != 1:
         raise SystemExit("usage: ci_e2e_parallel.py [smoke|memory-ui]")
     script = str(Path(__file__).resolve())
-    # Separate supervisors give the UI its own unchanged 12-minute cap without
+    # Separate supervisors give the UI its own unchanged 15-minute cap without
     # cancelling the smoke lane or losing adopted grandchildren from either.
     lanes = _lanes(os.environ.get("KIROCREW_E2E_SHARD"))
     return _supervise({lane: [sys.executable, script, lane] for lane in lanes}, grace=5.0)

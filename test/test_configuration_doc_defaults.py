@@ -85,6 +85,7 @@ SECTION_CLASS: dict[str, str] = {
     "heartbeat": "HeartbeatConfig",
     "monitoring": "MonitoringConfig",
     "app_updates": "AppUpdatesConfig",
+    "connected_servers": "ConnectedServersConfig",
 }
 
 #: ``| `sec.key` | … | `default` |`` — the shape every per-section table row uses.

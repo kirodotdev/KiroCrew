@@ -64,11 +64,7 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
         "api_kirocrew_agent_resolved_model._crew_harness_readout",
         "select_provider_backend",
     ): READER,  # noqa: E501
-    (
-        "dashboard/chat_turn/turn_failures.py",
-        "_chat_harness_name",
-        "select_provider_backend",
-    ): READER,
+    ("dashboard/chat_turn/sign_in_row.py", "chat_harness", "select_provider_backend"): READER,
     ("channel_host/auto_detect.py", "_cold_session_harness", "select_provider_backend"): READER,
     (
         "dashboard/chat_turn/slash_commands.py",

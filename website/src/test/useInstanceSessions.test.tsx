@@ -476,4 +476,17 @@ describe('crew groups', () => {
       { id: 'chick', name: 'chick', badge: 'disabled', offline: true, disabled: true },
     ])
   })
+  it('groups a runner chat only while it has threads, and calls a sleeping runner asleep', () => {
+    const chat = { id: 'runner-1', name: 'Plan', connection_method: 'runner' }
+    const up = { ...chat, status: { state: 'connected' } }
+    const thread = { peer_id: 'runner-1' }
+    expect(crewGroupsFor([up] as unknown as InstanceView[], [])).toEqual([])
+    expect(crewGroupsFor([up] as unknown as InstanceView[], [thread])).toEqual([
+      { id: 'runner-1', name: 'Plan', badge: 'online', offline: false, disabled: false },
+    ])
+    const asleep = { ...chat, status: { state: 'error', error: 'the runner is asleep', error_code: 'runner_asleep' } }
+    expect(crewGroupsFor([asleep] as unknown as InstanceView[], [thread])).toEqual([
+      { id: 'runner-1', name: 'Plan', badge: 'asleep', offline: true, disabled: false },
+    ])
+  })
 })

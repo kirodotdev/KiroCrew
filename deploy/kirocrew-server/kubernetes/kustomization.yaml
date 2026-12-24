@@ -1,0 +1,9 @@
+# kubectl apply -k deploy/kirocrew-server/kubernetes
+# Replace crews.example.com and the image names first (or patch them here).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespaces.yaml
+  - rbac.yaml
+  - server.yaml
+  - ingress.yaml

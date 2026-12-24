@@ -490,7 +490,18 @@ class KasHarness(MembershipHarness):
         of it, it re-sends nothing), so the turn loop compares this with the
         PreToolUse hooks as they stand now, and a mode switch re-reads the entry for
         the agent it moves to.
+
+        A session joined on a runner registered nothing: its agents are the ones the
+        computer it was opened from names (``remote_engine.joined_rules``).
         """
+        # circular import: remote_engine imports the session handle, which imports the harnesses.
+        from kiro_crew.acp.remote_engine import joined_rules
+
+        joined = joined_rules(getattr(handle, "_runtime", None))
+        if joined is not None:
+            custom_agents, active_agent = joined.get("agents"), str(joined.get("agent") or "")
+            # Its sub-agents get the limits and no grant, whoever mounted them.
+            shipped_helper_parent = ""
         handle.kas_auto_approved = kas_agents_mod.projected_auto_approved(
             custom_agents, active_agent
         )

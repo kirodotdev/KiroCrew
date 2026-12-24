@@ -47,6 +47,7 @@ from kiro_crew.acp.harness.base import (
     SpawnPlan,
     TeardownPolicy,
 )
+from kiro_crew.acp.runner_gate import held_there
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.types import METHOD_SESSION_CLOSE, METHOD_SESSION_UPDATE
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_DEEPSEEK
@@ -1140,6 +1141,13 @@ class DeepseekHarness(MembershipHarness):
 
     permission_state_issue_ends_process = True
 
+    #: Whether ``dsh`` runs on a runner, which then composes and proves the gate itself
+    #: (``kirocrew_server.sandboxes.lease_deepseek``).
+    _elsewhere = False
+
+    #: Whether that runner's session host keeps the record the tripwire reads.
+    _held_there = False
+
     # ── Seam 1: spawn ──
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
@@ -1148,7 +1156,19 @@ class DeepseekHarness(MembershipHarness):
         Any refusal of the launch's (an unsealable plugin, a provider-key mapping
         this harness would not honour, a read-back that did not see the gate)
         aborts the spawn the same way.
+
+        A chat on a runner starts nothing here but the pipe to it: no binary, mask or
+        read-back of this computer's says anything about the ``dsh`` that runs.
         """
+        if ctx.remote_engine:
+            self._elsewhere = True
+            from kiro_crew.agent_sdk.backends import launch_for
+
+            remote = launch_for(self.backend)
+            label = f"{remote.binary} on a runner"
+            return SpawnPlan(
+                argv=[remote.binary, *remote.acp_args], spawn_label=label, stderr_label=label
+            )
         from kiro_crew.acp.agent_env import agent_env_overlay
         from kiro_crew.acp.session_handle import AcpRuntimeError
 
@@ -1206,6 +1226,9 @@ class DeepseekHarness(MembershipHarness):
         from kiro_crew.config import loader as loader_mod
 
         loader_mod.strip_kiro_cli_api_key(env)
+        if self._elsewhere:
+            # The pipe calls no model: the key stays in the vault.
+            return
         try:
             deepseek_env, _ = _deepseek_vault_env()
         except ValueError as exc:
@@ -1240,6 +1263,11 @@ class DeepseekHarness(MembershipHarness):
         from kiro_crew.acp.client_native_children import client_capabilities_for
 
         return client_capabilities_for(self.backend)
+
+    def note_handshake(self, agent_capabilities: Mapping[str, Any]) -> None:
+        """Leave the tripwire to the session host of a runner that says it keeps it."""
+        if self._elsewhere:
+            self._held_there = held_there(agent_capabilities)
 
     # ── Seam 3: session/new and session/resume ──
 
@@ -1312,7 +1340,13 @@ class DeepseekHarness(MembershipHarness):
             state.approved.add(tool_call_id)
 
     def session_update_issue(self, state: Any, update: dict[str, Any]) -> str:
-        """The tripwire on this session's own ledger (:func:`gate_tripwire_issue`)."""
+        """The tripwire on this session's own ledger (:func:`gate_tripwire_issue`).
+
+        On a runner other clients answer some of the asks, so this ledger is not the
+        whole of it and the session host's is read there instead (``acp.runner_gate``).
+        """
+        if self._held_there:
+            return ""
         return gate_tripwire_issue(state, update)
 
     def permission_state_audit(self, state: Any) -> tuple[str, str, str] | None:

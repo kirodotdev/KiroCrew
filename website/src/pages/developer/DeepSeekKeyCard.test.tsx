@@ -33,8 +33,8 @@ beforeEach(() => {
   vault = []
   calls.length = 0
   vi.spyOn(api, 'kirocrewConfig').mockImplementation(async () => structuredClone(config) as never)
-  vi.spyOn(api, 'secretsList').mockImplementation(async () => ({ names: [...vault], managed: [] }) as never)
-  vi.spyOn(api, 'secretsSave').mockImplementation(async (name: string) => {
+  vi.spyOn(api, 'harnessKeyNames').mockImplementation(async () => ({ names: [...vault], managed: [] }) as never)
+  vi.spyOn(api, 'harnessKeySave').mockImplementation(async (name: string) => {
     calls.push(`vault+${name}`)
     if (!vault.includes(name)) vault.push(name)
     return {} as never
@@ -68,7 +68,7 @@ describe('DeepSeekKeyCard', () => {
     fireEvent.change(await screen.findByLabelText('DEEPSEEK_API_KEY'), { target: { value: 'sk-not-real' } })
     fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
     await waitFor(() => expect(calls).toEqual(['vault+DEEPSEEK_HARNESS_API_KEY', 'patch agent.deepseek_env']))
-    expect(api.secretsSave).toHaveBeenCalledWith('DEEPSEEK_HARNESS_API_KEY', 'sk-not-real')
+    expect(api.harnessKeySave).toHaveBeenCalledWith('DEEPSEEK_HARNESS_API_KEY', 'sk-not-real')
     expect(api.patchConfig).toHaveBeenCalledWith('agent.deepseek_env', {
       DEEPSEEK_API_KEY: 'secret://DEEPSEEK_HARNESS_API_KEY',
     })

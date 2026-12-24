@@ -1,0 +1,8 @@
+# The server's own namespace. Runners, in this cluster or anywhere else, live
+# apart from it and reach it only through its public URL.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kirocrew-server
+  labels:
+    app.kubernetes.io/part-of: kirocrew-server

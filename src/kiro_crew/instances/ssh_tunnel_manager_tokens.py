@@ -29,9 +29,13 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from kiro_crew.instances.constants import DEFAULT_TOKEN_REFRESH_FRACTION as _REFRESH_FRACTION
 from kiro_crew.instances.constants import LENT_HOP_TTL_CAP
-from kiro_crew.instances.registry import MAX_VIA_HOPS, Instance
+from kiro_crew.instances.registry import MAX_VIA_HOPS, RUNNER_METHOD, Instance
 from kiro_crew.instances.ssh_tunnel_manager_child import TunnelState
-from kiro_crew.instances.ssh_tunnel_manager_transport import _Mint, _TransportParams
+from kiro_crew.instances.ssh_tunnel_manager_transport import (
+    _Mint,
+    _mint_over_runner,
+    _TransportParams,
+)
 from kiro_crew.instances.ssm_token_mint import mint_remote_token_ssm
 from kiro_crew.instances.token_mint import HopRetiredError, TokenMintError, ttl_to_seconds
 from kiro_crew.instances.validation import SshValidationError, SsmValidationError
@@ -550,6 +554,10 @@ async def _mint_token_with_parent_port(
         raise TokenMintError(
             "a headless crew has no dashboard token: the far end serves only its "
             "turn API, reached at the tunnel's turn_url"
+        )
+    if params.method == RUNNER_METHOD:
+        return await _mint_over_runner(
+            self._tunnels.get(inst.id), ttl, embed_parent_port, embed_forward_port
         )
     if params.method == "ssm":
         return await mint_remote_token_ssm(

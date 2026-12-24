@@ -61,7 +61,12 @@ _ALLOWED_STDLIB = frozenset(
 #: The only in-tree imports allowed here, each itself a stdlib-only leaf: the module
 #: that supplies the backend ids this table is keyed by, and the one that composes
 #: the kiro-cli sign-in command its remedy text names.
-_ALLOWED_IN_TREE = frozenset({"kiro_crew.agent_sdk.backends", "kiro_crew.kiro_cli_bundle"})
+_ALLOWED_IN_TREE = frozenset(
+    {
+        "kiro_crew.agent_sdk.backends",
+        "kiro_crew.kiro_cli_bundle",
+    }
+)
 
 #: Stdlib modules the sign-in-command leaf may import. Kept apart from the table's
 #: own list so that list does not widen to cover what only the leaf needs.

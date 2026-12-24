@@ -464,6 +464,7 @@ raise SystemExit(m['main']())
                 "no:cacheprovider",
                 "--timeout=600",
                 "test/e2e/test_memory_ui_evidence.py",
+                "test/e2e/test_kirocrew_server_ui.py",
             ],
         )
         # The render gate is not a lane of this step. Alongside the suite it
@@ -471,7 +472,7 @@ raise SystemExit(m['main']())
         # PR gets; the helper holds the two gateway-backed lanes only.
         self.assertEqual(set(module["COMMANDS"]), {"smoke", "memory-ui"})
         self.assertNotIn("i18n", "\n".join(str(s) for s in steps))
-        self.assertEqual(module["MEMORY_UI_TIMEOUT"], 720)
+        self.assertEqual(module["MEMORY_UI_TIMEOUT"], 900)
 
     def test_the_suite_is_sharded_and_what_runs_once_stays_on_one_leg(self):
         import re

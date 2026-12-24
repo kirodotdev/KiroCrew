@@ -23,6 +23,43 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "boxd_session/cli.py::_run",
         # asyncio.run drives the terminal bridge in-process, not a child spawn.
         "sprites_session/terminal.py::main",
+        # Kiro Crew Server and runner, on the machines of whoever runs them.
+        # asyncio.run drives each command's loop in-process; it is not a child spawn.
+        "kirocrew_server/pools/scaler.py::main",
+        "kirocrew_server/sandboxes/runner_agent.py::main",
+        "connected_servers/lease_gateway.py::main",
+        "connected_servers/lease_sign_in.py::main",
+        # `aws` from PATH with fixed verbs; the cluster, service or group is from the
+        # operator's own command line and the count is an int. No shell.
+        "kirocrew_server/pools/scaler.py::_aws",
+        # The runner's container engine, named at its start: fixed verbs, an image and
+        # paths of the runner's own. A lease's command never comes this way.
+        "kirocrew_server/sandboxes/lease_mounts.py::engine_call",
+        "kirocrew_server/sandboxes/runner_agent.py::_docker_has_sysbox",
+        # This interpreter, -P, a fixed module, a folder and a mark of the runner's own.
+        "kirocrew_server/sandboxes/fork_prepare.py::freeze",
+        # A runner chat's own gateway: this interpreter, -P, fixed arguments and a port,
+        # started inside the lease, whose boundary its children stay in.
+        "connected_servers/lease_gateway.py::run",
+        # A runner chat's harness: the command the session host starts in its lease, run as
+        # this program's child there, inside whatever confines the lease.
+        "connected_servers/lease_sign_in.py::run",
+        # DeepSeek's harness on a Windows runner, where no process becomes another: the
+        # resolved `dsh`, fixed arguments and the sealed gate, inside the lease already.
+        "kirocrew_server/sandboxes/lease_deepseek.py::main",
+        # The tool servers of a runner chat, from the runtime's own session request. The
+        # process is the chat's pipe client, which the runtime starts in the harness's
+        # place and under the harness's sandbox, so each is confined as a harness's are.
+        "connected_servers/runner_mcp_tunnel.py::_open",
+        # The same servers on the runner's side: the command the session host gave the
+        # harness for one of them, started as a child of that harness in its lease.
+        "connected_servers/computer_tools.py::__init__",
+        # `git ls-files` in the chat's folder with the file-system monitor off, so the
+        # folder's own config starts nothing. The tool's process is the harness's child.
+        "mcp_tools/runner_pools.py::_tracked",
+        # A harness's own sign-in command, from a fixed table and found on PATH. The
+        # person starts it from Settings and it needs their browser and home.
+        "connected_servers/remote_login.py::__init__",
         # Coder lifecycle: resolved operator CLI, fixed verbs, saved template/preset
         # and validated generated names; cwd the data home, stdin DEVNULL, no shell.
         "coder/client.py::_run",

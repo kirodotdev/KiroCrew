@@ -27,7 +27,7 @@ Instance fields written: ``_agent``, ``_agent_capabilities``, ``_agent_version``
 ``_mcp_apps_declared``.
 
 Instance fields read: ``_acp_backend``, ``_agent_env_override``, ``_background_qos``, ``_codex_external_sandbox_override``, ``_extra_env``, ``_kas_telemetry_override``, ``_forward_ssh_auth_sock_override``,
-``_founder_hosts_other_sessions``, ``_founder_session_key``, ``_governance_scope``, ``_harness_pin``, ``_launch_agent``, ``_member_context``, ``_model``, ``_native_skill_projection_enabled``, ``_record_tree_in_background``, ``_refuse_over_ceiling_launch``, ``_sandbox_mode``, ``_scratch_dir``, ``_shared_scratch``, ``_ssh_auth_sock_forwarded``,
+``_founder_hosts_other_sessions``, ``_founder_session_key``, ``_governance_scope``, ``_harness_pin``, ``_launch_agent``, ``_member_context``, ``_model``, ``_native_skill_projection_enabled``, ``_record_tree_in_background``, ``_refuse_over_ceiling_launch``, ``_remote_engine``, ``_sandbox_mode``, ``_scratch_dir``, ``_shared_scratch``, ``_ssh_auth_sock_forwarded``,
 ``_tool_search``, ``_work_dir``.
 """
 
@@ -81,6 +81,7 @@ from kiro_crew.acp.install_removed import (
 )
 from kiro_crew.acp.launch import LaunchRequest, LaunchTools, launch
 from kiro_crew.acp.launch_child_stop import admitted_until_resume
+from kiro_crew.acp.remote_engine import remote_engine_argv
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _kill_escaped_children
 from kiro_crew.acp.runtime_tree_kill import _prune_dead_descendants
 from kiro_crew.acp.session_handle import (
@@ -419,6 +420,7 @@ async def _resolve_spawn_plan(self: AcpRuntime) -> SpawnPlan:
             extra_env=dict(self._extra_env or {}),
             agent_env=getattr(self, "_agent_env_override", None),
             codex_external_sandbox=getattr(self, "_codex_external_sandbox_override", None),
+            remote_engine=getattr(self, "_remote_engine", None) is not None,
         )
     )
     # The ONE derived-spec gate on this path, and the one host-level gate that is
@@ -850,6 +852,15 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         private_state_dir = await asyncio.to_thread(_allocate_private_state)
         self._private_state_dir = private_state_dir
         _add_spawn_step(self, "private_state", step_t0)
+    if getattr(self, "_remote_engine", None) is not None:
+        # A chat on a server runner starts the pipe to its runner instead. Its
+        # relay token goes in this process's private-state directory: allocated
+        # here, before the sandbox is built, and mounted for this process alone
+        # (the scratch directory is allocated only inside the launch).
+        if private_state_dir is None:
+            private_state_dir = await asyncio.to_thread(_allocate_private_state)
+            self._private_state_dir = private_state_dir
+        argv = await remote_engine_argv(self, argv, private_state_dir)
 
     # The launch tail both drivers share (``acp.launch.launch``): the pod bundle
     # swap and the delegation verdict, this runtime's scratch window, the sandbox
@@ -1273,6 +1284,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         self._initialize_result = init_resp if isinstance(init_resp, dict) else {}
         _agent_caps = init_resp.get("agentCapabilities", {})
         self._agent_capabilities = _agent_caps if isinstance(_agent_caps, dict) else {}
+        self._harness.note_handshake(self._agent_capabilities)
         self._can_load_session = can_restore_session(self._acp_backend, self._agent_capabilities)
         # Retain promptCapabilities so the prompt path can gate non-text
         # blocks -- without them an image block would be sent regardless of

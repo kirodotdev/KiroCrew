@@ -191,11 +191,14 @@ def test_frontend_spec_roots_cover_vitest_include(selector) -> None:
     assert globs, "vitest test.include parsed empty"
 
     scanned = {d for d, _ in selector._FRONTEND_SPECS}
-    missing = sorted(
-        f"website/{g.split('/', 1)[0]}"
-        for g in globs
-        if f"website/{g.split('/', 1)[0]}" not in scanned
-    )
+
+    def root_of(glob: str) -> str:
+        """The folder an include glob starts at, from the repository root."""
+        if glob.startswith("../"):
+            return glob[len("../") :].split("/*", 1)[0]
+        return f"website/{glob.split('/', 1)[0]}"
+
+    missing = sorted({root_of(g) for g in globs} - scanned)
     assert not missing, (
         f"vitest test.include covers {missing}, which the selector's "
         "_FRONTEND_SPECS does not scan -- those specs would be SKIPPED (never "

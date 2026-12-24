@@ -277,6 +277,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     drain_breadcrumb_writes,
     forget_env_at_teardown,
     healthy_host_memory,
+    held_flag,
     host_abs,
     in_process_path_resolution,
     interpreter_root,
@@ -653,6 +654,7 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
 )
 from conftest_resets_result_tool import _forget_result_tools  # noqa: E402,F401
 from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
+from conftest_resets_runner_crew import _reset_runner_crew_state  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_first_policy_reads,
     _forget_hook_link_warnings,
@@ -1971,19 +1973,6 @@ def release_engine_installs(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(release_apply, "_install_engine", _record)
     yield calls
-
-
-@pytest.fixture
-def held_flag(monkeypatch):
-    """Restore the rebuild's held-spec memo after the test changes it."""
-    import kiro_crew.agent as agent_mod
-
-    monkeypatch.setattr(agent_mod, "_conductor_spec_held", False)
-    monkeypatch.setattr(agent_mod, "_main_spec_unreadable", False)
-    monkeypatch.setattr(agent_mod, "_main_spec_episode_revision", 0)
-    monkeypatch.setattr(agent_mod, "_main_spec_skip_generation", None)
-    monkeypatch.setattr(agent_mod, "_main_spec_held_pass_at", None)
-    return agent_mod
 
 
 @pytest.fixture

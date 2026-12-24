@@ -12,7 +12,7 @@ on the one class.
 
 Instance fields written: ``_restarting``.
 
-Instance fields read: ``_registry``, ``_remote_update_idle_poll_secs``,
+Instance fields read: ``_last_error``, ``_registry``, ``_remote_update_idle_poll_secs``,
 ``_remote_update_idle_wait_secs``, ``_remote_update_verify_interval_secs``,
 ``_remote_update_verify_secs``, ``_remote_updates``, ``_tunnels``.
 """
@@ -32,7 +32,7 @@ from kiro_crew.instances.diagnostics import (
     diagnose_instance_fargate,
     diagnose_instance_ssm,
 )
-from kiro_crew.instances.registry import CONNECTION_METHODS, Instance
+from kiro_crew.instances.registry import CONNECTION_METHODS, RUNNER_METHOD, Instance
 from kiro_crew.instances.remote_update import (
     FAIL_IDLE_CHECK_FAILED,
     FAIL_PEER_CANNOT_WAIT,
@@ -117,6 +117,8 @@ async def diagnose(self: SshTunnelManager, instance_id: str) -> dict | None:
                     self._connect_timeout_for("ssh"), _DIAGNOSTICS_CONNECT_TIMEOUT_CAP_SECS
                 ),
             )
+    elif method == RUNNER_METHOD:
+        result = _diagnose_runner(tunnel, self._last_error.get(instance_id, ""))
     elif method == "fargate":
         result = await diagnose_instance_fargate(
             inst.ssm_target,
@@ -158,6 +160,17 @@ async def diagnose(self: SshTunnelManager, instance_id: str) -> dict | None:
         tunnel.status.diagnosis = diag
     logger.info("Instance %s diagnosis: %s", instance_id, diag.get("code"))
     return diag
+
+
+def _diagnose_runner(tunnel: Any, last_error: str) -> DiagnosisResult:
+    """A runner crew has one link, the server's channel: what it last said is the answer."""
+    if tunnel is not None and tunnel.status.state is TunnelState.CONNECTED:
+        return DiagnosisResult(code="ok", reason="the runner answers", probes=[])
+    return DiagnosisResult(
+        code="runner_unreachable",
+        reason=last_error or "the runner is not connected; it connects when its chat is used",
+        probes=[{"name": "runner", "ok": False}],
+    )
 
 
 async def restart_remote(self: SshTunnelManager, instance_id: str, *, force: bool = False) -> dict:
@@ -290,6 +303,14 @@ async def _remote_command_target(
                 f"{inst.name} is reached through {params.via_instance_id}, so this "
                 f"dashboard cannot run commands on it. {verb.capitalize()} it from "
                 f"that crew."
+            ),
+        }
+    if params.method == RUNNER_METHOD:
+        return {
+            "code": "runner",
+            "message": (
+                f"{inst.name} runs on its runner, whose own Kiro Crew version it uses; "
+                f"{verb} the runner instead"
             ),
         }
     if params.method == "fargate" or params.headless:

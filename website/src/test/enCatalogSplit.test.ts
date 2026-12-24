@@ -5,7 +5,7 @@
  * the gate names a first-load chunk that asks for a left-out key.
  */
 import { describe, it, expect, afterEach } from 'vitest'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -256,5 +256,17 @@ describe('restKeysNamed (the gate and the bundle check)', () => {
 
   it('passes a chunk that names only first-load keys and other dotted strings', () => {
     expect(restKeysNamed('a("app.close");b("assets/x.js");c("Node.js");d("pages")', index)).toEqual([])
+  })
+})
+
+describe('a second HTML entry', () => {
+  // The walk starts at src/main.tsx only, so the portal entry's own keys are in
+  // the rest, and its pages are static imports no lazy wrapper waits on. Its
+  // first paint must wait for the rest itself, or a build shows bare keys.
+  it('the Kiro Crew Server portal loads the English rest before it renders', () => {
+    const main = readFileSync(path.join(__dirname, '..', 'kiroCrewServer', 'main.tsx'), 'utf8')
+    expect(main).toMatch(/import \{ loadEnglishRest \} from '\.\.\/i18n\/enRest'/)
+    expect(main).toMatch(/const catalogReady = Promise\.all\(\[[\s\S]*loadEnglishRest\(\),[\s\S]*\]\)/)
+    expect(main).toMatch(/catalogReady\.then\(/)
   })
 })

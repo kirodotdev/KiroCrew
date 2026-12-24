@@ -1,0 +1,38 @@
+{
+  "logs": {
+    "metrics_collected": {
+      "prometheus": {
+        "log_group_name": "/kirocrew-server/metrics",
+        "prometheus_config_path": "/etc/cwagentconfig/prometheus.yaml",
+        "emf_processor": {
+          "metric_declaration_dedup": true,
+          "metric_namespace": "KiroCrewServer/RunnerPools",
+          "metric_unit": {
+            "pcs_lease_oldest_wait_seconds": "Seconds",
+            "pcs_runner_capacity_slots": "Count",
+            "pcs_runner_used_slots": "Count",
+            "pcs_leases_waiting": "Count",
+            "pcs_pool_desired_runners": "Count"
+          },
+          "metric_declaration": [
+            {
+              "source_labels": ["job"],
+              "label_matcher": "^kirocrew-server$",
+              "dimensions": [["pool_name"]],
+              "metric_selectors": [
+                "^pcs_leases_waiting$",
+                "^pcs_lease_oldest_wait_seconds$",
+                "^pcs_runner_capacity_slots$",
+                "^pcs_runner_used_slots$",
+                "^pcs_pool_desired_runners$",
+                "^pcs_runners_lost_total$",
+                "^pcs_lease_failures_total$",
+                "^pcs_snapshot_failures_total$"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

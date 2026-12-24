@@ -49,6 +49,8 @@ DOMAIN_MODULES: tuple[str, ...] = (
     "aws_access",
     "app_store",
     "permissions",
+    "runner_pools",
+    "server_secrets",
     "result",
     # Given to the desktop agent's chat alone, through its tool policy.
     "desktop_sessions",

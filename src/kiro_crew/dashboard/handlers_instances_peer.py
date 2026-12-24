@@ -20,6 +20,7 @@ from aiohttp import web
 
 import kiro_crew
 from kiro_crew.apps.version import known_version, versions_compatible
+from kiro_crew.connected_servers.hosted_sessions import SLOT_PREFIX
 from kiro_crew.crew_mode import VIEW_ALL as CREW_VIEW_ALL
 from kiro_crew.dashboard.chat_persistence import (
     cap_effort_capability_levels,
@@ -45,7 +46,7 @@ from kiro_crew.instances.constants import (
     PROXY_REDACT_BUFFER_MAX_BYTES,
     PROXY_REQUEST_BODY_MAX_BYTES,
 )
-from kiro_crew.instances.registry import is_headless_provisioner
+from kiro_crew.instances.registry import RUNNER_METHOD, is_headless_provisioner
 from kiro_crew.instances.ssh_tunnel_manager import ProxyRequestError, TunnelState
 from kiro_crew.model_registry import ADVERTISED_MODEL_ID_MAX_CHARS
 from kiro_crew.validation import sanitize_string
@@ -332,13 +333,14 @@ def _can_run_remote_commands(inst: object) -> bool:
 
     The display side of ``SshTunnelManager._remote_command_target``'s refusals,
     so the dashboard offers Update only where the gateway would accept it: a
-    chained crew (no shell from here) and a fargate or headless crew (no
-    gateway) are refused there, and offered nothing here. The manager remains
-    the authority; this only decides what is shown.
+    chained crew (no shell from here), a runner chat's crew (its runner owns the
+    version) and a fargate or headless crew (no gateway) are refused there, and
+    offered nothing here. The manager remains the authority; this only decides
+    what is shown.
     """
     if getattr(inst, "via_instance_id", ""):
         return False
-    if getattr(inst, "connection_method", "") == "fargate":
+    if getattr(inst, "connection_method", "") in ("fargate", RUNNER_METHOD):
         return False
     return not is_headless_provisioner(str(getattr(inst, "provisioner_id", "") or ""))
 
@@ -1090,7 +1092,8 @@ async def api_instances_chat_slots(request: web.Request) -> web.Response:
     # the tunnel lookup gives for a crew it has no forward to.
     # No manager keeps its own 503 from read_peer_slots below.
     has_manager = getattr(state, "instances_manager", None) is not None
-    if has_manager and await asyncio.to_thread(_registry(state).get, instance_id) is None:
+    inst = await asyncio.to_thread(_registry(state).get, instance_id) if has_manager else None
+    if has_manager and inst is None:
         _audit("chat_slots", "denied", request_id=instance_id, error="not found")
         return web.json_response({"error": "not found", "code": "instance_not_found"}, status=404)
     try:
@@ -1109,6 +1112,9 @@ async def api_instances_chat_slots(request: web.Request) -> web.Response:
     shaped = [
         cleaned for cleaned in (_clean_peer_slot(row) for row in peer.rows) if cleaned is not None
     ]
+    if inst is not None and inst.connection_method == RUNNER_METHOD:
+        # The runner's stand-in for the chat already open here: one conversation, one row.
+        shaped = [row for row in shaped if not str(row.get("key")).startswith(SLOT_PREFIX)]
     # Stamp the row identity HERE, so the server is the only author of it.
     # After the allowlist, so a peer's own `row_identity` cannot reach the browser:
     # the value is composed from the instance id this route was called with plus

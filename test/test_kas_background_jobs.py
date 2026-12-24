@@ -218,8 +218,7 @@ async def test_a_start_and_a_load_build_their_queue_from_the_value_they_stated(m
     from test_kas_workflows_off_switch_wire import _frames, _settings
 
     import kiro_crew.acp.session_handle as sh
-    from kiro_crew.acp import runtime_session_create, runtime_session_load
-    from kiro_crew.acp import session_handle_agent_turns as turns
+    from kiro_crew.acp import remote_engine, runtime_session_create, runtime_session_load
     from kiro_crew.acp.types import ACP_BACKEND_KAS
 
     asked: list[str] = []
@@ -231,12 +230,12 @@ async def test_a_start_and_a_load_build_their_queue_from_the_value_they_stated(m
             asked.append(_name)
             return asked.count(_name) == 1
 
-        def _record(per_session_state, kas_jobs=False):
+        def _record(runtime, kas_jobs):
             built.append(kas_jobs)
-            return turns.frame_queue_for(per_session_state, kas_jobs)
+            return remote_engine.session_queue(runtime, kas_jobs)
 
         monkeypatch.setattr(module, "kas_jobs_on", _first_on_then_off)
-        monkeypatch.setattr(module, "frame_queue_for", _record)
+        monkeypatch.setattr(module, "session_queue", _record)
 
     # As test_acp_harness_wire_parity: the fake backend reports no MCP servers.
     monkeypatch.setattr(sh, "_MCP_DRAIN_NO_REPORT_CEILING", 0.0, raising=False)

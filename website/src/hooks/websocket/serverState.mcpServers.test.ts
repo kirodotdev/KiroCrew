@@ -14,7 +14,7 @@ vi.mock('../../api/client', () => ({
 
 import { invalidateRefreshQueries, refreshMayChangeRegistry, refreshServerStateAfterReconnect } from './serverState'
 
-const KEYS = [['mcp-servers'], ['mcp-servers', 'ada'], ['cron-jobs'], ['kirocrewConfig'], ['kirocrew-agents']]
+const KEYS = [['mcp-servers'], ['mcp-servers', 'ada'], ['cron-jobs'], ['kirocrewConfig'], ['kirocrew-agents'], ['instances'], ['instances', 'relay']]
 
 let qc: QueryClient
 const unsubscribe: Array<() => void> = []
@@ -54,6 +54,14 @@ describe('MCP server list cache', () => {
     expect(cronsStale).not.toHaveBeenCalled()
     expect(othersStale).not.toHaveBeenCalled()
     expect(refreshMayChangeRegistry(['mcp_servers'])).toBe(false)
+  })
+
+  it('re-reads the crew list alone when a runner chat’s own Kiro Crew comes or goes', async () => {
+    const reads = await observeAll()
+    invalidateRefreshQueries(qc, ['instances'], vi.fn(), vi.fn())
+    await settle()
+    expect(reread(reads)).toEqual(['instances'])
+    expect(refreshMayChangeRegistry(['instances'])).toBe(false)
   })
 
   it('re-reads on a frame that names no kind, as every listed cache does', async () => {

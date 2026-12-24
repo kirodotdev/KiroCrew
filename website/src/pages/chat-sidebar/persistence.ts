@@ -168,6 +168,8 @@ export const CREW_COLLAPSED_LS_KEY = 'mc-sidebar-crew-collapsed'
  *  `crewSpaceId` strings. Separate from the crew ids: one crew's group and its
  *  folders open and close on their own. */
 export const CREW_SPACE_COLLAPSED_LS_KEY = 'mc-sidebar-crew-space-collapsed'
+/** The folders people shared with you that you collapsed. */
+export const SHARED_FOLDER_COLLAPSED_LS_KEY = 'mc-sidebar-shared-folder-collapsed'
 
 /** The collapsed crew ids, or an empty set when the value is unusable. */
 export function readCollapsedCrews(key = CREW_COLLAPSED_LS_KEY): Set<string> {

@@ -223,10 +223,10 @@ def starts_wake_turn(msg: Any) -> bool:
     ``_kiro/job/update`` or its notification row opens nothing: a job the model stopped
     with ``job_cancel`` sends those with no wake turn behind them.
     """
-    return _turn_start_of(msg) == "wake"
+    return turn_start_of(msg) == "wake"
 
 
-def _turn_start_of(msg: Any) -> str | None:
+def turn_start_of(msg: Any) -> str | None:
     """``"wake"`` or ``"prompt"`` for a ``turn_start`` *msg* (by ``userMessageTag``), else None."""
     from kiro_crew.acp import kas_wire
 
@@ -307,7 +307,7 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
             bt.STORE.note_turn_end(session_id, msg)
             bt.STORE.note_wake_running(session_id, False)
             return False
-        start = _turn_start_of(msg)
+        start = turn_start_of(msg)
         if start == "wake":
             if bt.STORE.note_wake_start(session_id, msg):
                 # From here the engine runs a turn no message opened, whoever reads

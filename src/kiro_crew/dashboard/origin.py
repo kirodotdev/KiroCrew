@@ -358,6 +358,10 @@ def _split_authority(authority: str) -> tuple[str, str] | None:
     return host, sep + port
 
 
+#: The public name of :func:`_split_authority`, for callers outside this module.
+split_authority = _split_authority
+
+
 def _canonical_host(host: str) -> str:
     """The one canonical spelling of a host name or IP literal.
 

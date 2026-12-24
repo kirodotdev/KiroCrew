@@ -8,6 +8,9 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
+#: Where a runner's lease takes the engine's requests, when its sign-in stays on the
+#: Kiro Crew Server (``kirocrew_server.sign_in_relay``). Loopback only.
+KIRO_RELAY_ENV = "KIROCREW_KIRO_RELAY"
 CLOUD_CONFIG_ENDPOINT_ENV = "CLOUD_CONFIG_ENDPOINT"
 _DEFAULT_BFF_ENDPOINT = "https://app.kiro.dev"
 _STAGE_BFF_ENDPOINTS = ("https://gamma.app.kiro.dev", "https://beta.app.kiro.dev")
@@ -47,3 +50,18 @@ def resolve_cloud_config_endpoint(environ: Mapping[str, str]) -> str:
     if portal in _STAGE_BFF_ENDPOINTS:
         return portal
     return _DEFAULT_BFF_ENDPOINT
+
+
+def relay_endpoint_args(environ: Mapping[str, str]) -> list[str]:
+    """The engine's three service addresses under :data:`KIRO_RELAY_ENV`; none without it."""
+    base = environ.get(KIRO_RELAY_ENV, "").strip()
+    if not base:
+        return []
+    if not base.startswith("http://") or not _allowed_endpoint(base):
+        logger.warning("Ignoring %s: expected a local loopback address", KIRO_RELAY_ENV)
+        return []
+    return [
+        f"--endpoint={base}-runtime",
+        f"--control-plane-endpoint={base}-management",
+        f"--cloud-config-endpoint={base}-app",
+    ]

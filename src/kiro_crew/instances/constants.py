@@ -278,6 +278,13 @@ PEER_SLOTS_REPLY_MAX_BYTES: int = 4 * 1024 * 1024
 PEER_SESSIONS_REPLY_MAX_BYTES: int = 8 * 1024 * 1024
 
 
+# ``TunnelStatus.error_code`` of a runner chat's row while its runner sleeps, and once
+# its lease is gone. Self-heal retries neither: only the chat's next message wakes one.
+RUNNER_ASLEEP_CODE = "runner_asleep"
+RUNNER_ENDED_CODE = "runner_ended"
+RUNNER_AWAY_CODES: frozenset[str] = frozenset({RUNNER_ASLEEP_CODE, RUNNER_ENDED_CODE})
+
+
 # Accepted dashboard-token lifetime: a positive integer of at most four digits plus
 # ``h`` or ``m``. Shared by the registry and both token minters, so a value one accepts
 # cannot fail in another at the next connect.

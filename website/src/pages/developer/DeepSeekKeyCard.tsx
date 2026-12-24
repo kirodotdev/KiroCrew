@@ -6,7 +6,7 @@ import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { readAgentEnvMap } from './agentEnvMap'
-import { CONFIG_QUERY_KEY, SECRETS_QUERY_KEY, VaultEnvField } from './VaultEnvField'
+import { CONFIG_QUERY_KEY, HARNESS_KEYS_QUERY_KEY, VaultEnvField } from './VaultEnvField'
 
 /** The settings-search anchor and test id of the section. */
 export const DEEPSEEK_KEY_ANCHOR = 'deepseek-key'
@@ -34,8 +34,8 @@ const readDeepSeekEnv = (cfg: unknown) => readAgentEnvMap(cfg, 'deepseek_env')
 export function DeepSeekKeyCard() {
   const configQ = useQuery({ queryKey: CONFIG_QUERY_KEY, queryFn: () => api.kirocrewConfig() })
   const secretsQ = useQuery<{ names?: string[] }>({
-    queryKey: SECRETS_QUERY_KEY,
-    queryFn: () => api.secretsList(),
+    queryKey: HARNESS_KEYS_QUERY_KEY,
+    queryFn: () => api.harnessKeyNames(),
   })
   // A Save's vault write and its reference never interleave with a Remove.
   const tail = useRef<Promise<unknown>>(Promise.resolve())

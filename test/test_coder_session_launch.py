@@ -426,6 +426,25 @@ def test_start_progress_reports_stage_and_total_elapsed_then_clears():
     assert se.start_progress("sess-p") is None
 
 
+def test_a_stage_reported_again_keeps_its_clock(monkeypatch):
+    """A wait for a runner reports its stage on every poll; its timer must keep counting."""
+    key = "sess-clock"
+    now = [100.0]
+    monkeypatch.setattr(se.time, "monotonic", lambda: now[0])
+    se.clear_start_stage(key)
+    try:
+        se.report_start_stage(key, "waiting_for_runner")
+        now[0] = 130.0
+        se.report_start_stage(key, "waiting_for_runner")
+        assert se.start_progress(key)["stage_elapsed_s"] == 30.0
+        se.report_start_stage(key, "provisioning")  # a new stage starts its own clock
+        now[0] = 135.0
+        assert se.start_progress(key)["stage_elapsed_s"] == 5.0
+        assert se.start_progress(key)["elapsed_s"] == 35.0
+    finally:
+        se.clear_start_stage(key)
+
+
 def test_start_progress_lists_every_stage_entered_even_between_polls():
     """A stage can finish between polls; a skipped stage is one never entered."""
     key = "sess-entered"

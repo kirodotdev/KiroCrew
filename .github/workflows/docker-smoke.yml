@@ -14,7 +14,9 @@ name: Docker Smoke Test
 #      home's .env and scrubbed from every long-lived process environ,
 #   6. the default image stages the pinned KAS engine where
 #      `docker exec ... kirocrew kas status` finds it, and a BUNDLE_KAS=0
-#      build carries none.
+#      build carries none,
+#   7. the Kiro Crew Server runner image built on it starts every program a
+#      runner and its leases rely on, Kiro's engine included.
 #
 # amd64-only and load-to-daemon (no push, no registry, no credentials):
 # multi-arch assembly is the publish lane's job; this check verifies the
@@ -28,6 +30,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "docker/**"
+      - "deploy/kirocrew-server/**"
       - ".dockerignore"
       - ".github/workflows/docker-smoke.yml"
       - ".github/workflows/publish-docker.yml"
@@ -233,6 +236,17 @@ jobs:
           fi
           docker rm -f smoke-small
           docker image ls kirocrew-smoke
+
+      # Built on the image above, so the runner image is checked with this
+      # change's Kiro Crew in it. The build itself starts every program but the
+      # engine; the run starts them again from the finished image, engine too.
+      - name: Build the runner image and start what its leases run
+        run: |
+          set -euo pipefail
+          docker build --build-arg KIROCREW_IMAGE=kirocrew-smoke:pr \
+            -f deploy/kirocrew-server/Dockerfile.runner -t kirocrew-runner-smoke:pr .
+          docker run --rm --network none --user kirocrew \
+            --entrypoint kirocrew-image-check kirocrew-runner-smoke:pr --engine
 
       - name: Container logs (post-mortem aid)
         if: always()

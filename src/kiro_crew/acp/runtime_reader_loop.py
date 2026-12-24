@@ -55,7 +55,7 @@ from kiro_crew.acp.session_handle import (
     AcpRuntimeError,
 )
 from kiro_crew.acp.session_handle_agent_turns import KasJobsFrameQueue
-from kiro_crew.acp.structured_error_data import OVERSIZE_REPLY_DATA
+from kiro_crew.acp.structured_error_data import OVERSIZE_REPLY_DATA, SESSION_HOST_REFUSAL_DATA
 from kiro_crew.acp.transport_framing import (
     _STDOUT_BUFFER_LIMIT,
     OversizeLineUnrecoverable,
@@ -202,6 +202,11 @@ def _format_runtime_rpc_error(error: object) -> str:
     projection switch instead. Every other shape falls through to the raw dict,
     so a shape nobody has classified is surfaced rather than swallowed.
     """
+    if isinstance(error, dict) and error.get("data") == SESSION_HOST_REFUSAL_DATA:
+        # A server runner's session host wrote it for the person ("The codex
+        # harness is not installed on this runner ..."); it carries no secret,
+        # so it is shown as it is.
+        return str(error.get("message", "") or "") or f"RPC error: {error}"
     if isinstance(error, dict):
         match = _MODE_NOT_FOUND_RE.search(str(error.get("data", "") or ""))
         if match:

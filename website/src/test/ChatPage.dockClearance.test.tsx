@@ -123,7 +123,9 @@ describe('composer dock clearance', () => {
     // A margin, not padding under the glass: the cards and the Refresh link are
     // controls, and a label blurred under the composer or the memory-mode chip
     // read as a glitch with an ambiguous tap target (maintainer ruling, #15820).
-    expect(CHAT_PAGE).toMatch(/key="welcome-hero"[\s\S]{0,2000}?style=\{\{ marginBottom: dockH \}\}/)
+    // Plus the transcript's clearance, so the hero's scrolled edge never sits
+    // flush on a card the dock stacks over the composer.
+    expect(CHAT_PAGE).toMatch(/key="welcome-hero"[\s\S]{0,2400}?style=\{\{ marginBottom: dockH \+ DOCK_CLEARANCE_PX \}\}/)
     expect(CHAT_PAGE).not.toMatch(/key="welcome-hero"[\s\S]{0,2000}?style=\{\{ paddingBottom: dockH \}\}/)
   })
 

@@ -137,9 +137,10 @@ def test_the_record_defaults_the_add_table_quotes_are_the_real_ones(doc_flat: st
 
 def test_the_three_transports_are_still_the_three_the_page_describes(doc_flat: str) -> None:
     """§SSH or SSM describes two by hand plus Fargate as the one set for you."""
-    from kiro_crew.instances.registry import CONNECTION_METHODS
+    from kiro_crew.instances.registry import CONNECTION_METHODS, RUNNER_METHOD
 
-    assert CONNECTION_METHODS == (
+    # A runner chat's row is made for it and never added by hand, so the page skips it.
+    assert tuple(m for m in CONNECTION_METHODS if m != RUNNER_METHOD) == (
         "ssh",
         "ssm",
         "fargate",

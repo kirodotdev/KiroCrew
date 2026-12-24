@@ -726,13 +726,13 @@ async def api_relay_viewer_browser_open(request: web.Request) -> web.Response:
             "BROWSER_NOT_LOCAL",
             403,
         )
-    from kiro_crew.apps.app_web_origin import _served_ports, dashboard_loopback_origins
+    from kiro_crew.apps.app_web_origin import dashboard_loopback_origins, served_ports
 
     # The tab is served only on a dashboard port, so refuse a forward on another
     # one here, before any mint, rather than open a tab that cannot load.
     parts = _split_authority(request.headers.get("Host", ""))
     port = parts[1] if parts is not None else ""
-    served = _served_ports(dashboard_loopback_origins(request.app.get("allowed_origins") or ()))
+    served = served_ports(dashboard_loopback_origins(request.app.get("allowed_origins") or ()))
     if (port[1:] or "80") not in served:
         _audit_browser_open(request, "denied", "BROWSER_PORT_NOT_SERVED")
         return _error(

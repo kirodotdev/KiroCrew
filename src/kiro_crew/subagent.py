@@ -363,6 +363,7 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     out_of_view_memory_stall_us,
     pop_memory_check_cause,
     resolve_max_subagents,
+    spawn_memory_total_gb,
     subagent_count_ceiling,
 )
 from kiro_crew.subagent_parts.manager import SubagentManager

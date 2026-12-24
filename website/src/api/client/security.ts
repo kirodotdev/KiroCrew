@@ -741,6 +741,12 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       }).then(j),
     /** Remove a vault secret by name. Same transport reason as `secretsSave`. */
     secretsDelete: (name: string) => del('/api/secrets/' + encodeURIComponent(name)).then(j),
+    /** The vault names an agent harness card can tell are stored: harness-owned
+     *  names and the names its env map references. Names only, never a value
+     *  (`dashboard/handlers/harness_keys.py`). */
+    harnessKeyNames: () => get('/api/harness-keys').then(j) as Promise<{ names: string[] }>,
+    /** Store one harness key, write-only, under its harness-owned vault name. */
+    harnessKeySave: (name: string, value: string) => post('/api/harness-keys', { name, value }).then(j),
   }
 
   const consents = {

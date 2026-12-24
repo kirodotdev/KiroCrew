@@ -40,6 +40,8 @@ function storedAuthor(meta: Record<string, unknown> | undefined): { id: string; 
 
 /** Whether *viewer* may edit or rewind to the user row carrying *meta*. */
 export function mayEdit(viewer: EditRuleViewer | null, meta: Record<string, unknown> | undefined): boolean {
+  // Copied from a shared chat: someone else's message, which the gateway refuses to re-run here.
+  if (meta?.sharedEntry !== undefined) return false
   if (!viewer) return true
   const author = storedAuthor(meta)
   const person = author.kind === 'human' || author.kind === 'machine'

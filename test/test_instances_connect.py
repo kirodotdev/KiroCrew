@@ -749,7 +749,8 @@ class TestStartupRevive:
             )
         )
         monkeypatch.setattr(server, "KiroCrewConfig", types.SimpleNamespace(load=lambda: cfg))
-        monkeypatch.setattr(server, "InstancesRegistry", lambda: object())
+        registry = types.SimpleNamespace(list=lambda: [])
+        monkeypatch.setattr(server, "InstancesRegistry", lambda: registry)
         # The manager double carries `sync_hop_holds` because startup genuinely calls
         # it: a lent hop's lease is persisted and its listening socket is not, so the
         # restart has to re-take those ports. Recorded rather than ignored so the
