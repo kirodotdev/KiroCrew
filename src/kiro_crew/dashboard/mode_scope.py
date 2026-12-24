@@ -976,7 +976,7 @@ async def _end_yolo_not_back(state: DashboardState) -> None:
     thread, or one a crewmate's Profile sets, keeps its grant, as a Slack channel's
     grant and a chat this restore does not bring back do."""
     from kiro_crew.dashboard.chat_trust_restart import profile_modes_of
-    from kiro_crew.dashboard.state_parts.slot_directory import _is_genuine_slack_link
+    from kiro_crew.dashboard.state import _is_genuine_slack_link
 
     def _slack_linked(session: str) -> bool:
         return bool(state.sessions) and _is_genuine_slack_link(
