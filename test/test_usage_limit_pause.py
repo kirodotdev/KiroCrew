@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -393,6 +394,56 @@ class TestWorkflowCall:
                 await await_until(call)
             await settle_store_writes(store)
             assert store.state_of(row) == (m.CANCELLED if waits else m.FAILED)
+        finally:
+            store.close()
+
+    @pytest.mark.asyncio
+    async def test_a_run_s_wait_for_its_slot_is_not_run_time(
+        self, tmp_path, monkeypatch, runtime_fabric_on
+    ):
+        """A run of 3 hours that stood in line for 2: a limit that resets in 2 hours resets
+        inside it, so its first step waits for the reset."""
+        from kiro_crew import agent_budget
+        from kiro_crew.taskq import model as m
+        from kiro_crew.taskq.adapters.runner import RunnerAdmission, RunnerLane, workflow_task_id
+        from kiro_crew.taskq.store import TaskStore
+        from kiro_crew.workflows import agent_pool
+        from kiro_crew.workflows.runner import WorkflowRunner
+
+        clock = [time.monotonic()]
+        monkeypatch.setattr(
+            agent_pool, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time)
+        )
+
+        async def in_line(*_a: Any, **_k: Any) -> None:
+            clock[0] += 2 * 3600
+
+        monkeypatch.setattr(agent_budget.AGENT_BUDGET, "acquire", in_line)
+        monkeypatch.setattr(agent_budget.AGENT_BUDGET, "release", lambda _key: None)
+        exc = _limit()  # resets in 2 hours
+
+        async def agent_fn(prompt: str, opts: dict) -> str:
+            raise exc
+
+        store = TaskStore(tmp_path / "tasks.db", network_fs=False).open()
+        try:
+            admission = RunnerAdmission(store, lane=RunnerLane(1))
+            fn = agent_pool.admitted_agent_fn(agent_fn, admission, run_id="wf", run_secs=3 * 3600)
+            source = (
+                "META = {'name': 'one', 'description': 'one step'}\n"
+                "async def workflow(ctx):\n    return await ctx.agent('p')\n"
+            )
+            run = asyncio.ensure_future(
+                WorkflowRunner(agent_fn=fn, timeout_secs=3 * 3600).run(source, run_id="wf", now="n")
+            )
+            row = workflow_task_id("wf", 1)
+            await async_wait_until(
+                lambda: run.done() or store.state_of(row) == m.WAITING_DEPENDENCY
+            )
+            assert not run.done()
+            run.cancel()
+            await asyncio.gather(run, return_exceptions=True)
+            await settle_store_writes(store)
         finally:
             store.close()
 

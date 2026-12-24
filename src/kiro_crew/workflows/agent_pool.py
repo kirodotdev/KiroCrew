@@ -1112,4 +1112,10 @@ def admitted_agent_fn(
             await handle.done_async()
             return result
 
+    def _run_starts() -> None:
+        nonlocal run_ends
+        run_ends = None if run_secs is None else time.monotonic() + run_secs
+
+    # The runner calls it once the run holds its slot: a wait in line is not run time.
+    setattr(_admitted, "run_starts", _run_starts)
     return _admitted

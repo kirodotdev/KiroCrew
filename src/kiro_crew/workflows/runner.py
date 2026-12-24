@@ -1188,6 +1188,9 @@ class WorkflowRunner:
                 except Exception:  # noqa: BLE001 - subscriber must not break the run
                     pass
             return RunResult(run_id, ok=False, result=None, events=[event], error="cancelled")
+        # The steps' own reading of the run's end starts with the deadline ``_run`` takes.
+        if (run_starts := getattr(self._agent_fn, "run_starts", None)) is not None:
+            run_starts()
         try:
             return await self._run_traced(
                 source, run_id=run_id, session_key=session_key, on_event=on_event, **kwargs

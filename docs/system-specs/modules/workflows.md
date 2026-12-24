@@ -377,7 +377,8 @@ With the runtime fabric on, above all three sits the gateway's agent budget ([se
 budget): `WorkflowRunner.run` takes one slot under `wf-run:{run_id}` before
 anything else. The run is the child of the session that launched it
 (`note_parent`), so a turn that waits on its run lends it its slot instead of both
-waiting. The deadline starts once a slot is held. Each step key (`wf:`, `wf-pool:`,
+waiting. The deadline starts once a slot is held, the one a step asks whether a usage
+limit resets before the run must end included (`run_starts`). Each step key (`wf:`, `wf-pool:`,
 `wf-unpooled:`, a named step session), and the `wf-author:` session a run started
 from an intent authors in, is recorded as the run's child: one step
 borrows the run's slot and each further one takes its own, in line at child
