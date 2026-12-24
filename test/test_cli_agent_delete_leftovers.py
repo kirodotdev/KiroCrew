@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -199,6 +200,29 @@ def test_an_unreadable_cron_store_is_a_failed_step_not_none_to_remove(
         f"Error: could not remove the goal check-ins of '{CREW}'",
         f"Error: could not remove the page refresh jobs of '{CREW}'",
     ]
+
+
+def test_a_refresh_job_removal_that_fails_reports_only_that_kind(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The check-ins went and the refresh job did not: each is said as it is."""
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    _seed(agents_dir)
+    real_remove = CronService.remove_job
+
+    def remove(self: CronService, job_id: str, **kw: Any) -> bool:
+        job = next(j for j in self.list_jobs(include_disabled=True) if j.id == job_id)
+        if page_refresh.job_owner(job) is not None:
+            raise OSError("crons.json is locked")
+        return real_remove(self, job_id, **kw)
+
+    with patch.object(CronService, "remove_job", remove), pytest.raises(SystemExit):
+        _delete(agents_dir)
+    out = capsys.readouterr()
+    lines = out.out.splitlines()
+    assert sum(line.startswith("Removed goal check-in: ") for line in lines) == len(CADENCES)
+    assert out.err.splitlines() == [f"Error: could not remove the page refresh jobs of '{CREW}'"]
 
 
 def test_a_sandboxed_delete_refuses_before_anything_is_removed(

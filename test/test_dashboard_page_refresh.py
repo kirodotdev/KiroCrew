@@ -588,6 +588,33 @@ def test_a_crew_whose_identity_does_not_resolve_makes_the_roster_unsure(monkeypa
     assert page_refresh._roster() == ({"ada-bot": "ada"}, False)
 
 
+@pytest.mark.parametrize(
+    "marks",
+    [
+        {"degraded_sections": {"agents"}},  # a malformed crew row was dropped
+        {"_config_layer_unread": True},  # a config layer is a dangling link
+        {"_overlay_unreadable": True},
+    ],
+    ids=["agents-repaired", "layer-unread", "overlay-unreadable"],
+)
+def test_a_roster_that_may_miss_a_crew_is_unsure_for_the_sweep_and_the_delete(
+    monkeypatch, marks
+) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import member_roster
+    from kiro_crew import members as members_mod
+    from kiro_crew.config import loader
+
+    cfg = SimpleNamespace(agents={"ada": object()}, **{"degraded_sections": set(), **marks})
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda _cls: cfg))
+    monkeypatch.setattr(members_mod, "member_slug", lambda name, _cfg: f"{name}-bot")
+    assert member_roster.roster_slugs() == ({"ada-bot": "ada"}, False)
+    from kiro_crew.dashboard.handlers import agents
+
+    assert agents._member_slug_is_claimed("gone-bot") is True  # kept, not shown gone
+
+
 def test_an_unreadable_pinned_page_changes_no_job(monkeypatch, tmp_path) -> None:
     store = _Store()
     _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])

@@ -42,9 +42,11 @@ def _book_path() -> Path:
     return data_home() / BOOK_NAME
 
 
-def _read_book_strict() -> dict[str, int]:
+def _read_book_strict() -> dict[str, Any]:
     """The book for a rewrite: a missing file reads as empty, any other failure raises,
-    so a transient read error never publishes an empty book over the real one."""
+    so a transient read error never publishes an empty book over the real one. Every
+    row comes back as written: a rewrite for one Bot never drops another's row, even
+    one a person broke by hand (it reads as "not noted", so the hint is given)."""
     try:
         text = _book_path().read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -52,10 +54,10 @@ def _read_book_strict() -> dict[str, int]:
     raw = json.loads(text)
     if not isinstance(raw, dict):
         raise ValueError(f"{BOOK_NAME} does not hold an object")
-    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, int)}
+    return raw
 
 
-def _read_book() -> dict[str, int]:
+def _read_book() -> dict[str, Any]:
     """The book for a test's look; the code reads it strictly (:func:`_read_book_strict`)."""
     return _read_book_strict()
 

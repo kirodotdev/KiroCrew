@@ -14,9 +14,10 @@ def roster_slugs() -> tuple[dict[str, str], bool] | None:
     (``page_refresh.sync_all``): the ROSTER decides which Bots exist. ``None`` when
     the roster cannot be read as a whole (a load that raises, or the whole-config
     degradation marker, under which the load returns defaults and reads empty).
-    *complete* is ``False`` when a crew's own identity did not resolve: it is left out
-    of the map, so a caller deciding about every slug at once treats the map as
-    unsure. Blocking IO.
+    *complete* is ``False`` when a crew may be missing from the map: its own identity
+    did not resolve, the loader repaired the ``agents`` section (dropping a row), or a
+    config layer was unreadable or read as absent. A caller treats an incomplete map
+    as unsure and removes nothing. Blocking IO.
     """
     from kiro_crew import members as members_mod
     from kiro_crew.config.loader import KiroCrewConfig
@@ -30,8 +31,15 @@ def roster_slugs() -> tuple[dict[str, str], bool] | None:
     if DEGRADED_WHOLE_CONFIG in cfg.degraded_sections:
         logger.warning("crew roster: the config is not readable as a whole")
         return None
+    # A repaired ``agents`` section dropped a crew row, and an unreadable or linked
+    # layer read as absent: either may have left a live crew out of the map.
+    complete = not (
+        "agents" in cfg.degraded_sections
+        or getattr(cfg, "_base_unreadable", False)
+        or getattr(cfg, "_overlay_unreadable", False)
+        or getattr(cfg, "_config_layer_unread", False)
+    )
     out: dict[str, str] = {}
-    complete = True
     for candidate in cfg.agents:
         try:
             out[members_mod.member_slug(candidate, cfg)] = candidate

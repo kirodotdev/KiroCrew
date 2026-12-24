@@ -75,6 +75,17 @@ def test_a_deleted_bots_noted_version_is_forgotten(page) -> None:
     assert page_upgrade.note_for("ada-bot")[0]  # a Bot re-made under the slug is told
 
 
+def test_a_rewrite_for_one_bot_keeps_another_bots_broken_row(page, tmp_path) -> None:
+    import json
+
+    (tmp_path / page_upgrade.BOOK_NAME).write_text(
+        json.dumps({"ada-bot": 4, "zed-bot": "four"}), encoding="utf-8"
+    )
+    page_upgrade.mark_noted("bea-bot", 2)
+    page_upgrade.forget("ada-bot")
+    assert page_upgrade._read_book() == {"bea-bot": 2, "zed-bot": "four"}
+
+
 def test_a_count_field_is_never_told_to_bind_a_list(page) -> None:
     page["package"] = {
         "model": {
