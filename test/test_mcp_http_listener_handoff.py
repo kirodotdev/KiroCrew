@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Iterator
 from unittest.mock import MagicMock
 
 import pytest
@@ -39,9 +39,6 @@ pytestmark = [
 ]
 
 SOCK = "/run/gw.sock"
-#: More than the 200 a plain listen holds on Windows. A macOS process may open 256 files,
-#: and its queue holds 128 (``kern.ipc.somaxconn``).
-_WAITING = 200 if sys.platform == "darwin" else 300
 #: A gatewayd's front and nothing else: adopts what it was handed, serves, says its pid.
 _DAEMON = """
 import asyncio, os, sys
@@ -117,14 +114,31 @@ async def test_each_killed_daemon_is_followed_by_one_that_serves_the_same_port(t
     waiting[1].close()
 
 
+@pytest.fixture
+def many_files() -> Iterator[None]:
+    """Room for 300 clients, here and in the daemon started from here: macOS gives a
+    process 256 files, and the real gatewayd raises its own limit at start."""
+    if platform_compat.IS_WINDOWS:
+        yield
+        return
+    import resource
+
+    before = resource.getrlimit(resource.RLIMIT_NOFILE)
+    platform_compat.raise_nofile_soft_limit(4096)
+    yield
+    resource.setrlimit(resource.RLIMIT_NOFILE, before)
+
+
 @pytest.mark.asyncio
-async def test_more_clients_than_a_small_queue_wait_for_the_next_daemon(tmp_path) -> None:
+async def test_more_clients_than_a_small_queue_wait_for_the_next_daemon(
+    tmp_path, many_files
+) -> None:
     """Sixty chats reconnect at once while no daemon runs; none is refused.
 
     Past the host's ``somaxconn`` (128 on an older kernel) a connect waits for the daemon,
     so all of them are under way before it starts, not finished one after the other."""
     port = hold(SOCK).getsockname()[1]
-    asking = [asyncio.create_task(_asked(port)) for _ in range(_WAITING)]
+    asking = [asyncio.create_task(_asked(port)) for _ in range(300)]
     await async_wait_until(lambda: any(task.done() for task in asking))
     process = await _daemon(tmp_path)
     try:
