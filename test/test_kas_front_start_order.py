@@ -20,8 +20,8 @@ _STUB_ARGS = ["-m", "kiro_crew.mcp_gateway.stub", "--server"]
 
 
 @pytest.fixture(autouse=True)
-def _on(monkeypatch):
-    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
+def _on(_floor_monkeypatch):
+    _floor_monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
 
 
 @pytest.fixture
