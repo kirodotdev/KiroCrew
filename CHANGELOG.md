@@ -22,7 +22,7 @@ Built-in denied-command rules now ship off, and you turn each one on under Setti
 
 ### Ask Kiro Crew on a Mac (Preview)
 
-Turn on Ask Kiro Crew under Settings > Developer > Feature previews, and on a Mac the shortcut on its card under Settings > Computer Use, or the menu bar, opens a panel over any app. Type a request or talk hands-free, and Kiro Crew does it in your Mac's apps, with Stop and Pause, in one desktop chat in History. It needs Computer Use on, and it sends no screenshots unless you turn on the card's screenshots switch.
+In the Mac desktop app, turn on Ask Kiro Crew under Settings > Developer > Feature previews, and the shortcut on its card under Settings > Computer Use, or the menu bar, opens a panel over any app. Type a request or talk hands-free, and Kiro Crew does it in your Mac's apps, with Stop and Pause, in one desktop chat in History. It needs Computer Use on, and it sends no screenshots unless you turn on the card's screenshots switch.
 
 ### Computer use
 
