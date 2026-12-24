@@ -304,6 +304,67 @@ class TestPidRecycleGuard:
     def _live_token(value):
         return patch.object(platform_compat, "get_process_start_id", return_value=value)
 
+    def test_publish_refuses_recycled_pid_when_expected_token_mismatches(self, cfg):
+        """A pid recycled to another process between capture and write is not published."""
+        with self._live_token("222"):
+            assert (
+                session_pid_sig.publish_session_pid(
+                    4242, SESSION_KEY, expected_start_token="111"
+                )
+                is False
+            )
+        assert not (cfg / "session_pid_4242.txt").exists()
+        assert not (cfg / "session_pid_4242.sig").exists()
+
+    def test_publish_refuses_exited_pid_when_expected_token_unreadable(self, cfg):
+        """An exited pid whose live token is unreadable is not published as a legacy file."""
+        with self._live_token(None):
+            assert (
+                session_pid_sig.publish_session_pid(
+                    4242, SESSION_KEY, expected_start_token="111"
+                )
+                is False
+            )
+        assert not (cfg / "session_pid_4242.txt").exists()
+        assert not (cfg / "session_pid_4242.sig").exists()
+
+    def test_publish_refuses_empty_expected_token(self, cfg):
+        """An empty expected_start_token is rejected rather than matching anything."""
+        with self._live_token("111"):
+            assert (
+                session_pid_sig.publish_session_pid(
+                    4242, SESSION_KEY, expected_start_token=""
+                )
+                is False
+            )
+        assert not (cfg / "session_pid_4242.txt").exists()
+        assert not (cfg / "session_pid_4242.sig").exists()
+
+    def test_publish_accepts_matching_expected_token(self, cfg):
+        """A live pid matching expected_start_token publishes and verifies normally."""
+        with self._live_token("111"):
+            assert (
+                session_pid_sig.publish_session_pid(
+                    4242, SESSION_KEY, expected_start_token="111"
+                )
+                is True
+            )
+            assert session_pid_sig.verify_session_pid(4242) == SESSION_KEY
+
+    def test_publish_refusal_does_not_clobber_existing_mapping(self, cfg):
+        """Refusing a stale publish leaves an existing valid mapping untouched."""
+        with self._live_token("222"):
+            assert session_pid_sig.publish_session_pid(
+                4242, "dashboard:new-owner", expected_start_token="222"
+            )
+            assert (
+                session_pid_sig.publish_session_pid(
+                    4242, "dashboard:old-owner", expected_start_token="111"
+                )
+                is False
+            )
+            assert session_pid_sig.verify_session_pid(4242) == "dashboard:new-owner"
+
     def test_recycled_pid_refused_by_strict_resolver(self, cfg):
         """Another incarnation of the same pid number is refused by the strict resolver."""
         with self._live_token("111"):

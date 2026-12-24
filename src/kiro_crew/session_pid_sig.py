@@ -432,8 +432,12 @@ def _pid_recycled(pid: int | str, recorded_token: str) -> bool:
 
 
 def publish_session_pid(
-    pid: int, session_key: str, *, co_tenants: Sequence[str] | None = None
-) -> None:
+    pid: int,
+    session_key: str,
+    *,
+    co_tenants: Sequence[str] | None = None,
+    expected_start_token: str | None = None,
+) -> bool:
     """Publish the pid -> session-key mapping with its HMAC sidecar.
 
     Gateway-side only. Writes ``session_pid_<pid>.txt`` (the lenient-reader
@@ -477,6 +481,17 @@ def publish_session_pid(
     """
     cfg = config_dir()
     token = platform_compat.get_process_start_id(pid)
+    if expected_start_token is not None and (
+        not expected_start_token or token is None or token != expected_start_token
+    ):
+            logger.debug(
+                "Refusing to publish session pid %s for %s: live start token %r != expected %r",
+                pid,
+                session_key,
+                token,
+                expected_start_token,
+            )
+            return False
     # The "\n" guard keeps a pathological multi-line session key (never
     # produced by any surface — keys are single-line ``surface:slot`` shapes)
     # from aliasing the legacy and token-bearing forms under one MAC.
@@ -500,8 +515,9 @@ def publish_session_pid(
             _sig_path(pid, cfg).unlink(missing_ok=True)
         except OSError:
             pass
-        return
+        return True
     atomic_write(_sig_path(pid, cfg), _compute_sig(key, pid, body))
+    return True
 
 
 def _canonical_body(session_key: str, token: str | None, tenants: Sequence[str], count: int) -> str:

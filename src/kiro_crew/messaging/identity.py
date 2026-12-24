@@ -24,6 +24,7 @@ from collections.abc import Callable
 from functools import partial
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.executors import governance_executor, identity_executor
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.governance_profiles import (
@@ -110,15 +111,18 @@ def _numbered_snapshot(sessions: Any, pid: int) -> tuple[int, list[str]]:
         return next(_SNAPSHOT_SEQ), _sessions_on_pid(sessions, pid)
 
 
-def _write_if_newest(pid: int, seq: int, write: Callable[[], object]) -> None:
+def _write_if_newest(pid: int, seq: int, write: Callable[[], object]) -> bool:
     """Run *write* unless a newer snapshot of *pid* was written first (worker thread)."""
     # shortcut: one entry per pid ever published, a few bytes each; prune when
     # a gateway lifetime can see enough distinct pids for that to matter.
     with _WRITE_LOCKS.setdefault(pid, threading.Lock()):
         if seq < _LAST_WRITTEN_SEQ.get(pid, 0):
-            return
-        write()
+            return True
+        result = write()
+        if result is False:
+            return False
         _LAST_WRITTEN_SEQ[pid] = seq
+        return True
 
 
 async def publish_pid_tenants(sessions: Any, session_key: str) -> bool:
@@ -141,19 +145,26 @@ async def publish_pid_tenants(sessions: Any, session_key: str) -> bool:
     try:
         pid = sessions.get_pid(session_key)
         if isinstance(pid, int):
+            expected_start_token = platform_compat.get_process_start_id(pid)
             seq, co_tenants = _numbered_snapshot(sessions, pid)
             # A pid hosting ONE session is published exactly as it is today,
             # down to the call's own shape: same two positional arguments, same
-            # file bytes. The tenancy argument appears only for a pid that is
-            # genuinely shared, which is the only case whose record changes.
+            # file bytes. Extra keyword arguments appear only when needed.
+            kwargs: dict[str, Any] = {}
+            if len(co_tenants) > 1:
+                kwargs["co_tenants"] = co_tenants
+            if expected_start_token is not None:
+                kwargs["expected_start_token"] = expected_start_token
             write = (
-                partial(publish_session_pid, pid, session_key, co_tenants=co_tenants)
-                if len(co_tenants) > 1
+                partial(publish_session_pid, pid, session_key, **kwargs)
+                if kwargs
                 else partial(publish_session_pid, pid, session_key)
             )
-            await asyncio.get_running_loop().run_in_executor(
+            published = await asyncio.get_running_loop().run_in_executor(
                 identity_executor(), _write_if_newest, pid, seq, write
             )
+            if not published:
+                return False
     except Exception:
         logger.debug("pid mapping publication failed for %s", session_key, exc_info=True)
         return False
