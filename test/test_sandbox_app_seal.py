@@ -271,21 +271,19 @@ def test_mid_update_a_guard_counts_only_from_a_manifest_in_the_staging_folder(
 
 
 @BOTH
-def test_a_file_at_the_staging_name_is_kept_not_deleted(crew: Path, backend: str) -> None:
-    """Spawns still plan and seal the apps; an update refuses instead of deleting it."""
-    a = _app(crew, "alpha")
-    left = crew / "apps" / "gone"  # a keep-data uninstall: no app.json, so trees are listed
-    (left / "data").mkdir(parents=True)
-    blocker = _stage(crew)
-    blocker.write_text("keep me", encoding="utf-8")
-    plan = sandbox._spawn_plan(backend, "standard")
-    assert blocker.read_text(encoding="utf-8") == "keep me"
-    assert a.as_posix() in plan.operator_readonly
-    assert left.as_posix() not in plan.operator_readonly
+def test_a_file_at_the_staging_name_is_kept_and_fails_the_spawn_closed(
+    crew: Path, backend: str
+) -> None:
+    """No session starts without the staging seal; the file is never deleted."""
     from kiro_crew.apps.manager_records import ensure_update_staging_dir
 
+    _app(crew, "alpha")
+    blocker = _stage(crew)
+    blocker.write_text("keep me", encoding="utf-8")
     with pytest.raises(NotADirectoryError):
-        ensure_update_staging_dir()
+        sandbox._spawn_plan(backend, "standard")
+    with pytest.raises(NotADirectoryError):
+        ensure_update_staging_dir()  # an update refuses the same way
     assert blocker.read_text(encoding="utf-8") == "keep me"
 
 

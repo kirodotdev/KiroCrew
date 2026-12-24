@@ -89,8 +89,8 @@ def _installed(root: Path, name: str) -> bool:
                 for p in prefixes
             ):
                 return True
-    except (FileNotFoundError, NotADirectoryError):
-        pass  # no staging folder (none yet, or a kept file at its name): no update runs
+    except FileNotFoundError:
+        pass  # no staging folder yet: no update has run
     return manifest.is_file()
 
 
@@ -178,17 +178,13 @@ def app_tree_layer(
     entry, so a rule the plan refuses leaves the code sealed. An entry the plan refuses
     (``/``, or one holding a *protected_roots* stand-in root) withholds no exception.
     """
-    from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME, ensure_update_staging_dir
+    from kiro_crew.apps.manager_records import ensure_update_staging_dir
 
     root = _apps_dir()
     # Every update's trees live here, so it is sealed whether or not an update is running:
     # a session started before an update cannot edit what the update moves in.
-    try:
-        staging = ensure_update_staging_dir()
-    except NotADirectoryError:
-        # A file someone left at the name stays intact (never deleted); spawns still plan.
-        staging = root / UPDATE_STAGING_DIRNAME
-    readonly: list[str] = [str(staging)]
+    # A file at its name is kept and raises: the spawn fails closed, never unsealed.
+    readonly: list[str] = [str(ensure_update_staging_dir())]
     skip = {os.path.basename(os.path.normpath(p)) for p in own}
     ceilings = [os.path.realpath(p) for p in operator_readonly if os.path.isabs(p)]
     held = [os.path.normpath(r) for r in protected_roots]
