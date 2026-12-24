@@ -99,14 +99,14 @@ def test_a_record_another_process_moved_first_does_not_fail_the_delete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def _moved(src: Path, dst: Path) -> None:
-        os.replace(src, tmp_path / "moved-by-the-other")
+        src.unlink()
         raise FileNotFoundError(str(src))
 
     monkeypatch.setattr(su, "replace_with_retry", _moved)
     _record(tmp_path).write_bytes(_UNREADABLE["cut-json"])
     su.mark_uninstalled(tmp_path, "gamma")
     assert _record(tmp_path).read_bytes() == _GAMMA_ONLY
-    assert [p.name for p in _others(tmp_path)] == ["moved-by-the-other"]
+    assert _others(tmp_path) == []
 
 
 @requires_symlinks
