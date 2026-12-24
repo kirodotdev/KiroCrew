@@ -305,7 +305,7 @@ def drop_revoked_grants(app: web.Application) -> None:
     if getattr(state, "sessions", None) is None:
         return
     try:
-        from kiro_crew.dashboard.chat_api.slot_approval import sync_session_policies
+        from kiro_crew.dashboard.chat_handlers import sync_session_policies
         from kiro_crew.dashboard.deny_override import stop_revoked_runs_following
 
         stop_revoked_runs_following(state)
