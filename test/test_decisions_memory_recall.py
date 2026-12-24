@@ -344,6 +344,11 @@ class TestRefusals:
 # ── what leaves the machine ───────────────────────────────────────────────────
 
 
+_LAYA = local_models.get("laya")
+_LAYA_ENDPOINT = local_models.endpoint_for(_LAYA.default_port)
+_LAYA_HAND_WRITTEN = f"http://[::1]:{_LAYA.default_port}{local_models.SYSTEMONE_PATH}"
+
+
 class TestEgress:
     def test_a_snippet_is_redacted_before_it_is_clipped(self):
         """Clipping first can halve a secret into a fragment neither pattern matches.
@@ -428,15 +433,18 @@ class TestEgress:
         assert [row["key"] for row in rows] == [f"k{i}" for i in range(offered)]
 
     @pytest.mark.parametrize(
-        ("model", "offered"),
-        [(local_models.get("laya").model, 4), ("not-a-preset", mr.LOCAL_MAX_CANDIDATES)],
-        ids=["preset", "other-local-server"],
+        ("endpoint", "model", "offered"),
+        [
+            (_LAYA_ENDPOINT, _LAYA.model, 4),
+            (_LAYA_ENDPOINT, "not-a-preset", mr.LOCAL_MAX_CANDIDATES),
+            (_LAYA_HAND_WRITTEN, _LAYA.model, mr.LOCAL_MAX_CANDIDATES),
+            (DECISION_PROVIDER_ENDPOINT_DEFAULT, _LAYA.model, mr.MAX_CANDIDATES),
+        ],
+        ids=["preset", "other-local-server", "hand-written-address", "hosted"],
     )
-    def test_a_local_preset_is_offered_its_own_cap(self, monkeypatch, model, offered):
+    def test_a_local_preset_is_offered_its_own_cap(self, monkeypatch, endpoint, model, offered):
         """The cap follows the preset the endpoint and model name, not the address alone."""
-        laya = local_models.get("laya")
-        monkeypatch.setitem(local_models._BY_ID, "laya", replace(laya, recall_max_candidates=4))
-        endpoint = local_models.endpoint_for(laya.default_port)
+        monkeypatch.setitem(local_models._BY_ID, "laya", replace(_LAYA, recall_max_candidates=4))
         monkeypatch.setattr(gate, "configured_endpoint", lambda config=None: endpoint)
         monkeypatch.setattr(gate, "configured_provider_model", lambda config: model)
         rows = mr.screen_candidates([_episode(f"k{i}") for i in range(mr.MAX_CANDIDATES + 5)])

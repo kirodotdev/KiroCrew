@@ -71,7 +71,7 @@ strip's copy -- and nothing else:
 
 ``candidates`` -- OFFERED. The rows this point put in front of the oracle: the ones
 the store's ``fit`` walk had already selected, capped at :data:`MAX_CANDIDATES` (or
-:data:`LOCAL_MAX_CANDIDATES` on this machine) and screened for a usable id. A row
+the local cap on this machine, see :func:`screen_candidates`) and screened for a usable id. A row
 the screen dropped is still in ``baseline_keys``, because the baseline is what the
 recall would have returned rather than what was asked about.
 
@@ -151,7 +151,7 @@ POINT = "memory.recall"
 RowT = TypeVar("RowT", bound=Mapping[str, Any])
 
 #: Cap on how many recalled memories are described to the oracle, unless the endpoint
-#: is on this machine (:data:`LOCAL_MAX_CANDIDATES`). One question per candidate, so
+#: is on this machine (see :func:`screen_candidates`). One question per candidate, so
 #: this bounds the request's question count as well as its size. The shipped
 #: ``memory.episodic_max_results`` is well under it; a configuration that raised it far
 #: higher would have the tail left off the menu and returned unjudged.
