@@ -31,7 +31,9 @@ the stored approved set, less what the page does not offer in its approval: a
 watch recipe's separate yes (``browser_recipes.WATCH_FAMILY``), a site its grant
 row does not stage (one the owner removed, turned off or added there), and a
 framed-origin or link declaration that fails validation, which its row offers
-none of (a re-registration is not validated).
+none of (a re-registration is not validated). An approved Connection tool is
+added when Crew holds a newer sign-in than the one it was approved for
+(``connection_call_grants.connection_calls_waiting``).
 
 The app listing reads the same set (:func:`has_permissions_waiting`), so a script
 can find every app waiting for approval without opening each page.
@@ -96,6 +98,14 @@ def waiting_permissions(name: str) -> dict[str, list[str]] | None:
     # Only what the page's approval offers: it gives the watch yes on its own, and its
     # sites row stages no site the owner ruled on.
     held.pop(browser_recipes.WATCH_FAMILY, None)
+    # An approval of a Connection tool is for one sign-in, which the stored names do not
+    # show. Deferred: it reaches crew_oauth, which the MCP listing path must not load.
+    from kiro_crew.apps import connection_call_grants  # noqa: PLC0415
+
+    calls = connection_call_grants.GRANT_FAMILY
+    held[calls] = list(
+        {*held.get(calls, ()), *connection_call_grants.connection_calls_waiting(name, manifest)}
+    )
     if sites := held.get(browser_sites.GRANT_FAMILY):
         row = browser_sites.browser_sites_grant_row(name, manifest).get("browserSitesGrant", {})
         held[browser_sites.GRANT_FAMILY] = [s for s in sites if s in row.get("staged", ())]

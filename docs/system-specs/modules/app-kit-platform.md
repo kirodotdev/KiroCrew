@@ -3861,7 +3861,9 @@ the one-time import first, so the import's lock is the only lock needed.
   separate watch yes of a `browserRecipes` entry, a `browserSites` entry its grant
   row does not stage, one the owner ruled on, and a `frameSources` or link
   declaration that fails validation, which its row offers none of; a
-  re-registration is not validated). What an install or a first
+  re-registration is not validated). A Connection
+  tool approved under an older sign-in is added
+  (`connection_call_grants.connection_calls_waiting`). What an install or a first
   registration leaves waiting rings nothing. The approval on this page, a site
   change on it, the disable route and the uninstall route remove the note once
   nothing waits, and a disabled app gets none
@@ -19168,7 +19170,9 @@ back, so nothing that approval named is in force. The write keeps only rows the
 approved set names, so a tool an update removed loses its row and the record stays
 within the manifest's cap; uninstall snapshots, restores and forgets the record with
 the set. A new sign-in or a Disconnect therefore needs no withdrawal: no approval names the
-new grant, and one that names a dead grant is inert. A call whose grant the vendor or
+new grant, and one that names a dead grant is inert. After a new sign-in the approved tools
+wait again: `permissionsWaiting` and `kirocrew app list` say so, and an Approve that
+leaves one of them waiting is audited `partial`. A new sign-in alone rings no bell. A call whose grant the vendor or
 its token endpoint refused marks that revision dead, as the Connection proxy does
 (`connect_card_raise.mark_dead_grant`, which also refreshes the open dashboard's MCP rows); `held_grant_id` then reads it as not connected,
 the row lists its Connection in `refused`, so the app's page says the provider no longer accepts the sign-in and to reconnect, and links to the provider's card, which offers it, and nothing binds to it until a new sign-in. A new sign-in to the same account

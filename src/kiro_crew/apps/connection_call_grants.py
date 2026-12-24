@@ -358,6 +358,19 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     }
 
 
+def connection_calls_waiting(name: str, manifest: Any) -> list[str]:
+    """The staged entries the app's page offers to approve now. Blocking.
+
+    An entry is offered only while Crew holds a readable sign-in for its Connection,
+    as on the page (``connectionCallSelectable``). So a new sign-in makes approved
+    entries wait again, and a Connection that is not connected offers nothing.
+    """
+    row = connection_calls_grant_row(name, manifest).get("connectionCallsGrant", {})
+    # An unreadable Connection has no key in ``grants``, one not connected has ``None``.
+    grants = row.get("grants", {})
+    return [e for e in row.get("staged", []) if grants.get(e.partition("/")[0]) is not None]
+
+
 __all__ = [
     "CONSENT_REFUSAL_STATUS",
     "ConnectionConsentRefused",
@@ -370,6 +383,7 @@ __all__ = [
     "connection_call_errors",
     "connection_call_grant_entries",
     "connection_calls_grant_row",
+    "connection_calls_waiting",
     "connection_consent_bindings",
     "declared_connection_calls",
     "declared_entries",

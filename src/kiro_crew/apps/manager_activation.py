@@ -306,6 +306,7 @@ def enable_app(
         )
         from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
             ConnectionConsentRefused,
+            connection_calls_waiting,
             connection_consent_bindings,
         )
 
@@ -390,6 +391,12 @@ def enable_app(
                 error_code=failed_code,
             )
         meta.approvedGrantsStored = True
+        if not still_staged and declared[CONNECTION_CALLS]:
+            # A tool approved under an older sign-in still waits, though its name is stored.
+            try:
+                still_staged = bool(connection_calls_waiting(name, live))
+            except Exception:  # noqa: BLE001 - the approval is already saved
+                logger.warning("Could not read which Connection tools still wait", exc_info=True)
         sel().log_api_access(
             caller="app_enable",
             operation="grants_approved",

@@ -9,7 +9,11 @@ Contract under test (``apps/permissions_waiting_note.has_permissions_waiting``):
   only while some app waits;
 - where it cannot tell (an agent's sandboxed shell, known by the launch mark or the
   confinement probe, whose mask hides the approved set; or a read that raises) the
-  column reads ``?`` and stderr says the dashboard shows it.
+  column reads ``?`` and stderr says the dashboard shows it;
+- Connection tools wait per sign-in: after a new sign-in the approved tools wait
+  again, an Approve that leaves one waiting is audited ``partial``, an approved tool
+  does not wait while its Connection is not connected or unreadable, and neither the
+  new sign-in nor an update that adds nothing rings the bell.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ import json
 import pytest
 
 from kiro_crew import cli_commands, sandbox_launch_mark, sandbox_unavailable
-from kiro_crew.apps import permissions_waiting_note, routes
+from kiro_crew.apps import permissions_waiting_note, protected_app_state, routes
 from kiro_crew.apps.manager import (
     APP_MANIFEST_FILENAME,
     disable_app,
@@ -135,3 +139,149 @@ def test_the_listing_says_it_cannot_tell_in_a_sandbox_or_on_a_failed_read(
     _lines, err, column = _listed(capsys)
     assert column == {"perm-wait": "?", "perm-none": "?"}
     assert UNKNOWN in err
+
+
+# --- Connection tools wait for the sign-in they were approved under -------------------
+
+JIRA = "perm-jira"
+SLUG = "atlassian"
+READ, WRITE = f"{SLUG}/getJiraIssue", f"{SLUG}/createJiraIssue"
+#: The id of the sign-in Crew holds for :data:`SLUG`, and of one that replaced it.
+GRANT_A, GRANT_B = "a" * 32, "b" * 32
+
+
+def _jira_source(tmp_path, sub, tools, version="1.0.0"):
+    src = tmp_path / sub / JIRA
+    src.mkdir(parents=True)
+    manifest = {
+        "name": JIRA,
+        "version": version,
+        "displayName": "Jira board",
+        "description": "reads Jira",
+        "author": "tester",
+        "permissions": {"connectionCalls": {SLUG: [t.partition("/")[2] for t in tools]}},
+    }
+    (src / APP_MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+    return src
+
+
+@pytest.fixture()
+def held(monkeypatch):
+    """The grant id Crew holds per Connection: ``None`` is not connected, an
+    exception class is a sign-in that cannot be read."""
+    from kiro_crew.apps import connection_call_grants as grants
+
+    ids: dict = {SLUG: GRANT_A}
+
+    def _held(slug):
+        value = ids.get(slug)
+        if isinstance(value, type):
+            raise value(slug)
+        return value
+
+    monkeypatch.setattr(grants, "held_grant_id", _held)
+    monkeypatch.setattr(grants, "_grant_refused", lambda _slug: False)
+    return ids
+
+
+@pytest.fixture()
+def audits(monkeypatch):
+    """The outcome of each audited approval."""
+    from kiro_crew.apps import manager_activation
+
+    outcomes: list[str] = []
+
+    class _Sel:
+        def log_api_access(self, **kw):
+            if kw.get("operation") == "grants_approved":
+                outcomes.append(kw.get("outcome", ""))
+
+        def __getattr__(self, _name):
+            return lambda **_kw: None
+
+    monkeypatch.setattr(manager_activation, "sel", lambda: _Sel())
+    return outcomes
+
+
+def _approve(entries, grant):
+    return enable_app(
+        JIRA, grants_consent={"connectionCalls": entries}, connection_call_grants={SLUG: grant}
+    )
+
+
+def _approved_both(tmp_path):
+    assert install_app(_jira_source(tmp_path, "v1", [READ, WRITE])).ok
+    assert enable_app(JIRA).ok
+    assert _approve([READ, WRITE], GRANT_A).ok
+
+
+def test_a_new_sign_in_leaves_approved_connection_tools_waiting(
+    tmp_path, app_home, held, audits, capsys
+):
+    _approved_both(tmp_path)
+    assert audits == ["success"]
+    assert _rows() == {JIRA: False}
+
+    held[SLUG] = GRANT_B
+    assert permissions_waiting_note.waiting_permissions(JIRA) == {"connectionCalls": [WRITE, READ]}
+    assert _rows() == {JIRA: True}
+    assert _listed(capsys)[2] == {JIRA: "waiting"}
+
+    # One of two approved again: the other still waits, so the approval is partial.
+    assert _approve([READ], GRANT_B).ok
+    assert audits == ["success", "partial"]
+    assert _rows() == {JIRA: True}
+    assert permissions_waiting_note.waiting_permissions(JIRA) == {"connectionCalls": [WRITE]}
+
+    assert _approve([WRITE], GRANT_B).ok
+    assert audits == ["success", "partial", "success"]
+    assert _rows() == {JIRA: False}
+    assert _listed(capsys)[2] == {JIRA: "-"}
+
+
+def test_an_approved_tool_does_not_wait_without_a_readable_sign_in(tmp_path, app_home, held):
+    from kiro_crew.apps.connection_call_grants import HeldGrantUnreadable
+
+    _approved_both(tmp_path)
+    held[SLUG] = None
+    assert permissions_waiting_note.waiting_permissions(JIRA) == {}
+    assert _rows() == {JIRA: False}
+
+    held[SLUG] = HeldGrantUnreadable
+    assert permissions_waiting_note.waiting_permissions(JIRA) == {}
+    assert _rows() == {JIRA: False}
+
+
+def test_an_unreadable_sign_in_after_an_approval_does_not_fail_it(
+    tmp_path, app_home, held, audits, monkeypatch
+):
+    from kiro_crew.apps import connection_call_grants as grants
+
+    assert install_app(_jira_source(tmp_path, "v1", [READ, WRITE])).ok
+    assert enable_app(JIRA).ok
+
+    def _boom(_name, _manifest):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(grants, "connection_calls_waiting", _boom)
+    # Both approved, so only the read that fails could still say "partial".
+    assert _approve([READ, WRITE], GRANT_A).ok
+    assert audits == ["success"]
+    assert protected_app_state.read_connection_grants(JIRA) == {READ: GRANT_A, WRITE: GRANT_A}
+
+
+@pytest.mark.asyncio
+async def test_a_new_sign_in_and_an_update_that_adds_nothing_ring_nothing(tmp_path, app_home, held):
+    from test_app_permissions_waiting_note import _State
+
+    _approved_both(tmp_path)
+    held[SLUG] = GRANT_B
+    state = _State()
+    # A new sign-in alone: no update, so no snapshot and no ring.
+    assert await permissions_waiting_note.publish(state, JIRA) is False
+
+    before = await permissions_waiting_note.snapshot(JIRA)
+    assert before == {"connectionCalls": [WRITE, READ]}
+    assert update_app(_jira_source(tmp_path, "v2", [READ, WRITE], "1.1.0")).ok
+    assert await permissions_waiting_note.publish(state, JIRA, before=before) is False
+    assert state._notification_log == []
