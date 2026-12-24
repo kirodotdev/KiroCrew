@@ -602,6 +602,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.session_handle_permissions", "_build_permission_event"),
         # A sign-in that waits in line takes its hold when it starts.
         ("kiro_crew.acp.session_handle_mcp", "_offer_mcp_sign_in"),
+        ("kiro_crew.acp.session_handle_mcp", "record_mcp_launches"),
         ("kiro_crew.acp.runtime_session_create", "_finish_create_session"),
         ("kiro_crew.acp.runtime_session_create", "create_session"),
         ("kiro_crew.mcp_gateway.manager_http_regrant", "revoked_on_failed_start.wrapper"),

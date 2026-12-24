@@ -319,6 +319,11 @@ def record_mcp_launches(self: AcpSessionHandle, spec: Any, wire_servers: Any) ->
     roster refuses for a bound are counted and logged once per recording, so
     a server missing from the scan is never silent.
     """
+    if runtime_fabric_on() and isinstance(wire_servers, (list, tuple)):
+        from kiro_crew.mcp_gateway.http_session import stands_for_stub  # noqa: PLC0415
+
+        # In a stub's place: a stdio server, not the network one its loopback url reads as.
+        wire_servers = [e for e in wire_servers if not stands_for_stub(e)]
     try:
         roster, refused = mcp_launch_roster(spec, wire_servers)
     except Exception:

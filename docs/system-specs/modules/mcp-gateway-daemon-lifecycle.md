@@ -557,13 +557,34 @@ call ends when its server answers, its virtual session closes or its caller hang
 and each tool bounds its own hold (`wait` 1800 s, a question card's window 1800 s,
 a `spawn_sub_agents` wave up to 7200 s).
 
+The engine has a bound of its own, by transport (KAS 0.66.179 and 0.66.182, `limitsFor`):
+a call that is silent ends after 300 s on an `http` server and after 1800 s on a stdio
+one, and any call after 24 h. Only an MCP `notifications/progress` for the call starts the
+silence over, and an elicitation being answered pauses it; an SSE comment does not count,
+so the front's keepalive only keeps the HTTP stream open. A front element is an `http`
+one, so a person's server that is quiet for more than 300 s would lose there a call it
+finishes over its stub. Each front element therefore names
+`_meta.kiro.requestTimeout`, 24 h (`kas_legacy_negotiation_fabric.FRONT_CALL_LIMIT_MS`),
+which KAS reads per server and which replaces both limits: the longest call stays 24 h,
+as for the stub, and silence alone ends none before that. A value above 24 h is cut to it,
+and `0` means no limit at all. A `requestTimeout` already in the stub's `_meta.kiro` stays.
+The connect is not touched: its budget is `timeout`, the one a server's declared `timeout`
+sets, as for a stub. Kiro Crew's own parked calls (`wait`, a question card,
+`spawn_sub_agents`) also send progress every 30 s (`PROGRESS_HEARTBEAT_SECS`). Kiro
+Crew's own silence timer (`acp.tool_silence`) reads a front element as the stdio server it
+stands for, never as a network one (`record_mcp_launches`), so it ends a silent call after
+`watchdog.mcp_stdio_silence_secs` (30 min), as with the fabric off: that is what bounds a
+call that never answers. A remote
+server a person declares by URL is not a front element and keeps the limits of a network
+one (`test_kas_front_element_timeout_pin.py`).
+
 A daemon that dies under a call (`kill -9`, a crash) answers nothing, so the next daemon
 does. A held call's stream opens with an empty event whose id names the call
 (`http_front_stream.call_event`, `call:<JSON-RPC id>`). An MCP client whose response
 stream ends early asks for the rest with a GET carrying that id in `Last-Event-ID` (KAS
 0.66.179: after 1 s, at most twice more); with no id it asks for nothing, and the call
-hung to the engine's idle limit (300 s for an http server, or the server's own
-`requestTimeout`). The gateway holds the listening socket, so the GET waits for the next
+would hang to the engine's limit for the call (the front element's `requestTimeout`, 24 h).
+The gateway holds the listening socket, so the GET waits for the next
 daemon and for the session's re-grant like any request, and is answered on its own stream
 with that call's `-32603 the MCP connection was cut during this call, so it may or may not
 have executed` (`_answer_cut_call`). It needs the live grant and a server the grant
