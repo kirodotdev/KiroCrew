@@ -86,8 +86,7 @@ _MAX_KEPT_BUNDLES = 10
 # rather than shipping (and scrubbing) hundreds of MB.
 _MAX_MEMBER_BYTES = 4 * 1024 * 1024
 # What a cut member is read with in front of those bytes: scrubbed with them, then left out
-# (`_without_lead_in`), so a secret that begins before the kept text is still found. Bytes
-# when read, characters when left out, so a log in Chinese, say, loses more ordinary text.
+# (`_scrub_member`), so a secret that begins before the kept text is still found.
 _LEAD_IN_BYTES = 1024 * 1024
 
 
@@ -1012,33 +1011,32 @@ def _cut_note(max_bytes: int) -> str:
     return f"{_TRUNCATION_NOTE_PREFIX}: showing last {max_bytes} bytes]...\n"
 
 
-def _without_lead_in(clean: str) -> str:
-    """A cut member's scrubbed text without its first :data:`_LEAD_IN_BYTES` characters.
-
-    A rule finds a credential by what comes before it: a value by its name, a private key
-    by its BEGIN line. So the cut a reader sees is made after the scrub, at a line break,
-    and only what is left of a secret longer than the lead-in can follow it. The lead-in is
-    counted from the START of the scrubbed text, as the scrub changes lengths: a count from
-    the end would reach back to the raw cut when the scrub shortens the text. A lead-in that
-    shrinks costs ordinary lines after it instead.
-    """
-    rest = clean.partition("\n")[2]
-    # The first line that starts at or after the lead-in's end, or nothing.
-    start = ("\n" + rest).find("\n", _LEAD_IN_BYTES)
-    return _cut_note(_MAX_MEMBER_BYTES) + (rest[start:] if start >= 0 else "")
-
-
 def _scrub_member(text: str) -> tuple[str, int, int]:
     """:func:`_scrub_bundle` for a log as :func:`_read_log_tail` read it for the bundle.
 
-    A cut one is scrubbed from a record start, so no value is kept without its name, and
-    cut again after the scrub. A copy that was cut when it was kept, whose first line is
-    that cut's note, was read whole here: it has no lead-in and keeps its own note.
+    A rule finds a credential by what comes before it: a value by its name, a private key
+    by its BEGIN line. So a log this read cut is scrubbed whole first, and only then loses
+    its lead-in (:data:`_LEAD_IN_BYTES`) and starts at a record start
+    (:func:`_begin_at_event_boundary`): what the cut left of a secret lies in the lead-in,
+    unless it goes on for longer than that.
+
+    The lead-in goes by its LINES. The scrub changes lengths both ways, but it never adds a
+    line break, so the scrubbed text without that many lines never starts before the
+    lead-in's end in the log. Where it joins lines, as for a key, the lines after them go.
+
+    Any other text keeps the order trim, then scrub. A copy that was cut when it was kept
+    starts with the note of that cut, not of this read, and has no lead-in.
     """
-    clean, secrets, collapses = _scrub_bundle(_begin_at_event_boundary(text, bundle=True))
-    if text.startswith(_cut_note(_MAX_MEMBER_BYTES + _LEAD_IN_BYTES)):
-        clean = _without_lead_in(clean)
-    return clean, secrets, collapses
+    note = _cut_note(_MAX_MEMBER_BYTES + _LEAD_IN_BYTES)
+    if not text.startswith(note):
+        return _scrub_bundle(_begin_at_event_boundary(text, bundle=True))
+    body = text[len(note) :]
+    clean, secrets, collapses = _scrub_bundle(body)
+    ended = body.encode()[:_LEAD_IN_BYTES].count(b"\n")
+    # The line the lead-in ends in stays for the trim to judge and drop, as a cut line.
+    kept = clean.split("\n", ended)[ended:]
+    clean = _cut_note(_MAX_MEMBER_BYTES) + (kept[0] if kept else "")
+    return _begin_at_event_boundary(clean, bundle=True), secrets, collapses
 
 
 def _looks_like_protocol_frames(text: str) -> bool:

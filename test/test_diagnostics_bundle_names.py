@@ -889,30 +889,67 @@ def test_bundle_cut_log_with_two_keys_in_every_order_keeps_no_more_than_the_whol
             assert not set(left) - set(whole), (first, start)
 
 
-def test_bundle_cut_log_counts_its_lead_in_from_the_start_of_the_scrubbed_text(monkeypatch):
-    """A lead-in the scrub shortens costs lines after it, and one it lengthens keeps the
-    kept text behind the cut key at its start. Neither reaches back to the raw cut."""
+def test_bundle_cut_log_never_keeps_a_line_of_its_lead_in(monkeypatch):
+    """A lead-in the scrub lengthens, by a tag in place of each short value, is still left
+    out whole: what follows the cut key at its start does not move the kept text back. One
+    the scrub shortens costs as many lines after it as the scrub joined."""
     body = [hashlib.sha256(b"%d" % i).hexdigest() for i in range(40)]
-    end = "02:09:50 INFO x: -----END PRIVATE KEY-----\n"
-    cut_key = "".join("02:09:50 INFO x: %s\n" % li for li in body[:5]) + end
-    whole_key = "02:09:50 INFO x: -----BEGIN %s-----\n" % _KEY_KINDS[0]
-    whole_key += "".join("02:09:50 INFO x: %s\n" % li for li in body[5:]) + end
-    short_values = "02:09:51 INFO x: ACME_TOKEN=ab\n" * 100
-    lines = "".join("02:09:52 INFO x: line %03d\n" % i for i in range(100))
-    for lead in (whole_key, short_values):
-        window = "x\n" + cut_key + lead + lines
-        scrubbed = diagnostics._scrub_bundle(window[2:])[0]
-        assert abs(len(scrubbed) - len(window)) > 500
-        clean = _cut_member(window, monkeypatch, lead_in=len(cut_key) + 200)
-        assert clean and scrubbed.endswith("\n" + clean)
-        assert len(scrubbed) - len(clean) >= len(cut_key) + 200
-        assert not _left_of(body, clean)
+    end = "02:09:50 INFO x: -----END %s-----\n" % _KEY_KINDS[0]
+    begin = end.replace("END", "BEGIN")
+    key_lines = ["02:09:50 INFO x: %s\n" % li for li in body]
+    short_value = "02:09:51 INFO x: ACME_TOKEN=ab\n"
+    lines = ["02:09:52 INFO x: line %03d\n" % i for i in range(100)]
+    # The cut took the BEGIN line; the key's lines go on to the lead-in's very end.
+    lead_in = "x\n" + "".join(short_value * 5 + li for li in key_lines) + end
+    assert len(diagnostics._scrub_bundle(lead_in)[0]) > len(lead_in) + 1000
+    # The line right after the lead-in is judged as a cut line, and goes.
+    clean = _cut_member(lead_in + "".join(lines), monkeypatch, len(lead_in))
+    assert clean == "".join(lines[1:])
+
+    lead_in = "x\n" + begin + "".join(key_lines) + end
+    assert len(diagnostics._scrub_bundle(lead_in)[0]) < len(lead_in) - 1000
+    clean = _cut_member(lead_in + "".join(lines), monkeypatch, len(lead_in))
+    joined = len(key_lines)
+    assert clean == "".join(lines[joined + 1 :])
 
 
-def test_bundle_cut_log_keeps_only_the_notice_when_no_line_starts_after_the_lead_in(monkeypatch):
+def test_bundle_cut_log_with_a_begin_line_at_the_end_of_a_line_longer_than_the_lead_in(
+    monkeypatch,
+):
+    body = [hashlib.sha256(b"%d" % i).hexdigest() for i in range(5)]
+    begin = "-----BEGIN %s-----\n" % _KEY_KINDS[0]
+    key = "".join("02:09:50 INFO x: %s\n" % li for li in body) + begin.replace("BEGIN", "END")
+    clean = _cut_member("field " * 200 + begin + key + _NEXT * 9, monkeypatch, lead_in=600)
+    assert not _left_of(body, clean) and clean.endswith(_NEXT)
+
+
+def test_bundle_scrub_never_adds_a_line_break():
+    """The lead-in is counted in lines, so no pass may put a line break into the text: not
+    the strip of hidden characters, not a tag a rule writes, not a rule on what it matches."""
+    from kiro_crew import diagnostics_bundle_names
+    from kiro_crew.security.redaction import CREDENTIAL_REDACTION_TAGS
+    from kiro_crew.validation import strip_hidden_unicode
+
+    every_character = "".join(map(chr, range(0x110000)))
+    assert strip_hidden_unicode(every_character).count("\n") == 1
+    tags = [*CREDENTIAL_REDACTION_TAGS, diagnostics_bundle_names._REPLACEMENT]
+    tags += [replacement for _, replacement in diagnostics._EXTRA_REDACTIONS]
+    assert not [tag for tag in tags if "\n" in tag]
+    body = "".join(li + "\n" for li in _V[:5])
+    keys = ["-----BEGIN %s-----\n%s-----END %s-----\n" % (k, body, k) for k in _KEY_KINDS]
+    for text in [*(line for line, _ in _SEEDED), *_ORDINARY, _RUN_ON, *keys]:
+        assert diagnostics._scrub_bundle(text)[0].count("\n") <= text.count("\n"), text
+
+
+def test_bundle_cut_log_keeps_only_the_notice_when_no_record_starts_after_the_lead_in(monkeypatch):
     window = "x\n02:09:51 INFO x: " + "field " * 100 + "\n"
     assert _cut_member(window, monkeypatch, lead_in=300) == ""
     assert _cut_member(window.removesuffix("\n"), monkeypatch, lead_in=300) == ""
+    assert _cut_member("field " * 200, monkeypatch, lead_in=300) == ""
+    # An unterminated key is replaced to the end of the text, every line of it joined.
+    begin = "02:09:51 INFO x: -----BEGIN %s-----\n" % _KEY_KINDS[0]
+    key = begin + "".join("02:09:51 INFO x: %s\n" % v for v in _V[:20])
+    assert _cut_member("x\n" + key, monkeypatch, lead_in=300) == ""
     assert _cut_member(window + _NEXT, monkeypatch, lead_in=300) == _NEXT
 
 
