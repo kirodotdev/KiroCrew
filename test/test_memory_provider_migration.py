@@ -622,8 +622,10 @@ def test_an_export_line_with_a_masked_credential_is_marked_and_never_restored() 
     assert errors == ["line 2: the export masked a credential in this item"]
 
 
-def test_clearing_a_quote_preserves_adjacent_control_characters() -> None:
+def test_taking_quotes_out_keeps_every_other_character_and_every_entry() -> None:
     assert migration._without_masks(f"{_MASK}X\x1bexample") == " 1 X\x1bexample"
+    # Two names left alike: both entries stay, as pairs, so the scrub reads both values.
+    assert migration._without_masks({_MASK: "a", " 1 ": "b"}) == [[" 1 ", "a"], [" 1 ", "b"]]
 
 
 @pytest.mark.parametrize(

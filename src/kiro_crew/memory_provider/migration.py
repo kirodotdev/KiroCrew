@@ -1217,10 +1217,7 @@ def _unique_names(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _without_masks(value: Any, fill: Iterator[int] | None = None) -> Any:
-    """*value* with only the placeholders its strings quote replaced, names included.
-
-    Each gets a number of its own; names that end up alike come back as a list of pairs.
-    """
+    """*value* with only its quoted placeholders replaced; names left alike become pairs."""
     fill = itertools.count(1) if fill is None else fill
     if isinstance(value, dict):
         pairs = [(_without_masks(k, fill), _without_masks(v, fill)) for k, v in value.items()]
