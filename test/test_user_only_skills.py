@@ -720,6 +720,35 @@ def test_a_dollar_search_that_starts_nothing_in_chat_finds_no_user_only_skill(tm
     assert len(twins.search_skills_report("handoff").matches) == 2
 
 
+@pytest.mark.parametrize(
+    ("query", "found"),
+    [
+        ("skill builder", {"Skill Builder"}),
+        ("Skill Builder", {"Skill Builder"}),
+        ("builder", set()),
+        ("skill Skill Builder", {"Skill Builder"}),
+        ("Skill Builder skill", {"Skill Builder"}),
+        ("builder skill", set()),
+        ("handoff skill", {"handoff"}),
+        ("mine/handoff", {"handoff"}),
+        ("MINE/handoff skill", {"handoff"}),
+        ("$mine/handoff", {"handoff"}),
+        ("handoff now", set()),
+    ],
+)
+def test_a_search_finds_a_user_only_skill_by_its_whole_name(query, found):
+    rows = [
+        {"key": "sk/one", "name": "Skill Builder", "user_only": True},
+        {"key": "builder", "name": "builder"},
+        {"key": "mine/handoff", "name": "handoff", "user_only": True},
+    ]
+
+    kept = search._rows_a_search_may_return(query, rows)
+
+    assert {row["name"] for row in kept if row.get("user_only")} == found
+    assert rows[1] in kept
+
+
 def test_an_amount_does_not_start_a_skill_named_so(tmp_path):
     _create_skill(tmp_path / "skills", "skillsh/404-0123456789ab", HELD.format("404", FLAG))
     held = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))

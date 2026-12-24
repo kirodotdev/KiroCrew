@@ -165,22 +165,27 @@ def _rows_a_search_may_return(query: str, rows: list[dict]) -> list[dict]:
     "skill" aside). A full key names that one skill, as in :func:`resolve_dollar_skills`.
     """
     words = query.split()
-    tokens = [word for word in words if word.casefold() != "skill"]
-    named = dollar_lookup(rows)(tokens[0].lstrip("$")) if len(tokens) == 1 else None
-    # ``$name`` means the one skill it starts in chat, or none. A key typed in full names
-    # its own skill: another key can differ only by case.
-    if any(word.startswith("$") for word in words) or (named and tokens == [named]):
+    less = [word for word in words if word.casefold() != "skill"]
+    if any(word.startswith("$") for word in words):
+        # ``$name`` means the one skill it starts in chat, or none.
+        named = dollar_lookup(rows)(less[0].lstrip("$")) if len(less) == 1 else None
         return [r for r in rows if not r.get("user_only") or r["key"] == named]
-    asked = [word.casefold() for word in words]
-    # As typed first: a skill's own name may hold the word.
-    for spelled in (" ".join(asked), " ".join(word for word in asked if word != "skill")):
-        for names in (_full_key, _own_names):
-            if any(spelled in names(row) for row in rows):
-                return [r for r in rows if not r.get("user_only") or spelled in names(r)]
+    # As typed first, then less one end's "skill": a skill's own name may hold the word.
+    ends = [part for part in (words[:-1], words[1:]) if len(part) == len(less) + 1]
+    for spelled in map(" ".join, (words, *ends, less)):
+        # The key as typed comes first: another key can differ only by case.
+        for names in (_key, _folded_key, _own_names):
+            asked = spelled if names is _key else spelled.casefold()
+            if any(asked in names(row) for row in rows):
+                return [r for r in rows if not r.get("user_only") or asked in names(r)]
     return [row for row in rows if not row.get("user_only")]
 
 
-def _full_key(row: dict) -> tuple[str, ...]:
+def _key(row: dict) -> tuple[str, ...]:
+    return (str(row["key"]),)
+
+
+def _folded_key(row: dict) -> tuple[str, ...]:
     return (str(row["key"]).casefold(),)
 
 
