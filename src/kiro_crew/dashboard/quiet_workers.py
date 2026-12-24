@@ -209,7 +209,10 @@ def note_person_opened(state: Any, slot_key: object) -> None:
             return
         from kiro_crew.dashboard.chat_summary import generate_session_summary
 
-        await generate_session_summary(state, slot)
+        # A chat a restart brought back carries no stop reason: the state a pass a person
+        # asks for is let through in, and opening it is that ask.
+        restored = not getattr(slot, "_last_stop_reason", "")
+        await generate_session_summary(state, slot, force=restored)
 
     tasks = getattr(state, "_background_tasks", None)
     try:

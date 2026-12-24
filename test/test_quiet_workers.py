@@ -173,8 +173,10 @@ class TestSummary:
     async def test_a_worker_on_screen_across_a_restart_is_summarized_once_restored(
         self, summary_env, monkeypatch
     ):
-        """The dashboard reports it before the restore built the slot, and not again."""
+        """The dashboard reports it before the restore built the slot, and not again; the
+        restored slot carries no stop reason."""
         state, slot, calls, cfg = summary_env
+        slot._last_stop_reason = ""
         _bind(WORKER)
         monkeypatch.setattr(chat_summary.KiroCrewConfig, "load", classmethod(lambda cls: cfg))
         del state._slots[WORKER]
@@ -186,6 +188,17 @@ class TestSummary:
         assert calls == ["summary"]
         quiet_workers.note_shown_are_open(state)
         assert not [t for t in state._background_tasks if not t.done()], "once"
+
+    async def test_opening_a_worker_whose_turn_ended_badly_makes_no_summary(
+        self, summary_env, monkeypatch
+    ):
+        state, slot, calls, cfg = summary_env
+        slot._last_stop_reason = "cancelled"
+        _bind(WORKER)
+        monkeypatch.setattr(chat_summary.KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+        slot_retention.note_foreground(state, 1, WORKER)
+        await asyncio.gather(*list(state._background_tasks))
+        assert calls == []
 
     async def test_a_worker_on_screen_is_never_unopened(self, summary_env):
         """However its slot came back, a chat on screen is not held as an unread one."""
