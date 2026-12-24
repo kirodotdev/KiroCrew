@@ -22,6 +22,7 @@ from skills_helpers import (  # noqa: F401
 )
 
 from conftest import requires_symlinks
+from kiro_crew import agent as agent_mod
 from kiro_crew import skill_trust
 from kiro_crew import skills as skills_mod
 from kiro_crew import skills_body_reads
@@ -637,6 +638,38 @@ async def test_kas_keeps_a_skill_an_agent_has_no_tool_to_read(
     home.skill("handoff", FLAG)
     resources = [f"skill://{home.skills}/*/SKILL.md"]
     _kas_agent("mapped", {"tools": ["*"], "resources": resources, **limits})
+
+    offered = kas_offers(home, await home.entry("mapped"))
+
+    assert ("handoff" not in offered) is hidden
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entry", "hidden"),
+    [
+        ({"disabled": True}, False),
+        ({"disabledTools": ["skill_search"]}, False),
+        ({"disabledTools": ["{skill,cron}_*"]}, False),
+        ({"disabledTools": ["spawn_run"]}, True),
+    ],
+    ids=["server", "tool", "glob", "other"],
+)
+async def test_a_switch_off_outside_the_agent_leaves_the_skill_to_kas(
+    monkeypatch, tmp_path, kas_skill_home, entry, hidden  # noqa: F811
+):
+    """The dashboard writes a switch-off to the settings file, never to a user's agent."""
+    from kiro_crew import mcp_discovery
+
+    home, settings = kas_skill_home, tmp_path / "settings.json"
+    settings.write_text(json.dumps({"mcpServers": {"kirocrew-core": entry}}), encoding="utf-8")
+    monkeypatch.setattr(mcp_discovery, "_MCP_SOURCES", ((settings, "kiroGlobal"),))
+    monkeypatch.setattr(mcp_discovery, "_MCP_JSON_PATHS", None)
+    monkeypatch.setattr(agent_mod, "_kiro_mcp_json", lambda: settings)
+    _in_catalog(monkeypatch, home)
+    home.skill("handoff", FLAG)
+    resources = [f"skill://{home.skills}/*/SKILL.md"]
+    _kas_agent("mapped", {"tools": ["*"], "resources": resources})
 
     offered = kas_offers(home, await home.entry("mapped"))
 

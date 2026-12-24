@@ -9184,7 +9184,8 @@ cron reference reader). KAS does
 not read the field, so `kas_skill_scope.skill_scope_rules` denies each such skill by
 name (`kas_user_only_skills.user_only_names`) in every scope, except a name under
 which KAS also loads a skill the model may start (`SkillReach.kas_loads`). It denies none
-for an agent without `skill_search` (`_has_skill_search`): only a dashboard chat puts a
+for an agent without `skill_search` (`_has_skill_search`, which also reads the switch-offs
+in the MCP config scopes): only a dashboard chat puts a
 `$name` body in the turn, so in a terminal chat, a channel, a job or a worker that tool is
 the one way in. It denies one only
 where Crew's own catalog serves the file in the same scope (`SkillReach.crew_loads`,

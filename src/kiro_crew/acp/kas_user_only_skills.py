@@ -29,22 +29,34 @@ def is_user_only(text: str) -> bool:
     return user_only(parse_frontmatter(_normalize_skill_text(text), SKILL_LOADER))
 
 
-def _has_skill_search(spec: dict[str, Any]) -> bool:
-    """Whether a KAS session of *spec* has Crew's ``skill_search``, which reads a skill
+def _has_skill_search(agent: str, spec: dict[str, Any]) -> bool:
+    """Whether a KAS session of *agent*'s *spec* has Crew's ``skill_search``, which reads a skill
     by its key on every surface.
 
     A dashboard chat also puts a ``$name`` skill's body in the turn. A terminal chat, a
     channel, a scheduled job and a worker do not, so there the tool is the only way in.
+    Switch-offs outside the spec count, read as the KAS projection reads them. Blocking.
     """
     from kiro_crew.acp.batch_guard import _rule_matches
     from kiro_crew.acp.default_crew_servers import _registry_mode, opted_out
+    from kiro_crew.acp.kas_tool_limits import kas_globs
+    from kiro_crew.acp.session_mcp import session_mcp_disabled_tools
     from kiro_crew.agent_discovery import skill_search_refusal
     from kiro_crew.agent_sdk.mcp_refs import entry_grants
+    from kiro_crew.mcp_cleanup import mcp_server_muted_in_any_store
 
     servers, tools = spec.get("mcpServers"), spec.get("tools")
     if not isinstance(servers, dict) or "kirocrew-core" not in servers or _registry_mode():
         return False
     if skill_search_refusal(spec) is not None or opted_out(spec, "kirocrew-core"):
+        return False
+    if mcp_server_muted_in_any_store("kirocrew-core", servers["kirocrew-core"]):
+        return False
+    if any(
+        server == "kirocrew-core" and fnmatch.fnmatchcase("skill_search", glob)
+        for server, tool in session_mcp_disabled_tools(agent, spec=spec)
+        for glob in kas_globs(tool) or [tool]
+    ):
         return False
     permissions = spec.get("permissions")
     rules = permissions.get("rules") if isinstance(permissions, dict) else None
@@ -94,7 +106,7 @@ class SkillReach:
         from kiro_crew.build_reuse import reuse
         from kiro_crew.skill_runtime.served import readable_user_only_files
 
-        if self._agent and not _has_skill_search(self._spec):
+        if self._agent and not _has_skill_search(self._agent, self._spec):
             return set()
         scope = None if self._scope is None else tuple(self._scope)
         spec = json.dumps(self._spec, sort_keys=True, default=str)
