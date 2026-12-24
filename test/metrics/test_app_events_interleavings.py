@@ -125,6 +125,8 @@ OPS = (
     ("shapes", 3),
     ("scan_fails", 3),
     ("record_unreadable", 3),
+    ("uninstall_other", 3),
+    ("personal_unreadable", 3),
 )
 
 #: A transient read error, by the errno its OS reports. A Windows sharing violation (a
@@ -201,6 +203,7 @@ class _World:
         self.armed_rebuild = False
         self.armed_scan = 0  # refreshes whose personal-app scan fails (an I/O error)
         self.unreadable: dict[str, int] = {}  # store app -> refreshes its record fails to read
+        self.personal_unreadable: dict[str, int] = {}  # personal app -> the same
         self.lazy = False  # this process has built no recorder: its first metric call does
         self.holds = 0  # epoch holds taken for the file being counted
 
@@ -304,10 +307,18 @@ class _World:
         return ids
 
     def personal_installs(self, _public: object) -> dict[str, str]:
+        """``personal_app_ids.personal_installs``: a record that cannot be read just now is
+        left out, and the result says so (``unread``)."""
+        from kiro_crew.metrics.personal_app_ids import PersonalInstalls
+
         if self.armed_scan:
             self.armed_scan -= 1
             raise OSError(errno.EIO, "apps folder not listed")
-        return {app: "2026-12-01T00:00:00Z" for app in self.personal_ids}
+        unread = {a for a, left in self.personal_unreadable.items() if left > 0}
+        for a in unread:
+            self.personal_unreadable[a] -= 1
+        found = {a: "2026-12-01T00:00:00Z" for a in self.personal_ids if a not in unread}
+        return PersonalInstalls(found, frozenset(unread))
 
     def get_recorder(self) -> object:
         """``provider.get_recorder``: the first call of a process builds its recorder."""
@@ -328,8 +339,10 @@ class _World:
         ae._SHAPES.clear()
         fu._public_app_ids = {}  # a new process has read no install record yet
         fu._personal_app_ids = {}
+        fu._unread_app_ids = frozenset()
         self.process += 1
         fu._personal_ids_wanted = False
+        fu._personal_ids_decided = False
         fu._personal_app_ids_filled = False
         if self.unvouched:
             self.unsteady()  # the next process cannot trust the epoch: a new one starts
@@ -424,16 +437,14 @@ class _World:
     def uninstall(self, app: str) -> None:
         data = self.apps.pop(app)
         shutil.rmtree(data.parent, ignore_errors=True)
-        named = app in self.public or (app in self.personal_ids and fu._personal_ids_wanted)
         self.store.discard(app)
         self.public.pop(app, None)
         self.personal_ids.pop(app, None)
         self.refresh()
         for row in self.rows.values():
-            # A named app's name is gone: the epoch is stale, so every queued row may be cut
-            # (an uninstall keeps the app's data by default, so its queued lines would else
-            # count under whatever name a reinstall gets).
-            if row.app == app or named:
+            # Only this app's queued rows may be cut: its name is gone, so its rows can never
+            # count (an uninstall keeps its data by default). Every other app keeps its own.
+            if row.app == app:
                 row.steady = False
 
     def dev_mode(self, app: str, on: bool) -> None:
@@ -443,7 +454,9 @@ class _World:
             return
         if on and app in self.public:
             del self.public[app]
-            self.unsteady()  # a known app's name moved: every queued row may be cut
+            for row in self.rows.values():
+                if row.app == app:
+                    row.steady = False  # this app's name moved; no other app's rows go
         elif not on:
             self.public[app] = "1.0.0"
         self.refresh()
@@ -484,7 +497,13 @@ class _World:
         if epoch is None:
             return  # an app that was never told an epoch writes nothing
         self.last_epoch[app] = epoch
-        live = app_consent._epoch == epoch and not app_consent._stale
+        named = ae._label(app)
+        live = (
+            named is not None
+            and app_consent._epoch is not None
+            and ae._app_epoch(app_consent._epoch, named, app_consent.name_moves(app)) == epoch
+            and not app_consent._stale
+        )
         label = self.label(app)
         lines = []
         for _ in range(rows or self.rng.randint(1, 2)):
@@ -659,6 +678,36 @@ class _World:
                 op = "scan_fails:install"
             self.counted_once(app, before, "row queued over a failed personal scan")
             self.armed_scan = 0
+        elif op == "uninstall_other":
+            # Two apps queue rows, then one is uninstalled before the next pass: only the
+            # uninstalled app's rows go; the other's steady rows still count once.
+            others = sorted(a for a in self.apps if a != app)
+            if not others:
+                return
+            gone = self.rng.choice(others)
+            before = set(self.rows)
+            self.write(app)
+            self.write(gone)
+            self.uninstall(gone)
+            if provider._recorder is None:
+                self.rebuild()
+            self.counted_once(app, before, "row queued over another app's uninstall")
+            op = "uninstall_other"
+        elif op == "personal_unreadable":
+            # A personal app's install record cannot be read for a few refreshes: its id is
+            # unknown, not gone, so its steady rows still count once under the same id.
+            mine = sorted(a for a in self.personal_ids if a in self.apps)
+            if not mine:
+                return
+            bad = self.rng.choice(mine)
+            before = set(self.rows)
+            self.write(bad)
+            self.personal_unreadable[bad] = self.rng.randint(1, 3)
+            if provider._recorder is None:
+                self.rebuild()
+            self.counted_once(bad, before, "row queued over an unreadable personal record")
+            self.personal_unreadable.clear()
+            op = "personal_unreadable"
         elif op == "record_unreadable":
             # A named store app's install record cannot be read for a few refreshes; its
             # name did not move, so every app's steady rows still count once.
@@ -702,6 +751,7 @@ class _World:
         self.armed_read = None
         self.armed_scan = 0
         self.unreadable.clear()
+        self.personal_unreadable.clear()
         if provider._recorder is None:
             self.rebuild()
         for _ in range(40):  # a few files per pass: until every inbox is empty
@@ -807,6 +857,8 @@ def run_seed(seed: int, root: Path, spec) -> list[tuple[str, str]]:
         patch.object(fu, "_personal_ids_wanted", False),
         patch.object(fu, "_personal_ids_ever_wanted", False),
         patch.object(fu, "_personal_app_ids_filled", False),
+        patch.object(fu, "_personal_ids_decided", False),
+        patch.object(fu, "_unread_app_ids", frozenset()),
         patch.object(ae, "_ATTEMPTS", {}),
         patch.object(ae, "_GAVE_UP", {}),
         patch.object(ae, "_STRAYS", {}),

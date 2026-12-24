@@ -19465,16 +19465,20 @@ in its data folder). A private app (no public name: dev mode, or a personal app 
 destination names) is told `recording: false` and its inbox is deleted unread; while
 personal ids were turned on and no read of the install records has succeeded since
 (`feature_usage.personal_app_ids_known`; a failed read keeps it so) such an app is left
-alone, its files kept for a read that succeeds, since it may be a personal one. Before
-`feature_usage.refresh_public_app_ids` publishes new app names it hands them to
-`app_consent.note_app_names`, which makes the epoch stale when an app it had named loses or
-changes its name (an uninstall too: the app's data, inbox and all, is kept by default) and
-keeps the names, as digests, in the epoch file, so a move while no gateway ran is seen at
-the next start (`shortcut:` one that moved and back meanwhile is not). An app whose install
-record did not read this scan (`PublicAppIds.unread`: a torn or unreadable record, or the
-edition's registry rows) is not a removal: it keeps its last name, the epoch stays, and
-the drain leaves its files until a scan reads it (`feature_usage.app_identity_known`); a
-line queued under one name is never counted under another; one odd row (an amount out of range, JSON nested too deep) is skipped
+alone, its files kept for a read that succeeds, since it may be a personal one. Each app
+is told its own token (`app_events._app_epoch`): the consent epoch bound to its exported
+name and to how often that name moved. `feature_usage.refresh_public_app_ids` publishes new
+names under the epoch lock (`app_consent.publishing`), which counts a move for each app
+whose known name changed (to or from private too; an uninstall keeps the app's data,
+inbox and all, by default) and keeps the last names, as digests, and the move counts in
+the epoch file, so a move while no gateway ran is seen at the next start (`shortcut:` one
+that moved and back meanwhile is not). A move voids that app's queued lines alone; every
+other app keeps its own. An app whose install record did not read this scan
+(`PublicAppIds.unread`, `PersonalInstalls.unread`: a torn or unreadable record, or the
+edition's registry rows) is unknown, not removed: it keeps its last name (and its stored
+personal id), and the drain leaves its files until a scan reads it
+(`feature_usage.app_identity_known`); a line queued under one name is never counted under
+another; one odd row (an amount out of range, JSON nested too deep) is skipped
 alone. What each cap drops is counted and logged once per app per pass, and a pass whose
 app-label refresh fails counts nothing, so its files wait. The drain opens the app folder,
 its data folder, the telemetry folder and the inbox one through the other

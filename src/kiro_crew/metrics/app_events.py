@@ -31,10 +31,13 @@ manifest's lists are the app's own schema: they follow the same only-grows rule 
 **A private app counts nothing.** The ``app`` label is
 :func:`feature_usage.app_public_id`; an app that would be sent as ``private`` has no
 name a reader could group its events under, so it is told ``recording: false`` and its
-inbox is deleted unread. When an app the gateway named loses or changes its name, the
-epoch is stale (:func:`app_consent.note_app_names`, which keeps the names in the epoch
-file, so a move while no gateway ran is seen too), so nothing queued under one name is
-counted under another. While personal ids are on and no read of the install records has
+inbox is deleted unread. Each app is told its own token (:func:`_app_epoch`): the consent
+epoch bound to the app's exported name and to how often that name moved
+(``app_consent.publishing``, kept in the epoch file with the last names, so a move while no
+gateway ran is seen too). A move (dev mode and back, an uninstall, another registry, a new
+personal id) voids that app's queued lines alone, so nothing queued under one name is
+counted under another and every other app keeps its own. An app whose install record did
+not read this scan keeps its last name and is left alone until a scan reads it. While personal ids are on and no read of the install records has
 succeeded since (a failed one too), a pass leaves an app with no name alone: it may be a
 personal one, so its files wait.
 A personal app (``personal.<id>``) is recorded, and a destination that does not see
@@ -189,6 +192,15 @@ def _spec_of(block: Any) -> Any:
             _SPECS.clear()
         _SPECS[key] = telemetry_block.parse(block)[0]
     return _SPECS[key]
+
+
+def _app_epoch(epoch: str, label: str, moves: int) -> str:
+    """The epoch an app is told and its lines must carry: the consent epoch bound to the
+    name its points go out under and to how often that name moved (``app_consent``). A move
+    (dev mode and back, an uninstall, another registry, a new personal id) changes this
+    app's token alone, so only its queued lines stop counting and every other app's still
+    do."""
+    return hashlib.sha256(f"{epoch}\0{label}\0{moves}".encode()).hexdigest()[:16]
 
 
 def _label(app: object) -> str | None:
@@ -626,9 +638,16 @@ def _recording_state() -> tuple[bool, str, int, Any] | None:
 
 
 def _drain_file(
-    app: str, spec: Any, inbox: _Folder, name: str, run: _Pass, state: tuple[bool, str, int, Any]
+    app: str,
+    spec: Any,
+    inbox: _Folder,
+    name: str,
+    run: _Pass,
+    state: tuple[bool, str, int, Any],
+    named: tuple[str, int],
 ) -> int:
-    """Count the rows of one published file under *state*'s epoch; the points recorded.
+    """Count the rows of one published file under *state*'s epoch and *app*'s name and move
+    count (*named*, :func:`_app_epoch`); the points recorded.
 
     The file is renamed to a taken name first, so it is counted once: a file that cannot be
     taken (Windows: another process holds it) is kept and not counted. Its rows are then
@@ -638,6 +657,8 @@ def _drain_file(
     from kiro_crew.metrics import app_consent
 
     _, epoch, generation, recorder = state
+    label, moves = named
+    token = _app_epoch(epoch, label, moves)
     cut: collections.Counter[str] = collections.Counter()
     try:
         raw = _read(inbox, name, MAX_FILE_BYTES, cut)
@@ -668,10 +689,11 @@ def _drain_file(
     recorded = done = 0
     while done < len(rows):
         with app_consent.held(epoch, generation) as current:
-            if not current:
+            # Names are published under the same lock, so the label cannot move inside it.
+            if not current or (_label(app), app_consent.name_moves_held(app)) != named:
                 break
             for row in rows[done : done + ROWS_PER_HOLD]:
-                if row["epoch"] != epoch:
+                if row["epoch"] != token:
                     run.dropped["old_epoch"] += 1
                     continue
                 try:
@@ -680,7 +702,8 @@ def _drain_file(
                     logger.debug("app telemetry row skipped", exc_info=True)
         done += ROWS_PER_HOLD
     if done < len(rows):
-        if not _put_back(inbox, name, taken, raws[done:], done == 0, epoch, run):
+        still = app_consent.may_count(epoch) and (_label(app), app_consent.name_moves(app)) == named
+        if not _put_back(inbox, name, taken, raws[done:], done == 0, still, run):
             run.dropped.update(cut)  # what the read cut is gone with the file as it was
         raise _Moved(recorded)
     _unlink_quietly(inbox, taken)  # a taken file left here is removed by a later pass
@@ -695,20 +718,19 @@ def _put_back(
     taken: str,
     rest: list[bytes],
     whole: bool,
-    epoch: str,
+    still: bool,
     run: _Pass,
 ) -> bool:
-    """The recorder or the epoch moved before the rows of a taken file were all recorded.
-    When the epoch itself moved, the rows not recorded can never count: they go now, as an
-    old epoch. Otherwise (a rebuild under the same consent) the file goes back under its own
+    """The recorder, the epoch or the app's name moved before the rows of a taken file were
+    all recorded. When the epoch or the name moved (*still* is false), the rows not recorded
+    can never count: they go now, as an old epoch. Otherwise (a rebuild under the same
+    consent) the file goes back under its own
     name, *whole* or only the lines of the rows not recorded yet, as written (re-encoding
     could grow a line past :data:`MAX_LINE_BYTES`), for the next pass to count. Rows that
     cannot be put back are counted as dropped (``rows_not_put_back``): the taken file a later
     pass removes is never counted, since part of it may have been. Whether the file went
     back whole, so a later pass reads (and counts the caps of) all of it again."""
-    from kiro_crew.metrics import app_consent
-
-    if not app_consent.may_count(epoch):
+    if not still:
         run.dropped["old_epoch"] += len(rest)
         _unlink_quietly(inbox, taken)
         return False
@@ -881,14 +903,19 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
         _wipe(inbox)  # after the write, so a writer that missed it is caught next pass
         _ATTEMPTS.pop(inbox.key, None)
         return 0
-    _write_consent_quietly(telemetry, state[1])
+    from kiro_crew.metrics import app_consent
+
+    label = _label(app)
+    assert label is not None
+    moves = app_consent.name_moves(app)
+    _write_consent_quietly(telemetry, _app_epoch(state[1], label, moves))
     run.shapes = _SHAPES.setdefault(inbox.key, set())
     recorded = 0
     for name in _published(inbox, run):
         if run.read >= MAX_LINES_PER_PASS:
             break  # what is left waits for the next pass
         try:
-            recorded += _drain_file(app, spec, inbox, name, run, state)
+            recorded += _drain_file(app, spec, inbox, name, run, state, (label, moves))
         except _Moved as moved:
             recorded += moved.recorded
             break

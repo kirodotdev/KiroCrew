@@ -104,11 +104,14 @@ def ids_for(installs: "Mapping[str, str]") -> "dict[str, str]":
 
     Reuses the stored id when the stored ``installedAt`` matches, mints a random one
     otherwise, forgets apps not in *installs*, and writes the record only when it
-    changed. Never raises: after a failed write, returns only matching ids already
+    changed. An app *installs* names as unread (:class:`PersonalInstalls`) keeps its stored
+    entry and is not returned: its record did not read, so whether it is the same install is
+    unknown. Never raises: after a failed write, returns only matching ids already
     committed to the record.
     """
     stored = _read_store()
-    kept: "dict[str, dict[str, str]]" = {}
+    unread: "frozenset[str]" = getattr(installs, "unread", frozenset())
+    kept: "dict[str, dict[str, str]]" = {n: e for n, e in stored.items() if n in unread}
     for name, installed_at in installs.items():
         if not isinstance(installed_at, str) or len(installed_at) > _INSTALLED_AT_MAX_CHARS:
             continue
@@ -125,16 +128,31 @@ def ids_for(installs: "Mapping[str, str]") -> "dict[str, str]":
             atomic_write(path, text, mode=0o600)
         except Exception:
             logger.debug("personal app ids: record not written", exc_info=True)
-            return {name: entry["id"] for name, entry in kept.items() if stored.get(name) == entry}
-    return {name: entry["id"] for name, entry in kept.items()}
+            return {
+                name: entry["id"]
+                for name, entry in kept.items()
+                if stored.get(name) == entry and name not in unread
+            }
+    return {name: entry["id"] for name, entry in kept.items() if name not in unread}
+
+
+class PersonalInstalls(dict):  # type: ignore[type-arg]
+    """:func:`personal_installs`: name -> ``installedAt``, plus :attr:`unread`, the apps whose
+    install record could not be read this scan (whether they are personal is unknown)."""
+
+    def __init__(self, installs: "Mapping[str, str]", unread: "frozenset[str]" = frozenset()):
+        super().__init__(installs)
+        self.unread = unread
 
 
 def personal_installs(public: "Mapping[str, str]") -> "dict[str, str]":
     """Name -> ``installedAt`` of each installed app that is not built in and has no public id.
 
-    Reads the install records: call off the loop. An unreadable record is skipped.
+    Reads the install records: call off the loop. An app whose record is there but does not
+    read is left out and named in the result's ``unread`` (:class:`PersonalInstalls`).
     """
     from kiro_crew.apps.manager import (
+        INSTALLED_META_FILENAME,
         InstalledRecordShapeError,
         _is_sidecar_entry,
         _read_installed,
@@ -143,19 +161,25 @@ def personal_installs(public: "Mapping[str, str]") -> "dict[str, str]":
 
     root = apps_dir()
     out: "dict[str, str]" = {}
+    unread: "set[str]" = set()
     if not root.is_dir():
-        return out
+        return PersonalInstalls(out)
     for entry in root.iterdir():
         if _is_sidecar_entry(entry.name) or entry.name in public or not entry.is_dir():
             continue
         try:
             meta = _read_installed(entry.name)
         except (InstalledRecordShapeError, OSError, ValueError):
+            unread.add(entry.name)
             continue
-        if meta is None or meta.origin == "builtin" or not meta.installedAt:
+        if meta is None:
+            if (entry / INSTALLED_META_FILENAME).is_file():
+                unread.add(entry.name)  # a record there that did not read
+            continue
+        if meta.origin == "builtin" or not meta.installedAt:
             continue
         out[entry.name] = meta.installedAt
-    return out
+    return PersonalInstalls(out, frozenset(unread))
 
 
 def wanted_by(cfg: object, destinations: "Iterable[object]") -> bool:

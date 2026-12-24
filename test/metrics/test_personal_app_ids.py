@@ -233,6 +233,16 @@ def test_failed_write_returns_only_ids_already_committed(monkeypatch):
     assert set(stored) == {"kept"}
 
 
+def test_an_unread_record_keeps_its_stored_id():
+    """A record that did not read this scan is unknown, not gone: its id is neither returned
+    nor forgotten, so the next scan that reads it gets the same id."""
+    first = pa.ids_for({"my-app": "t1", "other": "t2"})
+    assert pa.ids_for(pa.PersonalInstalls({"other": "t2"}, frozenset({"my-app"}))) == {
+        "other": first["other"]
+    }
+    assert pa.ids_for({"my-app": "t1", "other": "t2"}) == first
+
+
 def test_the_id_is_not_derived_from_the_app():
     a = pa.ids_for({"same-app": "2026-12-01T00:00:00Z"})
     pa._store_path().unlink()

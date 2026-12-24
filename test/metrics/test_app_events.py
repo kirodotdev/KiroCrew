@@ -92,6 +92,7 @@ def _live(recorder: "_Rec", consent: bool | None):
         stack.enter_context(patch("kiro_crew.metrics.provider.get_recorder", return_value=recorder))
         stack.enter_context(patch("kiro_crew.metrics.provider._recorder", recorder))
         stack.enter_context(patch("kiro_crew.metrics.provider._built_consent", consent))
+        stack.enter_context(patch.object(fu, "_personal_ids_decided", True))
         with provider._lock:
             app_consent.note_built(consent, True, True)
         yield
@@ -1315,32 +1316,6 @@ def test_the_queue_cap_reaches_files_listed_past_the_scan_window(
     assert sorted(int(n.split("-")[0]) for n in _inbox(tmp_path)) == left
 
 
-def test_a_name_check_that_raises_leaves_the_epoch_stale(monkeypatch):
-    monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: {"a": "1.0.0"})
-    app_consent.note_built(True, True, True)
-    app_consent.refresh()
-    assert app_consent._stale is False
-
-    def broken(*_a, **_k):
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr(app_consent, "note_app_names", broken)
-    fu.refresh_public_app_ids()
-    assert app_consent._stale is True
-
-
-def test_an_epoch_issued_while_moved_names_publish_is_replaced(monkeypatch):
-    app_consent.note_built(True, True, True)
-    app_consent.refresh()  # as a pass between the name check and the publish would
-    with app_consent.publishing(True):
-        pass
-    assert app_consent._stale is True and app_consent.current() is None
-    app_consent.refresh()
-    with app_consent.publishing(False):
-        pass
-    assert app_consent._stale is False
-
-
 def test_a_failed_personal_id_read_keeps_the_apps_files(tmp_path, spec, rec, monkeypatch, caplog):
     """A restart with lines queued for a personal app, then a personal scan that fails:
     the app's identity is unknown, not private, so its files wait for a scan that reads."""
@@ -1391,20 +1366,56 @@ def test_a_failed_personal_id_read_keeps_the_apps_files(tmp_path, spec, rec, mon
     assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
 
 
-def test_an_unread_install_record_moves_no_name_and_keeps_its_files(tmp_path, spec, rec):
-    """One app's record did not read this scan: no name moved, so the epoch stays and the
-    app's own files wait until a scan reads it."""
-    app_consent.note_built(True, True, True)
-    assert (
-        app_consent.note_app_names({"experiment-loop": "experiment-loop", "b": "b"}, None) is False
-    )
+def _scan(monkeypatch, ids: dict) -> None:
+    """The install records name *ids* now (app -> version), as ``refresh_public_app_ids`` reads."""
+    monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: dict(ids))
+    fu.refresh_public_app_ids()
+
+
+def test_an_uninstall_drops_only_that_apps_queued_rows(tmp_path, spec, rec, monkeypatch):
+    """Two apps queue rows; one is uninstalled before the next pass: the other's still count."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    _scan(monkeypatch, {"app-a": "1.0.0", "app-b": "1.0.0"})
+    ae.drain_app("app-a", a, spec)
+    ae.drain_app("app-b", b, spec)
+    _publish(a, _line("el.run_started"))
+    _publish(b, _line("el.run_started"))
+    _scan(monkeypatch, {"app-a": "1.0.0"})  # app-b uninstalled (its data kept)
+    assert ae.drain_app("app-a", a, spec) == 1
+    assert ae.drain_app("app-b", b, spec) == 0
+    assert _inbox(a) == [] and _inbox(b) == []
+
+
+def test_a_name_moved_and_back_voids_only_that_apps_lines(tmp_path, spec, rec, monkeypatch):
+    """Lines a careless app wrote under its old token, while it was private, never count once
+    it is public again; another app's lines are untouched."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    _scan(monkeypatch, {"app-a": "1.0.0", "app-b": "1.0.0"})
+    ae.drain_app("app-a", a, spec)
+    ae.drain_app("app-b", b, spec)
+    old_token = _told(a)["epoch"]
+    _publish(b, _line("el.run_started"))
+    _scan(monkeypatch, {"app-b": "1.0.0"})  # app-a to dev mode: private
+    _scan(monkeypatch, {"app-a": "1.0.0", "app-b": "1.0.0"})  # and back
+    _publish(a, _line("el.run_started"), epoch=old_token)  # written while private
+    assert ae.drain_app("app-a", a, spec) == 0
+    assert _told(a)["epoch"] != old_token
+    assert ae.drain_app("app-b", b, spec) == 1
+
+
+def test_an_apps_name_moves_are_kept_across_a_restart(tmp_path, spec, rec, monkeypatch):
+    _scan(monkeypatch, {"app-a": "1.0.0"})
     app_consent.refresh()
-    epoch = app_consent._epoch
-    unknown = frozenset({"experiment-loop"})
-    assert app_consent.note_app_names({"b": "b"}, None, unknown=unknown) is False
-    assert app_consent._epoch == epoch and app_consent._stale is False
-    # A later scan without the unread mark is a real removal.
-    assert app_consent.note_app_names({"b": "b"}, None) is True
+    _scan(monkeypatch, {})
+    _scan(monkeypatch, {"app-a": "1.0.0"})
+    assert app_consent.name_moves("app-a") == 2
+    app_consent.persist(owner=True)
+    app_consent.reset_for_testing()  # a restart: the epoch file stays
+    assert app_consent._load() and app_consent.name_moves("app-a") == 2
 
 
 def test_a_drain_waits_for_an_app_whose_record_did_not_read(tmp_path, spec, rec, monkeypatch):
@@ -1419,12 +1430,6 @@ def test_a_drain_waits_for_an_app_whose_record_did_not_read(tmp_path, spec, rec,
     monkeypatch.setattr(fu, "_public_app_ids", {"experiment-loop": "0.47.0"})
     monkeypatch.setattr(fu, "_unread_app_ids", frozenset())
     assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
-
-
-def test_an_unreadable_epoch_file_counts_as_a_name_move(monkeypatch):
-    monkeypatch.setattr(app_consent, "_load", lambda: False)
-    assert app_consent.note_app_names({"experiment-loop": "experiment-loop"}, None) is True
-    assert app_consent._stale is True and app_consent._names is None
 
 
 @pytest.mark.usefixtures("public")
@@ -1623,56 +1628,6 @@ def test_a_personal_apps_lines_wait_until_its_id_is_read(tmp_path, spec, rec, mo
     monkeypatch.setattr(fu, "_personal_app_ids", dict(named))
     assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
     assert _inbox(tmp_path) == []
-
-
-def _spy_name_moves(monkeypatch) -> list[bool]:
-    """What each ``note_app_names`` call answered, in order."""
-    moved: list[bool] = []
-    note = app_consent.note_app_names
-
-    def spy(*args, **kwargs):
-        moved.append(note(*args, **kwargs))
-        return moved[-1]
-
-    monkeypatch.setattr(app_consent, "note_app_names", spy)
-    return moved
-
-
-def test_an_app_whose_name_moves_makes_the_epoch_stale(monkeypatch):
-    ids = {"experiment-loop": "0.47.0", "other-app": "1.0.0"}
-    monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: dict(ids))
-    monkeypatch.setattr(fu, "_public_app_ids", {})
-    moved = _spy_name_moves(monkeypatch)
-    fu.refresh_public_app_ids()  # the first read names apps; nothing moved
-    app_consent.note_built(True, True, True)
-    app_consent.refresh()  # a pass: the new epoch is issued and written, names and all
-    assert app_consent._stale is False
-    ids["new-app"] = "1.0.0"
-    fu.refresh_public_app_ids()  # a newly named app moves nothing queued
-    assert moved == [False, False] and app_consent._stale is False
-    del ids["experiment-loop"]  # turned to dev mode: private now
-    fu.refresh_public_app_ids()
-    assert moved[-1] is True and app_consent._stale is True
-
-
-def test_a_name_that_moved_while_no_gateway_ran_makes_the_epoch_stale(monkeypatch):
-    ids = {"experiment-loop": "0.47.0", "other-app": "1.0.0"}
-    monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: dict(ids))
-    monkeypatch.setattr(fu, "_public_app_ids", {})
-    moved = _spy_name_moves(monkeypatch)
-    fu.refresh_public_app_ids()
-    app_consent.note_built(True, True, True)
-    app_consent.refresh()
-    assert app_consent._stale is False
-    app_consent.reset_for_testing()  # a restart: the names live on in the epoch file only
-    fu._public_app_ids = {}
-    fu.refresh_public_app_ids()  # the same names: nothing moved
-    del ids["experiment-loop"]
-    app_consent.reset_for_testing()  # turned to dev mode while no gateway ran
-    fu._public_app_ids = {}
-    fu.refresh_public_app_ids()
-    assert moved == [False, False, True]
-    assert app_consent._stale is True
 
 
 @pytest.mark.usefixtures("public")

@@ -326,6 +326,10 @@ _personal_ids_wanted = False
 #: Whether this process has ever labelled personal apps with ``personal.<id>``.
 _personal_ids_ever_wanted = False
 
+#: Whether a recorder build has said yet whether personal apps are named: until then a
+#: personal app's name is unknown, not ``private``.
+_personal_ids_decided = False
+
 #: Whether :data:`_personal_app_ids` was read from the install records since personal ids
 #: were last turned on; until then a personal app reads ``private`` though it is not.
 _personal_app_ids_filled = False
@@ -351,7 +355,8 @@ def set_personal_ids_wanted(wanted: bool) -> threading.Thread | None:
     starts.
     """
     global _personal_ids_wanted, _personal_ids_ever_wanted, _personal_app_ids
-    global _personal_app_ids_filled
+    global _personal_app_ids_filled, _personal_ids_decided
+    _personal_ids_decided = True
     was_wanted = _personal_ids_wanted
     if wanted and not was_wanted:
         _personal_app_ids_filled = False  # before the flag: a refresh that sees it fills
@@ -376,11 +381,12 @@ def personal_ids_wanted() -> bool:
 
 
 def personal_app_ids_known() -> bool:
-    """Whether :func:`app_public_id` names each personal app as it will: personal ids are
-    off, or a read of the install records succeeded since they were turned on. A failed
+    """Whether :func:`app_public_id` names each personal app as it will: a recorder build
+    said whether they are named, and they are off, or a read of the install records
+    succeeded since they were turned on. A failed
     read leaves it unknown, so an app with no name yet keeps its files (the inbox cap
     bounds them) instead of losing them as private."""
-    return not _personal_ids_wanted or _personal_app_ids_filled
+    return _personal_ids_decided and (not _personal_ids_wanted or _personal_app_ids_filled)
 
 
 def app_identity_known(app: str) -> bool:
@@ -394,18 +400,21 @@ def personal_ids_ever_wanted() -> bool:
     return _personal_ids_ever_wanted
 
 
-def _read_personal_app_ids(public: dict[str, str]) -> dict[str, str] | None:
-    """The personal app ids from the install records; ``None`` while they are not wanted
-    or when the read fails (unknown, never an empty map). Call under the refresh lock,
-    off the loop."""
+def _read_personal_app_ids(
+    public: dict[str, str],
+) -> tuple[dict[str, str] | None, frozenset[str]]:
+    """The personal app ids from the install records (``None`` while they are not wanted or
+    when the read fails: unknown, never an empty map) and the apps whose record did not read
+    (unknown too; their stored ids are kept). Call under the refresh lock, off the loop."""
     global _personal_read_warned
     if not _personal_ids_wanted:
         _personal_read_warned = False  # a later streak after turning them on warns again
-        return None
+        return None, frozenset()
     try:
         from kiro_crew.metrics import personal_app_ids
 
-        ids = personal_app_ids.ids_for(personal_app_ids.personal_installs(public))
+        installs = personal_app_ids.personal_installs(public)
+        ids = personal_app_ids.ids_for(installs)
     except Exception:
         if not _personal_read_warned:
             _personal_read_warned = True
@@ -414,9 +423,9 @@ def _read_personal_app_ids(public: dict[str, str]) -> dict[str, str] | None:
                 "of apps with no public name wait until they can",
                 exc_info=True,
             )
-        return None
+        return None, frozenset()
     _personal_read_warned = False
-    return ids
+    return ids, frozenset(getattr(installs, "unread", frozenset()))
 
 
 def refresh_public_app_ids() -> dict[str, str] | None:
@@ -445,27 +454,25 @@ def refresh_public_app_ids() -> dict[str, str] | None:
     unread = frozenset(getattr(ids, "unread", frozenset()))
 
     with _personal_app_ids_refresh_lock:
-        personal = _read_personal_app_ids(ids)
-        # The app-event epoch learns the new names before anything labels with them, so a
-        # line queued under one name is never counted under another (app_consent).
-        try:
-            moved = app_consent.note_app_names(
-                {app: app_public_id(app, ids) for app in ids}, personal, unknown=unread
-            )
-        except Exception:
-            logger.debug("app names not noted for the app-event epoch", exc_info=True)
-            moved = True  # whether a name moved is unknown: the epoch goes
-        with app_consent.publishing(moved):
+        personal, personal_unread = _read_personal_app_ids(ids)
+        # Published under the app-event epoch lock, so a drain's hold sees one name per app
+        # (each app's lines are bound to its name: app_events._app_epoch).
+        with app_consent.publishing() as named:
             _public_app_ids = ids
-            _unread_app_ids = unread
+            _unread_app_ids = unread | personal_unread
             if personal is not None:
                 _personal_app_ids = personal
                 _personal_app_ids_filled = True
             elif not _personal_ids_wanted and _personal_app_ids:
                 _personal_app_ids = {}
             # A failed read keeps the last ids, read or not: an unread app stays unknown.
-    if moved:
-        # The stale mark reaches the file now; the names alone ride the next pass's write.
+            # Each app's known name, so a move (to or from private too) voids only that
+            # app's queued lines; an app whose identity is unknown just now has not moved.
+            changed = named(
+                set(_public_app_ids) | set(_personal_app_ids),
+                lambda app: app_public_id(app) if app_identity_known(app) else None,
+            )
+    if changed:
         app_consent.persist()  # never raises; writes only in the process that drains
     return ids
 

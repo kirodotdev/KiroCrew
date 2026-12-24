@@ -38,7 +38,7 @@ import logging
 import secrets
 import threading
 import time
-from typing import Any, Iterator, Optional
+from typing import Callable, Iterable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -73,9 +73,13 @@ _owner = False
 #: applied while it was current.
 _config_at: Optional[int] = None  # process-cache-ok: reset per test (conftest)
 #: What :data:`EPOCH_FILE` last received from this process.
-#: The exported names the epoch was issued under (:func:`note_app_names`), as digests.
-_names: Optional[dict[str, Any]] = None  # process-cache-ok: reset per test (conftest)
-_Written = tuple[Optional[str], Optional[Snapshot], bool, Optional[int], str]
+#: How often each app's exported name moved under the current epoch (``app_events``
+#: binds an app's lines to its name and this count): only a moved app's queued lines stop
+#: counting. Kept in :data:`EPOCH_FILE` beside the epoch, emptied with each new one.
+_moves: dict[str, int] = {}  # process-cache-ok: reset per test (conftest)
+#: Each app's last known exported name, as a digest, so a move is seen across a restart.
+_named: dict[str, str] = {}  # process-cache-ok: reset per test (conftest)
+_Written = tuple[Optional[str], Optional[Snapshot], bool, Optional[int], tuple]
 _written: Optional[_Written] = None  # process-cache-ok: reset per test (conftest)
 #: Moves at every install and detach, so a pass can tell its recorder is still the live one.
 _generation = 0
@@ -168,90 +172,64 @@ def note_config_write(change: object = None) -> None:
         _stale = True
 
 
-def _digests(names: dict[str, str]) -> dict[str, str]:
+def _digest(name: str) -> str:
     # A personal id is not written out as itself: only whether it moved matters.
-    return {app: hashlib.sha256(name.encode()).hexdigest()[:16] for app, name in names.items()}
-
-
-def note_app_names(
-    public: dict[str, str],
-    personal: Optional[dict[str, str]],
-    *,
-    unknown: frozenset[str] = frozenset(),
-) -> bool:
-    """The exported names the app labels will carry from now on: *public* (each app with a
-    public id) and *personal* (each personal app's id, ``None`` while personal ids are not
-    named). Call before the new names are published, off the loop; then :func:`persist`.
-
-    When an app the last names had named is gone from them or named otherwise (dev mode,
-    an uninstall, another registry), the epoch is stale, so a line queued under one name is
-    never counted under another. The names are kept in :data:`EPOCH_FILE`, so a name that
-    moved while no gateway ran is seen too. Personal ids are compared only while they are
-    named on both sides (whether they are named is in the snapshot). An app in *unknown*
-    (its install record did not read this scan) is not a move: its last name is kept until
-    a scan reads it. Whether it moved.
-
-    shortcut: every app's queued lines go with a move, not only that app's, and a name that
-    moved and moved back while no gateway ran is not seen; key the epoch per app, and vouch
-    for the install records' times as for the config's, if either matters."""
-    global _stale, _names
-    if not _load():
-        # The epoch is unknown, so whether a name moved cannot be told: the epoch read
-        # later is not trusted (``_load`` keeps the mark), and these names are not kept.
-        with _lock:
-            _stale = True
-        return True
-    pub, per = _digests(public), None if personal is None else _digests(personal)
-    with _lock:
-        old = _names
-        moved = False
-        if old is not None:
-            # An unread app keeps the name it had: an incomplete scan is not a removal.
-            pub = {**{a: d for a, d in old["public"].items() if a in unknown}, **pub}
-            moved = any(pub.get(app) != d for app, d in old["public"].items())
-            if per is not None and old["personal"] is not None:
-                moved = moved or any(per.get(app) != d for app, d in old["personal"].items())
-        if moved:
-            _stale = True
-        _names = {
-            "public": pub,
-            "personal": per if per is not None else (old or {}).get("personal"),
-        }
-    return moved
+    return hashlib.sha256(name.encode()).hexdigest()[:16]
 
 
 @contextlib.contextmanager
-def publishing(moved: bool) -> Iterator[None]:
-    """Hold the epoch lock while new app names are published (after :func:`note_app_names`
-    said whether they *moved*): no pass issues an epoch or counts a row meanwhile, and a
-    move leaves the epoch stale once the names are out, so an epoch a pass issued under the
-    old names in between is replaced too."""
+def publishing() -> Iterator[Callable[[Iterable[str], Callable[[str], Optional[str]]], bool]]:
+    """Hold the epoch lock while new app names are published: no pass counts a row
+    meanwhile, so a hold sees one name and one move count per app throughout. Yields
+    ``named(apps, label_of)``, to call once the new names are out: each of *apps* (and each
+    app named before) whose exported name ``label_of`` gives (``None``: unknown just now)
+    differs from its last known one counts one more move, so only its queued lines stop
+    counting. It answers whether anything changed; then :func:`persist`."""
+
+    def named(apps: Iterable[str], label_of: Callable[[str], Optional[str]]) -> bool:
+        changed = False
+        for app in set(apps) | set(_named):
+            label = label_of(app)
+            if label is None:
+                continue  # unknown, not moved: its last name stays
+            digest = _digest(label)
+            if _named.get(app) == digest:
+                continue
+            if app in _named:
+                _moves[app] = _moves.get(app, 0) + 1
+            _named[app] = digest
+            changed = True
+        return changed
+
     global _stale
+    if not _load():
+        # The last names are unknown, so a move cannot be told: the epoch read later is not
+        # trusted (``_load`` keeps the mark).
+        with _lock:
+            _stale = True
     with _lock:
-        try:
-            yield
-        finally:
-            if moved:
-                _stale = True
+        yield named
 
 
-def _names_key(names: Optional[dict[str, Any]]) -> str:
-    """*names* as one comparable string (what :data:`_written` holds); empty for none."""
-    return "" if names is None else json.dumps(names, sort_keys=True)
+def name_moves(app: str) -> int:
+    """How often *app*'s exported name moved under the current epoch."""
+    with _lock:
+        return _moves.get(app, 0)
 
 
-def _names_from(value: object) -> Optional[dict[str, Any]]:
-    def table(t: object) -> bool:
-        return isinstance(t, dict) and all(
-            isinstance(k, str) and isinstance(v, str) for k, v in t.items()
-        )
+def name_moves_held(app: str) -> int:
+    """:func:`name_moves` for a caller inside :func:`held` (the lock is already taken)."""
+    return _moves.get(app, 0)
 
-    if not isinstance(value, dict) or not table(value.get("public")):
-        return None
-    personal = value.get("personal")
-    if personal is not None and not table(personal):
-        return None
-    return {"public": value["public"], "personal": personal}
+
+def _moves_key() -> tuple:
+    return (tuple(sorted(_moves.items())), tuple(sorted(_named.items())))
+
+
+def _table(value: object, kind: type) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    return {k: v for k, v in value.items() if isinstance(k, str) and type(v) is kind}
 
 
 def _path():
@@ -263,7 +241,7 @@ def _path():
 def _load() -> bool:
     """Read :data:`EPOCH_FILE` once; whether the epoch is known now. A missing or torn file
     starts a new epoch; one that cannot be read just now leaves it unknown (try again)."""
-    global _epoch, _snapshot, _stale, _written, _config_at, _names
+    global _epoch, _snapshot, _stale, _written, _config_at
     with _lock:
         if _epoch is not None:
             return True
@@ -297,13 +275,18 @@ def _load() -> bool:
             if valid:
                 assert isinstance(epoch, str) and isinstance(snap, list)
                 _epoch, _snapshot, _config_at = epoch, (snap[0], snap[1], snap[2]), config_at
-                _names = _names_from(data.get("names"))
-                _written = (_epoch, _snapshot, was_stale is True, config_at, _names_key(_names))
+                _moves.clear()
+                _moves.update((k, v) for k, v in _table(data.get("moves"), int).items() if v > 0)
+                _named.clear()
+                _named.update(_table(data.get("named"), str))
+                _written = (_epoch, _snapshot, was_stale is True, config_at, _moves_key())
                 _stale = _stale or was_stale is not False or edited_since
                 if _live is not None and _live != _snapshot:
                     _stale = True
             else:
                 _epoch, _snapshot, _stale = _new_epoch(), None, True
+                _moves.clear()
+                _named.clear()
     return True
 
 
@@ -331,10 +314,10 @@ def _write() -> bool:
 
     with _write_lock:  # the state is read inside it, so the last write is the newest state
         with _lock:
-            want = (_epoch, _snapshot, _stale or not _vouched, _config_at, _names_key(_names))
+            want = (_epoch, _snapshot, _stale or not _vouched, _config_at, _moves_key())
         if want == _written:
             return True
-        epoch, snapshot, stale, config_at, names = want
+        epoch, snapshot, stale, config_at, moves = want
         try:
             atomic_write(
                 _path(),
@@ -345,7 +328,8 @@ def _write() -> bool:
                         "snapshot": snapshot,
                         "stale": stale,
                         "config_at": config_at,
-                        "names": json.loads(names) if names else None,
+                        "moves": dict(moves[0]),
+                        "named": dict(moves[1]),
                     }
                 ),
                 fsync=True,
@@ -401,6 +385,9 @@ def refresh() -> None:
         with _lock:
             if _stale and _live is not None:
                 _epoch, _snapshot, _stale = _new_epoch(), _live, False
+                _moves.clear()  # every line of the old epoch is void: no move to remember
+                for app in [a for a, d in _named.items() if d == _digest("private")]:
+                    del _named[app]  # a private app's last name guards no line of the new epoch
             if not _stale and _live is not None and _live == _snapshot:
                 _vouched = True
                 if settled:
@@ -471,8 +458,10 @@ def held(epoch: str, generation: int) -> Iterator[bool]:
 def reset_for_testing() -> None:
     """Forget the epoch, as a fresh process would; the file stays. Test isolation only."""
     global _epoch, _snapshot, _live, _last, _stale, _written, _generation, _warned, _vouched
-    global _config_at, _owner, _names
+    global _config_at, _owner
     with _lock:
-        _epoch = _snapshot = _live = _last = _written = _config_at = _names = None
+        _epoch = _snapshot = _live = _last = _written = _config_at = None
         _stale = _warned = _vouched = _owner = False
         _generation = 0
+        _moves.clear()
+        _named.clear()
