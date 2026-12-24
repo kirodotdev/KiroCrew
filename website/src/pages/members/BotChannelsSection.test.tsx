@@ -422,6 +422,12 @@ describe('BotChannelsSection', () => {
       trust: i18nT('components.approvalModePicker.trust_label'),
     }))
     expect(trustHint.textContent).toContain('On Trust')
+    expect(trustHint.textContent).toContain('every person and bot')
+    // The one difference in treatment under *: a bot not listed by ID is bounded.
+    expect(screen.getByText(i18nT('pages.membersPage.bot_channels_senders_bot_limit_hint')).id)
+      .toBe('bot-channel-senders-bot-limit-hint')
+    expect(screen.getByTestId('bot-channel-allow_senders').getAttribute('aria-describedby'))
+      .toContain('bot-channel-senders-bot-limit-hint')
     fireEvent.change(screen.getByTestId('bot-channel-allow_senders'), { target: { value: 'W0177LYHHB9, *' } })
     fireEvent.click(screen.getByTestId('bot-channel-save'))
     await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalled())

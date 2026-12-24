@@ -38,7 +38,7 @@ import { useSecondClock } from '../../hooks/useSecondClock'
 import {
   isTerminal, isRemoving, isRegistered, needsSignin, connectWaiting, isSsoLaunch, cancelCopy, signinSkipped, type SizeTier,
   tierLabel, tierWhy, gatewayIsDown, failureSentence, type SigninNotice, HOURS_PER_MONTH, SIZE_FLAG,
-  launchCardClosable,
+  launchCardClosable, hostIsGoing,
 } from './remoteCrewPanelModel'
 
 /** One selectable size card. Shared by the arm64 ladder and the x86 lane so the
@@ -574,8 +574,9 @@ export function SettingUpRow({
   const stepsId = useId()
   // The launch is waiting on the reader, not on the machine. The code box sits
   // outside the disclosure: a reader who comes back to My Crews must see the
-  // code without first guessing that a "Setting up" pill hides it.
-  const waitingOnYou = job.status === 'awaiting_signin'
+  // code without first guessing that a "Setting up" pill hides it. A host that is
+  // going has nothing to approve a code for; its row stays until the job ends.
+  const waitingOnYou = job.status === 'awaiting_signin' && !hostIsGoing(job)
   // Kept while its instance is deleted, then for a while after (`cancelledRowShown`).
   const cancelled = job.status === 'cancelled'
   return (

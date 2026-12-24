@@ -42,6 +42,8 @@ What this RFC does not add or change:
 
 The repository owner decided these points. This RFC designs within them.
 
+Decided by the owner on 2026-12-22, not signed off on this page yet: Ask {{productName}} is not finished, so it is a feature preview (`ask_kiro_crew`), off by default, that the person turns on in Settings, Developer, Feature Previews. While it is off, no way in shows, no new run starts, and the `kirocrew://ask` link opens that switch. No build ships the Ask app (above), so with the preview on the ways in are the shortcut and the menu bar item. Every other section describes the design with the preview on.
+
 | # | Decision |
 |---|---|
 | D1 | The desktop agent is a separate Mac application that the person clicks to open. |
@@ -177,7 +179,7 @@ The Ask app is nested in the desktop app's `Contents/Applications`. Its bundle i
 
 - The Ask app hands off to the desktop app through a payload-free link, and its Quit opens a second one. A link carries nothing, and the shell hands it to the desktop agent's owner, never to the dashboard.
 - The shell compares the string it was handed with each link and never parses it as a URL, so every other spelling and every other path is refused. There is no regex.
-- The summon link shows the panel, as the tray's Ask item does. It never starts listening, never sends, never stops and never changes a setting. When the desktop agent cannot be used, it opens Settings, Computer Use instead.
+- The summon link shows the panel, as the tray's Ask item does. It never starts listening, never sends, never stops and never changes a setting. When the desktop agent cannot be used, it opens Settings, Computer Use instead, or the preview's switch while the preview is off.
 - The quit link ends the panel's listening, as a screen lock does. A run goes on.
 - The Ask app opens a link at its own containing bundle, found by path alone. It never resolves the app by scheme or bundle id, because stable and nightly share both, and it never sends an Apple Event, because that would raise an Automation prompt. It reads no file outside its own bundle, so it raises no folder prompt.
 
@@ -604,7 +606,7 @@ The parts not built yet (C, D.2 to D.4, and E) add and change these modules. The
 | Website | none | the panel's step feed (C.5), the Decisions card (E.2) |
 
 - **Routes:** the parts not built add none. The built parts' routes are owner only, sit on the existing listener, and refuse app tokens and the shim credential; [`route-access.md`, "Picking an action name"](../system-specs/modules/route-access.md#picking-an-action-name) labels them.
-- **Settings:** none added beyond the strict `desktop_text` consent scope of E.1, which the Decisions card's switch records. No config key, no keystone leaf and no electron-store key.
+- **Settings:** none added beyond the feature preview's switch and the strict `desktop_text` consent scope of E.1, which the Decisions card's switch records. No other config key, no keystone leaf and no electron-store key.
 - **Line caps:** `agent.py` is untouched, because no MCP server is added. A phase that grows a file toward the line cap splits it first.
 
 ### G. Amendments to the desktop RFC

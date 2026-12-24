@@ -9,6 +9,7 @@ import { browserVerbLine, knownBrowserVerbs, type BrowserVerb } from '../compone
 import { hostDataLine, isExportEntry, knownHostData, type HostDataEntry } from '../components/appstore/hostData'
 import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { PREVIEW_APP_BROWSER_SDK } from '../utils/previewFlags'
+import { appHostCost } from '../utils/appHostCost'
 import { chatLaunchLine, chatLaunchScopeLine, knownChatLaunch } from '../components/appstore/chatLaunch'
 import { recipeLine } from '../components/appstore/browserRecipes'
 import { BrowserRecipeList, type BrowserRecipeItem } from '../components/appstore/BrowserRecipeList'
@@ -179,6 +180,11 @@ export function SlackStaged() {
 /** The reconsent line for a held-back `permissions.pods`. */
 export function PodsStaged() {
   return <div className="text-[13px]" data-testid="pods-staged">{i18nT('pages.appDetailPage.grants_reconsent_pods')}</div>
+}
+
+/** The reconsent line for a held-back `permissions.hosts`. */
+export function HostsStaged() {
+  return <div className="text-[13px]" data-testid="hosts-staged">{i18nT('pages.appDetailPage.grants_reconsent_hosts', appHostCost())}</div>
 }
 
 /** The reconsent line for a held-back `permissions.pullRequests`. */
