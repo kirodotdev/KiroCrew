@@ -67,7 +67,7 @@ describe('a held-back permissions.pods on the app page', () => {
     expect(staged.hasStagedGrants).toBe(true)
     expect(staged.firstKiroApproval).toBe(false)
     render(<PodsStaged />)
-    expect(screen.getByTestId('pods-staged').textContent).toBe('pages.appDetailPage.grants_reconsent_pods pages.appDetailPage.grants_reconsent_pods_lifecycle')
+    expect(screen.getByTestId('pods-staged').textContent).toBe(`pages.appDetailPage.grants_reconsent_pods pages.appDetailPage.grants_reconsent_pods_lifecycle ${K}.pods_lifecycle_files`)
   })
 
   it('holds nothing back once approved, or when the manifest does not declare it', () => {
@@ -92,14 +92,18 @@ describe('the pods permission texts name what it allows', () => {
     const line = m.pages.appDetailPage.grants_reconsent_pods_lifecycle
     expect(line).toContain('starting, restarting and deleting a pod for a checkout it names')
     expect(line).toContain('listing pods, and reading their status and logs')
+    expect(m.components.appstore.trustAppModal.pods_lifecycle_files)
+      .toBe('The pod runs the code in that checkout outside the sandbox, so that code can read and change your files.')
     expect(m.pages.appDetailPage.grant_label_pods).toBe('Pod reads, starts, restarts and deletes')
   })
 
-  it('shows the lifecycle sentence in the trust box and on the held-back line', () => {
+  it('shows the lifecycle sentence and what the code can reach in the trust box and on the held-back line', () => {
     const dialog = renderModal({ ...BASE, ...trustGrants({ pods: true }) })
     expect(within(dialog.getByTestId('trust-pods')).getByText(`${K}.pods_lifecycle_desc`)).toBeTruthy()
+    expect(within(dialog.getByTestId('trust-pods')).getByText(`${K}.pods_lifecycle_files`)).toBeTruthy()
     cleanup()
     render(<PodsStaged />)
     expect(screen.getByTestId('pods-staged').textContent).toContain('pages.appDetailPage.grants_reconsent_pods_lifecycle')
+    expect(screen.getByTestId('pods-staged').textContent).toContain(`${K}.pods_lifecycle_files`)
   })
 })

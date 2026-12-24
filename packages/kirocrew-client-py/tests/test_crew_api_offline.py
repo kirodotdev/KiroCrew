@@ -330,6 +330,24 @@ def test_a_refused_create_carries_the_error_the_spec_gives(status: int, code: st
     assert isinstance(error.body, models.Error)
 
 
+def test_a_chat_message_sends_the_text_and_the_key_and_reads_the_202() -> None:
+    seen: list[httpx.Request] = []
+    ids = {"id": "msg_" + "0" * 32, "chat": "chat_" + "0" * 32}
+    answer = {**ids, "object": "chat.message", "status": "queued", "response_id": None}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(202, json=answer)
+
+    crew = _crew(handler, token="tok-1")
+    message = api.create_chat_message(crew, "chat_1", {"text": "hello"}, idempotency_key="key-1")
+    assert (message.status, message.response_id) == ("queued", None)
+    [request] = seen
+    assert (request.method, request.url.path) == ("POST", "/v1/crew/chats/chat_1/messages")
+    assert request.headers["idempotency-key"] == "key-1"
+    assert json.loads(request.content) == {"text": "hello"}
+
+
 def test_a_file_upload_goes_out_as_multipart_with_its_name() -> None:
     seen: list[httpx.Request] = []
     stored = {
@@ -655,6 +673,16 @@ def test_stream_chat_ends_without_an_error_after_its_terminal_event() -> None:
     with _crew(lambda request: _sse(_ENDED)) as crew:
         types = [event.type for event in stream_chat(crew, "chat_1")]
     assert types == ["response.created", "response.output_text.delta", "response.completed"]
+
+
+def test_stream_chat_reads_crew_message_ids_as_a_list() -> None:
+    running = {**_run("in_progress"), "crew": {"message_ids": ["msg_a", "msg_b"]}}
+    body = _frame("response.created", 0, response=running)
+    body += _frame("response.completed", 1, response=_run("completed"))
+    with _crew(lambda request: _sse(body)) as crew:
+        created = next(iter(stream_chat(crew, "chat_1")))
+    assert created.type == "response.created" and created.response and created.response.crew
+    assert created.response.crew.message_ids == ["msg_a", "msg_b"]
 
 
 def test_astream_chat_raises_stream_closed_when_the_stream_ends_before_a_terminal_event() -> None:

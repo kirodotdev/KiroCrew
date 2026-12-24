@@ -53,7 +53,8 @@ WORK_SCHEMA = (
       accepted_at REAL NOT NULL,
       updated_at REAL NOT NULL,
       record_json TEXT NOT NULL,
-      payload_json TEXT
+      payload_json TEXT,
+      request_bytes INTEGER NOT NULL DEFAULT 0
     )
     """,
     "CREATE UNIQUE INDEX IF NOT EXISTS accepted_work_scope ON accepted_work(scope)",
@@ -68,6 +69,25 @@ WORK_SCHEMA = (
     )
     """,
 )
+
+#: Covers the per-person sum every admission reads (``store_work.storage_bytes``).
+_WORK_BYTES_INDEX = (
+    "CREATE INDEX IF NOT EXISTS accepted_work_bytes ON accepted_work(budget_key, request_bytes)"
+)
+
+
+def _ensure_request_bytes(conn: sqlite3.Connection) -> None:
+    """Add ``accepted_work.request_bytes`` to a table made before it, and its index.
+
+    Additive, so the version stays: an older build's INSERT names its columns and
+    leaves this one at its default.
+    """
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(accepted_work)")}
+    if "request_bytes" not in columns:
+        conn.execute(
+            "ALTER TABLE accepted_work ADD COLUMN request_bytes INTEGER NOT NULL DEFAULT 0"
+        )
+    conn.execute(_WORK_BYTES_INDEX)
 
 
 #: The one shape any build has written. The first real upgrade bumps this and
@@ -172,6 +192,7 @@ def apply_schema(conn: sqlite3.Connection) -> int:
     try:
         for statement in _SCHEMA:
             conn.execute(statement)
+        _ensure_request_bytes(conn)
         # Upgrade steps (``if current < N: ...``) land here, in order, once the
         # shape changes; ``current`` is what an old store reports.
         conn.execute(
