@@ -28,7 +28,8 @@ it fixes the parts an app must not choose:
   return is model output the app's own code reads, and the model can repeat a
   secret it read, so the whole reply runs through the credential redactor first
   (:func:`kiro_crew.apps.app_redaction.redacted_for_app`), whatever the owner's
-  redaction setting.
+  redaction setting. The error a failed turn raises is a clean copy, masked the same way
+  (:func:`kiro_crew.apps.app_redaction.masks_errors`).
 * **Admission.** Every turn is admitted as Crew automation
   (``OperationKind.BACKGROUND``); a refusal raises ``TurnRefused`` and the work
   never runs. A one-shot made ``on_behalf_of`` a request is charged to the person
@@ -108,7 +109,7 @@ if TYPE_CHECKING:
     from kiro_crew.apps.agent_turn_pool import AgentTurnPool
     from kiro_crew.apps.agent_turn_limits import TaskControls
 
-from kiro_crew.apps.app_redaction import redacted_for_app_off_loop
+from kiro_crew.apps.app_redaction import masks_errors, redacted_for_app_off_loop
 
 logger = logging.getLogger(__name__)
 
@@ -636,6 +637,7 @@ class AgentTurnSDK:
 
         return AgentTurnPool(self, max_concurrent)
 
+    @masks_errors
     async def run(
         self,
         key: str,
@@ -1030,6 +1032,7 @@ class AgentTurnSDK:
             # The next turn starts a new session, which is judged again then.
             _own_agent_by_session.pop(key, None)
 
+    @masks_errors
     async def run_oneshot(
         self, prompt: str, *, label: str = "oneshot", on_behalf_of: Any = None
     ) -> str:

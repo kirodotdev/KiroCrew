@@ -6975,10 +6975,13 @@ uses is Pillow, for the JPEG).
   falls back to one that moves the pointer or focus.
 - **Keys** (`x11_input.send_chord`, `type_chars`). Every key and typed character
   is looked up in the server's own keyboard map, levels 1 and 2 of the active
-  group, and the map is never changed. A named key is the keysym of its name
-  (`x11_input.KEYSYMS`), so `slash` on a German layout is Shift+7. A shifted glyph
-  (one of `keymap.SHIFTED_CHARS`, or an uppercase letter) is pressed as the live
-  layout types it: `parse_spec` folds `@` into Shift and the US `2`, which types
+  group, and the map is never changed. Layouts list Cyrillic, Greek, Czech and
+  other letters, and signs such as the bullet, by legacy keysyms (`Cyrillic_ef`),
+  so the lookup reads each as the Unicode keysym of its character
+  (`x11_input._LEGACY_KEYSYMS`) and finds it under either number. A named key is
+  the keysym of its name (`x11_input.KEYSYMS`), so `slash` on a German
+  layout is Shift+7. A shifted glyph (one of `keymap.SHIFTED_CHARS`, or an
+  uppercase letter) is pressed as the live layout types it: `parse_spec` folds `@` into Shift and the US `2`, which types
   `"` on a UK layout, and `I` into Shift and `i`, which types a dotted capital on
   a Turkish one, so `press_key` passes the glyph its key token names
   (`keymap.shifted_glyph`), the lookup reads the glyph's own keysym, and Shift is
@@ -8868,7 +8871,7 @@ read before, since what cannot be read may hold the owner's `false`
 when the file is repaired. Settings draws the same answer from its next read of the config.
 Neither moves the stored switch, so nothing that follows the previews in the config runs
 (`dashboard/server_runtime/config_watch.py` stops the turns of installed Apps on such a change), and the
-desktop app hears it at its own next read. `_gate` checks it: while it is off, summon, ask and addressed answer 409 `desktop_agent_off`, so
+desktop app hears it at its own next read. `_gate` checks it, and the ask once more right before its run starts: while it is off, summon, ask and addressed answer 409 `desktop_agent_off`, so
 no run starts, and the desktop chat has no session tools
 ([Sessions and places in Kiro Crew](#sessions-and-places-in-kiro-crew)). The other routes still answer, so a run that was going when the switch
 went off keeps Pause, Resume and Stop until it ends. The `State` carries the switch as
@@ -10746,7 +10749,7 @@ which the panel shows and speaks as any other.
 for a session whose slot is a desktop agent chat: origin `desktop_agent` and no app
 (`dashboard/desktop_agent_sessions.py` `desktop_chat_of`, `with_desktop_tools`). Any
 other value gives nothing (`ToolPolicy.desktop_tools`), and one in an agent's own file is dropped.
-While the Ask Kiro Crew feature preview is off the chat is answered as a plain one, with no such entry, and a
+While the Ask Kiro Crew feature preview is off, or when it runs as a crew member, whom the three refuse, the chat is answered as a plain one, with no such entry, and a
 chat that listed the tools before gets 409 `desktop_agent_off` from each route. `within_policy` adds the three
 from the server's own catalog, as the agent's own spec narrows them (`ToolPolicy.gives_desktop_tool`): an exclude
 withholds one, and so does an include list that does not name it, an empty one included.
@@ -10788,7 +10791,7 @@ not applied yet, `_pending_memory_mode`), one bound to a crew member's private s
 `former_owner` on the row, or a store `_store_is_member_owned` names, or one the config has no record of) and the desktop
 agent's own chats. A row whose key another session took while the rows were read is left out
 (`incarnation`), and so is a session that this same rule leaves out, or that shows another conversation, when the answer
-or the open is made (`still_roster`; both ask `_listed`, and the counts are that last read's). Each such read asks every session's transcript on disk too (`open_files`: which file it is, its mode, its memory store and its app): one that another gateway on the same data home made private or bound to a member's store, or that cannot be read, is left out and counted as private, and an app's that a resume opened under a plain tab is counted with the app sessions. A config that cannot be read, so a member's store cannot be told
+or the open is made (`still_roster`; both ask `_listed`, and the counts are that last read's). Each such read asks every session's transcript on disk too (`open_files`: which file it is, its mode, its memory store and its app): one that another gateway on the same data home made private or bound to a member's store is left out and counted as private, one that cannot be read is left out and counted as such ("1 session could not be read."), and an app's that a resume opened under a plain tab is counted with the app sessions. While the gateway still opens its saved tabs and channels (`slot_list_rebuilding`), the report and the find say that some sessions may be missing (`STILL_OPENING`). A config that cannot be read, so a member's store cannot be told
 apart, refuses the whole read with 503 `roster_unavailable`, never a partial list. Each
 row has no slot key (a session is named by whoever makes it, and the stored key can hold a credential in a spelling no redaction knows). It has `target` (what an open names), title, `untitled`, state, last activity, folder, tags and summary. Each is what the person
 sees: a tag is its name from the tag vocabulary, never the id the row carries, and a tag
@@ -10885,7 +10888,7 @@ The first search of a large history with no index yet can take longer than the t
 an answer waits 15 s for its reads, the summaries and then the chats (`CONTENT_WAIT_S`): a summary not read by then is counted as unread, and past it the answer gives the field matches
 and a `hint` to find again in a minute, while the one search goes on.
 
-**Closed chats.** The find reads open sessions only, and a miss repeats the person's words (`No open session matches "login page".`). When nothing matches, or no title
+**Closed chats.** The find reads open sessions only, and a miss repeats the person's words (`No open session matches "login page".`, with `in what was read` while something is `Not read`, the sessions that could not be read (their number only) and the chats an ask of one character leaves out included). When nothing matches, or no title
 has the ask, the answer carries a `hint` (`OLDER_CHATS_HINT`) that sends the agent to
 `search_chat_history` before it says there is no such chat. The
 request entry and the skill say the same.

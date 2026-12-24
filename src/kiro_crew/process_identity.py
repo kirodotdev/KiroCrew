@@ -392,7 +392,8 @@ async def record_live_children_after_turn(source: Any) -> None:
     one bounded, swallowing call to ``refresh_process_tree``: a turn never
     fails or hangs on this walk. A cancellation propagates (as it does on the
     teardown path); a caller running this from a ``finally`` beside a resource
-    release must run that release FIRST, both because this is bounded at
+    release must run that release FIRST (or hold the cancel until it ran, as the
+    dashboard turn's ``_close_event_stream`` does), both because this is bounded at
     :data:`TREE_REFRESH_TIMEOUT` seconds and because a cancel here would
     otherwise skip a release sequenced after it.
 

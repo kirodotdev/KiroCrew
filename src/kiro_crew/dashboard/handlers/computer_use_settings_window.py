@@ -44,7 +44,7 @@ async def api_desktop_agent_settings_window(request: web.Request) -> web.Respons
     """
     agent, refused = await _gate(request, OP_SETTINGS_WINDOW)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
+        return refused if refused is not None else _error("not_found", 404)
     from kiro_crew.computer_use.dispatch_pool import run_dispatch
 
     # The gateway stopping before the read ran is no read either.

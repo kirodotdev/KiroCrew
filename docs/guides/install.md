@@ -974,6 +974,12 @@ If that step fails, the install still succeeds and prints the command to run by
 hand, `sudo loginctl enable-linger <uid>`. `kirocrew service uninstall` leaves
 linger as it is.
 
+When a gateway you started yourself (`kirocrew gateway` in another shell) already
+serves the same data home, `kirocrew service install` refuses before anything is
+written and says to stop that gateway first (Ctrl+C where it runs, or
+`kirocrew stop --port <port>`). On Linux it also checks that the unit stays up for
+the first two seconds, and exits 1 with the journal command when it does not.
+
 When another gateway already serves the same data home, the unit exits 78 and
 goes `failed` once instead of restarting, because the unit's
 `RestartPreventExitStatus=` names that code. A unit file without that directive

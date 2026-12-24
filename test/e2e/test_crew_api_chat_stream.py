@@ -361,7 +361,7 @@ async def test_a_live_reader_sees_the_tool_call_and_its_approval_before_the_turn
     assert approval["crew"]["options"] == row["crew"]["options"] != []
     assert {option["kind"] for option in row["crew"]["options"]} >= {"allow_once"}
     assert row["crew"]["chat"] == chat
-    assert events[-1]["response"]["crew"] == {"stop_reason": "end_turn"}
+    assert events[-1]["response"]["crew"] == {"stop_reason": "end_turn", "message_ids": []}
     (kept,) = [i for i in items if i["type"] == "mcp_call" and i["crew"]["tool_call_id"]]
     names = ("tool_call_id", "kind", "status")
     assert {k: v for k, v in kept["crew"].items() if k != "ts" and v is not None} == {

@@ -9,7 +9,8 @@ import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
 import { useConfirm } from './ConfirmDialog'
 import Clickable from './Clickable'
-import { formatCommentsMessage, instructionDraftKeyFor, type InlineComment } from './CommentOverlay'
+import { formatCommentsMessage, instructionDraftKeyFor, REVEAL_COMMENT_ROW_EVENT, type InlineComment } from './CommentOverlay'
+import { FOLDER_BODY_COLLAPSE_MS } from './FolderBody'
 import { useImageBoxDraft, useImageBoxHost } from './useImageBoxComments'
 import { ImageCommentCtx, popoverBesideBox, type PlainRect } from '../utils/imageComments'
 import SelectionToolbar, { type SelectionAction, type SelectionComposer } from './SelectionToolbar'
@@ -878,12 +879,16 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       prev.row.style.background = ''
       prev.row.style.transition = ''
     }
-    row.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    // A folded list opens first; the scroll waits for the fold to open.
+    const folded = !!row.closest('[inert]')
+    row.dispatchEvent(new Event(REVEAL_COMMENT_ROW_EVENT, { bubbles: true }))
+    const scroll = () => row.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    const t0 = folded ? window.setTimeout(scroll, FOLDER_BODY_COLLAPSE_MS) : (scroll(), undefined)
     row.style.transition = 'background 0.3s ease'
     row.style.background = 'var(--accent-subtle, rgba(99, 102, 241, 0.25))'
     const t1 = window.setTimeout(() => { row.style.background = '' }, 2800)
     const t2 = window.setTimeout(() => { row.style.transition = ''; commentFlashRef.current = null }, 3100)
-    commentFlashRef.current = { row, timers: [t1, t2] }
+    commentFlashRef.current = { row, timers: t0 === undefined ? [t1, t2] : [t0, t1, t2] }
   }, [])
 
   // ── Image box comments (see `useImageBoxComments`) ──────────────────────

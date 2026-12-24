@@ -404,6 +404,7 @@ async def test_a_turn_cut_short_gets_every_held_tail_from_the_flush() -> None:
     client = _client()
     events = await _turn(client, messages[:9] + [_child_chunk("pong")])
     assert _child_text(events) == ""
+    _lose_track(client)
     flushed = client.flush_native_child_text()
     assert [(e.kind, e.sub_session_id, e.text) for e in flushed] == [
         (EVENT_SUBAGENT_ACTIVITY, CHILD, "pong")
@@ -414,23 +415,45 @@ async def test_a_turn_cut_short_gets_every_held_tail_from_the_flush() -> None:
     assert text.startswith("see ") and "s3cretPassw0rd" not in text and "[REDACTED" in text
 
 
-def _pong_turn() -> list[JsonRpcMessage]:
-    """The capture up to a running child, which then sends ``pong``."""
+def _pong_turn(*, lost: bool = False) -> list[JsonRpcMessage]:
+    """The capture up to a running child, which then sends ``pong``; *lost* has the
+    adapter lose track of it after that."""
     _, frames = _capture()
-    return [JsonRpcMessage.from_dict(frame) for frame in frames[:9]] + [_child_chunk("pong")]
+    unknown = _update(
+        PARENT,
+        {
+            "sessionUpdate": "subagent_update",
+            "sessionId": CHILD,
+            "capabilities": None,
+            "state": {"state": "unknown"},
+        },
+    )
+    messages = [JsonRpcMessage.from_dict(frame) for frame in frames[:9]] + [_child_chunk("pong")]
+    return messages + [unknown] * lost
+
+
+def _lose_track(client: AcpClient) -> None:
+    """The adapter withdrew the child's cancel: it will report no end."""
+    client._native_child_cancellable.clear()
 
 
 @pytest.mark.parametrize(
-    "stop_reason,flushed", [("cancelled", True), ("end_turn", False), ("max_tokens", False)]
+    "stop_reason,lost,flushed",
+    [
+        ("cancelled", True, True),
+        ("cancelled", False, False),
+        ("end_turn", False, False),
+        ("max_tokens", False, False),
+    ],
 )
 @pytest.mark.asyncio
 async def test_only_a_stop_flushes_the_held_text_before_its_completion(
-    stop_reason, flushed
+    stop_reason, lost, flushed
 ) -> None:
-    """A Stop's ``cancelled`` completion closes every card, so the held text comes
-    first. Any other completion keeps it held for a background child."""
+    """A Stop's ``cancelled`` completion closes the card of a child that has ended, so
+    its held text comes first. A child that runs outlives any completion with it held."""
     client = _client()
-    events = await _turn(client, _pong_turn(), stop_reason=stop_reason)
+    events = await _turn(client, _pong_turn(lost=lost), stop_reason=stop_reason)
     kinds = ["pong" if e.kind == EVENT_SUBAGENT_ACTIVITY and e.text else e.kind for e in events]
     assert kinds[-1] == EVENT_COMPLETE
     assert ("pong" in kinds) is flushed
@@ -440,10 +463,10 @@ async def test_only_a_stop_flushes_the_held_text_before_its_completion(
 @pytest.mark.asyncio
 async def test_a_compaction_failed_turn_flushes_the_held_text_before_its_completion() -> None:
     """The backend abandons the turn after a failed compaction, and the completion
-    the client makes up for it closes every card, so the held text comes first."""
+    the client makes up for it closes the card, so the held text comes first."""
     client = _client()
     client._compaction_failed_turn = True
-    events = await _turn(client, _pong_turn(), stop_reason=None)
+    events = await _turn(client, _pong_turn(lost=True), stop_reason=None)
     assert [(e.kind, e.text, e.stop_reason) for e in events[-2:]] == [
         (EVENT_SUBAGENT_ACTIVITY, "pong", ""),
         (EVENT_COMPLETE, "", STOP_REASON_COMPACTION_FAILED),
@@ -991,9 +1014,10 @@ def _done_results(record) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_a_cancelled_turn_puts_the_held_text_on_the_card() -> None:
-    """The child said ``pong`` and the turn was cancelled before the roster that
-    flushes it: the card the release closes still holds the reply."""
+    """The child said ``pong``, was lost, and the turn was cancelled before a roster
+    flushed it: the card the release closes still holds the reply."""
     client = await _client_holding_pong()
+    _lose_track(client)
     record = await run_turn(
         TurnScript(events=[_RUNNING, _REQUEST], answers={"r1": CANCEL_TURN}, provider=_over(client))
     )
@@ -1002,12 +1026,17 @@ async def test_a_cancelled_turn_puts_the_held_text_on_the_card() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_turn_ended_by_a_provider_error_puts_the_held_text_on_the_card() -> None:
+@pytest.mark.parametrize("lost", [True, False])
+async def test_a_turn_ended_by_a_provider_error_puts_the_held_text_on_the_card(lost) -> None:
+    """A child that still runs keeps its card open and its text held."""
     client = await _client_holding_pong()
+    if lost:
+        _lose_track(client)
     record = await run_turn(
         TurnScript(events=[_RUNNING, Raise(RuntimeError("stream lost"))], provider=_over(client))
     )
-    assert _done_results(record) == ["pong"]
+    assert _done_results(record) == (["pong"] if lost else [])
+    assert (CHILD in client._native_child_redactors) is not lost
 
 
 @pytest.mark.asyncio
@@ -1026,7 +1055,7 @@ async def test_a_stop_pressed_while_a_child_replies_keeps_the_reply_on_its_card(
     """End to end: the claude client's own events for a Stop, read by a dashboard
     turn. ``_on_complete`` closes the card, and the reply is already on it."""
     client = _client()
-    events = await _turn(client, _pong_turn(), stop_reason="cancelled")
+    events = await _turn(client, _pong_turn(lost=True), stop_reason="cancelled")
     record = await run_turn(TurnScript(events=events, provider=_over(client)))
     [result] = _done_results(record)
     assert result.endswith("\npong")

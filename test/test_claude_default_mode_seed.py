@@ -118,13 +118,15 @@ class TestATierChoosesAMode:
     def test_a_user_tier_mode_is_left_alone(self, tmp_path: Path, _tiers: Path, mode: str) -> None:
         """A ``~/.claude`` mode is the user's choice, ``auto`` included while the pin is off."""
         _write(_tiers / "settings.json", {"permissions": {"defaultMode": mode}})
-        assert _seeded_mode(tmp_path) is None
+        project = tmp_path / "project"
+        project.mkdir()
+        assert _seeded_mode(project) is None
 
     def test_a_user_tier_mode_is_left_alone_inline(
         self, tmp_path: Path, agents_dir: Path, _tiers: Path
     ) -> None:
         _write(_tiers / "settings.json", {"permissions": {"defaultMode": "acceptEdits"}})
-        assert _inline_mode(tmp_path, agents_dir, {"permissions": {}}) is None
+        assert _inline_mode(tmp_path / "project", agents_dir, {"permissions": {}}) is None
 
     @pytest.mark.parametrize("where", ["managed-settings.json", "managed-settings.d/10-mode.json"])
     def test_a_managed_tier_mode_is_left_alone(

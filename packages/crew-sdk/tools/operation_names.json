@@ -26,6 +26,7 @@
   "patch_v1_crew_chats_chat_id": "updateChat",
   "get_v1_crew_chats_chat_id_items": "listChatItems",
   "get_v1_crew_chats_chat_id_stream": "getChatStream",
+  "post_v1_crew_chats_chat_id_messages": "createChatMessage",
   "get_v1_crew_bot_messaging_users": "listBotMessagingUsers",
   "get_v1_crew_bot_messaging_conversations": "listBotMessagingConversations",
   "get_v1_crew_bot_messaging_conversations_conversation_id_messages": "listBotMessagingMessages",

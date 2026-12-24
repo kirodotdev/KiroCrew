@@ -1848,9 +1848,11 @@ CPU, memory and pids ceilings for cooperative or buggy work, but every runtime r
 the gateway's uid, which can reach the user bus and the delegated subtree, so
 adversarial escape is not closed (`adversarial_escape_closed: false`). IO is not
 delegated on the supported profile and is `unavailable`. Disk is `app_accounting`:
-`shared_crew.accounting` charges accepted request bytes per principal to the durable
-`principal_storage` ledger and refuses past `principal_storage_bytes` with
-`storage_limit`; it is not a filesystem quota.
+`shared_crew.accounting` sums the request bytes on a principal's kept `accepted_work`
+rows and refuses past `principal_storage_bytes` with `storage_limit`; it is not a
+filesystem quota. A row's bytes stop counting when the row is purged (a send over the
+limit purges expired rows before it is refused) or when its session is deleted from
+history (`slot_teardown._remove_slot_for_history_key`).
 
 `hard_limits` turns any missing prerequisite (`not_linux`, `systemd_run_untrusted`,
 `systemctl_untrusted`, `no_user_session`, `user_bus_unreachable`, `not_cgroup_v2`,
@@ -2827,8 +2829,9 @@ chat, or any queued or admitted item by the cancel route with its `expected_revi
 work (section 4): nothing that may have run is replayed, and a chat turn queued across
 a restart ends `cancelled` with its user row in the transcript to resend.
 
-Cleanup. The admission service purges terminal work records from the task store
-24 hours after they ended (`IDEMPOTENCY_TTL_SECONDS`), while admission is on.
+Cleanup. The admission service purges terminal work records that ended more than
+24 hours ago (`IDEMPOTENCY_TTL_SECONDS`) from the task store at a process's first
+admission and when a send is over the storage limit, while admission is on.
 Presence, observed people and shared decisions are in memory and reset on restart.
 Principal slices are runtime-only systemd units and disappear with the user session.
 

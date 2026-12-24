@@ -126,6 +126,27 @@ async def test_a_chat_the_panel_just_made_lists_the_tools_at_once(cfg, tmp_path)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("store", ["mate-store", ""])
+async def test_a_desktop_chat_that_runs_as_a_crew_member_lists_no_session_tool(
+    cfg, tmp_path, store
+) -> None:
+    from kiro_crew.dashboard.handlers import _shared_member_scope as scopes
+
+    world = _World(cfg, tmp_path)
+    slot = world.ask_route_slot()
+    try:
+        await world.start(slot)
+        key = f"dashboard:{slot.key}"
+        asks = _Asks(world.state, key, "")
+        asks[scopes._MEMBER_SCOPE_KEY] = scopes.MemberScope(key, True, store)
+        response = await sessions_mod.api_session_tool_policy(asks)
+        policy = json.loads(response.body.decode("utf-8"))
+        assert response.status == 200 and ("desktop_tools" in policy) is not bool(store)
+    finally:
+        await world.manager.close_all()
+
+
+@pytest.mark.asyncio
 async def test_the_chat_after_new_and_a_restored_one_list_the_tools(cfg, tmp_path) -> None:
     from kiro_crew.dashboard.state import SlotOrigin
 

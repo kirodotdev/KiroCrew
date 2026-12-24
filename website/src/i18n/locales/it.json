@@ -2711,6 +2711,7 @@
         "pods_heading": "Questa app accede anche ai tuoi pod",
         "pods_desc": "Legge l'API di un pod e scrive nelle sue chat a tuo nome, così un agente le guida senza un tuo clic: attivare YOLO, aprire chat, inviare messaggi. Le sue chiamate all'API non vedono mai le credenziali del pod; quando apri un pod ricevi un link di accesso. Ogni chiamata viene registrata. Solo per un pod su questo computer che esegue il checkout che indica.",
         "pods_lifecycle_desc": "Su un host Linux senza systemd può anche elencare i pod, leggere lo stato e i log di qualsiasi pod, avviare un pod per un checkout che indica, e riavviare ed eliminare un pod che esegue il checkout che indica.",
+        "pods_lifecycle_files": "Il pod esegue il codice di quel checkout fuori dalla sandbox, quindi quel codice può leggere e modificare i tuoi file.",
         "pull_requests_heading": "Questa app legge anche le tue pull request",
         "pull_requests_desc": "Può leggere qualsiasi pull request che il tuo accesso a GitHub, GitLab o a un altro sito di codice può vedere, con i suoi controlli e i commenti di revisione. Non può modificare una pull request, non vede mai il tuo accesso, e ogni lettura viene registrata.",
         "hosts_heading": "Questa app avvia anche macchine nel tuo account AWS",
@@ -11459,6 +11460,7 @@
       "sessionSummary": {
         "empty_body": "Il riepilogo viene scritto quando un turno finisce. Invia un messaggio per ottenerne uno per questa sessione.",
         "empty_generate_body": "Questa sessione non è ancora stata riassunta.",
+        "empty_private": "Le chat in incognito e temporanee non vengono riassunte.",
         "empty_title": "Nessun riepilogo per ora",
         "empty_too_few": "Invia prima un paio di messaggi — qui non c'è ancora abbastanza da riassumere.",
         "failed": "Riprova, o ricarica la pagina se continua a non funzionare.",
