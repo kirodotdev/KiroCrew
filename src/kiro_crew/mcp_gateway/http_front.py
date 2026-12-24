@@ -806,14 +806,13 @@ class _VirtualSession:
                     continue  # the daemon's own control frame (a keepalive), no MCP message
                 if "method" not in msg and "id" in msg:
                     waiter = self.waiters.pop(self.names.came(msg), None)
+                    lost = _server_lost(msg)
+                    # Whoever waits for this answer, a lost server's questions are void.
+                    if lost and self.per_chat is None and self._queue(_void(self.asked.lost())):
+                        await self._room()
                     if waiter is not None and not waiter.done():
                         waiter.set_result(msg)
-                        lost = _server_lost(msg)
-                        if self.per_chat is None:
-                            if lost and self._queue(_void(self.asked.lost())):
-                                await self._room()
-                            continue
-                        if not lost:
+                        if self.per_chat is None or not lost:
                             continue
                         # A per-chat copy's relay reads it too, behind every frame
                         # the lost server sent first (``http_per_chat._answered``).
@@ -1200,6 +1199,8 @@ async def _handle_post(request: Any) -> Any:
         # message, or a body naming a ``type``: no MCP message does, and the daemon's
         # frame loop dispatches control frames on it (``daemon/connection.py``).
         return _refuse(request, 400)
+    if "method" in msg and "id" in msg and type(msg["id"]) not in (str, int, float):
+        return _refuse(request, 400)  # MCP: a request's id is a string or a number, never null
     session_id = request.headers.get("Mcp-Session-Id", "")
     if draining and not _drains(grant, server, session_id, msg):
         return _refuse(request, 503)

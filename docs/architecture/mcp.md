@@ -3474,7 +3474,7 @@ a subscribe of it or has yet to answer one, so a refusal that comes after its cl
 still ends the hold (`http_per_chat.PerChatCopy._subscribing`). A shared server's request
 is handed to the client under an id of the session's own, which names that run of the
 server (`http_front_events.OpenAsks`): when the server is lost the client is told its
-questions are void, and a late answer to one never reaches the server that replaced it. A
+questions are void, whether or not a call still waits for the answer that says so, and a late answer to one never reaches the server that replaced it. A
 close answers every question still open, read by the client or not, and the daemon hands a
 server's cancel of its own request to the stub it asked (`connection_fabric.note_ask`; the
 client's answer drops that route, `note_answered`).

@@ -186,9 +186,12 @@ async def test_a_body_that_is_not_json_rpc_2_is_refused_and_reaches_no_backend(f
         async with http.post(url, json=init, headers=auth) as resp:
             sid = resp.headers["Mcp-Session-Id"]
         headers = {**auth, "Mcp-Session-Id": sid}
-        for body in ({"type": "ensure_backend"}, {"type": "recaller", "id": 3}, [init]):
-            async with http.post(url, json=body, headers=headers) as resp:
-                assert resp.status == 400, body
+        # MCP: a request's id is a string or a number. A null one failed the handshake too.
+        odd = [{**init, "id": bad} for bad in (None, True, {"a": 1}, [1])]
+        for body in ({"type": "ensure_backend"}, {"type": "recaller", "id": 3}, [init], *odd):
+            for sent_with in (headers, auth):
+                async with http.post(url, json=body, headers=sent_with) as resp:
+                    assert resp.status == 400, body
         note = {"jsonrpc": "2.0", "method": "notifications/initialized"}
         async with http.post(url, json=note, headers=headers) as resp:
             assert resp.status == 202

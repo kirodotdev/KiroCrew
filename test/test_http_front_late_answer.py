@@ -140,6 +140,31 @@ async def test_a_late_answer_never_reaches_the_sessions_own_stream(stopped_by: s
 
 
 @pytest.mark.asyncio
+async def test_a_lost_servers_question_is_void_though_its_call_hung_up() -> None:
+    session, reader, wire = _virtual()
+    call = asyncio.ensure_future(session.request(_call(7)))
+    await _sent_call(wire)
+    _feed(reader, {"jsonrpc": "2.0", "id": "q1", "method": "elicitation/create", "params": {}})
+    asked = await finished(session.events.get(), "the server's question")
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+
+    prefix = http_per_chat._SERVER_LOST_PREFIXES[0]
+    gone = {"code": http_per_chat._DAEMON_ERROR_CODE, "message": f"{prefix}: exit 1"}
+    _feed(reader, {"jsonrpc": "2.0", "id": 7, "error": gone}, _NOTE)
+
+    void = await finished(session.events.get(), "the question's end")
+    assert void["method"] == "notifications/cancelled"
+    assert void["params"]["requestId"] == asked["id"] and len(session.asked) == 0
+    assert await finished(session.events.get(), "the session's next event") == _NOTE
+    written = len(wire.frames)
+    await session.send({"jsonrpc": "2.0", "id": asked["id"], "result": {}})
+    assert len(wire.frames) == written, "the server that took its place is not answered"
+    session.close()
+
+
+@pytest.mark.asyncio
 async def test_an_answer_a_call_awaits_still_reaches_that_call() -> None:
     session, reader, wire = _virtual()
     call = asyncio.ensure_future(session.request(_call(7)))
