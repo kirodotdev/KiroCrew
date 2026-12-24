@@ -20745,7 +20745,7 @@
         "feature_credential_redaction_description": "Ajanın tüm çıktılarında AWS anahtarlarını, özel anahtarları ve sağlayıcı belirteçlerini, base64 ile kodlanmış kopyaları dahil, maskeler.",
         "feature_csrf": "CSRF koruması",
         "feature_csrf_description": "Başka bir siteden gelen değişiklikleri ve canlı bağlantıları reddeder.",
-        "feature_denied_commands_description": "Yıkıcı veya kimlik bilgisi çalan eylemlere yönelik kurallarla eşleşen kabuk komutlarını engeller. Kuralları aşağıda değiştirebilirsiniz.",
+        "feature_denied_commands_description": "Yıkıcı veya kimlik bilgisi çalan eylemlere yönelik kurallarla eşleşen kabuk komutlarını engeller.",
         "feature_enterprise_grid": "Enterprise Grid doğrulaması",
         "feature_enterprise_grid_description": "Verilerin kişisel veya dış Slack çalışma alanlarına gitmesini önlemeye yardımcı olur.",
         "feature_mcp_validation": "MCP girdi doğrulaması",

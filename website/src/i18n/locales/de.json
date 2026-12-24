@@ -18514,7 +18514,7 @@
         "feature_credential_redaction_description": "Maskiert AWS-Schlüssel, private Schlüssel und Anbieter-Tokens in allem, was der Agent ausgibt, auch base64-kodierte Kopien.",
         "feature_csrf": "CSRF-Schutz",
         "feature_csrf_description": "Lehnt Änderungen und Live-Verbindungen ab, die von einer anderen Website kommen.",
-        "feature_denied_commands_description": "Blockiert Shell-Befehle, die Regeln für zerstörerische Aktionen oder das Stehlen von Zugangsdaten entsprechen. Die Regeln kannst du unten ändern.",
+        "feature_denied_commands_description": "Blockiert Shell-Befehle, die Regeln für zerstörerische Aktionen oder das Stehlen von Zugangsdaten entsprechen.",
         "feature_enterprise_grid": "Enterprise Grid-Prüfung",
         "feature_enterprise_grid_description": "Hilft zu verhindern, dass Daten in private oder fremde Slack-Workspaces gelangen.",
         "feature_mcp_validation": "MCP-Eingabeprüfung",
