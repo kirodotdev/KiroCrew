@@ -109,3 +109,6 @@ acp.runtime_session_create	kas_offered	-	import-dropped
 context_assembly.turn_message	_aws_access	context_assembly.turn_message_rails:_aws_access	moved
 context_assembly.turn_message	_mcp_servers	context_assembly.turn_message_rails:_mcp_servers	moved
 context_assembly.turn_message	_worker_mcp	context_assembly.turn_message_rails:_worker_mcp	moved
+acp.session_handle_mcp	McpConnectProgress	acp.session_handle_mcp_queue_wait:McpConnectProgress	moved
+acp.session_handle_mcp	dataclass	acp.session_handle_mcp_queue_wait:dataclass	moved
+acp.session_handle_mcp	field	acp.session_handle_mcp_queue_wait:field	moved
