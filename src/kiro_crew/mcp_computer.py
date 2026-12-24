@@ -86,7 +86,7 @@ import urllib.request
 from typing import Any
 
 from kiro_crew.computer_use import enable_state
-from kiro_crew.computer_use.backend import platform_id_for_current_os
+from kiro_crew.computer_use.backend import driver_lists_windows, platform_id_for_current_os
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -124,12 +124,16 @@ from kiro_crew.computer_use.types import (
     TOOL_GET_STATE,
     TOOL_LAUNCH_APP,
     TOOL_LIST_APPS,
+    TOOL_LIST_WINDOWS,
     TOOL_PERFORM_ACTION,
     TOOL_PRESS_KEY,
     TOOL_SCROLL,
     TOOL_SET_VALUE,
     TOOL_TYPE_TEXT,
     with_resend_note,
+)
+from kiro_crew.computer_use.window_pin import (
+    MAX_WINDOW_ID,
 )
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.mcp_caller import current_tenant_nonce
@@ -273,6 +277,10 @@ def _list_tools() -> list[dict[str, Any]]:
 
     Fail-CLOSED (hidden) on any error reading the keystone: an unreadable primary
     enable means "not proven on".
+
+    For the same reason ``computer_list_windows`` is listed only where the driver
+    lists windows (``backend.driver_lists_windows``); the dispatcher still refuses a
+    call that reaches a driver without it.
     """
     try:
         if not enable_state.is_enabled():
@@ -280,7 +288,10 @@ def _list_tools() -> list[dict[str, Any]]:
     except Exception:
         logger.debug("computer-use enable-state probe failed; hiding tools", exc_info=True)
         return []
-    return _tool_definitions()
+    tools = _tool_definitions()
+    if driver_lists_windows():
+        return tools
+    return [tool for tool in tools if tool["name"] != TOOL_LIST_WINDOWS]
 
 
 def _coord_prop(description: str) -> dict[str, Any]:
@@ -299,7 +310,7 @@ def _coord_prop(description: str) -> dict[str, Any]:
 
 
 def _tool_definitions() -> list[dict[str, Any]]:
-    """The eleven tool definitions.
+    """The twelve tool definitions.
 
     Bounds mirror ``validation.MCP_COMPUTER_SCHEMAS`` (which is the enforcement
     point — this is advertisement, so a mismatch would only produce a confusing
@@ -332,6 +343,17 @@ def _tool_definitions() -> list[dict[str, Any]]:
             f"{TOOL_GET_STATE} again."
         ),
     }
+    window_prop = {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": MAX_WINDOW_ID,
+        "description": (
+            f"Optional. The window of the app to address, from {TOOL_LIST_WINDOWS} "
+            f"or the 'Window id' line of a {TOOL_GET_STATE} result. Omit to use the "
+            "app's default window. Pass the same id on every action that uses "
+            f"indices from a {TOOL_GET_STATE} call that named it."
+        ),
+    }
     button_prop = {
         "type": "string",
         "enum": list(MOUSE_BUTTONS),
@@ -346,6 +368,24 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "you do not already know how the user names the app."
             ),
             "inputSchema": {"type": "object", "properties": {}},
+        },
+        {
+            "name": TOOL_LIST_WINDOWS,
+            "description": (
+                "List one application's on-screen windows, with each window's "
+                "window_id, title and screen rect. The list runs front to back on "
+                "macOS, on Windows and on an X11 desktop; on a Wayland desktop its "
+                "order is not the stacking order and no rect is given. Windows the "
+                "target policy blocks are left out. Use it when an "
+                "app has more than one window (a get_state result says so) or the "
+                "window you got is not the one you want, then pass window_id to "
+                f"{TOOL_GET_STATE} and to every action on that window."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {"app": app_prop},
+                "required": ["app"],
+            },
         },
         {
             "name": TOOL_LAUNCH_APP,
@@ -395,6 +435,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "app": app_prop,
+                    "window_id": window_prop,
                     "text_limit": {
                         "type": "integer",
                         "minimum": 1,
@@ -438,6 +479,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "app": app_prop,
+                    "window_id": window_prop,
                     "element_index": dict(
                         index_prop,
                         description=(
@@ -515,6 +557,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "app": app_prop,
+                    "window_id": window_prop,
                     "from_x": _coord_prop("Start X screen coordinate."),
                     "from_y": _coord_prop("Start Y screen coordinate."),
                     "to_x": _coord_prop("End X screen coordinate."),
@@ -577,6 +620,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "app": app_prop,
+                    "window_id": window_prop,
                     "text": {
                         "type": "string",
                         "maxLength": MAX_TYPE_TEXT_LEN,
@@ -615,6 +659,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "app": app_prop,
+                    "window_id": window_prop,
                     "key": {
                         "type": "string",
                         "maxLength": MAX_KEY_LEN,
@@ -647,6 +692,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "app": app_prop,
+                    "window_id": window_prop,
                     "element_index": index_prop,
                     "value": {
                         "type": "string",
@@ -670,6 +716,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "app": app_prop,
+                    "window_id": window_prop,
                     "element_index": index_prop,
                     "direction": {
                         "type": "string",
@@ -703,6 +750,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "app": app_prop,
+                    "window_id": window_prop,
                     "element_index": index_prop,
                     "action": {
                         "type": "string",

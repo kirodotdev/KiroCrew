@@ -4,8 +4,9 @@ The argument vocabulary (the ``ARG_*`` wire names) and the readers that turn a v
 payload into values and pointer requests (``_opt_int``, ``_opt_bool``, ``_opt_point``,
 ``_build_click_request``, ``_build_drag_request``) live in ``tools_args``; the response
 shaping (``_shape_desktop_sentence``, ``_render_apps``, ``_render_snapshot`` and the element
-payload helpers) lives in ``tools_shape``. ``tools`` is a :mod:`kiro_crew._facade_mirror`
-facade over both. What these tests pin:
+payload helpers) lives in ``tools_shape``; which of an app's windows a call may list, pin to
+or count lives in ``tools_windows``. ``tools`` is a :mod:`kiro_crew._facade_mirror` facade
+over the three. What these tests pin:
 
 * ``__all__`` is the list the module had;
 * every name the moved code defined resolves on the facade as the owner's object, and so
@@ -26,7 +27,7 @@ import owner_import_scan
 import pytest
 import source_corpus
 
-from kiro_crew.computer_use import tools, tools_args, tools_shape
+from kiro_crew.computer_use import tools, tools_args, tools_shape, tools_windows
 from kiro_crew.computer_use.types import ClickRequest, DragRequest
 
 #: Every top-level name the moved code defined, as it stood in ``tools`` before the split.
@@ -62,6 +63,8 @@ _MOVED = frozenset(
         "_opt_point",
     }
 )
+#: Names the argument owner defines that ``tools`` never held.
+_ADDED_ARGS = frozenset({"ARG_WINDOW_ID"})
 #: Names ``tools`` imported only for the moved code; the facade still answers them.
 _IMPORTED_FOR_MOVED_CODE = frozenset(
     {
@@ -94,6 +97,11 @@ _MOVED_SHAPE = frozenset(
         "_with_notes",
     }
 )
+#: Names the shaping owner defines that ``tools`` never held: the window list's shaping.
+_ADDED_SHAPE = frozenset({"_PAYLOAD_WINDOWS", "_render_windows", "_shape_windows"})
+#: Names the window owner defines: which of an app's windows a call may list, pin to or
+#: count. ``_permitted_windows`` stood in ``tools``; the other two never did.
+_WINDOWS = frozenset({"_multi_window_note", "_permitted_windows", "_pinned_target", "logger"})
 #: Names ``tools`` imported only for the shaping code; the facade still answers them.
 _IMPORTED_FOR_SHAPE = frozenset(
     {
@@ -110,14 +118,19 @@ def test_all_is_the_list_it_was_before_the_split() -> None:
     assert tools.__all__ == ["dispatch", "dispatch_tool", "refuse_while_stopping"]
 
 
-@pytest.mark.parametrize("name", sorted(_MOVED | _IMPORTED_FOR_MOVED_CODE))
+@pytest.mark.parametrize("name", sorted(_MOVED | _ADDED_ARGS | _IMPORTED_FOR_MOVED_CODE))
 def test_every_moved_name_resolves_on_the_facade_as_the_owners_object(name: str) -> None:
     assert getattr(tools, name) is getattr(tools_args, name)
 
 
-@pytest.mark.parametrize("name", sorted(_MOVED_SHAPE | _IMPORTED_FOR_SHAPE))
+@pytest.mark.parametrize("name", sorted(_MOVED_SHAPE | _ADDED_SHAPE | _IMPORTED_FOR_SHAPE))
 def test_every_shaping_name_resolves_on_the_facade_as_the_owners_object(name: str) -> None:
     assert getattr(tools, name) is getattr(tools_shape, name)
+
+
+@pytest.mark.parametrize("name", sorted(_WINDOWS - {"logger"}))
+def test_every_window_name_resolves_on_the_facade_as_the_owners_object(name: str) -> None:
+    assert getattr(tools, name) is getattr(tools_windows, name)
 
 
 def _defined(path: Path) -> set[str]:
@@ -133,13 +146,15 @@ def _defined(path: Path) -> set[str]:
 
 
 def test_the_owner_defines_exactly_the_moved_names() -> None:
-    assert _defined(Path(tools_args.__file__)) == _MOVED
-    assert _defined(Path(tools_shape.__file__)) == _MOVED_SHAPE
+    assert _defined(Path(tools_args.__file__)) == _MOVED | _ADDED_ARGS
+    assert _defined(Path(tools_shape.__file__)) == _MOVED_SHAPE | _ADDED_SHAPE
+    assert _defined(Path(tools_windows.__file__)) == _WINDOWS
 
 
 def test_the_facade_defines_none_of_them_again() -> None:
     """A second definition would be a second object, which the mirror refuses to serve."""
-    assert _defined(Path(tools.__file__)) & (_MOVED | _MOVED_SHAPE) == set()
+    moved = _MOVED | _ADDED_ARGS | _MOVED_SHAPE | _ADDED_SHAPE | (_WINDOWS - {"logger"})
+    assert _defined(Path(tools.__file__)) & moved == set()
 
 
 def test_a_patch_through_the_facade_reaches_the_shaping_code(

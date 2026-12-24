@@ -31,9 +31,11 @@ from kiro_crew.computer_use.types import (
     ERR_APP_NOT_FOUND,
     LAUNCH_WINDOW_TIMEOUT_SECS,
     TOOL_LIST_APPS,
+    TOOL_LIST_WINDOWS,
     AppRef,
     DriverResult,
     LaunchIdentity,
+    WindowRef,
 )
 
 if TYPE_CHECKING:
@@ -171,6 +173,87 @@ def resolve_app(self: LinuxBackend, query: str) -> DriverResult:
         return DriverResult(ok=True, app=found)
 
     return _guarded("resolve_app", _named("resolve_app", run))
+
+
+def list_windows(self: LinuxBackend, app: AppRef) -> DriverResult:
+    """Every listed window *app*'s process owns, each with its own identity.
+
+    The same windows :func:`_apps` groups by pid before it picks one per process, read
+    on the same route, so the two lists agree on what an addressable window is. Only
+    the X route reports a rect and the stacking order (topmost first); a window read
+    as an AT-SPI frame (routes ``wa`` and ``wx``) is listed without a rect, in the
+    frame listing's order (the active frame, then titled ones). When that listing
+    could not read the process in full (``Listing.cut_pids``), the result's text is
+    :data:`_NOTE_WINDOWS_CUT`, so a short list never reads as every window it has.
+    """
+    from kiro_crew.computer_use import linux_session
+
+    def run() -> DriverResult:
+        deadline = self._deadline()
+        if self._frames_lane():
+            listing = self._listed_frames(deadline)
+        else:
+            with self._session(deadline) as sess:
+                if sess.route == linux_session.ROUTE_X:
+                    return DriverResult(
+                        ok=True,
+                        windows=tuple(
+                            WindowRef(
+                                window_id=win.xid,
+                                title=win.title,
+                                bounds=_bounds(win),
+                                app=_app_ref(win),
+                            )
+                            for win in self._list(sess)
+                            if win.pid == app.pid
+                        ),
+                    )
+                listing = self._observed(sess, deadline)
+        windows = tuple(
+            WindowRef(window_id=listed.app.window_id, title=listed.app.window_title, app=listed.app)
+            for listed in listing.windows
+            if listed.app.pid == app.pid
+        )
+        note = _NOTE_WINDOWS_CUT.format(count=1) if app.pid in listing.cut_pids else ""
+        return DriverResult(ok=True, windows=windows, text=note)
+
+    return _guarded("list_windows", _named("list_windows", run))
+
+
+def resolve_window(self: LinuxBackend, app: AppRef, window_id: int) -> DriverResult:
+    """*app* narrowed to its window *window_id*, marked ``pinned_window``.
+
+    Only a listed window of *app*'s pid qualifies: X recycles window ids, so the id
+    alone proves nothing. A denied title on any window of the process wins, as it does
+    in :func:`list_apps` (``floors.representative_window``): that window is returned
+    unpinned, and the target policy refuses the process. Every verb already finds its
+    window by the ref's xid and pid and refuses when it is gone (``LinuxBackend._window``),
+    so a pinned window is never swapped for another one.
+    """
+
+    from kiro_crew.computer_use import policy
+    from kiro_crew.computer_use.window_pin import ERR_WINDOW_NOT_FOUND
+
+    def run() -> DriverResult:
+        with self._session(self._deadline()) as sess:
+            windows = [win for win in self._list(sess) if win.pid == app.pid]
+        bot_name = enable_state.dashboard_bot_name()
+        for win in windows:
+            if policy.title_is_denied(win.title, bot_name):
+                return DriverResult(
+                    ok=True, app=replace(app, window_id=win.xid, window_title=win.title)
+                )
+        for win in windows:
+            if win.xid == int(window_id):
+                return DriverResult(
+                    ok=True,
+                    app=replace(app, window_id=win.xid, window_title=win.title, pinned_window=True),
+                )
+        return _fail(
+            ERR_WINDOW_NOT_FOUND.format(window_id=window_id, app=app.name, tool=TOOL_LIST_WINDOWS)
+        )
+
+    return _guarded("resolve_window", _named("resolve_window", run))
 
 
 def _find_launched(

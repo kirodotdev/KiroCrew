@@ -45,6 +45,7 @@ from kiro_crew.computer_use.types import (
     TOOL_GET_STATE,
     TOOL_LAUNCH_APP,
     TOOL_LIST_APPS,
+    TOOL_LIST_WINDOWS,
     AppRef,
     PolicyConfig,
 )
@@ -184,6 +185,23 @@ class TestTheBuiltInWindowsDriver:
         keystone()
         reply = _call(TOOL_LIST_APPS, {})
         assert "pid 2002" in reply and "pid 1001" in reply
+
+    def test_list_windows_keeps_the_windows_an_allowed_entry_covers(
+        self, monkeypatch, keystone, register
+    ) -> None:
+        """Each window is checked with the verifier, as ``computer_list_apps`` checks
+        it: without it every window of an anchored app is refused as unchecked."""
+        stage_program_files(monkeypatch)
+        fake = register(_BuiltInWindowsFake())
+        installed, second = _windows_refs(
+            monkeypatch, (INSTALLED_EDGE, 2002, "Installed"), (INSTALLED_EDGE, 2002, "Second")
+        )
+        fake.apps = (installed,)
+        fake.extra_windows = {installed.key: (second,)}
+        keystone(allowed=("msedge",))
+        reply = _call(TOOL_LIST_WINDOWS, {"app": "msedge"})
+        assert f'window_id {installed.window_id} "Installed"' in reply, reply
+        assert f'window_id {second.window_id} "Second"' in reply, reply
 
     def test_launch_probes_ask_the_anchor_verifier(self, monkeypatch, keystone, register) -> None:
         stage_program_files(monkeypatch)

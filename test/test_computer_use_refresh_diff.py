@@ -391,7 +391,7 @@ class TestTheRulesOnTheirOwn:
             body="\n".join(("App=x", "", *texts)),
             head=("App=x", ""),
             rows=texts,
-            trailer=("", "", ""),
+            trailer=("", "", "", ""),
         )
         base = rd.Shown(
             window="w",
@@ -440,7 +440,7 @@ class TestTheTreeLines:
         assert snap is not None
         return replace(snap, **changes)
 
-    def test_a_whole_tree_has_one_line_per_row_and_three_trailer_slots(self):
+    def test_a_whole_tree_has_one_line_per_row_and_four_trailer_slots(self):
         snap = self._snap(_doc("hi"))
         tree = render.render_tree(snap, text_limit=200)
         assert tree.lines is not None
@@ -450,15 +450,17 @@ class TestTheTreeLines:
             "",
         )
         assert len(tree.lines.rows) == len(snap.elements)
-        origin, focus, selection = tree.lines.trailer
+        window, origin, focus, selection = tree.lines.trailer
+        assert window == f"Window id: {snap.app.window_id}."
         assert origin.startswith("Window origin") and focus.startswith("Focus:")
         assert selection.startswith("Selected text:")
         assert tree.lines.body == str(tree)
 
     def test_an_absent_trailer_line_is_an_empty_slot(self):
         snap = self._snap(replace(_doc(focused=False), frame=None))
+        snap = replace(snap, app=replace(snap.app, window_id=0))
         tree = render.render_tree(snap, text_limit=200)
-        assert tree.lines is not None and tree.lines.trailer == ("", "", "")
+        assert tree.lines is not None and tree.lines.trailer == ("", "", "", "")
 
     @pytest.mark.parametrize(
         "changes", [{"truncated": True}, {"depth_truncated": True}, {"elements": ()}]

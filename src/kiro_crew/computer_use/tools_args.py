@@ -40,6 +40,7 @@ from kiro_crew.validation import ValidationError
 # a drifted spelling here would be rejected by the schema as an unknown field
 # rather than silently ignored, which is why the schemas are mandatory.
 ARG_APP = "app"
+ARG_WINDOW_ID = "window_id"
 ARG_ELEMENT_INDEX = "element_index"
 ARG_TEXT = "text"
 ARG_KEY = "key"

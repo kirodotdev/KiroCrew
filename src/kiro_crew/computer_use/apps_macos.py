@@ -52,7 +52,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from kiro_crew.computer_use import enable_state, floors, macos_ffi
+from kiro_crew.computer_use import enable_state, floors, macos_ffi, policy
 
 # The real-pointer confinement verdict has its own module; this stays its import path.
 from kiro_crew.computer_use.point_guard_macos import (
@@ -65,8 +65,13 @@ from kiro_crew.computer_use.point_guard_macos import (
 from kiro_crew.computer_use.types import (
     ERR_APP_NOT_FOUND,
     TOOL_LIST_APPS,
+    TOOL_LIST_WINDOWS,
     AppRef,
     ComputerUseError,
+    WindowRef,
+)
+from kiro_crew.computer_use.window_pin import (
+    ERR_WINDOW_NOT_FOUND,
 )
 
 logger = logging.getLogger(__name__)
@@ -273,6 +278,70 @@ def resolve_app(query: str) -> AppRef:
         if app.name and needle in app.name.lower():
             return app
     raise ComputerUseError(ERR_APP_NOT_FOUND.format(query=query, tool=TOOL_LIST_APPS))
+
+
+def _windows_of(pid: int) -> "list[macos_ffi.WindowInfo]":
+    """Every on-screen window *pid* owns that :func:`list_apps` picks from, front to back.
+
+    The window list and the filter :func:`list_apps` applies before it collapses an
+    app to one window: the layer-0 windows, and an app-modal dialog
+    (:func:`_is_modal_panel`) of a pid that also owns one, first, as it is above them
+    and the app's other windows take no input while it shows.
+    """
+    if pid <= 0:
+        return []
+    own = [info for info in on_screen_windows() if info.pid == pid]
+    normal = [info for info in own if info.layer == macos_ffi.CG_WINDOW_LAYER_NORMAL]
+    if not normal:
+        return []
+    return [info for info in own if _is_modal_panel(info)] + normal
+
+
+def list_windows(app: AppRef) -> "tuple[WindowRef, ...]":
+    """The on-screen windows of *app*'s process, front to back.
+
+    An app-modal dialog first, then every layer-0 window, titled or not and however
+    small: a helper window in front of an app's main window can be 66x20, and a
+    legitimate dialog can be as small.
+    Choosing among them is the caller's job, which is why this returns them all with
+    their size rather than guessing which one is "real".
+    """
+    return tuple(
+        WindowRef(window_id=info.window_id, title=info.title, bounds=info.bounds)
+        for info in _windows_of(app.pid)
+    )
+
+
+def resolve_window(app: AppRef, window_id: int) -> AppRef:
+    """*app*, narrowed to the window *window_id* names.
+
+    Raises :class:`ComputerUseError` naming ``computer_list_windows`` when the id is
+    not a live window of *app*'s process: closed, never existed, or recycled by
+    another process (CoreGraphics reuses window numbers, so the pid is part of the
+    check, not just the id).
+
+    **A denied title anywhere in the process still wins.** Input on macOS is
+    delivered per pid, so if any window of this process is Kiro Crew's own
+    dashboard the whole process must refuse — the rule :func:`list_apps` already
+    follows when it collapses an app. Selecting an innocuous sibling must not be a
+    way around it, so the denied window is returned instead and the dispatcher's
+    target policy refuses it.
+    """
+    windows = _windows_of(app.pid)
+    # Read once for the whole check. A renamed dashboard ("Settings — Atlas - Google
+    # Chrome") trips only the bot-name rule, so a title tested without it would pass.
+    bot_name = enable_state.dashboard_bot_name()
+    for info in windows:
+        if policy.title_is_denied(info.title, bot_name):
+            return replace(app, window_id=info.window_id, window_title=info.title)
+    for info in windows:
+        if info.window_id == int(window_id):
+            return replace(
+                app, window_id=info.window_id, window_title=info.title, pinned_window=True
+            )
+    raise ComputerUseError(
+        ERR_WINDOW_NOT_FOUND.format(window_id=window_id, app=app.name, tool=TOOL_LIST_WINDOWS)
+    )
 
 
 def resolve_identity(pid: int) -> AppIdentity:
@@ -604,6 +673,25 @@ def is_frontmost(pid: int) -> "bool | None":
     return None
 
 
+def pinned_window_is_front(pid: int, window_id: int) -> bool:
+    """Is *window_id* the front-most normal-layer window of *pid*?
+
+    ``CGEventPostToPid`` keyboard events reach the application, which hands them to
+    its key window, the front-most of its own windows. A keystroke aimed at a pinned
+    background window therefore lands in that front sibling, which may be a window
+    the operator's title patterns deny. Fails closed: an error, or no normal-layer
+    window of *pid*, answers ``False``.
+    """
+    try:
+        for info in macos_ffi.window_list():
+            if info.pid == pid and info.layer == macos_ffi.CG_WINDOW_LAYER_NORMAL:
+                return info.window_id == window_id
+        return False
+    except Exception:
+        logger.debug("pinned window front check failed; refusing", exc_info=True)
+        return False
+
+
 __all__ = [
     "AppIdentity",
     "IDENTITY_CACHE_TTL_SECS",
@@ -615,12 +703,15 @@ __all__ = [
     "is_frontmost",
     "is_modal_dialog",
     "list_apps",
+    "list_windows",
     "on_screen_windows",
+    "pinned_window_is_front",
     "point_verdict",
     "read_bundle_plist",
     "reset_identity_cache",
     "resolve_app",
     "resolve_identity",
+    "resolve_window",
     "sharing_indicator_ids",
     "window_above_target",
 ]

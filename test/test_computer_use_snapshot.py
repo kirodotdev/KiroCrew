@@ -27,6 +27,8 @@ from redaction_structured_cases import github_classic
 from kiro_crew.computer_use import index as index_mod
 from kiro_crew.computer_use import render
 from kiro_crew.computer_use.index import SnapshotIndex, drift_message
+from kiro_crew.computer_use.screencast import frame_scope
+from kiro_crew.computer_use.service import ComputerUseService
 from kiro_crew.computer_use.types import (
     BLANK_FRAME_NOTE,
     CAPTURE_FAILED_NOTE,
@@ -634,6 +636,66 @@ class TestSnapshotIndex:
         idx.put(stub, session_key=self.SESSION)
         assert idx.held(self._key("app.one"), session_key=self.SESSION) is stub
 
+    # Two windows of one process: the refusal for an action on ``_MAIN`` names the
+    # window whose indices the session holds.
+    _MAIN = AppRef(name="Files", pid=7, bundle_id="com.acme.files", window_id=11)
+    _HELPER = AppRef(name="Files", pid=7, bundle_id="com.acme.files", window_id=12)
+
+    def test_sibling_window_id_names_only_this_sessions_snapshot(self):
+        """The id goes into a refusal shown to this session, so another session's
+        snapshot of the sibling is never named: that would disclose a window id from
+        another conversation."""
+        idx = SnapshotIndex()
+        now = 1000.0
+        idx.put(Snapshot(app=self._HELPER, captured_at=now), session_key=self.OTHER)
+        assert idx.sibling_window_id(self._MAIN, session_key=self.SESSION, now=now) == 0
+        assert idx.sibling_window_id(self._MAIN, session_key=self.OTHER, now=now) == 12
+
+    def test_sibling_window_id_skips_an_expired_snapshot(self):
+        """An expired snapshot's indices are refused anyway, so pointing the model at
+        that window would only lead to a second refusal. At exactly the TTL the
+        snapshot is still live, as :meth:`SnapshotIndex.get` treats it."""
+        idx = SnapshotIndex()
+        now = 1000.0
+        idx.put(Snapshot(app=self._HELPER, captured_at=now), session_key=self.SESSION)
+        at_ttl, past_ttl = now + SNAPSHOT_TTL_SECS, now + SNAPSHOT_TTL_SECS + 1
+        assert idx.sibling_window_id(self._MAIN, session_key=self.SESSION, now=at_ttl) == 12
+        assert idx.sibling_window_id(self._MAIN, session_key=self.SESSION, now=past_ttl) == 0
+
+    def test_sibling_window_id_names_another_window_of_the_same_process_only(self):
+        idx = SnapshotIndex()
+        now = 1000.0
+        other_pid = AppRef(name="Files", pid=8, bundle_id="com.acme.files", window_id=13)
+        other_app = AppRef(name="Mail", pid=9, bundle_id="com.acme.mail", window_id=14)
+        for app in (self._MAIN, other_pid, other_app):
+            idx.put(Snapshot(app=app, captured_at=now), session_key=self.SESSION)
+        assert idx.sibling_window_id(self._MAIN, session_key=self.SESSION, now=now) == 0
+
+    def test_sibling_window_id_names_none_to_a_turn_a_later_one_overtook(self):
+        """A late call finds none of a later turn's snapshots (:meth:`SnapshotIndex.get`),
+        so its refusal names no window that turn walked either."""
+        idx = SnapshotIndex()
+        now = 1000.0
+        idx.put(Snapshot(app=self._HELPER, captured_at=now), session_key=self.SESSION, turn=5)
+        assert idx.sibling_window_id(self._MAIN, session_key=self.SESSION, now=now, turn=4) == 0
+        assert idx.sibling_window_id(self._MAIN, session_key=self.SESSION, now=now, turn=5) == 12
+        assert idx.sibling_window_id(self._MAIN, session_key=self.SESSION, now=now) == 12
+
+    def test_a_late_call_is_not_pointed_at_a_window_a_later_turn_walked(self):
+        """``service.cached`` hands the call's turn to every index read: a call of turn 4
+        is not told to pass the id of a window only turn 5 walked, and turn 5 is."""
+        idx = SnapshotIndex()
+        svc = ComputerUseService(backend=FakeComputerUseBackend(), idx=idx)
+        snap = Snapshot(app=self._HELPER, captured_at=time.monotonic())
+        idx.put(snap, session_key=self.SESSION, turn=5)
+        with frame_scope(session_key=self.SESSION, turn=4):
+            with pytest.raises(StaleIndex) as refusal:
+                svc.cached(self._MAIN, session_key=self.SESSION)
+        assert "window_id" not in str(refusal.value)
+        with frame_scope(session_key=self.SESSION, turn=5):
+            with pytest.raises(StaleIndex, match="window_id=12"):
+                svc.cached(self._MAIN, session_key=self.SESSION)
+
     def test_put_replaces_the_same_app(self):
         idx = SnapshotIndex()
         idx.put(self._stub("app.one", at=time.monotonic(), count=2), session_key=self.SESSION)
@@ -907,13 +969,11 @@ class TestRenderedTrailerAndTraits:
         lines = render.render_tree(
             _snap(fake, FAKE_FILES_APP), text_limit=DEFAULT_TEXT_LIMIT
         ).splitlines()
-        origin = next(i for i, ln in enumerate(lines) if ln.startswith("Window origin"))
-        assert lines[origin - 1] == ""
+        trailer = ("Window id:", "Window origin", "Focus:", "Selected text:")
+        first = next(i for i, ln in enumerate(lines) if ln.startswith(trailer))
+        assert lines[first - 1] == ""
         # And every element line precedes it.
-        assert all(
-            not ln.startswith(("Window origin", "Focus:", "Selected text:"))
-            for ln in lines[:origin]
-        )
+        assert all(not ln.startswith(trailer) for ln in lines[:first])
 
     def test_a_SECURE_window_renders_no_trailing_selection(self, fake):
         """A selected password is still a password. The login fixture's focused

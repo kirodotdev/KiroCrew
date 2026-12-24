@@ -101,6 +101,10 @@ from kiro_crew.computer_use.types import (
     SCROLL_LEFT,
     SCROLL_RIGHT,
     SCROLL_UP,
+    TOOL_GET_STATE,
+    TOOL_PERFORM_ACTION,
+    TOOL_PRESS_KEY,
+    TOOL_SET_VALUE,
     AppRef,
     BackendStatus,
     ClickRequest,
@@ -111,6 +115,10 @@ from kiro_crew.computer_use.types import (
     LaunchIdentity,
     PermissionProbe,
     SnapshotRequest,
+)
+from kiro_crew.computer_use.window_pin import (
+    ERR_PINNED_KEYS_NOT_FRONT,
+    ERR_PINNED_SCROLL_FALLBACK,
 )
 
 # The AX attribute set so typed keystrokes land in the addressed element rather
@@ -211,6 +219,56 @@ _REASON_SKY_WINDOW_GONE = (
     "address. Click a dialog's controls by element_index; otherwise call "
     "computer_get_state again"
 )
+
+
+def _refuse_pinned_keys(app: AppRef) -> DriverResult:
+    """The refusal for keystrokes that would not reach *app*'s pinned window."""
+    return DriverResult(
+        ok=False,
+        text=ERR_PINNED_KEYS_NOT_FRONT.format(
+            window_id=app.window_id,
+            app=app.name,
+            set_value_tool=TOOL_SET_VALUE,
+            action_tool=TOOL_PERFORM_ACTION,
+            tool=TOOL_GET_STATE,
+        ),
+    )
+
+
+def _pinned_keys_refusal(app: AppRef) -> "DriverResult | None":
+    """Refusal for a keyboard verb on a pinned window that is not the app's front one.
+
+    ``post_text``/``post_key`` go to the process, which delivers them to its key
+    window. Focusing an element of a background window does not make that window
+    key, so the keystrokes would reach the front sibling, which neither the target
+    policy nor the secure-field check looked at. Checked before the addressing walk,
+    so a background window gets no focus change. ``None`` when not pinned, or when
+    the pinned window is the front one.
+    """
+    if not app.pinned_window or apps_macos.pinned_window_is_front(app.pid, app.window_id):
+        return None
+    return _refuse_pinned_keys(app)
+
+
+def _pinned_focus_refusal(app: AppRef) -> "DriverResult | None":
+    """Refusal checked immediately before keystrokes are posted to a pinned window.
+
+    :func:`_pinned_keys_refusal` runs before the addressing walk and counts
+    normal-layer windows only, so a floating panel that is key, or a sibling that
+    came to the front during the walk, would still take the keystrokes. The app's
+    focused window (:func:`snapshot_macos.pinned_window_focus`) is read right before
+    posting: another focused window refuses, and when the app reports none (common
+    in the background) the front-window check is repeated instead. ``None`` when not
+    pinned, or when the keystrokes would reach the pinned window.
+    """
+    if not app.pinned_window:
+        return None
+    focus = snapshot_macos.pinned_window_focus(app)
+    if focus == snapshot_macos.FOCUS_ON_PINNED:
+        return None
+    if focus == snapshot_macos.FOCUS_UNKNOWN:
+        return _pinned_keys_refusal(app)
+    return _refuse_pinned_keys(app)
 
 
 class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
@@ -318,6 +376,18 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
     def window_bounds_refusal(self, app: AppRef) -> "str | None":
         """The dialog's refusal when *app* names an app-modal dialog, which has no rect."""
         return point_refusals_macos.modal_dialog(app)
+
+    def list_windows(self, app: AppRef) -> DriverResult:
+        def run() -> DriverResult:
+            return DriverResult(ok=True, windows=apps_macos.list_windows(app))
+
+        return _guarded("list_windows", run)
+
+    def resolve_window(self, app: AppRef, window_id: int) -> DriverResult:
+        def run() -> DriverResult:
+            return DriverResult(ok=True, app=apps_macos.resolve_window(app, window_id))
+
+        return _guarded("resolve_window", run)
 
     def launch_app(
         self,
@@ -724,6 +794,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
 
         def run() -> DriverResult:
             nonlocal focused
+            refusal = _pinned_keys_refusal(app)
+            if refusal:
+                return refusal
             if rec is not None:
                 with _addressed(app, rec, budget) as element:
                     if isinstance(element, DriverResult):
@@ -742,6 +815,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 if focus_err != macos_ffi.AX_ERR_SUCCESS:
                     return _focus_failed(app, rec, focus_err)
                 focused = True
+            refusal = _pinned_focus_refusal(app)
+            if refusal:
+                return refusal
             # Unicode key events rather than a per-character keycode lookup: this
             # is layout-independent and can emit characters the US layout cannot
             # reach in one keystroke. Verified byte-identical round-trip.
@@ -790,6 +866,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 )
                 if refusal is not None:
                     return DriverResult(ok=False, text=refusal)
+            pinned = _pinned_keys_refusal(app)
+            if pinned:
+                return pinned
             if rec is not None:
                 # Focus the addressed element first, same as ``type_text``, and
                 # best-effort for the same reason.
@@ -803,6 +882,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 if focus_err != macos_ffi.AX_ERR_SUCCESS:
                     return _focus_failed(app, rec, focus_err)
                 focused = True
+            pinned = _pinned_focus_refusal(app)
+            if pinned:
+                return pinned
             macos_ffi.post_key(app.pid, keycode, flags, name=key)
             command = bool(flags & keymap.FLAG_COMMAND)
             return DriverResult(ok=True, text=f"sent {key}", app=app)
@@ -940,6 +1022,22 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                         "pagedown or end on an element of that window."
                     ),
                     app=app,
+                )
+            # A pinned window is the exception: the event names no window, and the app
+            # hands it to whichever of its windows is under the element's centre, so
+            # another of them can take it while the reply refreshes the pinned one.
+            # Refused instead.
+            if app.pinned_window:
+                return DriverResult(
+                    ok=False,
+                    text=ERR_PINNED_SCROLL_FALLBACK.format(
+                        index=rec.index,
+                        window_id=app.window_id,
+                        app=app.name,
+                        action_tool=TOOL_PERFORM_ACTION,
+                        key_tool=TOOL_PRESS_KEY,
+                        tool=TOOL_GET_STATE,
+                    ),
                 )
             # The wheel event is in LINE units — ``CGScrollEventUnit`` has only
             # ``Pixel`` and ``Line``, no page unit — so a requested PAGE has to be
