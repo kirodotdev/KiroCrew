@@ -8605,7 +8605,12 @@ labels become stable opaque identities before canonicalization, so provider disp
 text cannot enter a structured wake. An Azure status is identified by its context
 (genre and name), the key its history folds on, not by the `id` of one post, so a
 re-posted status keeps one identity; a status with no context name keeps its `id`,
-else its position. A GitHub check label that normalizes to no display
+else its position. An Azure status that names an iteration counts only for that
+iteration: after a push, a context whose posts all name older iterations reads
+pending until it posts for the current one, and a late post for an older iteration
+replaces neither a current one nor one that names none. The current iteration comes from
+`pullRequestIterations`, read last and only when a status names an iteration; a status
+that names none counts for every head. A GitHub check label that normalizes to no display
 text retains its provider-derived state under one stable opaque identity instead of
 failing the entire probe. A legacy terminal observation that predates
 `checks_complete` projects as complete, while a present malformed value fails closed.

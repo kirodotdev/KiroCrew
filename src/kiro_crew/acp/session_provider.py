@@ -757,7 +757,7 @@ class AcpSessionProvider(LLMProvider):
                 try:
                     if self._handle.is_turn_active:
                         try:
-                            await asyncio.wait_for(self._handle.cancel(), timeout=5.0)
+                            await asyncio.wait_for(self._handle.cancel(recovery=True), timeout=5.0)
                         except Exception:
                             logger.debug(
                                 "AcpSessionProvider.shutdown: session cancel failed", exc_info=True

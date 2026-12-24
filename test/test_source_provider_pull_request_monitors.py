@@ -1151,6 +1151,11 @@ def test_azure_cli_uses_supported_project_scoping_for_each_command(monkeypatch):
             }
         elif argv[:4] == ["repos", "pr", "policy", "list"]:
             payload = []
+        elif "pullRequestStatuses" in argv:
+            context = {"name": "build", "genre": "ci"}
+            payload = {"value": [{"iterationId": 1, "context": context, "state": "succeeded"}]}
+        elif "pullRequestIterations" in argv:
+            payload = {"value": [{"id": 1}]}
         else:
             payload = {"value": []}
         return subprocess.CompletedProcess(
@@ -1181,6 +1186,11 @@ def test_azure_cli_uses_supported_project_scoping_for_each_command(monkeypatch):
     invoke_commands = [call for call in calls if call[:2] == ["devops", "invoke"]]
     assert all("project=project" in call for call in invoke_commands)
     assert all("repositoryId=widgets" in call for call in invoke_commands)
+    assert [call[call.index("--resource") + 1] for call in invoke_commands] == [
+        "pullRequestStatuses",
+        "pullRequestThreads",
+        "pullRequestIterations",
+    ]
     assert credential_calls == [False]
 
 
