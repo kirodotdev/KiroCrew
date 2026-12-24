@@ -4,7 +4,7 @@ What these tests pin (RFC "Crewmate heartbeat"):
 
 * the switch is off by default, and a record written before it reads as off at
   the default 60-minute interval;
-* the interval is one of 30, 60, 120 or 240 minutes, and its cron
+* the interval is one of 10, 30, 60, 120 or 240 minutes, and its cron
   expression follows the clock's marks;
 * optional active hours narrow that expression's hours, and the whole day
   (the default) leaves it as it was;
@@ -99,6 +99,7 @@ def test_the_heartbeat_needs_a_goal_and_removing_the_last_goal_turns_it_off() ->
 @pytest.mark.parametrize(
     ("interval", "expr"),
     [
+        (10, "*/10 * * * *"),
         (30, "*/30 * * * *"),
         (60, "0 * * * *"),
         (120, "0 */2 * * *"),
@@ -163,6 +164,7 @@ def test_the_daily_bound_counts_only_the_wakes_inside_the_window() -> None:
     from kiro_crew import change_card_catalog_plans as plans
 
     assert [member_goals.wakes_per_day(m) for m in member_goals.HEARTBEAT_INTERVALS] == [
+        144,
         48,
         24,
         12,
@@ -612,13 +614,19 @@ def test_a_hidden_turn_carries_no_person_so_nothing_to_do_ends_it(_floor_monkeyp
 # ── cost: the interval floor, the default and a stopping gateway ──
 
 
-def test_the_floor_and_the_default_keep_wakes_to_at_most_two_an_hour() -> None:
+def test_the_ten_minute_floor_is_opt_in_and_the_default_stays_hourly() -> None:
     # Each wake pays for the crewmate's whole context with no warm prompt cache
-    # (RFC "Crewmate heartbeat", Cost and cache), so the cheapest choice is the
-    # default and nothing wakes more often than every 30 minutes.
-    assert min(member_goals.HEARTBEAT_INTERVALS) == 30
+    # (RFC "Crewmate heartbeat", Cost and cache), so the default stays hourly and
+    # nothing wakes more often than every 10 minutes, and only for a user who
+    # picks it: a record with no interval, or one off the list, reads as hourly.
+    assert min(member_goals.HEARTBEAT_INTERVALS) == 10
+    assert member_goals.is_heartbeat_interval(10)
+    assert not member_goals.is_heartbeat_interval(5)
     assert member_goals.DEFAULT_HEARTBEAT_INTERVAL == 60
     assert member_goals.default_schedules()["interval"] == 60
+    assert goal_reminder.heartbeat_interval({}) == 60
+    assert goal_reminder.heartbeat_interval({"interval": 5}) == 60
+    assert goal_reminder.heartbeat_interval({"interval": 10}) == 10
 
 
 def test_a_wake_while_the_gateway_is_stopping_starts_no_turn(_floor_monkeypatch) -> None:

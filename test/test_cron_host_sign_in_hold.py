@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import errno
 import json
 import logging
 import threading
@@ -426,6 +427,36 @@ async def test_a_waiting_one_shot_writes_one_history_row_over_many_passes(
     assert _told(gw) == 1
     # The log says it as often as the history does, not on every timer pass.
     assert _warned(caplog, job.id) == total
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_one_shot_whose_history_row_was_lost_writes_it_on_the_next_pass(
+    install_identity, tmp_path, monkeypatch
+) -> None:
+    # The wait stays quiet only behind a row that was written: when the told pass's
+    # append fails, the next pass writes the row instead.
+    from kiro_crew.cron import CronService
+
+    install_identity(_Identity(_EXPIRED))
+    gw = _make_gw_for_llm()
+    svc = CronService(base_dir=tmp_path)
+    job = svc.add_job("nightly report", "Reply PONG", at_ts=_FAR_FUTURE_TS, delete_after_run=True)
+    write = svc._history._append_sync
+    full = [OSError(errno.ENOSPC, "No space left on device")]
+
+    def append_once_full(record) -> None:
+        if full:
+            raise full.pop()
+        write(record)
+
+    monkeypatch.setattr(svc._history, "_append_sync", append_once_full)
+    async with _gateway_callback(gw) as (on_job, _, _):
+        svc._on_job = on_job
+        gw.cron_svc = svc
+        for _ in range(3):
+            await _timer_pass(svc, job.id)
+
+    assert (await svc._history.get_job_history(job.id))[1] == 1
 
 
 @pytest.mark.asyncio

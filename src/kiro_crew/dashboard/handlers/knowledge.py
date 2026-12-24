@@ -75,6 +75,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _build_context_card,
         _internal_only,
         _read_knowledge_config,
+        _session_keeps_nothing,
         add_agent_document_route,
         agent_remove_source,
         agent_scope,

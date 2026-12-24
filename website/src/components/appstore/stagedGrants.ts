@@ -81,6 +81,8 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   const stagedPods = app?.podsGrant?.staged === true
   // And one that added `permissions.pullRequests` (reads of a pull request and its checks).
   const stagedPullRequests = app?.pullRequestsGrant?.staged === true
+  // And one that added `permissions.hosts` (its own remote hosts, inside the owner's limits).
+  const stagedHosts = app?.hostsGrant?.staged === true
   const stagedUserSessionReach = app?.userSessionReachGrant?.staged || []
   const stagedDesktopCapabilities = knownDesktopCapabilities(app?.desktopCapabilitiesGrant?.staged)
   // Framed sites (`ui.frameSources`) an update or an edit added wait the same way.
@@ -106,7 +108,7 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   // Agent tools an install or update holds back; the ones the owner turned off are not here.
   const stagedAgentTools = app?.agentToolsGrant?.staged || []
   const stagedCount = stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedHarnessRequirements.length + stagedGithubCli.length + stagedCrewApi.length + stagedAwsCli.length + stagedWorkflows.length + stagedHostData.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
-  const stagedFlag = stagedFullUrl || stagedOpenFullUrl || stagedWorkerAutoApprove || stagedMembers || stagedUnattended || stagedSlack || stagedPods || stagedPullRequests
+  const stagedFlag = stagedFullUrl || stagedOpenFullUrl || stagedWorkerAutoApprove || stagedMembers || stagedUnattended || stagedSlack || stagedPods || stagedPullRequests || stagedHosts
   const hasStagedGrants = stagedCount > 0 || stagedFlag
   // Only Kiro operations wait, and none was ever approved: this is the first approval
   // (an install approves none), not an update asking for more.
@@ -127,7 +129,7 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   return {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
-    stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods, stagedPullRequests,
+    stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods, stagedPullRequests, stagedHosts,
     stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedHarnessRequirements, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants, firstKiroApproval, firstApproval,
   }
 }

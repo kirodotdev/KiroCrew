@@ -371,3 +371,22 @@ def test_close_tears_down_every_pane_forward_and_starts_no_more():
     assert asyncio.run(scenario()) == []
     assert len(_FakeTunnel.instances) == 2
     assert all(t.stopped for t in _FakeTunnel.instances)
+
+
+def test_a_pane_forward_that_dies_on_its_own_can_be_requested_again():
+    class _Boom(_FakeTunnel):
+        async def start(self) -> bool:
+            raise RuntimeError("boom")
+
+    async def scenario():
+        lines: list[str] = []
+        panes = tunnel_keeper.PaneForwards("devbox", 5477, make_tunnel=_Boom, emit=lines.append)
+        panes.command("forward 7779")
+        await _until(lambda: panes.ports == [])
+        panes.command("forward 7779")
+        await _until(lambda: len(_FakeTunnel.instances) == 2)
+        await panes.close()
+        return lines
+
+    lines = asyncio.run(scenario())
+    assert lines[0] == "tunnel: pane 7779 refused (ended unexpectedly)"
