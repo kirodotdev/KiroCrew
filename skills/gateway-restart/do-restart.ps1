@@ -96,10 +96,18 @@ try {
     $err = $_.Exception.Message
     $logLine = "$(Get-Date -Format o) FAIL: $err"
     # Last resort: try via python module
-    $venvPython = Join-Path (Split-Path (Split-Path $bin)) "python.exe"
-    if (Test-Path $venvPython) {
-        & $venvPython -m kiro_crew.cli restart 2>&1 | Out-Null
-        $status = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 1 }
+    try {
+        $binDir = Split-Path $bin
+        $venvPython = @($binDir, $(if ($binDir) { Split-Path $binDir })) | Where-Object { $_ } | ForEach-Object { Join-Path $_ "python.exe" } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+        if ($venvPython) {
+            & $venvPython -m kiro_crew restart 2>&1 | Out-Null
+            $status = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 1 }
+            $logLine += " fallback $venvPython exit=${status}"
+        } else {
+            $logLine += " fallback: no python.exe beside or above the launcher"
+        }
+    } catch {
+        $logLine += " fallback FAIL: $($_.Exception.Message)"
     }
 }
 if ($LogFile -and $logLine) {

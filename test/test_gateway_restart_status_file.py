@@ -296,6 +296,33 @@ def test_both_platform_scripts_and_the_skill_agree_on_the_status_file() -> None:
         assert "restart-status" in path.read_text(encoding="utf-8"), path.name
 
 
+def test_the_windows_fallback_runs_the_package_entry_point() -> None:
+    for path in (PS_SCRIPT, SKILL_DOC):
+        text = path.read_text(encoding="utf-8")
+        assert "-m kiro_crew.cli" not in text, path.name
+        assert "-m kiro_crew restart" in text, path.name
+
+
+def test_the_windows_fallback_looks_for_python_beside_the_launcher() -> None:
+    text = PS_SCRIPT.read_text(encoding="utf-8")
+    assert "$binDir = Split-Path $bin" in text
+    assert (
+        "@($binDir, $(if ($binDir) { Split-Path $binDir })) | Where-Object { $_ }"
+        ' | ForEach-Object { Join-Path $_ "python.exe" }'
+    ) in text
+    assert "Test-Path -LiteralPath $_ -PathType Leaf" in text
+
+
+def test_the_windows_fallback_is_guarded_and_logs_its_outcome() -> None:
+    text = PS_SCRIPT.read_text(encoding="utf-8")
+    catch = text.index("} catch {\n    $err = $_.Exception.Message")
+    fallback = text[catch : text.index("Write-ArtifactExclusive $StatusFile $status")]
+    assert "    try {\n        $binDir" in fallback
+    assert '$logLine += " fallback FAIL:' in fallback
+    assert '$logLine += " fallback $venvPython exit=${status}"' in fallback
+    assert '$logLine += " fallback: no python.exe beside or above the launcher"' in fallback
+
+
 def _resume_monitor_bounds() -> tuple[int, int, int]:
     """``interval_secs``, ``max_cycles`` and ``max_runtime_secs`` from the skill's monitor."""
     import re
