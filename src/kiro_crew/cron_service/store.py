@@ -551,6 +551,27 @@ def _read_job_records(path: Path) -> tuple[list[dict[str, Any]], bool]:
     The latter two guard only ``(OSError, ValueError)``, so a deeply nested
     store still aborts an import or snapshot merge.
     """
+    records, readable = _read_store_entries(path)
+    kept = [j for j in records if isinstance(j, dict)]
+    # Entries were present but NONE of them is loadable: the shape parsed, yet
+    # nothing the scheduler can run came out of it. That is a read failure for
+    # the diagnostic's purposes even though json.loads succeeded — distinct
+    # from an honestly empty `{"jobs": []}`, which yields nothing because there
+    # is nothing. Ask the LOADER, not `isinstance(dict)`: `{}` is a dict it
+    # rejects, so `{"jobs":[{}]}` would otherwise report healthy while the
+    # scheduler loads zero jobs. `kept` is returned UNCHANGED either way, so
+    # partial salvage still reaches the runtime readers.
+    return (kept, readable and ((not records) or any(_is_loadable_record(j) for j in kept)))
+
+
+def _read_store_entries(path: Path) -> tuple[list[Any], bool]:
+    """Read *path*, returning ``(entries, readable)``. NEVER raises.
+
+    The read-parse-shape prologue of :func:`_read_job_records`, before any
+    entry is judged: ``entries`` is the stored ``jobs`` list, an entry that is
+    not an object included. ``readable`` is False when the path is PRESENT and
+    its bytes, its JSON or its shape give no ``jobs`` list.
+    """
     try:
         raw = path.read_bytes()
     except OSError:
@@ -574,16 +595,7 @@ def _read_job_records(path: Path) -> tuple[list[dict[str, Any]], bool]:
     records = data.get("jobs", []) if isinstance(data, dict) else None
     if not isinstance(records, list):
         return ([], False)
-    kept = [j for j in records if isinstance(j, dict)]
-    # Entries were present but NONE of them is loadable: the shape parsed, yet
-    # nothing the scheduler can run came out of it. That is a read failure for
-    # the diagnostic's purposes even though json.loads succeeded — distinct
-    # from an honestly empty `{"jobs": []}`, which yields nothing because there
-    # is nothing. Ask the LOADER, not `isinstance(dict)`: `{}` is a dict it
-    # rejects, so `{"jobs":[{}]}` would otherwise report healthy while the
-    # scheduler loads zero jobs. `kept` is returned UNCHANGED either way, so
-    # partial salvage still reaches the runtime readers.
-    return (kept, (not records) or any(_is_loadable_record(j) for j in kept))
+    return (records, True)
 
 
 def store_digest(raw: bytes) -> bytes:

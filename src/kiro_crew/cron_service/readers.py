@@ -21,6 +21,7 @@ from kiro_crew.cron_service.store import (
     CronStoreUnreadable,
     _is_loadable_record,
     _read_job_records,
+    _read_store_entries,
 )
 from kiro_crew.cron_service.store_location import store_path
 
@@ -29,33 +30,53 @@ from kiro_crew.cron_service.store_location import store_path
 _SKILL_TOKEN_RE = re.compile(r"(?<![\w$])\$([a-z0-9][a-z0-9/_-]*)")
 
 
-def referenced_skill_names() -> set[str]:
-    """Skill slugs referenced via ``$skill`` tokens in any cron job's message.
+def skill_references_from_disk() -> set[str]:
+    """Skill slugs referenced via ``$skill`` tokens in any stored job's message.
 
-    Read-only + best-effort: reads ``crons.json`` directly (so it needs no
-    running scheduler) and returns an empty set on any error. The skill
-    lifecycle uses this to exempt cron-referenced skills from eviction — a job
-    that says ``$deploy-helper`` keeps ``auto/deploy-helper`` from being
-    archived out from under it. Returns both the raw token and its last path
-    segment so callers can match either a full key or a bare slug.
+    The ONE walk over the stored messages: :func:`referenced_skill_names` and the
+    skill lifecycle's reader both take their answer from it. Reads ``crons.json``
+    directly (so it needs no running scheduler) and returns both the raw token
+    and its last path segment, so callers can match either a full key or a bare
+    slug. A missing store file answers an empty set. A store file the
+    scheduler's own load fails on (it is there, and its bytes, its JSON or its
+    shape give no ``jobs`` list) raises :class:`CronStoreUnreadable`, so the
+    caller can tell "no references" from "references not read". A store the
+    scheduler loads is walked whatever it makes of each entry. Any other error
+    propagates.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
+    store = store_path(seams.config_dir())
+    entries, readable = _read_store_entries(store)
+    # A link to no file is no store to the scheduler: its load asks ``exists()``.
+    if not readable and store.exists():
+        raise CronStoreUnreadable(str(store))
     out: set[str] = set()
+    for j in entries:
+        msg = j.get("message") if isinstance(j, dict) else None
+        # One malformed record (the store keeps those) must not drop every job's skills.
+        if not isinstance(msg, str):
+            continue
+        for m in _SKILL_TOKEN_RE.finditer(msg):
+            tok = m.group(1)
+            if any(c.isalpha() for c in tok):
+                out.add(tok)
+                out.add(tok.rpartition("/")[2])
+    return out
+
+
+def referenced_skill_names() -> set[str]:
+    """Skill slugs referenced via ``$skill`` tokens in any cron job's message.
+
+    Read-only + best-effort: the answer of :func:`skill_references_from_disk`,
+    or an empty set on any error. The skill lifecycle's reader asks that
+    function directly, because it must tell a store the scheduler cannot load
+    from a store with no references.
+    """
     try:
-        for j in _read_job_records(store_path(seams.config_dir()))[0]:
-            msg = j.get("message")
-            # One malformed record (the store keeps those) must not drop every job's skills.
-            if not isinstance(msg, str):
-                continue
-            for m in _SKILL_TOKEN_RE.finditer(msg):
-                tok = m.group(1)
-                if any(c.isalpha() for c in tok):
-                    out.add(tok)
-                    out.add(tok.rpartition("/")[2])
+        return skill_references_from_disk()
     except Exception:
         return set()
-    return out
 
 
 def dispatched_agents_from_disk(*, loadable_only: bool) -> list[tuple[str, str, str]]:
