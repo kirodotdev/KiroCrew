@@ -541,14 +541,13 @@ def test_a_saves_rotation_retains_the_segment_that_holds_its_rows(tmp_path, monk
     import kiro_crew.history_files as history_files
 
     rows = _rows(700)
-    # An append archived rows 0-499 while an open tab held rows 200-499, which its
-    # next save wrote back: the live file starts inside that segment.
-    live = rows[200:]
-    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": 500}, live)
+    # An append archived rows 0-499 while an open tab held them all, and its next save
+    # wrote them back.
+    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": 500}, rows)
     appended = history_files._archive_lines(path.stem, rows[:500], "rotate", base=tmp_path)
     assert appended is not None and not history_files._retained(appended)
     monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
-    assert log._maybe_rotate(path, "chat", drop_at_most=200) == 200
+    assert log._maybe_rotate(path, "chat", drop_at_most=400) == 400
     assert list((tmp_path / "archive").glob("*.jsonl")) == [appended]
     assert history_files._retained(appended)
     want = [f"row {i}" for i in range(700)]
@@ -558,6 +557,58 @@ def test_a_saves_rotation_retains_the_segment_that_holds_its_rows(tmp_path, monk
     monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
     history_files._cleanup_old_archives(retention_days=1, base=tmp_path)
     assert appended.exists()
+
+
+def _partly_archived(tmp_path, monkeypatch, retention_days):
+    """A chat whose live file starts inside a segment an append wrote, and that segment."""
+    from types import SimpleNamespace
+
+    import kiro_crew.history as history
+    import kiro_crew.history_files as history_files
+
+    rows = _rows(700)
+    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": 500}, rows[200:])
+    appended = history_files._archive_lines(path.stem, rows[:500], "rotate", base=tmp_path)
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    config = SimpleNamespace(session=SimpleNamespace(archive_retention_days=retention_days))
+    monkeypatch.setattr(history_files.KiroCrewConfig, "load", lambda: config)
+    return log, path, appended
+
+
+def test_a_save_keeps_no_other_rows_past_retention(tmp_path, monkeypatch):
+    """It waits for the segment that also holds rows only the archive has, then rotates."""
+    import kiro_crew.history_archive_text as archive_text
+    import kiro_crew.history_files as history_files
+
+    log, path, appended = _partly_archived(tmp_path, monkeypatch, 30)
+    before = path.read_bytes()
+    assert log._maybe_rotate(path, "chat", drop_at_most=200) == 0
+    assert path.read_bytes() == before and not history_files._retained(appended)
+    # A later save of the waiting chat does not compare the rows again.
+    with monkeypatch.context() as m:
+        m.setattr(archive_text, "archived_copies", lambda *a: pytest.fail("compared again"))
+        assert log._maybe_rotate(path, "chat", drop_at_most=200) == 0
+
+    os.utime(appended, (1_000_000.0, 1_000_000.0))
+    monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
+    assert history_files._cleanup_old_archives(retention_days=1, base=tmp_path) == 1
+    assert log._maybe_rotate(path, "chat", drop_at_most=200) == 200
+    (own,) = (tmp_path / "archive").glob("*.jsonl")
+    assert own != appended and history_files._retained(own)
+    assert [m["content"] for m in log.read_messages_chained_full("chat")] == [
+        f"row {i}" for i in range(200, 700)
+    ]
+
+
+def test_a_save_marks_a_shared_segment_when_nothing_expires(tmp_path, monkeypatch):
+    import kiro_crew.history_files as history_files
+
+    log, path, appended = _partly_archived(tmp_path, monkeypatch, -1)
+    assert log._maybe_rotate(path, "chat", drop_at_most=200) == 200
+    assert history_files._retained(appended)
+    assert [m["content"] for m in log.read_messages_chained_full("chat")] == [
+        f"row {i}" for i in range(700)
+    ]
 
 
 @pytest.mark.parametrize("stamp", [{}, {"rows_before_window": 50}, {"rows_before_window": 250}])

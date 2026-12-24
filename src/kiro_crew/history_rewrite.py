@@ -30,6 +30,7 @@ from kiro_crew.atomic_write import (
     publish_replacement,
     stage_replacement,
 )
+from kiro_crew.history_files import archive_expires
 from kiro_crew.history_metadata_line import ROWS_BEFORE_WINDOW_KEY
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
 
@@ -722,6 +723,21 @@ class HistoryRewriteCoordinator:
         _history_facade()._restore_mtime(path, prev_mtime)
         self._log._invalidate_cache(key)
 
+    def _waits_for_expiry(self, stem: str) -> bool:
+        """Whether the segment the last save of *stem* waited for is still there, unmarked.
+
+        Asked on each save of a chat over the size cap, so it opens no file.
+        """
+        from kiro_crew.history_archive_text import _segment_key
+
+        waited = self._log.rotation_waits.get(stem)
+        if waited is None:
+            return False
+        if _segment_key(waited[0]) == waited[1] and archive_expires():
+            return True
+        del self._log.rotation_waits[stem]
+        return False
+
     def _maybe_rotate(self, path: Path, key: str, *, drop_at_most: int | None = None) -> int:
         """Rotate an oversized transcript while its facade lock is held.
 
@@ -734,7 +750,8 @@ class HistoryRewriteCoordinator:
         holds always stay in the live file, whatever their size. The segment such
         a save cuts is marked ``retain``: archive retention leaves it, as it leaves
         rows in the live file, and only deleting the chat removes it. So are the
-        segments that already hold rows it drops, which it does not archive again.
+        segments that already hold rows it drops, which it does not archive again. It
+        waits while such a segment also holds rows the file does not have, and expires.
 
         Returns how many message rows left the live file (0 when it did not rotate).
         """
@@ -743,7 +760,7 @@ class HistoryRewriteCoordinator:
         drop_limit = drop_at_most
         if drop_at_most is not None:
             drop_limit = save_rotation_limit(path, drop_at_most)
-            if not drop_limit:
+            if not drop_limit or self._waits_for_expiry(path.stem):
                 return 0
         else:
             try:
@@ -845,7 +862,14 @@ class HistoryRewriteCoordinator:
             # retention, so the segments holding the copies it leaves out are
             # marked to outlive it too. If one cannot be, the save does not
             # rotate: the file stays over budget, and no row is lost or doubled.
+            # A mark keeps the whole segment. Where retention would remove one that
+            # also holds rows this file does not have, the save waits for that: the
+            # rows it left out are then in no segment, and it archives them itself.
             try:
+                other = history_archive_text.segment_with_other_rows(holders, message_lines)
+                if other is not None and archive_expires():
+                    self._log.rotation_waits[path.stem] = other
+                    return 0
                 history_archive_text.retain_segments(self._log._dir, path.stem, holders)
             except (OSError, ValueError, RecursionError):
                 _HISTORY_LOGGER.warning(

@@ -3269,7 +3269,10 @@ archived instead of being permanently deleted:
   explicit `retention_days`, and is rate-limited to once per hour. A segment a
   dashboard save cut, or one holding a row such a save dropped, has
   `"retain": true` in its header: the sweep leaves it, and deleting the chat
-  removes it. A segment whose header is damaged may be one of those, so the sweep
+  removes it. The mark covers the whole segment, so a save does not rotate while a
+  segment it would mark also holds rows the live file does not have: the file stays
+  over its size until retention removes that segment, and the next save rotates it.
+  With retention off nothing expires, and the save marks the segment and rotates. A segment whose header is damaged may be one of those, so the sweep
   leaves it too. While
   `config.json` or `config.local.json` does not read or parse (a link whose target
   is gone included), or the load raises, the

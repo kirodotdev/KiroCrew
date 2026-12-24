@@ -888,6 +888,26 @@ def archived_copies(
     return set(range(leading)), sorted({holder[i] for i in range(leading)})
 
 
+def segment_with_other_rows(paths: Sequence[Path], lines: Sequence[str]) -> tuple[Path, str] | None:
+    """The first of *paths* a mark would keep for rows that *lines*, the live file, lack.
+
+    With its :func:`_segment_key`. A segment marked before is passed over. Raises as
+    :func:`retain_segments` does for one that cannot be read.
+    """
+    live: frozenset | None = None
+    for path in paths:
+        if _retained(path):
+            continue
+        key, entry = _segment_key(path), _segment_digests(path)
+        if key is None or entry is None:
+            raise OSError(f"archive segment {path.name} could not be read")
+        if live is None:
+            live = _digest_lines(lines)[1]
+        if not entry[1] <= live:
+            return path, key
+    return None
+
+
 def retain_segments(base_dir: Path, key: str, paths: Sequence[Path]) -> None:
     """Mark each of *paths*, ``rotate`` segments of *key*, ``"retain": true``.
 

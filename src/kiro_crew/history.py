@@ -580,6 +580,9 @@ class ConversationLog:
         #: File stems of open tabs an append left over the size cap because no full
         #: save has stamped them. The dashboard's flush saves such a tab once.
         self.unstamped_tab_files: set[str] = set()
+        #: By file stem, the archive segment a save's rotation waits for, with its stat
+        #: (``HistoryRewriteCoordinator._waits_for_expiry``).
+        self.rotation_waits: dict[str, tuple[Path, str]] = {}
 
     @staticmethod
     def _cache_identity(stat: os.stat_result) -> CacheIdentity:  # noqa: F811
