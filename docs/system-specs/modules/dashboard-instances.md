@@ -145,7 +145,10 @@ pointing it elsewhere; Keep's reply names such a failure
 under `refresh`.
 Apply, rollback and Keep tell an open tab (`dashboard_instance_changed`) only after the
 sync, so a tab that refetches finds the new scripts written. Syncs of one Bot run one at a time, each reading the version in force inside its lock,
-so the later of two transitions installs the newer version. Types that differ only in
+so the later of two transitions installs the newer version. Apply, rollback and Keep hold
+that lock across their commit and their sync (`page_refresh.transition`, `sync(held=True)`),
+so each reply counts the scripts of the version it committed; a commit by another process
+between the two steps is not covered. Types that differ only in
 case are refused, so a page never declares two sources a person cannot tell apart. A type the
 credential redactor would rewrite is refused too, since types are served to the page's
 readers and name its jobs. A page that names no Bot (a root session's own page, keyed `session:<digest>`) has no refresh scripts, so `sync` reconciles nothing for it. The sync is
