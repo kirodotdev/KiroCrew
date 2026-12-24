@@ -1076,6 +1076,7 @@ def _update_wheel(layout) -> None:
     from kiro_crew import __version__ as local_version
     from kiro_crew.platform import wheel_apply
     from kiro_crew.platform.update_layout import (
+        cli_feed,
         non_managed_pip_update_hint,
         release_channel,
         wheel_update_command,
@@ -1095,7 +1096,7 @@ def _update_wheel(layout) -> None:
         else:
             print("  ❌ CDN base URL contains disallowed characters")
         sys.exit(1)
-    feed_url = f"{feed_base}/feed/{channel}/latest-cli.json"
+    feed_url, feed_schema = cli_feed(feed_base, channel)
 
     print(f"  📦 Install type: {layout.kind} (channel: {channel})")
     # feed_url embeds the CDN base; a userinfo-bearing KIROCREW_CDN_BASE
@@ -1140,7 +1141,7 @@ def _update_wheel(layout) -> None:
         print("  ❌ Release feed has unexpected format")
         sys.exit(1)
 
-    if manifest.get("schema") != "kirocrew-cli-artifact-manifest-v1":
+    if manifest.get("schema") != feed_schema:
         print("  ❌ Release feed schema mismatch — update the installer first")
         print(f"    {wheel_update_command(channel)}")
         sys.exit(1)

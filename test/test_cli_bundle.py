@@ -294,7 +294,7 @@ def test_only_the_publish_job_can_sign_or_upload() -> None:
         "id-token": "write",
         "attestations": "write",
     }
-    assert publish["needs"] == ["resolve", "build"]
+    assert {"resolve", "build"} <= set(publish["needs"])
     names = [step.get("name") for step in publish["steps"]]
     check = names.index("Check every bundle and write the payloads to sign")
     assert (

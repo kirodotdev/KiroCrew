@@ -90,6 +90,7 @@ from kiro_crew.platform.update_governance import (
     upstream_remote_and_branch,
 )
 from kiro_crew.platform.update_layout import cdn_bases as _cdn_bases
+from kiro_crew.platform.update_layout import cli_feed
 from kiro_crew.platform.update_layout import release_channel as _release_channel
 from kiro_crew.platform.update_provider import (
     ERR_REFUSED_ON_PLATFORM,
@@ -1003,7 +1004,9 @@ async def _upcoming_for_feed(
     return dict(_update_announce.compose_upcoming(announcement, version=version))
 
 
-async def _read_feed_manifest(url: str, channel: str) -> tuple[dict[str, object] | None, str]:
+async def _read_feed_manifest(
+    url: str, channel: str, schema: str = _CLI_MANIFEST_SCHEMA
+) -> tuple[dict[str, object] | None, str]:
     """Fetch and validate *channel*'s CLI manifest: ``(manifest, "")`` or ``(None, error_code)``.
 
     A returned manifest carries a ``version`` string that passed ``_VERSION_RE``.
@@ -1028,8 +1031,8 @@ async def _read_feed_manifest(url: str, channel: str) -> tuple[dict[str, object]
         return None, ERR_FEED_MALFORMED
     # The channel assertion is what stops a mis-wired or swapped feed from
     # advertising another lane's build to this install.
-    if manifest.get("schema") != _CLI_MANIFEST_SCHEMA or manifest.get("channel") != channel:
-        logger.warning("Release feed %s is not a %s for %s", url, _CLI_MANIFEST_SCHEMA, channel)
+    if manifest.get("schema") != schema or manifest.get("channel") != channel:
+        logger.warning("Release feed %s is not a %s for %s", url, schema, channel)
         return None, ERR_FEED_MALFORMED
     remote_version = manifest.get("version")
     if not isinstance(remote_version, str) or not _VERSION_RE.match(remote_version):
@@ -1419,8 +1422,8 @@ async def _check_release_feed(capability: UpdateCapability) -> None:
         "channel": channel,
         "can_arm": can_arm,
     }
-    url = f"{feed_base}/feed/{channel}/latest-cli.json"
-    manifest, error_code = await _read_feed_manifest(url, channel)
+    url, schema = cli_feed(feed_base, channel)
+    manifest, error_code = await _read_feed_manifest(url, channel, schema)
     if manifest is None:
         _set_update_info(**base, check_status=CHECK_FAILED, error_code=error_code)
         return

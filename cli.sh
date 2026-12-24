@@ -24,29 +24,13 @@
 # dependency can run on fails with a supported-platform message before any
 # build starts; KIROCREW_ALLOW_SOURCE_BUILDS=1 opts back into compiling.
 #
-# Options / env:
-#   --channel <nightly|insider|stable|lts>   (default: stable; env KIROCREW_CHANNEL)
-#   --version <X.Y.Z>                    pin an exact version, verified against
-#                                        its immutable signed CLI manifest
-#   --cdn <base-url>                     (default CloudFront; env KIROCREW_CDN_BASE)
-#   --managed-python                     force the managed default back on after
-#                                        a recorded --system-python opt-out
-#                                        (env KIROCREW_MANAGED_PYTHON=1)
-#   --system-python                      run on the system interpreter instead
-#                                        of the managed default (sticky: later
-#                                        runs and updates keep the choice)
-#                                        (env KIROCREW_MANAGED_PYTHON=0)
-#   --no-kas                             skip downloading the KAS engine
-#                                        this release pins now; the gateway installs
-#                                        it when it starts
-#                                        (env KIROCREW_INSTALL_KAS=0)
+# Options / env: `cli.sh --help` prints them (the text is in the argument loop).
 #
-# KAS engine: after the wheel is installed, the installer runs the new
-# `kirocrew kas install`, which fetches the engine this release pins into the
-# data home (`engines/kas/`) and verifies it against the pin. A failed download
-# only warns and prints the command to retry; the install still succeeds. A
-# first install on a host that cannot run the engine at all keeps the install
-# and exits 3. Nothing is saved: --no-kas only skips the download.
+# --bundle: a host that can reach only the download host installs from one signed
+# bundle (a Python and every dependency wheel) instead of uv, GitHub and PyPI.
+#
+# KAS engine: after the wheel is installed, the new `kirocrew kas install` runs
+# (the step near the end says how it can fail). --no-kas skips it, for this run only.
 # ──────────────────────────────────────────────────────────────────────
 set -eu
 
@@ -77,6 +61,11 @@ MANAGED_PYTHON="${KIROCREW_MANAGED_PYTHON:-}"
 # 1 = run `kirocrew kas install` after the wheel is installed (the default);
 # 0 = skip it (--no-kas).
 INSTALL_KAS="${KIROCREW_INSTALL_KAS:-1}"
+# 1 = install from the signed bundle (--bundle), 0 = never, "" = undecided (the
+# persisted python-mode marker decides).
+BUNDLE="${KIROCREW_INSTALL_BUNDLE:-}"
+# The Python this run unpacked from a bundle, until the install is committed.
+_BUNDLE_PY=""
 
 # Pinned uv release used to provision a managed Python interpreter when the
 # system has none (or when --managed-python asks for one). uv is only ever
@@ -113,8 +102,9 @@ while [ $# -gt 0 ]; do
     --version=*) PIN_VERSION="${1#*=}"; shift ;;
     --cdn) FEED_BASE="${2:?--cdn needs a value}"; ARTIFACT_BASE="$2"; shift 2 ;;
     --cdn=*) FEED_BASE="${1#*=}"; ARTIFACT_BASE="${1#*=}"; shift ;;
-    --managed-python) MANAGED_PYTHON=1; shift ;;
-    --system-python) MANAGED_PYTHON=0; shift ;;
+    --managed-python) MANAGED_PYTHON=1; BUNDLE=0; shift ;;
+    --system-python) MANAGED_PYTHON=0; BUNDLE=0; shift ;;
+    --bundle) BUNDLE=1; MANAGED_PYTHON=""; shift ;;
     --no-kas) INSTALL_KAS=0; shift ;;
     --kas) INSTALL_KAS=1; shift ;;
     -h|--help)
@@ -143,6 +133,12 @@ Options / env:
                                        instead of the managed default (sticky:
                                        later runs and updates keep the choice)
                                        (env KIROCREW_MANAGED_PYTHON=0)
+  --bundle                             Linux: install Python and every dependency
+                                       from one signed bundle on the download host
+                                       and contact no other host (sticky: later
+                                       runs and updates keep the choice; needs a
+                                       release that has a bundle)
+                                       (env KIROCREW_INSTALL_BUNDLE=1)
   --no-kas                             skip downloading the KAS engine
                                        this release pins now; by default the
                                        installer runs `kirocrew kas install`
@@ -201,39 +197,27 @@ Or run this command inside WSL." ;;
 esac
 
 # ── Progress output ──────────────────────────────────────────────────────────
-# The slow steps (the wheel download, pip resolving and fetching every
-# dependency, `python -m venv` running ensurepip) take a minute or more; a
-# single static line in front of that silence reads as a hang. Under
-# `curl ... | sh` only STDIN is the pipe; stdout is still the terminal, so the
-# script can tell an interactive run from a logged one and draw accordingly.
+# The slow steps (the wheel download, pip, `python -m venv`) take a minute or
+# more, and silence reads as a hang. Under `curl ... | sh` only STDIN is the pipe,
+# so stdout still tells a terminal from a log.
 #
 #   _tty            1 when stdout is a terminal that can take a redrawn line.
-#   CURL_PROGRESS   curl's progress flag for artifact downloads: a progress bar
-#                   on a terminal, silent (as before) in a log.
+#   CURL_PROGRESS   curl's flag for artifact downloads: a bar on a terminal,
+#                   silent in a log.
 #   _run_step LOG MSG CMD...
-#                   runs CMD with stdout+stderr captured to LOG. On a terminal
-#                   it redraws one line: spinner, MSG, elapsed seconds and the
-#                   last line CMD wrote (pip's "Collecting ..." / "Downloading
-#                   ..." lines, so the user sees which package it is on).
-#                   Otherwise it prints one heartbeat line every 30 s so a CI
-#                   log still shows the step is alive. Ends with a "done"/
-#                   "FAILED" line and returns CMD's exit status; the caller
-#                   reads LOG for the failure report, exactly as before.
-#                   Ctrl-C (or TERM) during the step terminates CMD and
-#                   everything CMD forked first (CMD runs in its own process
-#                   group): CMD runs asynchronously, and POSIX starts an async
-#                   child of a non-interactive shell with SIGINT ignored, so
-#                   without this the keypress would stop the spinner while
-#                   pip kept writing the venv. CMD then exits by signal
-#                   (status 128+N), the same status a foreground pip returns
-#                   for the keypress, so the caller's restore-then-err path
-#                   runs unchanged.
-#   _rs_optional=1  set before a _run_step whose failure the caller
-#                   tolerates ("Updating pip"): the closing line reads as a
-#                   warning instead of FAILED. Consumed by the call.
+#                   runs CMD with stdout+stderr captured to LOG. A terminal gets
+#                   one redrawn line (spinner, MSG, seconds, CMD's last line), a
+#                   log one heartbeat line every 30 s. Ends with a "done"/"FAILED"
+#                   line and returns CMD's exit status; the caller reads LOG.
+#                   Ctrl-C or TERM stops CMD and everything it forked: CMD runs
+#                   asynchronously, and POSIX starts an async child of a
+#                   non-interactive shell with SIGINT ignored, so without this pip
+#                   would keep writing the venv. The status is then 128+N, so the
+#                   caller's restore path runs unchanged.
+#   _rs_optional=1  set before a _run_step whose failure the caller tolerates:
+#                   the closing line is a warning. Consumed by the call.
 #   _tolerate RC    for such a step: swallow an ordinary failure, but an
-#                   interrupt (RC > 128) still ends the install (the
-#                   rebuild's EXIT trap puts a moved-aside venv back).
+#                   interrupt (RC > 128) still ends the install.
 _tty=0
 if [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ] && [ -z "${KIROCREW_INSTALL_PLAIN:-}" ]; then
   _tty=1
@@ -297,6 +281,7 @@ _venv_rollback_on_exit() {
   fi
   # A first install that stopped short leaves no half-built venv behind.
   if [ "${_VENV_FRESH:-0}" = 1 ]; then rm -rf "$VENV" 2>/dev/null || true; fi
+  if [ -n "${_BUNDLE_PY:-}" ]; then rm -rf "$_BUNDLE_PY"; fi
   rm -rf "$TMP"
 }
 
@@ -324,21 +309,15 @@ _run_step() {
   _rs_log="$1"; _rs_msg="$2"; shift 2
   _rs_opt=$_rs_optional; _rs_optional=0
   : > "$_rs_log"
-  # The command gets its own process group, so an interrupt can terminate it
-  # together with everything it forked (`python -m venv` forks ensurepip,
-  # pip forks build helpers). setsid(1) does that on any Linux userland,
-  # tty or not; where it is missing (macOS) job control does the same, and
-  # it is switched off again straight away because the rest of the script
-  # wants the default foreground-group behaviour. dash off a tty cannot
-  # enable job control and says so on stderr; that message is dropped and
-  # the pid-only kill fallback in _rs_interrupt covers the step.
-  # Own INT/TERM/HUP for the life of the step, taken BEFORE the fork so no
-  # signal reaches the caller's handler while a child is already writing.
-  # The caller's traps come back afterwards (the EXIT trap is untouched).
-  # The trap list goes through a file: dash prints nothing for `trap`
-  # inside a command substitution, so `$(trap)` would restore nothing. A
-  # signal the caller does not trap gets an explicit reset appended, so the
-  # restore is one `.` with no window at the default disposition.
+  # The command gets its own process group, so an interrupt stops everything it
+  # forked too. setsid(1) does that on Linux; where it is missing (macOS) job
+  # control does, switched off again straight away. dash off a tty cannot enable
+  # job control and says so; that message is dropped and _rs_interrupt's pid-only
+  # kill covers the step.
+  # INT/TERM/HUP are taken BEFORE the fork, so no signal reaches the caller's
+  # handler while a child is writing, and given back afterwards. The trap list goes
+  # through a file because dash prints nothing for `trap` inside `$(...)`; a signal
+  # the caller does not trap gets an explicit reset appended.
   _rs_sig=""
   _rs_pid=""
   _rs_traps="$TMP/.traps.$$"
@@ -429,19 +408,13 @@ _run_step() {
   return "$_rs_rc"
 }
 
-# Dependencies come from prebuilt wheels only. Left to itself, pip treats a
-# dependency with no wheel for this host as something to BUILD from its
-# sdist, and a native one (numpy, Pillow, cryptography, lxml) then needs a C
-# toolchain and -dev headers the host was never required to have; the failure
-# lands deep inside a compiler run, after the working venv has already been
-# moved aside. The managed python-build-standalone interpreter runs on
-# old-glibc distros, but each dependency's wheels carry their own glibc floor
-# (their manylinux tag), which is the part that varies per host.
-# `--only-binary=:all:` makes pip resolve the newest release of every
-# dependency that publishes a wheel this host can run, and when no release
-# does, fail before any build starts -- which _report_pip_failure turns into
-# a supported-platform message. KIROCREW_ALLOW_SOURCE_BUILDS=1 is the opt-in
-# for a host that has the toolchain and wants the compile fallback back.
+# Dependencies come from prebuilt wheels only. Left to itself, pip BUILDS a
+# dependency with no wheel for this host, which needs a C toolchain the host was
+# never required to have and fails deep in a compiler run, after the working venv was
+# moved aside. Each dependency's wheels carry their own glibc floor (the manylinux
+# tag). `--only-binary=:all:` takes the newest release with a wheel this host can run
+# and otherwise fails before any build, which _report_pip_failure explains.
+# KIROCREW_ALLOW_SOURCE_BUILDS=1 opts back into compiling.
 PIP_BINARY_ONLY="--only-binary=:all:"
 if [ "${KIROCREW_ALLOW_SOURCE_BUILDS:-0}" = "1" ]; then
   PIP_BINARY_ONLY=""
@@ -468,19 +441,12 @@ _report_disk_full() {
   echo "kirocrew-install: the disk filled up during the install (No space left on device). Free some space where Kiro Crew installs ($_SPACE_DIR) and in the temp directory (${TMP%/*}), then re-run this installer." >&2
 }
 
-# Report a failed pip/pipx install from its captured log ($1). The log tail
-# always goes first so pip's own words stay visible. Under binary-only
-# resolution, pip's "No matching distribution found" means no release it may
-# install has a wheel this host can run. pip's "(from versions: ...)" list
-# does not separate the causes: it only counts candidates that survived its
-# link filter, so a package whose every wheel targets a newer libc or another
-# arch reads "(from versions: none)" -- the same text as an index that does
-# not carry the package or could not be reached -- and a numeric list means
-# only versions outside the required range have a wheel here. So the report
-# names the platform, the packages and the usual cause (a host older than
-# the wheels' floor), says the index is the other possibility, and gives the
-# way out -- a newer host, or an explicit opt-in to compile -- without
-# claiming a verdict pip's text cannot support.
+# Report a failed pip/pipx install from its captured log ($1), pip's own words first.
+# Under binary-only resolution, "No matching distribution found" means no release has
+# a wheel this host can run, OR the index does not carry it or could not be reached:
+# pip prints "(from versions: none)" for all of these. So the report names the
+# platform, the packages, the usual cause (a host older than the wheels' floor), the
+# other possibility and the way out, without claiming a verdict.
 _report_pip_failure() {
   if [ -s "$1" ]; then
     echo "----- pip output (tail) -----" >&2
@@ -497,21 +463,12 @@ _report_pip_failure() {
 }
 
 # Take the install lock held open on fd 9 (the caller has already run
-# `exec 9>>"$lockfile"`), waiting up to $1 seconds for another installer run
-# to finish. Two installer runs against one pipx venv must not interleave:
-# each copies the venv aside, lets pipx mutate it, and on failure puts ITS
-# copy back -- so a run that snapshotted the old venv, then failed after a
-# sibling run had already updated it, would restore the stale copy over the
-# sibling's finished update. pipx serializes only its own mutation, never our
-# copy or our restore, so the whole copy/mutate/restore sequence is
-# serialized here instead. flock(2) rather than a lock directory: the kernel
-# drops the lock when the holder exits, however it exits, so a crashed run
-# leaves nothing stale to detect or clean; the lock lives on the open file
-# description, so once this child has taken it on the inherited fd the shell
-# keeps holding it until the fd is closed. Only "already locked"
-# (BlockingIOError) is waited on; any other error (the fd was not inherited)
-# fails the call outright so a broken guarantee is never mistaken for a busy
-# one. Exit 3 marks a timeout for the caller's message.
+# `exec 9>>"$lockfile"`), waiting up to $1 seconds. Two runs against one pipx venv
+# must not interleave: each copies the venv aside and on failure puts ITS copy
+# back, which could undo the other's finished update, and pipx locks only its own
+# step. flock(2), not a lock directory: the kernel drops it when the holder exits,
+# and it lives on the open file, so the shell keeps what this child took. Only
+# "already locked" is waited on; any other error fails the call. Exit 3 is a timeout.
 _wait_install_lock() {
   "$PY" -c '
 import fcntl, sys, time
@@ -648,20 +605,12 @@ until [ -d "$_SPACE_DIR" ]; do _SPACE_DIR="$(dirname -- "$_SPACE_DIR")"; done
 _require_free_mb "$_SPACE_DIR" 500 ""
 _require_free_mb "${TMP%/*}" 100 " (or point TMPDIR at a disk with room)"
 
-# Kiro Crew needs Python >=3.12 at runtime -- that is what every release
-# artifact bundles and the only version CI tests, and older published wheels'
-# METADATA claimed a lower floor, so pip would install fine and then crash on
-# first run. Prefer the exact interpreter the project builds and tests on
-# (3.12); 3.13 is untested and only a last resort before bare python3, which
-# itself only counts if >=3.12.
-# A version-manager shim (mise, pyenv, asdf) can wedge instead of answering --
-# notably when HOME does not hold the config the shim expects -- and an
-# unbounded probe then hangs the whole install on its FIRST candidate,
-# python3.12, leaving a spinning orphan behind. Bound it so a wedged candidate
-# fails over to the next one. A healthy interpreter answers in well under a
-# tenth of a second, so 5s is generous and caps the whole ladder at ~25s.
-# `timeout` is absent from a stock macOS, so its absence must leave the probe
-# working rather than fail every candidate.
+# Kiro Crew needs Python >=3.12 at runtime: every release artifact bundles it, CI
+# tests only it, and older published wheels' METADATA claimed a lower floor, so pip
+# would install fine and crash on first run. 3.12 comes first; 3.13 is untested.
+# A version-manager shim (mise, pyenv, asdf) can wedge instead of answering, so each
+# probe is bounded to 5s and a wedged candidate fails over to the next. `timeout` is
+# absent from a stock macOS, where the probe must still work.
 _PY_PROBE_TIMEOUT=""
 if command -v timeout >/dev/null 2>&1; then
   _PY_PROBE_TIMEOUT="timeout 5"
@@ -727,6 +676,7 @@ _resolve_python() {
 # When a download failed, _uv_why says which one and what to do about it, for
 # the caller's last line; it is empty for every other failure.
 _provision_python_via_uv() {
+  [ "${BUNDLE:-}" != 1 ] || err "the bundled Python cannot be used, and --bundle contacts no other host"
   _uv_bin=""
   _uv_why=""
   # An installed `uv` on PATH is deliberately NOT consulted. With managed as
@@ -812,6 +762,98 @@ _provision_python_via_uv() {
   return 1
 }
 
+# ── The signed bundle (--bundle) ─────────────────────────────────────────────
+# Sets PY from the bundle, PIN_VERSION to its version, WHEEL_TAG and _BUNDLE_WHL_SHA.
+# There is no Python yet, so the signed bytes (sorted compact JSON of string
+# fields, the form the check below verifies) are rebuilt with sed and handed to
+# openssl, and every field is read from those verified bytes, never from the file.
+_bundle_field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" "$TMP/bundle-payload.json"; }
+_provision_bundle() {
+  _b_glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc 2\.\([0-9][0-9]*\).*/\1/p')"
+  case "$(uname -s)/$(uname -m)" in
+    Linux/x86_64) WHEEL_TAG=manylinux_2_28_x86_64 ;;
+    Linux/aarch64|Linux/arm64) WHEEL_TAG=manylinux_2_28_aarch64 ;;
+    *) _b_glibc="" ;;
+  esac
+  [ "${_b_glibc:-0}" -ge 28 ] \
+    || err "--bundle needs Linux on x86_64 or aarch64 with glibc 2.28 or newer (this is $(_platform_description)). Nothing was changed."
+  for _b_tool in tar gzip; do
+    command -v "$_b_tool" >/dev/null 2>&1 || _err_missing "$_b_tool is required to unpack the bundle" "$_b_tool"
+  done
+  _b_venvs="$(pipx environment --value PIPX_LOCAL_VENVS 2>/dev/null || true)"
+  if [ -n "$_b_venvs" ]; then
+    for _b_name in kirocrew kirocrew-lts; do
+      [ ! -f "$_b_venvs/$_b_name/pyvenv.cfg" ] \
+        || err "this account has a pipx install of Kiro Crew, and --bundle would add a second one. Run 'pipx uninstall $_b_name' first. Nothing was changed."
+    done
+  fi
+  # The venv carries the engine and the memory index: about 1,100 MiB, and Python 90.
+  _require_free_mb "$_SPACE_DIR" 1300 ""
+  _require_free_mb "${TMP%/*}" 600 " (or point TMPDIR at a disk with room)"
+  _b_url="$ARTIFACT_BASE/feed/$CHANNEL_PATH/latest-cli-bundle-$WHEEL_TAG.json"
+  [ -z "$PIN_VERSION" ] || _b_url="$ARTIFACT_BASE/cli/$CHANNEL_PATH/$PIN_VERSION/cli-bundle-manifest-$WHEEL_TAG.json"
+  echo "Resolving the Kiro Crew bundle ($CHANNEL channel) ..."
+  curl -fsS --proto '=https' --max-filesize 65536 "$_b_url" -o "$TMP/bundle-manifest.json" \
+    || err "no signed bundle found at $_b_url. This release may have none; --bundle never falls back to other hosts. Nothing was changed."
+  sed -n 's/^  "signature": "\([A-Za-z0-9+/=]*\)",\{0,1\}$/\1/p' "$TMP/bundle-manifest.json" \
+    | openssl base64 -d -A > "$TMP/bundle-signature.bin" 2>/dev/null || true
+  printf '{%s}\n' "$(sed -n 's/^  \("[a-z0-9_]*"\): \("[^"\\]*"\),\{0,1\}$/\1:\2/p' "$TMP/bundle-manifest.json" \
+    | grep -v '^"signature":' | paste -sd, -)" > "$TMP/bundle-payload.json"
+  openssl dgst -sha256 -verify "$TMP/cli-manifest-public.pem" -signature "$TMP/bundle-signature.bin" \
+    "$TMP/bundle-payload.json" >/dev/null 2>&1 || err "bundle manifest signature verification failed — refusing to install"
+  _b_ver="$(_bundle_field version)"; _b_sha="$(_bundle_field bundle_sha256)"; _b_size="$(_bundle_field bundle_size)"
+  _BUNDLE_WHL_SHA="$(_bundle_field sha256)"
+  case "$_b_ver" in *[!A-Za-z0-9._+]*) _b_ver="" ;; esac
+  case "$_b_size" in 0*|*[!0-9]*|??????????*) _b_size="" ;; esac
+  _b_url="$ARTIFACT_BASE/cli/$CHANNEL_PATH/$_b_ver/kirocrew-bundle-$_b_ver-$WHEEL_TAG.tar.gz"
+  { [ -n "$_b_ver" ] && [ -n "$_b_size" ] && [ "${PIN_VERSION:-$_b_ver}" = "$_b_ver" ] \
+    && [ "$(_bundle_field schema)" = kirocrew-cli-bundle-manifest-v1 ] \
+    && [ "$(_bundle_field channel)" = "$CHANNEL" ] && [ "$(_bundle_field bundle_url)" = "$_b_url" ]; } \
+    || err "signed bundle manifest does not match the requested channel/version/CPU/artifact host"
+  PIN_VERSION="$_b_ver"
+  echo "Downloading the bundle for kirocrew $_b_ver ($(( _b_size / 1048576 )) MB) ..."
+  # shellcheck disable=SC2086
+  curl -f $CURL_PROGRESS -S --proto '=https' --max-filesize "$_b_size" "$_b_url" -o "$TMP/bundle.tar.gz" \
+    || err "failed to download the bundle from $_b_url. Nothing was changed."
+  { [ "$(( $(wc -c < "$TMP/bundle.tar.gz") ))" = "$_b_size" ] \
+    && [ "$($SHA_CMD "$TMP/bundle.tar.gz" | awk '{print $1}')" = "$_b_sha" ]; } \
+    || err "bundle size or SHA-256 mismatch — refusing to install"
+  # Known top-level names, no absolute path or `..`, only files, directories and
+  # links, and a link names a file in its own directory (the release gate's rule).
+  { tar -tvzf "$TMP/bundle.tar.gz" > "$TMP/bundle.list" && awk '
+    { t = substr($1, 1, 1); ok = t ~ /^[-dl]$/ && $6 ~ /^[A-Za-z0-9._+\/@-]+$/ && $6 !~ /(^|\/)\.\.(\/|$)/ \
+        && $6 ~ /^(python|wheels|requirements\.txt|THIRD-PARTY-NOTICES\.txt)(\/|$)/
+      if (t == "l") { if (NF != 8 || $7 != "->" || $8 !~ /^[A-Za-z0-9._+-]+$/ || $8 ~ /^\.\.?$/) ok = 0 }
+      else if (NF != 6) ok = 0
+      if (!ok) bad = 1 }
+    END { exit bad || NR == 0 }' "$TMP/bundle.list"; } || err "the bundle holds an entry that is not safe to unpack — refusing to install"
+  # Beside the data home, like the uv interpreters, and always a new directory: an
+  # existing one may be in use, or changed by an agent. shortcut: a re-run leaves
+  # the Python before it (about 90 MB), which another venv tree may still run on.
+  _b_store="${KIROCREW_HOME:-$HOME/.kiro/crew}"
+  _b_store="${KIROCREW_PYTHON_DIR:-${_b_store%/}-python}"
+  mkdir -p "$_b_store" && _b_dir="$(mktemp -d "$_b_store/bundle-$_b_ver.XXXXXX")" \
+    || err "could not create a directory for Python in $_b_store. Nothing was changed."
+  _BUNDLE_PY="$_b_dir"
+  trap '[ -z "$_BUNDLE_PY" ] || rm -rf "$_BUNDLE_PY"; rm -rf "$TMP"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  # Held in a variable: a full disk could not take a log. The bundle goes first.
+  _b_rc=0
+  _b_out="$({ chmod 755 "$_b_dir" && mkdir "$TMP/bundle" \
+    && tar -xzf "$TMP/bundle.tar.gz" --no-same-owner -C "$_b_dir" python \
+    && tar -xzf "$TMP/bundle.tar.gz" --no-same-owner -C "$TMP/bundle" wheels requirements.txt; } 2>&1)" || _b_rc=$?
+  rm -f "$TMP/bundle.tar.gz"
+  if [ "$_b_rc" -ne 0 ]; then
+    printf '%s\n' "$_b_out" | tail -n 5 | tee "$TMP/unpack.log" >&2
+    _report_disk_full "$TMP/unpack.log"
+    err "unpacking the bundle failed. Nothing was changed."
+  fi
+  PY="$_b_dir/python/bin/python3.12"
+  _py_usable "$PY" || err "the bundled Python does not run on this host. Nothing was changed."
+  echo "Verified the signed bundle; using its Python."
+}
+
 # Materialize and self-check the embedded trust root. The key id is the
 # SHA-256 fingerprint of SubjectPublicKeyInfo DER, so an accidental edit to
 # either pinned value fails before the network is consulted. This runs BEFORE
@@ -830,24 +872,14 @@ PINNED_KEY_SHA="$($SHA_CMD "$TMP/cli-manifest-public.der" | awk '{print $1}')"
 [ "$CLI_MANIFEST_KEY_ID" = "sha256:$PINNED_KEY_SHA" ] \
   || err "embedded CLI manifest public key fingerprint mismatch"
 
-# Install under a umask that masks group/other WRITE, so bin/kirocrew and
-# every dir above it that this run creates are born non-group-writable --
-# whether pipx or the managed venv builds the tree. `kirocrew service install`
-# refuses to attach its AppArmor unprivileged-userns profile to a launcher
-# whose file -- or any ancestor dir -- is group- or world-writable, since
-# another local user could plant an executable at that path and inherit the
-# grant. venv/pip/pipx and uv honour the process umask, so a permissive umask
-# (002, the stock Ubuntu default for a user with a same-name primary group)
-# would otherwise yield 0775 dirs and the profile install would refuse,
-# recurring on every re-install. The tightening starts HERE, before the
-# interpreter block, because on a fresh account the managed-Python step is
-# what creates ~/.kiro (the parent of crew-python and crew-venv). Tightening
-# at BIRTH (not with a post-build chmod) leaves no window in which a
-# same-group user could modify the tree before it is hardened and blessed,
-# and never touches a directory the user already had. We OR the caller's
-# umask with 022 so we only ever ADD the write-mask bits -- a stricter umask
-# (e.g. 077) is preserved, never loosened. The install branches below restore
-# it once their tree is built.
+# Install under a umask that masks group/other WRITE: `kirocrew service install`
+# refuses to attach its AppArmor profile to a launcher whose file or any parent
+# directory another local user could write, and a permissive umask (002, Ubuntu's
+# default) would create such directories on every install. It starts HERE because
+# on a fresh account the Python step is what creates ~/.kiro. Set at birth, not
+# with a later chmod, so there is no window, and no directory the user already had
+# is touched. ORed with 022, so a stricter umask is kept. The install branches
+# below restore it once their tree is built.
 _KC_PREV_UMASK="$(umask)"
 umask "$(printf '%03o' "$(( $(umask) | 022 ))")"
 
@@ -880,11 +912,18 @@ _py_mode_file="$_DATA_HOME/python-mode"
 PY_MODE_EXPLICIT=0
 PY_MODE_FALLBACK=0
 [ -n "$MANAGED_PYTHON" ] && PY_MODE_EXPLICIT=1
-if [ -z "$MANAGED_PYTHON" ] && [ -f "$_py_mode_file" ] && [ ! -L "$_py_mode_file" ]; then
+[ "$BUNDLE" != 1 ] || [ -z "$MANAGED_PYTHON" ] \
+  || err "KIROCREW_INSTALL_BUNDLE=1 brings its own Python; unset KIROCREW_MANAGED_PYTHON"
+if [ "$BUNDLE" != 1 ] && [ -z "$MANAGED_PYTHON" ] && [ -f "$_py_mode_file" ] && [ ! -L "$_py_mode_file" ]; then
   case "$(head -c 16 "$_py_mode_file" 2>/dev/null || true)" in
     managed)
       echo "Reusing the recorded managed-python choice (override with --system-python)."
       MANAGED_PYTHON=1 ;;
+    bundle)
+      if [ "$BUNDLE" != 0 ]; then
+        echo "Reusing the recorded bundle choice (override with --managed-python)."
+        BUNDLE=1
+      fi ;;
     system-pinned)
       echo "Reusing the recorded system-python choice (override with --managed-python)."
       MANAGED_PYTHON=0; PY_MODE_EXPLICIT=1 ;;
@@ -892,7 +931,9 @@ if [ -z "$MANAGED_PYTHON" ] && [ -f "$_py_mode_file" ] && [ ! -L "$_py_mode_file
 fi
 [ -n "$MANAGED_PYTHON" ] || MANAGED_PYTHON=1
 
-if [ "$MANAGED_PYTHON" = "1" ]; then
+if [ "$BUNDLE" = 1 ]; then
+  _provision_bundle
+elif [ "$MANAGED_PYTHON" = "1" ]; then
   echo "Using a managed Python (the default; opt out with --system-python)."
   # Interpreters in the store are ALWAYS resolved through the pinned,
   # SHA-256-verified uv binary (`uv python install` is idempotent, so a
@@ -932,6 +973,7 @@ if [ -n "$PIN_VERSION" ]; then
     *[!A-Za-z0-9._+]*) err "invalid pinned version '$PIN_VERSION'" ;;
   esac
   MANIFEST_URL="$ARTIFACT_BASE/cli/$CHANNEL_PATH/$PIN_VERSION/cli-manifest.json"
+  [ "$BUNDLE" != 1 ] || MANIFEST_URL="${MANIFEST_URL%.json}-$WHEEL_TAG.json"
   echo "Resolving KiroCrew $PIN_VERSION ($CHANNEL channel, pinned) ..."
 else
   MANIFEST_URL="$FEED_BASE/feed/$CHANNEL_PATH/latest-cli.json"
@@ -942,7 +984,7 @@ fi
 # Empty for every other host, and for a pinned version, which installs the pure
 # wheel. Its signed manifest is latest-cli-<tag>.json; when that is absent, the
 # install falls back to latest-cli.json and downloads the engine after pip.
-WHEEL_TAG=""
+[ "$BUNDLE" = 1 ] || WHEEL_TAG=""
 if [ -z "$PIN_VERSION" ]; then
   WHEEL_TAG="$("$PY" -I -c '
 import platform
@@ -999,7 +1041,7 @@ curl -fsS --proto '=https' --max-filesize 65536 "$MANIFEST_URL" \
 # still names the previous release. Either file is then verified in full below;
 # comparing the versions before that check trusts nothing a replayed, still
 # validly signed manifest could not already claim.
-if [ -n "$WHEEL_TAG" ]; then
+if [ -n "$WHEEL_TAG" ] && [ "$BUNDLE" != 1 ]; then
   if curl -fsS --proto '=https' --max-filesize 65536 "$FEED_BASE/feed/$CHANNEL_PATH/latest-cli-$WHEEL_TAG.json" \
       -o "$TMP/cli-manifest-platform.json" 2>/dev/null \
     && "$PY" -I -c 'import json,sys; a,b=(json.load(open(p)).get("version") for p in sys.argv[1:]); sys.exit(0 if isinstance(a,str) and a==b else 1)' \
@@ -1141,6 +1183,7 @@ read_field() {
 WHEEL_URL="$(read_field wheel_url)"
 SHA="$(read_field sha256)"
 VER="$(read_field version)"
+[ "$BUNDLE" != 1 ] || [ "$SHA" = "$_BUNDLE_WHL_SHA" ] || err "the bundle was built for another wheel — refusing to install"
 if [ "$CHANNEL" = lts ]; then _WHEEL_STEM=kirocrew_lts; else _WHEEL_STEM=kirocrew; fi
 WHEEL_NAME="${_WHEEL_STEM}-${VER}-py3-none-${WHEEL_TAG:-any}.whl"
 WHL="$TMP/$WHEEL_NAME"
@@ -1180,31 +1223,17 @@ _add_memory_index_extra() {
     echo "Note: no memory-index wheel for this host; recall keeps reading every memory." >&2
   fi
 }
-if command -v pipx >/dev/null 2>&1; then
+if [ "$BUNDLE" != 1 ] && command -v pipx >/dev/null 2>&1; then
   echo "Installing with pipx ..."
-  # `pipx install --force` over an EXISTING kirocrew venv is not transactional
-  # on pipx's side: its install path removes the whole venv when pip fails,
-  # so a dependency that no longer resolves (the binary-only policy turning a
-  # would-be source build into a refusal, a download that dies) would take a
-  # WORKING `kirocrew` down with it. Keep pipx's own install exactly as it is
-  # today -- --force installs INTO the existing venv (`--force-reinstall`, no
-  # --clear), so `pipx inject`ed packages, anything added with `pipx runpip`,
-  # and every exposed command survive a successful reinstall -- and wrap it in
-  # a rollback: copy the venv aside first, restore the copy if pipx fails,
-  # drop it on success. pipx's launcher symlinks point INTO the venv path, so
-  # a restored tree brings the command back with no relink. A copy, not a
-  # rename, because the install has to run in place for the venv's extra
-  # contents to survive; a rename-and-rebuild would silently drop whatever
-  # pipx's metadata does not record. Guards: pyvenv.cfg proves the target is
-  # a venv; a symlinked venv root is left alone; if pipx cannot name its venv
-  # dir there is nothing to copy and the install runs as today; if the copy
-  # itself fails the installer stops before pipx touches anything. The whole
-  # copy/mutate/restore runs under one install lock (see _wait_install_lock)
-  # so a second installer run cannot snapshot the venv this run is about to
-  # update and later restore that stale snapshot over the finished update.
-  # The lock file sits beside the venv as a plain file (pipx enumerates only
-  # directories there) and is never deleted: removing it would let a waiter
-  # lock a file nobody else opens.
+  # `pipx install --force` over an existing venv removes the whole venv when pip
+  # fails, which would take a WORKING `kirocrew` down with it. So the venv is copied
+  # aside first, restored if pipx fails and dropped on success. A copy, not a
+  # rename: --force installs INTO the venv, which is what keeps `pipx inject`ed
+  # packages. pipx's launchers point into the venv path, so a restored tree needs no
+  # relink. pyvenv.cfg proves the target is a venv; a symlinked root is left alone;
+  # with no venv dir to name, the install runs without a copy. The whole sequence
+  # holds one lock (_wait_install_lock). Its file sits beside the venv and is never
+  # deleted, or a waiter would lock a file nobody else opens.
   _PIPX_VENV_BACKUP=""
   _PIPX_VENV="$(pipx environment --value PIPX_LOCAL_VENVS 2>/dev/null || true)"
   # pipx names the venv after the distribution: kirocrew-lts on the lts channel.
@@ -1349,6 +1378,8 @@ try:
                             base.add(name(requirement))
 except (OSError, zipfile.BadZipFile):
     pass
+if len(sys.argv) > 2:
+    base.update(name(line) for line in open(sys.argv[2], encoding="utf-8"))
 carried, named = [], []
 for extra, requirements in sorted(extras.REQUIREMENTS.items()):
     try:
@@ -1361,12 +1392,19 @@ for extra, requirements in sorted(extras.REQUIREMENTS.items()):
         named.append(extra)
 print(",".join(carried))
 print(",".join(named))
-' "$WHL" 2>/dev/null)" || _carried_read=""
+' "$WHL" ${_BUNDLE_PY:+"$TMP/bundle/requirements.txt"} 2>/dev/null)" || _carried_read=""
     _CARRIED_EXTRAS="$(printf '%s\n' "$_carried_read" | sed -n 1p)"
     _CARRIED_NAMED="$(printf '%s\n' "$_carried_read" | sed -n 2p)"
     case "$_CARRIED_EXTRAS$_CARRIED_NAMED" in
       *[!a-z0-9,-]*) _CARRIED_EXTRAS=""; _CARRIED_NAMED="" ;;
     esac
+  fi
+  if [ "$BUNDLE" = 1 ]; then
+    # An extra is named here only when the bundle lacks one of its packages.
+    [ -z "$_CARRIED_NAMED" ] || err "the existing install has the optional extras $_CARRIED_NAMED, which the bundle does not hold. Uninstall their packages from $_LIVE_TREE to install without them. Nothing was changed."
+    _CARRIED_EXTRAS=memory-index
+    mv "$WHL" "$TMP/bundle/wheels/"
+    echo "$(echo "$_WHEEL_STEM" | tr _ -)[memory-index]==$VER --hash=sha256:$SHA" >> "$TMP/bundle/requirements.txt"
   fi
   # Debian/Ubuntu ship the base `python3` WITHOUT the venv/ensurepip module (it
   # lives in the separate `python3-venv` / `python3.X-venv` package), so
@@ -1380,26 +1418,18 @@ print(",".join(named))
     _provision_python_via_uv \
       || err "$PY cannot create a virtual environment (the venv/ensurepip module is missing) and a managed Python could not be provisioned${_uv_why:+: ${_uv_why%.}}. On Debian/Ubuntu install the module with 'sudo apt-get install python3-venv', then re-run."
   fi
-  # Rebuilding over an EXISTING venv must not keep the old interpreter: the
-  # venv module rewrites pyvenv.cfg but leaves an existing bin/python* symlink
-  # in place, producing a hybrid that CLAIMS the new interpreter while running
-  # the old one. And a rebuild is not committed until the wheel lands: a
-  # relink to a different interpreter series orphans the old site-packages,
-  # so a download failure in the pip step below would otherwise leave a venv
-  # that can no longer import the CLI at all. Make the rebuild transactional:
-  # move the working venv aside (a rename, so it costs nothing), build fresh,
-  # and restore the original on failure. Guards: pyvenv.cfg proves the target
-  # IS a venv (a mis-pointed KIROCREW_VENV at a plain directory is never
-  # touched), and a symlinked venv root (trailing slash stripped so `-L` sees
-  # the link itself) is left as-is. If the rename itself fails (exotic
-  # filesystem), fall back to removing only the stale interpreter links so
-  # the rebuild still cannot produce the hybrid.
+  # Rebuilding over an EXISTING venv must not keep the old interpreter: the venv
+  # module leaves an existing bin/python* link in place, a hybrid that claims the
+  # new one. And until the wheel lands, a failed download would leave a venv that
+  # cannot import the CLI. So the working venv is moved aside (a rename), a fresh one
+  # built, and the original restored on failure. pyvenv.cfg proves the target IS a
+  # venv, and a symlinked root is left as it is. If the rename fails, only the stale
+  # interpreter links are removed.
   #
-  # The rollback is armed BEFORE the move-aside and held until the wheel
-  # lands: the EXIT trap restores (see _venv_rollback_on_exit) and INT, TERM
-  # and HUP just exit, so a stop anywhere in the span -- before, between or
-  # after the steps -- and any other exit puts the previous install back.
-  # _run_step owns the signals while a step runs and puts these back.
+  # The rollback is armed BEFORE the move and held until the wheel lands: the EXIT
+  # trap restores (_venv_rollback_on_exit) and INT, TERM and HUP just exit, so a stop
+  # anywhere in between puts the previous install back. _run_step owns the signals
+  # while a step runs and puts these back.
   _VENV_BACKUP=""
   _VENV_MOVED=0
   # Nothing at $VENV yet: everything there is this run's, removed on failure.
@@ -1449,8 +1479,10 @@ print(",".join(named))
     # reaches this line with nothing above naming it.
     err "creating the venv at $VENV failed (disk full?)."
   fi
-  _rs_optional=1
-  _run_step "$TMP/pip-upgrade.log" "Updating pip" "$VENV/bin/pip" install --quiet --upgrade pip || _tolerate $?
+  if [ "${BUNDLE:-}" != 1 ]; then
+    _rs_optional=1
+    _run_step "$TMP/pip-upgrade.log" "Updating pip" "$VENV/bin/pip" install --quiet --upgrade pip || _tolerate $?
+  fi
   # On failure, put the pre-rebuild venv back so the previous install keeps
   # working -- then name the retry instead of dying with a raw pip trace. The
   # binary-only flag is unquoted on purpose: it is one word or nothing. Not
@@ -1459,9 +1491,18 @@ print(",".join(named))
   # The carried extras ride on the wheel argument (`<wheel>[e1,e2]`), so they
   # resolve in the same step and a carried extra that cannot be installed
   # fails it like any other dependency.
-  # shellcheck disable=SC2086
-  if ! _run_step "$TMP/pip-install.log" "Installing kirocrew $VER and its dependencies" \
-      "$VENV/bin/pip" install --progress-bar off $PIP_BINARY_ONLY "$WHL${_CARRIED_EXTRAS:+[$_CARRIED_EXTRAS]}"; then
+  _pip_rc=0
+  if [ "${BUNDLE:-}" = 1 ]; then
+    # --isolated: no PIP_* variable or pip.conf can add an index back.
+    _run_step "$TMP/pip-install.log" "Installing kirocrew $VER from the bundle" \
+      "$VENV/bin/python" -I -m pip --isolated install --progress-bar off --no-index --require-hashes \
+      --only-binary=:all: --find-links "$TMP/bundle/wheels" -r "$TMP/bundle/requirements.txt" || _pip_rc=$?
+  else
+    # shellcheck disable=SC2086
+    _run_step "$TMP/pip-install.log" "Installing kirocrew $VER and its dependencies" \
+      "$VENV/bin/pip" install --progress-bar off $PIP_BINARY_ONLY "$WHL${_CARRIED_EXTRAS:+[$_CARRIED_EXTRAS]}" || _pip_rc=$?
+  fi
+  if [ "$_pip_rc" -ne 0 ]; then
     _report_pip_failure "$TMP/pip-install.log"
     if [ -n "${_CARRIED_NAMED:-}" ]; then
       echo "kirocrew-install: this install carries the optional extras $_CARRIED_NAMED because the existing install has them; uninstalling an extra's packages from the existing install (${_LIVE_TREE:-$VENV}) stops the installer carrying it." >&2
@@ -1496,6 +1537,7 @@ print(",".join(named))
   # delete would replace the finished venv with a half-deleted tree.
   _VENV_MOVED=0
   trap 'rm -rf "$TMP"' EXIT INT TERM
+  _BUNDLE_PY=""
   trap - HUP
   # A carried memory-index extra already rode on the wheel argument above.
   case ",$_CARRIED_EXTRAS," in
@@ -1557,27 +1599,14 @@ except OSError:
   mkdir -p "$HOME/.local/bin"
   ln -sf "$VENV/bin/kirocrew" "$HOME/.local/bin/kirocrew"
   BIN="$HOME/.local/bin"
-  # Retire a venv left inside the data home by an earlier version of this
-  # script. Three independent conditions must all hold, so this never deletes
-  # anything that is not our own managed environment:
-  #   1. `pyvenv.cfg` present — proves it IS a virtual environment (the stdlib
-  #      venv module always writes it) and not a user directory that merely
-  #      happens to be named `venv`, whose contents would otherwise be
-  #      recursively deleted by a routine reinstall.
-  #   2. `bin/kirocrew` present — proves it is OUR managed environment rather
-  #      than some unrelated venv the user parked in the data home.
-  #   3. The new environment imports `kiro_crew` — proves the replacement works
-  #      before the old one goes away.
-  # Plus: not a symlink, and no overlap with the new tree.
+  # Retire a venv an earlier version of this script left inside the data home. It is
+  # deleted only when pyvenv.cfg proves it is a venv, bin/kirocrew proves it is ours,
+  # and the new environment imports kiro_crew; never when it is a symlink.
   #
-  # The old/new comparison is on CANONICAL paths and rejects any OVERLAP of the
-  # two trees, not just exact equality: KIROCREW_VENV could name the same
-  # directory by a different route (a symlink, or a `..` segment such as
-  # $KIROCREW_HOME/../crew/venv), or could point INSIDE the old venv
-  # ($KIROCREW_HOME/venv/new) — in which case the paths differ yet `rm -rf` on
-  # the old tree deletes the new installation and the ~/.local/bin/kirocrew
-  # symlink target with it. Fails CLOSED: if either path cannot be canonicalized
-  # we skip the removal rather than guess.
+  # The two trees are compared by CANONICAL path and any OVERLAP is refused:
+  # KIROCREW_VENV could name the old venv by another route, or point INSIDE it, and
+  # then deleting the old tree would delete the new install. A path that cannot be
+  # canonicalized skips the removal.
   if [ -d "$_OLD_VENV" ] && [ ! -L "$_OLD_VENV" ] \
      && [ -f "$_OLD_VENV/pyvenv.cfg" ] && [ -f "$_OLD_VENV/bin/kirocrew" ]; then
     _OLD_CANON="$(_canon_dir "$_OLD_VENV")"
@@ -1628,7 +1657,11 @@ _write_marker channel "$CHANNEL"
 # `system-pinned` is only ever written for an EXPLICIT system choice; a
 # transient fallback from the managed default records nothing, so the next
 # run retries managed instead of freezing a network hiccup into a pin.
-if [ "$MANAGED_PYTHON" = "1" ]; then
+if [ "${BUNDLE:-}" = 1 ]; then
+  _write_marker python-mode bundle
+  # The platform wheel carries the engine; never fetch one from another host.
+  INSTALL_KAS=0
+elif [ "$MANAGED_PYTHON" = "1" ]; then
   _write_marker python-mode managed
 elif [ "$PY_MODE_FALLBACK" = "1" ]; then
   :
@@ -1681,24 +1714,17 @@ echo "Installed kirocrew $VER (channel: $CHANNEL)."
 _path_hint
 
 # The KAS engine this release pins. The just-installed CLI fetches it from the
-# project's CDN and verifies it against the pin the wheel carries, into the
-# data home's read-only `engines/kas/` leaf (never the venv). It is a separate
-# download, not part of the wheel, so a failed download must never fail the
-# install (an interrupt, Ctrl-C included, still ends it via _tolerate): a host
-# that cannot reach the CDN keeps a working Kiro Crew and is told the exact
-# command to retry. A version already on disk is a success with no fetch, so a
-# re-run is cheap. agent.kas_bundle is left alone: turning the route on is the
-# user's own step.
+# project's CDN and verifies it against the pin the wheel carries, into the data
+# home's read-only `engines/kas/` leaf (never the venv). An interrupt still ends the
+# install (_tolerate). A version already on disk is a success with no fetch.
+# agent.kas_bundle is left alone: turning the route on is the user's own step.
 #
 # Exit 3 is `kas install`'s "this host cannot run the engine" (cli_kas.py
-# HOST_UNSUPPORTED_EXIT): it already printed why, and a retry cannot help.
-# Kiro Crew stays installed, but the next steps would lead to a chat the
-# default agent cannot start here, so the run says that instead. A first
-# install then ends with the same 3, so a provisioning script sees it. A re-run
-# over an existing install keeps 0: every released `kirocrew update` re-runs
-# this live script on a pipx install and reads any non-zero as a failed update.
-# --no-kas skips this download; the gateway then installs the engine when it
-# starts.
+# HOST_UNSUPPORTED_EXIT): it already printed why, and a retry cannot help. A first
+# install then ends with the same 3, so a provisioning script sees it. A re-run over
+# an existing install keeps 0: every released `kirocrew update` re-runs this live
+# script on a pipx install and reads any non-zero as a failed update. --no-kas skips
+# this download; the gateway then installs the engine when it starts.
 _KAS_RETRY="$BIN/kirocrew kas install"
 _KC_EXIT=0
 _kas_rc=0
@@ -1793,41 +1819,30 @@ else
   echo "  KIROCREW_PORT=5477 kirocrew service install   # for the service (baked into its unit)"
 fi
 
-# A re-run installs into the same tree a running gateway was loaded from, so
-# that gateway keeps its already-imported old modules while every later import
-# reads the new files, until something restarts it. Name the command that
-# restarts it on this host. Detection is read-only (`systemctl show`,
-# `launchctl print`, `ps`) and nothing here starts, stops or restarts
-# anything. The systemd answer follows service/common.py's
-# restart_command_hint: one active scope gets its own command, both active
-# defer to `kirocrew restart`, which reads both managers. A gateway outside a
-# service manager is found through the pid gateway.lock records, accepted only
-# when that pid still runs a Kiro Crew gateway (the stamp is never cleared, so
-# a stale pid may name an unrelated process).
+# A re-run installs into the tree a running gateway was loaded from, so that gateway
+# mixes old and new modules until something restarts it. Name the command that does
+# on this host. Detection is read-only, and nothing here starts, stops or restarts
+# anything. As in service/common.py's restart_command_hint, one active systemd scope
+# gets its own command and two defer to `kirocrew restart`. A gateway outside a
+# service manager is found through the pid gateway.lock records, accepted only when
+# that pid still runs a Kiro Crew gateway (a stale pid may name another process).
 #
 # A systemd scope counts only when the manager reports the canonical
-# Id=kirocrew.service, the same ownership test service/linux_systemctl.py's
-# _UnitState.ours applies: on an alias, `systemctl show` answers for the unit
-# the alias points at, and a command naming kirocrew would restart that unit.
-# Properties are read as Key=value lines, without --value, which systemd 219
-# does not have.
+# Id=kirocrew.service (service/linux_systemctl.py's _UnitState.ours): on an alias,
+# `systemctl show` answers for the unit it points at. Properties are read as
+# Key=value lines, because systemd 219 has no --value.
 #
-# The unit must also have loaded the tree this run replaced. A managed venv
-# belongs to one data home (_KC_VENV_PER_HOME=1), so the unit's home must be
-# this run's: the KIROCREW_HOME its Environment= names (a leading ~ read
-# against its HOME=), else the default home under its HOME=; a unit whose
-# ExecStart program is in $VENV/bin (directly, through the ${VENV}-current
-# link this run points there, or through ~/.local/bin/kirocrew as that link
-# pointed before this run re-pointed it) counts whatever
-# home it names. A pipx venv is the account's, and a KIROCREW_VENV the caller
-# chose may serve any home, so there the unit's HOME= must be $HOME. Homes and
-# program directories are compared canonically. A user unit that names no HOME=
-# has this account's; a quoted HOME=, or none on a system unit, is read as
-# another account's. A running unit (any state but inactive or failed) that
-# loaded another tree sets _rg_other: `kirocrew restart` would restart that
-# unit, so the caller then names no command. Only an active or reloading
-# unit gets its scope's command. A home set only in the override file is not
-# in Environment=, so such a unit is read by its HOME= alone.
+# The unit must also have loaded the tree this run replaced. A managed venv belongs
+# to one data home (_KC_VENV_PER_HOME=1), so the unit's home must be this run's: its
+# KIROCREW_HOME (a leading ~ read against its HOME=), else the default home under its
+# HOME=. A unit whose ExecStart program is in $VENV/bin (directly, through
+# ${VENV}-current, or through ~/.local/bin/kirocrew as that link pointed before this
+# run) counts whatever home it names. A pipx venv is the account's, and a
+# KIROCREW_VENV the caller chose may serve any home, so there the unit's HOME= must
+# be $HOME. A user unit that names no HOME= has this account's; a quoted HOME=, or
+# none on a system unit, is another account's. A running unit that loaded another
+# tree sets _rg_other: `kirocrew restart` would restart that unit, so the caller then
+# names no command. Only an active or reloading unit gets its scope's command.
 _rg_unit_up() {
   _rg_show="$(systemctl "$@" show -p Id -p ActiveState -p Environment -p ExecStart \
     kirocrew.service 2>/dev/null || true)"

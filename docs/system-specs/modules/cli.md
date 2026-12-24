@@ -257,6 +257,13 @@ guidance instead of falling through to a different Python environment.
 
 ## Standalone Wheel Installer Trust Contract
 
+`cli.sh --bundle` takes Python and every dependency from one signed bundle on the
+download host and contacts no other host. It saves `python-mode = bundle`; with that
+marker `update_layout.cdn_bases` names only the download host, `update_layout.cli_feed`
+gives the bundle's pointer to the CLI's update command and the dashboard's check, and
+the shadow update installs from the bundle with no index
+(`platform/wheel_engine_bundle.py`). Neither falls back to another host.
+
 `cli.sh` installs channel or pinned-version wheels only from an authenticated
 manifest. This distribution trust boundary is independent of the runtime CLI
 and of macOS signing/notarization.

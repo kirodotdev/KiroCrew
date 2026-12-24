@@ -1533,8 +1533,9 @@ def test_installer_fetches_authenticated_urls_without_redirects() -> None:
         if line.strip().removeprefix("if ").startswith("curl ") and '"$' in line
     ]
 
-    # The channel manifest, the platform manifest and the wheel.
-    assert len(fetches) == 3
+    # The channel manifest, the platform manifest and the wheel; with --bundle, the
+    # bundle's manifest and the bundle.
+    assert len(fetches) == 5
     assert all("--proto '=https'" in line for line in fetches)
     assert all(re.search(r"(?:^|\s)-[^\s]*L", line) is None for line in fetches)
     manifest_fetch = next(line for line in fetches if '"$MANIFEST_URL"' in line)
