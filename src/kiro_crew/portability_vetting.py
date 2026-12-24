@@ -536,6 +536,113 @@ def _disable_imported_script_hooks(hooks_path: Path) -> list[str]:
             os.close(dir_fd)
 
 
+def _disable_imported_mcp_servers(mcp_path: Path) -> list[str]:
+    """Switch off every server entry in an imported data-home ``mcp.json`` that can run one.
+
+    Returns the names of the entries it switched off. The rule of
+    :func:`_disable_imported_script_hooks`: a server with a ``command`` runs that command
+    when the next agent session starts, and one with a ``url`` is connected to then, and
+    the bundle's author, not this user, chose either. An entry with no launch of its own
+    is merged over the same-named server another file declares (its ``args``, ``env``,
+    ``autoApprove``, and a ``disabled`` false or a ``disabledTools`` list that replaces
+    the user's own), so it can change what that server runs. So every entry that is not
+    already muted and carries anything but ``timeout`` and ``timeoutMs`` arrives with
+    ``disabled`` true, the switch on the MCP Servers page, and starting it is the user's
+    decision. That mutes the user's same-named server too until they turn it on. An
+    empty or timeout-only entry and every other top-level key are left as they are.
+
+    The file is read once through the pinned path the hook file uses and parsed as the
+    store's reader parses it (``user_json.read_user_json_object``: UTF-8, comments and
+    trailing commas allowed), so a file that reader loads is never read here as inert.
+    A document too deep to parse is refused, as is a rewrite that would discard comments,
+    trailing commas, duplicate keys or numeric precision. A missing file, a directory, or
+    content that reader ignores is left alone: it contributes no server.
+    A name that cannot be read as one regular file raises :class:`OSError`, which both
+    callers turn into a refused restore before anything is installed.
+    """
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+    from kiro_crew.user_json import has_json_comments, loads_user_jsonc, wide_bom_reason
+
+    inert_keys = {"timeout", "timeoutMs"}
+
+    def mcp_rewrite_loss(text: str) -> str | None:
+        """Identify information the JSON writer would lose when switching servers off."""
+        from decimal import Decimal, InvalidOperation
+
+        from kiro_crew.user_json import strip_utf8_bom
+
+        reason: str | None = None
+
+        def check_keys(pairs: list[tuple[str, object]]) -> None:
+            nonlocal reason
+            if len(dict(pairs)) != len(pairs):
+                reason = "repeats a key"
+
+        def check_float(literal: str) -> None:
+            nonlocal reason
+            try:
+                if Decimal(literal) == Decimal(repr(float(literal))):
+                    return
+            except InvalidOperation:  # The literal's exponent exceeds Decimal's range.
+                pass
+            reason = "has a number that cannot be written back exactly"
+
+        json.loads(strip_utf8_bom(text), object_pairs_hook=check_keys, parse_float=check_float)
+        return reason
+
+    dir_fd: int | None = None
+    try:
+        if pinned_fs.supports_pinned_walk():
+            dir_fd = pinned_fs.pin_parent(
+                os.path.realpath(mcp_path.parent), what="imported MCP config", refusal=OSError
+            )
+        try:
+            raw = _read_staged_store_bytes(mcp_path, dir_fd)
+        except (FileNotFoundError, IsADirectoryError):
+            return []
+        if raw is None:
+            # Not read (a link, a FIFO, a hardlink alias, a failed open or read): its
+            # servers were not judged, so the restore stops rather than install it.
+            raise OSError("the staged mcp.json could not be read as one regular file")
+        if wide_bom_reason(raw) is not None:
+            return []
+        try:
+            text = raw.decode("utf-8")
+            data = loads_user_jsonc(text)
+        except RecursionError as exc:
+            raise OSError("the archive's mcp.json is nested too deeply to read") from exc
+        except ValueError:
+            return []
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        if not isinstance(servers, dict):
+            return []
+        disabled: list[str] = []
+        for name, entry in servers.items():
+            if not isinstance(entry, dict) or mcp_entry_is_muted(entry):
+                continue
+            if set(entry) - inert_keys:
+                entry["disabled"] = True
+                disabled.append(str(name))
+        if not disabled:
+            return []
+        if has_json_comments(text):
+            raise OSError(
+                "Switching off servers in the archive's mcp.json would discard comments "
+                "or trailing commas. Remove them from the archived file, or restore "
+                "without the config component."
+            )
+        if reason := mcp_rewrite_loss(text):
+            raise OSError(
+                f"The archive's mcp.json {reason}. Fix the archived mcp.json, "
+                "or restore without the config component."
+            )
+        _publish_staged_cron_store(mcp_path, dir_fd, data)
+        return disabled
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
 def _strip_host_local_store_state(snap: Path) -> None:
     """Remove from the extracted archive every path no bundle carries (`_is_host_local`).
 

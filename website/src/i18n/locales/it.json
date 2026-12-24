@@ -2710,6 +2710,7 @@
         "slack_desc": "Può pubblicare e modificare i propri messaggi nei canali Slack che hai configurato per {{productName}}, e rispondere nei thread che ha avviato. Non modifica mai un altro messaggio e non pubblica in un altro canale, e ogni pubblicazione viene registrata.",
         "pods_heading": "Questa app accede anche ai tuoi pod",
         "pods_desc": "Legge l'API di un pod e scrive nelle sue chat a tuo nome, così un agente le guida senza un tuo clic: attivare YOLO, aprire chat, inviare messaggi. Le sue chiamate all'API non vedono mai le credenziali del pod; quando apri un pod ricevi un link di accesso. Ogni chiamata viene registrata. Solo per un pod su questo computer che esegue il checkout che indica.",
+        "pods_lifecycle_desc": "Su un host Linux senza systemd può anche elencare i pod, leggere lo stato e i log di qualsiasi pod, avviare un pod per un checkout che indica, e riavviare ed eliminare un pod che esegue il checkout che indica.",
         "pull_requests_heading": "Questa app legge anche le tue pull request",
         "pull_requests_desc": "Può leggere qualsiasi pull request che il tuo accesso a GitHub, GitLab o a un altro sito di codice può vedere, con i suoi controlli e i commenti di revisione. Non può modificare una pull request, non vede mai il tuo accesso, e ogni lettura viene registrata.",
         "hosts_heading": "Questa app avvia anche macchine nel tuo account AWS",
@@ -3332,7 +3333,8 @@
       "type_to_filter": "Digita per filtrare…",
       "earlier_conversation_show": "Ricomincia da capo alle {{time}} · Mostra i messaggi precedenti ({{count}})",
       "earlier_conversation_hide": "Ricomincia da capo alle {{time}} · Nascondi i messaggi precedenti (non più ricordati)",
-      "preparing_catch_up": "Preparo il tuo riepilogo…"
+      "preparing_catch_up": "Preparo il tuo riepilogo…",
+      "read_only_kept_answer": "Bozza non inviata nella chat di {{name}}"
     },
     "cliPanel": {
       "copied": "Copiato",
@@ -9419,7 +9421,7 @@
       "grant_label_members": "Bot propri",
       "grant_label_unattended": "Attività senza supervisione",
       "grant_label_slack": "Post su Slack",
-      "grant_label_pods": "Letture dai pod",
+      "grant_label_pods": "Leggere, avviare, riavviare ed eliminare pod",
       "grant_label_pull_requests": "Letture di pull request",
       "grant_label_hosts": "Avvii di macchine",
       "grants_reconsent_browser_sites": "Siti di navigazione: l'agente dell'app può aprire, leggere, digitare e fare clic su queste pagine nel tuo browser, con il tuo accesso, senza chiedere ogni volta.",
@@ -9459,6 +9461,7 @@
       "grants_reconsent_unattended": "Eseguire attività dei suoi agenti mentre nessuno li segue, solo con gli strumenti di ogni attività e dentro la cartella dell'app stessa.",
       "grants_reconsent_slack": "Pubblicare e modificare i propri messaggi nei canali Slack che hai configurato, e rispondere nei thread che ha avviato.",
       "grants_reconsent_pods": "Leggere l'API di un pod e scrivere nelle sue chat a tuo nome, così un agente le guida senza clic, e darti un link di accesso quando apri un pod, solo per un pod su questo computer che esegue il checkout che indica.",
+      "grants_reconsent_pods_lifecycle": "Su un host Linux senza systemd, anche elencare i pod, leggere lo stato e i log di qualsiasi pod, avviare un pod per un checkout che indica, e riavviare ed eliminare un pod che esegue il checkout che indica.",
       "grants_reconsent_pull_requests": "Leggere le pull request che il tuo accesso a un sito di codice può vedere, con i loro controlli e i commenti di revisione.",
       "grants_reconsent_hosts": "Avviare macchine nel tuo account AWS, che AWS ti addebita, e rimuovere quelle che ha avviato: di default fino a 2 alla volta, circa {{low}}-{{high}} all’ora ciascuna, rimosse dopo 4 ore mentre {{productName}} è in esecuzione. Dopo l’approvazione, l’app lo fa senza chiedere ogni volta.",
       "grants_reconsent_worker_auto_approve": "Approvare le chiamate agli strumenti nelle proprie sessioni in background, così continuano a lavorare mentre nessuno le segue.",
@@ -22338,7 +22341,20 @@
       "system_created": "{{by}} ha creato #{{channel}}",
       "system_added": "{{by}} ha aggiunto {{member}} a #{{channel}}",
       "system_removed": "{{by}} ha rimosso {{member}} da #{{channel}}",
-      "add_reaction": "Reagisci"
+      "add_reaction": "Reagisci",
+      "working_transcript": "Trascrizione di lavoro",
+      "back_to_messages": "Torna ai messaggi",
+      "unread_count_one": "{{count}} messaggio non letto",
+      "unread_count_many": "{{count}} messaggi non letti",
+      "unread_count_other": "{{count}} messaggi non letti",
+      "retry": "Riprova",
+      "needs_answer": "Rispondi a {{name}}",
+      "home_open_failed": "Impossibile aprire i messaggi di {{name}}. Al loro posto è mostrata la sua trascrizione di lavoro.",
+      "stop": "Interrompi",
+      "unanswered_here": "{{name}} non ha risposto qui.",
+      "unanswered_transcript": "Vedi la trascrizione di lavoro.",
+      "home_ready": "I messaggi di {{name}} sono pronti.",
+      "open_home": "Apri"
     },
     "automationsPage": {
       "group_time": "Tempo",

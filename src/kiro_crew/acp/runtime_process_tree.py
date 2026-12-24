@@ -353,6 +353,16 @@ def _capture_child_records(pids: list[int]) -> dict[int, ChildRecord]:
     return {p: (platform_compat.get_process_start_id(p), _read_basename(p)) for p in pids}
 
 
+def _identified_children(records: Mapping[int, ChildRecord]) -> dict[int, ChildRecord]:
+    """The captured children whose start id was read, the only ones worth recording.
+
+    A child with none exited before the capture, so its number is free. Tracked,
+    it is a row with no start id, which the orphan sweep cannot tell from an
+    unrelated process that takes the number later.
+    """
+    return {p: rec for p, rec in records.items() if rec[0] is not None}
+
+
 @dataclass(frozen=True)
 class TreeProbes:
     """The blocking reads and the write one guarded tree pass is built from.

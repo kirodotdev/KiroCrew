@@ -841,6 +841,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # gate and then the machine owner alone; no app. Reads only.
     # Contract test: test_crew_api_chat_items.py.
     ("GET", crew_api_chat_names.ITEMS_PATH): RouteAccess("crew_api.chats.items.list", PREVIEW),
+    # One change to one of those chats: its title or its language model
+    # (crew_api_chat_edit), through the dashboard's own path for each: the owner gate
+    # and then the machine owner alone; no app. Contract test: test_crew_api_chat_edit.py.
+    ("PATCH", crew_api_chat_names.CHAT_PATH): RouteAccess("crew_api.chats.update", PREVIEW),
     # The running turn of one of those chats as Responses stream events
     # (crew_api_chat_stream_route): the machine owner only, never an app credential.
     # Reads only. Contract test: test_crew_api_chat_stream.py.

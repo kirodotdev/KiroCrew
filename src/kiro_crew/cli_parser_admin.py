@@ -734,6 +734,16 @@ def register_pod_parser(sub: _Commands) -> None:
         default=None,
         help="Health-wait budget in seconds (same default and bounds as `pod up`)",
     )
+    pod_restart.add_argument(
+        "--expect-checkout",
+        dest="expect_checkout",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Restart only if the pod's env file pins this checkout, read under the "
+            "pod's lock before anything is written or stopped"
+        ),
+    )
     _add_pod_limit_args(pod_restart)
     pod_down = pod_sub.add_parser("down", help="Evict a pod (zero residue)")
     pod_down.add_argument("name", help="Worktree name")

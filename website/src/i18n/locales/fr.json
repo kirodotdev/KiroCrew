@@ -2710,6 +2710,7 @@
         "slack_desc": "Elle peut publier et modifier ses propres messages dans les canaux Slack que tu as configurés pour {{productName}}, et répondre dans les fils qu'elle a lancés. Elle ne modifie jamais un autre message et ne publie dans aucun autre canal, et chaque publication est journalisée.",
         "pods_heading": "Cette app accède aussi à tes pods",
         "pods_desc": "Elle lit l'API d'un pod et écrit dans ses chats en ton nom, pour qu'un agent les pilote sans clic de ta part : activer YOLO, ouvrir des chats, envoyer des messages. Ses appels à l'API ne voient jamais les identifiants du pod ; quand tu ouvres un pod, tu reçois un lien de connexion. Chaque appel est journalisé. Uniquement pour un pod de cet ordinateur qui exécute le checkout qu'elle indique.",
+        "pods_lifecycle_desc": "Sur un hôte Linux sans systemd, elle peut aussi lister les pods, lire l'état et les journaux de n'importe quel pod, démarrer un pod pour un checkout qu'elle indique, et redémarrer et supprimer un pod qui exécute le checkout qu'elle indique.",
         "pull_requests_heading": "Cette app lit aussi tes pull requests",
         "pull_requests_desc": "Elle peut lire toute pull request que ta connexion à GitHub, GitLab ou à un autre site de code peut voir, avec ses vérifications et ses commentaires de revue. Elle ne peut pas modifier une pull request, ne voit jamais ta connexion, et chaque lecture est journalisée.",
         "hosts_heading": "Cette app lance aussi des machines dans ton compte AWS",
@@ -3332,7 +3333,8 @@
       "type_to_filter": "Saisir pour filtrer…",
       "earlier_conversation_show": "Repartir à zéro à {{time}} · Afficher les messages précédents ({{count}})",
       "earlier_conversation_hide": "Repartir à zéro à {{time}} · Masquer les messages précédents (plus en mémoire)",
-      "preparing_catch_up": "Je prépare ton récapitulatif…"
+      "preparing_catch_up": "Je prépare ton récapitulatif…",
+      "read_only_kept_answer": "Brouillon non envoyé dans le chat de {{name}}"
     },
     "cliPanel": {
       "copied": "Copié",
@@ -9419,7 +9421,7 @@
       "grant_label_members": "Ses propres Bots",
       "grant_label_unattended": "Tâches sans surveillance",
       "grant_label_slack": "Publications Slack",
-      "grant_label_pods": "Lectures de pods",
+      "grant_label_pods": "Lire, démarrer, redémarrer et supprimer des pods",
       "grant_label_pull_requests": "Lectures de pull requests",
       "grant_label_hosts": "Lancements de machines",
       "grants_reconsent_browser_sites": "Sites de navigation : l'agent de l'application peut ouvrir, lire, saisir du texte et cliquer sur ces pages dans ton navigateur, connecté avec ton compte, sans demander à chaque fois.",
@@ -9459,6 +9461,7 @@
       "grants_reconsent_unattended": "Exécuter des tâches de ses propres agents sans surveillance, seulement avec les outils de chaque tâche et dans le dossier propre de l'app.",
       "grants_reconsent_slack": "Publier et modifier ses propres messages dans les canaux Slack que tu as configurés, et répondre dans les fils qu'elle a lancés.",
       "grants_reconsent_pods": "Lire l'API d'un pod et écrire dans ses chats en ton nom, pour qu'un agent les pilote sans clic, et te donner un lien de connexion quand tu ouvres un pod, uniquement pour un pod de cet ordinateur qui exécute le checkout qu'elle indique.",
+      "grants_reconsent_pods_lifecycle": "Sur un hôte Linux sans systemd, aussi lister les pods, lire l'état et les journaux de n'importe quel pod, démarrer un pod pour un checkout qu'elle indique, et redémarrer et supprimer un pod qui exécute le checkout qu'elle indique.",
       "grants_reconsent_pull_requests": "Lire les pull requests que ta connexion à un site de code peut voir, avec leurs vérifications et leurs commentaires de revue.",
       "grants_reconsent_hosts": "Lancer des machines dans ton compte AWS, qui te sont facturées, et supprimer celles qu’elle a lancées : par défaut jusqu’à 2 à la fois, environ {{low}} à {{high}} par heure chacune, supprimées après 4 heures tant que {{productName}} tourne. Une fois approuvé, l’app le fait sans demander à chaque fois.",
       "grants_reconsent_worker_auto_approve": "Approuver les appels d'outils dans ses propres sessions en arrière-plan, pour qu'elles continuent à travailler sans surveillance.",
@@ -22338,7 +22341,20 @@
       "system_created": "{{by}} a créé #{{channel}}",
       "system_added": "{{by}} a ajouté {{member}} à #{{channel}}",
       "system_removed": "{{by}} a retiré {{member}} de #{{channel}}",
-      "add_reaction": "Réagir"
+      "add_reaction": "Réagir",
+      "working_transcript": "Transcription de travail",
+      "back_to_messages": "Retour aux messages",
+      "unread_count_one": "{{count}} message non lu",
+      "unread_count_many": "{{count}} messages non lus",
+      "unread_count_other": "{{count}} messages non lus",
+      "retry": "Réessayer",
+      "needs_answer": "Répondre à {{name}}",
+      "home_open_failed": "Impossible d'ouvrir les messages de {{name}}. Sa transcription de travail s'affiche à la place.",
+      "stop": "Arrêter",
+      "unanswered_here": "{{name}} n'a pas répondu ici.",
+      "unanswered_transcript": "Voir la transcription de travail.",
+      "home_ready": "Les messages de {{name}} sont prêts.",
+      "open_home": "Ouvrir"
     },
     "automationsPage": {
       "group_time": "Heure",

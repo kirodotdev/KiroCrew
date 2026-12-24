@@ -1026,6 +1026,8 @@ makes, and answers `403 owner_only` when it would not: the sender is a person th
 does not recognize as the owner. It then calls the dashboard's own `POST /api/chat/slots` handler on a clone of the request that keeps the
 caller's identity and `request.remote`, so a caller the Kiro relay named is still a
 remote one there.
+`PATCH /v1/crew/chats/{chat_id}` (`crew_api_chat_edit`) is in `OWNER_ONLY_PUBLIC_ROUTES`
+under `crew_api.chats.update`, with the same two checks and no scope in its row.
 `GET /v1/crew/grant` is the one Public route not behind `owner_route`: its handler
 calls `crew_api_scopes.require_scope` with its own key, reads the grant named by the
 verified credential, and answers a first-party session `404 not_found`.

@@ -64,6 +64,7 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "get_capabilities", id: "getCapabilities", spec_id: "get_v1_crew_capabilities", method: "GET", path: "/v1/crew/capabilities", tier: "public", phase: "1a", status: "available", stream_event: None },
     Operation { name: "list_chats", id: "listChats", spec_id: "get_v1_crew_chats", method: "GET", path: "/v1/crew/chats", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_chat", id: "createChat", spec_id: "post_v1_crew_chats", method: "POST", path: "/v1/crew/chats", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "update_chat", id: "updateChat", spec_id: "patch_v1_crew_chats_chat_id", method: "PATCH", path: "/v1/crew/chats/{chat_id}", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_chat_items", id: "listChatItems", spec_id: "get_v1_crew_chats_chat_id_items", method: "GET", path: "/v1/crew/chats/{chat_id}/items", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "get_chat_stream", id: "getChatStream", spec_id: "get_v1_crew_chats_chat_id_stream", method: "GET", path: "/v1/crew/chats/{chat_id}/stream", tier: "public", phase: "1b", status: "available", stream_event: Some("ResponseStreamEvent") },
     Operation { name: "list_events", id: "listEvents", spec_id: "get_v1_crew_events", method: "GET", path: "/v1/crew/events", tier: "public", phase: "1a", status: "available", stream_event: Some("Event") },
@@ -916,6 +917,26 @@ pub async fn create_chat(crew: &Crew, params: &CreateChatParams) -> Result<types
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     if let Some(one) = &params.idempotency_key { call.headers.push(("Idempotency-Key", one.to_string())); }
     let expect = Expect::Json(&[201]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`update_chat`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UpdateChatParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Rename a chat, or change its language model
+///
+/// `PATCH /v1/crew/chats/{chat_id}`.
+///
+/// Amendment, 2026-12-23, proposed: (1) The machine owner changes one thing about one chat: its title, or its language model (llm). No scope serves it to an app. The agent that runs the chat and the approval mode are not changed here. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, a closed chat's included, is 404 not_found. (3) Each change takes the dashboard's own path, and what the dashboard refuses is refused here. A title is stricter: one over 200 characters or with a control character is 400 invalid_request, not cut. (4) While a turn runs, a change of llm is taken: crew.deferred is true, and the new language model starts with the next turn. (5) The 200 comes only once the change is saved. When the save is not confirmed the answer is 503: the change can already show in the dashboard, and a retry with the same body is safe. (6) Two changes at once are applied one after the other, and the last one stands; the answer to the first can already show the second.
+pub async fn update_chat(crew: &Crew, chat_id: &str, body: &types::UpdateChatRequest, params: &UpdateChatParams) -> Result<types::ChatSummary, Error> {
+    let mut call = Call::new("PATCH", "/v1/crew/chats/{chat_id}", vec![("chat_id", chat_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200]);
     crew.send(call, expect).await?.json().await
 }
 

@@ -586,6 +586,13 @@ async def switch_slot_model(
         denied = _app_cancel_denied(caller.scope, slot, "chat.slot_model", session_key)
         if denied is not None:
             return denied
+        # The caller's own gates, as the agent switch checks them at its commit: the
+        # Crew API passes whether the chat is still the one asked for.
+        if caller.still_permitted is not None and not caller.still_permitted():
+            return web.json_response(
+                {"error": "the caller is no longer permitted", "code": "caller_not_permitted"},
+                status=403,
+            )
         # The routing flag is committed on each SUCCESS path and nowhere else -- see
         # the two writes below. Nothing is written here, because the busy check
         # between this line and the transaction answers 409 without a rollback: a

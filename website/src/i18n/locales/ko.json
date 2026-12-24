@@ -2533,6 +2533,7 @@
         "slack_desc": "{{productName}}용으로 설정한 Slack 채널에서 자체 메시지를 게시하고 편집할 수 있으며, 직접 시작한 스레드에 답글을 달 수 있습니다. 다른 메시지를 편집하거나 다른 채널에 게시하지 않으며, 모든 게시는 감사 기록에 남습니다.",
         "pods_heading": "이 앱은 포드에도 접근합니다",
         "pods_desc": "사용자를 대신해 포드의 API를 읽고 채팅에 써서, 에이전트가 클릭 없이 채팅을 조작할 수 있습니다(YOLO 켜기, 채팅 열기, 메시지 보내기). API 호출은 포드의 자격 증명을 절대 보지 않으며, 포드를 열면 로그인 링크를 받습니다. 모든 호출은 감사 기록에 남습니다. 대상은 이 컴퓨터에서 이 앱이 지정한 체크아웃을 실행하는 포드뿐입니다.",
+        "pods_lifecycle_desc": "systemd가 없는 Linux 호스트에서는 포드 목록을 보고, 어떤 포드든 상태와 로그를 읽고, 지정한 체크아웃으로 포드를 시작하고, 지정한 체크아웃을 실행하는 포드를 재시작하고 삭제할 수도 있습니다.",
         "pull_requests_heading": "이 앱은 풀 리퀘스트도 읽습니다",
         "pull_requests_desc": "GitHub, GitLab 또는 다른 코드 사이트 로그인으로 볼 수 있는 모든 풀 리퀘스트를 검사와 리뷰 댓글까지 읽을 수 있습니다. 풀 리퀘스트를 변경할 수 없고, 로그인 정보를 절대 보지 않으며, 모든 읽기는 감사 기록에 남습니다.",
         "hosts_heading": "이 앱은 AWS 계정에서 머신도 시작합니다",
@@ -3208,7 +3209,8 @@
       "type_to_filter": "입력하여 필터링…",
       "earlier_conversation_show": "{{time}}에 새로 시작 · 이전 메시지 보기 ({{count}})",
       "earlier_conversation_hide": "{{time}}에 새로 시작 · 이전 메시지 숨기기 (더 이상 기억하지 않음)",
-      "preparing_catch_up": "요약을 준비하고 있어요…"
+      "preparing_catch_up": "요약을 준비하고 있어요…",
+      "read_only_kept_answer": "{{name}}의 채팅에서 보내지 않은 초안"
     },
     "cliPanel": {
       "copied": "복사됨",
@@ -9073,7 +9075,7 @@
       "grant_label_members": "자체 Bot",
       "grant_label_unattended": "무인 작업",
       "grant_label_slack": "Slack 게시물",
-      "grant_label_pods": "포드 읽기",
+      "grant_label_pods": "포드 읽기, 시작, 재시작, 삭제",
       "grant_label_pull_requests": "풀 리퀘스트 읽기",
       "grant_label_hosts": "머신 시작",
       "grants_reconsent_browser_sites": "탐색 사이트: 앱 자체 에이전트가 매번 묻지 않고 브라우저에서 내 로그인 상태로 이 페이지들을 열고, 읽고, 입력하고, 클릭할 수 있습니다.",
@@ -9113,6 +9115,7 @@
       "grants_reconsent_unattended": "아무도 지켜보지 않을 때 자체 에이전트의 작업을 실행합니다. 각 작업의 도구만 사용하고 앱 자체 폴더 안에서만 실행합니다.",
       "grants_reconsent_slack": "설정한 Slack 채널에서 자체 메시지를 게시하고 편집하며, 직접 시작한 스레드에 답글을 답니다.",
       "grants_reconsent_pods": "사용자를 대신해 포드의 API를 읽고 채팅에 써서 에이전트가 클릭 없이 채팅을 조작할 수 있게 하고, 포드를 열 때 로그인 링크를 건넵니다. 대상은 이 컴퓨터에서 지정한 체크아웃을 실행하는 포드뿐입니다.",
+      "grants_reconsent_pods_lifecycle": "systemd가 없는 Linux 호스트에서는 포드 목록 보기, 어떤 포드든 상태와 로그 읽기, 지정한 체크아웃으로 포드 시작, 지정한 체크아웃을 실행하는 포드의 재시작과 삭제도 합니다.",
       "grants_reconsent_pull_requests": "코드 사이트 로그인으로 볼 수 있는 풀 리퀘스트를 검사와 리뷰 댓글까지 읽습니다.",
       "grants_reconsent_hosts": "사용자의 AWS 계정에서 머신을 시작하고(요금은 AWS가 청구), 시작한 머신을 제거합니다. 기본적으로 동시에 최대 2대, 대당 시간당 약 {{low}}~{{high}}이며, {{productName}}이(가) 실행 중일 때 4시간 후 제거됩니다. 승인하면 앱이 매번 묻지 않고 실행합니다.",
       "grants_reconsent_worker_auto_approve": "자체 백그라운드 세션에서 도구 호출을 승인해 아무도 지켜보지 않을 때도 계속 작업하게 합니다.",
@@ -21300,7 +21303,18 @@
       "system_created": "{{by}} 님이 #{{channel}} 채널을 만들었습니다",
       "system_added": "{{by}} 님이 {{member}} 님을 #{{channel}}에 추가했습니다",
       "system_removed": "{{by}} 님이 {{member}} 님을 #{{channel}}에서 내보냈습니다",
-      "add_reaction": "반응"
+      "add_reaction": "반응",
+      "working_transcript": "작업 기록",
+      "back_to_messages": "메시지로 돌아가기",
+      "unread_count_other": "읽지 않은 메시지 {{count}}개",
+      "retry": "다시 시도",
+      "needs_answer": "{{name}}에게 답하기",
+      "home_open_failed": "{{name}}의 메시지를 열 수 없습니다. 대신 작업 기록을 보여 줍니다.",
+      "stop": "중지",
+      "unanswered_here": "{{name}}이(가) 여기에 답하지 않았습니다.",
+      "unanswered_transcript": "작업 기록을 확인하세요.",
+      "home_ready": "{{name}}의 메시지가 준비되었습니다.",
+      "open_home": "열기"
     },
     "automationsPage": {
       "group_time": "시간",

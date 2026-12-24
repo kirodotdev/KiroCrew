@@ -425,7 +425,8 @@ pins ride in the policy file for it:
   (a glob so one pin covers a mirror set, and so non-URL remote shapes —
   SCP-style, local path — are pinnable). Empty = unpinned. A checkout whose
   remote cannot be resolved is **denied when a pin exists**: an admin's pin must
-  not be satisfied by "we could not tell". The `cli.sh` managed venv's update
+  not be satisfied by "we could not tell". A `.` or `..` path component is
+  denied too, read after percent-decoding in a `scheme://` URL as git reads it (`%2e%2e`), and as written in a plain or SCP-style path, which git does not decode. The `cli.sh` managed venv's update
   checks the same pin against the feed and download URLs, so a git-only glob
   blocks that install's updates, mandatory ones included.
 - **`channel`** — the release channel the fleet follows (`stable`, `insider`

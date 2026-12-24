@@ -2424,6 +2424,7 @@
         "on_cancel_granted": "“İptal” seçildiğinde “{{app}}” güvenilir ve kapalı kalır; daha sonra kendi sayfasından açabilirsiniz.",
         "on_close_desktop_unsupported": "Burada bir güven kararı gerekmiyor: “{{app}}” yüklenmedi ve hiçbir şey değiştirilmedi; bu nedenle kapatmak geride hiçbir şey bırakmaz.",
         "pods_desc": "Sizin adınıza bir pod'un API'sini okur ve sohbetlerine yazar, böylece bir ajan sohbetleri sizin tıklamanız olmadan yönetir: YOLO'yu açmak, sohbet açmak, mesaj göndermek. API çağrıları pod'un kimlik bilgisini asla görmez; bir pod'u açtığınızda size bir oturum açma bağlantısı verilir. Her çağrı denetim kaydına alınır. Yalnızca bu bilgisayardaki, belirttiği çalışma kopyasını çalıştıran bir pod için.",
+        "pods_lifecycle_desc": "systemd olmayan bir Linux ana makinesinde ayrıca pod'ları listeleyebilir, herhangi bir pod'un durumunu ve günlüklerini okuyabilir, belirttiği bir çalışma kopyası için pod başlatabilir ve belirttiği çalışma kopyasını çalıştıran bir pod'u yeniden başlatıp silebilir.",
         "pods_heading": "Bu uygulama pod'larınıza da erişir",
         "pull_requests_desc": "GitHub, GitLab veya başka bir kod sitesi oturumunuzun görebildiği her çekme isteğini, denetimleri ve inceleme yorumlarıyla birlikte okuyabilir. Bir çekme isteğini değiştiremez, oturum açma bilgilerinizi asla görmez ve her okuma denetim kaydına işlenir.",
         "hosts_heading": "Bu uygulama AWS hesabınızda makine de başlatır",
@@ -3573,7 +3574,8 @@
       "stop_not_saved": "Durduruldu, ancak durdurma henüz kaydedilmedi. Ağ geçidi önce yeniden başlarsa bu çalışan yeniden çalışabilir.",
       "stop_failed_server": "Sunucu bir sorunla karşılaştı ve bu turu durduramadı. Durdur'a yeniden basın.",
       "stop_failed_signed_out": "Oturumunuz kapalı olduğu için hiçbir şey durdurulmadı. Yeniden oturum açın, ardından Durdur'a basın.",
-      "type_to_filter": "Filtrelemek için yazın…"
+      "type_to_filter": "Filtrelemek için yazın…",
+      "read_only_kept_answer": "{{name}} sohbetinde gönderilmemiş taslak"
     },
     "cliPanel": {
       "at_limit_message": "Bu terminal açılmadı: sunucu terminal sınırına ulaştı. Başka bir terminali kapatın, ardından yeniden bağlanın.",
@@ -9961,7 +9963,7 @@
       "grant_label_link_full_url": "Tam bağlantı adresleri",
       "grant_label_link_open_full_url": "Açılan bağlantıların tam adresleri",
       "grant_label_members": "Kendi botları",
-      "grant_label_pods": "Pod okumaları",
+      "grant_label_pods": "Pod okuma, başlatma, yeniden başlatma ve silme",
       "grant_label_pull_requests": "Çekme isteği okumaları",
       "grant_label_hosts": "Makine başlatmaları",
       "grant_label_slack": "Slack gönderileri",
@@ -10001,6 +10003,7 @@
       "grants_reconsent_notice": "{{name}} uygulamasının bu sürümü yeni izinler istiyor. Siz onaylayana kadar kapalı kalırlar.",
       "grants_reconsent_notice_disabled": "{{name}} kapalı. Açın, ardından bu yeni izinleri burada onaylayın.",
       "grants_reconsent_pods": "Sizin adınıza bir pod'un API'sini okuma ve sohbetlerine yazma, böylece bir ajanın sohbetleri tıklamadan yönetmesi, ve sizin için bir pod'u oturum açma bağlantısıyla açma; yalnızca bu bilgisayardaki, belirttiği çalışma kopyasını çalıştıran bir pod için.",
+      "grants_reconsent_pods_lifecycle": "systemd olmayan bir Linux ana makinesinde ayrıca pod'ları listeleme, herhangi bir pod'un durumunu ve günlüklerini okuma, belirttiği bir çalışma kopyası için pod başlatma ve belirttiği çalışma kopyasını çalıştıran bir pod'u yeniden başlatma ve silme.",
       "grants_reconsent_pull_requests": "Kod sitesi oturumunuzun görebildiği çekme isteklerini, denetimleri ve inceleme yorumlarıyla birlikte okuma.",
       "grants_reconsent_hosts": "AWS hesabınızda, AWS'nin size faturalandırdığı makineler başlatmak ve başlattıklarını kaldırmak: varsayılan olarak aynı anda en fazla 2 tane, her biri saatte yaklaşık {{low}} ile {{high}} arası; {{productName}} çalıştığı sürece 4 saat sonra kaldırılır. Onayladıktan sonra uygulama bunu her seferinde sormadan yapar.",
       "grants_reconsent_selection_actions": "Seçili metin eylemleri: sohbet yanıtlarında seçtiğiniz metnin uygulamanın öğelerine verilmesine ve bu öğelerin metni Kopyala veya Aç için geri sunmasına izin verir.",
@@ -22553,7 +22556,19 @@
       "system_created": "{{by}}, #{{channel}} kanalını oluşturdu",
       "system_added": "{{by}}, {{member}} kişisini #{{channel}} kanalına ekledi",
       "system_removed": "{{by}}, {{member}} kişisini #{{channel}} kanalından çıkardı",
-      "add_reaction": "Tepki ver"
+      "add_reaction": "Tepki ver",
+      "working_transcript": "Çalışma dökümü",
+      "back_to_messages": "Mesajlara dön",
+      "unread_count_one": "{{count}} okunmamış mesaj",
+      "unread_count_other": "{{count}} okunmamış mesaj",
+      "retry": "Yeniden dene",
+      "needs_answer": "{{name}} için yanıtla",
+      "home_open_failed": "{{name}} mesajları açılamadı. Bunun yerine çalışma dökümü gösteriliyor.",
+      "stop": "Durdur",
+      "unanswered_here": "{{name}} burada yanıt vermedi.",
+      "unanswered_transcript": "Çalışma dökümüne bakın.",
+      "home_ready": "{{name}} mesajları hazır.",
+      "open_home": "Aç"
     },
     "automationsPage": {
       "group_time": "Zaman",

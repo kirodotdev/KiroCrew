@@ -1096,6 +1096,18 @@ start folder is kept, and locked, until then, so a second gateway on the same da
 leaves it as well. The owner signals no process and adds no kill site; an in-place restart stops
 it first through `pre_exec_stops`, and the gateway exiting closes every pipe in the kernel.
 
+A pod is the opposite case: it must outlive the `kirocrew pod up` that started it, so no
+descriptor of its starter can own it. Where a pod is a `systemd --user` unit, launchd agent
+or scheduled task, that manager owns it. On a Linux host with no user manager the pod is a
+detached process (`pod/detached.py`, [pod README](../../../src/kiro_crew/pod/README.md),
+"Linux without systemd"), owned by a run record the starter writes while the child is
+still its unreaped child: pid, start id, incarnation and a random run id the child carries
+in its exec-time environment. `pod down` signals only the recorded process while its
+incarnation matches and its environment carries that run id, through
+`platform_compat.signal_pid_pinned`, then the processes carrying the run id through
+`terminate_pids_pinned`. No pod process is an agent runtime, so `authorize_runtime_kill` is
+not asked, and these calls add no kill site to the ratchet below.
+
 ## A death is a process event
 
 `runtime_death.announce` is called ONCE, where the death is detected, and records
