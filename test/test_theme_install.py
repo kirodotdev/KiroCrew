@@ -1395,8 +1395,10 @@ class TestResolveThemeAsset:
         self._install(tmp_path, monkeypatch)
         lookups = self._record_lookups(monkeypatch)
         _target, err = _resolve_theme_asset("mytheme", sub)
-        assert err != "invalid path"
         assert lookups[:2] == ["theme folder", "resolve"]
+        # Windows resolves a later part that holds a colon off the theme folder, so
+        # the containment check answers it there, after the lookup, as on main.
+        assert err != "invalid path" or (platform_compat.IS_WINDOWS and ":" in sub)
 
     def test_refusal_follows_the_dist_resolver_anchor_rule(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
