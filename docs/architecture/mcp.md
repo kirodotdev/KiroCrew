@@ -7007,7 +7007,9 @@ in-flight calls on every internal route at once.
 vocabulary (`GET /api/chat/tags`), `chat_tag_create` adds to it
 (`POST /api/chat/tags`, which dedups on the lowered name so a repeat call is a
 no-op), `chat_tag_update` renames, recolors or flips the status flag of one
-(`PATCH /api/chat/tags/<id>`, metadata only — every session keeps the tag), and
+(`PATCH /api/chat/tags/<id>`, metadata only — every session keeps the tag; a
+rename onto another tag's name, compared lowered as create does, is refused
+`409 name_taken`), and
 `chat_tag_assign` labels a live session (`PUT /api/chat/slots/<slot>/tags`). No
 delete: removing a tag from the vocabulary strips it from every session and
 column at once, which is the one operation in the set with real blast radius.
