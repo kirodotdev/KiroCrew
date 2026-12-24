@@ -242,6 +242,24 @@ describe('NoticeCard command lines', () => {
     expect(drawn).toEqual(['kirocrew project-settings allow /w/repo'])
   })
 
+  it.each([
+    ['a bare Windows folder, as an earlier row stored it', 'C:\\a(1)\\repo'],
+    ['a double-quoted Windows folder', '"C:\\a(1)\\repo"'],
+  ])('draws the commands a stored row lists for %s', (_form, folder) => {
+    // A row keeps its text and its command lines as they were written together, so a row
+    // stored before a folder holding ( ) was quoted still matches its own lines.
+    const status = `kirocrew project-settings status ${folder}`
+    const allow = `kirocrew project-settings allow ${folder}`
+    render(
+      <NoticeCard
+        content={`\u2139 To read them all, run this in a terminal:\n${status}\nThen, to turn them on, run:\n${allow}`}
+        commands={noticeCommands({ notice_commands: [status, allow] })}
+      />,
+    )
+    const drawn = screen.getAllByTestId('notice-card-command').map((c) => c.textContent)
+    expect(drawn).toEqual([status, allow])
+  })
+
   it('leaves a notice with no listed command as plain text', () => {
     render(<NoticeCard content={'\u2139 Mentions it.\nkirocrew project-settings allow /w/repo'} />)
     expect(screen.queryByTestId('notice-card-command')).toBeNull()
