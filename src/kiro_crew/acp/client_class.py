@@ -88,6 +88,7 @@ if TYPE_CHECKING:
     from kiro_crew.acp.harness.pi_steer import PiSteerChannel
     from kiro_crew.acp.session_mcp import ToolsAllowlist
     from kiro_crew.acp.skill_projection import NativeSkillProjection
+    from kiro_crew.computer_use.live_source import WireTurns
 
 #: The client's own logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.client")
@@ -147,6 +148,9 @@ class AcpClient:
     _agent_turn_held: list[JsonRpcMessage] | None = None
     # Set when that reader has put the held frames back; stream_unsolicited waits on it.
     _agent_turn_hold_end: asyncio.Event | None = None
+    # Numbers the turns the agent starts, for the Computer Use live view
+    # (see _install_idle_reader).
+    _live_wire: WireTurns | None = None
     # _install_idle_reader has bound its steps on this client.
     _idle_reader_installed: bool = False
     # Held by stream_unsolicited while it reads; a prompt waits on it (see

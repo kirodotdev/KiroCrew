@@ -3722,8 +3722,8 @@ view: a stage opened for another of its sessions closes the older one.
   the Schedules tab's Proactive section (see the Schedules tab above, decided
   2026-12-02), because each wakes the Bot on its own, which is what Schedules
   lists. The
-  goal colours are five theme tile hues (`--tile-blue`, `--tile-purple`,
-  `--tile-pink`, `--tile-teal`, `--tile-indigo`), never the ok/warn green and
+  goal colours are five muted hues (`--goal-1` to `--goal-5`,
+  `website/src/styles/liquid-glass.css`), never the ok/warn green and
   yellow, picked by list position and cycling past five; a goal's number always
   goes with its colour. A goal's page edits, saves and removes it and lists the
   milestones that serve it, read-only. Every edit happens on a page pushed over the profile card
@@ -4265,9 +4265,17 @@ view: a stage opened for another of its sessions closes the older one.
   thread keeps the restore's close-stays-closed rule. Only a thread that cannot
   be built (no transcript, or a binding that resolves to no Bot) skips,
   logging `skipped: the mate's thread could not be loaded`. A check-in
-  that fires with the thread busy does nothing that time;
+  that fires with a turn running in the thread (or a send's admission
+  reservation) does nothing that time;
   the weekly and monthly ones check again after reading the work ledger, so a
-  turn that started meanwhile never carries the review mark. Every check-in's
+  turn that started meanwhile never carries the review mark. With no turn
+  running, a queued message that will send on its own (a drain held for child
+  work or memory preparation) makes the check-in skip with
+  `skipped: the Bot's queued messages wait to run`. A card restored after a
+  restart or an idle close that nobody chose (`is_held_queue_entry`) waits for
+  a person and does not count, as on the sidebar and in the session status
+  (`slot_queue_repository.holds_sendable_entry`): the check-in starts its turn
+  and the card stays. Every check-in's
   outcome line (`started` or the skip) is the run's result in the job's history
   (`cron_fire`, `job.set_run_result`), silent job or not. At boot, a Bot
   thread whose intact binding names a Bot id the config read did not
@@ -4368,8 +4376,8 @@ view: a stage opened for another of its sessions closes the older one.
   `crewmate.check_ins` card write the switch, so the Bot proposes it with
   `set_check_ins` and cannot turn it on itself. A wake goes through the same
   `goal_reminder.fire` path, loads an unloaded thread the same way, and takes
-  the same skips (thread cannot be loaded, a turn running
-  or queued, switch off, no goal), checking the thread again after the
+  the same skips (thread cannot be loaded, a turn running or a message
+  queued to send, switch off, no goal), checking the thread again after the
   off-loop tools check, and dispatches one hidden turn
   (`mate_welcome.dispatch_hidden_turn`, `human_seen=False`,
   `mirror_reply_only=True`: a thread or channel linked to the chat gets only the
@@ -6816,7 +6824,9 @@ card or the command in front of the user is told what the user did. Each answer 
 one line queued on that Bot's own pinned thread
 (`mate_thread_wakes.queue_user_action`, at most 12 waiting, the oldest dropped), and
 the thread's flush delivers every queued line as ONE hidden turn
-(`dispatch_hidden_turn`, `human_seen=False`) once the thread is idle (after a
+(`dispatch_hidden_turn`, `human_seen=False`) once the thread is idle: no turn
+runs and no queued entry would start one, a restored card nobody chose not
+counting (`mate_thread_wakes._idle`; after a
 person's Stop, once the next turn that starts in the thread has ended, as above):
 after an upgrade notice, before worker reports, never as a steer into a running
 turn. The turn is the

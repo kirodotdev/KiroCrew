@@ -1,2 +1,2 @@
-#55519
-The chat slots' open takes sandbox, a creation-time immutable floor at least as strict as the gateway; an existing chat only accepts a request covered by its saved floor. Status reports sandbox_level, the live process's recorded tier (empty before launch, after exit or when unknown).
+#57205
+ctx.pods.api sends writes that drive a pinned local pod's chats (a message, a chat title, the approval mode, whole-pod YOLO); level 79 stays the minimum for reads.

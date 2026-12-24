@@ -1,8 +1,10 @@
 """``permissions.pods`` (App Kit level 79): shown at install, held back on an update.
 
-An app that declares it may read a running pod's API and, for the owner's own request,
-hand the owner a pod sign-in token, through ``ctx.pods`` (``apps/pods_sdk.py``), each
-only for a pod pinned to the checkout the app names. The trust prompt shows the
+An app that declares it may read a running pod's API and write to its chats as the pod's
+owner (so an agent drives them, YOLO included, with no owner click per write) and, for the owner's own
+request, hand the owner a pod sign-in token, through ``ctx.pods``
+(``apps/pods_sdk.py``), each only for a pod on this host pinned to the checkout the app
+names. The trust prompt shows the
 declaration, an install approves it, and an update that adds it waits for the owner (the
 reading is ``flag_grant.FlagGrant``'s, which every ``permissions`` flag grant shares).
 Every call through the seam reads it again.

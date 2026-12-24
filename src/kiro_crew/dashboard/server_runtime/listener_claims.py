@@ -154,12 +154,16 @@ def _write_secret_file(secret_path: Path, secret: str) -> None:
     """Write *secret* to *secret_path* with mode 0o600.
 
     Creates the parent directory if needed. On failure the (possibly
-    truncated) file is removed and the original ``OSError`` is re-raised.
+    truncated) file is removed and the original ``OSError`` is re-raised. On
+    Windows an open refused because another program holds the file is retried
+    for a moment first, off the event loop only.
     Caller is responsible for any further cleanup (e.g. tearing down the app
     runner). Both blocking steps (``mkdir`` and the ``os.open``/``os.close`` +
     ``restrict_to_owner`` write) live here so the caller can offload the whole
     thing with a single ``run_in_executor`` (no-blocking-call-on-event-loop).
     """
+    from kiro_crew.atomic_write import retry_read_sharing_window
+
     try:
         secret_path.parent.mkdir(parents=True, exist_ok=True)
         # Replace an existing file whatever its Windows attributes: the chmod's
@@ -170,7 +174,11 @@ def _write_secret_file(secret_path: Path, secret: str) -> None:
         with contextlib.suppress(FileNotFoundError):
             if stat.S_ISREG(os.lstat(secret_path).st_mode):
                 os.chmod(secret_path, 0o600)
-        fd = os.open(str(secret_path), os.O_WRONLY | os.O_CREAT, 0o600)
+        # Only the open is retried: it is the step a holder that denies write
+        # sharing refuses, and nothing has been truncated or written yet.
+        fd = retry_read_sharing_window(
+            lambda: os.open(str(secret_path), os.O_WRONLY | os.O_CREAT, 0o600), secret_path
+        )
         try:
             os.ftruncate(fd, 0)
             # Enforce perms even if the file already exists at looser mode.

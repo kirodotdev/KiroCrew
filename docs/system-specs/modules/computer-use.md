@@ -4113,8 +4113,47 @@ import, and no public method raises.
   drives while a dispatch runs, or for `LIVE_IDLE_STOP_SECS` (10 s) after the last one
   returned, until its turn ends: `computer_end_turn`, or the chat turn's own end
   (`chat_turn/queue_cycle._end_computer_use_live_turn`, beside the browser card's).
-  The registry keeps at most `MAX_TRACKED_SESSIONS` sessions and drops the oldest idle
-  one first, and remembers a model image for at most as many windows, the oldest first. It keeps each session under a folded key (`set_key_fold`; the hub installs
+  **A turn has a number, and only its own records use it.** `DrivingRegistry.turn_began`
+  makes it, once, where the turn starts, rising across all sessions, and drops the last
+  turn's window there, however that turn ended:
+  - a prompt starts one under the write lock, after its gate passed and right before its
+    frame goes out (`PromptStart`, from `session_handle_turn._run_turn` and
+    `client_turn._send_prompt`), so a prompt that is refused or still being built starts
+    none;
+  - a turn the engine or the agent starts by itself starts as its first frame is taken from
+    the wire (`wake_began`), whatever the session's reader does then, since its calls may run
+    before anybody reads it. KAS sends a start frame (`note_engine_turn`). Claude sends none,
+    so `WireTurns` is told each frame once, by the shared session's queue and by
+    `client_transport._read_message`, and knows which turn is open: a prompt from its write
+    to its answer, an error included, a wake from its first activity to its closing
+    `usage_update`. A reader that leaves closes the turn it read and no other. The frame
+    keeps the number (`JsonRpcMessage.live_turn`), also when it is put back and read again,
+    until the runner opened for that wake takes it (`own_turn`). A runner that wrote a prompt
+    takes no frame's number.
+
+  The chat runner's `_TurnExit.live_turn` holds the number of the turn it ran: `track_turn`
+  puts the record in the runner's context, where the prompt is written and the frames are
+  read, under the session's key (`effective_session_key`). At its end the runner ends that
+  turn alone (`turn_ended(turn=..., final=True)`), so a wake that started meanwhile goes on;
+  a runner that started no turn ends none. That end uses the number up, so a call accepted
+  before it opens nothing after it; after `computer_end_turn` the turn's next call opens it
+  again. A call belongs to the turn the gateway accepted it in
+  (`FrameScope.turn`, `screencast.active_turn`), also when it waited for a worker past the
+  next prompt. A sub-agent's run is a turn of its own session and its follow-up the next one,
+  so a call of a stopped run that returns late gives the follow-up no window and no stream.
+  The snapshots and the screen's hold each remember the latest turn that used or released
+  them (`TurnFence`), asked under their own lock: a late call of an earlier turn stores,
+  reads and drops no snapshot, extends no hold and ends neither, also once the later turn
+  released its own. A walk that returns once its turn is over is not kept either, also when
+  the next turn has read nothing yet. A
+  stream shows one turn. A tick takes a target from that turn alone, and its picture is
+  dropped when the turn is over as the capture returns. A relayed screenshot names its turn
+  (`turn`) and the ingress asks the same, right before it stamps the time by which a card
+  takes it for its own. One already handed to a socket can still arrive. A call outside a
+  gateway (`kirocrew computer call`) has no number, and its end clears its session.
+  The registry keeps at most `MAX_TRACKED_SESSIONS` sessions and drops the one whose turn is
+  the oldest first, never one whose runner goes on, and remembers a model image for at most as many windows. It keeps each
+  session under a folded key (`set_key_fold`; the hub installs
   the slot directory's `_normalize_slot_key`), so a dispatch that names
   `dashboard:<slot>` and the card that names `<slot>` meet, and each tick still
   carries the key the dispatch named (`Tick.scope_key`), which governs the frame.
@@ -8754,7 +8793,7 @@ mid-run takes the apps it drives out of reach. When the owner turns on **Keep th
 screen awake while Computer Use runs** (the keystone's `keep_screen_awake`, default
 off), `tools._run` takes a lease on `display_awake.DisplayAwakeHold` for the
 calling session on every authorized call except `computer_end_turn`, and
-`computer_end_turn` releases that session's lease. With it off, no call takes a
+`computer_end_turn` releases that session's lease, unless a later turn took it. With it off, no call takes a
 lease. Turning it off mid-run lets a live lease run out on its own. A call refused
 before `_run` (Computer Use off, an unknown tool, bad arguments, a denied running app, a stale index) holds nothing. A call refused
 inside `_run` (a launch the target policy denies, a password-field or
