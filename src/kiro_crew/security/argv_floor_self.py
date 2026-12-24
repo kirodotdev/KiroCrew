@@ -1437,6 +1437,7 @@ def _self_cli_operands(
     glued_words: bool,
     keep_options: bool = False,
     keep_empty: bool = False,
+    keep_dollar: bool = False,
 ) -> "list[str]":
     """Non-flag operand words the product CLI at program index *i* receives, in order.
 
@@ -1456,6 +1457,8 @@ def _self_cli_operands(
 
     With *keep_options*, the ``-`` words and a quoted empty word are kept too, for a
     grammar that consumes values; *keep_empty* also keeps a word empty after expansion.
+    With *keep_dollar*, a leading ``$`` stays: the dequoted token cannot show whether it
+    was ANSI-C quoting or a variable the shell expands, so a caller reads both.
     """
     operands: "list[str]" = []
     depth = 0
@@ -1485,7 +1488,7 @@ def _self_cli_operands(
         # to second place. Drop the ``$`` and decode the escapes to the value the
         # shell actually passes -- the same de-quoting _program_basename already
         # does for the program name.
-        if operand.startswith("$") and not operand.startswith(("$(", "${")):
+        if not keep_dollar and operand.startswith("$") and not operand.startswith(("$(", "${")):
             operand = _decode_printf_escapes(operand[1:])
         if (operand or keep_empty) and (keep_options or not operand.startswith("-")):
             operands.append(operand)
@@ -1839,6 +1842,8 @@ def _matches_self_subcommand(
     """
     if not _self_floor_can_fire(text_lower):
         return False
+    # Without a ``$`` both readings of a leading ``$`` give the same words: read once.
+    dollar_readings = (False, True) if "$" in text_lower else (False,)
     for tokens in _self_subcommand_frames(text_lower):
         programs = _argv_programs(tokens)
         # Once per FRAME, not once per token, to keep the floor linear in token count.
@@ -1867,8 +1872,14 @@ def _matches_self_subcommand(
                         _self_cli_operands(tokens, prog_idx, glued_words=g), spec
                     )
                 else:
-                    words = _self_cli_operands(tokens, prog_idx, glued_words=g, keep_options=True)
-                    hit = words_match(words)
+                    hit = any(
+                        words_match(
+                            _self_cli_operands(
+                                tokens, prog_idx, glued_words=g, keep_options=True, keep_dollar=d
+                            )
+                        )
+                        for d in dollar_readings
+                    )
                 if hit:
                     return True
     return False

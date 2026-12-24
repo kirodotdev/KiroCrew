@@ -1,0 +1,12 @@
++160
+The owner-verb floor in ``argv_floor_self_subcommand`` reads each command word the
+way the shell hands it to the CLI before comparing it: a ``$name`` or ``${name}``, a
+cmd.exe ``%name%``, ``!name!`` or ``^`` and a PowerShell backtick come off. A word
+after ``grants`` that holds any of them, a glob, a brace list or a parenthesis is
+refused, and so is a first word that could read as ``grants``. A CLI command whose
+first operand is ``grants`` and then a parenthesised word is refused too, and so is one
+whose first operand is a parenthesis when the words, read with or without it, may still
+run an owner verb.
+An option value written ``--opt="$name"`` is read as one word.
+``_self_cli_operands`` in ``argv_floor_self`` gains ``keep_dollar`` so that floor also
+reads a leading ``$`` as a variable, not only as ANSI-C quoting.

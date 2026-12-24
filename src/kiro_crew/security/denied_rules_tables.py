@@ -283,7 +283,9 @@ _SELF_PROTECTION_FLOOR_NOTES: dict[str, str] = {
         "creates a credential for that app) or resume a paused grant. Those are the "
         "machine owner's decisions, so an agent's shell may not run them or their help: "
         "tell the user the exact command to run in their own terminal. Reading, showing "
-        "and denying requests stay allowed. This floor has no catalog row and no opt-out."
+        "and denying requests stay allowed. This floor has no catalog row and no opt-out. "
+        "A line inside quoted text (a commit message, say) that starts with such a command "
+        "is read as one too: start that line differently, or put the text in a file (-F)."
     ),
     "self-protection-dev-mode-out-of-root-confirm": (
         "Matched structurally on the command's argv, not by the pattern text above: "

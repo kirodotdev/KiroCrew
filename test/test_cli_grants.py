@@ -1061,6 +1061,46 @@ def test_approve_under_script_from_an_agent_session_is_refused(tmp_path) -> None
     assert "does not run from an agent session's shell" in done.stdout + done.stderr
 
 
+def _run_cli_child(tmp_path, argv: "list[str]", extra_env: "dict[str, str]"):
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path),
+        "KIROCREW_HOME": str(tmp_path / "crew"),
+        "KIRO_HOME": str(tmp_path / "kiro"),
+        "PYTHONPATH": os.pathsep.join(sys.path),
+        # Windows sockets (asyncio's ``_overlapped``) do not load without these.
+        **{k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR") if k in os.environ},
+        **extra_env,
+    }
+    return subprocess.run(
+        [sys.executable, "-B", "-m", "kiro_crew", "grants", *argv],
+        cwd=tmp_path,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,  # flake-ok: backstop for a child that refuses at once
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("argv", [["approve", REQUEST], ["resume", "grt_1"]])
+def test_a_real_session_key_in_the_environment_refuses_the_verb(tmp_path, argv) -> None:
+    """The session variable a gateway sets for an agent's shell, not a patched lookup."""
+    done = _run_cli_child(tmp_path, argv, {"KIROCREW_SESSION_KEY": "chat-1"})
+    assert done.returncode != 0
+    assert "does not run from an agent session's shell" in done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("argv", [["approve", REQUEST], ["resume", "grt_1"]])
+def test_a_real_stdin_that_is_not_a_terminal_refuses_the_verb(tmp_path, argv) -> None:
+    """No session variable and stdin from /dev/null: the terminal check refuses."""
+    done = _run_cli_child(tmp_path, argv, {})
+    assert done.returncode != 0
+    assert "needs an interactive terminal" in done.stdout + done.stderr
+
+
 @pytest.mark.parametrize("option", ["--port", "--po", "-p"])
 def test_a_value_word_before_the_subcommand_is_rejected_by_the_parser(
     option, monkeypatch, capsys
