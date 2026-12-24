@@ -174,24 +174,45 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
+      # `pull_request.base.sha` can be older than the base the merge commit was
+      # built on: GitHub does not move it on every push. A diff from it then
+      # charges main's own commits to the PR, so a backend-only PR reads as
+      # frontend too and runs the full frontend suite. The merge commit's first
+      # parent IS the base it was built on. Used only when HEAD's second parent
+      # is the PR head; anything else leaves the output empty and the filter
+      # falls back to `base.sha`. A SHA, not `HEAD^1`: the action tries to
+      # fetch any other revision spelling from origin.
+      - name: Resolve the base the merge commit was built on
+        id: diff-base
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          sha=""
+          if [ "$(git rev-parse --verify --quiet 'HEAD^2' || true)" = "$HEAD_SHA" ]; then
+            sha="$(git rev-parse --verify --quiet 'HEAD^1' || true)"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Diff base: ${sha:-pull_request.base.sha}"
+
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
           # An empty token switches the action to LOCAL git change detection on
           # pull_request events (documented on the `token` input; the default is
           # the shared installation token). The pinned v4.0.3 build then runs
-          # getChanges(pull_request.base.sha, HEAD): a plain two-dot
+          # getChanges(base, HEAD): a plain two-dot
           # `git diff` -- the checkout above already has the base commit
           # (fetch-depth: 0), so no fetch and no API call happen. This matters
           # because the REST list-files call spends the per-hour installation
           # quota shared by EVERY workflow in this repo, and at dozens of
           # ci.yml runs per hour it exhausted the quota and failed this job
-          # repo-wide (#10434). With an empty token the `base` input stays
-          # empty on purpose: the action falls back to the PR base SHA from
-          # the event payload. Both diff endpoints are frozen when the run is
-          # created (base.sha from the payload, HEAD at the event's merge
-          # commit), so a base-branch move after that changes nothing. The
-          # result is the NET change the merge introduces relative to base.sha:
+          # repo-wide (#10434). `base` is the merge commit's first parent (the
+          # step above); empty, the action uses the PR base SHA from the event
+          # payload. Both diff endpoints are frozen when the run is created
+          # (HEAD is the event's merge commit), so a base-branch move after
+          # that changes nothing. The result is the NET change the merge
+          # introduces relative to that base:
           # a PR-listed file whose identical change already landed in base
           # drops out, which is correct for surface detection -- that surface
           # is unchanged relative to base -- and any wider change set still
@@ -202,6 +223,7 @@ jobs:
           # and diffs them with local git, so the group is measured against the
           # main it will land on -- no token, no API call, same as a PR.
           token: ''
+          base: ${{ steps.diff-base.outputs.sha }}
           # 'some-with-excludes': a file matches a filter when it matches at
           # least one pattern AND none of the negated ones. That lets `backend`
           # be a true CATCH-ALL ("every changed file that is not frontend, not
