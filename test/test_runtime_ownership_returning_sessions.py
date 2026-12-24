@@ -188,3 +188,33 @@ def test_a_failed_start_whose_close_went_unanswered_goes_back_to_its_engine(tabl
         return table.goes_back("k", _key("a"), 64)
 
     assert asyncio.run(scenario()) is (answer != "confirmed")
+
+
+def test_the_last_engine_of_a_departed_session_is_kept_for_a_bounded_number(
+    table, spawn, monkeypatch
+):
+    """An engine lives for hours and every chat, step and sub-agent on it has a key of its
+    own. The longest gone are forgotten first; a session still on its engine never is."""
+    monkeypatch.setattr(rof, "MAX_LAST_ENGINES", 4)
+
+    async def scenario():
+        [anchor] = await _settled(table, spawn, [_key("anchor")])
+        for i in range(12):
+            await _leave(table, await _settled(table, spawn, [_key(i)]), unconfirmed=False)
+        return anchor.runtime
+
+    engine = asyncio.run(scenario())
+    assert list(table._last_for_session) == [_key(i) for i in ("anchor", 9, 10, 11)]
+    assert table._last_for_session[_key("anchor")].runtime is engine
+
+
+def test_an_unconfirmed_close_answered_later_leaves_no_row(table, spawn):
+    async def scenario():
+        _anchor, a, b = await _settled(table, spawn, [_key("anchor"), _key("a"), _key("b")])
+        await _leave(table, [a], unconfirmed=True)
+        a.runtime._unconfirmed_teardowns.clear()
+        await _leave(table, [b], unconfirmed=True)
+
+    asyncio.run(scenario())
+    [entry] = table._entries
+    assert list(entry.unconfirmed) == [_key("b")]

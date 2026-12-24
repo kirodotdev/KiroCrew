@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import itertools
 import logging
 import time
 import uuid
@@ -88,6 +89,12 @@ BACKGROUND_LAUNCH_WAIT_SECS = 120.0
 
 #: How long a dead runtime's reap may take, and its sessions' next placement wait.
 REAP_BOUND_SECS = 15.0
+
+
+#: How many session keys the table keeps the last engine of. Every chat, step and
+#: sub-agent an engine served in its hours of life has a key of its own; one forgotten is
+#: placed as a new session.
+MAX_LAST_ENGINES = 4096
 
 
 #: Between two kill attempts on a dead runtime a tenant still holds.
@@ -595,7 +602,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             entry.minted_at[lease] = _now()
             entry.load.add(lease, _now())
         self._by_lease[lease] = entry
-        self._last_for_session[session_key] = entry
+        self._note_last_engine(session_key, entry)
         logger.info(
             "runtime_ownership outcome=%s pid=%s leases=%d cap=%d runtimes=%d",
             "joined" if joined else "spawned",
@@ -610,6 +617,17 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             leases_on_runtime=len(entry.leases),
             lease=lease,
         )
+
+    def _note_last_engine(self, session_key: str, entry: _Entry) -> None:
+        """Keep *entry* as *session_key*'s last engine. Past :data:`MAX_LAST_ENGINES` the
+        sessions longest off theirs are forgotten, never one that still holds a lease."""
+        last = self._last_for_session
+        last.pop(session_key, None)
+        last[session_key] = entry
+        if (over := len(last) - MAX_LAST_ENGINES) > 0:
+            seated = {key for each in self._entries for key in each.leases.values()}
+            for gone in list(itertools.islice((k for k in last if k not in seated), over)):
+                del last[gone]
 
     def mark_started(
         self, lease: str | None, report: Any = None, also: tuple[str, ...] = ()
@@ -644,7 +662,9 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         next start goes back there (:meth:`_pick`)."""
         for entry in self._entries:
             if session_key and _pid_of(entry.runtime) == pid and self._alive(entry):
-                entry.unconfirmed[session_key] = session_id
+                # The rows whose close was answered since say nothing any more.
+                held = {k: s for k, s in entry.unconfirmed.items() if entry.holds_unconfirmed(k)}
+                entry.unconfirmed = {**held, session_key: session_id}
 
     def resident_engines(self, session_key: str) -> list[OwnedRuntime]:
         """The live runtimes that may still hold *session_key*'s session, after a close they

@@ -34,6 +34,7 @@ from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.agent_discovery_parts import spec_reads
 from kiro_crew.agent_sdk.kas_engine_native import warm_tool_lists
+from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.fabric_session_verdict import SessionFacts, Tri
 from kiro_crew.providers import chat_share_fabric
@@ -141,6 +142,13 @@ class TestTheInstalledAgents(_Admitted):
         assert share.deferral_surface(_ON, "one", "/work", _CHAT.format(4), (before, after)) == (
             after
         )
+
+    def test_settings_edited_again_and_again_keep_a_bounded_number_of_reads(self):
+        for pct in range(1, 3 * share._MAX_GROUPS):
+            settings = ToolSearchSettings(enabled=True, min_pct=pct)
+            assert share.deferral_surface(settings, "one", "/work", _CHAT.format(pct), ())
+        assert len(share._GROUPS) == share._MAX_GROUPS
+        assert (settings, True) in share._GROUPS
 
     def test_a_live_list_that_would_show_more_is_not_taken(self):
         live = self.surface("one")

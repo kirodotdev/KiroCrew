@@ -154,6 +154,10 @@ start of the session never shares its process, and the record lapses with the en
 a later close the host answers (`_unconfirmed_teardowns`); then the chat is placed as any
 other. No other chat joins that engine.
 
+**A returning session's last engine is kept for 4,096 keys** (`MAX_LAST_ENGINES`). An engine
+serves chats, steps and sub-agents for hours, each under a key of its own. Past the bound the
+sessions longest off theirs are forgotten and placed as new ones, never one still on it.
+
 **A stuck engine is ended, and all its chats go on elsewhere** (fabric on,
 `acp/engine_stuck_fabric.py`). A frozen or deadlocked process never exits: the rule above
 kept sending a chat back to one stopped with SIGSTOP, whose other chats kept it leased, and
@@ -484,7 +488,8 @@ agent file that cannot be read, or a `*`, reaches everything, so only its own li
   settings files, the sub-agent preview) once, and an agent whose inputs did not change
   keeps its last answer. The gateway makes them for dashboard chats in the background once
   it has started (`kas_engine_native.warm_tool_lists`), so the first chat finds them; a
-  failure there leaves the pass to that chat.
+  failure there leaves the pass to that chat. The last four passes are kept, one per
+  setting and kind of chat.
 - **The key.** Its agent field is empty and its spec field holds the settings the engine is
   sent. A start takes its group's list when an engine with room has it, then the list of
   another running engine with room that fits, then its group's list again, under which the

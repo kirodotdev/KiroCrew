@@ -261,6 +261,8 @@ class _Groups:
 _GROUPS: dict[tuple[Any, bool], _Groups] = {}
 _GROUPS_LOCK = threading.Lock()
 _MAX_OTHERS: Final = 256
+#: The reads kept: both kinds of chat under the settings in use and the ones before them.
+_MAX_GROUPS: Final = 4
 
 
 def _groups(
@@ -279,7 +281,10 @@ def _groups(
             others = held.others if held and len(held.others) < _MAX_OTHERS else frozenset()
             if asks is not None and surfaces.get(asks[0]) != asks[1]:
                 others |= {asks}
+            _GROUPS.pop(key, None)
             held = _GROUPS[key] = _Groups(surfaces, groups(surfaces), others)
+            while len(_GROUPS) > _MAX_GROUPS:
+                del _GROUPS[next(iter(_GROUPS))]
         return held
 
 
