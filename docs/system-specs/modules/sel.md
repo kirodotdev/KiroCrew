@@ -165,10 +165,21 @@ with the weak key, with its one warning naming the key file and the repair
 reads the live log, unverified, and leaves rotated segments out, since admitting
 one needs the key. `sel_key_problem()` returns that repair line, so
 `kirocrew security events` prints it as a warning above the events it lists,
-`kirocrew security verify` prints it and exits 1, and the SEL audit logging row
-of Settings → Security shows it in place of its claim that the chain is
-verifiable. Any other construction error
-that is not an `OSError` still raises from `sel()`.
+`kirocrew security verify` prints it and exits 1, and `GET /api/security/posture`
+sends it as the audit control's `recording_problem`, as it does the error that
+stopped an `_UnavailableSecurityEventLog` (`api_security_posture` adds the field).
+A log that opened but lost its latest events (`_drop_streak`: the writer gave up on a
+batch, or the writer could not be started and the event was dropped or its synchronous
+write failed) sends it too, naming the log file, until an event lands by any route:
+the writer, the synchronous fallback or a critical write.
+While it is set, Settings → Security hides that control's summary with its claim
+that the chain is verifiable, and both the SEL audit logging row (closed or open)
+and the SEL row under Defense-in-Depth Architecture show a "Not recording" warning
+with the line under it, never the ok colour. The Defense-in-Depth row carries no
+mark while the posture is being read, and reads "unavailable" with an error notice
+when the read fails. Both sections read the posture again when opened and every 30
+seconds while open, so the mark follows a log that stops or resumes recording.
+Any other construction error that is not an `OSError` still raises from `sel()`.
 
 Private-member authorization denials keep their typed 403 responses even when
 SEL initialization or event submission fails. Their shared denial audit resolves
@@ -195,8 +206,8 @@ grant audits retain their audit-or-deny contract.
   gateway.log tail, and the graceful exit parks rather than drain or exit
   under it (see the gateway's Shutdown Sequence). These best-effort drains
   avoid initializing a trust root during exit.
-- **Fallback**: if the writer can't be started, `log()` writes synchronously so
-  an event is never silently dropped.
+- **Fallback**: if the writer can't be started, `log()` writes synchronously off
+  the event loop; on it, a non-critical event is dropped with a warning.
 - **Write failures**: when an append or the chain lock raises `OSError`, the
   writer retries the batch up to `_WRITE_RETRIES` times with a capped backoff.
   It does not retry an errno that cannot heal, or an append that may have left

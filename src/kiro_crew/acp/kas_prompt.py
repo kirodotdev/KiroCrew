@@ -56,10 +56,12 @@ def expand_ref_vars(ref: str) -> str:
     MCP args would fill it from its twin (:func:`kiro_crew.env.windows_twin_fills`),
     the reference is respelled ``${USERPROFILE}`` in the text, never set in
     ``os.environ``, and expanded once with every other name. An unset name stays
-    as written.
+    as written. Each ``$$`` is doubled first, so ``Template`` hands it on unchanged
+    and ``ntpath.expandvars`` reads it as a literal ``$``, as it does when ``HOME``
+    is set.
     """
     if windows_twin_fills(os.environ).get("HOME"):
-        ref = string.Template(ref).safe_substitute(HOME="${USERPROFILE}")
+        ref = string.Template(ref.replace("$$", "$$$$")).safe_substitute(HOME="${USERPROFILE}")
     return os.path.expandvars(ref)
 
 
