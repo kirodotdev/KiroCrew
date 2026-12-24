@@ -12148,9 +12148,9 @@ store, because dispatch is off the request path and the board can move again fir
 
 Filtering the delta cannot make it empty. The fire gate compares the status-only
 sets, so a dispatch happens only when they differ — the symmetric difference then
-holds at least one id. This is load-bearing rather than incidental: `fire` consults
-a matcher only when the context is non-empty, so an empty delta would skip matcher
-filtering and run EVERY hook registered for the event, the opposite of the intent.
+holds at least one id, so a matcher always has a lane token to match. An empty
+context is still matched (by `_run_one_lane_hook` here and by `fire` for the other
+message events): only a matcher that meets the empty text, such as `*`, runs on it.
 
 The **delta** is the point: with `tags` alone every consumer would have to persist
 its own prior snapshot to answer "was Done just added?", which moves the diffing
