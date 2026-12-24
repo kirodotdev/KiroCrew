@@ -278,7 +278,10 @@ named assets, comments, Word export, events, upstream status, versions and
 app preview. A Shared Crew teammate passes as
 it does on the other owner routes. The share panel's provider list names no
 artifact and stays open. Pinned by
-`test/test_owner_or_teammate_route_gates.py`.
+`test/test_owner_or_teammate_route_gates.py`. The remote-artifact browse,
+detail and comment reads take the gate of the remote writes (`_non_owner_refusal`),
+before the registry, the comment cache or the provider is asked
+(`test/test_artifacts_owner_gate.py`).
 
 ### Downloading a Bot's Dashboard
 
