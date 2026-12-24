@@ -15657,6 +15657,7 @@
         "settings_kept_name_hooks": "hooks",
         "import_settings_added": "Ajouté depuis l’archive parce que cette installation n’en avait pas : {{files}}. Cela peut modifier tes réglages d’agent, d’approbation et de canaux.",
         "import_settings_installed": "Installé depuis l’archive : {{files}}. Cela peut modifier tes réglages d’agent, d’approbation et de canaux.",
+        "import_skills_held": "Compétences non installées : {{names}}. Fusionner n'installe jamais les compétences d'une archive. Remplacer installe ces compétences et peut écraser d'autres données locales.",
         "import_reloading_display_settings": "Importation terminée — rechargement pour appliquer tes paramètres d'affichage…",
         "import_complete_restart_gateway_one": "Import terminé ({{count}} élément). Pour appliquer toutes les modifications, redémarre le gateway : Paramètres → À propos → Redémarrer la passerelle.",
         "import_complete_restart_gateway_many": "Import terminé ({{count}} éléments). Pour appliquer toutes les modifications, redémarre le gateway : Paramètres → À propos → Redémarrer la passerelle.",

@@ -15657,6 +15657,7 @@
         "settings_kept_name_hooks": "hooks",
         "import_settings_added": "Añadido desde el archivo porque esta instalación no lo tenía: {{files}}. Puede cambiar tus ajustes de agente, aprobación y canales.",
         "import_settings_installed": "Instalado desde el archivo: {{files}}. Puede cambiar tus ajustes de agente, aprobación y canales.",
+        "import_skills_held": "Habilidades no instaladas: {{names}}. Combinar nunca instala las habilidades de un archivo. Reemplazar instala estas habilidades y puede sobrescribir otros datos locales.",
         "import_reloading_display_settings": "Importación completada: recargando para aplicar tus ajustes de visualización…",
         "import_complete_restart_gateway_one": "Importación completa ({{count}} elemento). Para aplicar todos los cambios, reinicia el gateway: Configuración → Acerca de → Reiniciar la pasarela.",
         "import_complete_restart_gateway_many": "Importación completa ({{count}} elementos). Para aplicar todos los cambios, reinicia el gateway: Configuración → Acerca de → Reiniciar la pasarela.",

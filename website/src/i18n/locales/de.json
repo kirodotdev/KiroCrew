@@ -15270,6 +15270,7 @@
         "settings_kept_name_hooks": "Hooks",
         "import_settings_added": "Aus dem Archiv hinzugefügt, weil diese Installation sie nicht hatte: {{files}}. Sie können deine Agent-, Genehmigungs- und Kanaleinstellungen ändern.",
         "import_settings_installed": "Aus dem Archiv installiert: {{files}}. Sie können deine Agent-, Genehmigungs- und Kanaleinstellungen ändern.",
+        "import_skills_held": "Nicht installierte Skills: {{names}}. „Zusammenführen“ installiert nie die Skills eines Archivs. „Ersetzen“ installiert diese Skills und kann andere lokale Daten überschreiben.",
         "import_reloading_display_settings": "Import abgeschlossen – die Seite wird neu geladen, um deine Anzeigeeinstellungen zu übernehmen…",
         "import_complete_restart_gateway_one": "Import abgeschlossen ({{count}} Element). Um alle Änderungen zu übernehmen, starte das Gateway neu: Einstellungen → Über → Gateway neu starten.",
         "import_complete_restart_gateway_other": "Import abgeschlossen ({{count}} Elemente). Um alle Änderungen zu übernehmen, starte das Gateway neu: Einstellungen → Über → Gateway neu starten.",

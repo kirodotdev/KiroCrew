@@ -14883,6 +14883,7 @@
         "settings_kept_name_hooks": "フック",
         "import_settings_added": "このインストールになかったため、アーカイブから追加しました：{{files}}。エージェント、承認、チャンネルの設定が変わる可能性があります。",
         "import_settings_installed": "アーカイブからインストールしました：{{files}}。エージェント、承認、チャンネルの設定が変わる可能性があります。",
+        "import_skills_held": "インストールされなかったスキル: {{names}}。「マージ」はアーカイブのスキルをインストールしません。「置換」はこれらのスキルをインストールしますが、ほかのローカルデータを上書きすることがあります。",
         "import_reloading_display_settings": "インポートが完了しました — 表示設定を適用するために再読み込みしています…",
         "import_complete_restart_gateway_other": "インポートが完了しました（{{count}} 件）。すべての変更を適用するには、ゲートウェイを再起動してください: 設定 → バージョン情報 → ゲートウェイを再起動。",
         "settings_kept_name_config": "エージェントとゲートウェイの設定",

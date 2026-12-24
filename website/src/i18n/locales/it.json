@@ -15657,6 +15657,7 @@
         "settings_kept_name_hooks": "hook",
         "import_settings_added": "Aggiunto dall'archivio perché questa installazione non lo aveva: {{files}}. Può cambiare le tue impostazioni di agente, approvazione e canali.",
         "import_settings_installed": "Installato dall'archivio: {{files}}. Può cambiare le tue impostazioni di agente, approvazione e canali.",
+        "import_skills_held": "Skill non installate: {{names}}. Unisci non installa mai le skill di un archivio. Sostituisci installa queste skill e può sovrascrivere altri dati locali.",
         "import_reloading_display_settings": "Importazione completata: ricarico la pagina per applicare le impostazioni di visualizzazione…",
         "import_complete_restart_gateway_one": "Importazione completata ({{count}} elemento). Per applicare tutte le modifiche, riavvia il gateway: Impostazioni → Informazioni → Riavvia il gateway.",
         "import_complete_restart_gateway_many": "Importazione completata ({{count}} elementi). Per applicare tutte le modifiche, riavvia il gateway: Impostazioni → Informazioni → Riavvia il gateway.",

@@ -17116,6 +17116,7 @@
         "settings_kept_name_hooks": "kancalar",
         "import_settings_added": "Bu kurulumda olmadığı için arşivden eklendi: {{files}}. Ajan, onay ve kanal ayarlarınızı değiştirebilir.",
         "import_settings_installed": "Arşivden yüklendi: {{files}}. Ajan, onay ve kanal ayarlarınızı değiştirebilir.",
+        "import_skills_held": "Yüklenmeyen beceriler: {{names}}. “Birleştir” bir arşivin becerilerini asla yüklemez. “Değiştir” bu becerileri yükler ve diğer yerel verilerin üzerine yazabilir.",
         "import_templates_missing": "Bazı ekipler bu makinede bulunmayan bir ajan şablonu kullanıyor (ekip → şablon): {{crews}}. Bu ekipleri kullanmadan önce eksik şablonları {{folder}} klasörüne kopyalayın.",
         "importing": "İçe aktarılıyor…",
         "include_agent_templates": "Ajan şablonlarını dahil et",

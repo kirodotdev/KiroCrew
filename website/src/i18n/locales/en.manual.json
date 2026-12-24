@@ -8692,6 +8692,7 @@
         "settings_kept_name_hooks": "hooks",
         "import_settings_added": "Added from the archive because this install had none: {{files}}. They can change your agent, approval and channel settings.",
         "import_settings_installed": "Installed from the archive: {{files}}. They can change your agent, approval and channel settings.",
+        "import_skills_held": "Skills not installed: {{names}}. A Merge never installs an archive's skills. Replace installs these skills and can overwrite other local data.",
         "import_reloading_display_settings": "Import complete — reloading to apply your display settings…",
         "import_complete_restart_gateway_one": "Import complete ({{count}} item). To apply every change, restart the gateway: Settings → About → Restart gateway.",
         "import_complete_restart_gateway_other": "Import complete ({{count}} items). To apply every change, restart the gateway: Settings → About → Restart gateway.",

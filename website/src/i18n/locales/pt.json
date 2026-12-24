@@ -15657,6 +15657,7 @@
         "settings_kept_name_hooks": "hooks",
         "import_settings_added": "Adicionado a partir do arquivo porque esta instalação não tinha: {{files}}. Pode alterar suas configurações de agente, aprovação e canais.",
         "import_settings_installed": "Instalado a partir do arquivo: {{files}}. Pode alterar suas configurações de agente, aprovação e canais.",
+        "import_skills_held": "Habilidades não instaladas: {{names}}. Mesclar nunca instala as habilidades de um arquivo. Substituir instala estas habilidades e pode sobrescrever outros dados locais.",
         "import_reloading_display_settings": "Importação concluída — recarregando para aplicar suas configurações de exibição…",
         "import_complete_restart_gateway_one": "Importação concluída ({{count}} item). Para aplicar todas as alterações, reinicie o gateway: Configurações → Sobre → Reiniciar o gateway.",
         "import_complete_restart_gateway_many": "Importação concluída ({{count}} itens). Para aplicar todas as alterações, reinicie o gateway: Configurações → Sobre → Reiniciar o gateway.",
