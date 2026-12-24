@@ -50,7 +50,7 @@ describe('PortabilityTab switched-off lines', () => {
   const PAUSED = 'Cron jobs imported paused because they run a command or script: nightly and sync. Check each one, then resume it on the Schedule page.'
   const UNRUNNABLE = 'Cron jobs imported paused that cannot run on Windows because they run a shell command: nightly and sync. Recreate each one as a script cron or a message cron.'
   const HOOKS = 'Hooks imported disabled because they run a shell command: nightly and sync. Check each one, then enable it on the Hooks page.'
-  const SERVERS = 'MCP servers imported disabled because they can run a command or connect to a URL: nightly and sync. Check each one, then enable it on the MCP Servers page.'
+  const SERVERS = 'MCP servers imported disabled because they can run a command or connect to a URL: nightly and sync. Review each server on the MCP Servers page.'
   const MERGE_RULE = 'Cron jobs from the archive that run a command or script arrive paused. A job already here by the same name was left as it is. Check each one on the Schedule page before you resume it.'
   const MERGE_UNRUNNABLE = 'Of these, jobs that run a shell command cannot run on Windows. Recreate each new one as a script or message cron instead of resuming it.'
 
@@ -117,7 +117,7 @@ describe('PortabilityTab switched-off lines', () => {
 
     expect(warningLines()).toEqual([
       'Hooks imported disabled because they run a shell command: only. Check each one, then enable it on the Hooks page.',
-      'MCP servers imported disabled because they can run a command or connect to a URL: a, b, c, d, e, f, and 3 more. Check each one, then enable it on the MCP Servers page.',
+      'MCP servers imported disabled because they can run a command or connect to a URL: a, b, c, d, e, f, and 3 more. Review each server on the MCP Servers page.',
     ])
   })
 
