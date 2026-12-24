@@ -1321,28 +1321,29 @@ class CrewLog:
         if held and not paths:
             raise _unread_listed(self._id, "segments")
         from_index, from_offset = self._resume_at(paths, resume, newest_end, cuts)
-        # A resume point trades away the boundary into its segment; a seek owes it.
-        gap_from, seeked = from_index + 1, False
+        # A resume point trades away the boundary into its segment.
+        gap_from = from_index + 1
         if seek is not None and seek > 1 and paths and not from_offset:
             # Start at the last segment whose first seq is at or below *seek*: the
-            # segments before it hold only seqs below it, so they are not opened.
+            # segments before it hold only seqs below it, so their records are not read.
+            # Their headers and the boundaries up to it are still checked, from the
+            # first and last record of each, so a missing or foreign segment is refused
+            # as a walk from the top would refuse it.
             starts = [(_segment_first_seq(p) or seek + 1) <= seek for p in paths]
             at = max((i for i, ok in enumerate(starts) if ok), default=0)
             try:
                 stop = newest_end if at == len(paths) - 1 else paths[at].stat().st_size
+                self._check_before(paths, at)
                 from_index, from_offset = at, _offset_below(paths[at], seek, stop or 0)
-                gap_from, seeked = at, True
+                gap_from = at + 1
             except OSError:
                 pass  # a segment gone under the walk: read from the top
         # The entry check below compares each segment's first entry with the previous
         # segment's LAST one, which a prefilter skips; there the boundaries are checked
         # from the files' own seqs instead.
         if contains is not None:
-            owed = range(max(gap_from, 1), len(paths))
-        else:
-            owed = range(max(gap_from, 1), min(gap_from + 1, len(paths))) if seeked else range(0)
-        for i in owed:
-            _check_gap(paths[i - 1], paths[i])
+            for i in range(max(gap_from, 1), len(paths)):
+                _check_gap(paths[i - 1], paths[i])
         for index, path in enumerate(paths):
             if index < from_index:
                 continue
@@ -1402,20 +1403,22 @@ class CrewLog:
         read_budget.count_read(self._id, "get", walked, 1 if found is not None else 0)
         return found
 
-    def check_tail_segment(self) -> None:
-        """Refuse a newest segment that is foreign or not contiguous with the ones before it.
+    def _check_before(self, paths: "list[Path]", index: int) -> None:
+        """Refuse a foreign segment before ``paths[index]`` or a missing seq up to it."""
+        for path in paths[:index]:
+            _check_segment_provenance(
+                path, kind=self._kind, unit_id=self._id, version=self._header.version
+            )
+        for prev, nxt in zip(paths[:index], paths[1 : index + 1]):
+            _check_gap(prev, nxt)
 
-        For a caller that trusts the newest segment's last record without walking: its
-        header must be this unit's and no seq may be missing between segments.
+    def check_tail_segment(self) -> None:
+        """Refuse a unit whose segments are foreign or skip a seq.
+
+        For a caller that trusts the newest segment's last record without walking.
         """
         paths, _end = self._durable_segments()
-        if not paths:
-            return
-        _check_segment_provenance(
-            paths[-1], kind=self._kind, unit_id=self._id, version=self._header.version
-        )
-        for prev, nxt in zip(paths, paths[1:]):
-            _check_gap(prev, nxt)
+        self._check_before(paths, len(paths))
 
     def tail_records(self, count: int) -> "tuple[tuple[Entry, int], ...]":
         """Up to *count* newest entries of the newest segment, oldest first, each

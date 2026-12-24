@@ -166,6 +166,10 @@ def test_a_missing_middle_segment_is_refused_by_the_tail_and_seeked_reads(monkey
         read.read_page("s-rolled", 1, 3)
     with pytest.raises(CrewLogError, match="not contiguous"):
         handle.get(int(paths[len(paths) // 2 + 1].name.split(".")[1]))
+    with pytest.raises(CrewLogError, match="not contiguous"):
+        handle.get(handle.last_seq)  # the seek lands past the gap, which it still owes
+    with pytest.raises(CrewLogError, match="not contiguous"):
+        read.read_page("s-rolled", handle.last_seq - 1, handle.last_seq)
 
 
 def test_a_prefiltered_walk_of_a_rolled_unit_still_decodes_only_matches(monkeypatch):
