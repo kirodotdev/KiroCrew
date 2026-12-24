@@ -295,7 +295,7 @@ async def _run_one_turn(backend: str) -> tuple[dict[str, Any], AcpSessionHandle,
     handle, rt = _runtime(backend)
     sent: dict[str, Any] = {}
 
-    async def _send(method: str, params: dict[str, Any]) -> int:
+    async def _send(method: str, params: dict[str, Any], **_kwargs: Any) -> int:
         sent.update(method=method, params=params)
         for name in ("ttft_chunk.json", "turn_completion.summary.json"):
             params = {**_frame(name)["params"], "sessionId": "sA"}

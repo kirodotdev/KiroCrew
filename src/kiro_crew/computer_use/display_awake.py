@@ -28,6 +28,8 @@ import time
 from collections.abc import Callable
 from typing import Protocol
 
+from kiro_crew.computer_use.types import TurnFence
+
 logger = logging.getLogger(__name__)
 
 #: How long after a session's last Computer Use call the display stays held. Long
@@ -67,14 +69,16 @@ class DisplayAwakeHold:
         self._clock = clock
         self._cond = threading.Condition()
         self._deadlines: dict[str, float] = {}
+        self._fence = TurnFence()
         self._changed = False
         self._stopped = False
         self._thread: threading.Thread | None = None
 
-    def hold(self, session_key: str) -> None:
-        """Start or extend *session_key*'s lease. A no-op once stopped."""
+    def hold(self, session_key: str, *, turn: int | None = None) -> None:
+        """Start or extend *session_key*'s lease. A no-op once stopped, or once a turn later
+        than *turn* held or released it."""
         with self._cond:
-            if self._stopped:
+            if self._stopped or self._fence.late(session_key, turn):
                 return
             self._deadlines[session_key] = self._clock() + self._lease_secs
             self._changed = True
@@ -91,9 +95,11 @@ class DisplayAwakeHold:
                 self._thread = thread
             self._cond.notify_all()
 
-    def release(self, session_key: str) -> None:
-        """End *session_key*'s lease now."""
+    def release(self, session_key: str, *, turn: int | None = None) -> None:
+        """End *session_key*'s lease now, unless a turn later than *turn* held or released it."""
         with self._cond:
+            if self._fence.late(session_key, turn):
+                return
             if self._deadlines.pop(session_key, None) is not None:
                 self._changed = True
                 self._cond.notify_all()

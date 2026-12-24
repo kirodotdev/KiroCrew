@@ -69,6 +69,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_agent_turn_hold_end": ("data", False, "", ""),
     "_agent_turn_pending": ("function", False, "a6632a57e602", "client_transport"),
     "_agent_turn_start": ("data", False, "", ""),
+    "_live_wire": ("data", False, "", ""),
     "_antigravity_session_mcp_servers": ("function", False, "f5423acdeebc", "client_mcp_array"),
     "_append_member_dispatch_server": ("function", False, "e22253e379eb", "client_mcp_array"),
     "_append_member_panel_server": ("function", False, "94c1c94e7642", "client_mcp_array"),
