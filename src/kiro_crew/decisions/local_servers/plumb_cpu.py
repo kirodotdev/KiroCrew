@@ -13,6 +13,7 @@ import argparse
 import contextlib
 import io
 import os
+import platform
 import socket
 import socketserver
 import sys
@@ -269,9 +270,17 @@ def _cpu_lacks_native_bf16() -> bool:
     torch computes bfloat16 there by conversion, and float32 gives the same
     answers several times faster; torch's own mkldnn bf16 probe still says yes,
     so the flags decide. Read as ``embeddings_native._linux_x86_64_cpu_flags``
-    reads them, which this environment cannot import. No x86 flags line
-    (aarch64, macOS, Windows) answers False.
+    reads them, which this environment cannot import. Windows has no flags line,
+    so there torch's cpuinfo probes read avx512_bf16 and AMX tile support on an
+    x86 CPU. No x86 flags line (aarch64, macOS) answers False.
     """
+    if sys.platform == "win32":
+        try:
+            return platform.machine() == "AMD64" and not (
+                torch.cpu._is_avx512_bf16_supported() or torch.cpu._is_amx_tile_supported()
+            )
+        except Exception:
+            return False
     try:
         with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
             cpus = [
@@ -284,6 +293,80 @@ def _cpu_lacks_native_bf16() -> bool:
     return bool(cpus) and not any(cpu & {"avx512_bf16", "amx_bf16"} for cpu in cpus)
 
 
+def _windows_job_memory_limit() -> int | None:
+    """The memory limit, in bytes, of the Windows job object this process is in.
+
+    ``None`` when the process is in no job, or in one without a process or job
+    memory limit. A Windows pod puts its gateway in a job with a memory limit
+    (``max_memory_mb``), and this server inherits it. Raises ``OSError``
+    when either call fails. Mirrors the ``JOBOBJECT_EXTENDED_LIMIT_INFORMATION``
+    layout of ``platform_compat_native``, which this environment cannot import.
+    shortcut: reads only the job this process is in directly, not a parent job
+    of a nested one; read the chain if a parent job ever sets a tighter limit.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class _Basic(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_longlong),
+            ("PerJobUserTimeLimit", ctypes.c_longlong),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _Extended(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _Basic),
+            ("IoInfo", ctypes.c_ulonglong * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.IsProcessInJob.argtypes = [
+        wintypes.HANDLE,
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.BOOL),
+    ]
+    kernel32.IsProcessInJob.restype = wintypes.BOOL
+    kernel32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+    in_job = wintypes.BOOL()
+    if not kernel32.IsProcessInJob(kernel32.GetCurrentProcess(), None, ctypes.byref(in_job)):
+        raise OSError(ctypes.get_last_error(), "IsProcessInJob failed")  # type: ignore[attr-defined]
+    if not in_job.value:
+        return None
+    info = _Extended()
+    # 9 is JobObjectExtendedLimitInformation; a NULL job is the one this process is in.
+    if not kernel32.QueryInformationJobObject(
+        None, 9, ctypes.byref(info), ctypes.sizeof(info), None
+    ):
+        raise OSError(ctypes.get_last_error(), "QueryInformationJobObject failed")  # type: ignore[attr-defined]
+    flags = info.BasicLimitInformation.LimitFlags
+    limits = [
+        limit
+        for flag, limit in ((0x100, info.ProcessMemoryLimit), (0x200, info.JobMemoryLimit))
+        if flags & flag
+    ]
+    return min(limits, default=None)
+
+
 def _float32_fits() -> bool:
     """Whether the machine, and every cgroup this process is in, holds a float32 load.
 
@@ -291,8 +374,21 @@ def _float32_fits() -> bool:
     ``memory.max`` and ``memory.high`` from this process's cgroup up to the root
     at least one, so a limit that fits bfloat16 never kills or throttles a float32
     load. A level without the file has no memory controller, so no limit there.
-    Anything else unread (cgroup v1, a hidden file, Windows) answers False.
+    Windows has neither ``os.sysconf`` nor cgroups: there physical memory and the
+    memory limit of the job object this process is in decide the same way.
+    Anything else unread (cgroup v1, a hidden file, a job that cannot be
+    queried) answers False.
     """
+    if sys.platform == "win32":
+        try:
+            import psutil
+
+            if psutil.virtual_memory().total < FLOAT32_RAM_FACTOR * FLOAT32_PEAK_BYTES:
+                return False
+            limit = _windows_job_memory_limit()
+        except Exception:
+            return False
+        return limit is None or limit >= FLOAT32_PEAK_BYTES
     try:
         if os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") < (
             FLOAT32_RAM_FACTOR * FLOAT32_PEAK_BYTES
