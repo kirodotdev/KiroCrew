@@ -932,16 +932,16 @@ An app caller (a non-empty `app` claim) that names an `agent` on `POST /api/task
 its own agents: `_foreign_agent_refusal` runs the proof `ctx.turns` holds a turn to
 (`agent_turn_sdk._not_own_denial`, off the event loop): the file the session resolver
 picks for the name, `agent.spec_pins` applied, must be the `<app>--<agent>.json` the app
-bridge wrote. On execute, a run that has begun keeps its agent (`execute_plan` sets it
-only on a `planned` run), so there the name must also be the agent the run keeps
-(`_kept_agent`, read again right before the runner call: a run that changed answers 400).
-Any other name, a name pinned to another file, a name two specs declare
-with no pin, a value that
-is not a string, or a proof that cannot run answers `403 not_own_agent` before fair
-admission, the inline spec write and the runner. Either answer files one `app_isolation`
-row in the SEL (`taskrunner.start`, `taskrunner.plan` or `taskrunner.execute`): `denied`
-as a refused spawn's is, `allowed` with the agent named. A request that names no agent
-(absent, `null` or `""`) is not judged there, and neither is a caller with no app claim.
+bridge wrote. Any other name, a name pinned to another file, a name two specs declare with
+no pin, a value that is not a string, or a proof that cannot run answers
+`403 not_own_agent` before fair admission, the inline spec write and the runner. On
+execute, a run that has begun keeps its agent, so the name must also be the one the run
+keeps: the route refuses a mismatch early (`_kept_agent`), and `execute_plan(app_agent=)`
+compares again under its start reservation and raises `AgentTurnRefused`, which the route
+answers the same way. Either answer files one `app_isolation` SEL row (`taskrunner.start`,
+`.plan` or `.execute`): `denied` as a refused spawn's is, `allowed` with the agent named
+(on execute, after the runner's compare). A request that names no agent (absent, `null`
+or `""`) is not judged there, and neither is a caller with no app claim.
 
 Task Runner is off by default (`taskrunner.enabled` defaults to `false`, and only a
 literal `true` turns it on), so a new install shows no Task Runner. An upgraded

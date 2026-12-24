@@ -16,7 +16,7 @@ import json
 import threading
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from handlers_taskrunner_coverage_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -44,7 +44,7 @@ from kiro_crew.dashboard.handlers.taskrunner import (
     api_taskrunner_update_task,
 )
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
-from kiro_crew.taskrunner import TaskRun
+from kiro_crew.taskrunner import TaskRun, TaskRunner
 
 # These tests start runs; a new install starts with Task Runner off.
 pytestmark = pytest.mark.usefixtures("task_runner_on")
@@ -307,39 +307,32 @@ def app_agents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denials, spec_pi
     for hook, value in ((paths, lambda: agents), (agent_mod, lambda: agents)):
         monkeypatch.setattr(hook, "kiro_agents_dir", value)
     monkeypatch.setattr(agent_mod, "KIRO_AGENTS_DIR", None)
-    for file, name in (
-        ("kirocrew", "kirocrew"),
-        ("exampleapp--helper", "helper"),
-        ("helper--readonly", "helper--readonly"),
-        ("otherapp--x", "x"),
-    ):
+    specs = {"kirocrew": "kirocrew", "exampleapp--helper": "helper", "otherapp--x": "x"}
+    for file, name in specs.items():
         (agents / f"{file}.json").write_text(json.dumps({"name": name}), encoding="utf-8")
     return agents
 
 
 def _app_route_request(
-    tmp_path: Path, match_info: dict[str, str], body: dict[str, Any], **request: Any
+    tmp_path: Path, match_info: dict[str, str], body: dict[str, Any], app: str = "exampleapp"
 ) -> tuple[Any, Any]:
-    """A request carrying *body*, and the runner its handler would reach."""
+    """A request from *app* carrying *body*, and the runner its handler would reach."""
     runner = _runner(tmp_path)
     runner.plan.return_value = TaskRun("", "", task_id="new-plan")
-    req = _request(_state(runner), match_info=match_info, json_body=body, **request)
-    return req, runner
+    return _request(_state(runner), match_info=match_info, json_body=body, request_app=app), runner
 
 
 @pytest.mark.asyncio
 @_agent_routes
 @pytest.mark.parametrize(
     "agent",
-    ["x", "kirocrew", "none", "helper--readonly", f" {_OWN_AGENT}", [_OWN_AGENT], False, 0, []],
+    ["x", "kirocrew", "none", f" {_OWN_AGENT}", [_OWN_AGENT], False, 0, []],
     ids=repr,
 )
 async def test_an_app_that_names_an_agent_that_is_not_its_own_is_refused(
     tmp_path, app_agents, denials, allows, handler, match_info, body, method, agent
 ):
-    req, runner = _app_route_request(
-        tmp_path, match_info, {**body, "agent": agent}, request_app="exampleapp"
-    )
+    req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": agent})
     resp = await handler(req)
     assert resp.status == 403
     assert _body(resp) == {
@@ -361,9 +354,7 @@ async def test_an_app_that_names_an_agent_that_is_not_its_own_is_refused(
 async def test_an_app_that_names_its_own_agent_is_served(
     tmp_path, app_agents, denials, allows, handler, match_info, body, method
 ):
-    req, runner = _app_route_request(
-        tmp_path, match_info, {**body, "agent": _OWN_AGENT}, request_app="exampleapp"
-    )
+    req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": _OWN_AGENT})
     resp = await handler(req)
     assert resp.status == 200
     assert getattr(runner, method).await_args.kwargs["agent"] == _OWN_AGENT
@@ -397,24 +388,18 @@ async def test_the_own_agent_is_judged_by_the_file_a_step_session_loads(
     (app_agents / twin).write_text(json.dumps({"name": "helper", "x": 1}), "utf-8")
     if pin:
         spec_pins[_OWN_AGENT] = pin
-    req, runner = _app_route_request(
-        tmp_path, match_info, {**body, "agent": _OWN_AGENT}, request_app="exampleapp"
-    )
+    req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": _OWN_AGENT})
     resp = await handler(req)
     assert resp.status == status
     assert getattr(runner, method).await_count == (status == 200)
     assert denials.call_count == (status == 403)
 
 
-def _execute_on(
-    tmp_path: Path, status: str, saved: str, app: str = "exampleapp"
-) -> tuple[Any, Any]:
-    """An execute that names the app's own agent, on a run in *status* saved with *saved*."""
-    req, runner = _app_route_request(
-        tmp_path, {"task_id": "p1"}, {"agent": _OWN_AGENT}, request_app=app
-    )
+def _execute_on(runner: Any, status: str, saved: str, app: str = "exampleapp") -> Any:
+    """*app*'s execute naming ``helper``, on *runner*'s run ``p1`` in *status* saved with *saved*."""
     runner._runs["p1"] = TaskRun("s.md", "s", task_id="p1", status=status, agent=saved)
-    return req, runner
+    body = {"agent": _OWN_AGENT}
+    return _request(_state(runner), match_info={"task_id": "p1"}, json_body=body, request_app=app)
 
 
 @pytest.mark.asyncio
@@ -424,8 +409,8 @@ def _execute_on(
 async def test_an_app_resumes_a_begun_run_only_on_the_agent_it_keeps(
     tmp_path, app_agents, allows, denials, status, saved, app
 ):
-    req, runner = _execute_on(tmp_path, status, saved, app)
-    resp = await api_taskrunner_execute_plan(req)
+    runner = _runner(tmp_path)
+    resp = await api_taskrunner_execute_plan(_execute_on(runner, status, saved, app))
     served = not app or status == "planned" or saved == _OWN_AGENT
     assert resp.status == (200 if served else 403)
     assert runner.execute_plan.await_count == served
@@ -433,13 +418,28 @@ async def test_an_app_resumes_a_begun_run_only_on_the_agent_it_keeps(
 
 
 @pytest.mark.asyncio
-async def test_a_run_that_begins_while_an_app_execute_waits_is_not_started(tmp_path, app_agents):
-    req, runner = _execute_on(tmp_path, "planned", "x")
-    began = AsyncMock(side_effect=lambda *_: setattr(runner._runs["p1"], "status", "paused"))
-    with patch("kiro_crew.dashboard.handlers.taskrunner._link_existing_run", began):
-        resp = await api_taskrunner_execute_plan(req)
-    assert resp.status == 400
-    runner.execute_plan.assert_not_awaited()
+async def test_a_planned_run_cancelled_while_an_app_execute_waits_is_not_resumed(
+    tmp_path, app_agents, allows, denials
+):
+    """Execute waits on the runner's start lock while a cancel of the planned run ends."""
+    runner = TaskRunner(sessions=MagicMock(), auto_test=False, work_dir=tmp_path)
+    req = _execute_on(runner, "planned", "x")
+    run, reserve, waiting = runner._runs["p1"], runner._reserve_start, asyncio.Event()
+
+    async def _reserve(task_id: str) -> None:
+        waiting.set()
+        await reserve(task_id)
+
+    runner._reserve_start = _reserve
+    async with runner._start_lock:
+        call = asyncio.ensure_future(api_taskrunner_execute_plan(req))
+        await waiting.wait()
+        run.status = "cancelled"  # what an ended cancel leaves; the real one takes this lock
+    resp = await call
+    assert (resp.status, _body(resp)["code"]) == (403, "not_own_agent")
+    assert (run.status, run.agent) == ("cancelled", "x")
+    assert not runner._start_ids_in_flight and not runner._tasks
+    assert (allows.call_count, denials.call_count) == (0, 1)
 
 
 @pytest.mark.asyncio
@@ -448,9 +448,7 @@ async def test_a_run_that_begins_while_an_app_execute_waits_is_not_started(tmp_p
 async def test_an_app_that_names_no_agent_is_served_as_before(
     tmp_path, app_agents, handler, match_info, body, method, named
 ):
-    req, runner = _app_route_request(
-        tmp_path, match_info, {**body, **named}, request_app="exampleapp"
-    )
+    req, runner = _app_route_request(tmp_path, match_info, {**body, **named})
     resp = await handler(req)
     assert resp.status == 200
     assert getattr(runner, method).await_args.kwargs["agent"] == named.get("agent", "")
@@ -463,19 +461,19 @@ async def test_a_caller_with_no_app_claim_names_any_agent(
     tmp_path, app_agents, handler, match_info, body, method, internal
 ):
     """The owner's dashboard holds an empty claim; an internal caller acting as the person holds none."""
-    req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": "otherapp--x"})
+    req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": "x"}, app="")
     if internal:
         del req["app"]
         req["internal_auth"] = True
     resp = await handler(req)
     assert resp.status == 200
-    assert getattr(runner, method).await_args.kwargs["agent"] == "otherapp--x"
+    assert getattr(runner, method).await_args.kwargs["agent"] == "x"
 
 
 @pytest.mark.asyncio
 async def test_task_run_from_an_app_session_starts_as_before(tmp_path, app_agents):
     """``task_run`` posts no agent, so a derived app claim on its call refuses nothing."""
-    req, runner = _app_route_request(tmp_path, {}, dict(_TASK_RUN_BODY), request_app="exampleapp")
+    req, runner = _app_route_request(tmp_path, {}, dict(_TASK_RUN_BODY))
     req["internal_auth"] = True
     resp = await api_taskrunner_start(req)
     assert resp.status == 200
@@ -489,9 +487,7 @@ async def test_an_audit_sink_that_raises_changes_no_answer(
     tmp_path, app_agents, denials, allows, handler, match_info, body, method, agent, status
 ):
     denials.side_effect = allows.side_effect = RuntimeError("sink down")
-    req, runner = _app_route_request(
-        tmp_path, match_info, {**body, "agent": agent}, request_app="exampleapp"
-    )
+    req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": agent})
     resp = await handler(req)
     assert resp.status == status
     assert getattr(runner, method).await_count == (status == 200)
@@ -511,9 +507,7 @@ async def test_the_app_agent_proof_runs_off_the_event_loop(
         threads.append(threading.get_ident())
 
     monkeypatch.setattr(agent_turn_sdk, "_not_own_denial", _proof)
-    req, _runner_mock = _app_route_request(
-        tmp_path, match_info, {**body, "agent": _OWN_AGENT}, request_app="exampleapp"
-    )
+    req, _runner_mock = _app_route_request(tmp_path, match_info, {**body, "agent": _OWN_AGENT})
     resp = await handler(req)
     assert resp.status == 200
     assert threads and threading.get_ident() not in threads

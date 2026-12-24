@@ -252,13 +252,23 @@ async def _gate_auto_approve(
     return granted
 
 
+#: The answer to an app caller that names an agent it may not run.
+_NOT_OWN_AGENT = {
+    "error": "an app may name only its own agents, by the name the agent's spec declares, "
+    "and on a run that has begun only the agent that run keeps",
+    "code": "not_own_agent",
+}
+
+
 def _kept_agent(runner: Any, task_id: str) -> str | None:
     """The agent execute leaves on a run that has begun, by the runner's own test; else ``None``."""
     run = runner._runs.get(task_id)
     return None if run is None or run.status == "planned" else str(run.agent or "")
 
 
-def _foreign_agent_reason(agent: object, app: str, operation: str, kept: str | None = None) -> str:
+def _foreign_agent_reason(
+    agent: object, app: str, operation: str, kept: str | None = None, defer_allow: bool = False
+) -> str:
     """Why *app* may not name *agent*, or ``""`` for one of its own. Blocking; fails closed.
 
     *kept* is :func:`_kept_agent`'s answer on execute: a run that has begun keeps its
@@ -267,8 +277,7 @@ def _foreign_agent_reason(agent: object, app: str, operation: str, kept: str | N
     resolver a step session starts from (``agent.spec_pins`` applied) must pick the
     file the app bridge wrote for this app and this name. The agents roster is not
     asked: it keeps one row per name, so it cannot say which file a pin chose.
-    Either answer files one app-isolation SEL row here: the refusal as a refused
-    spawn's is filed, the allow with the agent it names. A log fault changes neither.
+    Either answer files its :func:`_agent_row` here, the allow unless *defer_allow*.
     """
     from kiro_crew.apps.agent_turn_sdk import _not_own_denial
 
@@ -278,9 +287,17 @@ def _foreign_agent_reason(agent: object, app: str, operation: str, kept: str | N
             reason = f"app {app!r} named {agent!r} on a run that keeps agent {kept!r}"
     else:
         reason = f"app {app!r} named an agent that is not a string"
-    if reason:
-        _record_isolation_denial(app, operation, "agent=", reason)
-        return reason
+    if reason or not defer_allow:
+        _agent_row(app, operation, agent, reason)
+    return reason
+
+
+def _agent_row(app: str, operation: str, agent: object, refusal: str = "") -> None:
+    """One app-isolation SEL row for the agent *app* named: ``denied`` as a refused spawn's
+    is filed, else ``allowed`` with the agent. Blocking. A log fault changes neither answer."""
+    if refusal:
+        _record_isolation_denial(app, operation, "agent=", refusal)
+        return
     try:
         _sel().log_api_access(
             caller=app,
@@ -291,7 +308,6 @@ def _foreign_agent_reason(agent: object, app: str, operation: str, kept: str | N
         )
     except Exception:  # noqa: BLE001 - a log fault must not refuse the app's own agent
         logger.warning("failed to record an app-isolation allow", exc_info=True)
-    return ""
 
 
 async def _foreign_agent_refusal(
@@ -299,26 +315,19 @@ async def _foreign_agent_refusal(
 ) -> web.Response | None:
     """403 for an app caller that names an agent that is not one of its own.
 
-    The proof (:func:`_foreign_agent_reason`) reads the agents directory, so it
-    runs off the loop. A request that names no
-    agent (absent, ``null`` or ``""``) is not judged here, and neither is a caller
-    with no app claim: the owner's dashboard (``request["app"] == ""``) and an
-    internal caller acting as the person (no claim at all) may name any agent.
+    The proof (:func:`_foreign_agent_reason`) reads the agents directory, so it runs off
+    the loop. Not judged: a request that names no agent (absent, ``null`` or ``""``), the
+    owner's dashboard (``request["app"] == ""``) and an internal caller with no app claim.
     """
     app = request.get("app")
     if not app or agent is None or agent == "":
         return None
     operation = f"taskrunner.{endpoint}"
-    if not await asyncio.to_thread(_foreign_agent_reason, agent, app, operation, kept):
+    # Execute's allow row waits for the runner's own compare (``app_agent``).
+    defer = endpoint == "execute"
+    if not await asyncio.to_thread(_foreign_agent_reason, agent, app, operation, kept, defer):
         return None
-    return web.json_response(
-        {
-            "error": "an app may name only its own agents, by the name the agent's spec declares, "
-            "and on a run that has begun only the agent that run keeps",
-            "code": "not_own_agent",
-        },
-        status=403,
-    )
+    return web.json_response(_NOT_OWN_AGENT, status=403)
 
 
 # ── Task Runner ──
@@ -1435,6 +1444,7 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
         from kiro_crew.shared_crew.admission_entry import background_replay_response
 
         return background_replay_response(run_admission, execution_key="task_id")
+    from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
     from kiro_crew.shared_crew.containment import principal_scope
 
     run_principal = None if run_admission.work is None else run_admission.work.budget_key
@@ -1442,18 +1452,22 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
     run_id = _canonical_task_reference(state.task_runner, task_id)
     if (refused := await _link_existing_run(run_admission, run_id)) is not None:
         return refused
+    # The agent an app named, which the runner compares again under its start reservation.
+    named: dict[str, Any] = {"app_agent": agent} if request.get("app") and agent else {}
     try:
         with principal_scope(run_principal):
-            # Read again with no await before the runner reserves the start and tests the status.
-            if request.get("app") and agent and _kept_agent(state.task_runner, task_id) != kept:
-                raise ValueError("the run changed while this request waited; send it again")
             await state.task_runner.execute_plan(
                 task_id,
                 agent=agent,
                 fresh=fresh,
                 workspace_dir=workspace_dir,
                 auto_approve=auto_approve,
+                **named,
             )
+    except AgentTurnRefused as exc:  # the run began after the first read above
+        await run_admission.abandon()
+        await asyncio.to_thread(_agent_row, request["app"], "taskrunner.execute", agent, str(exc))
+        return web.json_response(_NOT_OWN_AGENT, status=403)
     except WorkflowInitializing as exc:
         await run_admission.abandon()
         return web.json_response({"error": str(exc), "code": exc.code}, status=503)
@@ -1464,6 +1478,8 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
         await run_admission.abandon()
         raise
     await run_admission.attach_child(run_id, session_key=f"taskrunner:{run_id}")
+    if named:
+        await asyncio.to_thread(_agent_row, request["app"], "taskrunner.execute", agent)
     return web.json_response({"ok": True, "task_id": task_id})
 
 
