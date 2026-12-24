@@ -378,18 +378,17 @@ def _marker(lead: str, row: ArmourRow) -> str:
     return re.escape(lead) + kind + re.escape(row.suffix)
 
 
-def _markers(rows: tuple[ArmourRow, ...]) -> tuple[re.Pattern[str], re.Pattern[str], int]:
-    return (
-        re.compile("|".join(_marker(row.begin, row) for row in rows)),
-        re.compile("|".join(_marker(row.end, row) for row in rows)),
-        4 * max(row.max_block for row in rows),
-    )
+def _markers(rows: tuple[ArmourRow, ...]) -> tuple[re.Pattern[str], int]:
+    begins = "|".join(_marker(row.begin, row) for row in rows)
+    ends = "|".join(_marker(row.end, row) for row in rows)
+    return re.compile(f"(?P<begin>{begins})|{ends}"), 4 * max(row.max_block for row in rows)
 
 
-def _key_markers() -> tuple[re.Pattern[str], re.Pattern[str], int]:
-    """The BEGIN and the END line of a private key, PEM or PGP, from the shared rule's own
-    rows, and the characters after a cut in which a key it fell in must end: the longest
-    block that rule reads, four times over, since each key line can be a record of its own."""
+def _key_markers() -> tuple[re.Pattern[str], int]:
+    """The BEGIN (group ``begin``) and END lines of a private key, PEM or PGP, from the
+    shared rule's own rows, and the characters after a cut in which a key it fell in must
+    end: the longest block that rule reads, four times over, since each key line can be a
+    record of its own."""
     # Deferred, as in `_identifiers`: importing the table builds it.
     from kiro_crew.security.redaction_structured.charsets import cached
     from kiro_crew.security.redaction_structured.table import TABLE
@@ -398,33 +397,39 @@ def _key_markers() -> tuple[re.Pattern[str], re.Pattern[str], int]:
 
 
 def key_opens_at(line: str) -> int:
-    """Where a private key begins in *line* that does not end on it, else ``-1``."""
-    begins, ends, _ = _key_markers()
-    for m in begins.finditer(line):
-        if not ends.search(line, m.end()):
-            return m.start()
-    return -1
+    """Where the first private key begins in *line* that does not end on it, else ``-1``."""
+    opened: list[int] = []
+    for m in _key_markers()[0].finditer(line):
+        if m["begin"]:
+            opened.append(m.start())
+        elif opened:
+            opened.pop()
+    return opened[0] if opened else -1
 
 
 def lines_of_a_cut_key(lines: Iterable[str]) -> int:
     """How many of the first *lines* after a cut belong to a private key the cut fell in.
 
     The shared rule finds a key by its BEGIN line, so the rest of a key whose BEGIN line is
-    gone would stay. Such a rest shows as an END line with no BEGIN before it: every line up
-    to and with that one counts, also when another key begins on it, whose own END then
-    comes next. A log that only mentions an END line loses at most the characters
-    :func:`_key_markers` bounds this by.
+    gone would stay. Such a rest shows as one END line more than BEGIN lines before it:
+    every line up to and with that END counts. So a BEGIN on that same line is gone too, and
+    its own END is then one more. Only the characters :func:`_key_markers` bounds this by are
+    read, and a log that only mentions an END line loses at most those and the rest of
+    that line.
     """
-    begins, ends, most = _key_markers()
-    cut = size = 0
+    markers, most = _key_markers()
+    cut = opened = size = 0
     for i, line in enumerate(lines, start=1):
+        for m in markers.finditer(line[: most - size]):
+            if not m["begin"]:
+                if opened:
+                    opened -= 1
+                else:
+                    cut = i
+            elif cut != i:
+                opened += 1
         size += len(line)
-        if size > most:
-            break
-        begin, end = begins.search(line), ends.search(line)
-        if end and not (begin and begin.start() < end.start()):
-            cut = i
-        elif begin:
+        if size >= most:
             break
     return cut
 

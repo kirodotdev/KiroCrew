@@ -7687,9 +7687,10 @@ the cut split), a value may start on the next record (`diagnostics_bundle_names.
 so that record is dropped as well. A private key is found by its BEGIN line, so when the cut
 fell inside a key, or the trim drops its BEGIN line, every line up to its END line is dropped
 (`diagnostics_bundle_names.lines_of_a_cut_key`, with the shared rule's PEM and PGP rows, within
-64,000 characters). A key whose BEGIN line the trim drops and that has no END line there is kept
-from its BEGIN line on, and the scrub replaces what follows; the rest of one the cut fell in
-stays (not covered). Each of these tests reads the line as the scrub will,
+64,000 characters; BEGIN lines and END lines are counted, so two keys logged into each other go
+both). A key whose BEGIN line the trim drops, on the cut line too, and that has no END line
+there is kept from its BEGIN line on, and the scrub replaces what follows; the rest of one
+whose BEGIN line the cut took stays (not covered). Each of these tests reads the line as the scrub will,
 after `validation.strip_hidden_unicode`; the kept lines are the original text.
 
 So a new channel arrives with four things stated: its source list, the content property

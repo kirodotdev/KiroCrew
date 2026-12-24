@@ -814,6 +814,9 @@ def test_bundle_cut_log_drops_a_record_a_dropped_line_may_open(
     assert cut == "...[truncated: showing last %d bytes]...\n" % size + _NEXT
 
 
+_MARKER_WORDS = (("B", "BEGIN"), ("E", "END"))
+
+
 def _key_log(kind: str, stamped: bool, lead: str) -> tuple[str, list[str]]:
     """A log that holds one made-up private key, and the key's body lines."""
     chars = string.ascii_letters + string.digits + "+/"
@@ -855,15 +858,45 @@ def test_bundle_cut_log_keeps_no_line_after_a_key_that_a_cut_name_s_value_goes_o
     assert diagnostics._begin_at_event_boundary(cut, bundle=True) == note + _NEXT
 
 
+def _kept_key_lines(window: str, body: list[str]) -> tuple[list[str], str]:
+    """The lines of *body* a bundle keeps any 12 characters of, and the bundle's text."""
+    note = "...[truncated: showing last 9 bytes]...\n"
+    clean = diagnostics._scrub_bundle(diagnostics._begin_at_event_boundary(note + window, True))[0]
+    return [b for b in body if any(b[k : k + 12] in clean for k in range(0, 52, 4))], clean
+
+
 def test_bundle_cut_log_with_a_key_that_never_ends_is_redacted_from_its_begin_line():
-    """With no END line, the window starts at the BEGIN line, so the scrub finds the key."""
+    """With no END line, wherever the cut falls before the BEGIN line, the window starts at
+    it, so the scrub finds the key."""
     log, body = _key_log("PRIVATE KEY", True, "loading key:")
     log = log[: log.index("02:09:57")]  # the END line and what follows never came
-    note = "...[truncated: showing last 9 bytes]...\n"
-    cut = diagnostics._begin_at_event_boundary(note + log[5:], bundle=True)
-    assert cut.startswith(note + "-----BEGIN PRIVATE KEY-----\n")
-    clean = diagnostics._scrub_bundle(cut)[0]
-    assert not [b for b in body if b[:12] in clean or b[-12:] in clean], clean
+    for at in range(log.index("-----BEGIN") + 1):
+        left, clean = _kept_key_lines(log[at:], body)
+        assert not left, (at, clean)
+
+
+def test_bundle_cut_log_drops_a_key_whose_end_line_goes_on():
+    """A long field after the END line does not hide it from the trim."""
+    log, body = _key_log("PRIVATE KEY", True, "loaded")
+    end = "-----END PRIVATE KEY-----"
+    log = log.replace(end, end + " " + "field " * 20_000)
+    left, clean = _kept_key_lines(log[log.index(body[1]) :], body)
+    assert not left and clean.endswith(_NEXT)
+
+
+@pytest.mark.parametrize("order", ["1B1E2E", "1BE1E", "1B12E2E"])
+def test_bundle_cut_log_drops_a_key_that_another_one_runs_into(order):
+    """Two keys logged line by line at once: a BEGIN line of the second does not end the
+    search for the END line of the first."""
+    chars = string.ascii_letters + string.digits
+    body = [synth(64, chars, seed=220 + i) for i in range(8)]
+    lines = iter(body)
+    marker = {key: "-----%s PRIVATE KEY-----" % word for key, word in _MARKER_WORDS}
+    log = "cut\n" + "".join(
+        "02:09:51 INFO x: %s\n" % (marker.get(step) or next(lines)) for step in order
+    )
+    left, clean = _kept_key_lines(log + _NEXT, body)
+    assert not left and clean.endswith(_NEXT)
 
 
 def test_bundle_cut_log_with_an_end_line_alone_loses_at_most_a_key_s_length():
@@ -872,7 +905,7 @@ def test_bundle_cut_log_with_an_end_line_alone_loses_at_most_a_key_s_length():
 
     note = "...[truncated: showing last 9 bytes]...\n"
     line = "02:09:51 INFO " + "ordinary words " * 6 + "\n"
-    before = line * (diagnostics_bundle_names._key_markers()[2] // len(line) + 1)
+    before = line * (diagnostics_bundle_names._key_markers()[1] // len(line) + 1)
     kept = before + "02:09:52 INFO -----END PRIVATE KEY-----\n" + _NEXT
     assert diagnostics._begin_at_event_boundary(note + "x\n" + kept, bundle=True) == note + kept
 

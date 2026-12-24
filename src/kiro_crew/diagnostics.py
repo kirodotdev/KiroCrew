@@ -993,27 +993,33 @@ def _begin_at_event_boundary(text: str, bundle: bool = False) -> str:
     # The bundle drops the cut line, and a record after a dropped line that may open a value.
     opens = False
     i = 0
-    if bundle and rest:
-        opens = diagnostics_bundle_names.opens_value(strip_hidden_unicode(rest.pop(0)), cut=True)
-        i = _cut_key_lines(rest, 0)
-        if i:
-            opens = diagnostics_bundle_names.opens_value(strip_hidden_unicode(rest[i - 1]))
     while i < len(rest):
         seen = strip_hidden_unicode(rest[i]) if bundle else rest[i]
+        cut_line = bundle and i == 0
         # A record START, not merely a leading digit: a frame's JSON array of bare
         # numbers would pass that looser test and let the trim stop inside the frame.
-        if (bundle and not opens and diagnostics_bundle_names.starts_record(seen)) or (
-            not bundle and _record_timestamp(seen) is not None
+        if (
+            not cut_line
+            and not opens
+            and (
+                diagnostics_bundle_names.starts_record(seen)
+                if bundle
+                else _record_timestamp(seen) is not None
+            )
         ):
             return note + "".join(rest[i:])
-        if bundle and (key := diagnostics_bundle_names.key_opens_at(seen)) >= 0:
-            key_lines = _cut_key_lines(rest, i + 1)
-            if not key_lines:
+        if bundle:
+            # The line goes, and with it the BEGIN line of a key that starts on it or the
+            # rest of one the cut fell in.
+            key = diagnostics_bundle_names.key_opens_at(seen)
+            key_lines = _cut_key_lines(rest, i + 1) if cut_line or key >= 0 else 0
+            if key >= 0 and not key_lines:
                 return note + seen[key:] + "".join(rest[i + 1 :])
-            i += key_lines
-            seen = strip_hidden_unicode(rest[i])
-        if bundle and seen.strip():
-            opens = diagnostics_bundle_names.opens_value(seen)
+            if key_lines:
+                i += key_lines
+                seen, cut_line = strip_hidden_unicode(rest[i]), False
+            if cut_line or seen.strip():
+                opens = diagnostics_bundle_names.opens_value(seen, cut=cut_line)
         i += 1
     return note
 
