@@ -26,9 +26,9 @@
  * older than the log" observable instead of implied.
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw } from 'lucide-react'
+import { AlertTriangle, RefreshCw } from 'lucide-react'
 import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import TruncatedText from '../../components/TruncatedText'
@@ -38,6 +38,8 @@ import { i18nT } from '../../i18n/t'
 import { fmtCompact, fmtElapsed, fmtNumber, fmtPercent, fmtTimeNumeric } from '../../i18n/format'
 import { splitOnPlaceholder } from '../../lib/splitOnPlaceholder'
 import { crewLogProjectionsKey } from '../../hooks/useWebSocket'
+import { Row, Section, Stat } from './crewLogAtoms'
+import { ChatSpendSection, chatSpendKey } from './ChatSpendSection'
 
 /** The six folds, in the order the backend declares them (`PROJECTION_NAMES`). */
 export const CREW_LOG_FOLDS = ['status', 'usage', 'timeline', 'tools', 'approvals', 'subagents'] as const
@@ -185,70 +187,6 @@ function Pill({ tone, children }: { tone: 'accent' | 'warn' | 'danger' | 'muted'
         ? 'bg-danger-subtle text-danger-text'
         : 'bg-bg-hover text-muted'
   return <span className={`inline-flex items-center px-2 py-px rounded-full text-[10.5px] font-semibold ${cls}`}>{children}</span>
-}
-
-function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <div className="flex gap-2 py-[3px] text-[11.5px]">
-      {/* A hinted label carries its definition as the element's own title, so the
-          word is explained where it is read rather than in a legend the reader
-          has to find. Dotted underline because a tooltip nobody knows is there
-          is the same as no tooltip. */}
-      <span
-        className={`text-muted min-w-[104px] shrink-0${hint ? ' underline decoration-dotted decoration-from-font cursor-help' : ''}`}
-        title={hint}
-      >
-        {label}
-      </span>
-      <span className="text-text tabular-nums break-words min-w-0">{children}</span>
-    </div>
-  )
-}
-
-function Stat({ value, label, hint }: { value: string; label: string; hint?: string }) {
-  return (
-    <div className="px-2.5 py-2 rounded-lg border border-border bg-[var(--bg-accent)]">
-      <div className="text-[15px] font-semibold text-text-strong tabular-nums">{value}</div>
-      {/* Same affordance the hinted rows carry: the definition sits on the thing it
-          defines, and the dotted underline is what tells a reader it is there. */}
-      <div
-        className={`text-[10.5px] text-muted leading-snug${hint ? ' underline decoration-dotted decoration-from-font cursor-help' : ''}`}
-        title={hint}
-      >
-        {label}
-      </div>
-    </div>
-  )
-}
-
-function Section({
-  id, title, summary, open, onToggle, children,
-}: {
-  id: string
-  title: string
-  summary: string
-  open: boolean
-  onToggle: () => void
-  children: React.ReactNode
-}) {
-  return (
-    <div className="border-b border-border">
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        aria-controls={`crew-log-${id}`}
-        className="flex items-center gap-2 w-full px-3 py-2.5 bg-transparent border-0 text-left cursor-pointer text-text hover:bg-bg-hover transition-colors"
-      >
-        <span className="text-muted shrink-0">{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</span>
-        <span className="text-[12px] font-semibold text-text-strong">{title}</span>
-        {summary && (
-          <span className="ml-auto text-[11px] text-muted tabular-nums truncate max-w-[55%]">{summary}</span>
-        )}
-      </button>
-      {open && <div id={`crew-log-${id}`} className="px-3 pb-3">{children}</div>}
-    </div>
-  )
 }
 
 /* ── the six bodies ───────────────────────────────────────────────────────── */
@@ -926,6 +864,13 @@ export function CrewLogTab({ slot }: { slot: string }) {
   // as long as that subagent lived; watching only the stream would miss the
   // closures. Both edges mean "entries landed", and a duplicate refetch is one
   // read of one file.
+  const queryClient = useQueryClient()
+  // The Spend section reads the usage rows, not the log, and a turn's end is when
+  // its row lands, so it refreshes on the same edges and the same button.
+  const refresh = useCallback(() => {
+    void refetch()
+    void queryClient.invalidateQueries({ queryKey: chatSpendKey(slot) })
+  }, [refetch, queryClient, slot])
   const turnRunning = useAppSelector(s => selectSlotStreamState(s, slot) !== 'idle')
   const busy = useAppSelector(s => selectComposerBusy(s, slot))
   const wasTurnRunning = useRef(turnRunning)
@@ -933,12 +878,14 @@ export function CrewLogTab({ slot }: { slot: string }) {
   useEffect(() => {
     // Falling edges only. A rising edge is a turn that has appended one entry and
     // not yet done the work a reader opened this panel to see.
-    if ((wasTurnRunning.current && !turnRunning) || (wasBusy.current && !busy)) void refetch()
+    if ((wasTurnRunning.current && !turnRunning) || (wasBusy.current && !busy)) refresh()
     wasTurnRunning.current = turnRunning
     wasBusy.current = busy
-  }, [turnRunning, busy, refetch])
+  }, [turnRunning, busy, refresh])
 
   const [openFolds, setOpenFolds] = useState<Set<CrewLogFold>>(() => new Set(OPEN_BY_DEFAULT))
+  // Closed by default: its header already carries the chat's total.
+  const [spendOpen, setSpendOpen] = useState(false)
   const toggle = useCallback((fold: CrewLogFold) => {
     setOpenFolds(prev => {
       const next = new Set(prev)
@@ -1058,6 +1005,8 @@ export function CrewLogTab({ slot }: { slot: string }) {
             </Section>
           )
         })}
+        {/* Shown whatever the crew log holds: its rows are written with recording off too. */}
+        <ChatSpendSection slot={slot} open={spendOpen} onToggle={() => setSpendOpen(v => !v)} />
       </div>
       <div className="flex items-center gap-2 px-3 py-1.5 border-t border-border bg-[var(--bg-accent)] text-[10.5px] text-muted">
         {hideRecordClaims && (
@@ -1083,7 +1032,7 @@ export function CrewLogTab({ slot }: { slot: string }) {
         </span>}
         <button
           type="button"
-          onClick={() => { void refetch() }}
+          onClick={refresh}
           disabled={isFetching}
           className="ml-auto flex items-center gap-1 px-2 py-0.5 rounded-md border border-border bg-transparent text-muted hover:text-text hover:bg-bg-hover transition-colors cursor-pointer disabled:cursor-default disabled:opacity-60"
         >

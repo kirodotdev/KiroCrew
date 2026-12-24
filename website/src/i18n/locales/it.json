@@ -11764,6 +11764,13 @@
         "subagents_unmatched_one": "{{count}} subagente senza un avvio registrato è escluso da questo elenco. I suoi crediti sono nel totale di questa sessione.",
         "subagents_unmatched_other": "{{count}} subagenti senza un avvio registrato sono esclusi da questo elenco. I loro crediti sono nel totale di questa sessione."
       },
+      "chatSpend": {
+        "section_title": "Spesa dal primo turno",
+        "stat_compactions": "compattazioni del contesto",
+        "hint_compactions": "Turni il cui contesto era più piccolo del turno precedente. Lo causa una compattazione o un reset.",
+        "empty": "Nessun turno registrato per questa chat finora.",
+        "scope_note": "Ogni turno dall’inizio di questa chat, anche dopo reset e cambi di modello. Letto dagli stessi registri della scheda Spesa della pagina Telemetria."
+      },
       "decisionStrip": {
         "steer_confidence": "fiducia {{p}}",
         "steer_rate_label": "Questa scelta",

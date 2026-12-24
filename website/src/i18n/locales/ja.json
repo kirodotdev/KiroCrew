@@ -11254,6 +11254,13 @@
         "subagents_undetailed_running_atleast": "このうち少なくとも{{running}}件がまだ実行中です。",
         "subagents_unmatched_other": "開始の記録がないサブエージェント {{count}} 件は、この一覧に含まれていません。そのクレジットはこのセッションの合計に含まれています。"
       },
+      "chatSpend": {
+        "section_title": "最初のターンからのコスト",
+        "stat_compactions": "コンテキスト圧縮",
+        "hint_compactions": "前のターンよりコンテキストが小さくなったターンです。圧縮またはリセットで起こります。",
+        "empty": "このチャットにはまだ記録されたターンがありません。",
+        "scope_note": "このチャットの開始以降のすべてのターンです。リセットやモデルの切り替えの後も含みます。テレメトリーページの「コスト」タブと同じ記録から読み取ります。"
+      },
       "decisionStrip": {
         "steer_confidence": "確信度 {{p}}",
         "steer_rate_label": "この判断",

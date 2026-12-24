@@ -2068,6 +2068,26 @@ therefore invisible to app callers; if webhook sessions gain app ownership,
 that write site must stamp too. Same independence from the
 `telemetry.enabled` switch as the context trace.
 
+**One chat's spend since its first turn.** `handlers/usage_chat_spend.py` serves
+`GET /api/usage/chat-spend?slot=<session key>` to the Crew log tab's Spend section
+(`pages/chat/ChatSpendSection.tsx`). It reads the same per-turn rows with no window:
+from one day before the second a `chat-<seq>-<epoch>` key names, or ten years back for
+a key that names none, so a total covers every turn since the chat began, across
+resets, model switches and compactions, which the crew-log `usage` fold does not. The
+per-row rules are `cost_breakdown`'s: the unit is `usd` only when the chat's turns
+billed dollars and no credits, a chat billed in both carries its dollars under `usd`
+beside the credits view, a turn billed only in the other unit is left out of the
+view's amounts, a non-finite amount drops its row, and models and purposes are named
+as the Spend tab names them. The response carries `credits`, `turns`,
+`credits_subagents` (from the crew-log fold, `None` when not reported), the four token
+sums with `tokens_reported`, `compactions` with `context_reported`, and `by_model`,
+`by_agent` and `by_purpose` ranked by `rank_spend`. A compaction is a chat turn whose
+`context_used` fell by more than `_COMPACTION_DROP_PCT` of the previous turn's window;
+a reset that empties the context counts too, which the section's hint says. The route
+is dashboard-only: an app caller is refused with `404` and SEL-audited, as the context
+trace refuses one. The project (sidebar folder) roll-up the Spend tab's Folder grouping
+shows is not part of this answer.
+
 **Where it renders.** The breakdown is a **per-session side-panel tab**
 (`ViewKind` `context`, opened from the panel's `+` menu directly under Logs), not
 a section of the global Telemetry page. It is a **developer surface**, listed

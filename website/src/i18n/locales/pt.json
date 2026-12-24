@@ -11764,6 +11764,13 @@
         "subagents_unmatched_one": "{{count}} subagente sem início registrado ficou fora desta lista. Os créditos dele estão no total desta sessão.",
         "subagents_unmatched_other": "{{count}} subagentes sem início registrado ficaram fora desta lista. Os créditos deles estão no total desta sessão."
       },
+      "chatSpend": {
+        "section_title": "Gastos desde o primeiro turno",
+        "stat_compactions": "compactações de contexto",
+        "hint_compactions": "Turnos cujo contexto era menor que o do turno anterior. Uma compactação ou uma redefinição causa isso.",
+        "empty": "Ainda não há turnos registrados para este chat.",
+        "scope_note": "Cada turno desde o início deste chat, incluindo redefinições e trocas de modelo. Lido dos mesmos registros que a aba Gastos da página de telemetria."
+      },
       "decisionStrip": {
         "steer_confidence": "confiança {{p}}",
         "steer_rate_label": "Esta escolha",

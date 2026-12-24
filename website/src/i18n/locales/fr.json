@@ -11764,6 +11764,13 @@
         "subagents_unmatched_one": "{{count}} sous-agent sans début enregistré est exclu de cette liste. Ses crédits sont dans le total de cette session.",
         "subagents_unmatched_other": "{{count}} sous-agents sans début enregistré sont exclus de cette liste. Leurs crédits sont dans le total de cette session."
       },
+      "chatSpend": {
+        "section_title": "Dépenses depuis le premier tour",
+        "stat_compactions": "compactages du contexte",
+        "hint_compactions": "Tours dont le contexte était plus petit qu’au tour précédent. Un compactage ou une réinitialisation en est la cause.",
+        "empty": "Aucun tour enregistré pour ce chat pour l’instant.",
+        "scope_note": "Chaque tour depuis le début de ce chat, y compris après les réinitialisations et les changements de modèle. Lu dans les mêmes enregistrements que l’onglet Dépenses de la page Télémétrie."
+      },
       "decisionStrip": {
         "steer_confidence": "confiance {{p}}",
         "steer_rate_label": "Ce choix",
