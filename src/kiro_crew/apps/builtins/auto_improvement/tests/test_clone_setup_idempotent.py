@@ -651,5 +651,6 @@ def test_seeding_a_remote_starts_no_git_process(tmp_path: Path) -> None:
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert head.stdout.strip()
