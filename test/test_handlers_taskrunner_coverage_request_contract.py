@@ -317,6 +317,7 @@ def app_agents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denials, spec_pi
     for file, name in (
         ("kirocrew", "kirocrew"),
         ("exampleapp--helper", "helper"),
+        ("helper--readonly", "helper--readonly"),
         ("otherapp--x", "x"),
     ):
         (agents / f"{file}.json").write_text(json.dumps({"name": name}), encoding="utf-8")
@@ -337,7 +338,7 @@ def _app_route_request(
 @_agent_routes
 @pytest.mark.parametrize(
     "agent",
-    ["x", "kirocrew", "no-such-agent", f" {_OWN_AGENT}", [_OWN_AGENT], False, 0, []],
+    ["x", "kirocrew", "none", "helper--readonly", f" {_OWN_AGENT}", [_OWN_AGENT], False, 0, []],
     ids=repr,
 )
 async def test_an_app_that_names_an_agent_that_is_not_its_own_is_refused(
@@ -389,14 +390,20 @@ async def test_an_app_that_names_its_own_agent_is_served(
 @pytest.mark.asyncio
 @_agent_routes
 @pytest.mark.parametrize(
-    "pin,status",
-    [("helper.json", 403), ("exampleapp--helper.json", 200), (None, 403)],
-    ids=["pinned-host-spec", "pinned-own-spec", "unpinned-twins"],
+    "twin,pin,status",
+    [
+        ("helper.json", "helper.json", 403),
+        ("helper.json", "exampleapp--helper.json", 200),
+        ("helper.json", None, 403),
+        ("aaa--helper.json", "aaa--helper.json", 403),
+        ("aaa--helper.json", "exampleapp--helper.json", 200),
+    ],
+    ids=["host-pinned", "own-pinned", "unpinned", "other-app-pinned", "own-pinned-over-other-app"],
 )
 async def test_the_own_agent_is_judged_by_the_file_a_step_session_loads(
-    tmp_path, app_agents, spec_pins, denials, handler, match_info, body, method, pin, status
+    tmp_path, app_agents, spec_pins, denials, handler, match_info, body, method, twin, pin, status
 ):
-    (app_agents / "helper.json").write_text(json.dumps({"name": "helper", "x": 1}), "utf-8")
+    (app_agents / twin).write_text(json.dumps({"name": "helper", "x": 1}), "utf-8")
     if pin:
         spec_pins[_OWN_AGENT] = pin
     req, runner = _app_route_request(
@@ -453,12 +460,12 @@ async def test_task_run_from_an_app_session_starts_as_before(tmp_path, app_agent
 async def test_an_app_agent_that_cannot_be_verified_is_refused(
     tmp_path, app_agents, handler, match_info, body, method
 ):
-    from kiro_crew import subagent
+    from kiro_crew import agent as agent_mod
 
     req, runner = _app_route_request(
         tmp_path, match_info, {**body, "agent": _OWN_AGENT}, request_app="exampleapp"
     )
-    with patch.object(subagent, "list_agents", side_effect=OSError("unreadable")):
+    with patch.object(agent_mod, "session_agent_spec_path", side_effect=OSError("unreadable")):
         resp = await handler(req)
     assert resp.status == 403
     assert _body(resp)["code"] == "not_own_agent"
@@ -485,21 +492,18 @@ async def test_an_audit_sink_that_raises_changes_no_answer(
 async def test_the_app_agent_proof_runs_off_the_event_loop(
     tmp_path, monkeypatch, handler, match_info, body, method
 ):
-    """The proofs read the agents directory, which must not happen on the gateway loop."""
-    from kiro_crew import subagent
+    """The proof reads the agents directory, which must not happen on the gateway loop."""
     from kiro_crew.apps import agent_turn_sdk
 
     threads: list[int] = []
 
-    def _proof(*_names: str) -> str:
+    def _proof(app: str, agent: str) -> None:
         threads.append(threading.get_ident())
-        return ""
 
-    monkeypatch.setattr(subagent, "_validate_app_agent_ownership", _proof)
     monkeypatch.setattr(agent_turn_sdk, "_not_own_denial", _proof)
     req, _runner_mock = _app_route_request(
         tmp_path, match_info, {**body, "agent": _OWN_AGENT}, request_app="exampleapp"
     )
     resp = await handler(req)
     assert resp.status == 200
-    assert len(threads) == 2 and threading.get_ident() not in threads
+    assert threads and threading.get_ident() not in threads

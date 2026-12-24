@@ -929,10 +929,11 @@ loop): a traversal, a missing file or a UNC/laundered link answers
 
 An app caller (a non-empty `app` claim) that names an `agent` on `POST /api/taskrunner`,
 `POST /api/taskrunner/plan` or `POST /api/taskrunner/{task_id}/execute` must name one of
-its own agents: `_foreign_agent_refusal` runs the proof a spawn passes
-(`_validate_app_agent_ownership`) and the one `ctx.turns` holds a turn to
-(`agent_turn_sdk._not_own_denial`: the file the session resolver picks, `agent.spec_pins`
-applied, must be the app's own), both off the event loop. Any other name, a value that
+its own agents: `_foreign_agent_refusal` runs the proof `ctx.turns` holds a turn to
+(`agent_turn_sdk._not_own_denial`, off the event loop): the file the session resolver
+picks for the name, `agent.spec_pins` applied, must be the `<app>--<agent>.json` the app
+bridge wrote. Any other name, a name pinned to another file, a name two specs declare
+with no pin, a value that
 is not a string, or a proof that cannot run answers `403 not_own_agent` before fair
 admission, the inline spec write and the runner. Either answer files one `app_isolation`
 row in the SEL (`taskrunner.start`, `taskrunner.plan` or `taskrunner.execute`): `denied`

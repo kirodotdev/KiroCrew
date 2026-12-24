@@ -255,17 +255,17 @@ async def _gate_auto_approve(
 def _foreign_agent_reason(agent: object, app: str, operation: str) -> str:
     """Why *app* may not name *agent*, or ``""`` for one of its own. Blocking; fails closed.
 
-    Two proofs: the roster one a spawn passes, then the one ``ctx.turns`` holds a
-    turn to (``_not_own_denial``), which asks the resolver a step session starts
-    from (``agent.spec_pins`` applied) and refuses unless it picks the app's own file.
+    The proof is the one ``ctx.turns`` holds a turn to (``_not_own_denial``): the
+    resolver a step session starts from (``agent.spec_pins`` applied) must pick the
+    file the app bridge wrote for this app and this name. The agents roster is not
+    asked: it keeps one row per name, so it cannot say which file a pin chose.
     Either answer files one app-isolation SEL row here: the refusal as a refused
     spawn's is filed, the allow with the agent it names. A log fault changes neither.
     """
     from kiro_crew.apps.agent_turn_sdk import _not_own_denial
-    from kiro_crew.subagent import _validate_app_agent_ownership
 
     if isinstance(agent, str):
-        reason = _validate_app_agent_ownership(agent, app) or _not_own_denial(app, agent) or ""
+        reason = _not_own_denial(app, agent) or ""
     else:
         reason = f"app {app!r} named an agent that is not a string"
     if reason:
@@ -289,8 +289,8 @@ async def _foreign_agent_refusal(
 ) -> web.Response | None:
     """403 for an app caller that names an agent that is not one of its own.
 
-    The proofs (:func:`_foreign_agent_reason`) read the agents directory, so they
-    run off the loop. A request that names no
+    The proof (:func:`_foreign_agent_reason`) reads the agents directory, so it
+    runs off the loop. A request that names no
     agent (absent, ``null`` or ``""``) is not judged here, and neither is a caller
     with no app claim: the owner's dashboard (``request["app"] == ""``) and an
     internal caller acting as the person (no claim at all) may name any agent.
