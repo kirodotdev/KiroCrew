@@ -287,9 +287,9 @@ async def test_with_no_owner_subject_configured_nobody_is_admitted(rows) -> None
 
 
 @pytest.mark.asyncio
-async def test_signed_mode_does_not_fall_back_to_the_header(rows) -> None:
-    signed = Settings(**{**HEADER.__dict__, "mode": "signed"})
-    async for served in serve(signed):
+async def test_a_mode_that_is_not_header_never_reads_the_subject_header(rows) -> None:
+    other = Settings(**{**HEADER.__dict__, "mode": "not-header"})
+    async for served in serve(other):
         assert await refusal(await served.send(PROBE, front=True, headers=NAMED)) == REFUSED
 
 
@@ -616,6 +616,99 @@ async def test_a_logout_on_the_port_reads_and_ends_no_crew_session(rows) -> None
         assert await refusal(resp) == (403, "trusted_front_local_credential")
         own = {"Cookie": f"mc_token_{served.client.port}={session}"}
         assert (await served.send(PROBE, front=False, headers=own)).status == 200
+
+
+@pytest.mark.asyncio
+async def test_no_hidden_value_is_revealed_on_the_port(rows, monkeypatch) -> None:
+    """The reveal answers a stored credential in plain text, as the secrets vault does."""
+    from kiro_crew.dashboard.handlers import redacted_reveal
+    from kiro_crew.dashboard.kiro_relay.caller import (
+        RELAY_CALLER_KEY,
+        RelayCaller,
+        RelayCallerKind,
+    )
+
+    monkeypatch.setattr(redacted_reveal, "_audit", lambda **row: True)
+    reveal = "/api/security/redacted-value"
+    asked = {"slot": "chat-1", "id": "not-a-handle"}
+    route = ("POST", reveal, redacted_reveal.api_owner_value_reveal)
+    async for served in serve(HEADER, routes=[route]):
+        resp = await served.send(reveal, front=True, method="POST", headers=NAMED, json=asked)
+        assert await refusal(resp) == (403, "trusted_front_local_credential")
+        # The owner at the machine still reaches the handler, which reads the body.
+        cookie = {"Cookie": f"mc_token_{served.client.port}={_session_token(OWNER)}"}
+        own = await served.send(reveal, front=False, method="POST", headers=cookie, json=asked)
+        assert await refusal(own) == (400, "invalid_body")
+    # The relayed owner is decided by the handler alone, which this port's rule
+    # does not touch.
+    relayed = _marked_owner()
+    del relayed[TRUSTED_FRONT_REQUEST_KEY]
+    relayed["is_dashboard_user"] = True
+    relayed.app["state"] = SimpleNamespace(owner_id=OWNER)
+    relayed[RELAY_CALLER_KEY] = RelayCaller(kiro_user_id="u-0001", kind=RelayCallerKind.OWNER)
+    assert redacted_reveal._refusal(relayed) == ""
+
+
+# ── the front origins are this dashboard, on every listener ──────────────────
+
+
+def _front_app(settings: Settings = HEADER) -> web.Application:
+    app = web.Application()
+    app["allowed_origins"] = {"http://127.0.0.1:5476"}
+    app[trusted_front.TRUSTED_FRONT_APP_KEY] = trusted_front.GateRef(settings=settings)
+    return app
+
+
+def test_the_managed_browser_refuses_a_front_origin_as_this_dashboard() -> None:
+    """Asked on any listener: the gate holds every origin the gateway is served on."""
+    from kiro_crew.dashboard.handlers import browser_ops
+
+    page = f"{FRONT_ORIGIN}/chat"
+    own = browser_ops._own_origins(make_mocked_request("GET", PROBE, app=_front_app()))
+    assert set(own) == {"http://127.0.0.1:5476", FRONT_ORIGIN}
+    assert browser_ops.committed_url_allowed(page, own) is False
+    assert browser_ops.committed_url_allowed("https://other.example.test/chat", own) is True
+    # With no front configured the same address is any public site.
+    plain = web.Application()
+    plain["allowed_origins"] = {"http://127.0.0.1:5476"}
+    without = browser_ops._own_origins(make_mocked_request("GET", PROBE, app=plain))
+    assert set(without) == {"http://127.0.0.1:5476"}
+    assert browser_ops.committed_url_allowed(page, without) is True
+    # A caller with no app, an app's in-gateway code, has no origins of its own.
+    assert browser_ops._own_origins(object()) == ()
+
+
+def _through_the_front(app: web.Application, forwarded: str, *, marked: bool = True):
+    headers = {"Host": "127.0.0.1:8444", "X-Forwarded-Host": forwarded}
+    request = make_mocked_request("GET", PROBE, app=app, headers=headers)
+    if marked:
+        request[TRUSTED_FRONT_REQUEST_KEY] = True
+    return request
+
+
+def test_a_sign_in_callback_through_the_front_names_the_front_origin(monkeypatch) -> None:
+    """The front sends its loopback ``Host`` and the public one in ``X-Forwarded-Host``."""
+    from kiro_crew.dashboard.handlers import wakatime
+
+    app = _front_app()
+    assert wakatime._forwarded_host(_through_the_front(app, "front.example.test")) == (
+        "front.example.test"
+    )
+    assert wakatime._forwarded_host(_through_the_front(app, "FRONT.example.test:443")) == (
+        "FRONT.example.test:443"
+    )
+    # A name that is neither a front origin's host nor a loopback name falls back
+    # to ``Host``.
+    for other in ("other.example.test", "front.example.test.evil.test"):
+        assert wakatime._forwarded_host(_through_the_front(app, other)) == "127.0.0.1:8444"
+    # Off the port a front origin is not this request's host.
+    unmarked = _through_the_front(app, "front.example.test", marked=False)
+    assert wakatime._forwarded_host(unmarked) == "127.0.0.1:8444"
+    # With no front origin configured nothing is honoured on the port.
+    bare = _front_app(Settings(mode="header", port=8444, owner_subject=SUBJECT))
+    assert wakatime._forwarded_host(_through_the_front(bare, "front.example.test")) == (
+        "127.0.0.1:8444"
+    )
 
 
 # ── a copy of the request keeps its peer ─────────────────────────────────────

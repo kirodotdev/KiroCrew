@@ -122,18 +122,33 @@ def _forwarded_host(request: web.Request) -> str:
 
     ``check_host`` validates ``Host`` only, so a forwarded host is honored only
     when its host is on the same allowlist (tailnet, tunnel, managed proxy,
-    ``dashboard.url``, ``KIROCREW_CORS_ORIGINS``). The port is kept as written.
+    ``dashboard.url``, ``KIROCREW_CORS_ORIGINS``). On the trusted-front port the
+    allowed hosts are the front origins' hosts and the loopback names every
+    listener allows, and none when no front origin is configured. The port is
+    kept as written.
     Anything else -- absent, malformed, or not allowed -- falls back to
     ``request.host``, which the barrier already checked.
     """
-    from kiro_crew.dashboard.origin import _canonical_host, _split_authority
+    from kiro_crew.dashboard.origin import (
+        _canonical_host,
+        _split_authority,
+        is_trusted_front_request,
+        trusted_front_origins,
+    )
     from kiro_crew.dashboard.urls import build_allowed_hosts
 
     forwarded = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip()
     if not forwarded:
         return request.host
-    # Deny-by-default like check_host: no allowlist means no forwarded host.
-    allowed_origins = request.app.get("allowed_origins")
+    # Deny-by-default like check_host: no allowlist means no forwarded host. On the
+    # trusted-front port the allowed hosts are the front origins' hosts and the
+    # loopback names every listener allows (``build_allowed_hosts``), and none when
+    # no front origin is configured: the gateway's own origins are not served there.
+    allowed_origins = (
+        trusted_front_origins(request.app)
+        if is_trusted_front_request(request)
+        else request.app.get("allowed_origins")
+    )
     if not allowed_origins:
         return request.host
     parts = _split_authority(forwarded)

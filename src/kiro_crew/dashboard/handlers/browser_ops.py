@@ -623,12 +623,18 @@ _read_permitted = read_permitted
 
 
 def _own_origins(caller: Any) -> tuple[str, ...]:
-    """The route request's live ``app["allowed_origins"]``, copied for the worker-thread gate.
+    """The origins this gateway is served on, copied for the worker-thread gate: the
+    route request's live ``app["allowed_origins"]`` and the trusted front's origins,
+    which are kept out of that set and are this dashboard all the same.
 
     A :class:`GatewayCaller` (an app's trusted in-gateway code) has none.
     """
     app = getattr(caller, "app", None)
-    return tuple((app.get("allowed_origins") if app is not None else None) or ())
+    if app is None:
+        return ()
+    from kiro_crew.dashboard.origin import trusted_front_origins
+
+    return (*(app.get("allowed_origins") or ()), *trusted_front_origins(app))
 
 
 def session_app(request: web.Request, key: str) -> str:

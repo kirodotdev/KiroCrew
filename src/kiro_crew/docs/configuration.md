@@ -1637,10 +1637,11 @@ them.
 | `KIROCREW_TRUSTED_FRONT_SUBJECT_HEADER` | The header your front puts the person's name in | `X-Forwarded-User` |
 
 In `header` mode the port lets in the person whose name the front sends, when it is
-exactly the owner subject, as the owner. They can use the dashboard as you do, but
-never as someone at this computer: secret reveals, config writes, Kiro memory and
-local sign-in routes stay closed, Remote Control cannot be turned off, and no entry
-grant can be made. No dashboard token, cookie or local secret is read there, and
+exactly the owner subject, as the owner. They can use the dashboard as you do,
+Settings included, except channel settings, which are read-only there as for every
+remote session, but never as someone at this computer: the secrets vault, the
+reveal of a hidden value, Kiro memory and the local sign-in routes stay closed,
+Remote Control cannot be turned off, and no entry grant can be made. No dashboard token, cookie or local secret is read there, and
 signing out is your front's job: the port has no Kiro Crew session to end.
 
 In `signed` mode the front sends a credential instead of a plain name, and a

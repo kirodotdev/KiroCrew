@@ -142,6 +142,14 @@ def is_entry_request(request: web.Request) -> bool:
 #: the tests that decide "this machine's own user" read it through
 #: :func:`is_trusted_front_request` as well.
 TRUSTED_FRONT_REQUEST_KEY = "auth_trusted_front"
+#: aiohttp app key holding the trusted-front port's gate holder
+#: (``dashboard/trusted_front.py``). Set only when a mode is configured, so its
+#: absence is how the chain knows the feature is off.
+TRUSTED_FRONT_APP_KEY = "trusted_front"
+#: The setting that names the trusted front's mode. The gateway's start reads it
+#: before it imports ``dashboard/trusted_front.py``: unset, empty or ``off`` loads
+#: nothing of the feature.
+TRUSTED_FRONT_MODE_ENV = "KIROCREW_TRUSTED_FRONT_MODE"
 #: The name audit rows file a request admitted on the trusted-front port under.
 TRUSTED_FRONT_AUDIT_LABEL = "trusted-front"
 
@@ -547,6 +555,17 @@ def trusted_front_peer(request: web.Request) -> _PeerKeyword:
     return {"remote": TRUSTED_FRONT_REMOTE}
 
 
+def trusted_front_origins(app: web.Application) -> frozenset[str]:
+    """Every browser origin the trusted front is configured to serve the dashboard on.
+
+    Empty when the feature is off. These are names of this dashboard whichever
+    listener asks, so the managed browser refuses them as it refuses the gateway's
+    own; :func:`_trusted_front_origins_for` says for which requests they are trusted.
+    """
+    settings = getattr(app.get(TRUSTED_FRONT_APP_KEY), "settings", None)
+    return frozenset(getattr(settings, "origins", ()))
+
+
 def _trusted_front_origins_for(request: web.Request) -> set[str]:
     """The configured front origins, only for a request that arrived on that port.
 
@@ -556,8 +575,7 @@ def _trusted_front_origins_for(request: web.Request) -> set[str]:
     """
     if not is_trusted_front_request(request):
         return set()
-    settings = getattr(request.app.get("trusted_front"), "settings", None)
-    return set(getattr(settings, "origins", ()))
+    return set(trusted_front_origins(request.app))
 
 
 def trusted_front_host_allowed(request: web.Request) -> bool:

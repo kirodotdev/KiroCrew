@@ -18,7 +18,7 @@ Two layers decide a request on the port:
   request as this machine's own. It refuses a header that authenticates a process on
   this machine, a strict internal path, the routes no remote caller reaches
   (``kiro_relay.limits.remote_route_limit``, and :data:`_CREDENTIAL_ROUTES`, which
-  issue or end a Crew credential) and a ``Host`` that names neither the
+  issue, end or disclose a credential) and a ``Host`` that names neither the
   address the connection arrived on nor a configured front origin's host. It takes
   the header that names the person, and in ``signed`` mode the headers the front
   verifier declares, off the request, so no barrier, handler, app backend or log
@@ -77,7 +77,9 @@ from kiro_crew.dashboard.kiro_relay.limits import (
     remote_route_limit,
 )
 from kiro_crew.dashboard.origin import (
+    TRUSTED_FRONT_APP_KEY,
     TRUSTED_FRONT_AUDIT_LABEL,
+    TRUSTED_FRONT_MODE_ENV,
     TRUSTED_FRONT_REQUEST_KEY,
     mark_audit_claimed,
     trusted_front_host_allowed,
@@ -85,10 +87,7 @@ from kiro_crew.dashboard.origin import (
 
 logger = logging.getLogger(__name__)
 
-#: aiohttp app key holding the app's :class:`GateRef`.
-TRUSTED_FRONT_APP_KEY = "trusted_front"
-
-ENV_MODE = "KIROCREW_TRUSTED_FRONT_MODE"
+ENV_MODE = TRUSTED_FRONT_MODE_ENV
 ENV_PORT = "KIROCREW_TRUSTED_FRONT_PORT"
 ENV_BIND = "KIROCREW_TRUSTED_FRONT_BIND"
 ENV_OWNER_SUBJECT = "KIROCREW_TRUSTED_FRONT_OWNER_SUBJECT"
@@ -132,11 +131,19 @@ _ROUTE_LIMITS = {
         "trusted_front_path_noncanonical", "This address isn't in a form the trusted front accepts."
     ),
 }
-#: Routes the relay's table leaves open that issue, read or end a Crew credential.
-#: Making an entry grant answers a client secret the entry port honours long after
-#: the front's session; a logout reads the Crew cookies it is sent, revokes them and
-#: answers ``Set-Cookie``. Neither happens on this port.
-_CREDENTIAL_ROUTES = frozenset({("POST", "/v1/crew/owner/grants"), ("POST", "/api/auth/logout")})
+#: Routes the relay's table leaves open that issue, read, end or disclose a
+#: credential. Making an entry grant answers a client secret the entry port honours
+#: long after the front's session; a logout reads the Crew cookies it is sent,
+#: revokes them and answers ``Set-Cookie``; the reveal of a hidden value answers a
+#: stored credential in plain text, as the secrets vault does. None happens on this
+#: port.
+_CREDENTIAL_ROUTES = frozenset(
+    {
+        ("POST", "/v1/crew/owner/grants"),
+        ("POST", "/api/auth/logout"),
+        ("POST", "/api/security/redacted-value"),
+    }
+)
 HOST_REFUSED = RemoteLimit(
     "trusted_front_host",
     "Host must name the address the trusted front connects to, or a configured front origin.",
@@ -433,13 +440,6 @@ async def start(
             settings.port,
         )
     return sites
-
-
-def bound_port(app: object) -> int:
-    """The trusted-front port bound for *app*, ``0`` when none is."""
-    ref = app.get(TRUSTED_FRONT_APP_KEY) if isinstance(app, web.Application) else None
-    gate = ref.gate if isinstance(ref, GateRef) else None
-    return gate.port if isinstance(gate, TrustedFrontGate) else 0
 
 
 def _refuse(request: web.Request, limit: RemoteLimit, *, status: int = 403) -> web.Response:

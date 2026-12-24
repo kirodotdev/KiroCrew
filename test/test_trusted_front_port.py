@@ -142,7 +142,7 @@ def test_header_mode_may_name_one_loopback_address(bind, bound) -> None:
 
 def test_a_bind_address_that_is_no_address_stops_the_start() -> None:
     with pytest.raises(TrustedFrontError, match=ENV_BIND):
-        load_settings({ENV_MODE: "signed", ENV_PORT: "8444", ENV_BIND: "front.internal"})
+        load_settings({ENV_MODE: "header", ENV_PORT: "8444", ENV_BIND: "front.internal"})
 
 
 def test_signed_mode_binds_the_address_the_policy_permits(monkeypatch) -> None:
@@ -164,8 +164,9 @@ def test_signed_mode_binds_loopback_when_the_policy_refuses_the_address(monkeypa
     assert settings == Settings(mode="signed", port=8444)
 
 
-def test_the_gateway_bind_address_does_not_widen_the_port() -> None:
-    environ = {ENV_MODE: "signed", ENV_PORT: "8444", "KIROCREW_BIND": "0.0.0.0"}
+@pytest.mark.parametrize("mode", ["header", "signed"])
+def test_the_gateway_bind_address_does_not_widen_the_port(mode) -> None:
+    environ = {ENV_MODE: mode, ENV_PORT: "8444", "KIROCREW_BIND": "0.0.0.0"}
     assert load_settings(environ).bind == ""
 
 
@@ -219,10 +220,6 @@ async def test_both_loopback_addresses_are_bound_and_the_gate_is_set(
     assert asked[0] == ("127.0.0.1", port) and asked[1:] == [("::1", port)]
     assert len(sites) == len(reserved_sockets)
     assert ref.gate == TrustedFrontGate(port=port) and ref.settings is settings
-    app = web.Application()
-    assert trusted_front.bound_port(app) == 0
-    app[trusted_front.TRUSTED_FRONT_APP_KEY] = ref
-    assert trusted_front.bound_port(app) == port
 
 
 @pytest.mark.asyncio
@@ -230,7 +227,7 @@ async def test_a_named_address_is_the_only_one_bound(runner, monkeypatch, reserv
     port = reserved_sockets["127.0.0.1"].getsockname()[1]
     asked = _record_binds(monkeypatch, reserved_sockets)
     ref = GateRef()
-    await trusted_front.start(ref, runner, Settings(mode="signed", port=port, bind="127.0.0.1"), {})
+    await trusted_front.start(ref, runner, Settings(mode="header", port=port, bind="127.0.0.1"), {})
     assert asked == [("127.0.0.1", port)]
     assert ref.gate == TrustedFrontGate(port=port, bind="127.0.0.1")
 
@@ -297,27 +294,43 @@ def _environment(monkeypatch, environ: dict[str, str]) -> None:
 @pytest.mark.parametrize(
     ("environ", "asked"),
     [
-        ({}, Settings()),
-        ({ENV_PORT: "18444"}, Settings()),
+        ({}, None),
+        ({ENV_MODE: ""}, None),
+        ({ENV_MODE: "off", ENV_PORT: "18444"}, None),
+        ({ENV_PORT: "18444"}, None),
+        ({ENV_MODE: "bogus", ENV_PORT: "18444"}, Settings()),
         ({ENV_MODE: "header", ENV_PORT: "18444"}, Settings(mode="header", port=18444)),
     ],
-    ids=["unset", "port-alone", "header"],
+    ids=["unset", "empty", "off", "port-alone", "unknown", "header"],
 )
 async def test_the_gateway_start_opens_the_port_the_environment_asks_for(
     environ, asked, tmp_path, monkeypatch
 ) -> None:
-    """The listener itself is not bound here: the start hands it what it read."""
+    """The listener itself is not bound here: the start hands it what it read.
+
+    With no mode named the start reads no setting, holds no gate and puts no layer
+    in the chain; an unknown mode is read, and then leaves the same nothing.
+    """
     import test_dashboard_server_startup_coverage as harness
 
     _environment(monkeypatch, environ)
     opened = AsyncMock(return_value=[])
     monkeypatch.setattr(trusted_front, "start", opened)
+    read = MagicMock(wraps=trusted_front.load_settings)
+    monkeypatch.setattr(trusted_front, "load_settings", read)
     async with harness._dashboard(tmp_path, monkeypatch) as (started, _state, _spies):
+        layers = [layer.__name__ for layer in started.app.middlewares]
+        assert read.call_count == (0 if asked is None else 1)
+        if asked is None or asked == Settings():
+            assert opened.await_count == 0
+            assert trusted_front.TRUSTED_FRONT_APP_KEY not in started.app
+            assert "_trusted_front" not in layers
+            return
         ref, on_runner, settings, taken = opened.await_args.args
         assert settings == asked and on_runner is started
         assert started.app[trusted_front.TRUSTED_FRONT_APP_KEY] is ref and ref.gate is None
         assert taken["the gateway's own port"] == harness._fake_reserved_socket().getsockname()[1]
-        assert trusted_front.bound_port(started.app) == 0
+        assert layers.index("_trusted_front") == layers.index("entry_gate_middleware") + 1
 
 
 @pytest.mark.asyncio
@@ -327,7 +340,7 @@ async def test_a_port_the_gateway_already_uses_stops_the_start_before_any_backen
     import test_dashboard_server_startup_coverage as harness
 
     reserved = harness._fake_reserved_socket()
-    _environment(monkeypatch, {ENV_MODE: "signed", ENV_PORT: str(reserved.getsockname()[1])})
+    _environment(monkeypatch, {ENV_MODE: "header", ENV_PORT: str(reserved.getsockname()[1])})
     spawn = MagicMock(return_value=[])
     try:
         with pytest.raises(TrustedFrontError, match="the gateway's own port"):
@@ -682,6 +695,19 @@ async def test_a_crew_token_on_the_port_names_no_page_that_may_frame_the_answer(
                 assert _frame_ancestors(resp) == "frame-ancestors 'self'"
             else:
                 assert "http://127.0.0.1:4321" in _frame_ancestors(resp)
+
+
+@pytest.mark.asyncio
+async def test_a_page_load_on_the_port_is_refused_and_never_redirected() -> None:
+    """The canonical-host redirect of the gateway's own port would send the browser,
+    before any refusal, to a name this port's listener may not hold alone."""
+    page = {"Sec-Fetch-Dest": "document", "Host": "127.0.0.1"}
+    async for served in serve(HEADER, barriers=True):
+        own = await served.send(PROBE, front=False, headers=page)
+        assert own.status == 302
+        front = await served.send(PROBE, front=True, headers=page)
+        assert await refusal(front) == REFUSED
+        assert "Location" not in front.headers
 
 
 @pytest.mark.asyncio
