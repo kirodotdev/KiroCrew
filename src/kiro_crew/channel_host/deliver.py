@@ -34,7 +34,7 @@ import sys
 import unicodedata
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from kiro_crew.context_assembly.markers import _MULTIBYTE_TABLE
+from kiro_crew.context_assembly.markers import _MULTIBYTE_TABLE, _is_marker_ignorable
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -175,8 +175,9 @@ _JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
 def _unheadered(text: str) -> str:
     """*text* as sent, but with the opening bracket of each header lookalike made ``(``.
 
-    The lookalike is found in a folded copy (compatibility form, format characters
-    such as zero-width ones taken out), so a full-width or hidden spelling is
+    The lookalike is found in a folded copy (compatibility form, characters a reader
+    does not see, zero-width ones and variation selectors, taken out as the turn's
+    own marker scrub takes them out), so a full-width or hidden spelling is
     caught; only that one bracket of the original changes, so the rest of the
     message (CJK punctuation, circled numerals) reaches the Bot as written. The
     copy is folded as the turn folds its whole message (``_MULTIBYTE_TABLE``), so
@@ -186,7 +187,7 @@ def _unheadered(text: str) -> str:
     origin: list[int] = []
     for i, ch in enumerate(text):
         for f in unicodedata.normalize("NFKC", ch.translate(_MULTIBYTE_TABLE)):
-            if unicodedata.category(f) != "Cf":
+            if not _is_marker_ignorable(f):
                 folded.append(f)
                 origin.append(i)
     out = list(text)

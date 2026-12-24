@@ -41,6 +41,8 @@ LOOKALIKES = (
     "\uff3bChannel message",  # a full-width bracket
     "\uff3bMCP event",
     "[\uff23hannel message",  # a full-width letter
+    "[Chan\ufe0fnel mes\U000e0100sage",  # a variation selector inside a word
+    "[M\ufe00CP\u180b event",
 )
 
 #: Every line break a model can read as one.
