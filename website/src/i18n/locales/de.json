@@ -11208,6 +11208,7 @@
       "sessionSummary": {
         "empty_body": "Die Zusammenfassung entsteht am Ende eines Durchlaufs. Sende eine Nachricht, um eine für diese Sitzung zu erhalten.",
         "empty_generate_body": "Diese Sitzung wurde noch nicht zusammengefasst.",
+        "empty_private": "Inkognito- und temporäre Chats werden nicht zusammengefasst.",
         "empty_title": "Noch keine Zusammenfassung",
         "empty_too_few": "Sende zuerst ein paar Nachrichten — hier ist noch nicht genug zum Zusammenfassen.",
         "failed": "Versuche es erneut oder lade die Seite neu, wenn es weiterhin fehlschlägt.",
