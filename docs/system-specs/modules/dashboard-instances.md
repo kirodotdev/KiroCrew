@@ -161,9 +161,13 @@ itself, so no switch or page change pauses a healthy job for good: the Crew Dash
 the crew log switched off (`page_refresh.recording_off`, checked in `run_refusal` before
 launch; Schedule shows the skip and the bar says refreshes are paused), a job of a page no
 longer in force or of a Bot that is gone (`RETIRED_ERROR`), a job that is off, a changed
-file, and a policy refusal at fire time. None of these feeds the auto-pause counter. A
-real script error, a record the door refuses for its content, and an outage that outlasts
-five runs (the Bot's identity unresolvable, a crew-log append failing) still count.
+file, a policy refusal at fire time, and a run whose record the door refused for the
+recording side (a switch turned off during the run, no crew-log unit for the thread yet,
+the Bot's identity unresolvable, a crew-log append failing: the door notes the attested
+writer, `page_refresh.note_unrecorded`, and the run's settlement, `unrecorded_reason`,
+reads it). None of these feeds the auto-pause counter or resets it. A real script error
+and a record the door refuses for its content still count, and an ordinary script cron
+keeps its failures.
 
 The jobs run on their schedule, on each Heartbeat (`run_page_refresh`; a Heartbeat whose
 model wake waits for a host sign-in still runs them, `goal_reminder.refresh_without_wake`), and when the

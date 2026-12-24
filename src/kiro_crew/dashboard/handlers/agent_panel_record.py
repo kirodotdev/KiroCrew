@@ -104,6 +104,14 @@ class RecordWriter(NamedTuple):
     slot: str
 
 
+def _note_outage(writer: str) -> None:
+    """Tell a page refresh run's settlement its record was refused for a recording
+    outage, not for anything the script did (``page_refresh.note_unrecorded``)."""
+    from kiro_crew.dashboard import page_refresh
+
+    page_refresh.note_unrecorded(writer)
+
+
 def _refuse(
     request: web.Request,
     sk: str,
@@ -187,6 +195,7 @@ async def _resolve_record_writer(
         # the operator; the caller is told the identity could not be resolved, which is
         # the answer every member route gives for this state.
         logger.warning("dashboard record: cron %s has an unresolvable member", job_id)
+        _note_outage(f"cron:{job_id}")
         return None, _refuse(
             request,
             sk,
@@ -527,6 +536,7 @@ async def record_through_door(
     if not crew_log_emit.enabled():
         # THE LOG IS THE RECORD'S ONLY HOME, as it is for an agentic value: a refusal,
         # not a shrug, because reporting success would promise a cell that never fills.
+        _note_outage(resolved.writer)
         return web.json_response(
             {
                 "error": (
@@ -568,6 +578,8 @@ async def record_through_door(
         return ""
 
     outcome = await asyncio.to_thread(_append)
+    if outcome in ("crew_log_unavailable", "append_failed"):
+        _note_outage(resolved.writer)
     if outcome == "crew_log_unavailable":
         return _refuse(
             request,
