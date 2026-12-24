@@ -640,6 +640,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.session_lifecycle_parts.teardown", "_pid_is_still_held"),
         ("kiro_crew.session_lifecycle_parts.teardown", "reset"),
         ("kiro_crew.session_lifecycle_parts.turn_stop", "_shared_child_tokens"),
+        ("kiro_crew.session_lifecycle_parts.turn_stop", "_send_abort_for_session"),
         ("kiro_crew.session_lifecycle_parts.turn_stop", "retire_turn_permit"),
         # L7b, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.adaptive.controller", "probe_host"),
