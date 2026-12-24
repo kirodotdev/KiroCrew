@@ -10,9 +10,9 @@ have two schedules and none touches another's:
 * on -> that cadence's old schedule (if any) is removed and a fresh one created
   at the shared time of day: daily ``M H * * *``, weekly ``M H * * <weekday>``,
   monthly ``M H <day> * *``, in the user's timezone; the heartbeat runs on its
-  interval instead (``*/30 * * * *``, ``0 * * * *``, ``0 */2 * * *``,
-  ``0 */4 * * *``, :func:`cron_expr_for`), its hours narrowed to its active
-  hours when it has them (``0 8-19 * * *`` for 08:00 to 20:00);
+  interval instead (``*/10 * * * *``, ``*/30 * * * *``, ``0 * * * *``,
+  ``0 */2 * * *``, ``0 */4 * * *``, :func:`cron_expr_for`), its hours narrowed
+  to its active hours when it has them (``0 8-19 * * *`` for 08:00 to 20:00);
 * off -> that cadence's schedule is removed.
 
 When a schedule fires, the gateway's cron callback hands the job here
@@ -119,6 +119,7 @@ def is_reminder_job(job: Any) -> bool:
 #: The heartbeat's minute field and hour step per interval (minutes), on the
 #: clock's own marks: a 30-minute heartbeat runs at :00 and :30.
 _HEARTBEAT_FIELDS = {
+    10: ("*/10", ""),
     30: ("*/30", ""),
     60: ("0", ""),
     120: ("0", "/2"),

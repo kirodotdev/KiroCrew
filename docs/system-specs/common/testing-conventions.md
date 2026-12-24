@@ -443,6 +443,16 @@ finalizers where there is stack, `gc.disable()` around the walk, re-enable and
 collect in `finally` (`no_cyclic_gc_at_the_recursion_limit`). Reference counting
 still frees the walk's own objects; only cycles wait for teardown.
 
+Take the depth of a document the JSON codec must refuse from
+`test/stray_line_helpers.py`, never from a number. CPython 3.12 counts levels and
+refuses near 10,000. 3.14 measures the C stack of the calling thread instead, so
+the ceiling moves with `ulimit -s`: about 16,000 levels in a 2 MiB thread and
+65,000 on an 8 MiB main thread, and a fixed 10,000 or 20,000 parses there and tests
+nothing. `too_deep_to_decode()` and `too_deep_to_encode(**dumps_kwargs)` probe the
+running thread. An `indent=2` dump grows with the square of the depth and takes
+close to 4 GiB at the 8 MiB ceiling, so a test that reaches it carries
+`@on_a_small_stack`, which runs it in a 2 MiB thread on 3.14.
+
 ### Mocking kiro-cli
 Never spawn real `kiro-cli` in tests. Mock the subprocess:
 ```python
@@ -2726,6 +2736,18 @@ measures, never above.
   teardown that catches only ESRCH errors on macOS alone. The reap still waits for the
   leader's exit, so a leader that really lives on fails there, not at the signal.
   `platform_compat_kill._killpg` reads the same EPERM for `src/`.
+
+- **A stand-in that signals itself waits for the signal; it never falls through to an
+  exit.** `os.kill(os.getpid(), SIGKILL)` from a thread can return before the kill
+  lands: macOS may hand a signal sent to the process to another thread (the one the
+  event loop blocks in), and the caller runs on. A next line of `os._exit(1)` then
+  races the kill, and the process ends with 1, not -9. MEASURED:
+  `test_script_hooks_gateway_death.py::test_a_running_hook_is_killed_when_its_gateway_dies[sigkill]`
+  (#57704) asserted -9 and got `(1, '')` on macOS backend shards of four pull
+  requests (run 51430066434), while Linux and `main`'s push runs (which skip the
+  macOS backend shards) stayed green. After a self-signal, block (`while True:
+  time.sleep(1)`) and let the run's own bound fail a signal that never comes, or send
+  the signal with `signal.raise_signal`, which aims it at the calling thread.
 
 - **A walker rooted at the REPO ROOT must prune `.worktrees/`.** It is gitignored and
   holds other branches' entire checkouts, so a corpus or ratchet gate that descends it
