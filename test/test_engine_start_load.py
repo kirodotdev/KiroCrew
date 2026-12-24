@@ -230,3 +230,36 @@ def test_the_count_is_the_specs_servers_and_the_reached_ones_of_mcp_json(tmp_pat
     assert count(tools=["*"]) == crew + 4
     assert count(tools=["*"], includeMcpJson=False) == crew + 2
     assert count_declared_servers("nobody", None) == 0
+
+
+def test_an_engine_that_dies_ends_the_watches_of_its_starts():
+    """No frame of a dead engine ever settles its chats' servers, so nothing else ends them."""
+
+    class Mortal:
+        pid, alive = 4242, True
+
+        def is_alive(self) -> bool:
+            return self.alive
+
+    async def run():
+        engine = Mortal()
+
+        async def spawn():
+            return engine
+
+        placed = [await _start(str(i), 3, spawn) for i in range(2)]
+        for got in placed:
+            ro.table().mark_started(got.lease, _report("a", "b", "c"))
+        entry = ro.table()._entries[0]
+        watches = [start.watch for start in entry.load.starts.values()]
+        assert len(watches) == 2
+        engine.alive = False
+        ro.table()._drop_dead()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        ended = [watch.done() for watch in watches]
+        for watch in watches:
+            watch.cancel()
+        return ended
+
+    assert asyncio.run(run()) == [True, True]

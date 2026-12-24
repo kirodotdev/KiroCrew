@@ -696,7 +696,7 @@ from its lease until its session's MCP report (`McpSessionReport.still_starting`
 names none of them as starting (the `mcp.json` ones, which that report does not declare,
 are named to it), which for a person's chat is after its session is up
 (`mark_started`); its last one wakes the starts waiting for a place, and a release
-drops them. A server that hangs counts as the one it is, for at most 120 s from its start. An engine
+or the engine's end drops them. A server that hangs counts as the one it is, for at most 120 s from its start. An engine
 that connects none takes a chat with any number of servers. Starts of other harnesses,
 and one whose servers cannot be read, are bounded by the start burst alone. A KAS
 key carries no spec, so the spec-decided admission (native sub-agents, a pinned

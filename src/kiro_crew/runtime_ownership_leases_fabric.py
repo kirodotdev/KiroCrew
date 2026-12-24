@@ -960,6 +960,12 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
 
     # -- internals --
 
+    def _forget_entry(self, entry: _Entry) -> None:  # type: ignore[override]  # the fabric's entry
+        """Main's, and the watches of its starts end: a dead engine sends no frame that would."""
+        for lease in list(entry.load.starts):
+            entry.load.drop(lease)
+        super()._forget_entry(entry)
+
     def _pick(
         self,
         key: Hashable,
