@@ -1447,7 +1447,9 @@ class ScriptHookStore:
                             for name in (tool_match_names or (tool_name,))
                         ):
                             continue
-                    elif context:
+                    else:
+                        # An empty text (a Stop turn ending on a tool call) is still
+                        # matched, so only a matcher that meets "" (``*``) runs on it.
                         # Offload to a thread: regex mode spawns a bounded subprocess
                         # (_bounded_pattern_search), which must not block the event loop.
                         matched = await timing.hop(
