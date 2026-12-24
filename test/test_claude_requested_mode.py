@@ -737,18 +737,27 @@ async def test_a_second_chat_keeps_auto_only_when_its_own_file_asks_were_sent(
     asks = set(request["_meta"]["claudeCode"]["options"]["settings"]["permissions"].get("ask", []))
     assert asks & {rule, repeat} == set((rule, repeat)[:kept])
     assert ("auto" in [p.get("modeId") for _m, p in sent]) is bool(kept)
-    notice = "" if kept else session_mod._CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE
+    expected_notice = (
+        "ℹ This chat does not run in the auto mode chosen for it. When this chat started, "
+        "another chat held this folder's Claude settings, and Crew could not send all of "
+        "its file protection rules with this chat's own settings. If the other chat is "
+        "still open, close it. Then start a new session here."
+    )
+    assert session_mod._CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE == expected_notice
+    notice = "" if kept else expected_notice
     assert second.claude_mode_pinned_notice == notice
     assert _claude_settled_report_needs_a_stop(second, "auto") is not bool(kept)
 
-    # The first chat closes and this one's settings are written again: the request it
-    # started with is unchanged, so it stays as it was.
+    # The first chat closes before this one's post-capture re-seed. The request it
+    # started with is unchanged, so it stays as it was and the notice remains accurate.
     await first._discard_claude_settings_seed()
-    second._write_claude_local_settings()
+    await second._reseed_after_capture()
     second._session_mcp_excludes_local = False
     assert second._claude_local_settings_excluded is False
     assert second._claude_exclusion_keeps_auto_pending is False
     assert second.claude_mode_pinned_notice == notice
+    if notice:
+        assert "Another open chat holds" not in notice
     assert _claude_settled_report_needs_a_stop(second, "auto") is not bool(kept)
 
 

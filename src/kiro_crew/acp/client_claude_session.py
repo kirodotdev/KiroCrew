@@ -140,13 +140,14 @@ _CLAUDE_MODE_PINNED_NOTICE = (
     "or switch to the Kiro CLI harness, then start a new session."
 )
 
-#: The same notice beside another open Crew session's seed, for a session whose own file
-#: asks could not all be sent (:func:`_claude_session_meta`).
+#: The same notice for a session that started beside another Crew session's seed,
+#: when that session's own file asks could not all be sent
+#: (:func:`_claude_session_meta`).
 _CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE = (
-    "ℹ This chat does not run in the auto mode chosen for it. Another open chat holds "
-    "this folder's Claude settings, and Crew could not send all of its file protection "
-    "rules with this chat's own settings. To get auto back, close that chat, then start "
-    "a new session here."
+    "ℹ This chat does not run in the auto mode chosen for it. When this chat started, "
+    "another chat held this folder's Claude settings, and Crew could not send all of "
+    "its file protection rules with this chat's own settings. If the other chat is "
+    "still open, close it. Then start a new session here."
 )
 
 #: Why the exclusion left a session without Crew's MCP tools, then what the person can
