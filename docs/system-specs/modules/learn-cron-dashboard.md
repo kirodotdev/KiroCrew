@@ -648,7 +648,10 @@ below). The sign-in poll picks a parked worker into `due` the same way. The loop
 copy of its ended holds and of the parked workers, and skips one a Stop took while an
 earlier one was paced (a hold also when a new one replaced it), so it neither raises nor
 releases it. The dispatch takes it only while its chat is still the one registered under
-its name, so a chat closed during those awaits starts no turn. So a Stop at any of those
+its name, so a chat closed during those awaits starts no turn. A resume that meets a stopping
+gateway (`transient_resume.stopping`: a signal, or an in-app restart) writes no trace and
+sends nothing: the drain would start no turn, so a try would be spent on none, and the next
+start resumes the worker. So a Stop at any of those
 points finds it: every wait of the slot is dropped and the Stop is told at once through `_resume` with reason `stopped`, unless a newer turn began first (that turn's death
 tells itself). A Stop during the trace write still drops the resume, after the trace counted
 a try for it. `_start_next_queued_turn` awaits its parked-work check (it suspends only with

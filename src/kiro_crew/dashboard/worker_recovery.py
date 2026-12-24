@@ -778,7 +778,7 @@ class _Recovery:
             return
         await _memory_preparation_settled(state)
         await load_window_off_loop(slot)
-        if slot.running:
+        if slot.running or transient_resume.stopping(state):  # the next start resumes it
             return
         trace = f"{TRACE_PREFIX} {attempt}/{cap}: {why}"
         if reason == "signed_out" and any(not is_held_queue_entry(e) for e in slot._queue):
@@ -807,15 +807,14 @@ class _Recovery:
             state.push_slots_update()
             return
 
-        from kiro_crew.dashboard.transient_resume import channel_opened
-
         async def trace_first() -> None:
-            # Traced under the slot lock once every awaiting refusal has passed; once
-            # the resume runs, the worker's own report must be the newest one on the
-            # item. The refusals still ahead read the transcript only: checked here
-            # first, they spend nothing.
+            # Traced under the slot lock once every awaiting refusal has passed; once the
+            # resume runs, the worker's own report must be the newest one on the item. The
+            # refusals still ahead read the transcript only: checked first, they spend nothing.
             if not _ch._is_interrupted(slot) or not _ch._has_conversation(slot):
                 return
+            if transient_resume.stopping(state):  # the drain starts nothing: no try is spent
+                raise SlotContinueRefusal("the gateway is stopping", "gateway_stopping")
             if not await self._trace(
                 session_key, conductor_key, item_id, trace, RESUME_WAKE_AT_SECS
             ):
@@ -835,7 +834,7 @@ class _Recovery:
                 state,
                 slot,
                 directive_user_origin=False,
-                directive_channel_origin=channel_opened(slot),
+                directive_channel_origin=transient_resume.channel_opened(slot),
                 via=VIA,
                 require_interrupted=True,
                 allow_restored_queue=True,

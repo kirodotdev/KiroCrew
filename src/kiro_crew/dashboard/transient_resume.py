@@ -208,6 +208,14 @@ def takes_dead_turn(turn: Any, note: str) -> bool:
     return True
 
 
+def stopping(state: Any) -> bool:
+    """Whether the gateway is going away, by a signal or an in-app restart: the queue drain
+    then starts nothing, so a resume sent now is lost and its try spent."""
+    from kiro_crew.session_parts.claims import process_shutdown_requested
+
+    return process_shutdown_requested(getattr(state, "sessions", None))
+
+
 def _schedule(
     rec: Any, slot: Any, tries: int, throttled: bool, person: bool, session_stops: Any = None
 ) -> None:
