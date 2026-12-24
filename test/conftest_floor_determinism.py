@@ -554,6 +554,8 @@ def _refuse_real_settings_write(event: str, args: tuple, state: _AuditState) -> 
         if "settings" not in name:
             continue
         full = os.path.abspath(name)
+        if event == "os.mkdir" and full in _REAL_KIRO_SETTINGS:
+            continue  # an empty folder: the sandbox makes the ones it mounts over
         if any(full == root or full.startswith(root + os.sep) for root in _REAL_KIRO_SETTINGS):
             if os.getpid() != state.pid:
                 return

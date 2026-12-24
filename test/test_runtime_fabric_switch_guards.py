@@ -1217,17 +1217,18 @@ def test_every_seam_keeps_its_pinned_off_projection() -> None:
         pytest.skip(f"{len(aside)} G4-drift row(s) not judged here: {why}")
 
 
+#: Two git blobs read and parsed per row give the same answer everywhere, and process
+#: starts make it outlast the test timeout on a Windows runner.
+_ONE_PLATFORM = pytest.mark.skipif(os.name == "nt", reason="judged on the Linux shards")
+
+
+@_ONE_PLATFORM
 @_DRAFT
 def test_every_main_row_is_mains_function_at_main_base() -> None:
     _need_main()
     seams = g.guard4_seams(REPO, DATA)
     found = g.check_projection(seams, g.read_rows(), DATA, REPO, DATA.MAIN_BASE)
     assert not [f for f in found if f.rule == "G4-not-main"], _red(found)
-
-
-#: Two git blobs read and parsed per row give the same answer everywhere, and process
-#: starts make it outlast the test timeout on a Windows runner.
-_ONE_PLATFORM = pytest.mark.skipif(os.name == "nt", reason="judged on the Linux shards")
 
 
 def _main_rows(rev: str, ours_too: bool) -> Iterator[tuple[Any, Any, Any, str | None]]:
