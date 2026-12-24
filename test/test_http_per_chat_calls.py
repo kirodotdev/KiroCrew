@@ -546,6 +546,36 @@ async def test_a_subscription_granted_after_its_client_cancelled_it_is_given_bac
     assert len(server.calls("resources/unsubscribe")) == 1
 
 
+@pytest.mark.parametrize("late", ["refused", "taken"])
+async def test_a_subscribe_its_client_hung_up_on_holds_only_what_the_server_took(servers, late):
+    """Two subscribes of one session whose client left both: a refusal of the first ends
+    nothing while the second is open, and of the second too it ends the hold."""
+    server = _Scripted()
+    copy = _copy([server])
+    chat, agent = _session(copy), _session(copy)
+    server.script["page://1"] = _no_answer
+    for sent in (1, 2):
+        asked = asyncio.ensure_future(chat.request(_resource("subscribe", "page://1")))
+        await async_wait_until(lambda: len(server.calls("resources/subscribe")) == sent)
+        asked.cancel()
+        await asyncio.gather(asked, return_exceptions=True)
+    first, second = (c["id"] for c in server.calls("resources/subscribe"))
+    del server.script["page://1"]
+    assert "result" in await agent.request(_resource("subscribe", "page://1"))
+
+    refused = {"error": {"code": -32603, "message": "busy"}}
+    server.events.put_nowait({"jsonrpc": "2.0", "id": first, **refused})
+    await async_wait_until(lambda: first not in copy._subscribing)
+    assert set(copy._subscribers["page://1"]) == {chat, agent}
+    answer = refused if late == "refused" else {"result": {}}
+    server.events.put_nowait({"jsonrpc": "2.0", "id": second, **answer})
+    updated = {"method": "notifications/resources/updated", "params": {"uri": "page://1"}}
+    server.events.put_nowait({"jsonrpc": "2.0", **updated})
+    await async_wait_until(lambda: agent.events.qsize() == 1)
+    assert chat.events.qsize() == (0 if late == "refused" else 1)
+    assert server.calls("resources/unsubscribe") == []
+
+
 async def test_a_session_that_subscribes_as_the_last_holder_closes_keeps_its_subscription(servers):
     copy = _copy(servers)
     chat, agent = _session(copy), _session(copy)
@@ -644,7 +674,7 @@ async def test_a_closed_session_starts_registers_and_sends_nothing(servers):
     assert "error" in await gone.request(_resource("subscribe", "page://1"))
     with pytest.raises(ConnectionError):
         await gone.send({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"})
-    assert copy._subscribers == {"page://1": {chat: None}} and not gone.outstanding
+    assert copy._subscribers == {"page://1": {chat: True}} and not gone.outstanding
     assert "result" in await chat.request(_resource("unsubscribe", "page://1"))
     assert len(servers[0].calls("resources/unsubscribe")) == 1
 

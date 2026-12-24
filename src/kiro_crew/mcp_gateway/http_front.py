@@ -679,7 +679,7 @@ class _VirtualSession:
         #: per-chat copy keeps its own, ``http_per_chat.PerChatCopy._owner_of``).
         self.asked = OpenAsks()
         self.waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
-        self.names = CallNames()
+        self.names = CallNames(unique=per_chat is not None)
         self.writer: Optional[asyncio.StreamWriter] = None
         self.reader: Optional[asyncio.StreamReader] = None
         self.tasks: list[asyncio.Task[Any]] = []

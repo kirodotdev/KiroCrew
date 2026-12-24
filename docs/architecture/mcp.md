@@ -3468,7 +3468,10 @@ or a session's hard stop, that comes while it waits for its session's rebuild or
 withdraws it, so no stop reaches the server ahead of its call. A call its client left or
 cancelled may still be answered, so the next call under that id goes to the shared server
 under a name of its own (`http_front_events.CallNames`) and never gets the first one's
-answer. A shared server's request
+answer; the record of such ids is bounded, and once one was dropped every later call of the
+session does. A per-chat copy keeps a session subscribed to a resource while the server took
+a subscribe of it or has yet to answer one, so a refusal that comes after its client hung up
+still ends the hold (`http_per_chat.PerChatCopy._subscribing`). A shared server's request
 is handed to the client under an id of the session's own, which names that run of the
 server (`http_front_events.OpenAsks`): when the server is lost the client is told its
 questions are void, and a late answer to one never reaches the server that replaced it. A

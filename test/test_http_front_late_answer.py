@@ -27,7 +27,7 @@ from typing import Any, Iterator
 
 import pytest
 
-from kiro_crew.mcp_gateway import http_front, http_per_chat
+from kiro_crew.mcp_gateway import http_front, http_front_events, http_per_chat
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import await_until, finished
 
@@ -149,6 +149,38 @@ async def test_an_answer_a_call_awaits_still_reaches_that_call() -> None:
 
     assert await await_until(call, what="the call's answer") == _late(7)
     assert await finished(session.events.get(), "the session's next event") == _NOTE
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_an_answer_owed_longer_than_the_record_is_kept_ends_no_later_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record of owed answers is bounded. Once one was forgotten, a call under its id
+    goes under a name of its own, so the old answer still finds no waiter."""
+    monkeypatch.setattr(http_front_events, "_OWED_KEPT", 1)
+    session, reader, wire = _virtual()
+    for req_id in (7, 8):
+        call = asyncio.ensure_future(session.request(_call(req_id)))
+        while len(wire.calls()) < req_id - 6:
+            wire.wrote.clear()
+            await await_until(wire.wrote, what="the call written to the daemon")
+        params = {"requestId": req_id, "reason": "client"}
+        await session.send(
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params}
+        )
+        await await_until(call, what="the cancelled call")
+
+    again = asyncio.ensure_future(session.request(_call(7)))
+    while len(wire.calls()) < 3:
+        wire.wrote.clear()
+        await await_until(wire.wrote, what="the second call written to the daemon")
+    own = _late(wire.calls()[-1]["id"])
+    own["result"] = {"content": [{"type": "text", "text": "the second call's"}]}
+    _feed(reader, _late(7), own)
+
+    answer = await await_until(again, what="the second call's answer")
+    assert answer == {**own, "id": 7}
     session.close()
 
 

@@ -355,11 +355,13 @@ class PerChatCopy:
         #: Calls whose client hung up, still running at the server -> their session: they
         #: stay its own until answered, so its stop or close still cancels them.
         self._left: dict[str, "PerChatSession"] = {}
-        #: Resource URI -> the sessions subscribed to it (:meth:`_shared_subscription`).
-        self._subscribers: dict[str, dict["PerChatSession", None]] = {}
-        #: The id of each subscribe the server has not answered -> its URI: one it takes
-        #: after its sessions left is given back (:meth:`_release_unheld`).
-        self._subscribing: dict[str, str] = {}
+        #: Resource URI -> the sessions subscribed to it, each with whether the server took a
+        #: subscribe of it (:meth:`_shared_subscription`).
+        self._subscribers: dict[str, dict["PerChatSession", bool]] = {}
+        #: The id of each subscribe the server has not answered -> its URI and the session
+        #: that waits for it, ``None`` once it cancelled: one taken after its sessions left
+        #: is given back, one refused ends its session's hold (:meth:`_release_unheld`).
+        self._subscribing: dict[str, tuple[str, Optional["PerChatSession"]]] = {}
         #: The id of a ping sent behind such cancels -> the calls its answer clears.
         self._barriers: dict[str, set[str]] = {}
         #: The cancels of closed sessions' calls still being written.
@@ -554,7 +556,7 @@ class PerChatCopy:
             return  # its last holder left meanwhile
         inner = self._next_id()
         again = {"jsonrpc": "2.0", "id": inner, **_subscription(_SUBSCRIBE, uri)}
-        self._subscribing[inner] = uri
+        self._subscribing[inner] = uri, None
         try:
             by = time.monotonic() + _LATE_ANSWER_SECS
             reply = await self._asked_at_start(virtual, again, by)
@@ -735,7 +737,7 @@ class PerChatCopy:
         if msg.get("method") == _SUBSCRIBE:
             # Past the count the daemon refuses the connection's next one, unheld here.
             if held is not None or len(self._subscribers) < _RESOURCE_SUBSCRIPTIONS_MAX_PER_STUB:
-                self._subscribers.setdefault(uri, {})[session] = None
+                self._subscribers.setdefault(uri, {}).setdefault(session, False)
             return False
         if held is None or not set(held) - {session}:
             return False
@@ -745,23 +747,37 @@ class PerChatCopy:
     def _subscription_answered(
         self, session: "PerChatSession", msg: dict[str, Any], taken: bool
     ) -> None:
-        """Drop *session*'s hold once its unsubscribe is taken, or its subscribe refused."""
+        """Drop *session*'s hold once its unsubscribe is taken, or its subscribe refused: a
+        hold the server took before, or another subscribe still waits for, stays."""
         uri = _uri(msg)
         held = self._subscribers.get(uri) if uri is not None else None
-        if held is not None and taken is (msg.get("method") == _UNSUBSCRIBE):
-            held.pop(session, None)
-            if not held:
-                del self._subscribers[uri or ""]
+        if uri is None or held is None or session not in held:
+            return
+        if msg.get("method") == _SUBSCRIBE:
+            held[session] = held[session] or taken
+            if held[session] or (uri, session) in self._subscribing.values():
+                return
+        elif not taken:
+            return
+        del held[session]
+        if not held:
+            del self._subscribers[uri]
 
     async def _release_unheld(self, virtual: Any, reply: dict[str, Any]) -> None:
-        """*reply* settles a subscribe if it names one: taken with no holder left, it is ended.
+        """*reply* settles a subscribe if it names one: refused, its session holds nothing by
+        it; taken with no holder left, it is ended.
 
         Its sessions may leave (a cancel, a close) while the server has it, and the daemon
         lets a subscribe finish whatever its client does (``backend_stubs``).
         """
         inner = reply.get("id")
-        uri = self._subscribing.pop(inner, None) if isinstance(inner, str) else None
-        if uri is not None and "result" in reply:
+        asked = self._subscribing.pop(inner, None) if isinstance(inner, str) else None
+        if asked is None:
+            return
+        uri, session = asked
+        if session is not None:
+            self._subscription_answered(session, _subscription(_SUBSCRIBE, uri), "result" in reply)
+        if "result" in reply:
             await self._unsubscribe(virtual, uri)
 
     async def _unsubscribe(self, virtual: Any, uri: str) -> None:
@@ -932,7 +948,6 @@ class PerChatCopy:
             if session.state_lost:
                 return self._state_lost_answer(session, msg)
             self.pinned = True
-        held_before = session in self._subscribers.get(_uri(msg) or "", ())
         if method in (_SUBSCRIBE, _UNSUBSCRIBE) and self._shared_subscription(session, msg):
             return {"jsonrpc": "2.0", "id": msg.get("id"), "result": {}}
         out = dict(msg, id=inner)
@@ -948,7 +963,7 @@ class PerChatCopy:
         if callers is not None and session.caller is not None:
             callers[inner] = session.caller
         if method == _SUBSCRIBE and (uri := _uri(msg)) is not None:
-            self._subscribing[inner] = uri
+            self._subscribing[inner] = uri, session
         self.last_activity = time.monotonic()
         try:
             asker = () if session.grant is None else (session.grant,)
@@ -973,8 +988,8 @@ class PerChatCopy:
                 callers.pop(inner, None)
             self._progress_to.pop(named, None)
             self.last_activity = time.monotonic()
-        if reply.get("error") is not CANCELLED:  # else the server's own answer is to come
-            self._subscribing.pop(inner, None)
+        if (asked := self._subscribing.pop(inner, None)) and reply.get("error") is CANCELLED:
+            self._subscribing[inner] = asked[0], None  # the server's own answer is to come
         not_run = _not_run(virtual, reply)
         if not_run or _daemon_says(reply, _RESTARTED_PREFIX, *_SERVER_LOST_PREFIXES):
             self._note_state_lost()
@@ -997,10 +1012,9 @@ class PerChatCopy:
                 self._note_given(method, _list_params(msg.get("params")), digest)
             await self._note_list(method, msg.get("params"), reply)
         elif method in (_SUBSCRIBE, _UNSUBSCRIBE):
-            if method == _UNSUBSCRIBE or not held_before:  # a refused repeat drops no hold
-                # The daemon finishes an unsubscribe its client cancelled (``backend_stubs``).
-                ended = method == _UNSUBSCRIBE and reply.get("error") is CANCELLED
-                self._subscription_answered(session, msg, ended or "result" in reply)
+            # The daemon finishes an unsubscribe its client cancelled (``backend_stubs``).
+            ended = method == _UNSUBSCRIBE and reply.get("error") is CANCELLED
+            self._subscription_answered(session, msg, ended or "result" in reply)
         elif method == "logging/setLevel" and "result" in reply:
             params = msg.get("params")
             self.log_level = params.get("level") if isinstance(params, dict) else None

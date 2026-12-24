@@ -114,10 +114,15 @@ class CallNames:
 
     A client that hung up or cancelled may use that id again while the server still works
     on the first call, whose answer would then be taken for the second's. So while an
-    answer is owed under an id, the next call under it goes under a name of its own.
+    answer is owed under an id, the next call under it goes under a name of its own, and
+    once an owed id was forgotten for room, every call does.
+
+    *unique*: a per-chat copy's calls, whose ids it makes and never uses again.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, unique: bool = False) -> None:
+        self._unique = unique
+        self._forgot = False
         self._owed: dict[str, None] = {}
         self._named: dict[str, str] = {}
 
@@ -128,7 +133,7 @@ class CallNames:
     def sent(self, msg: dict[str, Any]) -> tuple[dict[str, Any], str]:
         """*msg* as it goes to the server, and the key of its id there."""
         key = id_key(msg.get("id"))
-        if key not in self._owed:
+        if key not in self._owed and not self._forgot:
             return msg, key
         name = self._named[key] = f"kirocrew-again-{secrets.token_hex(8)}"
         return dict(msg, id=name), id_key(name)
@@ -160,9 +165,12 @@ class CallNames:
         return {"jsonrpc": "2.0", "error": CANCELLED}
 
     def _keep(self, sent_key: str) -> None:
+        if self._unique:
+            return
         self._owed[sent_key] = None
         while len(self._owed) > _OWED_KEPT:
             del self._owed[next(iter(self._owed))]
+            self._forgot = True
 
     def came(self, answer: dict[str, Any]) -> str:
         """The key of the id the server gave *answer* to; that answer is not owed now."""
