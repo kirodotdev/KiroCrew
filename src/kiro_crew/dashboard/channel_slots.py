@@ -61,6 +61,7 @@ import weakref
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Iterable
 
+from kiro_crew.chat_names import ClearedName
 from kiro_crew.dashboard.channel_folders import (
     CHANNEL_CONFIG_SECTIONS,
     configured_folder_name,
@@ -548,7 +549,7 @@ def surface_channel_session(
     held = agent_holders(state)  # before the join, so the line's agent below does not count
     try:
         slot = state.get_or_create_slot(
-            name=slot_name,
+            name=ClearedName(slot_name),
             agent=meta.get("agent", "") or "",
             linked_session_key=session_key,
             channel_origin=True,

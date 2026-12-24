@@ -798,10 +798,13 @@ configured, but there is no default-on egress boundary. A network namespace
 it. On Windows, opening a network share (`\\host\share`) signs in to that host,
 so a read of a share outside the usual places (the session's project folder, the
 home folder, a mapped drive's share, a WSL distro, the gateway's own folders)
-asks first rather than running as a read. Redaction does not cover the sign-in
-Windows sends, an approved read still opens the share, and a share named through
-a variable is not followed; the OS controls (blocking outbound TCP 445, restricting
-outgoing NTLM to a list of servers) are what cover every program.
+asks first rather than running as a read where someone can answer the card; a
+turn with nobody to answer runs it with no card. Redaction does not cover the
+sign-in Windows sends, an approved read still opens the share, and a share named
+through a variable is not followed. Outside Kiro Crew, restricting outgoing NTLM
+to a list of servers limits where the NTLM sign-in goes, and blocking outbound
+TCP 445 and 139 with the WebClient service off blocks SMB over TCP and WebDAV,
+not SMB over QUIC (UDP 443).
 
 **Regex and tokenizer command matching is not a shell parser.** The command gate
 normalizes aggressively (quoting, empty-string concatenation, `$HOME`/tilde,

@@ -133,12 +133,12 @@ if TYPE_CHECKING:
         _begin_local_turn_marker,
         _local_turn_generation_for,
     )
+    from kiro_crew.dashboard.chat_turn.turn_project_fallback import _fallback_turn_project
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
         _notice_segment_cut,
         _steer_segment_cut,
     )
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (
-        _fallback_turn_project,
         _notice_seed_declined,
         _notice_steer_upgrade,
         _prepare_spec_hooks,

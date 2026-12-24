@@ -484,7 +484,7 @@ class _OneTurnRuntime(_Runtime):
         )
         self.send_request = self._end_turn_at_once
 
-    async def _end_turn_at_once(self, method: str, params: dict) -> int:
+    async def _end_turn_at_once(self, method: str, params: dict, **_kwargs) -> int:
         self.wire.append(("q", method))
         self._queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "end_turn"}))
         return 1

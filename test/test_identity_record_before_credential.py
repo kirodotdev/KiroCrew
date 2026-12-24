@@ -72,6 +72,9 @@ def test_a_successor_record_is_not_overwritten(home: Path, monkeypatch: pytest.M
     run_marker._start_path_for(pid_file).write_text("live-token\n", encoding="utf-8")
     real_token = run_marker.pid_start_token
     monkeypatch.setattr(run_marker.platform_compat, "pid_exists", lambda pid: True)
+    # macOS reads a pid with no process behind it as exited, so the fake
+    # live successor must be faked as running too.
+    monkeypatch.setattr(run_marker.platform_compat, "pid_is_zombie", lambda pid: False)
     monkeypatch.setattr(
         run_marker,
         "pid_start_token",

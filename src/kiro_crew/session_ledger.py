@@ -376,8 +376,12 @@ def _joined_units(
         # FAIL CLOSED to no units. With an unreadable exclusion list, answering with
         # the units would serve a deleted conversation's state to the slot's current
         # holder; an empty record recovers on the next good read. A ``strict``
-        # caller gets the failure so it can report a retryable outcome.
-        if strict:
+        # caller gets the failure so it can report a retryable outcome, and so does a
+        # decision holding a listing (``store.held_listing``), which must not read the
+        # slot as holding no unit.
+        from kiro_crew.crew_log.store_units import listing_held
+
+        if strict or listing_held():
             raise
         logger.warning("ledger: could not list the crew logs for this slot", exc_info=True)
         return ()

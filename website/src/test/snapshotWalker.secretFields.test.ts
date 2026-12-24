@@ -55,6 +55,25 @@ function call<T = unknown>(method: string): T {
   return new Function(`return (${SOURCE}).${method}`)() as T
 }
 
+/** The html read's reader, which `browser_harness/html_read.py` installs in the walker's world. */
+const HTML_READER = readSource(join(ROOT, 'src/kiro_crew/browser_harness/snapshot_walker_html.js'))
+
+/** Whether the text read and the html read of the page keep the value's text node: the html
+ * read writes it as one mark in the element that holds it, which a class names. */
+function keepsValue(): { text: boolean; html: boolean } {
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  let node = walk.nextNode()
+  while (node && !(node as Text).data.includes(TABLE.value)) node = walk.nextNode()
+  node!.parentElement!.classList.add('kc-holder')
+  new Function(HTML_READER)()
+  const html = call<{ content: string }>("read(null, 'html')").content
+  const holder = new DOMParser().parseFromString(html, 'text/html').querySelector('.kc-holder')
+  return {
+    text: String(call('read(null).content')).includes(TABLE.value),
+    html: !!holder && [...holder.childNodes].some((n) => n.nodeType === Node.TEXT_NODE),
+  }
+}
+
 function draw(shape: Shape, marked: boolean): void {
   const mark = marked ? shape.mark : ''
   setHtml(document.body, shape.html.replace('@@', mark))
@@ -128,6 +147,16 @@ describe('what a field marked secret holds', () => {
     expect(leaks()).toEqual(expect.arrayContaining(shape.shown))
     expect(shape.shown).not.toEqual([])
   })
+
+  it.each(SHAPES.filter(([, shape]) => shape.shown.includes('read')))(
+    '%s: the html read leaves out the text the text read leaves out',
+    (_name, shape) => {
+      draw(shape, false)
+      expect(keepsValue()).toEqual({ text: true, html: true })
+      draw(shape, true)
+      expect(keepsValue()).toEqual({ text: false, html: false })
+    },
+  )
 
   it('shows the options a secret select offers, as a native one lists them, but not the chosen one', () => {
     draw({ name: 'offered', html: TABLE.offered, mark: '', shown: [] }, true)

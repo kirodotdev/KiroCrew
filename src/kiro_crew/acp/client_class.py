@@ -23,6 +23,7 @@ from kiro_crew.acp import client_copilot as _client_copilot
 from kiro_crew.acp import client_elicitation as _client_elicitation
 from kiro_crew.acp import client_lifecycle as _client_lifecycle
 from kiro_crew.acp import client_mcp_array as _client_mcp_array
+from kiro_crew.acp import client_mimocode_session as _client_mimocode_session
 from kiro_crew.acp import client_model_selection as _client_model_selection
 from kiro_crew.acp import client_native_children as _client_native_children
 from kiro_crew.acp import client_new_conversation_base as _client_new_conversation_base
@@ -88,6 +89,7 @@ if TYPE_CHECKING:
     from kiro_crew.acp.harness.pi_steer import PiSteerChannel
     from kiro_crew.acp.session_mcp import ToolsAllowlist
     from kiro_crew.acp.skill_projection import NativeSkillProjection
+    from kiro_crew.computer_use.live_source import WireTurns
 
 #: The client's own logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.client")
@@ -147,6 +149,9 @@ class AcpClient:
     _agent_turn_held: list[JsonRpcMessage] | None = None
     # Set when that reader has put the held frames back; stream_unsolicited waits on it.
     _agent_turn_hold_end: asyncio.Event | None = None
+    # Numbers the turns the agent starts, for the Computer Use live view
+    # (see _install_idle_reader).
+    _live_wire: WireTurns | None = None
     # _install_idle_reader has bound its steps on this client.
     _idle_reader_installed: bool = False
     # Held by stream_unsolicited while it reads; a prompt waits on it (see
@@ -620,6 +625,9 @@ class AcpClient:
         # Callers that bill or label a turn by the pin read this to learn the
         # pin never ran.
         self.model_pin_refused: str = ""
+        # The pin a launch that takes its model as an argument left off the command
+        # line, as another harness's model, or ``""``. Set by each Strands launch.
+        self.model_pin_scoped_out: str = ""
         # The bare model a ``<model>[<effort>]`` pin landed as when its effort
         # half was refused, or ``""``. Set by ``_push_model_via_effort_split``.
         self.model_pin_partial: str = ""
@@ -1536,7 +1544,7 @@ class AcpClient:
     new_conversation = _client_new_conversation_base.new_conversation
     # Run an ``AcpClient`` prompt turn and dispatch the frames it reads: ``kiro_crew.acp.client_turn``.
     _process_message = _client_turn._process_message
-    _defer_mimocode_shell_permission = _client_turn._defer_mimocode_shell_permission
+    _defer_mimocode_shell_permission = _client_mimocode_session._defer_mimocode_shell_permission
     _prompt_loop = _client_turn._prompt_loop
     _consult_liveness_model_wait = _client_turn._consult_liveness_model_wait
     send_message = _client_turn.send_message
@@ -1595,6 +1603,7 @@ class AcpClient:
     _close_steer_turn = _client_turn_control._close_steer_turn
     _add_orphan_steers = _client_turn_control._add_orphan_steers
     _settle_concurrent_steers = _client_turn_control._settle_concurrent_steers
+    _cancel_unanswered_steers = _client_turn_control._cancel_unanswered_steers
     _read_steer_answers = _client_turn_control._read_steer_answers
     _write_steer_cancel = _client_turn_control._write_steer_cancel
     _settle_orphan_steers = _client_turn_control._settle_orphan_steers
@@ -1643,27 +1652,28 @@ class AcpClient:
 
         A write in flight, a stalled write (``ambiguous_delivery``), an
         unanswered request, or ``injected`` after the turn ended may run
-        without being reported consumed. The dashboard's teardown reads this
-        so it requeues such a steer as possibly delivered. Reset when the next
-        turn starts.
+        without being reported consumed, and so may a queued steer that nothing
+        shows ran no tool (``claude_queued_steer._note_disposition``). The
+        dashboard's teardown reads this so it requeues such a steer as possibly
+        delivered. Reset when the next turn starts.
         """
         return frozenset(getattr(self, "_held_steers_unanswered", ()))
 
     # The text of each held steer of the running or last turn that the adapter
-    # never took: dropped from the buffer unwritten, or written and refused,
-    # until the next turn starts.
+    # never took: dropped from the buffer unwritten, written and refused, or
+    # ended with no receipt and no tool run, until the next turn starts.
     _held_steers_unsent: set[str]
 
     @property
     def held_steers_unsent(self) -> frozenset[str]:
-        """Held steer texts that never reached the turn.
+        """Held steer texts that ran nothing in the turn.
 
         A steer held behind an open tool call answers True without being
         written. This names each such text still buffered, dropped from the
-        buffer unwritten when its turn stopped, or written and refused, so a
-        caller that marked it delivered queues it instead. A write in flight
-        is not here (see :attr:`held_steers_possibly_delivered`). Reset when
-        the next turn starts.
+        buffer unwritten when its turn stopped, written and refused, or shown to
+        have ended unread with no tool run (``claude_queued_steer``), so a caller
+        that marked it delivered queues it instead. A write in flight is not here
+        (see :attr:`held_steers_possibly_delivered`). Reset when the next turn starts.
         """
         unresolved = getattr(self, "_held_steers_unanswered", ())
         buffered = {

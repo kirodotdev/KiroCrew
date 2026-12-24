@@ -469,7 +469,8 @@ class TestCallSites:
 
         assert result["ok"] is True
         assert result["refreshed"] == ["official", "second"]
-        assert fetched == ["official", "second"]
+        # The fetches run side by side, so only the set of them is fixed.
+        assert sorted(fetched) == ["official", "second"]
         # Each registry row's manifest file, installed-copy cache and failed-fetch
         # marker were expired BEFORE either prewarm ran.
         assert len(expired) == 6, expired
@@ -772,6 +773,7 @@ class TestBoundedPostBudgetCleanup:
         release = threading.Event()
         cleanup_began = threading.Event()
         cleanup_finished = threading.Event()
+        fetch_started = asyncio.Event()
         loop = asyncio.get_running_loop()
 
         async def _fetch(entry, registry_name):
@@ -781,6 +783,7 @@ class TestBoundedPostBudgetCleanup:
             # its cleanup blocks until the test releases it -- standing in for a slow
             # filesystem / process kill. It can only finish AFTER the prewarm has
             # returned, because the test releases it only then.
+            fetch_started.set()
             try:
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
@@ -790,7 +793,7 @@ class TestBoundedPostBudgetCleanup:
                 raise
             return True
 
-        from kiro_crew.apps.registry_pipeline import store_art
+        from kiro_crew.apps.registry_pipeline import prewarm_batch
 
         class _WaitSpy:
             """``asyncio`` for the prewarm's owner, recording each ``asyncio.wait``
@@ -805,16 +808,22 @@ class TestBoundedPostBudgetCleanup:
 
             async def wait(self, fs, *, timeout=None, **kwargs):
                 self.timeouts.append(timeout)
+                if len(self.timeouts) == 2:
+                    # The batch wait: let the budget fire once the fetch is parked, so
+                    # the scan's own time never decides whether a clone started.
+                    await fetch_started.wait()
+                    timeout = 0.05
                 return await asyncio.wait(fs, timeout=timeout, **kwargs)
 
         # Distinct budgets, so a cleanup wait bounded by the batch budget (or by any
         # value but the cleanup budget) shows up in the recorded order.
-        batch_budget, cleanup_budget = 0.2, 0.3
+        batch_budget, cleanup_budget = 30.0, 0.3
         spy = _WaitSpy()
         monkeypatch.setattr(reg_mod, "_fetch_owner_tier_store_assets", _fetch)
         monkeypatch.setattr(reg_mod, "_PREWARM_BATCH_BUDGET", batch_budget)
         monkeypatch.setattr(reg_mod, "_PREWARM_CLEANUP_BUDGET", cleanup_budget)
-        monkeypatch.setattr(store_art, "asyncio", spy)
+        monkeypatch.setattr(reg_mod, "_PREWARM_LISTING_WAIT", 3600.0)
+        monkeypatch.setattr(prewarm_batch, "asyncio", spy)
         entry = _entry()
         # Everything from the first ``await`` to the last assertion that precedes the
         # release runs under ``try/finally``: the fake cleanup parks a default-executor
@@ -844,9 +853,13 @@ class TestBoundedPostBudgetCleanup:
 
             assert fetched == 0
             assert cleanup_began.is_set(), "the batch budget never cancelled the row"
-            # The batch phase waits the batch budget and the cleanup phase the cleanup
+            # The listing waits out a budget at most as long as its own wait (None), the
+            # batch phase waits the batch budget and the cleanup phase the cleanup
             # budget, each read from its own constant.
-            assert spy.timeouts == [batch_budget, cleanup_budget], (
+            # The batch wait is what is left of the budget once the scan ran.
+            listing, batch_wait, cleanup = spy.timeouts
+            assert listing is None and 0 < batch_wait <= batch_budget, spy.timeouts
+            assert cleanup == cleanup_budget, (
                 "expected waits bounded by the batch then the cleanup budget, "
                 f"got {spy.timeouts}"
             )

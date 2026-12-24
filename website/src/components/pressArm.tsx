@@ -27,6 +27,8 @@
  *   that went through and waits. `armed` is the answer for drawing.
  * - A control that is cut off takes no press and comes into view: only one all
  *   of which showed for the time does, or, larger than its room, filled it.
+ * - A press, a held Space too, counts from where it went down: a place that changed while it was
+ *   held refuses it, however late it comes up.
  * - The second click of a double-click never commits, whatever time the
  *   system gives the two: it neither answers what the first click brought
  *   there nor answers twice. A person who goes on clicking one control that
@@ -170,8 +172,12 @@ export function usePressArm(turn = 0): PressArm {
   /** The run of clicks under way: the control its first press was on, the page
    *  it was on (null before this card came), and whether one committed. */
   const clicks = useRef<{ on: Element | null; page: number | null; done: boolean }>({ on: null, page: null, done: false })
-  /** Whether the time was out as the press under way went down. */
-  const wentDown = useRef(true)
+  /** Counts the starts of the time, a press's quiet look included. */
+  const starts = useRef(0)
+  /** That count as the press under way went down, or -1 while the time ran. */
+  const wentDown = useRef<number | null>(null)
+  /** The click that comes now is the release of a Space the time started over under. */
+  const lateSpace = useRef(false)
 
   /** Looks at the places, and starts the time over when one changed. *quiet*:
    *  the look is a press's, so the drawing stays as it was. */
@@ -188,6 +194,7 @@ export function usePressArm(turn = 0): PressArm {
     away.current = nowAway
     clearTimeout(timer.current)
     readyNow.current = false
+    starts.current += 1
     if (!quiet) {
       setArmed(false)
       setHeld(nowAway)
@@ -236,7 +243,7 @@ export function usePressArm(turn = 0): PressArm {
       clicks.current = { on: e.target instanceof Element ? e.target.closest(COMMITS_SELECTOR) : null, page: page.current, done: false }
     }
     // The pointer's own event: a touch sends its mousedown only as it comes up.
-    const down = () => { wentDown.current = readyNow.current }
+    const down = () => { wentDown.current = readyNow.current ? starts.current : -1 }
     window.addEventListener('resize', look)
     document.addEventListener('scroll', look, true)
     window.addEventListener('mousedown', began, true)
@@ -245,11 +252,26 @@ export function usePressArm(turn = 0): PressArm {
     // which the first may have turned to another page. Space presses as it comes
     // up, so one that goes down on a committing control while the time runs is
     // called off here. Every other key, Tab and the arrows, repeats as it does.
+    // One that goes down in time counts from there, as a pointer's press does: the
+    // click of its release is refused when the time started over meanwhile. The
+    // release itself goes on, or the button would keep its pressed look. A click
+    // with no key before it, as a screen reader makes, has no such start.
+    let spaceDown: number | null = null
+    const released = (e: KeyboardEvent) => {
+      if (e.key !== ' ' || spaceDown === null) return
+      check(true)
+      lateSpace.current = spaceDown !== starts.current
+      spaceDown = null
+      // The browser clicks before any timer; a release that clicks nothing leaves no mark.
+      setTimeout(() => { lateSpace.current = false })
+    }
     const keyed = (e: KeyboardEvent) => {
+      if (e.key === ' ' && !e.repeat) spaceDown = e.target instanceof Element && e.target.matches(COMMITS_SELECTOR) ? starts.current : null
       if ((e.key !== 'Enter' && e.key !== ' ') || !(e.target instanceof HTMLButtonElement)) return
       if (e.repeat || (e.key === ' ' && !readyNow.current && e.target.matches(COMMITS_SELECTOR))) e.preventDefault()
     }
     el.addEventListener('keydown', keyed)
+    el.addEventListener('keyup', released)
     return () => {
       watch.current = null
       resized?.disconnect()
@@ -259,6 +281,7 @@ export function usePressArm(turn = 0): PressArm {
       window.removeEventListener('mousedown', began, true)
       window.removeEventListener('pointerdown', down, true)
       el.removeEventListener('keydown', keyed)
+      el.removeEventListener('keyup', released)
     }
   }, [el, check])
 
@@ -286,9 +309,9 @@ export function usePressArm(turn = 0): PressArm {
   }, [check])
   const press = useCallback((act: () => void) => (e: ReactMouseEvent<HTMLElement>) => {
     if (!ready(e.currentTarget)) return
-    // A press counts from where it went down: one begun while the time ran is
-    // refused, however late it comes up.
-    if (e.detail > 0 && !wentDown.current) return
+    if (e.detail === 0 && lateSpace.current) return
+    // Begun while the time ran, or before it last started over: refused.
+    if (e.detail > 0 && wentDown.current !== null && wentDown.current !== starts.current) return
     if (e.detail === 2 || (e.detail > 2 && (clicks.current.on !== e.currentTarget || clicks.current.done))) return
     clicks.current.done = true
     act()

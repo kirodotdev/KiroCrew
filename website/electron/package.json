@@ -1,6 +1,6 @@
 {
   "name": "kirocrew-desktop",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "description": "Kiro Crew \u2014 AI agent desktop app",
   "homepage": "https://github.com/kirodotdev/KiroCrew",
   "desktopName": "kirocrew-desktop.desktop",
@@ -193,6 +193,7 @@
       "runtime/desktop-agent/ask-app.js",
       "runtime/desktop-agent/front-app.js",
       "runtime/desktop-agent/tray-face.js",
+      "runtime/desktop-agent/open-in-app.js",
       "runtime/permission-guide/index.js",
       "runtime/permission-guide/guide-window.js",
       "runtime/permission-guide/placement.js",

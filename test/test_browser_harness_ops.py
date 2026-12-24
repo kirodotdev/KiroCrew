@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import browser_snapshots
-from kiro_crew.browser_harness import ops
+from kiro_crew.browser_harness import html_read, ops
 from kiro_crew.mcp_tools import browser as browser_tool
 
 _METHOD_RE = re.compile(r"\.(\w+)\((.*)\)$", re.DOTALL)
@@ -62,6 +62,8 @@ class FakeBrowser:
         self.calls.append((helper, kwargs))
         if helper in ("js", "js_isolated"):
             expression = kwargs["expression"]
+            if expression == html_read.INSTALL:
+                return True
             assert expression.startswith(ops.WALKER_SOURCE), "js must carry the walker"
             m = _METHOD_RE.search(expression[len(ops.WALKER_SOURCE) :])
             assert m, expression[-80:]

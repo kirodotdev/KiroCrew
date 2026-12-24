@@ -30,6 +30,7 @@ import { useMemberRosterViews } from '../../state/useMemberProjection'
 import type { RosterView } from '../../state/memberProjectionTypes'
 import { type MembersPageRosterView } from './MembersPageRoster'
 import { queryReadFailed } from '../../utils/queryReadFailed'
+import { useBotHomeUnreads } from './botMessaging/useBotMessaging'
 
 /** Stable empty roster for the not-yet-answered read, so the memos keyed on
  *  `members` do not recompute on every render while the first fetch is out. */
@@ -256,18 +257,26 @@ export function useMembersPageRosterSignals({ rosterRead, rosterView, slotKeyOf 
   )
   // The live facts the status filters read, resolved per row from the same
   // automation record as its avatar and Profile details.
+  // Bot messaging on: a Bot's messages are in its home channel, so its unread
+  // (the row's badge and the Unread filter) is that channel's.
+  const homeUnreads = useBotHomeUnreads()
   const signalsOf = useCallback(
     (m: MemberRosterRow): MemberSignals => {
       const key = slotKeyOf(m)
+      // Own keys only: a slug such as `constructor` must not read Object's.
+      const homeUnread = homeUnreads && Object.hasOwn(homeUnreads, m.slug ?? '') ? homeUnreads[m.slug ?? ''] : undefined
       return {
         running: !!isRunning(m),
         needsYou: !!key && !!liveNeedsYou[key],
-        unread: isUnread(m),
+        // Either says unread: the home channel's count, or the Bot's own chat
+        // (a failed turn the home stream does not draw stays unread there).
+        unread: (homeUnread ?? 0) > 0 || !!isUnread(m),
         patrolling: isLoopOn(m),
         goal: !!m.has_goal,
+        ...(homeUnread !== undefined ? { homeUnread } : {}),
       }
     },
-    [slotKeyOf, isRunning, liveNeedsYou, isUnread, isLoopOn],
+    [slotKeyOf, isRunning, liveNeedsYou, isUnread, isLoopOn, homeUnreads],
   )
   // The roster row's needs-you cue reads the SAME resolver, so the full roster,
   // the folded switcher and the status filter can never disagree about a crewmate

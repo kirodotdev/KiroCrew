@@ -141,7 +141,7 @@ async def _fresh_member_conversation(client: Any, key: str) -> bool:
     return True
 
 
-def _raise_if_unfinished(event: object, text: str) -> None:
+def _raise_if_unfinished(event: object, text: str, *, limits_fail: bool = False) -> None:
     """Raise when the backend never finished the turn, so its text is cut off.
 
     The session handle ends a turn its backend did not finish within the turn
@@ -150,16 +150,20 @@ def _raise_if_unfinished(event: object, text: str) -> None:
     a one-liner would return the partial text as its answer. Raising runs the
     caller's failure path instead. The error is the prompt-timeout error, carrying
     the partial text, and it is not transient: a retry would wait out the same
-    stalled backend again.
+    stalled backend again. With *limits_fail*, a turn cut at its token or request cap
+    raises too.
     """
     from kiro_crew.agent_sdk.drivers.acp_vocab import (
+        LIMIT_STOP_REASONS,
         STOP_REASON_STALE_RECOVER,
         STOP_REASON_TIMEOUT,
         AcpTimeoutError,
     )
 
     stop_reason = str(getattr(event, "stop_reason", "") or "")
-    if stop_reason not in (STOP_REASON_TIMEOUT, STOP_REASON_STALE_RECOVER):
+    if stop_reason not in (STOP_REASON_TIMEOUT, STOP_REASON_STALE_RECOVER) and not (
+        limits_fail and stop_reason in LIMIT_STOP_REASONS
+    ):
         return
     error = AcpTimeoutError(
         text,
@@ -234,6 +238,7 @@ async def run_bg_oneliner(
     memory_gate: bool = True,
     confirm_session: Callable[[Any], Awaitable[None]] | None = None,
     prompt_gate: Callable[[], None] | None = None,
+    limits_fail: bool = False,
 ) -> str:
     """Stream a single prompt through an ephemeral background session and return
     the accumulated text.
@@ -282,6 +287,10 @@ async def run_bg_oneliner(
     ``retry_rejected_model=False`` disables the extra reactive model call for a
     caller that accounts each attempt against a hard call budget. Neither changes
     the configured-model resolution or the default behavior of other callers.
+
+    ``limits_fail=True`` raises for a turn cut at its token or request cap instead
+    of returning the cut text: for a caller whose JSON parser could take a record
+    nested in the cut object for the answer.
     """
     # Pinned before the acquisition, which is itself a suspension point: a slot
     # reset, switch or compaction meanwhile gives the successor a new ACP session
@@ -399,7 +408,7 @@ async def run_bg_oneliner(
                     source=sel_source or "bg_oneliner",
                 )
             elif event.kind == EVENT_COMPLETE:
-                _raise_if_unfinished(event, text)
+                _raise_if_unfinished(event, text, limits_fail=limits_fail)
                 break
         # kiro-cli's [STEERING steer-…] ack is protocol, not the answer.
         from kiro_crew.messaging.driver import strip_steering_markers

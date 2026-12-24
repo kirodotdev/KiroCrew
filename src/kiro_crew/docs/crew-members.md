@@ -500,8 +500,9 @@ goal set, its switches are off and it says **Set a goal to turn these on.**
 
 - **Heartbeat.** The first switch, off by default and only available once a goal
   is set. While it is on,
-  the Bot wakes in its own chat every 30 minutes, hour (the default),
-  2 hours or 4 hours, looks for what it can move forward toward its goals,
+  the Bot wakes in its own chat every 10 minutes, 30 minutes, hour (the
+  default), 2 hours or 4 hours, looks for what it can move forward toward
+  its goals,
   and does it. Under the interval, **Only between** limits the wakes to a
   window of whole hours (for example 08:00 to 20:00), in the zone the
   schedule runs in, so the Bot does not wake all night. The

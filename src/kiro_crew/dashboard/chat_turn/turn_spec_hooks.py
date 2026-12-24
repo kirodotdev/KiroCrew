@@ -120,6 +120,11 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.host_refusals import _owed_refusal_reasons
     from kiro_crew.dashboard.chat_turn.mcp_oauth_notice import _notice_dropped_mcp_oauth
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import _stop_mirror_stream_renewal
+    from kiro_crew.dashboard.chat_turn.pre_tool_gate import (
+        _CUT_HOOK_NOTE,
+        _pre_tool_hook_note,
+        _pre_tool_hook_note_cut,
+    )
     from kiro_crew.dashboard.chat_turn.project_hook_texts import (
         _project_hooks_blocked_text,
         _project_hooks_notice_text,
@@ -1055,6 +1060,7 @@ def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: An
         "telemetry_unconfirmed_notice",
         "kiro_cli_model_notice",
         "mode_pinned_notice",
+        "listed_model_notice",
         "zero_tool_ban_notice",
     ):
         notice = getattr(client, name, "")
@@ -1178,6 +1184,12 @@ async def _fire(
     slot = turn.slot
     state = turn.state
     injected: list[str] = []
+    if event == HOOK_EVENT_PRE_TOOL_USE:
+        # The notes exit-0 hooks leave for the model (``_pre_tool_hook_note``), apart
+        # from ``injected``: a note never joins the list a BLOCKED: marker is read
+        # from, and is steered only once the call is approved.
+        notes: list[tuple[str, str]] = []
+        turn._pre_tool_hook_notes = notes
     if state._hook_store is None:
         if event == HOOK_EVENT_PRE_TOOL_USE:
             injected.append("BLOCKED:system:hook store not initialized")
@@ -1246,6 +1258,13 @@ async def _fire(
             # ``r.stdout``/``r.stderr`` are already redacted over the full
             # stream by run_script_hook, so slicing here cannot cut a secret.
             if r.exit_code == 0 and r.stdout:
+                if event == HOOK_EVENT_PRE_TOOL_USE:
+                    note = _pre_tool_hook_note(r.stdout)
+                    if not note and _pre_tool_hook_note_cut(r.stdout):
+                        # Cut at the stream cap: say so rather than drop it.
+                        note = _CUT_HOOK_NOTE
+                    if note:
+                        notes.append((r.hook_name, note))
                 injected.append(r.stdout)
                 logger.info("Hook %s stdout: %s", r.hook_name, r.stdout[:200])
                 state.broadcast_ws(
@@ -1896,29 +1915,6 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
             # Same quiet end as the Slack leg above: the outcome line is the reply.
             _xs_reply = turn._terminal_directive_text
         await _deliver_cross_surface_reply(state, session_key, _xs_reply, slot=slot)
-
-
-async def _fallback_turn_project(
-    turn_project: str, session_cwd: Any, session_key: str, backend_override: str | None
-) -> str:
-    """The folder a turn runs in when its start fell back from a hidden scratch folder.
-
-    The chat keeps storing the earlier run's scratch folder, so the turn's own project
-    still names it while the session runs in the default folder. Returns that folder,
-    or ``""`` when the turn's project is the one the session runs in. *session_key*
-    and *backend_override* are the ones the turn's claim started the session with.
-    """
-    if not turn_project or not isinstance(session_cwd, str) or not session_cwd:
-        return ""
-    if session_cwd == turn_project:
-        return ""
-    from kiro_crew.session_allocation_parts.get_or_create import _stored_cwd_is_hidden_scratch
-
-    if await asyncio.to_thread(
-        _stored_cwd_is_hidden_scratch, turn_project, None, session_key, backend_override
-    ):
-        return session_cwd
-    return ""
 
 
 def _surface_startup_notice(state: DashboardState, slot: _ChatSlot, provider: Any) -> None:

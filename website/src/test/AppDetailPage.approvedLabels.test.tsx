@@ -88,8 +88,11 @@ describe('AppDetailPage — approved flag grants', () => {
   it('names a held-back pods grant by its label', async () => {
     const text = await approve({ podsGrant: { approved: false, staged: true } }, () => {
       expect(screen.getByTestId('pods-staged').textContent).toMatch(/^Reading a running pod's API/)
+      expect(screen.getByTestId('pods-staged').textContent).toContain('starting, restarting and deleting a pod for a checkout it names')
     })
-    expect(text).toBe('Approved: Pod reads. The app can use them now.')
+    // Both entries go back: an approval from before the lifecycle entry held only the first.
+    expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ pods: ['pinnedCheckouts', 'detachedLifecycle'] }))
+    expect(text).toBe('Approved: Pod reads, starts, restarts and deletes. The app can use them now.')
   })
 
   it('names a held-back pull requests grant by its label', async () => {
@@ -120,7 +123,7 @@ describe('AppDetailPage — approved flag grants', () => {
       pullRequestsGrant: { approved: false, staged: true },
       hostsGrant: { approved: false, staged: true },
     })
-    for (const label of ['Whole link addresses', 'Whole addresses of opened links', 'Background approvals', 'Bots of its own', 'Unattended tasks', 'Slack posts', 'Pod reads', 'Pull request reads', 'Machine launches']) {
+    for (const label of ['Whole link addresses', 'Whole addresses of opened links', 'Background approvals', 'Bots of its own', 'Unattended tasks', 'Slack posts', 'Pod reads, starts, restarts and deletes', 'Pull request reads', 'Machine launches']) {
       expect(text).toContain(label)
     }
     const words = text.split(/[\s,.:]+/)

@@ -800,6 +800,19 @@ async def api_workflow_definition_run(request: web.Request) -> web.Response:
 
 async def api_workflow_author(request: web.Request) -> web.Response:
     """POST /api/workflows/author — NL intent → validated workflow script."""
+    # The same split by caller class as ``api_workflow_run_intent``: only a
+    # dashboard-user request (``app == ""``) can be judged as the owner, and an
+    # ``X-Internal-Secret`` caller (the ``workflow_author`` MCP tool) arrives with
+    # ``app`` ABSENT. Authoring is a model turn on the owner's account whose prompt
+    # carries the owner's saved workflow sources, so the gate comes before the body.
+    if request.get("internal_auth") is not True and request.get("app") == "":
+        # Body-scope import: ``source_providers`` reaches back into sibling
+        # handler modules, so a module-scope import here would close a cycle.
+        from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+        owner_denied = await require_owner_dashboard_request(request, "workflow.author")
+        if owner_denied is not None:
+            return owner_denied
     svc = _svc(request)
     if svc is None:
         return web.json_response({"error": "workflows not available"}, status=503)

@@ -332,6 +332,7 @@ anywhere, the opener only where it opens or ends a line, so prose naming "the
 `[TOOL NAMES]` block" mid-line is left alone. The genuine block rides the
 session-context tail, so `build_message` scrubs that tail around the block's exact
 text (`_neutralize_context_payload`'s `keep`).
+The structural scrub and the shared untrusted-fence scrub (`_neutralize_fence_markers`) read the text without its C0 and C1 control characters and lone surrogates as well as its format characters, as written too (a pattern can read a control as a boundary: a form feed between words, NEXT LINE as a line break), and with NEXT LINE read as a line feed when the text holds one, every match set counting (`_marker_spans(..., drop_controls=True)`), because every MCP tool answer goes through `build_tool_response`, whose sanitizer deletes them: a marker split by one would come back whole in the answer.
 The structural set also covers KAS's `[LIVE STEERING …]` steer frame, which Crew
 never mints. The automation frames (`[Subagent completion event]`,
 `[work-ledger wake]`, `[auto-nudge cycle N]`, `[Cron notification …]`,
@@ -438,7 +439,7 @@ after the client is ready.
 
 | What happens | Why the next prompt carries the block again |
 |---|---|
-| the turn that carried it did not complete (cancelled, failed, no answer) | no acknowledgment; the delivery voids the attempt, except that a `cancelled` turn on KAS or Claude Code (`keeps_history_on_cancel`) keeps the earlier acknowledgments and, once the model had answered, acknowledges its own, and a turn that failed before any model output keeps the earlier ones on KAS and kiro-cli (`keeps_history_on_unanswered_failure`); every other harness voids them on any failed turn |
+| the turn that carried it did not complete (cancelled, failed, no answer) | no acknowledgment; the delivery voids the attempt, except that a `cancelled` turn on KAS or Claude Code (`keeps_history_on_cancel`) keeps the earlier acknowledgments and, once the model had answered, acknowledges its own, and a turn that failed before any model output keeps the earlier ones on KAS, kiro-cli and Claude Code (`keeps_history_on_unanswered_failure`); every other harness voids them on any failed turn |
 | a start, a reload, a new provider | the provider's `start` invalidates; a new provider has a new delivery |
 | a new engine session, a fresh conversation on a warm process, a replaced client or process | the acknowledgment names another `context_incarnation` |
 | `/clear`, `/compact`, a compaction Kiro Crew starts, a cancel (not on KAS or Claude Code) | invalidated before the send (`prepare_command`, `invalidate`) |

@@ -571,10 +571,12 @@ to npm as `@aws/kiro-crew` by `publish-crew-sdk-ts.yml`. A maintainer releases i
 by pushing a `kiro-crew-ts-v<version>` tag; the run fails unless the tag version
 equals the `version` in `packages/crew-sdk/typescript/package.json`. The `build`
 job, which holds only `contents: read`, runs the offline tests, copies the
-repository's `LICENSE` and `NOTICE` into the package, packs it, and fails unless
+repository's `LICENSE` into the package, packs it, and fails unless
 the tarball holds only `package.json`, `README.md`, `LICENSE`, `NOTICE` and the
-built `dist/src` files, with `LICENSE` and `NOTICE` byte for byte the
-repository's own and no source maps. The `publish` job holds only
+built `dist/src` files, with `LICENSE` byte for byte the repository's own,
+`NOTICE` byte for byte the package's own and no source maps. Each client
+package keeps its own `NOTICE` beside its manifest. It names only what that
+package ships, and `test/test_client_package_notices.py` checks it. The `publish` job holds only
 `id-token: write`, runs in the `npm` environment, never checks out code, and
 publishes that tarball with `--provenance`. npm keeps the README that the
 package page shows only from a publish to `latest`; a publish to another
@@ -695,8 +697,8 @@ so a release bumps them with `pyproject.toml`;
 `publish-client-py.yml` runs on a pushed `kirocrew-client-v<version>` tag, and
 fails unless the tag version equals the `version` in
 `packages/kirocrew-client-py/pyproject.toml`. It copies the repository's
-`LICENSE` and `NOTICE` into the package, builds the sdist and the wheel, fails
-unless both carry those two files unchanged, runs `twine check --strict`, and uploads them with PyPI Trusted
+`LICENSE` into the package, beside the package's own `NOTICE`, builds the sdist
+and the wheel, fails unless both carry those two files unchanged, runs `twine check --strict`, and uploads them with PyPI Trusted
 Publishing from the `pypi` environment. No API token is stored. To retry a
 failed upload, a maintainer uses "Re-run failed jobs" on the original run, which
 reuses the files the `build` job checked. The upload sets `skip-existing`, so a
@@ -725,8 +727,8 @@ crates.io as `kiro-crew` by `publish-crew-sdk-rs.yml`. A maintainer releases it
 by pushing a `kiro-crew-rs-v<version>` tag; the run fails unless the tag version
 equals the `version` in `packages/crew-sdk/rust/Cargo.toml`. The `build` job,
 which holds only `contents: read`, runs the offline tests, copies the
-repository's `LICENSE` and `NOTICE` into the crate, fails unless those two are
-the only uncommitted files and the crate holds only the library sources, the
+repository's `LICENSE` into the crate, beside the crate's own `NOTICE`, fails
+unless that copy is the only uncommitted file and the crate holds only the library sources, the
 spec stamp and the top-level files, packages it (which also builds the packaged
 copy), and records the `.crate`'s SHA-256. The `publish` job runs in the
 `crates-io` environment with `id-token: write`. It packages the same commit

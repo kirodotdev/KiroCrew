@@ -15,8 +15,10 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from kiro_crew import git_coord
+from kiro_crew.chat_names import ClearedName
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.handlers._shared import (
     _run_of_key,
@@ -105,7 +107,7 @@ async def _open_result_slot(state: DashboardState, task_id: str, execution):
     session_key = task_review_session_key(task_id, token)
     await asyncio.to_thread(bind_session_execution, session_key, execution)
     slot = state.get_or_create_slot(
-        f"{TASK_REVIEW_SLOT_PREFIX}{token}",
+        ClearedName(f"{TASK_REVIEW_SLOT_PREFIX}{token}"),
         linked_session_key=session_key,
         memory_mode=execution.memory_mode,
     )
@@ -1037,7 +1039,7 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
         lines.append(f"**Branch**: `{run.branch_name}`\n")
     lines.append("## Original Spec\n")
     spec_text = run.spec_content or run.original_input
-    lines.append(spec_text[:3000] if spec_text else "(no spec)")
+    lines.append(cut_head(spec_text, 3000) if spec_text else "(no spec)")
     lines.append("\n## Step Results\n")
     for s in run.tasks:
         if s.status == TaskStatus.PASSED:
@@ -1050,7 +1052,7 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
             icon = "Skipped:"
         lines.append(f"{icon} **Step {s.index}: {s.title}**")
         if s.error:
-            lines.append(f"  Error: {s.error[:300]}")
+            lines.append(f"  Error: {cut_head(s.error, 300)}")
     if run.error:
         lines.append(f"\n## Task Error\n{run.error}")
     if run.lessons_learned:
@@ -1413,11 +1415,14 @@ async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
         if task_id:
             run = await state.task_runner.update_plan(task_id, steps)
         else:
-            new_id, task_dir = await _claim_plan_dir(state.task_runner._work_dir)
             original_input = str(body.get("original_input", ""))
             from kiro_crew.taskrunner_parts.run_inputs import start_folder
 
+            # Both are read before the directory is claimed: no wait lies between the
+            # claim and the run's registration, so a cancel cannot leave the directory.
             origin_project = await start_folder(origin, "")
+            name = await asyncio.to_thread(state.task_runner._auto_name, original_input)
+            new_id, task_dir = await _claim_plan_dir(state.task_runner._work_dir)
             run = Project(
                 spec_path="",
                 spec_content="",
@@ -1426,7 +1431,7 @@ async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
                 status="planned",
                 task_id=new_id,
                 work_dir=str(task_dir),
-                name=state.task_runner._auto_name(original_input),
+                name=name,
                 execution_context=execution,
                 origin_project=origin_project,
             )
@@ -1569,10 +1574,10 @@ async def _run_refine(
                 )
                 await client.reject_tool(event.request_id)
             elif event.kind == EVENT_COMPLETE:
-                # A refine the backend never finished is not a finished spec: the
-                # error branch below sets status "error", and the partial text is
-                # still broadcast with it, so it reads as cut off.
-                unfinished = unfinished_turn_error(event, state._refine_text)
+                # A refine the backend never finished, or cut at a limit, is not a
+                # finished spec: the error branch below sets status "error", and the
+                # partial text is still broadcast with it, so it reads as cut off.
+                unfinished = unfinished_turn_error(event, state._refine_text, limits_fail=True)
                 if unfinished is not None:
                     raise unfinished
                 break

@@ -141,6 +141,10 @@ class Backend:
     stdout: asyncio.StreamReader
     created_at: float
     last_used_at: float
+    # When a stub last attached; 0 until one does, so a prewarmed backend never
+    # outranks a build a chat reached. The idle sweep keeps only a kept-alive
+    # server's most recently attached build (``evict_idle``).
+    last_attached_at: float = 0.0
     supports_caller_identity: bool = False
     # The backend advertised ``mcp_shared.INFLIGHT_CAPABILITY_KEY``: it sends
     # ``notifications/kirocrew/inflight`` for its parked calls, so the wedge

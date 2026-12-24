@@ -497,7 +497,7 @@ class TestFloorFollowsWindowsProfileFolders:
             listed = security.credential_rule_targets()
             assert set(stores) <= set(listed)
             assert all(is_fully_qualified(path) for path in listed if "kcqa" in path.casefold())
-            assert security.profile_folder_held_as_written() is off
+            assert bool(paths._held_roots()) is off
             assert off is not any("kcqa" in path.casefold() for path in asked)
         finally:
             security._home_targets_cache.clear()
@@ -685,7 +685,7 @@ class TestFloorFollowsWindowsProfileFolders:
         store = str(tmp_path.joinpath(*handed, "data.sqlite3"))
         try:
             # tmp_path and the test home share a drive: only the stand-in holds the root.
-            assert security.profile_folder_held_as_written() is held
+            assert bool(paths._held_roots()) is held
             # The realpath gate reads the folder by its expansion, so it misses the store.
             assert paths.sensitive_path_refusal(os.path.realpath(store)) is None
             with pytest.raises(PermissionError):
@@ -847,7 +847,7 @@ class TestFloorFollowsWindowsProfileFolders:
 
         try:
             if windows and drive:  # the agent tool tier refuses the handed spelling
-                assert security.profile_folder_held_as_written()
+                assert bool(paths._held_roots())
                 assert paths.sensitive_path_refusal(stores[0]) is not None
                 # The stand-in took effect: no row names where the store resolves.
                 assert paths.sensitive_path_refusal(os.path.realpath(stores[0])) is None
@@ -924,7 +924,7 @@ class TestFloorFollowsWindowsProfileFolders:
         monkeypatch.setattr(paths, "_on_drive_of", elsewhere)
         self._home(monkeypatch, tmp_path, LOCALAPPDATA=str(local))
         try:
-            assert security.profile_folder_held_as_written()
+            assert bool(paths._held_roots())
             for folder in (base, local):
                 probe = _probe_local_uri(str(folder))
                 assert probe.sensitive is False and probe.is_dir, folder
@@ -967,7 +967,7 @@ class TestFloorFollowsWindowsProfileFolders:
         monkeypatch.setattr(paths, "_on_drive_of", elsewhere)
         self._home(monkeypatch, tmp_path, LOCALAPPDATA=str(base / "drive" / "Local"))
         try:
-            assert security.profile_folder_held_as_written()
+            assert bool(paths._held_roots())
             assert not paths.is_sensitive_path(str(store))  # no rule names where it resolves
             assert _probe_local_uri(str(base)).sensitive is False
             walked = FolderWatcher(None, None)._walk(str(base), [], set())  # type: ignore[arg-type]
@@ -1019,7 +1019,7 @@ class TestFloorFollowsWindowsProfileFolders:
         agents_dir.mkdir()
         try:
             # The written spelling is judged a second time on this host.
-            assert security.profile_folder_held_as_written()
+            assert bool(paths._held_roots())
             assert os.path.normcase(os.path.realpath(readme)) != os.path.normcase(readme)
             assert hooks.validate_file_path(readme) is not None
             assert hooks.safe_read_file(readme) == "readme"
@@ -1391,3 +1391,16 @@ class TestUsageTuplesAnchorTheRealHome:
                 "anchor property regressed (stub the reader, never the anchor)"
             )
             assert db.name == ids.AUTH_SQLITE_DB
+
+
+def test_profile_folder_helpers_stay_private_to_paths() -> None:
+    """Only ``paths`` calls the profile-folder refusal, and the held-root predicate is gone:
+    neither name is a facade export a caller could come to rely on."""
+    from kiro_crew import security
+    from kiro_crew.security import _exports, paths
+
+    for name in ("profile_folder_held_as_written", "profile_folder_refusal"):
+        assert name not in _exports.EXPORTED_NAMES
+        assert not hasattr(security, name), name
+    assert not hasattr(paths, "profile_folder_held_as_written")
+    assert callable(paths.profile_folder_refusal)

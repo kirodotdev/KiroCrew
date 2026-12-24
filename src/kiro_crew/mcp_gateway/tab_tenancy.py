@@ -117,6 +117,7 @@ def find_tabs_tool(tools: Any) -> Optional[tuple[str, str]]:
 _CHROME_DEVTOOLS_RE = re.compile(
     r"(?:.*/)?chrome-devtools-mcp(?:@[^/]*|\.(?:js|cmd|exe|ps1))?", re.IGNORECASE
 )
+_NPM_RE = re.compile(r"(?:.*/)?npm(?:\.cmd|\.exe)?", re.IGNORECASE)
 #: Its options that connect to a browser already running, dashes and case removed.
 _BROWSER_ENDPOINT_OPTIONS = frozenset({"browserurl", "u", "wsendpoint", "w", "autoconnect"})
 
@@ -127,13 +128,25 @@ def saved_profile_launch(argv: Sequence[str]) -> bool:
     That is its default. Chrome refuses a second copy on the same folder, so with
     a copy per chat only the first chat would get a browser. ``--isolated`` gives
     each copy its own folder, unless ``--userDataDir`` names one.
+
+    Only the words after the last one that names the server are its options; the
+    ones before it belong to the launcher (npm's ``-w`` is a workspace).
     """
-    if not any(_CHROME_DEVTOOLS_RE.fullmatch(part.replace("\\", "/")) for part in argv):
+    # A shell wrapper holds the whole launch in one part, so read it word by word.
+    words = [word.strip("'\"").replace("\\", "/") for word in " ".join(argv).split()]
+    named = [i for i, word in enumerate(words) if _CHROME_DEVTOOLS_RE.fullmatch(word)]
+    if not named:
         return False
+    launcher, args = words[: named[-1]], words[named[-1] + 1 :]
+    # npm keeps every option that stands before its ``--``.
+    if "--" in args:
+        args = args[args.index("--") + 1 :]
+    elif "--" not in launcher and any(_NPM_RE.fullmatch(word) for word in launcher):
+        args = []
     options = {
-        part.partition("=")[0].replace("-", "").lower()
-        for part in argv
-        if part.startswith("-") and not part.lower().endswith("=false")
+        arg.partition("=")[0].replace("-", "").lower()
+        for arg, value in zip(args, [*args[1:], ""])
+        if arg.startswith("-") and "false" not in (value.lower(), arg.lower().partition("=")[2])
     }
     if options & _BROWSER_ENDPOINT_OPTIONS:
         return False

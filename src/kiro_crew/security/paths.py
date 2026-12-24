@@ -623,7 +623,7 @@ def as_written_refusal(
     matched lexically, its anchors resolved as :func:`canonical_path_refusal` resolves them)
     or marked it (:func:`caller_canonicalised`: matched lexically). *handed* is the absolute
     spelling a reader was given before it resolved *path_str* itself: while a profile-folder
-    root is held in its written spelling alone (:func:`profile_folder_held_as_written`) it is
+    root is held in its written spelling alone (:func:`_held_roots`) it is
     matched as written against those rows, since where such a root resolves is never looked
     up and so no realpath names it. *contains* also refuses a directory that holds such a
     target (:func:`path_contains_sensitive`). For *handed* only a store under a held root
@@ -653,18 +653,13 @@ def as_written_refusal(
     )
 
 
-def profile_folder_held_as_written() -> bool:
-    """Whether a root only profile-folder rows name is off the logical home's drive.
+def _held_roots() -> tuple[str, ...]:
+    """The roots only profile-folder rows name that are off the logical home's drive.
 
     :func:`paths_targets._resolve_root_anchors` never resolves such a root, so its rows are held
     in their written spelling alone, fully qualified (``paths_resolver._qualified_env_root``).
     Lexical: it reads the environment and asks no volume anything.
     """
-    return bool(_held_roots())
-
-
-def _held_roots() -> tuple[str, ...]:
-    """The qualified roots :func:`profile_folder_held_as_written` holds (lexical)."""
     home = str(Path.home())
     roots = (_qualified_env_root(e) for e in _PROFILE_FOLDER_ONLY_ENVS)
     return tuple(r for r in roots if r is not None and _held_off_drive(r, home))
@@ -1004,7 +999,7 @@ def credential_rule_targets() -> tuple[str, ...]:
     """:func:`sandbox_credential_targets`, then :func:`_profile_folder_written_targets`, from ONE
     root lookup: the paths Claude's credential rules and a Side Chat's denied paths name.
     Blocking (resolves the roots); call it off the loop."""
-    roots = _resolve_root_anchors(str(Path.home()))
+    roots = _resolve_root_anchors(str(Path.home()), profiles=False)  # these rows take none
     masked = _anchored_home_targets((), _SENSITIVE_HOME_DIRS, roots=roots)
     return (*masked, *_profile_folder_written_targets(roots))
 
@@ -1047,8 +1042,8 @@ def _anchored_home_targets(
     # interpreter, since no bounded-call deadline is armed (``_outside_bounded_call``),
     # so it neither holds a resolver child nor queues ahead of the loop; the spawn
     # side bounds that wait (``_run_preflight_bounded``, 60 s) and refuses the
-    # adapter on expiry rather than starting it unmasked.
-    resolved = roots or _resolve_root_anchors(str(Path.home()))
+    # adapter on expiry rather than starting it unmasked. The mask takes no WSL profile.
+    resolved = roots or _resolve_root_anchors(str(Path.home()), profiles=False)
     # BOTH home spellings, reusing the two anchors the read gate already keys on.
     # On a host whose home is itself a symlink (``/home/u`` -> ``/local/home/u``) the
     # resolved and logical spellings differ, and the read gate can absorb that because
@@ -1430,18 +1425,33 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ANY_PROFILE,
         _MOUNTINFO,
         _WSL_LISTING_LOCK,
+        _WSL_LISTING_LOST_SECS,
+        _WSL_LISTING_TTL_SECS,
+        _WSL_LOST_LISTINGS_MAX,
         _WSL_WINDOWS_USERS,
         _anchored_under,
         _Anchors,
         _Answer,
         _answered,
+        _answers,
+        _fixed_job,
+        _fixed_listed,
+        _fixed_ran,
+        _fixed_waited,
         _folded,
+        _listed,
         _Profiles,
         _profiles_under,
+        _recorded,
         _started,
+        _table_read,
         _wsl_drive_targets,
         _wsl_fences,
+        _wsl_fixed,
+        _wsl_listed,
         _wsl_listing,
+        _wsl_lost,
+        _wsl_seq,
         _wsl_users_folders,
         _wsl_windows_profiles,
     )

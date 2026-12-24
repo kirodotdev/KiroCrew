@@ -38,6 +38,7 @@ describe('a gateway-written note', () => {
   it.each([
     'chat_stopped_signed_out', 'chat_stopped_error', 'chat_stopped_connection_dropped', 'chat_stopped_agent_restarting',
     'chat_stopped_unrecovered', 'chat_stopped_busy', 'chat_stopped_refused', 'chat_stopped_stalled',
+    'chat_stopped_step_limit',
   ] as const)('renders the %s copy in the dashboard language', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: '⚠️ A chat stopped', body: 'English body', i18n: { id } })} />)

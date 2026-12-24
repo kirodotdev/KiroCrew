@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.apps import auto_update
+from kiro_crew.apps import auto_update, update_consent
 from kiro_crew.apps.manager import (
     APP_MANIFEST_FILENAME,
     get_app_manifest,
@@ -190,6 +190,121 @@ class TestWidenedPermissions:
         assert not permission_widening_refused()
 
 
+# The ``desktop`` block sits beside ``permissions`` and widens the same way
+
+_PET = {"id": "pet", "entry": "pet.mjs", "kind": "overlay"}
+_PANEL = {"id": "panel", "entry": "panel.mjs", "kind": "panel", "width": 420, "height": 600}
+_GRAB = {"id": "grab", "accelerator": "CommandOrControl+Shift+M", "window": "pet"}
+
+
+def _desktop(windows: list[dict] | None = None, shortcuts: list[dict] | None = None) -> Any:
+    from kiro_crew.apps.desktop_manifest import DesktopConfig
+
+    if windows is None:
+        return DesktopConfig()
+    config = DesktopConfig.from_value({"windows": windows, "shortcuts": shortcuts or []})
+    assert config.validate() == []
+    return config
+
+
+class TestWidenedDesktop:
+    def test_an_identical_block_widens_nothing(self):
+        assert (
+            update_consent.widened_desktop(_desktop([_PET], [_GRAB]), _desktop([_PET], [_GRAB]))
+            == []
+        )
+        assert update_consent.widened_desktop(_desktop(), _desktop()) == []
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            pytest.param(_desktop(), _desktop([_PET]), id="a first window"),
+            pytest.param(_desktop([_PET]), _desktop([_PET, _PANEL]), id="one more window"),
+            pytest.param(
+                _desktop([_PET]),
+                _desktop([{**_PET, "kind": "background"}]),
+                id="another kind under the same id",
+            ),
+            pytest.param(
+                _desktop([_PET]),
+                _desktop([{**_PET, "openOnEnable": True}]),
+                id="opened on enable",
+            ),
+            pytest.param(
+                _desktop([_PET]),
+                _desktop([{**_PET, "displays": "all"}]),
+                id="spanning every display",
+            ),
+            pytest.param(_desktop([_PET]), _desktop([_PET], [_GRAB]), id="a first shortcut"),
+            pytest.param(
+                _desktop([_PET], [_GRAB]),
+                _desktop([_PET], [{**_GRAB, "accelerator": "Control+Alt+K"}]),
+                id="another chord",
+            ),
+            pytest.param(
+                _desktop([_PET], [_GRAB]),
+                _desktop([_PET], [{**_GRAB, "platformAccelerators": {"macos": "Command+Alt+K"}}]),
+                id="another chord on one platform",
+            ),
+            pytest.param(
+                _desktop([_PET], [_GRAB]),
+                _desktop([_PET], [{**_GRAB, "accelerator": "Command+Shift+M"}]),
+                id="a spelling that presses other keys off macOS",
+            ),
+            pytest.param(None, _desktop([_PET]), id="no readable installed manifest"),
+        ],
+    )
+    def test_asking_the_shell_for_more_is_a_widening(self, old, new):
+        assert update_consent.widened_desktop(old, new) == ["desktop"]
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            pytest.param(_desktop([_PET, _PANEL], [_GRAB]), _desktop([_PET]), id="dropped"),
+            pytest.param(
+                _desktop([{**_PET, "openOnEnable": True, "displays": "all"}]),
+                _desktop([_PET]),
+                id="narrowed",
+            ),
+            pytest.param(
+                _desktop([_PANEL]),
+                _desktop(
+                    [
+                        {
+                            **_PANEL,
+                            "entry": "ui/next.mjs",
+                            "width": 640,
+                            "height": 480,
+                            "position": "center",
+                            "transparent": True,
+                            "gutter": 8,
+                        }
+                    ]
+                ),
+                id="a restyled panel",
+            ),
+            pytest.param(
+                _desktop([_PET], [_GRAB]),
+                _desktop([_PET], [{**_GRAB, "accelerator": "shift+cmdorctrl+m"}]),
+                id="the same chord spelled another way",
+            ),
+            pytest.param(
+                _desktop([_PET], [_GRAB]),
+                _desktop([_PET], [{**_GRAB, "platformAccelerators": {"macos": "Command+Shift+M"}}]),
+                id="a macOS spelling that presses the same keys there",
+            ),
+            pytest.param(
+                _desktop([_PET, _PANEL], [_GRAB]),
+                _desktop([_PET, _PANEL], [{**_GRAB, "window": "panel"}]),
+                id="a shortcut moved to another approved window",
+            ),
+            pytest.param(None, _desktop(), id="no block and no readable installed manifest"),
+        ],
+    )
+    def test_asking_for_the_same_or_less_widens_nothing(self, old, new):
+        assert update_consent.widened_desktop(old, new) == []
+
+
 @pytest.fixture()
 def app_home(tmp_path, monkeypatch):
     home = tmp_path / "kirocrew-home"
@@ -209,7 +324,7 @@ def app_home(tmp_path, monkeypatch):
     return home
 
 
-def _source(tmp_path: Path, folder: str, version: str, permissions: dict) -> Path:
+def _source(tmp_path: Path, folder: str, version: str, permissions: dict, **extra: Any) -> Path:
     src = tmp_path / "source" / folder
     src.mkdir(parents=True)
     manifest = {
@@ -219,6 +334,7 @@ def _source(tmp_path: Path, folder: str, version: str, permissions: dict) -> Pat
         "description": "An app that updates",
         "author": "tester",
         "permissions": permissions,
+        **extra,
     }
     (src / APP_MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
     return src
@@ -265,6 +381,44 @@ class TestUpdateAppRefusal:
         assert not result.ok
         assert result.error_code == NEEDS_CONSENT_CODE
         assert "could not be read" in result.error
+
+    def test_a_new_desktop_block_is_refused_in_scope_and_leaves_the_app(self, tmp_path, app_home):
+        # The block is not a ``permissions`` field: a version whose only change is an
+        # overlay on every display, a background page and a global shortcut would
+        # pass a comparison of ``permissions`` alone.
+        assert install_app(_source(tmp_path, "v1", "1.0.0", {})).ok
+        desktop = {
+            "windows": [
+                {**_PET, "displays": "all", "openOnEnable": True},
+                {"id": "bg", "entry": "bg.mjs", "kind": "background", "openOnEnable": True},
+            ],
+            "shortcuts": [_GRAB],
+        }
+        with refusing_permission_widening():
+            result = update_app(_source(tmp_path, "v2", "1.1.0", {}, desktop=desktop))
+        assert not result.ok
+        assert result.error_code == NEEDS_CONSENT_CODE
+        assert result.error.endswith(": desktop")
+        installed = get_app_manifest("auto-app")
+        assert installed is not None and installed.version == "1.0.0"
+        assert installed.desktop.windows == []
+
+    def test_a_desktop_block_that_asks_for_no_more_applies_in_scope(self, tmp_path, app_home):
+        desktop = {"windows": [_PANEL], "shortcuts": [{**_GRAB, "window": "panel"}]}
+        assert install_app(_source(tmp_path, "v1", "1.0.0", {}, desktop=desktop)).ok
+        resized = {**desktop, "windows": [{**_PANEL, "width": 640, "position": "center"}]}
+        with refusing_permission_widening():
+            assert update_app(_source(tmp_path, "v2", "1.1.0", {}, desktop=resized)).ok
+        installed = get_app_manifest("auto-app")
+        assert installed is not None and installed.version == "1.1.0"
+        assert installed.desktop.windows[0].width == 640
+
+    def test_the_desktop_update_out_of_scope_is_the_button_and_applies(self, tmp_path, app_home):
+        assert install_app(_source(tmp_path, "v1", "1.0.0", {})).ok
+        desktop = {"windows": [_PET], "shortcuts": [_GRAB]}
+        assert update_app(_source(tmp_path, "v2", "1.1.0", {}, desktop=desktop)).ok
+        installed = get_app_manifest("auto-app")
+        assert installed is not None and installed.version == "1.1.0"
 
 
 # Candidates and the idle check

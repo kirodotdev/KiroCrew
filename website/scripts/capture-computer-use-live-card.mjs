@@ -34,7 +34,7 @@ const SCENES = [
   ['expanded', 'live', 'dark'], ['staged', 'live', 'dark'], ['sticky', 'live', 'dark'],
   ['compare', 'live', 'dark'], ['compare', 'live', 'light'],
 ]
-const BUSY_LINE = "Starts when another chat's live view ends."
+const BUSY_LINE = 'Live view starts when another one ends.'
 /** What the empty picture says before the first one, and the info tip beside it. */
 const EMPTY_LINE = 'No picture yet.'
 const EMPTY_TIP = 'Windows with a password field are never shown.'
@@ -66,8 +66,8 @@ const LINK = {
   'first-denied': ['Allow screenshots in Settings', `${ROW}key%3Adesktop-agent-screenshots`],
   'app-screenshots-denied': ['Allow screenshots in Settings', `${ROW}key%3Adesktop-agent-screenshots`],
 }
-/** The line over a frame whose stream waits for another chat's held window. */
-const ANOTHER_LINE = "Paused: waiting for another chat's window"
+/** The line over a frame whose stream waits for another held window. */
+const ANOTHER_LINE = 'Live view paused: another window is busy. Resumes by itself.'
 
 const b = await chromium.launch({ executablePath: chromiumExecutable() })
 try {

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import pinned_fs
+from kiro_crew.acp import claude_queued_steer as _claude_queued_steer
 from kiro_crew.acp import client_claude_mode as _client_claude_mode
 from kiro_crew.acp import client_claude_mode_seams as _client_claude_mode_seams
 from kiro_crew.acp import client_claude_seed as _client_claude_seed
@@ -82,10 +83,14 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # before its launch (_prepare_claude_side_read_denies). Empty until then,
         # and a side session whose envelope would carry none is not started.
         self._claude_side_read_denies: tuple[str, ...] = ()
+        # True when either file-ask build failed for the next session envelope.
+        self._claude_file_asks_incomplete = False
         # Credential-path ask rules (_prepare_claude_credential_asks); empty if unbuilt.
         self._claude_credential_asks: tuple[str, ...] = ()
         # Write-protected ask rules (_prepare_claude_write_asks); empty if unbuilt.
         self._claude_write_asks: tuple[str, ...] = ()
+        # Those of either set that spell the home folder a second way (_respelled_home_asks).
+        self._claude_respelled_asks: frozenset[str] = frozenset()
         # A Bot worker session's held-limit asks, read off the loop before each
         # envelope (_prepare_claude_held_asks).
         self._claude_held_asks: tuple[str, ...] = ()
@@ -124,6 +129,15 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # True when that file is another open Crew session's seed and the folder's
         # settings hold decides ``settings.json`` (_exclude_foreign_local_settings).
         self._claude_project_tier_by_hold = False
+        # True when the last exclusion left out another Crew session's seed and this
+        # client requested ``auto``. The envelope takes it for the session it starts
+        # (_claude_session_meta), which keeps ``auto`` on that answer until it is
+        # replaced: no re-seed in between changes it.
+        self._claude_exclusion_keeps_auto_pending = False
+        self._claude_exclusion_keeps_auto = False
+        # True for a session that would have kept it but whose envelope left some of its
+        # own file asks out: it stays held to ``default``, whatever a re-seed finds.
+        self._claude_exclusion_asks_left_out = False
         self._claude_inline_settings: dict[str, Any] | None = None
         # The project file's own ask rules among them, which the envelope never drops
         # to fit the command line (client_claude_session._inline_settings_for_delivery).
@@ -168,6 +182,11 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # The chat notice when the exclusion runs a requested ``auto`` in
         # ``default`` (_exclude_foreign_local_settings); "" otherwise.
         self.claude_mode_pinned_notice = ""
+        # The user's config directory the process reads, recorded by the launch; None
+        # until then, when the gateway's own is read.
+        self._claude_config_dir: Path | None = None
+        # Set at a start's first model refusal (_retry_after_model_substitution).
+        self._listed_models: _client_claude_session_reissue.ListedModels | None = None
         # Why this session's MCP array is withheld and what the person can do,
         # set where the seed declines (``settings_withheld_reason``); None otherwise.
         self._claude_tools_withheld_reason: tuple[str, str] | None = None
@@ -414,6 +433,16 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         return held if isinstance(held, bool) else None
 
     @property
+    def steer_reaches_next_step(self) -> bool:
+        """Whether a steer this session accepts reaches the model at its next step.
+
+        True when the steer goes out as a queued ``session/prompt``
+        (``acp.claude_queued_steer``): Claude Code reads it beside the next tool
+        result without cancelling the running tool, so a caller must not cancel
+        the turn to deliver it sooner (the Bot chat's steer grace)."""
+        return _claude_queued_steer.ready(self)
+
+    @property
     def _permission_surface_governed(self) -> bool:
         """Whether Crew controls this session's native permission surface.
 
@@ -548,6 +577,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _harness_session_meta = _client_claude_session._harness_session_meta
     _retry_after_model_substitution = _client_claude_session_reissue._retry_after_model_substitution
     _reissue_naming_model = _client_claude_session_reissue._reissue_naming_model
+    _next_listed_model = _client_claude_session_reissue._next_listed_model
+    listed_model_notice = _client_claude_session_reissue.listed_model_notice
     _local_settings_exclusion = _client_claude_session._local_settings_exclusion
     _note_worker_builtin_tools = _client_claude_session._note_worker_builtin_tools
     _ensure_served_default = _client_claude_session_reissue._ensure_served_default

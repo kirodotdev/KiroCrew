@@ -48,6 +48,7 @@ from kiro_crew.acp.mcp_session_report import (
     sanitize_sink_text,
     servers_exposing_no_tools,
 )
+from kiro_crew.acp.no_model_provider import AcpModelListRefused
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
 from kiro_crew.acp.runtime_session_create import _add_start_phase
 from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -327,6 +328,9 @@ async def _start_kiro_runtime(self: AcpProvider) -> None:
             kiro_signin_hold.note_signed_in(backend)
     except AcpAuthRequired:
         outcome = "auth_required"
+        raise
+    except AcpModelListRefused as exc:
+        outcome = exc.startup_outcome
         raise
     except asyncio.CancelledError as exc:
         # Stop, a closed chat or a reset is "cancelled", a caller's expired

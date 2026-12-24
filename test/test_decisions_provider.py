@@ -35,6 +35,7 @@ from kiro_crew.config.sections import (
 from kiro_crew.decisions import gate as gate_mod
 from kiro_crew.decisions import local_models
 from kiro_crew.decisions import provider as provider_mod
+from kiro_crew.decisions.consent import STATE_KEY_MEMORY_TEXT, STATE_KEY_NUDGE_EVIDENCE
 from kiro_crew.decisions.types import Answer, Choice, Noul
 
 REPO_SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
@@ -307,9 +308,10 @@ class TestResolutionMatchesLegacy:
         monkeypatch.setattr(impl_systemone, "SystemOneProvider", _record("endpoint"))
         monkeypatch.setattr(impl_llm, "LlmProvider", _record("llm"))
         monkeypatch.setattr(gate_mod, "_capability_denied", lambda *_a, **_k: False)
-        scopes = {"tool_args": True, "compaction": True, "memory_text": True}
-        scopes["nudge_evidence"] = True
+        scopes = {"tool_args": True, "compaction": True, STATE_KEY_MEMORY_TEXT: True}
+        scopes[STATE_KEY_NUDGE_EVIDENCE] = True
         scopes["desktop_text"] = True
+        scopes["moved_scopes_endpoint"] = DECISION_PROVIDER_ENDPOINT_DEFAULT
         keystone(
             {"enabled": True, "endpoint": DECISION_PROVIDER_ENDPOINT_DEFAULT, **scopes}
             if consented
@@ -396,7 +398,8 @@ class TestPolicyDenial:
             {
                 "enabled": True,
                 "endpoint": DECISION_PROVIDER_ENDPOINT_DEFAULT,
-                "nudge_evidence": True,
+                STATE_KEY_NUDGE_EVIDENCE: True,
+                "moved_scopes_endpoint": DECISION_PROVIDER_ENDPOINT_DEFAULT,
             }
         )
         cfg = _config(judge_provider=lane)

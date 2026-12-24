@@ -30,6 +30,7 @@ import { Reply, StepList } from './DesktopAgentStepList'
 import { stepLabel } from './desktopAgentSteps'
 import { useIslandDocument, useIslandFit, type IslandSize } from './useIslandWindow'
 import { islandEnding, useIslandView } from './useIslandView'
+import { useDesktopAgentOpen } from './useDesktopAgentOpen'
 import { useOrbReveal } from './useOrbReveal'
 import { useFocusCarry } from './useFocusCarry'
 
@@ -95,6 +96,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   useIslandDocument()
   // After the panel's own effect, so the app has this state's report first.
   useEffect(() => { onLive?.(live) }, [onLive, live])
+  useDesktopAgentOpen()
 
   const report = useMemo(() => {
     const set = bridge?.setPanelSize

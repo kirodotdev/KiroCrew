@@ -601,6 +601,12 @@ class _SendMessageOutcome:
     sent_channel: bool = False
     channel_code: str = ""
     channel_detail: str = ""
+    # The origin session took the text into its running turn (``steer``).
+    steered: bool = False
+    # The attested cron key of a steering send, which its audit row names.
+    steer_caller: str = ""
+    # A steer dropped because its chat's audience changed while it was sent.
+    steer_dropped: bool = False
 
 
 async def _read_send_message(
@@ -652,6 +658,52 @@ async def _read_send_message(
         )
     if (refused := _reserved_action_refusal(blocks)) is not None:
         return refused
+    # ``steer`` asks the running turn of the cron's own chat to take the text now.
+    # That chat is its only target, so the flag is refused anywhere else rather
+    # than dropped where the caller cannot see it.
+    if "steer" in body:
+        if not isinstance(body["steer"], bool):
+            return web.json_response(
+                {"error": "steer must be a boolean", "code": "invalid_steer"}, status=400
+            )
+        caller_session = body.get("caller_session")
+        if body["steer"] and (
+            body.get("session") != "origin"
+            or not isinstance(caller_session, str)
+            or not CRON_SESSION_RE.fullmatch(caller_session)
+        ):
+            # Only a cron caller has an origin chat (``_resolve_session_target``).
+            return web.json_response(
+                {
+                    "error": 'steer requires a cron send with session="origin"',
+                    "code": "steer_needs_origin",
+                },
+                status=400,
+            )
+        # The origin is resolved from the body's ``caller_session``, so a steer, which
+        # reaches into a running turn, also needs the request to be attested as that
+        # same job (``ctx.notify`` sends both): one job cannot steer another's chat.
+        attested = (
+            await asyncio.to_thread(attributable_session_key, request) if body["steer"] else ""
+        )
+        if body["steer"] and attested != caller_session:
+            # Audited under the attested caller, never the job the body names.
+            _sel().log_tool_invocation(
+                session_key=attested or "api",
+                source="api",
+                tool_name="send_message",
+                outcome="denied",
+                downstream_service="session",
+                resources="session=origin steer=1",
+                error="steer_unattested",
+            )
+            return web.json_response(
+                {
+                    "error": "steer requires the request to be attested as the sending cron",
+                    "code": "steer_unattested",
+                },
+                status=403,
+            )
     # A local grant's session reaches the owner's notification and nothing else, so
     # a send naming any other destination is refused here, before any leg below can
     # deliver it. A cron-shaped ``caller_session`` names one too: it routes a bare
@@ -1400,10 +1452,17 @@ def _audit_send_message(
     Runs in the route's ``finally``; a row that cannot be written is logged, never raised.
     """
     try:
-        thread_hint = " threaded=1" if thread_ts else ""
-        if reply_broadcast:
+        # Slack-only hints describe a post; a steered send made none.
+        _no_post = outcome.steered or outcome.steer_dropped
+        thread_hint = " threaded=1" if thread_ts and not _no_post else ""
+        if reply_broadcast and not _no_post:
             thread_hint += " broadcast=1"
-        if target_channel or target_user:
+        if outcome.steer_dropped:
+            base_res = "session=origin steer_dropped=audience_changed"
+        elif outcome.steered:
+            # Before the fallback destinations: a steered send used none of them.
+            base_res = "session=origin steered=1"
+        elif target_channel or target_user:
             base_res = f"target_channel={target_channel} target_user={target_user}"
         elif sent_session:
             base_res = "session=origin"
@@ -1411,7 +1470,8 @@ def _audit_send_message(
             base_res = f"channel_type={channel_target or channel_type}"
         else:
             base_res = "fallback=owner_dm"
-        if sent_session:
+        if sent_session or outcome.steer_dropped:
+            # A dropped steer was refused by the session it was sent to.
             downstream_service = "session"
         elif outcome.sent_channel:
             # The channel type itself, so a reader of the audit learns WHICH
@@ -1430,17 +1490,25 @@ def _audit_send_message(
         # session injection is not one, which is the same condition that guard
         # uses, so this row and the HTTP status cannot disagree.
         failed = (
-            (outcome.slack_attempted and not outcome.sent_slack)
+            outcome.steer_dropped
+            or (outcome.slack_attempted and not outcome.sent_slack)
             or bool(outcome.channel_code)
             or bool(channel_type and not outcome.sent_channel and not sent_session)
         )
         _sel().log_tool_invocation(
-            session_key="dashboard",
+            # A steer names the cron the request was attested as (``steer_caller``).
+            session_key=(
+                (outcome.steer_caller or "dashboard")
+                if outcome.steered or outcome.steer_dropped
+                else "dashboard"
+            ),
             tool_name="send_message",
             outcome="error" if failed else "completed",
             downstream_service=downstream_service,
             resources=base_res + thread_hint,
-            error=outcome.channel_code,
+            error=(
+                "steer_dropped_audience_changed" if outcome.steer_dropped else outcome.channel_code
+            ),
         )
     except Exception:
         logger.warning("SEL logging failed for send_message", exc_info=True)
@@ -1456,6 +1524,18 @@ def _send_message_response(
     """The answer to a send whose legs have run: a failure, or where it was delivered."""
     from kiro_crew.security import redact
 
+    if outcome.steer_dropped:
+        return web.json_response(
+            {
+                "ok": False,
+                "error": (
+                    "the origin chat's audience changed while the steer was sent, so "
+                    "it was delivered nowhere"
+                ),
+                "code": "steer_dropped_audience_changed",
+            },
+            status=409,
+        )
     if outcome.channel_code:
         safe_detail = redact(outcome.channel_detail)
         # The app-messaging refusal sets a code on the channel_type and Slack legs
@@ -1542,4 +1622,6 @@ def _send_message_response(
     }
     if outcome.slack_ts:
         resp_body["ts"] = outcome.slack_ts
+    if outcome.steered:
+        resp_body["steered"] = True
     return web.json_response(resp_body)

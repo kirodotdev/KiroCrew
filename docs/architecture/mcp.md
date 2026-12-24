@@ -343,10 +343,12 @@ running interpreter's bin) and is not portable to another machine.
 
 **Which Node a bare `npx` reaches.** `env.augmented_path` lists every
 per-version manager dir (nvm, mise, asdf, fnm), newest first, and does not
-check that any of them loads. On Amazon Linux 2 the official Node 18+ builds
-need a newer glibc than the host has, so nvm's newest `node` fails, and an
-`npx` server, whose `#!/usr/bin/env node` resolves against the same PATH,
-never starts. Two dirs name a Node chosen for the host instead
+check that any of them loads. fnm's is looked for under `XDG_DATA_HOME` when that
+is one absolute dir, then under `~/.local/share` and fnm's other defaults. On
+Amazon Linux 2 the official Node 18+ builds need a newer glibc than the host
+has, so nvm's newest `node` fails, and an `npx` server, whose
+`#!/usr/bin/env node` resolves against the same PATH, never starts.
+Two dirs name a Node chosen for the host instead
 (`env_node_pins`). The operator's `KIROCREW_NODE_BIN_DIR` comes right after
 this install's own `kirocrew` dir, ahead of every guess and of the inherited
 PATH, even one that already lists it behind nvm's bin. The glibc-2.17 tree
@@ -2702,8 +2704,22 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
   frees nothing. The pool can therefore hold more entries than `max_backends`
   while older builds still serve open chats; `HostBudget` still charges every
   spawn. An older build is reclaimed only as any idle backend is (the idle sweep,
-  or the credential drain), so a kept-alive server keeps its idle older build
-  until gatewayd restarts.
+  or the credential drain). For a kept-alive server, `evict_idle` exempts only
+  the entry a stub attached to most recently (`Backend.last_attached_at`, 0
+  until a stub attaches, so a prewarmed entry never outranks one a chat
+  reached) among the entries sharing its build-free key, so after an upgrade
+  the older build idles out and frees its `HostBudget` charge once it is
+  reaped. The idle sweep and the LRU skip a pinned (prewarmed) entry, so prewarm
+  counts a server's builds as one hot key (`HotKeyStore.top_register_payloads`:
+  their hits add up and the payload is the build seen last; a resource holder's
+  Register, which replays the one its session's stub was accepted with, is not
+  recorded or loaded). After an upgrade,
+  the next prewarm pass (startup, a top-up every 120 s, a credential re-warm)
+  pins the new build and unpins the older one, which then idles out like any
+  idle backend. The pool keeps no record of which build is current:
+  when a stub attaches to an older build while the newer one has none (a
+  transparent respawn, a resource holder's replayed Register, an app callback),
+  the newer idle build is the one that idles out, and the next chat cold-starts it.
 
 Acquisition order inside `_acquire_backend`'s spawn closure -- after the per-key
 `_spawn_locks` dedup and after `CircuitBreaker.allow`, so a permit is never held
@@ -3383,7 +3399,7 @@ Containment for app agents has three layers:
 |-------|-----------|----------------|
 | Agent config | `managedToolPolicy` renders as `disabledTools`; a `neutralize` entry re-declares a server with every tool disabled and does not add it to `tools`; `neutralizeAmbient` adds one for every global `mcp.json` server the entry does not grant and the agent does not declare | Written at registration, no network |
 | kiro-cli | Reads `disabledTools` and filters before the model sees the list | In-process, no network |
-| MCP server | `GET /api/session-tool-policy` returns the calling session's `managedToolPolicy.exclude`, plus each `excludedTools` entry that starts with `@`, `*` or `?` (an entry starting so is matched against `@<server>/<tool>` with `*` and `?`, as KAS matches it; any other is a bare tool name), and the server filters `tools/list` and `tools/call`. A spec that sets `managedToolPolicy.honourToolRefs: true` also gets an `include` entry for each Kiro Crew managed server it grants only through `@<server>/<tool>` refs (`include: {"kirocrew-dashboard": [...]}`): that server lists only those tools and refuses any other call (`rejected_not_included`). Each server named in `managedToolPolicy.excludeServers` is answered as an empty include entry (`include: {"<server>": []}`), overriding any per-tool entry: that server lists nothing and refuses every call; a present `excludeServers` that is not a list of server names makes the policy unreadable. A malformed `include` is `unresolved` like a malformed `exclude`. When that read fails the policy is `unresolved`: `tools/call` refuses with an audited error, `tools/list` still lists everything. A server that names itself in the read's `listing` parameter is answered its `initialize` result and filtered tool list beside the policy, or the reason it must build them itself ("The gateway builds, the server relays") | Gateway round-trip |
+| MCP server | `GET /api/session-tool-policy` returns the calling session's `managedToolPolicy.exclude`, plus each `excludedTools` entry that starts with `@`, `*` or `?` (an entry starting so is matched against `@<server>/<tool>` with `*` and `?`, as KAS matches it; any other is a bare tool name), and the server filters `tools/list` and `tools/call`. A spec that sets `managedToolPolicy.honourToolRefs: true` also gets an `include` entry for each Kiro Crew managed server it grants only through `@<server>/<tool>` refs (`include: {"kirocrew-dashboard": [...]}`): that server lists only those tools and refuses any other call (`rejected_not_included`). Each server named in `managedToolPolicy.excludeServers` is answered as an empty include entry (`include: {"<server>": []}`), overriding any per-tool entry: that server lists nothing and refuses every call; a present `excludeServers` that is not a list of server names makes the policy unreadable. A malformed `include` is `unresolved` like a malformed `exclude`. A desktop agent chat is also answered `desktop_tools: true` (`dashboard/desktop_agent_sessions.py` `with_desktop_tools`, `ToolPolicy.desktop_tools`; any other value gives nothing): `within_policy` adds the `desktop_sessions` tools to `kirocrew-core`'s list from its own catalog, narrowed as any tool is: an explicit exclude withholds one, and so does an include list that does not name it (`ToolPolicy.gives_desktop_tool`). The chat keeps its other tools; each tool's route checks the caller again and refuses any other session with 403 `not_desktop_agent` (computer-use.md, "Sessions and places in Kiro Crew"). When that read fails the policy is `unresolved`: `tools/call` refuses with an audited error, `tools/list` still lists everything. A server that names itself in the read's `listing` parameter is answered its `initialize` result and filtered tool list beside the policy, or the reason it must build them itself ("The gateway builds, the server relays") | Gateway round-trip |
 
 Which session that third layer asks for is resolved by `mcp_shared._policy_session_key`
 in the same order the strict resolver uses — the gateway's per-call caller, then the
@@ -4875,10 +4891,15 @@ nothing at runtime notices when only one half lands:
   descriptor, never add or reshape one
   (`test_a_domain_advertises_only_what_it_declares`). The names-only build
   (`build_tool_names`, the in-process discovery read) takes `schemas()` and never
-  consults `advertised()`. Two domains define one: `code_channels`, which lists
-  its tools only while `slack.code_channels` is on, and `app_tools` (below), whose
-  `schemas()` names every tool a shipped first-party manifest declares so an app
-  agent's deny universe holds it before the app is installed.
+  consults `advertised()`. Four domains define one: `code_channels`, which lists
+  its tools only while `slack.code_channels` is on; `permissions`, which lists its tool
+  only while somebody is on the Slack shared list; `result`, whose tool only a session's
+  policy adds; and `app_tools` (below), whose `schemas()` names every tool a shipped first-party manifest declares
+  so an app agent's deny universe holds it before the app is installed. A domain in
+  `mcp_tools.GIVEN_DOMAINS` needs none: `desktop_sessions`, whose three tools
+  (`sessions_overview`, `sessions_find`, `open_in_app`) only the policy read of a desktop
+  agent chat gives (`desktop_tools`, below), is skipped on the full build, so no other
+  chat's helper loads it. The names-only build loads it and names all three.
 - Its **handler** is an entry in that module's `HANDLERS` map, called as
   `handler(name, args)`. `dispatch()` finds it by name and
   `mcp_core._call_tool_inner` delegates to that.
@@ -5138,6 +5159,9 @@ There is one listing path, for every launch mode:
   which is that same unfiltered list; no policy is answered, and one that
   withholds a tool is answered as "build locally". A plain policy read keeps
   its `404` in that window, so nothing a `tools/call` is judged by moves. A
+  desktop agent chat alone is answered in full there, both reads: its policy adds
+  tools (`desktop_tools`), its slot names no agent, and the agent the start recorded
+  is the one it registers as. A
   relayed list at session start writes neither `tool_policy.agent_not_resolved`
   nor `tool_policy.unfiltered_listing`: the gateway read the policy and nothing
   went out unfiltered by default. A server that builds its own list writes both
@@ -7881,7 +7905,9 @@ interpreted must not be a casualty of a length cut applied to the frame's prose.
 A marker is honoured at that gate ONLY if the emitter vouched for it on the same
 dispatch: `_emit_directive` is the one producer of a real marker, so it records a
 digest of what it built, `_call_tool` clears that record before every dispatch, and
-`refuse_if_markerless` defangs any marker nobody vouched for. "Does this look like a
+`refuse_if_markerless` defangs any marker nobody vouched for, including one split by a
+control or format character, which `build_tool_response`'s sanitizer would delete and
+so make whole again; `neutralize_markers` reads the text on that same view. "Does this look like a
 directive?" is not a safe question — a rejection echoing a model-chosen argument
 name can imitate one, and a rejected call would then apply the very arguments
 validation had refused. Every place `mcp_shared` builds an `"Error: …"` result also
@@ -8045,11 +8071,14 @@ Where either tool-result parser serialises a result object it does not otherwise
 (a kiro-cli `rawOutput.items[].Json` MCP result, the `json` item of kiro-cli's session
 JSONL that `AcpClient._jsonl_tool_results` reads back, KAS's flat
 `{response, imageBase64Urls, message}` `rawOutput`, codex's `rawOutput.result`),
-`_without_image_data` first replaces each image block's `data` and each
-`imageBase64Urls` entry with `[image data omitted]`. Everything that reads the parsed
-`tool_output` gets that text: the Output tab, the transcript row, and a PostToolUse
-hook's `tool_response.output`, so a user hook sees `[image data omitted]` where the
-base64 was. A result with no image field is serialised byte for byte as before
+`_without_image_data` first walks the whole object and replaces every binary payload
+it carries, at any depth: the `data` of an `image`, `audio` or `base64` (`source`)
+block, with `type` compared without case; an MCP resource's `blob`; each
+`imageBase64Urls` entry; and any base64 `data:` URL string. An image value becomes
+`[image data omitted]`, any other `[binary data omitted]`. Everything that reads the
+parsed `tool_output` gets that text: the Output tab, the transcript row, and a
+PostToolUse hook's `tool_response.output`, so a user hook sees the marker where the
+base64 was. A result with no such field is serialised byte for byte as before
 (`test/test_tool_result_image_data.py`). The scrub does not touch the harness's own
 session files (kiro-cli's replay transcript under `<kiro home>/sessions/cli`).
 

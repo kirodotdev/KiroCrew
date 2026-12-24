@@ -266,7 +266,7 @@ async def test_the_parents_agent_gets_not_creator_on_the_nested_tab(state, opera
     same parent did create, which the fence lets through."""
     from kiro_crew.dashboard.approval_inheritance import _verified_child
     from kiro_crew.dashboard.chat_turn.crew_log_attribution import _crew_log_lineage
-    from kiro_crew.dashboard.chat_turn.tool_approval import _vouched_creator_of
+    from kiro_crew.dashboard.chat_turn.own_child_lineage import _vouched_creator_of
 
     state._slots[PARENT]._created_by = "tab-lead"
     before = set(state._slots)

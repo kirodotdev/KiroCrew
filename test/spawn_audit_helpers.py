@@ -1203,6 +1203,25 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # the first instruction. It IS the product, not an agent subprocess; the
         # agent-facing spawns inside it go through the normal chokepoints.
         "pod/windows.py::supervise_gateway",
+        # The detached backend's twin of `systemctl --user start`: the pod's own
+        # checkout `kirocrew pod _run <name>` (the command the systemd drop-in runs),
+        # in its own session with a login-only environment. Argv is the venv binary of
+        # the checkout the pod CLI pinned plus a validate_name-checked name, run from
+        # the operator's `pod up` or, on a host whose pods are detached, from an app's
+        # `ctx.pods.cli` `up`/`restart` (`apps/pods_cli.py`): the gateway's own pod CLI
+        # child, behind the pods grant's `detachedLifecycle` approval, a fixed grammar,
+        # a checkout pinned under the pod's lock and a venv it never builds. Never from
+        # an agent turn's shell; `pod up` refuses inside the sandbox, which the pod would
+        # otherwise inherit.
+        "pod/detached.py::_spawn",
+        # ctx.pods.cli on a host whose pods are detached processes: the gateway's own
+        # `python -m kiro_crew pod <args>`, never a path an app names, for the fixed
+        # grammar pods_cli.admission admits (no --provision, --seed, --approval or
+        # --crons), behind the permissions.pods grant, with every credential and the
+        # sandbox markers dropped from its environment. It runs outside the sandbox
+        # because a sandboxed CLI can neither start a detached pod outside it nor read
+        # a pod's identity across the sandbox's user namespace.
+        "apps/pods_cli.py::_spawn_cli",
         "sandbox_probe.py::_probe_sandbox_exec",
         "sandbox_argv.py::_ssh_supports_accept_new",
         # The aggregate slice-ceiling apply: `systemctl --user set-property
@@ -1284,7 +1303,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "acp/user_manager_exit.py::manager_state",
         "service/linux_systemctl.py::_sudo_run",
         "service/linux_systemctl.py::_systemctl",
-        "service/linux_install.py::_write_unit_via_sudo",
+        "service/linux_install.py::_sudo_install_stdin",
         "service/macos.py::_launchctl",
         "session_pid.py::kill_orphan_mcps",
         "session_pid_orphan_scan.py::_our_orphan_pids",
@@ -1359,14 +1378,19 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # JSON-Schema ``pattern`` validation for MCP app→gateway tool-call args
         # (validate_mcp_tool_arguments). The spawn's command surface is FULLY
         # fixed and NOT agent-selectable: binary is our own ``sys.executable``,
-        # argv is the constant ``-I -c <_PATTERN_CHILD_SRC>`` (``-I`` = isolated
-        # mode: no env, no user site, no PYTHON* vars), cwd is inherited (never
-        # set from input). The only agent/server-influenced values — the regex
+        # argv is the constant ``-I -S -c <_PATTERN_CHILD_SRC>``, ``env=`` holds
+        # only what an interpreter may need to start (``PATH``, ``SYSTEMROOT``,
+        # the loader paths, the locale names), cwd is inherited (never set from
+        # input). ``-I`` = no PYTHON* vars, no user site, no script directory on
+        # the path. ``-S`` = no ``site`` import, so no ``.pth`` line and no
+        # ``sitecustomize`` in site-packages runs; ``-I`` alone still runs both
+        # and passes the whole environment on. The only agent/server-influenced
+        # values — the regex
         # ``pattern`` (from the server's declared inputSchema) and the ``value``
         # (from the app) — are passed as a JSON **stdin** body, never as argv,
         # and the child does nothing but ``re.search(p, v)`` then exits with a
-        # status code. It cannot exec a shell, import beyond re/json/sys, or run
-        # agent code. The subprocess exists SOLELY so a catastrophic-backtrack
+        # status code. Its source execs no shell and imports only re/json/sys,
+        # from the standard library. The subprocess exists SOLELY so a backtracking
         # (ReDoS) pattern can be hard-KILLED on wall-clock timeout (an in-process
         # thread cannot be stopped — it holds the GIL for the whole match); that
         # ``subprocess.run(timeout=...)`` kill is the DoS bound, plus the pattern
@@ -1374,7 +1398,8 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # interpreter + stdin-only data + killed on timeout ⇒ benign, not routed.
         "validation_parts/json_schema_args.py::_bounded_pattern_search",
         # The same shape for ``spawn_status``'s grep: our own ``sys.executable``
-        # with the constant argv ``-I -c <_CHILD_SRC>``, cwd inherited. The
+        # with the constant argv ``-I -S -c <_CHILD_SRC>`` (no ``site`` import),
+        # ``env=`` only its ``_CHILD_ENV_KEEP``, cwd inherited. The
         # model-written pattern and the transcript lines travel only as a JSON
         # stdin body; the child compiles the pattern, runs ``search`` per line and
         # writes the matching indexes, nothing else. It exists so a backtracking

@@ -45,7 +45,9 @@ class _SpawnCaptured(RuntimeError):
     """Raised from the fake spawn so the test stops at the env we came for."""
 
 
-def _captured_daemon_env(monkeypatch, tmp_path: Path, inherited_path: str) -> dict[str, str]:
+def _captured_daemon_env(
+    monkeypatch, tmp_path: Path, sock_dir: Path, inherited_path: str
+) -> dict[str, str]:
     """Run ``_spawn_once`` far enough to capture the env it would spawn with."""
     captured: dict[str, str] = {}
 
@@ -59,7 +61,7 @@ def _captured_daemon_env(monkeypatch, tmp_path: Path, inherited_path: str) -> di
     # publishes its own PATH dirs over the ones these tests published.
     monkeypatch.setattr(rewriter_env, "_configured_agent_env", lambda: {})
 
-    manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
+    manager = GatewayManager(GatewaySpec(socket_path=sock_dir / "gateway.sock"))
     monkeypatch.setattr(manager, "_gatewayd_log_path", lambda: tmp_path / "gatewayd.stdout")
     monkeypatch.setattr(manager, "_credential_watch_paths", lambda: [])
 
@@ -139,7 +141,9 @@ async def _captured_backend_env(
 # the daemon's PATH is augmented
 
 
-def test_the_daemon_inherits_the_augmented_launcher_path(monkeypatch, tmp_path) -> None:
+def test_the_daemon_inherits_the_augmented_launcher_path(
+    monkeypatch, tmp_path, short_sock_dir
+) -> None:
     """The daemon PATH is ``mcp_runtime_path``, with ``augmented_path`` intact.
 
     ``augmented_path`` is kept as one contiguous block in its exact kiro-cli
@@ -150,7 +154,7 @@ def test_the_daemon_inherits_the_augmented_launcher_path(monkeypatch, tmp_path) 
     minimal = os.pathsep.join(["/usr/bin", "/bin"])
     monkeypatch.setattr(env_mod, "_config_path_dirs", ())
     monkeypatch.setattr(env_mod, "_registered_path_dirs", ())
-    env = _captured_daemon_env(monkeypatch, tmp_path, minimal)
+    env = _captured_daemon_env(monkeypatch, tmp_path, short_sock_dir, minimal)
 
     assert env["PATH"] == mcp_runtime_path(minimal)
     assert env["PATH"] == augmented_path(minimal)
@@ -158,7 +162,9 @@ def test_the_daemon_inherits_the_augmented_launcher_path(monkeypatch, tmp_path) 
     assert env["PATH"].split(os.pathsep)[-len(augmented) :] == augmented
 
 
-def test_operator_configured_extra_dir_reaches_the_daemon(monkeypatch, tmp_path) -> None:
+def test_operator_configured_extra_dir_reaches_the_daemon(
+    monkeypatch, tmp_path, short_sock_dir
+) -> None:
     """An ``mcp.extra_path_dirs`` entry reaches the daemon, AHEAD of the guesses.
 
     A wrapper resolved out of an operator dir can exec a bare tool that lives
@@ -171,7 +177,7 @@ def test_operator_configured_extra_dir_reaches_the_daemon(monkeypatch, tmp_path)
     env_mod.publish_config_path_dirs([extra])
 
     minimal = os.pathsep.join(["/usr/bin", "/bin"])
-    env = _captured_daemon_env(monkeypatch, tmp_path, minimal)
+    env = _captured_daemon_env(monkeypatch, tmp_path, short_sock_dir, minimal)
     parts = env["PATH"].split(os.pathsep)
 
     assert parts[0] == extra
@@ -181,7 +187,7 @@ def test_operator_configured_extra_dir_reaches_the_daemon(monkeypatch, tmp_path)
 
 
 def test_a_contributed_dir_that_duplicates_a_guess_leads_and_appears_once(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, short_sock_dir
 ) -> None:
     """Membership alone would not catch a contributed dir landing dead last.
 
@@ -199,7 +205,7 @@ def test_a_contributed_dir_that_duplicates_a_guess_leads_and_appears_once(
     fixture = builtin_block[1]
 
     env_mod.publish_config_path_dirs([fixture])
-    env = _captured_daemon_env(monkeypatch, tmp_path, minimal)
+    env = _captured_daemon_env(monkeypatch, tmp_path, short_sock_dir, minimal)
     parts = env["PATH"].split(os.pathsep)
 
     assert parts.count(fixture) == 1
@@ -207,7 +213,7 @@ def test_a_contributed_dir_that_duplicates_a_guess_leads_and_appears_once(
     assert parts[1:] == [d for d in augmented if d != fixture]
 
 
-def test_the_toolbox_bin_dir_reaches_the_daemon(monkeypatch, tmp_path) -> None:
+def test_the_toolbox_bin_dir_reaches_the_daemon(monkeypatch, tmp_path, short_sock_dir) -> None:
     """The specific directory the field failure was missing.
 
     ``~/.toolbox/bin`` (``%LOCALAPPDATA%\\Toolbox\\bin`` on Windows) holds the
@@ -215,7 +221,7 @@ def test_the_toolbox_bin_dir_reaches_the_daemon(monkeypatch, tmp_path) -> None:
     that goes red if someone narrows the augmentation back to a hand-picked subset.
     """
     minimal = os.pathsep.join(["/usr/bin", "/bin"])
-    env = _captured_daemon_env(monkeypatch, tmp_path, minimal)
+    env = _captured_daemon_env(monkeypatch, tmp_path, short_sock_dir, minimal)
 
     home = os.path.expanduser("~")
     if env_mod.platform_compat.IS_WINDOWS:
@@ -225,18 +231,18 @@ def test_the_toolbox_bin_dir_reaches_the_daemon(monkeypatch, tmp_path) -> None:
     assert any(_same_dir(entry, toolbox_bin) for entry in env["PATH"].split(os.pathsep))
 
 
-def test_an_operator_path_entry_is_not_dropped(monkeypatch, tmp_path) -> None:
+def test_an_operator_path_entry_is_not_dropped(monkeypatch, tmp_path, short_sock_dir) -> None:
     """Augmenting must ADD dirs, never replace the inherited ones -- an operator
     who put a launcher on the gateway's own PATH must still be able to reach it.
     """
     inherited = os.pathsep.join(["/opt/site/bin", "/usr/bin", "/bin"])
-    env = _captured_daemon_env(monkeypatch, tmp_path, inherited)
+    env = _captured_daemon_env(monkeypatch, tmp_path, short_sock_dir, inherited)
 
     parts = env["PATH"].split(os.pathsep)
     assert "/opt/site/bin" in parts
 
 
-def test_the_path_is_built_off_the_event_loop(monkeypatch, tmp_path) -> None:
+def test_the_path_is_built_off_the_event_loop(monkeypatch, tmp_path, short_sock_dir) -> None:
     """The PATH build must not run on the loop.
 
     On a cold cache ``mcp_runtime_path`` calls ``augmented_path``, which globs
@@ -265,7 +271,7 @@ def test_the_path_is_built_off_the_event_loop(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/bin"]))
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
 
-    mgr = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
+    mgr = GatewayManager(GatewaySpec(socket_path=short_sock_dir / "gateway.sock"))
     monkeypatch.setattr(mgr, "_gatewayd_log_path", lambda: tmp_path / "gatewayd.stdout")
     monkeypatch.setattr(mgr, "_credential_watch_paths", lambda: [])
 
@@ -282,7 +288,9 @@ def test_the_path_is_built_off_the_event_loop(monkeypatch, tmp_path) -> None:
     assert captured["PATH"] == mcp_runtime_path(os.pathsep.join(["/usr/bin", "/bin"]))
 
 
-def test_the_krb5_ccache_is_resolved_off_the_event_loop(monkeypatch, tmp_path) -> None:
+def test_the_krb5_ccache_is_resolved_off_the_event_loop(
+    monkeypatch, tmp_path, short_sock_dir
+) -> None:
     """``resolve_krb5_ccname`` stats ccache files and may read the krb5 config,
     so ``_spawn_once`` must run it in a worker thread, and its in-place edit of
     the env must still reach the child."""
@@ -303,7 +311,7 @@ def test_the_krb5_ccache_is_resolved_off_the_event_loop(monkeypatch, tmp_path) -
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
 
-    mgr = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
+    mgr = GatewayManager(GatewaySpec(socket_path=short_sock_dir / "gateway.sock"))
     monkeypatch.setattr(mgr, "_gatewayd_log_path", lambda: tmp_path / "gatewayd.stdout")
     monkeypatch.setattr(mgr, "_credential_watch_paths", lambda: [])
 
@@ -401,7 +409,9 @@ async def test_emitted_declared_path_is_forwarded_verbatim_and_only_gains_dirs(
     assert actual.count(pin) == 1
 
 
-def test_the_manager_hands_gatewayd_only_a_nonempty_registry(monkeypatch, tmp_path) -> None:
+def test_the_manager_hands_gatewayd_only_a_nonempty_registry(
+    monkeypatch, tmp_path, short_sock_dir
+) -> None:
     """No registered dir hands nothing, and a stale inherited value is not passed on."""
     monkeypatch.setattr(env_mod, "_config_path_dirs", ())
     monkeypatch.setattr(env_mod, "_registered_path_dirs", ())
@@ -409,7 +419,7 @@ def test_the_manager_hands_gatewayd_only_a_nonempty_registry(monkeypatch, tmp_pa
     minimal = os.pathsep.join(["/usr/bin", "/bin"])
 
     assert env_mod.REGISTERED_PATH_DIRS_ENV not in _captured_daemon_env(
-        monkeypatch, tmp_path, minimal
+        monkeypatch, tmp_path, short_sock_dir, minimal
     )
 
 
@@ -481,7 +491,7 @@ def test_gatewayd_main_adopts_the_handed_dirs_and_drops_the_key(tmp_path) -> Non
 
 
 def test_a_registered_dir_reaches_a_declared_path_backend_in_the_daemon(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, short_sock_dir
 ) -> None:
     """gatewayd's own registry is empty: the dirs arrive only through the handoff.
 
@@ -499,7 +509,7 @@ def test_a_registered_dir_reaches_a_declared_path_backend_in_the_daemon(
     monkeypatch.setattr(env_mod, "_handed_path_dirs", ())
     monkeypatch.setattr(env_mod, "_PINNED_GATEWAY_SPEC_PATH", None)
     env_mod.register_mcp_path_dirs(registered)
-    daemon_env = _captured_daemon_env(monkeypatch, tmp_path, host_path)
+    daemon_env = _captured_daemon_env(monkeypatch, tmp_path, short_sock_dir, host_path)
     assert daemon_env[env_mod.REGISTERED_PATH_DIRS_ENV] == registered
 
     # gatewayd: a fresh process with no registration and another PATH of its own.

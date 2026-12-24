@@ -320,6 +320,11 @@ declare global {
      *  older app, whose window keeps its top edge and center: the page there
      *  grows from the center. */
     pinsPanelOrigin?: boolean
+    /** Bring up a route of the dashboard, a session's own included, in the
+     *  app's window. Resolves true
+     *  once the window shows it, false at or past `expiresAt` (epoch ms) and once the
+     *  gateway says that the open `id` may not show. Absent in an app that predates it. */
+    openInApp?: (request: { id: string; route: string; expiresAt: number }) => Promise<boolean | null>
   }
 
   /** Remote Crew pane ports the desktop app's managed SSH forward carries in
