@@ -1155,6 +1155,7 @@ class SecretStorageServer:
         """
         key = names.client
         touched, revision = self._touched(key), self._seen.get(key)
+        given_up: set[tuple[str, str]] = set()
 
         def decide(saved: _SavedEntries) -> dict[str, str | None]:
             if key not in saved or (touched and saved.revision(key) != revision):
@@ -1163,13 +1164,16 @@ class SecretStorageServer:
                 value = saved.client(key)
                 both = names.tokens in saved and names.other_tokens in saved
                 if value is not None and (both or not saved.same_client(names.other_client, value)):
-                    self._given_up.add((key, value))
+                    given_up.add((key, value))
                     return {}
             return {key: None}
 
         # Before this engine's own state, so a delete that failed can be retried.
         if not touched or revision is not None:
             await self._guarded(self._store.change(decide))
+        # Here, not in ``decide``: it runs on a worker thread, and another server's
+        # request may be reading the set on the loop.
+        self._given_up |= given_up
         held = self._held.pop(key, None)
         self._shown.pop(key, None)
         # A delete before any read is a reset, so the shared one goes unseen too.

@@ -782,6 +782,28 @@ async def test_storing_the_saved_client_again_writes_nothing(tmp_path, tokens_ke
 
 
 @pytest.mark.asyncio
+async def test_a_client_is_given_up_on_the_loop_and_not_by_a_failed_delete(tmp_path, monkeypatch):
+    """The delete is decided on a worker thread while the loop may read the same record."""
+    await _signed_in(tmp_path, "C1", "R1")
+    engine = _server(tmp_path)
+    await _get(engine, _CLIENT_KEY)
+    change = engine._store._change_sync
+
+    def change_then_fail(decide):
+        change(decide)
+        assert engine._given_up == set()
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(engine._store, "_change_sync", change_then_fail)
+        with pytest.raises(kss.SecretStorageRefused):
+            await _drop(engine, _CLIENT_KEY)
+    assert await _get(engine, _CLIENT_KEY) == _registration("C1")
+    await _drop(engine, _CLIENT_KEY)
+    assert await _get(engine, _CLIENT_KEY) is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stored", ["before", "after"])
 async def test_a_client_given_up_stays_given_up_when_another_engine_stores_it_again(
     tmp_path, stored
