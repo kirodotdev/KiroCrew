@@ -24191,6 +24191,8 @@
       "answer_not_sent": "La risposta non è arrivata. Rispondi di nuovo.",
       "stop_listening": "Smetti di ascoltare",
       "stop_voice": "Interrompi la lettura",
+      "live_voice_failed": "Conversazione dal vivo non riuscita. Riavvia l’ascolto per usare la trascrizione vocale di Impostazioni → Voce.",
+      "live_voice_stopped": "Conversazione dal vivo interrotta. Riavvia l’ascolto per usare la trascrizione vocale di Impostazioni → Voce.",
       "listening_ended": "Ascolto interrotto",
       "status_speaking": "Lettura ad alta voce",
       "voice_failed": "Input vocale non riuscito"
@@ -24230,6 +24232,16 @@
       "screenshots_tip": "Se è disattivato, “Chiedi a {{productName}}” non invia screenshot, anche con “Allega screenshot” attivo",
       "speak_replies": "Leggi ad alta voce le risposte",
       "save_failed": "Impossibile salvare. Riprova.",
+      "live_voice": "Conversazione dal vivo",
+      "live_voice_hears": "Ti sente dal momento in cui inizi una conversazione vocale con “Chiedi a {{productName}}” finché non premi “{{stop}}”. Questo include le altre persone vicine al microfono. Con “{{speak}}” attivo dice anche le risposte.",
+      "live_voice_learn_more": "Scopri di più su {{provider}}",
+      "live_voice_missing": "Non disponibile",
+      "live_voice_on": "{{provider}} è attivo",
+      "live_voice_returns": "Si riattiva se {{provider}} torna disponibile.",
+      "live_voice_tip": "Quando un servizio è attivo, dice le risposte al posto della voce scelta nelle tue impostazioni vocali. Con “{{speak}}” disattivato ascolta soltanto e tu leggi le risposte.",
+      "live_voice_turn_off": "Disattiva {{provider}}",
+      "live_voice_unread": "Impossibile caricare la conversazione dal vivo",
+      "live_voice_use": "Usa {{provider}}",
       "state_failed": "Impossibile caricare gli interruttori qui sotto"
     },
     "permissions": {

@@ -76,6 +76,25 @@ async def _lazy_notification_inbox(request: web.Request) -> web.Response:
     return await notification_inbox.api_notification_inbox(request)
 
 
+async def _voice_session(request: web.Request) -> web.StreamResponse:
+    """The duplex voice routes' module, too, loads with the first request."""
+    from kiro_crew.dashboard.handlers import desktop_agent_voice
+
+    return await desktop_agent_voice.api_desktop_agent_voice(request)
+
+
+async def _voice_provider_get(request: web.Request) -> web.StreamResponse:
+    from kiro_crew.dashboard.handlers import desktop_agent_voice
+
+    return await desktop_agent_voice.api_voice_provider_get(request)
+
+
+async def _voice_provider_put(request: web.Request) -> web.StreamResponse:
+    from kiro_crew.dashboard.handlers import desktop_agent_voice
+
+    return await desktop_agent_voice.api_voice_provider_put(request)
+
+
 def register(app: web.Application) -> None:
     """Register the system routes on *app*."""
     # Every trigger store, for the Automations tab (Feature Preview ``automations``).
@@ -309,6 +328,10 @@ def register(app: web.Application) -> None:
         "/api/computer-use/desktop-agent/addressed", handlers.api_desktop_agent_addressed
     )
     app.router.add_post("/api/computer-use/desktop-agent/opened", _desktop_agent_opened)
+    # The duplex voice session and its provider, same gate (``handlers/desktop_agent_voice.py``).
+    app.router.add_get("/api/computer-use/desktop-agent/voice", _voice_session)
+    app.router.add_get("/api/computer-use/desktop-agent/voice-provider", _voice_provider_get)
+    app.router.add_put("/api/computer-use/desktop-agent/voice-provider", _voice_provider_put)
     # System Settings' window frame for the permission guide, under the same gate
     # (``handlers/computer_use_settings_window.py``).
     app.router.add_get(

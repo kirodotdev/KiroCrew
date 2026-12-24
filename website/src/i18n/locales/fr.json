@@ -24191,6 +24191,8 @@
       "answer_not_sent": "Ta réponse n’est pas passée. Réponds à nouveau.",
       "stop_listening": "Arrêter l’écoute",
       "stop_voice": "Arrêter la lecture",
+      "live_voice_failed": "La conversation en direct a échoué. Relance l’écoute pour utiliser la reconnaissance vocale de Paramètres → Voix.",
+      "live_voice_stopped": "Conversation en direct arrêtée. Relance l’écoute pour utiliser la reconnaissance vocale de Paramètres → Voix.",
       "listening_ended": "Écoute arrêtée",
       "status_speaking": "Lecture à voix haute",
       "voice_failed": "Échec de la saisie vocale"
@@ -24230,6 +24232,16 @@
       "screenshots_tip": "Désactivé, « Demander à {{productName}} » n’envoie aucune capture d’écran, même avec « Joindre des captures d’écran » activé",
       "speak_replies": "Lire les réponses à voix haute",
       "save_failed": "Enregistrement impossible. Réessaie.",
+      "live_voice": "Conversation en direct",
+      "live_voice_hears": "T’entend dès que tu commences une conversation vocale avec « Demander à {{productName}} », jusqu’à ce que tu appuies sur « {{stop}} ». Cela inclut les autres personnes près du micro. Si « {{speak}} » est activé, il dit aussi les réponses.",
+      "live_voice_learn_more": "En savoir plus sur {{provider}}",
+      "live_voice_missing": "Non disponible",
+      "live_voice_on": "{{provider}} est activé",
+      "live_voice_returns": "Se réactive si {{provider}} revient.",
+      "live_voice_tip": "Quand un service est activé, il dit les réponses à la place de la voix choisie dans tes réglages vocaux. Si « {{speak}} » est désactivé, il écoute seulement et tu lis les réponses.",
+      "live_voice_turn_off": "Désactiver {{provider}}",
+      "live_voice_unread": "Impossible de charger la conversation en direct",
+      "live_voice_use": "Utiliser {{provider}}",
       "state_failed": "Impossible de charger les interrupteurs ci-dessous"
     },
     "permissions": {

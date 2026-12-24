@@ -640,6 +640,8 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # Same class as ``decisions_consent.json`` above: a writable grant lets an
     # auto-approved agent consent, for itself, to its memory leaving the machine.
     "memory_provider_consent.json",
+    # The duplex voice provider the owner picked: it names who hears the microphone.
+    "duplex_voice_choice.json",
     # Memory move jobs and their id ledgers (``memory_provider.migration``). A
     # rollback deletes from the provider every id the ledger marks inserted, so a
     # writable ledger lets an agent have Crew delete provider items of its choosing.
@@ -1196,6 +1198,7 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     "oauth_endpoints.json",
     "decisions_consent.json",
     "memory_provider_consent.json",
+    "duplex_voice_choice.json",
     "shared_crew_preview.json",
     "ssh_auth_sock_consent.json",
     "project_hooks_consent.json",

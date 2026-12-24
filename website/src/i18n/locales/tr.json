@@ -23654,6 +23654,8 @@
       "answer_not_sent": "Yanıtınız iletilemedi. Yeniden yanıtlayın.",
       "stop_listening": "Dinlemeyi durdurun",
       "stop_voice": "Okumayı durdur",
+      "live_voice_failed": "Canlı konuşma başarısız oldu. Ayarlar → Ses bölümündeki konuşmadan metne özelliğini kullanmak için dinlemeyi yeniden başlatın.",
+      "live_voice_stopped": "Canlı konuşma durdu. Ayarlar → Ses bölümündeki konuşmadan metne özelliğini kullanmak için dinlemeyi yeniden başlatın.",
       "listening_ended": "Dinleme durdu",
       "status_speaking": "Sesli okunuyor",
       "voice_failed": "Sesli giriş başarısız oldu"
@@ -23693,6 +23695,16 @@
       "screenshots_tip": "Bu kapalıyken “{{productName}} uygulamasına sorun”, “Ekran görüntüleri ekle” açık olsa bile ekran görüntüsü göndermez",
       "speak_replies": "Yanıtları sesli oku",
       "save_failed": "Kaydedilemedi. Yeniden deneyin.",
+      "live_voice": "Canlı konuşma",
+      "live_voice_hears": "“{{productName}} uygulamasına sorun” ile sesli konuşma başlattığınız andan “{{stop}}” düğmesine basana kadar sizi duyar. Mikrofonun yakınındaki diğer kişiler de buna dahildir. “{{speak}}” açıkken yanıtları da seslendirir.",
+      "live_voice_learn_more": "{{provider}} hakkında daha fazla bilgi",
+      "live_voice_missing": "Kullanılamıyor",
+      "live_voice_on": "{{provider}} açık",
+      "live_voice_returns": "{{provider}} geri gelirse yeniden açılır.",
+      "live_voice_tip": "Bir hizmet açıkken, yanıtları ses ayarlarınızdaki sesin yerine o seslendirir. “{{speak}}” kapalıyken yalnızca dinler ve yanıtları siz okursunuz.",
+      "live_voice_turn_off": "{{provider}} hizmetini kapat",
+      "live_voice_unread": "Canlı konuşma yüklenemedi",
+      "live_voice_use": "{{provider}} kullan",
       "state_failed": "Aşağıdaki ayarlar yüklenemedi"
     },
     "permissions": {

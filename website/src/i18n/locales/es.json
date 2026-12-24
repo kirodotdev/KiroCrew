@@ -24191,6 +24191,8 @@
       "answer_not_sent": "Tu respuesta no se envió. Responde otra vez.",
       "stop_listening": "Dejar de escuchar",
       "stop_voice": "Dejar de leer",
+      "live_voice_failed": "Falló la conversación en directo. Empieza a escuchar de nuevo para usar la voz a texto de Ajustes → Voz.",
+      "live_voice_stopped": "La conversación en directo se detuvo. Empieza a escuchar de nuevo para usar la voz a texto de Ajustes → Voz.",
       "listening_ended": "Se dejó de escuchar",
       "status_speaking": "Leyendo en voz alta",
       "voice_failed": "Falló la entrada de voz"
@@ -24230,6 +24232,16 @@
       "screenshots_tip": "Si está desactivado, «Pregúntale a {{productName}}» no envía capturas de pantalla, aunque «Adjuntar capturas de pantalla» esté activado",
       "speak_replies": "Leer las respuestas en voz alta",
       "save_failed": "No se pudo guardar. Inténtalo de nuevo.",
+      "live_voice": "Conversación en directo",
+      "live_voice_hears": "Te oye desde que empiezas una conversación de voz con «Pregúntale a {{productName}}» hasta que pulsas «{{stop}}». Eso incluye a otras personas cerca del micrófono. Con «{{speak}}» activado, también dice las respuestas.",
+      "live_voice_learn_more": "Más información sobre {{provider}}",
+      "live_voice_missing": "No disponible",
+      "live_voice_on": "{{provider}} está activado",
+      "live_voice_returns": "Se vuelve a activar si {{provider}} regresa.",
+      "live_voice_tip": "Cuando un servicio está activado, dice las respuestas en lugar de la voz de tus ajustes de voz. Con «{{speak}}» desactivado, solo escucha y tú lees las respuestas.",
+      "live_voice_turn_off": "Desactivar {{provider}}",
+      "live_voice_unread": "No se pudo cargar la conversación en directo",
+      "live_voice_use": "Usar {{provider}}",
       "state_failed": "No se pudieron cargar los interruptores de abajo"
     },
     "permissions": {

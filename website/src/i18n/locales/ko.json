@@ -23117,6 +23117,8 @@
       "answer_not_sent": "답변을 보내지 못했습니다. 다시 답변해 주세요.",
       "stop_listening": "듣기 중지",
       "stop_voice": "읽어 주기 중지",
+      "live_voice_failed": "실시간 대화에 오류가 발생했습니다. 듣기를 다시 시작하면 설정 → 음성의 음성 텍스트 변환을 사용합니다.",
+      "live_voice_stopped": "실시간 대화가 중지되었습니다. 듣기를 다시 시작하면 설정 → 음성의 음성 텍스트 변환을 사용합니다.",
       "listening_ended": "듣기가 중지됨",
       "status_speaking": "읽어 주는 중",
       "voice_failed": "음성 입력 실패"
@@ -23156,6 +23158,16 @@
       "screenshots_tip": "끄면 '스크린샷 첨부'가 켜져 있어도 '{{productName}}에게 질문'은 스크린샷을 보내지 않습니다",
       "speak_replies": "답변 읽어 주기",
       "save_failed": "저장하지 못했습니다. 다시 시도하세요.",
+      "live_voice": "실시간 대화",
+      "live_voice_hears": "'{{productName}}에게 질문'과 음성 대화를 시작한 순간부터 '{{stop}}' 버튼을 누를 때까지 듣습니다. 마이크 근처에 있는 다른 사람의 말도 포함됩니다. '{{speak}}'이(가) 켜져 있으면 답변도 말합니다.",
+      "live_voice_learn_more": "{{provider}} 자세히 보기",
+      "live_voice_missing": "사용할 수 없음",
+      "live_voice_on": "{{provider}} 켜짐",
+      "live_voice_returns": "{{provider}}을(를) 다시 사용할 수 있게 되면 다시 켜집니다.",
+      "live_voice_tip": "서비스가 켜져 있으면 음성 설정의 목소리 대신 그 서비스가 답변을 말합니다. '{{speak}}'이(가) 꺼져 있으면 듣기만 하고, 답변은 글로 읽습니다.",
+      "live_voice_turn_off": "{{provider}} 끄기",
+      "live_voice_unread": "실시간 대화를 불러오지 못했습니다",
+      "live_voice_use": "{{provider}} 사용",
       "state_failed": "아래 스위치를 불러오지 못했습니다"
     },
     "permissions": {
