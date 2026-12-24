@@ -29,6 +29,7 @@ from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
 from kiro_crew.dashboard import app_bot_wake, crew_api_app_turn, crew_api_auth
 from kiro_crew.dashboard import crew_api_bot_wake as bot_wake
+from kiro_crew.dashboard import crew_api_bot_wake_view as wake_view
 from kiro_crew.dashboard import crew_api_instance_events as instance_events
 from kiro_crew.dashboard import crew_api_response_cancel
 from kiro_crew.dashboard import local_authorization as la
@@ -235,10 +236,53 @@ async def test_the_bot_reads_the_gateways_text_with_the_ref_and_nothing_the_app_
         ('"]\n', "app"),
         ("a" * 80, "a" * 40),
         ("Ünïcode  app", "n code app"),
+        ("Notely for Kiro Crew", "Notely for Kiro Crew"),
     ],
 )
 def test_the_apps_name_is_cut_to_the_refs_characters(name: str, label: str) -> None:
     assert bot_wake._label(name) == label
+
+
+@pytest.mark.parametrize(
+    ("name", "label"),
+    [
+        ("Kiro Crew", "app Kiro Crew"),
+        ("[Kiro Crew]", "app Kiro Crew"),
+        ("Kiro\xa0Crew", "app Kiro Crew"),
+        ("KIRO CREW", "app KIRO CREW"),
+        ("kiro  crew", "app kiro crew"),  # brand-ok: a grant's own spelling
+    ],
+)
+def test_a_name_that_comes_out_as_the_owners_label_is_shown_as_an_apps(
+    name: str, label: str
+) -> None:
+    assert bot_wake.OWNER_LABEL == "Kiro Crew"
+    assert bot_wake._label(name) == label
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Kiro Crew", "[Kiro Crew]", "Kiro\xa0Crew", "KIRO CREW"])
+async def test_an_app_named_as_the_owner_is_an_app_to_the_bot_and_on_the_bot_page(
+    client, name
+) -> None:
+    client.grants.rows[GRANT]["client_name"] = name
+    shown = "app KIRO CREW" if name.isupper() else "app Kiro Crew"
+
+    response, body = await _wake(client)
+    assert response.status == 202, body
+    response, body = await _wake(client, PRIVATE, headers=AS_OWNER)
+    assert response.status == 202, body
+
+    await async_wait_until(lambda: len(client.turn.entered) == 2)
+    turns = {entered["slot"].agent: entered for entered in client.turn.entered}
+    assert turns[BOT]["message"] == app_bot_wake.wake_prompt({shown: ["m1"]})
+    # The owner's own wake keeps the label, in the prompt and on the Bot page.
+    assert turns[PRIVATE]["message"] == app_bot_wake.wake_prompt({"Kiro Crew": ["m1"]})
+    keys = {bot: turns[bot]["slot"].key for bot in (BOT, PRIVATE)}
+    await async_wait_until(lambda: not any(client.state._slots.get(k) for k in keys.values()))
+    for bot, label in ((BOT, shown), (PRIVATE, "Kiro Crew")):
+        (row,) = [r for r in wake_view.rows_for(bot, {}, "dm") if r["key"] == keys[bot]]
+        assert (row["title"], row[wake_view.WOKEN_BY_FIELD]) == (label, label)
 
 
 @pytest.mark.asyncio

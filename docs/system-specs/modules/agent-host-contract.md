@@ -797,7 +797,9 @@ telling an operator to install what they may already have is the worse error. It
 also discloses one skew it cannot fix — the adapter resolves on disk now, but the
 running gateway already cached its absence for the process's lifetime, so the row
 reads `installed` with `restart_required` rather than promising something that
-then fails.
+then fails. The opposite skew needs no row state: when the file a spawn cached is
+gone (a harness moved or reinstalled elsewhere), the spawn resolves again
+(`acp.launch.resolution_gone`), and it caches the new answer only if it found one.
 
 **A provider must declare:** every runtime it needs beyond its own entry point,
 how each is discovered, and how a missing one is reported *before* a session is

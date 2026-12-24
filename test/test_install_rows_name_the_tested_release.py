@@ -190,7 +190,7 @@ def test_the_claude_below_floor_refusal_names_the_tested_install(tmp_path):
 def test_the_claude_below_floor_log_lines_name_the_tested_install(tmp_path, monkeypatch, caplog):
     acp = client.AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
     acp._agent_version = _BELOW_OPTIONS_FLOOR
-    monkeypatch.setattr(client, "_claude_acp_argv_cache", (["/fixture/claude-agent-acp"], ""))
+    monkeypatch.setattr(client, "_claude_acp_argv_cache", ([__file__], ""))
     monkeypatch.setattr(client, "_claude_adapter_known_version", lambda argv: _BELOW_OPTIONS_FLOOR)
     with caplog.at_level(logging.WARNING):
         acp._log_claude_adapter_below_floor(tmp_path / "settings.local.json", "is the folder's")
