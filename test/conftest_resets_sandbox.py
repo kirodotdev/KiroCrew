@@ -58,6 +58,29 @@ def _forget_hook_link_warnings():
 
 
 @per_test_guard
+def _forget_first_policy_reads():
+    """Start and end each test with no policy file name's first plan recorded.
+
+    ``sandbox_moved_stores._FIRST_REACHED`` keeps, for the process, the walk each policy
+    file name took to its file at the first plan that saw it, so a name an earlier test on
+    the same worker planned with would keep that test's walk. Read with ``getattr`` so a
+    tree without the record (``prove.py``'s revert of the fix) still runs its tests.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.sandbox_moved_stores")
+        first = getattr(module, "_FIRST_REACHED", None)
+        if first is not None:
+            first.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _pin_scope_oom_policy_answer():
     """Start and end each test with the scope ``OOMPolicy=`` probe answered "no".
 
