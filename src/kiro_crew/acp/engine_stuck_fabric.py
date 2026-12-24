@@ -63,6 +63,8 @@ class _Watch:
     asks: dict[int, bool] = field(default_factory=dict)
     task: asyncio.Task[None] | None = None
     last_read: float = 0.0
+    #: Bytes of a frame whose end has not come (:func:`_partial_frame`).
+    partial: int = 0
     quiet: float = 0.0
     stopped: int = 0
     cpu: int | None = None
@@ -99,6 +101,15 @@ def note_notification(runtime: AcpRuntime, method: str, params: dict[str, Any]) 
             watch.asks[request_id] = True
 
 
+def _partial_frame(runtime: AcpRuntime) -> int:
+    """How much of a frame with no end yet stdout holds; -1 while a whole one waits for the
+    reader. The start of a frame is progress once: an engine can stop in the middle of one."""
+    if not runtime._reader_has_buffered_input():
+        return 0
+    held = runtime._process.stdout._buffer  # type: ignore[union-attr]
+    return -1 if b"\n" in held else len(held)
+
+
 async def _watch(runtime: AcpRuntime, watch: _Watch) -> None:
     """Judge *runtime* once a second while it owes an answer.
 
@@ -115,7 +126,9 @@ async def _watch(runtime: AcpRuntime, watch: _Watch) -> None:
         pid = runtime.pid
         if not watch.asks or not runtime.is_alive() or pid is None:
             return
-        if runtime._last_read != watch.last_read or runtime._reader_has_buffered_input():
+        partial, watch.partial = watch.partial, _partial_frame(runtime)
+        grew = watch.partial < 0 or watch.partial > partial
+        if runtime._last_read != watch.last_read or grew:
             watch.start_over(runtime._last_read)
             continue
         watch.quiet += seen

@@ -42,6 +42,9 @@ for line in sys.stdin:
         while True: pass
     if m["method"] == "block":
         time.sleep(600)
+    if m["method"] == "half":
+        sys.stdout.write('{"jsonrpc": "2.0", '); sys.stdout.flush()
+        continue
     if "id" in m and m["method"] not in ("session/prompt", "mute"):
         r = {"jsonrpc": "2.0", "id": m["id"]}
         r["error" if m["method"].startswith("_") else "result"] = (
@@ -187,6 +190,19 @@ async def test_a_frozen_engine_is_found_with_nobody_pressing_stop(engine, lease_
     await _prompt(rt, "sid-b")
     await _dead(rt)
     await finished(child.wait(), "ended with no next start asking for it")
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_an_engine_frozen_in_the_middle_of_a_frame_is_found(engine, lease_table):
+    """The start of the frame stays unread for good: it is no sign of life twice."""
+    rt = await engine()
+    await _both_chats(lease_table, rt)
+    await rt.send_notification("half", {})
+    await async_wait_until(rt._reader_has_buffered_input)
+    os.kill(rt.pid, signal.SIGSTOP)
+    await _prompt(rt, "sid-b")
+    await _dead(rt)
 
 
 @posix_only
