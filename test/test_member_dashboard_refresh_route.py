@@ -24,6 +24,7 @@ def _recording_on(monkeypatch):
     record, and the ones about a switch that is off set it themselves."""
     monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
 
+
 def _wire(monkeypatch) -> list[tuple]:
     ran: list[tuple] = []
 
