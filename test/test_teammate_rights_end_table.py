@@ -92,8 +92,18 @@ def _sub_agent_follow_up(who):
 
 def _kas_run(origin: RunOrigin):
     def build(who):
-        router = SimpleNamespace(_run_origins={"w0": origin}, _run_holds={}, _step_grants={})
-        router._run_holds["w0"] = HeldOrigin(origin, who, lambda: turn_sender.still_admitted(who))
+        from kiro_crew.dashboard.chat_turn.kas_step_mode import _kas_turn_channel_reader
+
+        # The turn the run is first seen on, as the router reads it (``_note_first_sight``).
+        slot = _turn_slot(who, sender=True)
+        slot.turn_running = True
+        slot._turn_channel_origin = origin is RunOrigin.CHANNEL
+        slot._turn_run_from_channel = False
+        slot._turn_row = {}
+        held = _kas_turn_channel_reader(slot)()
+        assert isinstance(held, HeldOrigin) and held.origin is origin
+        router = SimpleNamespace(_run_origins={"w0": origin}, _run_holds={"w0": held})
+        router._step_grants = {}
         router.mirror = SimpleNamespace(run_for_step_session=lambda _s: None)
         return lambda: router_gate._run_origin(router, "w0") is origin
 
