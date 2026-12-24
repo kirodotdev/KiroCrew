@@ -69,17 +69,30 @@ def test_the_startup_index_does_not_offer_it(loader, budget, discovery_only):
     text = loader.get_context(budget=budget, discovery_only=discovery_only)
 
     assert "open" in text
-    assert "grill-me" not in text
-    # Without this the model loads a listed skill with a similar name instead.
+    assert KEY not in text and "Sharpen a plan" not in text.replace("Sharpen a plan", "", 1)
+    # Without its name the model loads a listed skill with a similar name instead.
     # The unbudgeted reader has no instructions to add it to.
-    assert text.count("skill_search that exact name") == (budget is not None)
+    assert text.count("Only the user starts these skills: grill-me.") == (budget is not None)
+    assert text.count("grill-me") == (budget is not None)
+
+
+def test_the_index_names_a_bounded_number_of_held_skills(tmp_path):
+    _create_skill(tmp_path / "skills", "open", HELD.format("open", ""))
+    for i in range(23):
+        _create_skill(tmp_path / "skills", f"held-{i:02d}", HELD.format(f"held-{i:02d}", FLAG))
+    many = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
+
+    text = many.get_context(budget=20_000)
+
+    assert "held-18, held-19 and 3 more. " in text
+    assert "held-20" not in text
 
 
 def test_the_index_says_nothing_about_held_skills_when_there_are_none(tmp_path):
     _create_skill(tmp_path / "skills", "open", HELD.format("open", ""))
     alone = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
 
-    assert "only the user starts them" not in alone.get_context(budget=20_000)
+    assert "Only the user starts" not in alone.get_context(budget=20_000)
 
 
 @pytest.mark.parametrize("discovery_only", [False, True])
@@ -93,9 +106,9 @@ def test_the_instruction_stays_when_no_skill_is_left_to_list(tmp_path, discovery
 
     text = alone.get_context(budget=20_000, discovery_only=discovery_only)
 
-    assert text.count("skill_search that exact name") == 1
+    assert text.count("Only the user starts these skills: held. ") == 1
     assert ("BODY rules" in text) is pinned
-    assert "held" not in text.replace("BODY rules", "")
+    assert text.count("held") == 1
 
 
 def test_a_trigger_does_not_load_it(loader):

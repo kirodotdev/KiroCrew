@@ -115,10 +115,28 @@ def _is_package_key(key: str) -> bool:
     return re.fullmatch(r"mapped/[0-9a-f]{16}/[^/]+", key) is not None
 
 
-_USER_ONLY_HINT = (
-    "Some skills are not listed because only the user starts them. When the user names a "
-    "skill no row has, skill_search that exact name; do not use a similar one instead."
-)
+#: How many user-only skills :func:`_user_only_hint` names.
+_USER_ONLY_NAMES_MAX = 20
+
+
+def _user_only_hint(skills: list[dict]) -> str:
+    """The sentence that stands for the user-only *skills*, which get no row; ``""`` for none.
+
+    Measured wording. Without the names, a listed skill with a similar name was loaded in
+    place of the one the user named. Without "merely sounds like one", a request for a
+    handoff document started the handoff skill.
+    """
+    # 64 characters is the longest name the Agent Skills format allows.
+    names = sorted({" ".join(str(s["name"]).split())[:64] for s in skills})
+    if not names:
+        return ""
+    more = len(names) - _USER_ONLY_NAMES_MAX
+    listed = ", ".join(names[:_USER_ONLY_NAMES_MAX]) + (f" and {more} more" if more > 0 else "")
+    return (
+        f"Only the user starts these skills: {listed}. A request that merely sounds like one "
+        "is not a request for it: do that work yourself. When the user asks for one as a "
+        "skill, skill_search that exact name first, not a similar row."
+    )
 
 
 def _index_header(by_key: bool, hint: str = "") -> str:
@@ -126,7 +144,7 @@ def _index_header(by_key: bool, hint: str = "") -> str:
 
     Measured wording: saying what a row starts with, and "the key, not the path", is what
     stops the model passing the path as the key. A shorter form that only said "bold key"
-    did not. *hint* is :data:`_USER_ONLY_HINT` when the scope holds a skill it describes.
+    did not. *hint* is :func:`_user_only_hint`.
     """
     if by_key:
         rows = "`key: when to use it -> file`"
@@ -364,7 +382,7 @@ def get_context(
     all_skills = _listing._dedupe_identical_skills(all_skills)
     # A skill only the user may start is never offered, in either renderer.
     offered = [s for s in all_skills if not s.get("user_only")]
-    user_only_hint = _USER_ONLY_HINT if len(offered) < len(all_skills) else ""
+    user_only_hint = _user_only_hint([s for s in all_skills if s.get("user_only")])
     all_skills = offered
     # A first-run scope whose discovery pass has not finished enumerates to
     # nothing, and nothing is indistinguishable from a machine with no skills.

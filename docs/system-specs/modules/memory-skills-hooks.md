@@ -9174,8 +9174,9 @@ apps or bypass the existing project consent boundary.
 **User-only skills.** `disable-model-invocation: true` (`frontmatter.user_only`; the row
 carries `user_only`) reserves a skill for the user. The startup directory, trigger
 matching, `skills.select` and a worker's trigger list leave it out. The directory then
-says to search for a skill the user names and no row has: without that sentence the model
-loads a listed skill with a similar name. `skill_search`
+names up to 20 of them in one sentence that says only the user starts them
+(`delivery._user_only_hint`): without the names the model loads a listed skill with a
+similar name in place of the one the user asked for. `skill_search`
 returns it only when the query is its name or key and nothing else, and `list` shows it
 with a note that it needs the user's request, never with a project skill's body. `$name` and an exact read load it. KAS does
 not read the field, so `kas_skill_scope.skill_scope_rules` denies each such skill by
