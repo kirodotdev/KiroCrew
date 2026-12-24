@@ -44,17 +44,17 @@ def _clean_mcp_server(name: str, server: dict, notes: list[str]) -> dict:
 
     ``args`` and ``url`` are LOAD-BEARING: a credential there refuses the export
     rather than being edited out, because a server minus one arg connects and
-    misbehaves. A list of ``args`` is scanned as the JSON text the bundle ships, and
-    as the command line the server is started with. The JSON text puts ``", "``
-    between a flag and its value, and the detectors need the label next to the
-    value, so ``["--token", "<value>"]`` is only a finding as a command line.
-
-    That line is read in two spellings, the same two ``candidates.mcp_candidates``
-    reads for the plan. Plain, with each word spelled as the JSON text spells it, so
-    a value reads exactly as it does in the one-element ``--flag=value`` form; an
-    empty word is written ``''``, because left out the next word would be read as
-    the value of the flag before it. And shell-quoted, because the detectors end a
-    value at a space, so a value that holds one is only read whole inside its quotes.
+    misbehaves. The JSON text of a list of ``args`` puts ``", "`` between a flag and
+    its value, and the detectors need the label next to the value, so
+    ``["--token", "<value>"]`` is not a finding there. So each option (a word that
+    starts with ``-`` and holds no ``=``) is also read with the word after it, in
+    two spellings, the same two ``candidates.mcp_candidates`` reads for the plan.
+    As ``--flag=value`` in JSON text, which is exactly what the one-element form
+    scans, so splitting a flag from its value never hides it. And as
+    ``--flag value`` with the value shell-quoted, because some detectors read a
+    space after the label, and they end a value at a space unless it is quoted.
+    Only such a pair is joined: a whole joined line would put a finished value next
+    to the following word and read the two as one thing.
     """
     out = dict(server)
     for field_name in ("env", "headers"):
@@ -85,8 +85,10 @@ def _clean_mcp_server(name: str, server: dict, notes: list[str]) -> dict:
         views = [json.dumps(value, ensure_ascii=False)]
         if field_name == "args" and isinstance(value, list):
             words = [str(element) for element in value]
-            spelled = [json.dumps(word, ensure_ascii=False)[1:-1] or "''" for word in words]
-            views += [" ".join(spelled), shlex.join(words)]
+            for flag, word in zip(words, words[1:]):
+                if flag.startswith("-") and "=" not in flag:
+                    views.append(json.dumps(f"{flag}={word}", ensure_ascii=False))
+                    views.append(f"{flag} {shlex.quote(word)}")
         if any(_scan.scan_text(view, f"mcp/{name}/{field_name}") for view in views):
             raise ExportRefused(
                 f"MCP server {name!r} carries a credential in {field_name!r}. That "

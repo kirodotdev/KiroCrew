@@ -8,7 +8,7 @@ Both read the JSON text of the list, where a flag and its value are separate str
 ``["--token=<value>"]`` is caught, and ``["--token", "<value>"]``, the usual way to write
 an argv, needs a second view.
 
-Both places also scan the list as the command line it becomes. These tests pin both
+Both places also scan each option together with the word after it. These tests pin both
 directions at each place: the two-element form answers like the one-element form, and
 args with no credential read exactly as before.
 """
@@ -33,8 +33,11 @@ _posix_only = pytest.mark.skipif(
 # the value in the report, and no source line here carries it next to a label.
 _DUMMY = "0123456789abcdef" * 2
 # A value that holds a space and starts with a short word. The detectors end a value at
-# a space, so only the shell-quoted reading of the command line sees it whole.
+# a space, so only the shell-quoted reading of the pair sees it whole.
 _SPACED = "ab 12cd34ef56"
+# A value with no credential shape of its own. Only its label marks it, and the detector
+# for these labels wants ``=`` or ``:`` after the label, never a space.
+_UUID = "3f2b8c1e-9a4d-4e7b-8c21-5d6f7a8b9c0d"
 
 
 def _clean(args: object) -> dict:
@@ -50,8 +53,16 @@ def _clean(args: object) -> dict:
         ["--api-key", _DUMMY],
         ["--user", "someone", "--token", _DUMMY, "--verbose"],
         ["--password", _SPACED],
+        ["--SessionToken", _UUID],
     ],
-    ids=["token", "password", "api-key", "between-other-flags", "value-with-a-space"],
+    ids=[
+        "token",
+        "password",
+        "api-key",
+        "between-other-flags",
+        "value-with-a-space",
+        "label-that-needs-an-equals-sign",
+    ],
 )
 def test_a_credential_in_its_own_element_refuses(args: list) -> None:
     mod = load_build()
@@ -76,7 +87,7 @@ def test_a_credential_in_its_own_element_refuses(args: list) -> None:
     ],
     ids=["hex", "line-break", "backslash", "backtick", "non-ascii"],
 )
-@pytest.mark.parametrize("flag", ["--password", "--token"])
+@pytest.mark.parametrize("flag", ["--password", "--token", "--SessionToken"])
 def test_the_two_element_form_is_caught_wherever_the_one_element_form_is(
     flag: str, value: str
 ) -> None:
@@ -124,6 +135,8 @@ def test_the_one_element_form_still_refuses() -> None:
         ["--token-file", "/run/my secrets/token"],
         ["--title", "My Dog Project"],
         ["--password", "", "--port=8080"],
+        ["-o", "HostKeyAlgorithms=ssh-ed25519", "build-host", "mcp-server"],
+        ["--key-type", "ssh-ed25519", "--port", "22"],
         ["--port", 8080],
         "--port 8080",
     ],
@@ -137,6 +150,8 @@ def test_the_one_element_form_still_refuses() -> None:
         "token-file-with-a-space",
         "plain-value-with-spaces",
         "empty-value-then-flag",
+        "finished-value-then-a-word",
+        "key-type-name-then-flag",
         "int-element",
         "string-not-list",
     ],
@@ -175,6 +190,8 @@ def test_the_plan_answer_for_the_other_forms_is_unchanged() -> None:
     assert _plan_entry("--port 8080").blocked == ""
     assert _plan_entry(["--title", "My Dog Project"]).blocked == ""
     assert _plan_entry(["--password", "", "--port=8080"]).blocked == ""
+    ssh = ["-o", "HostKeyAlgorithms=ssh-ed25519", "build-host", "mcp-server"]
+    assert _plan_entry(ssh).blocked == ""
 
 
 @_posix_only

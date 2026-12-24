@@ -364,15 +364,20 @@ def mcp_candidates(agent_spec: dict) -> list[Candidate]:
             )
             continue
         leaks = _scan.scan_text(canonical, f"mcp/{name}")
-        # ``args`` is read once more as the command line it becomes, in the two spellings
-        # ``spec._clean_mcp_server`` reads at build time (its docstring says why each is
-        # needed): a server the build will refuse must not be listed here as includable.
+        # Each option in ``args`` is read once more with the word after it, in the two
+        # spellings ``spec._clean_mcp_server`` reads at build time (its docstring says why
+        # each is needed): a server the build will refuse must not be listed here as
+        # includable.
         args = spec.get("args")
         if isinstance(args, list):
             words = [str(element) for element in args]
-            spelled = [json.dumps(word, ensure_ascii=False)[1:-1] or "''" for word in words]
-            for line in (" ".join(spelled), shlex.join(words)):
-                leaks = leaks or _scan.scan_text(line, f"mcp/{name}/args")
+            for flag, word in zip(words, words[1:]):
+                if flag.startswith("-") and "=" not in flag:
+                    for pair in (
+                        json.dumps(f"{flag}={word}", ensure_ascii=False),
+                        f"{flag} {shlex.quote(word)}",
+                    ):
+                        leaks = leaks or _scan.scan_text(pair, f"mcp/{name}/args")
         blocked = f"contains a credential -- {leaks[0].render()}" if leaks else ""
         out.append(
             Candidate(
