@@ -160,3 +160,12 @@ def test_a_duplicate_is_made_for_the_daemon_this_gateway_started_only(
     monkeypatch.setattr(http_listener, "IS_WINDOWS", False)
     assert http_listener.duplicate_for(SOCK, ME) is None
     assert asyncio.iscoroutinefunction(gatewayd_fabric.take_listener)
+
+
+def test_a_daemon_that_died_before_its_hand_over_does_not_fail_the_spawn(listener) -> None:
+    """The pipe is buffered, so the broken write shows at its close."""
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    process = SimpleNamespace(stdin=os.fdopen(write_end, "wb"), pid=ME)
+    http_listener.hand_over(SOCK, process)
+    assert process.stdin.closed

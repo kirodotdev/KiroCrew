@@ -27,6 +27,7 @@ It says so in its pong, and the gateway sends it another duplicate (:func:`dupli
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import logging
@@ -144,10 +145,12 @@ def hand_over(socket_path: str, process: Any) -> None:
     try:
         if held is not None:
             pipe.write(held.sock.share(process.pid))  # type: ignore[attr-defined,unused-ignore]
+        pipe.close()  # buffered: a daemon already gone fails the write here
     except OSError:
         logger.warning("gatewayd gets no HTTP listener; new sessions keep stubs", exc_info=True)
     finally:
-        pipe.close()
+        with contextlib.suppress(OSError):
+            pipe.close()
 
 
 def duplicate_for(socket_path: str, daemon_pid: object) -> bytes | None:

@@ -1146,10 +1146,10 @@ class PerChatCopy:
     async def send_to_copy(self, msg: dict[str, Any]) -> None:
         """A notification of the chat's, for the copy's server."""
         self.last_activity = time.monotonic()
+        if msg.get("method") == "notifications/initialized":
+            self.initialized_seen = True  # each later start tells its own server
         if self.running:
             await self.virtual.send(msg)
-        elif msg.get("method") == "notifications/initialized":
-            self.initialized_seen = True
 
     async def answer(self, session: "PerChatSession", msg: dict[str, Any]) -> None:
         """*session*'s answer to a request the copy's server asked: to that server, in its id.
@@ -1414,29 +1414,32 @@ class PerChatSession:
         ):
             # The copy runs this session's calls under its own ids (forward), so
             # a cancel names that id; one naming no call in flight is owed nothing.
-            wanted = json.dumps(params["requestId"], sort_keys=True)
-            inner = next(
-                (k for k, v in self.outstanding.items() if json.dumps(v, sort_keys=True) == wanted),
-                None,
-            )
-            if inner is None:
-                return
-            if inner in self.unsent:
-                self.unsent.discard(inner)
-                return
-            await self.copy.send_to_copy(dict(msg, params=dict(params, requestId=inner)))
-            self.copy.settle_left(inner)  # a cancelled call gets no answer
+            wanted = _key(params["requestId"])
+            named = [k for k, v in self.outstanding.items() if _key(v) == wanted]
+            # A call its client left may run under an id it used again: it means the later.
+            inner = next((k for k in named if k not in self.copy._left), named[0] if named else "")
+            if inner:
+                await self._cancel(inner, msg)
             return
         await self.copy.send_to_copy(msg)
 
+    async def _cancel(self, inner: str, msg: dict[str, Any]) -> None:
+        """End the call *inner* by the client's cancel *msg*: not sent, or cancelled there."""
+        if inner in self.unsent:
+            self.unsent.discard(inner)
+            return
+        await self.copy.send_to_copy(dict(msg, params=dict(msg["params"], requestId=inner)))
+        self.copy.settle_left(inner)  # a cancelled call gets no answer
+
     async def abort(self) -> int:
         """Cancel every call of this session still open; how many."""
-        calls = list(self.outstanding.values())
-        for req_id in calls:
-            cancel = {"requestId": req_id, "reason": "session stopped"}
-            await self.send(
-                {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": cancel}
-            )
+        if self.closed:
+            raise ConnectionError("the MCP session is closed")
+        cancel = {"jsonrpc": "2.0", "method": "notifications/cancelled"}
+        calls = list(self.outstanding)
+        for inner in calls:
+            if inner in self.outstanding:  # not answered while the ones before were written
+                await self._cancel(inner, dict(cancel, params={"reason": "session stopped"}))
         return len(calls)
 
     def close(self) -> None:
@@ -1467,7 +1470,8 @@ async def abort_session_calls(token: str, stubs: set[str]) -> int:
     """
     cancelled = 0
     for copy in list(_COPIES.values()):
-        stubs.discard(getattr(copy.virtual, "stub_uuid", ""))
+        for connection in (copy.virtual, copy._starting):  # a start may serve another session
+            stubs.discard(getattr(connection, "stub_uuid", ""))
         for session in list(copy.sessions.values()):
             if session.stub_session_token == token:
                 try:
