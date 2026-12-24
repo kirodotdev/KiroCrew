@@ -1341,7 +1341,8 @@ class ClaudeHarness(MembershipHarness):
         if state._listed_models is None:
             from kiro_crew.acp.client_claude_session_reissue import ListedModels
 
-            state._listed_models = ListedModels(state._model or "", {adopted} if adopted else set())
+            sent = {adopted} if adopted and adopted == state._model else set()
+            state._listed_models = ListedModels(state._model or "", sent)
         walk = state._listed_models
         model = state._substitution_retry_model(substitute)
         if model == adopted:
@@ -1350,7 +1351,7 @@ class ClaudeHarness(MembershipHarness):
             model = substitute
         # A backend that offers a new name each time gets no endless start: the list ends it.
         if model in walk.named or walk.left is not None or len(walk.named) >= 2:
-            model = await state._next_listed_model(substitute)
+            model = await state._next_listed_model()
             if not model:
                 if walk.tier:
                     from kiro_crew.acp.no_model_provider import AcpModelListRefused

@@ -598,11 +598,14 @@ class TestSubstitutionFollow:
         assert response == {}
         assert seeded == [None, self._OTHER]
 
-    async def _start_with_list(self, tmp_path, monkeypatch, user, starts_on, project=None, seed=""):
+    async def _start_with_list(
+        self, tmp_path, monkeypatch, user, starts_on, project=None, seed="", pin=""
+    ):
         """One start with *user* as the user's settings; only *starts_on* is served."""
         client = self._warm_pinned_client(tmp_path, monkeypatch, [])
         if seed:
             client._model = client._adopted_substitute_model = seed
+        client._model = pin or client._model
         (tmp_path / "claude-empty-tiers" / "settings.json").write_text(json.dumps(user))
         (tmp_path / ".claude" / "settings.json").write_text(json.dumps(project or {}))
         settings = tmp_path / ".claude" / "settings.local.json"
@@ -624,9 +627,8 @@ class TestSubstitutionFollow:
             await client._new_session_following_substitution()
         except AcpModelListRefused as exc:
             return seeded, str(exc)
-        notice = client.listed_model_notice()
-        client._model = "claude-sonnet-4-6"  # A later pick: the notice is not about it.
-        assert client.listed_model_notice() == ""
+        notice = client.listed_model_notice(client._model)
+        assert client.listed_model_notice("claude-sonnet-4-6") == ""  # A later pick.
         return seeded, notice
 
     @pytest.mark.asyncio
@@ -634,12 +636,25 @@ class TestSubstitutionFollow:
         # The adapter folds the offered model onto the ``opus`` alias, refused again.
         mapped = "global.anthropic.claude-opus-5[1m]"
         user = {
-            "availableModels": ["opus", "claude-sonnet-5", "claude-opus-4-8", "claude-opus-5"],
+            "availableModels": ["opus", "claude-opus-4-8", "claude-opus-5", "claude-sonnet-5"],
             "modelOverrides": {"claude-opus-5": mapped},
         }
         seeded, notice = await self._start_with_list(tmp_path, monkeypatch, user, mapped)
         assert seeded == [None, "claude-opus-5-5", "claude-opus-4-8", mapped]
         assert mapped in notice and "the model list in your Claude Code settings" in notice
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("earlier", ["claude-opus-4-8", "claude-opus-5-5"])
+    async def test_a_model_only_an_earlier_start_adopted_is_named(
+        self, tmp_path, monkeypatch, earlier
+    ):
+        """``set_model`` moved the chat off *earlier*, so this start has not sent it."""
+        user = {"availableModels": ["opus", "claude-opus-4-8"]}
+        seeded, _ = await self._start_with_list(
+            tmp_path, monkeypatch, user, earlier, seed=earlier, pin="claude-sonnet-4-6"
+        )
+        names = [None, "claude-opus-5-5", "claude-opus-4-8"]
+        assert seeded == names[: names.index(earlier) + 1]
 
     @pytest.mark.asyncio
     async def test_no_notice_when_the_listed_model_is_the_chats_own(self, tmp_path, monkeypatch):

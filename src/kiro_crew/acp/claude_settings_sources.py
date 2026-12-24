@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import os
 import plistlib
-import re
 import stat
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -727,18 +726,7 @@ def user_models_a_family_entry_covers(
     return covered
 
 
-#: The family word of a Claude model id: ``opus`` in ``global.anthropic.claude-opus-4-8[1m]``
-#: and in the short ``opus-4-5``, ``sonnet`` in ``claude-3-5-sonnet-20241022``.
-_MODEL_FAMILY_RE = re.compile(r"(?:claude-|^(?!.*claude-))(?:[\d.-]+-)?([a-z]+)", re.IGNORECASE)
-
-
-def _model_family(model_id: str) -> str:
-    match = _MODEL_FAMILY_RE.search(model_id)
-    return match.group(1).lower() if match else ""
-
-
 def listed_model_ids(
-    offered: str,
     *,
     config_dir: Path | None = None,
     managed_dir: Path | None = None,
@@ -751,7 +739,7 @@ def listed_model_ids(
     Code can refuse an alias beside the versioned ids the same list holds. An entry that
     ``modelOverrides`` maps is returned as its target, the id claude-agent-acp gives that
     entry's picker row: under any other spelling the adapter matches the alias's row and
-    asks for the alias. The family of *offered* comes first, then the list's own order.
+    asks for the alias. They keep the list's own order.
 
     ``([], "")`` when no readable file holds a list. Blocking; never raises.
     """
@@ -775,7 +763,5 @@ def listed_model_ids(
         if tier_entries is not None:
             entries, source = tier_entries, tier
     versioned = [e for e in entries if any(ch.isdigit() for ch in _split_window_marker(e)[0])]
-    family = _model_family(offered)
-    versioned.sort(key=lambda entry: _model_family(entry) != family)
     ids = (overrides.get(entry) or entry for entry in versioned)
     return list(dict.fromkeys(i for i in ids if isinstance(i, str))), source

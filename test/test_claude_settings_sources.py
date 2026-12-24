@@ -369,22 +369,16 @@ def test_an_entry_adds_no_model_with_another_window_marker(tmp_path):
 
 def _listed(tmp_path: Path, user: object) -> tuple[list[str], str]:
     config = _write(tmp_path / "user" / "settings.json", user).parent
-    return listed_model_ids("claude-opus-5-5", config_dir=config, managed_dir=_managed(tmp_path))
+    return listed_model_ids(config_dir=config, managed_dir=_managed(tmp_path))
 
 
-def test_listed_ids_are_the_versioned_entries_offered_family_first(tmp_path):
+def test_listed_ids_are_the_versioned_entries_in_list_order(tmp_path):
     """Aliases are left out, ``opus[1m]`` too: its digit is the window, not a version."""
     entries = ["opus", "opus[1m]", "claude-sonnet-5", "claude-opus-4-8", "claude-3-5-haiku", 7]
     overrides = {"claude-opus-4-8": "global.claude-opus-4-8[1m]", "claude-sonnet-5": ""}
     listed = _listed(tmp_path, {"availableModels": entries, "modelOverrides": overrides})
-    ids = ["global.claude-opus-4-8[1m]", "claude-sonnet-5", "claude-3-5-haiku"]
+    ids = ["claude-sonnet-5", "global.claude-opus-4-8[1m]", "claude-3-5-haiku"]
     assert listed == (ids, "user")
-
-
-def test_a_short_entry_counts_as_its_family(tmp_path):
-    user = {"availableModels": ["claude-sonnet-5", "sonnet-4-6", "opus-4-5", "claude-opus-4-8"]}
-    ids, _ = _listed(tmp_path, user)
-    assert ids == ["opus-4-5", "claude-opus-4-8", "claude-sonnet-5", "sonnet-4-6"]
 
 
 def test_a_managed_list_replaces_the_users(tmp_path):
@@ -413,5 +407,5 @@ def test_no_readable_list_names_no_model_and_no_tier(tmp_path, raw):
     user.mkdir()
     if raw is not None:
         (user / "settings.json").write_text(raw, encoding="utf-8")
-    found = listed_model_ids("x", config_dir=user, managed_dir=_managed(tmp_path))
+    found = listed_model_ids(config_dir=user, managed_dir=_managed(tmp_path))
     assert found == ([], "")

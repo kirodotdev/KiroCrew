@@ -51,7 +51,7 @@ class ListedModels:
 
     #: The model the chat asked for; ``""`` when it named none.
     asked: str
-    #: Models this start already named, which are not named again.
+    #: Models this start already sent, which are not named again.
     named: set[str] = field(default_factory=set)
     #: The models still to name; None until the list is read.
     left: list[str] | None = None
@@ -119,8 +119,10 @@ async def _retry_after_model_substitution(
     still treats as a failure when it carries no sessionId.
     """
     model = self._substitution_retry_model(substitute)
+    # The refused request named an earlier adoption only while the chat is still on it.
     adopted = getattr(self, "_adopted_substitute_model", None)
-    walk = self._listed_models = ListedModels(self._model or "", {model, adopted or model})
+    adopted = adopted if adopted == self._model else None
+    walk = self._listed_models = ListedModels(self._model or "", {adopted} if adopted else set())
     resp = session_resp
     if model != adopted:
         resp = await self._reissue_naming_model(new_params, model)
@@ -128,11 +130,10 @@ async def _retry_after_model_substitution(
         if not resp.get("sessionId") and model != substitute and fallback and fallback != model:
             # The served pin was refused as well. A session on the model the backend
             # offers beats one that never starts, so fall back to it once.
-            walk.named.add(fallback)
             resp = await self._reissue_naming_model(new_params, fallback)
     # A refusal always names an offered model; any other answer is not the list's to fix.
     while not resp.get("sessionId") and self._last_substitution_model:
-        listed = await self._next_listed_model(self._last_substitution_model)
+        listed = await self._next_listed_model()
         if not listed:
             if walk.tier:
                 raise AcpModelListRefused(walk.refusal())
@@ -141,7 +142,7 @@ async def _retry_after_model_substitution(
     return resp
 
 
-async def _next_listed_model(self: ClaudeAcpClient, offered: str) -> str:
+async def _next_listed_model(self: ClaudeAcpClient) -> str:
     """The next model of the user's enforced list to start on, or ``""`` when none is left.
 
     Called once the model the backend offered is refused too. claude-agent-acp can fold
@@ -153,7 +154,7 @@ async def _next_listed_model(self: ClaudeAcpClient, offered: str) -> str:
     if walk is None:
         return ""
     if walk.left is None:
-        ids, walk.tier = await asyncio.to_thread(listed_model_ids, offered)
+        ids, walk.tier = await asyncio.to_thread(listed_model_ids)
         walk.left = [m for m in ids if m not in walk.named]
     if not walk.left or time.monotonic() >= walk.deadline:
         return ""
@@ -161,11 +162,11 @@ async def _next_listed_model(self: ClaudeAcpClient, offered: str) -> str:
     return walk.picked
 
 
-def listed_model_notice(self: ClaudeAcpClient) -> str:
-    """The chat notice while this session runs on a model from the user's enforced list
-    that the chat did not ask for, else ``""``."""
+def listed_model_notice(self: ClaudeAcpClient, served: str) -> str:
+    """The chat notice while *served*, the live session's model, is one from the user's
+    enforced list that the chat did not ask for, else ``""``."""
     walk = self._listed_models
-    if walk is None or walk.picked != self._model or walk.picked == walk.asked:
+    if walk is None or walk.picked != served or walk.picked == walk.asked:
         return ""
     return (
         f"ℹ Claude refused another model. This chat runs on {walk.picked}, from "
@@ -230,6 +231,8 @@ async def _reissue_naming_model(
     self._begin_session_report(new_params.get("mcpServers") if launched is None else launched)
     self._guard_unresolved_mcp_refs(new_params.get("mcpServers") if launched is None else launched)
     self._last_substitution_model = None
+    if self._listed_models is not None:
+        self._listed_models.named.add(model)
     retry_id = await self._send_request(METHOD_SESSION_NEW, new_params)
     return await self._wait_for_response(
         retry_id,

@@ -981,19 +981,23 @@ def test_a_refused_substitute_falls_to_the_users_own_list(harness, tmp_path, mon
     from kiro_crew.providers.acp import AcpProvider
 
     listed = ["sonnet", *(f"claude-sonnet-4-{n}" for n in range(9))]
+    started = f"claude-sonnet-4-{refusals - 2}"
     user = tmp_path / "claude-empty-tiers" / "settings.json"
     user.write_text(json.dumps({"availableModels": listed}))
     plane = _SubstitutingPlane(
-        {"sessionId": "s-30", "modes": {"currentModeId": "default"}}, max_refusals=refusals
+        {"sessionId": "s-30", "models": {"currentModelId": started, "availableModels": []}},
+        max_refusals=refusals,
     )
     rt = _claude_runtime(plane)
     if refusals < 99:
         handle = asyncio.run(rt.create_session(cwd=str(tmp_path), agent="kirocrew"))
-        assert rt._session_harness_states["s-30"]._model == f"claude-sonnet-4-{refusals - 2}"
+        assert rt._session_harness_states["s-30"]._model == started
         shared = SimpleNamespace(_handle=handle, _runtime=rt)
         shared._harness_state_text = AcpSessionProvider._harness_state_text.__get__(shared)
-        notice = AcpProvider.listed_model_notice.fget(SimpleNamespace(_client=shared))
-        assert f"claude-sonnet-4-{refusals - 2}" in notice
+        read = AcpProvider.listed_model_notice.fget
+        assert started in read(SimpleNamespace(_client=shared, served_model=handle.served_model))
+        handle._model = "claude-opus-4-8"  # The configured pin, applied after the start.
+        assert read(SimpleNamespace(_client=shared, served_model=handle.served_model)) == ""
         asyncio.run(rt.terminate_session("s-30"))
     else:
         with pytest.raises(

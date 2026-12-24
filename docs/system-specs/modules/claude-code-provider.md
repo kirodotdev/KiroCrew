@@ -1206,7 +1206,7 @@ fold the offered id back onto an alias the list also holds, and Claude Code refu
 alias again, naming the same model. The list is `availableModels` of the managed
 settings, else of the user's `settings.json`, never the project's
 (`claude_settings_sources.listed_model_ids`): entries that name a version, each sent as
-its `modelOverrides` target, the offered model's family first, then list order. Each
+its `modelOverrides` target, in list order. Each
 is named in turn, none already named by this start, and none after `_INIT_TIMEOUT` from
 the first refusal. With no readable list one start sends `session/new` at most three
 times. A start that is not refused reads no list. A session on a listed model the chat
