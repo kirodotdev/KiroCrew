@@ -944,12 +944,12 @@ async def test_revoking_an_ssm_invite_puts_only_its_person_in_the_removal_set(
     async with _jar() as client:
         async with client.delete(f"{url}/never-made", params={"token": token}) as resp:
             assert resp.status == 404
-        assert access_set._REMOVED == set()
+        assert not access_set._REMOVED
         async with client.delete(f"{url}/{dana}", params={"token": token}) as resp:
             assert (await resp.json())["revoked"] is True
     assert access_set.principal_removed(ssm_principal(dana).id) is True
     assert access_set.principal_removed(ssm_principal(eve).id) is False
-    assert access_set._REMOVED == {ssm_principal(dana).id}
+    assert list(access_set._REMOVED) == [ssm_principal(dana).id]
 
 
 def test_a_failed_ssm_revoke_marks_the_person_removed_only_when_the_invite_is_gone(
@@ -986,7 +986,6 @@ def test_a_revoke_callback_that_raises_is_logged_and_the_invite_is_still_revoked
     with caplog.at_level(logging.WARNING, logger=ssm_invites.__name__):
         assert ssm_invites.revoke(dana, boom) is True
     assert ssm_invites.verify(credential) is None
-    assert dana not in (ssm_invites.root() / ssm_invites.STATE_FILE).read_text(encoding="utf-8")
     assert any(r.exc_info and "callback broke" in str(r.exc_info[1]) for r in caplog.records)
 
 

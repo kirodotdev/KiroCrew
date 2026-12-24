@@ -45,16 +45,14 @@ def test_removal_reaches_every_login_the_daemon_named_for_the_person() -> None:
     assert access_set.principal_ids_for("", frozenset()) == frozenset()
 
 
-def test_a_marked_principal_is_removed_until_it_is_cleared() -> None:
-    ann, bob = _pid("ann@example.com"), _pid("bob@example.com")
-    access_set.mark_removed({ann, ""})
-    assert access_set.principal_removed(ann) is True
-    assert access_set.principal_removed(bob) is False
-    assert access_set.principal_removed("") is False
-    access_set.clear_removed({bob})
-    assert access_set.principal_removed(ann) is True
-    access_set.clear_removed({ann})
-    assert access_set.principal_removed(ann) is False
+def test_the_removal_set_is_bounded_and_forgets_the_oldest_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(access_set, "_REMOVED_MAX", 2)
+    access_set.mark_removed(["a", "b", "c"])
+    assert list(access_set._REMOVED) == ["b", "c"]
+    access_set.mark_removed(["b", "d"])  # a mark again counts as the newest
+    assert list(access_set._REMOVED) == ["b", "d"]
 
 
 def test_the_owner_is_never_removed_even_when_learned_after_the_revoke() -> None:

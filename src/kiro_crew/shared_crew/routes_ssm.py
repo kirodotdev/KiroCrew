@@ -180,7 +180,6 @@ async def api_revoke(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     invite_id = request.match_info["invite_id"]
-    # Marked under the store's lock, the moment the invite is out of the file.
     mark = functools.partial(_mark_removed, invite_id)
     removed = await asyncio.to_thread(ssm_invites.revoke, invite_id, mark)
     if not removed:
