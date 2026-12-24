@@ -94,7 +94,13 @@ class _Model:
         return SimpleNamespace(device=kwargs["device"])
 
 
-_DTYPE_FNS = {"_x86_cpu_flags", "_cpu_lacks_native_bf16", "_float32_fits", "_dtype"}
+_DTYPE_FNS = {
+    "_x86_cpu_flags",
+    "_cpu_lacks_native_bf16",
+    "_float32_fits",
+    "_float32_headroom",
+    "_dtype",
+}
 _CONSTANTS = ("FLOAT32_PEAK_BYTES", "FLOAT32_RAM_FACTOR")
 _GIB = 1 << 30
 # The reporter's CPU: AVX-512 without bf16 (Xeon Platinum 8175M), two cores.
@@ -106,7 +112,9 @@ _ROOMY = {
     "/sys/fs/cgroup/user.slice/plumb.scope/cgroup.controllers": "memory pids\n",
     "/sys/fs/cgroup/user.slice/plumb.scope/memory.max": f"{120 * _GIB}\n",
     "/sys/fs/cgroup/user.slice/plumb.scope/memory.high": f"{108 * _GIB}\n",
+    "/sys/fs/cgroup/user.slice/plumb.scope/memory.current": f"{2 * _GIB}\n",
     "/sys/fs/cgroup/user.slice/memory.max": "max\n",
+    "/proc/meminfo": f"MemTotal: {185 << 20} kB\nMemAvailable: {170 << 20} kB\n",
 }
 
 
@@ -173,6 +181,19 @@ def test_float32_on_a_cpu_without_native_bf16_that_holds_it() -> None:
         ),
         pytest.param({**_ROOMY, "/proc/self/cgroup": "4:memory:/docker/x\n"}, {}, id="cgroup-v1"),
         pytest.param(
+            {**_ROOMY, "/proc/meminfo": f"MemAvailable: {20 << 20} kB\n"}, {}, id="busy-host"
+        ),
+        pytest.param(
+            {**_ROOMY, "/sys/fs/cgroup/user.slice/plumb.scope/memory.current": f"{90 * _GIB}\n"},
+            {},
+            id="busy-cgroup",
+        ),
+        pytest.param(
+            {k: v for k, v in _ROOMY.items() if not k.endswith("memory.current")},
+            {},
+            id="no-memory-current",
+        ),
+        pytest.param(
             {k: v for k, v in _ROOMY.items() if not k.endswith("cgroup.controllers")},
             {},
             id="no-cgroup2-dir",
@@ -209,6 +230,8 @@ def test_a_group_path_holding_each_kind_of_byte_is_read(kind: str) -> None:
         "/proc/self/cgroup": b"0::" + group + b"\n",
         f"{scope}/cgroup.controllers": "memory pids\n",
         f"{scope}/memory.max": f"{120 * _GIB}\n",
+        f"{scope}/memory.current": f"{2 * _GIB}\n",
+        "/proc/meminfo": f"MemAvailable: {170 << 20} kB\n",
     }
     assert _dtype("cpu", files) == "float32"
     files[f"{scope}/memory.high"] = f"{20 * _GIB}\n"

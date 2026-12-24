@@ -133,6 +133,7 @@ def _strands(
         QUEUE_WAIT_SECS=1.0,
         _x86_cpu_flags=lambda: [],
         _float32_fits=lambda: float32_fits,
+        _float32_headroom=lambda: True,
     )
     names = {"_model_device", "_release_mps", "_dtype", "_create", "_load_app"}
     load = _load(_STRANDS, names, namespace)["_load_app"]
