@@ -1,10 +1,7 @@
 """Tests for the tracked-channel history-readability probe.
 
-A Slack install created before the manifest gained ``groups:history`` keeps
-its old OAuth grant, so tracked private channels deliver no message events
-and nothing logs. These tests lock in the probe's warning path: unreadable
-channels produce a log warning + dashboard notification; readable channels
-and transient failures stay silent.
+Unreadable channel history produces a log warning and a dashboard notification.
+Readable channels and transient failures stay silent.
 """
 
 from __future__ import annotations
@@ -91,6 +88,14 @@ class TestWarnUnreadableTrackedChannels:
         kind, title, body, kwargs = notes[0]
         assert kind == "agent"
         assert "C_PRIV" in body
+        for text in (caplog.text, body):
+            assert "cannot read" in text and "history" in text
+            assert "an @mention of the bot still arrives" in text
+            assert "thread replies without an @mention do not arrive" in text
+            assert "cannot read earlier messages" in text
+            assert "will NOT be delivered" not in text
+            assert "If the bot should read the whole private channel" in text
+            assert "groups:history" in text and "message.groups" in text and "reinstall" in text
         assert kwargs["meta"] == {"channels": ["C_PRIV"]}
 
     @pytest.mark.asyncio
@@ -99,7 +104,12 @@ class TestWarnUnreadableTrackedChannels:
         with caplog.at_level("WARNING", logger="kiro_crew.slack.scope_probe"):
             result = await warn_unreadable_tracked_channels(slack, {"C_GONE"})
         assert result == {"C_GONE": "channel_not_found"}
-        assert any("channel_not_found" in rec.getMessage() for rec in caplog.records)
+        assert "channel_not_found" in caplog.text
+        assert "Check the channel ID" in caplog.text
+        assert "invite the bot" in caplog.text
+        assert "groups:history" not in caplog.text
+        assert "message.groups" not in caplog.text
+        assert "reinstall" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_readable_channel_is_silent(self, caplog):
@@ -132,9 +142,7 @@ class TestWarnUnreadableTrackedChannels:
 
     @pytest.mark.asyncio
     async def test_mixed_set_probes_all_and_aggregates_one_note(self):
-        slack = ProbeStubClient(
-            {"C_A": "missing_scope", "C_B": None, "C_C": "channel_not_found"}
-        )
+        slack = ProbeStubClient({"C_A": "missing_scope", "C_B": None, "C_C": "channel_not_found"})
         notes: list[tuple] = []
         result = await warn_unreadable_tracked_channels(
             slack,
@@ -144,7 +152,18 @@ class TestWarnUnreadableTrackedChannels:
         assert sorted(slack.probed) == ["C_A", "C_B", "C_C"]
         assert result == {"C_A": "missing_scope", "C_C": "channel_not_found"}
         assert len(notes) == 1
-        assert notes[0][1]["meta"] == {"channels": ["C_A", "C_C"]}
+        (_, title, body), kwargs = notes[0]
+        assert title == "Slack: tracked channel(s) unreadable"
+        assert kwargs["meta"] == {"channels": ["C_A", "C_C"]}
+        assert body.count("groups:history") == body.count("invite the bot") == 1
+        lines = body.splitlines()
+        assert any(line.startswith("C_A:") and "groups:history" in line for line in lines)
+        gone = next(line for line in lines if line.startswith("C_C:"))
+        assert "Nothing arrives from a channel the bot has not joined" in gone
+        assert "Check the channel ID" in gone and "invite the bot" in gone
+        assert "groups:history" not in gone
+        assert "message.groups" not in gone
+        assert "reinstall" not in gone
 
     @pytest.mark.asyncio
     async def test_notify_failure_is_swallowed(self, caplog):

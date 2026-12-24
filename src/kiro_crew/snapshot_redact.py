@@ -1222,6 +1222,36 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
         raise _Unprovable(rel) from e
 
 
+#: The whole name of a cache file: its script's name, the tag of the Python that wrote it, and
+#: what that Python or pytest adds. The tag is taken from the end, so a name reads one way only.
+_BYTECODE_NAME_RE = re.compile(
+    r"(?P<script>.+)\.(?:cpython-[0-9]+t?|pypy[0-9]+)"
+    r"(?:\.opt-[12]|-pytest-[0-9]+(?:\.[0-9]+)*(?:[a-z]+[0-9]+)?(?:\.dev[0-9]+)?)?\.pyc"
+)
+
+
+def _drop_bytecode_caches(stage: Path, report: RedactionReport) -> None:
+    """Take the bytecode Python made out of the staged copy.
+
+    It is not text, so one ``__pycache__`` beside a skill's script refused the whole copy.
+    Only a file that Python writes again is taken: a regular ``.pyc`` in a ``__pycache__``
+    folder whose script stands beside that folder. Any other is judged like every file.
+    """
+    taken = 0
+    for path in list(stage.rglob("__pycache__/*.pyc")):
+        named = _BYTECODE_NAME_RE.fullmatch(path.name)
+        if not named:
+            continue
+        script = path.parent.parent / f"{named['script']}.py"
+        links = (path, path.parent, script)
+        if path.is_file() and script.is_file() and not any(p.is_symlink() for p in links):
+            path.unlink()
+            taken += 1
+    if taken:
+        # Counted, not named: other files in the same folder can stay.
+        report.dropped.append(f"Python cache files ({taken})")
+
+
 def redact_bundle_for_egress(stage: Path) -> RedactionReport:
     """Redact a staged bundle IN PLACE. *stage* must be a throwaway copy, never the original.
 
@@ -1230,6 +1260,7 @@ def redact_bundle_for_egress(stage: Path) -> RedactionReport:
     :func:`for_app_policy` every text it scrubs also runs the active credential policy.
     """
     report = RedactionReport()
+    _drop_bytecode_caches(stage, report)
     opaque: list[str] = []
     unprovable_payload: list[str] = []
     # Directory members carry names too, and the archive stores them. A directory holding

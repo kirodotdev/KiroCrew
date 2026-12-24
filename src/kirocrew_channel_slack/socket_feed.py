@@ -21,7 +21,8 @@ no extra dependency); its listeners run on its own threads, hence the lock.
 A link that keeps breaking must not turn into a storm of Slack calls. One
 backfill runs at a time, reading gaps pinned at each hello. A gap whose read fails
 stays saved and is asked once per paced pass; passes are at least 300 s apart.
-Only a deleted thread's gap is dropped. A pass reads conversation gaps and thread
+A deleted thread or an untracked thread missing a read scope loses its gap.
+A pass reads conversation gaps and thread
 gaps from one list, in the order saved, so a gap that timed out waits behind both.
 The opt-in start window is listed once for a hello, from that hello's time; a
 listing Slack did not answer is asked again in the next pass, and the pass reads
@@ -86,7 +87,7 @@ BACKFILL_THREADS = 200
 BACKFILL_PACE_S = 1.5
 #: Rate-limit waits allowed for one page after the first page of a gap.
 PAGE_RATE_LIMIT_WAITS = 3
-#: The error no later read heals: the gap is dropped the first time.
+#: Slack's error for a deleted thread, whose gap is always dropped.
 THREAD_GONE = "thread_not_found"
 #: The wait after an HTTP 429 that names none, and the longest wait taken from one.
 RETRY_AFTER_S = 30.0
@@ -777,9 +778,8 @@ class SocketFeed:
         replies, which the same backfill reads too, or None when Slack rate-limited
         this method for the pass or the feed stopped.
 
-        A gap it cannot take whole is kept (:attr:`gaps`, saved with the marks), so
-        the next backfill starts it from here, whatever arrived live meanwhile.
-        Only a deleted thread's gap is dropped."""
+        A retained gap keeps its saved start regardless of live arrivals and is
+        asked once per pass. :meth:`_gap_failed` handles Slack's non-rate-limit errors."""
         where = (conv, thread)
         added, cursor, read = 0, None, 0
         with self._lock:
@@ -1078,15 +1078,23 @@ class SocketFeed:
         return msg
 
     def _gap_failed(self, kind: str, where: tuple[str, str], oldest: str, error: str) -> None:
-        """Keep a failed gap's saved start unless Slack says the thread is deleted."""
+        """Drop deleted threads and untracked threads denied a read scope.
+
+        Other scope failures keep their start behind the gaps saved at that moment.
+        """
         self._pass[f"error_{error}"] += 1
-        if error != THREAD_GONE:
-            self._keep_gap(where, oldest)
-            return
-        self.log("backfill_dropped", kind=kind, conversation=where[0], error=error)
+        missing_scope = error == "missing_scope"
         with self._lock:
-            self.gaps.pop(where, None)
-            self._save_marks()
+            drop = error == THREAD_GONE or (
+                missing_scope and bool(where[1]) and where not in self.latest_thread
+            )
+            if drop:
+                self.gaps.pop(where, None)
+                self._save_marks()
+        if drop:
+            self.log("backfill_dropped", kind=kind, conversation=where[0], error=error)
+        else:
+            self._keep_gap(where, oldest, last=missing_scope)
 
     def _keep_gap(self, where: tuple[str, str], oldest: str, last: bool = False) -> None:
         """Keep a gap's older start; *last* also moves it behind every other gap."""
