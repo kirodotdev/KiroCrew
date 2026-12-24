@@ -58,6 +58,10 @@ def die_once_started():
     time.sleep(0.2)
     if ending == "sigkill":
         os.kill(os.getpid(), signal.SIGKILL)
+        # Darwin can return from kill() before the signal ends this process.
+        # Block until it does: an os._exit here would race it, and
+        # _run_gateway's timeout fails a signal that never lands.
+        threading.Event().wait()
     os._exit(1)
 
 if ending != "clean":
