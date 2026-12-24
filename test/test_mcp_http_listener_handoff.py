@@ -116,11 +116,16 @@ async def test_each_killed_daemon_is_followed_by_one_that_serves_the_same_port(t
 
 @pytest.mark.asyncio
 async def test_more_clients_than_a_small_queue_wait_for_the_next_daemon(tmp_path) -> None:
-    """Sixty chats reconnect at once while no daemon runs; none is refused."""
-    sock = hold(SOCK)
-    waiting = [await _asked(sock.getsockname()[1]) for _ in range(300)]
+    """Sixty chats reconnect at once while no daemon runs; none is refused.
+
+    Past the host's ``somaxconn`` (128 on an older kernel) a connect waits for the daemon,
+    so all of them are under way before it starts, not finished one after the other."""
+    port = hold(SOCK).getsockname()[1]
+    asking = [asyncio.create_task(_asked(port)) for _ in range(300)]
+    await async_wait_until(lambda: any(task.done() for task in asking))
     process = await _daemon(tmp_path)
     try:
+        waiting = await finished(asyncio.gather(*asking), "every connect")
         answers = await asyncio.gather(*(_status(one) for one in waiting))
         assert all(line.startswith(b"HTTP/1.1 401") for line in answers)
     finally:
