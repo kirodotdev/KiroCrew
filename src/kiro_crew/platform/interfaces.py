@@ -1426,6 +1426,7 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     ProviderStatus,
     RemoteProvisioner,
     RemoteProvisionerProvider,
+    RemoteSignInProvider,
     Speech,
     SpeechEnd,
     SpeechProviderRegistry,
