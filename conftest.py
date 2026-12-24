@@ -413,6 +413,7 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
     _restore_logger_levels,
     _resume_crew_log_eager_fold,
     _retire_crew_log_eager_fold,
+    release_module_tracebacks,
 )
 
 # Host seams and process singletons pinned for every test.
@@ -1165,6 +1166,7 @@ def pytest_runtest_teardown(item, nextitem):
     )
     _restore_session_cwd()
     yield
+    release_module_tracebacks(item, nextitem)
     _forget_crew_log_slot_index()
     _publish_runner_timeout(None)
     try:

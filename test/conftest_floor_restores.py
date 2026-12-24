@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import warnings
+from collections import deque
 
 import pytest
 from conftest_floor_guards import floor_guard
@@ -1120,3 +1121,69 @@ def _drain_windows_proactor_finalizers() -> None:
             pass
 
     atexit.register(_final_gc_pass)
+
+#: The containers the walk in :func:`release_module_tracebacks` looks inside.
+_TABLE_CONTAINERS = (dict, list, tuple, set, frozenset)
+
+#: The most values one walk visits, so a module holding a large table costs a bounded scan.
+_MODULE_TRACEBACK_WALK_CAP = 50_000
+
+
+def _drop_tracebacks(values, own_module: str) -> int:
+    """Set ``__traceback__`` to None on every exception reachable from *values*.
+
+    Looks inside plain containers, the exceptions' ``args``, causes and contexts, and the
+    attributes of instances of classes *own_module* defines (a scenario row). Nothing
+    else is entered, which keeps the walk to the module's own tables and its cost small.
+    """
+    pending = deque(values)
+    seen: set[int] = set()
+    dropped = 0
+    while pending and len(seen) < _MODULE_TRACEBACK_WALK_CAP:
+        value = pending.popleft()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        # type(), never isinstance(): a proxy whose ``__class__`` raises must not stop it.
+        kind = type(value)
+        if issubclass(kind, BaseException):
+            if value.__traceback__ is not None:
+                value.__traceback__ = None
+                dropped += 1
+            pending.extend((*value.args, value.__cause__, value.__context__))
+        elif issubclass(kind, dict):
+            pending.extend(value.values())
+        elif issubclass(kind, _TABLE_CONTAINERS):
+            pending.extend(value)
+        elif kind.__module__ == own_module and not issubclass(kind, type):
+            pending.extend(getattr(value, "__dict__", {}).values())
+            pending.extend(
+                getattr(value, slot)
+                for slot in getattr(kind, "__slots__", ())
+                if isinstance(slot, str) and hasattr(value, slot)
+            )
+    return dropped
+
+
+def release_module_tracebacks(item, nextitem) -> int:
+    """Drop the tracebacks a test module's tables keep alive, once the worker leaves it.
+
+    An exception instance kept at module level (a scenario table, a ``side_effect`` a
+    ``parametrize`` value carries) gets ``__traceback__`` set each time a test raises it,
+    and that traceback holds every frame it passed through, with the test's gateway,
+    mocks and state. pytest keeps every test module and every item's parameters for the
+    session, so the last raise of each such exception stays alive for the rest of the
+    worker. Measured on Windows shard 5: ``test_cron_agent_arm_parity.py``'s
+    ``_SCENARIOS`` kept 45,499 mocks and 529 MiB alive after its 46 tests in one process.
+
+    Every item's own parameters are released after its teardown. The module's globals
+    are walked once the next item is in another module, or there is none. Returns how
+    many tracebacks it dropped.
+    """
+    callspec = getattr(item, "callspec", None)
+    module = getattr(item, "module", None)
+    own = getattr(module, "__name__", "")
+    dropped = _drop_tracebacks(callspec.params.values(), own) if callspec is not None else 0
+    if module is None or (nextitem is not None and getattr(nextitem, "module", None) is module):
+        return dropped
+    return dropped + _drop_tracebacks(vars(module).values(), own)

@@ -3959,6 +3959,27 @@ Measured: before the rootdir conftest shared the per-item fixture bookkeeping, t
 collection from 3,248 to 3,126 MiB. `TestCollectionCostPerItem` budgets what is left
 per item.
 
+**5. Build an exception a test raises inside the test, never in a module table.** A
+raised exception keeps `__traceback__`, and the traceback keeps every frame it passed
+through, with the test's gateway, mocks and state. pytest keeps every test module for
+the session, so an exception instance in a module-level scenario table or `parametrize`
+value keeps its last raise alive in every worker that ran it.
+
+```python
+# Wrong: each row's error keeps the frames of the last test that raised it
+_SCENARIOS = {"a delivery error": _Scenario(delivery_error=RuntimeError("delivery failed"))}
+
+# Right: the table holds a factory, and the test builds the error it raises
+_SCENARIOS = {"a delivery error": _Scenario(delivery_error=lambda: RuntimeError("delivery failed"))}
+```
+
+The rootdir conftest backs this up: when a worker leaves a test module,
+`release_module_tracebacks` (`test/conftest_floor_restores.py`) drops every traceback
+that module's globals reach, so a table like that holds its frames only while its own
+tests run. Measured: `test_cron_agent_arm_parity.py`'s `_SCENARIOS` kept 45,499 mocks
+and 529 MiB alive after its 46 tests (`-n0`, tracemalloc after `gc.collect()`);
+SHARD5_NUMBERS.
+
 ### Where the temp root points, and what else is running
 
 Two things about the HOST decided the outcome of a full run before any test did:
