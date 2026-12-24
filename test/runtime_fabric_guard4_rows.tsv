@@ -42,7 +42,7 @@ kiro_crew.acp.mcp_projection_fingerprint	projection_fingerprint	150005833b596a4e
 kiro_crew.acp.mcp_reattempt	is_front_connection_failure	5d239fcf7bd273d1	shaped	L5b-1	no off reference			
 kiro_crew.acp.mcp_reattempt	is_passing_shortage	2bef231cd92bf9d2	shaped	L5b-1	a function main has not: off it answers False before it reads anything, so its one caller, start_reattempt_reason, returns the empty reason			
 kiro_crew.acp.mcp_reattempt	note_shortage	e4e998879ecfaceb	shaped	L5b-1	a function main has not: off it returns at its switch read, before it reads or gives back anything			
-kiro_crew.acp.mcp_reattempt	note_start_status	8dcabe4e514b991b	shaped	L5b-1	TODO: no main function found			
+kiro_crew.acp.mcp_reattempt	note_start_status	8dcabe4e514b991b	shaped	L5b-1	a function main has not: off it returns at its switch read and records nothing			
 kiro_crew.acp.mcp_reattempt	shortage_holds	7df18a25c9b0f75f	shaped	L5b-1	a function main has not: off it answers False at its switch read			
 kiro_crew.acp.mcp_reattempt	start_reattempt_reason	64fa5f1c6c3a11eb	shaped	L5b-1	P3: off it returns 'timed out starting' exactly when is_start_timeout_failure() holds, else ''; the caller's test and its log line ('... on <sid> timed out starting; re-attempting it once') are main's			
 kiro_crew.acp.mcp_spawn_gate_read	through_gateway	c9e5522123d28de8	main	L5b-1		kiro_crew.acp.mcp_spawn_gate_read:through_gateway	c9e5522123d28de8	e3b0c44298fc1c14
