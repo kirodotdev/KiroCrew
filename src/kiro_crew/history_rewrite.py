@@ -723,10 +723,11 @@ class HistoryRewriteCoordinator:
         _history_facade()._restore_mtime(path, prev_mtime)
         self._log._invalidate_cache(key)
 
-    def _waits_for_expiry(self, stem: str) -> bool:
-        """Whether the segment the last save of *stem* waited for is still there, unmarked.
+    def _waits_for_expiry(self, stem: str, drop_limit: int) -> bool:
+        """Whether the segment the last save of *stem* waited for still holds other rows.
 
-        Asked on each save of a chat over the size cap, so it opens no file. It asks for
+        It does while it is there, unmarked, and *drop_limit*, the rows this save may
+        drop, is below the count at which the live file has let go of all it holds. Asked on each save of a chat over the size cap, so it opens no file. It asks for
         the hourly sweep: only an archive write does otherwise, and a chat that waits
         writes none.
         """
@@ -735,7 +736,8 @@ class HistoryRewriteCoordinator:
         waited = self._log.rotation_waits.get(stem)
         if waited is None:
             return False
-        if _segment_key(waited[0]) == waited[1]:
+        segment, key, enough = waited
+        if _segment_key(segment) == key and (enough is None or drop_limit < enough):
             _start_cleanup(self._log._dir)
             return True
         del self._log.rotation_waits[stem]
@@ -754,7 +756,7 @@ class HistoryRewriteCoordinator:
         a save cuts is marked ``retain``: archive retention leaves it, as it leaves
         rows in the live file, and only deleting the chat removes it. So are the
         segments that already hold rows it drops, which it does not archive again. It
-        waits while such a segment also holds rows the file does not have.
+        waits while such a segment also holds a row it does not drop.
 
         Returns how many message rows left the live file (0 when it did not rotate).
         """
@@ -763,7 +765,7 @@ class HistoryRewriteCoordinator:
         drop_limit = drop_at_most
         if drop_at_most is not None:
             drop_limit = save_rotation_limit(path, drop_at_most)
-            if not drop_limit or self._waits_for_expiry(path.stem):
+            if not drop_limit or self._waits_for_expiry(path.stem, drop_limit):
                 return 0
         else:
             try:
@@ -865,14 +867,18 @@ class HistoryRewriteCoordinator:
             # retention, so the segments holding the copies it leaves out are
             # marked to outlive it too. If one cannot be, the save does not
             # rotate: the file stays over budget, and no row is lost or doubled.
-            # A mark keeps the whole segment, for good. So one that also holds rows
-            # this file does not have gets none, with retention off too (it can be
-            # turned on later): the save waits until that segment is removed, and
-            # then archives the rows it left out itself.
+            # A mark keeps the whole segment, for good. So one that also holds a row
+            # this save does not drop gets none, with retention off too (it can be
+            # turned on later): a row only the archive has would outlive its expiry,
+            # and a prompt still in the file could not be edited any more. The save
+            # waits until that segment is removed, and then archives the rows it left
+            # out itself, or until it may drop every row the segment holds.
             try:
-                other = history_archive_text.segment_with_other_rows(holders, message_lines)
+                other = history_archive_text.segment_with_other_rows(holders, dropped, kept)
                 if other is not None:
-                    self._log.rotation_waits[path.stem] = other
+                    segment, segment_key, more = other
+                    enough = None if more is None else (drop_limit or 0) + more
+                    self._log.rotation_waits[path.stem] = (segment, segment_key, enough)
                     _start_cleanup(self._log._dir)
                     return 0
                 history_archive_text.retain_segments(self._log._dir, path.stem, holders)
@@ -954,6 +960,8 @@ class HistoryRewriteCoordinator:
             raise
         _history_facade()._restore_mtime(path, prev_mtime)
         self._log._invalidate_cache(key)
+        # A wait counts rows from the file's first one, which just left.
+        self._log.rotation_waits.pop(path.stem, None)
         # Recorded only after the rewrite above took these rows out of the live
         # file. A rotation cut off before this line leaves its segment out of the
         # record, and the read that finds one takes the archive-reading path.

@@ -547,7 +547,7 @@ def test_a_saves_rotation_retains_the_segment_that_holds_its_rows(tmp_path, monk
     appended = history_files._archive_lines(path.stem, rows[:500], "rotate", base=tmp_path)
     assert appended is not None and not history_files._retained(appended)
     monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
-    assert log._maybe_rotate(path, "chat", drop_at_most=400) == 400
+    assert log._maybe_rotate(path, "chat", drop_at_most=500) == 500
     assert list((tmp_path / "archive").glob("*.jsonl")) == [appended]
     assert history_files._retained(appended)
     want = [f"row {i}" for i in range(700)]
@@ -557,6 +557,39 @@ def test_a_saves_rotation_retains_the_segment_that_holds_its_rows(tmp_path, monk
     monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
     history_files._cleanup_old_archives(retention_days=1, base=tmp_path)
     assert appended.exists()
+
+
+@pytest.mark.parametrize("ends", ["window_moves_on", "segment_expires"])
+def test_a_save_marks_no_segment_that_holds_a_row_it_keeps(tmp_path, monkeypatch, ends):
+    """A mark would keep a second copy of a live prompt for good, and refuse its edit."""
+    import kiro_crew.history as history
+    import kiro_crew.history_archive_text as archive_text
+    import kiro_crew.history_files as history_files
+    from kiro_crew.dashboard import rotated_edit
+
+    rows = _rows(700)
+    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": 600}, rows)
+    appended = history_files._archive_lines(path.stem, rows[:500], "rotate", base=tmp_path)
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, "chat", drop_at_most=400) == 0
+    assert not history_files._retained(appended)
+    with monkeypatch.context() as m:
+        m.setattr(archive_text, "archived_copies", lambda *a: pytest.fail("compared again"))
+        assert log._maybe_rotate(path, "chat", drop_at_most=499) == 0
+    if ends == "window_moves_on":
+        # The save may now drop every row the segment holds: the wait ends here.
+        assert log._maybe_rotate(path, "chat", drop_at_most=500) == 500
+        assert history_files._retained(appended)
+    else:
+        os.utime(appended, (1_000_000.0, 1_000_000.0))
+        monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
+        history_files._cleanup_old_archives(retention_days=1, base=tmp_path)
+        assert log._maybe_rotate(path, "chat", drop_at_most=400) == 400
+        window = [json.loads(line) for line in rows[400:]]
+        assert rotated_edit.read(log, "chat", window[50]["meta"]["mid"], window) is not None
+    want = [f"row {i}" for i in range(700)]
+    assert [m.get("content") for m in log.read_messages_chained_full("chat")] == want
+    assert not log.rotation_waits
 
 
 def _partly_archived(tmp_path, monkeypatch, retention_days):
@@ -596,7 +629,7 @@ def test_a_save_keeps_no_other_rows_past_retention(tmp_path, monkeypatch, new_pr
         log = ConversationLog(base_dir=tmp_path)
     os.utime(appended, (1_000_000.0, 1_000_000.0))
     if not new_process:
-        log.rotation_waits[path.stem] = (appended, archive_text._segment_key(appended))
+        log.rotation_waits[path.stem] = (appended, archive_text._segment_key(appended), None)
     monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
     assert log._maybe_rotate(path, "chat", drop_at_most=200) == 0
     history_files._cleanup_thread.join(timeout=60)

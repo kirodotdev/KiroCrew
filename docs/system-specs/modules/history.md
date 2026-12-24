@@ -3270,8 +3270,9 @@ archived instead of being permanently deleted:
   dashboard save cut, or one holding a row such a save dropped, has
   `"retain": true` in its header: the sweep leaves it, and deleting the chat
   removes it. The mark covers the whole segment, so a save does not rotate while a
-  segment it would mark also holds rows the live file does not have: the file stays
-  over its size until retention removes that segment, and the next save rotates it.
+  segment it would mark also holds a row the save does not drop, one only the archive
+  has or one the live file keeps: the file stays over its size until retention removes
+  that segment, or until a save may drop every row it holds, and that save rotates it.
   Each save that waits asks for the hourly sweep.
   With retention off it waits too: a mark would still be there once retention is on. A segment whose header is damaged may be one of those, so the sweep
   leaves it too. While

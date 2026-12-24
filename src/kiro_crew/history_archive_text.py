@@ -888,23 +888,35 @@ def archived_copies(
     return set(range(leading)), sorted({holder[i] for i in range(leading)})
 
 
-def segment_with_other_rows(paths: Sequence[Path], lines: Sequence[str]) -> tuple[Path, str] | None:
-    """The first of *paths* a mark would keep for rows that *lines*, the live file, lack.
+def segment_with_other_rows(
+    paths: Sequence[Path], dropped: Sequence[str], kept: Sequence[str]
+) -> tuple[Path, str, int | None] | None:
+    """The first of *paths* that holds more than *dropped*, the rows a mark is for.
 
-    With its :func:`_segment_key`. A segment marked before is passed over. Raises as
+    With its :func:`_segment_key`, and how many of the leading *kept* rows must leave
+    the live file too before it holds no other row: ``None`` when it has rows the live
+    file lacks. A segment marked before is passed over. Raises as
     :func:`retain_segments` does for one that cannot be read.
     """
-    live: frozenset | None = None
+    leaving: frozenset | None = None
     for path in paths:
         if _retained(path):
             continue
         key, entry = _segment_key(path), _segment_digests(path)
         if key is None or entry is None:
             raise OSError(f"archive segment {path.name} could not be read")
-        if live is None:
-            live = _digest_lines(lines)[1]
-        if not entry[1] <= live:
-            return path, key
+        if leaving is None:
+            leaving = _digest_lines(dropped)[1]
+        others = set(entry[1] - leaving)
+        if not others:
+            continue
+        for index, line in enumerate(kept):
+            row = _line_row(line)
+            if row is not None:
+                others.discard(_whole_row_digest(row))
+            if not others:
+                return path, key, index + 1
+        return path, key, None
     return None
 
 
