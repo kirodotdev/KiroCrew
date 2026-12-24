@@ -231,11 +231,8 @@ The user says "iterate on artifact <slug> — change X". Flow:
 3. `artifact_update(slug, content=new_html)` → version bumps to vN+1
 4. Re-emit the same widget body in chat (so the user sees the result inline)
 
-If the `artifact_get` reply has a `content: masked` line, stop after step 1. The
-read hid a credential behind a `[REDACTED: ...]` placeholder, and
-`artifact_update` stores the content it is sent, so saving your edited copy
-would write the placeholder over the stored value, and into a linked file. Tell
-the user the content cannot be edited through this copy.
+A `content: masked` line in the reply means stop after step 1: saving that copy
+writes its placeholders over the stored values. Tell the user.
 
 ### Companion chat sessions
 
