@@ -365,11 +365,28 @@ Rollback restores only paths whose mutation actually began. A phase-one copy of 
 later, untouched tree is not written back over live data that arrived while an earlier
 component was being replaced.
 
+A replace keeps this install's live `config.json`, `config.local.json` and
+`hooks.json` unless you pass `--include-config`, because a running gateway applies
+them within seconds (`agent.approval_mode`, `agent.jail` and
+`agent.dangerously_skip_permissions` need a restart). The command prints which of the
+three it kept; `--dry-run` prints the same notice. A file that does not exist yet is
+still installed from the bundle, and the notice names it, except `config.local.json`
+while `config.json` is kept: that overlay outranks `config.json`, so the notice names it
+as not installed. With `--include-config` the
+three files are overwritten after the old ones are saved. Whenever any of the three is
+installed, picked or not, hooks that run commands and command or script cron jobs come
+back disabled or paused, and the
+command warns that the bundle may not come from this install and that its config can
+change sandbox, approval and channel settings. The dashboard import says the same in its
+result.
+
 ### What merge does per component
 
 - **Memory**: existing entries win, new keys are added
 - **Crons**: deduplicated by job name. Existing jobs are kept; new jobs are
   imported with fresh IDs. If either cron file has a JSON shape the merger cannot use, the cron merge is skipped.
+  A job in the snapshot that the scheduler cannot load, or that has no name, is left out and reported. A replace,
+  or a merge into an install with no cron file, also leaves out and names a job that cannot load, and restores the rest.
 - **Notifications**: deduplicated by timestamp. On a platform without
   `O_NOFOLLOW` (native Windows), a merge into an existing `notifications.jsonl`
   is skipped with a message and no `✅ notifications` tick; the dashboard import
@@ -393,8 +410,8 @@ component was being replaced.
   installed owner-only, as its own writer creates it. A bundle's `config.local.json` is never installed by a merge, even
   where the receiving install has none: that overlay outranks `config.json`, so
   it is reported (`↩️  config.local.json: not applied ...`) instead. To take the
-  bundle's settings, re-run with `--mode replace --components config`, which
-  saves the current files in the pre-restore backup first.
+  bundle's settings, re-run with `--mode replace --components config
+  --include-config`, which saves the current files in the pre-restore backup first.
 - **Workspace and skills**: only files that do not exist at the destination are
   copied. `skill-usage.json` is merged per skill instead: each keeps its later last
   use and its larger use count, so neither machine's last use of a skill is lost
@@ -418,9 +435,15 @@ kept exactly as it is. Like `kirocrew restore`, it never installs the archive's
 `config.local.json`, even where this install has none, because that overlay
 outranks `config.json`. The result names every settings file it kept, so a Merge
 that brought none of your settings back says so. To restore the archive's
-settings over this install's, choose Replace in the mode menu and import again:
-Replace installs all four files, saving the ones it replaces to
-`pre-restore-<timestamp>/` first. Replace also leaves `session_map.json` alone,
+settings over this install's, choose Replace in the mode menu, tick the box that also
+replaces `config.json` and `hooks.json`, and import again. Replace always restores
+`ui-prefs.json` and `notification_settings.json`; `config.json`, `config.local.json`
+and `hooks.json` replace this install's files only with the box ticked (the dialog
+says so and, when ticked, warns that the archive's config can change your sandbox, approval
+and channel settings), and
+the files it replaces are saved to `pre-restore-<timestamp>/` first. A file that does
+not exist yet is installed either way, except `config.local.json` while `config.json` is
+kept: that overlay would outrank the kept file, so it is named as not installed. Replace also leaves `session_map.json` alone,
 and installs the archive's `workspace_dir` only when it is a plain folder under
 this home (not the home itself, the data home or a folder holding it, or a
 protected folder); otherwise this install's copy stays and the result names it.

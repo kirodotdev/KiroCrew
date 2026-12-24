@@ -159,6 +159,8 @@ describe('desktop agent panel: Restart Kiro Crew keeps the unsent request', () =
     const first = mount(state('idle'))
     await ready()
     expect(field()).toHaveValue(WORDS)
+    expect(localStorage.getItem(UNSENT_WORDS_STORAGE_KEY)).toBeNull()
+    type('')
     first.unmount()
 
     const second = mount(state('idle'))

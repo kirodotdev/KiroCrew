@@ -21,6 +21,7 @@ import pytest
 from knowledge_helpers import store_factory_fixture  # noqa: F401
 from knowledge_helpers import store_fixture  # noqa: F401
 from pdf_test_helpers import flate_bomb_pdf
+from stray_line_helpers import too_deep_to_decode_depth
 
 from kiro_crew import pdf_extract
 from kiro_crew.knowledge import readers
@@ -431,9 +432,9 @@ class TestKnowledgeStore:
         construction rather than skipping the row.
         """
         # Built by multiplication: a wrapping loop recopies the whole string each
-        # iteration (~25 GB of memcpy). The depth matters: python3.12 decodes ~10,000
-        # levels before RecursionError.
-        deep = '{"a": ' * 60000 + '{"sync_status": "active"}' + "}" * 60000
+        # iteration (~25 GB of memcpy).
+        depth = too_deep_to_decode_depth()
+        deep = '{"a": ' * depth + '{"sync_status": "active"}' + "}" * depth
         with pytest.raises(RecursionError):
             json.loads(deep)
 

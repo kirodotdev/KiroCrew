@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         _DEFER_MEMBER_RESTORE,
         _FLOCK_ACQUIRE_TIMEOUT_S,
         _SKIP_MEMBER_RESTORE,
+        ClearedName,
         ConversationLog,
         DashboardState,
         HistoryLockTimeout,
@@ -531,7 +532,7 @@ def _rehydrate_slot_from_history(
     # a stale raw display-style key (e.g. a cron's caller_session recorded
     # before slot-key normalization) resolve to the same slot the restore
     # paths create — get_or_create_slot() below applies the same fold.
-    slot_name = _normalize_slot_key(slot_name)
+    slot_name = ClearedName(_normalize_slot_key(slot_name))
     if slot_name in state._slots:
         return state._slots[slot_name]
     history_key = _history_key or slot_transcript_key(slot_name)
@@ -1149,6 +1150,7 @@ def _apply_recent_session(
     # the rollback below drops only a restricted marker this call added.
     restricted_key = f"dashboard:{slot_name}"
     preexisting_restricted = restricted_key in state._restricted_keys
+    slot_name = ClearedName(slot_name)
     # No channel origin here: the caller skips every non-dashboard key, so a
     # channel-born session never reaches this — ``channel_slot_reconciler`` owns
     # surfacing those.

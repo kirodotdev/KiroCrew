@@ -442,6 +442,7 @@ def test_every_surface_writes_the_interval_one_way() -> None:
     from kiro_crew import mcp_mate
 
     assert [member_goals.interval_label(m) for m in member_goals.HEARTBEAT_INTERVALS] == [
+        "10 min",
         "30 min",
         "1 hr",
         "2 hr",
@@ -450,6 +451,7 @@ def test_every_surface_writes_the_interval_one_way() -> None:
     assert catalog._check_in_value("interval", 60) == "Every 1 hr (up to 24 runs a day)"
     # The bound the user consents to, the same numbers the Goals tab shows.
     assert [member_goals.wakes_per_day(m) for m in member_goals.HEARTBEAT_INTERVALS] == [
+        144,
         48,
         24,
         12,
@@ -457,8 +459,8 @@ def test_every_surface_writes_the_interval_one_way() -> None:
     ]
     (tool,) = [t for t in mcp_mate._list_tools() if t["name"] == "set_check_ins"]
     for text in (tool["description"], catalog.KINDS[catalog.KIND_CREWMATE_CHECK_INS].summary):
-        assert "30, 60, 120 or 240" in text
-        assert "30 min, 1 hr (the default), 2 hr or 4 hr" in text
+        assert "10, 30, 60, 120 or 240" in text
+        assert "10 min, 30 min, 1 hr (the default), 2 hr or 4 hr" in text
         assert "15" not in text
     # The card has no timing control, so the tool points at where timing lives,
     # as a path the user can follow from the crewmate's profile.

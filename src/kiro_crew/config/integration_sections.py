@@ -866,7 +866,9 @@ class McpGatewayConfig:
             "run instead of again after each idle drain. Applies only to a server "
             "that is stubbed (stub_servers) and shared (enabled); a server not "
             "named here keeps the idle drain, except an enabled app's server, which "
-            "every chat mounts and is kept without being named. The max_backends cap and a "
+            "every chat mounts and is kept without being named. After the server is "
+            "upgraded, only the build a chat reached last is kept; its older builds "
+            "drain after idle_timeout_secs. The max_backends cap and a "
             "credential-file change can still restart it. Empty by default.",
             restart=True,
         ),

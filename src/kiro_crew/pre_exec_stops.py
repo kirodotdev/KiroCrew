@@ -145,8 +145,8 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
     own deadline, so neither a wedged disk nor a saturated default pool can hold the
     exec or exit, and repeating it is a no-op. Called after any pre-exec stops its
     caller runs, since a stop can still write, and before the SEL and ``gateway.log``
-    tails, which a caller ending in ``os._exit`` drains itself, the ``gateway.log`` tail
-    last. *occasion* is as in :func:`run_pre_exec_stops`.
+    tails, which each caller drains itself, the ``gateway.log`` tail last.
+    *occasion* is as in :func:`run_pre_exec_stops`.
     """
     # Imported here, not at module scope: the gateway's boot imports this module,
     # and AUTOSDE's no-new-work-on-gateway-boot-path rule asks for an optional

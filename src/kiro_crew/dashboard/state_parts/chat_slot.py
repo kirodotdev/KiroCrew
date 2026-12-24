@@ -296,6 +296,7 @@ class _ChatSlot:
         "_session_not_found_retry_used",
         "_empty_response_retries",
         "_empty_episode_productive",
+        "_empty_episode_refused",
         "_carried_ttft_clock",
         "_prev_turn_ctx_used",
         "_prev_turn_ctx_session",
@@ -813,6 +814,7 @@ class _ChatSlot:
     _session_not_found_retry_used: bool
     _empty_response_retries: int
     _empty_episode_productive: bool
+    _empty_episode_refused: bool
     _carried_ttft_clock: Any
     _prev_turn_ctx_used: int
     _prev_turn_ctx_session: str

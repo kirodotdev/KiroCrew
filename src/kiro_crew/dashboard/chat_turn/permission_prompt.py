@@ -908,6 +908,9 @@ async def _on_permission_prompt(
                         [person_ask.soft_card_text(_soft_mark), event.tool_input or event.title],
                     )
                 ),
+                # The host's high-risk line once more, as a field of its own: a sink
+                # that hides the input still shows it, and tool input cannot spell it.
+                approval_risk=person_ask.soft_card_text(_soft_mark),
                 # The proven MCP server and tool, as the linked Slack card names them.
                 mcp_identity=trusted_mcp_identity(event),
                 # An override card is answered on the dashboard alone, and an

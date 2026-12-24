@@ -477,13 +477,150 @@ class TestGrant:
         ):
             key = "dashboard:member-momo"
             try:
-                out = bot_grant.bot_chat_spec({"mcpServers": {}}, key)
+                out = bot_grant.bot_chat_spec({"mcpServers": {}, "tools": ["*"]}, key)
                 offered = tools_mod._OFFERED.get(MOMO, ({}, {}))[0]
             finally:
                 tools_mod._OFFERED.pop(MOMO, None)
                 tools_mod._PROJECTION_EPOCH.pop(key, None)
                 tools_mod._PROJECTION_SLUGS.pop(key, None)
         assert "slack" in out["mcpServers"] and "slack" not in offered
+
+    @pytest.mark.parametrize(
+        ("agent", "key", "mounted"),
+        [
+            ("kirocrew", "dashboard:member-momo", True),  # the reserved default member
+            ("my-own-agent", "dashboard:member-momo", True),  # a Bot bound to its own agent
+            ("kirocrew-mate-worker", "dashboard:member-momo", False),
+            ("kirocrew", "dashboard:plain-chat", False),  # not a Bot's own chat
+        ],
+    )
+    def test_a_bot_chat_on_any_agent_gets_its_grant(self, agent, key, mounted):
+        from kiro_crew.acp.session_mcp_crewmate import _crewmate_conductor_spec
+
+        facade = bot_grant.facade_entry("slack-momo", MOMO, "/h")
+        with (
+            patch(
+                "kiro_crew.members.member_identity_for_session",
+                return_value={"slug": MOMO, "name": MOMO},
+            ),
+            patch.object(bot_grant, "granted_servers", return_value={"slack": facade}),
+        ):
+            out = _crewmate_conductor_spec(agent, {"mcpServers": {}, "tools": ["*"]}, key)
+        assert ("slack" in out["mcpServers"]) is mounted
+        assert out["tools"] == ["*"]
+
+    @pytest.mark.parametrize(
+        ("spec", "mounted", "tools"),
+        [
+            ({"tools": ["fs_read"]}, True, ["fs_read", "@slack"]),
+            ({"tools": "*"}, True, ["*"]),  # the scalar wildcard grants every tool
+            (
+                {
+                    "tools": ["*"],
+                    "permissions": {
+                        "rules": [
+                            {
+                                "effect": "deny",
+                                "capability": "mcp",
+                                "match": ["slack/reply_in_thread"],
+                            }
+                        ]
+                    },
+                },
+                False,
+                ["*"],
+            ),
+            ({"tools": ["*"], "excludedTools": ["@slack/reply_in_thread"]}, False, ["*"]),
+            ({"tools": ["*"], "excludedTools": ["@*"]}, False, ["*"]),  # every server out
+            ({"tools": ["@slack/*"]}, True, ["@slack/*", "@slack"]),  # the whole server
+            ({"tools": ["*", "@slack/read_history"]}, True, ["*", "@slack/read_history"]),
+            ({}, False, None),  # no tools list grants nothing
+            ({"tools": []}, False, []),  # a toolless agent stays toolless
+            ({"tools": ["*"], "excludedTools": ["@slack"]}, False, ["*"]),
+            # Not every harness holds a facade to single tools: no grant, not all of it.
+            ({"tools": ["@slack/read_history"]}, False, ["@slack/read_history"]),
+            ({"tools": ["*"], "mcpServers": {"slack": {"disabled": True}}}, False, ["*"]),
+        ],
+    )
+    def test_the_grant_keeps_the_specs_own_choices(self, spec, mounted, tools):
+        facade = bot_grant.facade_entry("slack-momo", MOMO, "/h")
+        with (
+            patch(
+                "kiro_crew.members.member_identity_for_session",
+                return_value={"slug": MOMO, "name": MOMO},
+            ),
+            patch.object(bot_grant, "granted_servers", return_value={"slack": facade}),
+        ):
+            out = bot_grant.with_granted_servers(spec, "dashboard:member-momo")
+        assert ((out.get("mcpServers") or {}).get("slack") == facade) is mounted
+        assert out.get("tools") == tools
+
+    @pytest.mark.parametrize("limit", ["server", "selection", "exclusion"])
+    def test_the_home_facade_keeps_an_owners_choice(self, limit):
+        from kiro_crew.channel_host import bot_messaging, bot_messaging_session
+
+        name = bot_messaging.SERVER
+        spec = {
+            "server": {"tools": ["*"], "mcpServers": {name: {"command": "mine"}}},
+            "selection": {"tools": [f"@{name}/read_history"]},
+            "exclusion": {"tools": ["*"], "excludedTools": [f"@{name}/send_message"]},
+        }[limit]
+        with (
+            patch("kiro_crew.members.member_identity_for_session", return_value=None),
+            patch.object(bot_messaging_session, "home_chat_spec") as home,
+        ):
+            out = bot_grant.granted_chat_spec(spec, "dashboard:member-momo")
+        home.assert_not_called()
+        assert out == spec
+
+    def test_only_a_harness_a_save_accepts_is_offered_to_reply(self):
+        from kiro_crew import crewmate_harness
+
+        with (
+            patch.object(
+                crewmate_harness, "worker_harnesses", return_value=["claude", "codex", "kas"]
+            ),
+            patch.object(
+                crewmate_harness, "crewmate_harnesses", return_value=["claude", "codex", "kas"]
+            ),
+            patch.object(
+                crewmate_harness,
+                "harness_pin_rejected",
+                side_effect=lambda h, _cfg: "no sandbox" if h == "codex" else None,
+            ),
+        ):
+            labels = bot_grant.reply_harness_labels(_cfg())
+        assert labels == sorted(crewmate_harness.harness_label(h) for h in ("claude", "kas"))
+
+    def test_the_kas_projection_mounts_the_grant_on_any_agent(self):
+        import inspect
+
+        from kiro_crew.acp.harness import kas
+
+        src = inspect.getsource(kas.KasHarness)
+        assert "spec = granted_chat_spec(spec, session_key)" in src
+
+    @pytest.mark.parametrize(
+        ("backend", "without"), [("kas", ""), ("claude", ""), ("opencode", "opencode")]
+    )
+    def test_a_harness_that_mounts_no_grant_is_named(self, backend, without):
+        from kiro_crew.dashboard import chat_handlers
+
+        with (
+            patch.object(bot_grant, "_bot_chat_session", return_value="dashboard:member-momo"),
+            patch.object(chat_handlers, "configured_backend_for_session", return_value=backend),
+        ):
+            assert bot_grant.chat_harness_without_tools(_cfg(), MOMO) == without
+
+    @pytest.mark.parametrize(("without", "brief"), [("", True), ("opencode", False)])
+    def test_the_slack_brief_names_only_tools_the_chat_mounts(self, without, brief):
+        facade = bot_grant.facade_entry("slack-momo", MOMO, "/h")
+        with (
+            patch.object(bot_grant, "granted_servers", return_value={"slack": facade}),
+            patch.object(bot_grant, "chat_harness_without_tools", return_value=without),
+            patch("kiro_crew.config.loader.KiroCrewConfig.load", return_value=_cfg()),
+        ):
+            assert (bot_grant.slack_chat_brief(MOMO) == bot_grant.SLACK_BRIEF) is brief
 
     def test_a_grant_resolves_to_the_bots_own_chat(self):
         spec = ServerSpec("s", (PY,), {}, "a", (BotSpec(MOMO, "", (), MOMO),))
@@ -619,6 +756,26 @@ class TestRoute:
         else:
             assert body == payload
         apply.assert_awaited_once_with(("slack-momo",))
+
+    @pytest.mark.asyncio
+    async def test_a_bot_on_a_harness_without_the_tools_cannot_connect(self):
+        with (
+            _Patched(),
+            patch.object(bot_grant, "chat_harness_without_tools", return_value="opencode"),
+        ):
+            async with TestClient(TestServer(_app())) as client:
+                put = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={"member": MOMO, "create": True, **_request()},
+                )
+                body = await put.json()
+                got = await (await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")).json()
+        assert put.status == 409, body
+        assert body["code"] == "harness_without_channel_tools" and body["harness"] == "OpenCode"
+        # Refused before a token or an entry is written.
+        assert _Vault.store == {} and not config_path().exists()
+        assert got["no_tools_harness"] == "OpenCode" and got["connections"] == []
+        assert "Kiro Agent" in got["reply_harnesses"] and "OpenCode" not in got["reply_harnesses"]
 
     @pytest.mark.asyncio
     async def test_add_read_edit_remove(self):

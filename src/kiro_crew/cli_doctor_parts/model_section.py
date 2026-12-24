@@ -358,6 +358,7 @@ def _agent_spec_model_problems(
     agents_dir: Path | None = None,
     project_dir: str | Path | None = None,
     provider: str = "acp",
+    backend: str = "",
 ) -> list[tuple[str, str, str]] | None:
     """Agent specs whose ``model`` names a model kiro-cli does not serve.
 
@@ -382,9 +383,12 @@ def _agent_spec_model_problems(
     legitimate, and entitlement cannot be judged offline at all — that needs a
     live session's advertised set.
     """
-    # The retained claude_code seam accepts its own registered wire ids. The
-    # correction below is specifically an ACP/kiro-cli spelling audit.
-    if is_claude_code(provider):
+    from kiro_crew.crewmate_harness import kiro_spelling_applies
+
+    # The retained claude_code seam and a *backend* with its own model ids (claude,
+    # codex) take those ids as written. The correction below is specifically an
+    # ACP/kiro-cli spelling audit.
+    if is_claude_code(provider) or not kiro_spelling_applies(backend):
         return []
 
     problems: list[tuple[str, str, str]] = []

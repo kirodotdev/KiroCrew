@@ -1012,8 +1012,8 @@ def session_mcp_projection(
         native_tool_limits_honoured=worker_native_tool_limits_honoured,
         mounted=session_control_mounted,
     )
-    # A Bot's own chat gets its app servers only on a host that carries a per-session
-    # spec (``ACP_BACKENDS_MATE_WORKER_KIT``, the caller's *bot_app_tools_carried*).
+    # A Bot's own chat gets its extra servers (channels; app servers on the conductor)
+    # only on a host that carries a per-session spec (*bot_app_tools_carried*).
     if bot_app_tools_carried:
         spec = _crewmate_conductor_spec(agent, spec, session_key)
     settings = _global_settings()

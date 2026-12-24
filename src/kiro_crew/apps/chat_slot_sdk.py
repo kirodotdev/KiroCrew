@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew.apps.agent_turn_sdk import _KEY_ID_RE
 from kiro_crew.apps.scrub_sdk import ScrubSDK
+from kiro_crew.chat_names import audited, makes_no_chat, usable
 from kiro_crew.execution_context import MEMORY_MODES
 
 if TYPE_CHECKING:
@@ -498,6 +499,8 @@ class ChatSlotSDK:
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"{name} must be a string")
         birth_memory_mode = _birth_memory_mode(memory_mode)
+        if not (key := await usable(state, key, self._app, own=True) or ""):
+            raise ValueError(audited("chat_slot_create", self._app))
         existing = state.get_slot(key)
         birth_project = ""
         birth_workspace = ""
@@ -528,6 +531,8 @@ class ChatSlotSDK:
             self._require_own(existing)
             await _load_window(existing)
             return existing, False
+        if makes_no_chat(key):  # its chat closed meanwhile
+            raise ValueError(audited("chat_slot_create", self._app))
         # An empty model leaves the choice to the chat runner, as the route does, and
         # an empty agent or workspace leaves the slot's own default.
         chosen: dict[str, Any] = {
