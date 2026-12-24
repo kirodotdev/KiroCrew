@@ -82,12 +82,15 @@ from kiro_crew.agent_sdk.backends import (
 # (``internal_secret_missing``). Fail closed until a host-side control-plane transport
 # exists; letting the child read the credential widens the mask, which this set does
 # not decide.
+# OpenCode 1.19.6: the member confirmed its saved spec and called its echo server.
+# See test/fixtures/acp_frames/opencode/saved-spec-projection-live.jsonl.
 ACP_BACKENDS_MEMBER_CAPABILITIES = frozenset(
     {
         ACP_BACKEND_KIRO,
         ACP_BACKEND_KAS,
         ACP_BACKEND_CLAUDE,
         ACP_BACKEND_CODEX,
+        ACP_BACKEND_OPENCODE,
         ACP_BACKEND_DEEPSEEK,
         ACP_BACKEND_PI,
     }
@@ -214,8 +217,10 @@ ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS = ACP_BACKENDS_MATE_WORKER_TOOL_LIMI
 # the worker's ``kirocrew-core`` would run inside the sandbox with the gateway
 # credential hidden by the enforced mask, so its control plane would be refused. A
 # worker allocated on strands is refused before spawn (``capability_harness_unsupported``).
+# OpenCode 1.19.6: the worker called a server added only by its Bot.
+# See test/fixtures/acp_frames/opencode/worker-kit-live.jsonl.
 ACP_BACKENDS_MATE_WORKER_KIT = frozenset(
-    {ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_PI}
+    {ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_PI, ACP_BACKEND_OPENCODE}
 )
 
 # Backends of the set above whose worker gets its prompt only from the
@@ -228,7 +233,7 @@ ACP_BACKENDS_MATE_WORKER_KIT = frozenset(
 # reached the model in the block). KAS is not: its wire spec already carries both,
 # so its block stays the base.
 ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT = frozenset(
-    {ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_PI}
+    {ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_PI, ACP_BACKEND_OPENCODE}
 )
 
 # Backends that can mount a DIFFERENT MCP tool set on one session than the

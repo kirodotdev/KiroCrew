@@ -162,7 +162,7 @@ class CrewBackendPin:
         """This pin, confirmed startable, for the selection gate; raises when it is not.
 
         A startable pin to a harness Bots cannot run on (:func:`bots_cannot_run_on`:
-        goose, opencode, ...) runs the Bot where :func:`bot_fallback_backend` lands
+        goose, strands, ...) runs the Bot where :func:`bot_fallback_backend` lands
         it (KAS, or a harness that carries a Bot when a policy denies KAS), logged
         once and rung in the bell (``crewmate_harness_notice``), with
         ``harness_fallback`` set. A pin that cannot start at all, or whose fallback

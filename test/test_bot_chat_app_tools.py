@@ -251,6 +251,17 @@ def test_two_apps_offering_a_slash_named_server_each_keep_their_own(world, monke
     }
 
 
+def test_opencode_mounts_the_app_approved_for_the_bot(world, monkeypatch):
+    from kiro_crew.acp import session_mcp
+    from kiro_crew.providers.mirrors.opencode import opencode_projection
+
+    monkeypatch.setattr(
+        session_mcp, "_session_spec_and_snapshot_for", lambda agent, wd, **_kw: (dict(BASE), None)
+    )
+    bot = opencode_projection("kirocrew-mate-conductor", session_key=KEY)
+    assert f"{APP}:team" in {server["name"] for server in bot.params["mcpServers"]}
+
+
 def test_array_host_projection_carries_it_for_the_conductor_only(world, monkeypatch):
     from kiro_crew.acp import session_mcp
 

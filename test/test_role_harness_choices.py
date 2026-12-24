@@ -234,7 +234,7 @@ def test_a_denied_kas_with_no_harness_that_carries_a_bot_refuses_the_pin(
         kas_pin_landing,
     )
 
-    _deny_kas_leaving(_floor_monkeypatch, "goose", "opencode")
+    _deny_kas_leaving(_floor_monkeypatch, "goose", "strands")
     assert bot_fallback_backend() is None
     with pytest.raises(CrewmateHarnessUnavailable):
         CrewBackendPin("nova", "goose").checked()

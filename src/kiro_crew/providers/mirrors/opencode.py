@@ -56,7 +56,7 @@ from kiro_crew.acp.session_mcp import (
     SessionMcpProjection,
     session_mcp_projection,
 )
-from kiro_crew.acp_backends import ACP_BACKEND_OPENCODE
+from kiro_crew.acp_backends import ACP_BACKEND_OPENCODE, ACP_BACKENDS_MATE_WORKER_KIT
 from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags
 from kiro_crew.providers.mirrors.base import (
@@ -394,6 +394,7 @@ def opencode_projection(
     channel_id: str = "",
     session_token: str = "",
     denies_in_force: Collection[str] | None = None,
+    session_control_mounted: bool | None = None,
 ) -> SessionProjection:
     """The whole opencode array -- spec translation AND pooled stubs -- plus its deny rules.
 
@@ -427,6 +428,9 @@ def opencode_projection(
         agent,
         stub_server_names=stub_server_names,
         work_dir=work_dir,  # type: ignore[arg-type]
+        session_key=session_key,
+        session_control_mounted=session_control_mounted,
+        bot_app_tools_carried=ACP_BACKEND_OPENCODE in ACP_BACKENDS_MATE_WORKER_KIT,
     )
     rules = opencode_deny_rules(projection.disabled_tools)
     in_force = frozenset(rules if denies_in_force is None else denies_in_force)
@@ -702,6 +706,7 @@ class OpenCodeMirror(AgentConfigMirror):
         session_key: str = "",
         channel_id: str = "",
         session_token: str = "",
+        session_control_mounted: bool | None = None,
         **kwargs: object,
     ) -> SessionProjection:
         """The structured face: :func:`opencode_projection`.
@@ -719,6 +724,7 @@ class OpenCodeMirror(AgentConfigMirror):
             session_key=session_key,
             channel_id=channel_id,
             session_token=session_token,
+            session_control_mounted=session_control_mounted,
             denies_in_force=(
                 frozenset(str(rule) for rule in in_force)
                 if isinstance(in_force, (set, frozenset, list, tuple))

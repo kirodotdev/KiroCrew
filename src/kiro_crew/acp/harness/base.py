@@ -153,6 +153,9 @@ class HarnessReadBack:
     denies_unenforced: frozenset[str] = frozenset()
     """The seeded deny rules the read-back found outranked by another rule."""
 
+    native_servers_enabled: bool = False
+    """Whether the OpenCode read-back still allows any native MCP server."""
+
     native_mounts: frozenset[str] = frozenset()
     """Servers the host mounts from its own config."""
 

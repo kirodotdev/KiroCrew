@@ -1719,10 +1719,10 @@ class TestCrewmateHarnesses:
         from kiro_crew.agent_sdk import backends
         from kiro_crew.crewmate_harness import crewmate_harnesses
 
-        # opencode/goose dispatch but have no member-spec capture; strands neither.
+        # goose dispatches but has no member-spec capture; strands neither.
         selectable = {"kas", "claude", "codex", "opencode", "goose", "strands"}
         monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset(selectable))
-        assert crewmate_harnesses(_cfg()) == ["claude", "codex", "kas"]
+        assert crewmate_harnesses(_cfg()) == ["claude", "codex", "kas", "opencode"]
 
     def test_a_harness_without_the_worker_kit_is_not_offered_nor_saved(self, monkeypatch):
         """RFC O6: deepseek runs a chat but not a Crew bot's workers, so no pick."""
@@ -1840,7 +1840,7 @@ class TestCrewmateHarnesses:
         for stored in crewmate_harnesses(cfg):
             assert harness_pin_rejected(stored, cfg) is None
         assert harness_pin_rejected("", cfg) is None
-        for refused in ("kiro", "opencode", "claude"):
+        for refused in ("kiro", "goose", "claude"):
             assert "must be one of" in (harness_pin_rejected(refused, cfg) or "")
 
     def test_a_harness_the_launch_refuses_on_this_host_is_not_saved(self, monkeypatch):
@@ -1858,13 +1858,13 @@ class TestCrewmateHarnesses:
 
 
 class TestSaveRefusesAnUncapableHarness:
-    @pytest.mark.parametrize("bad", ["kiro", "opencode"])
+    @pytest.mark.parametrize("bad", ["kiro", "goose"])
     @pytest.mark.asyncio
     async def test_a_selectable_but_uncapable_harness_is_refused(self, seeded, bad, monkeypatch):
         from kiro_crew.agent_sdk import backends
 
         monkeypatch.setattr(
-            backends, "selectable_backends", lambda: frozenset({"kas", "claude", "opencode"})
+            backends, "selectable_backends", lambda: frozenset({"kas", "claude", "goose"})
         )
         async with TestClient(TestServer(_app())) as client:
             resp = await client.put(f"/api/agents/{seeded}", json={"acp_backend": bad})

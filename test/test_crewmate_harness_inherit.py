@@ -56,7 +56,7 @@ class TestResolver:
     def test_crewmates_follow_a_settings_harness_they_can_run_on(self):
         from kiro_crew.agent_sdk.backends import crewmate_inherited_backend
 
-        for harness in ("claude", "codex", "kas"):
+        for harness in ("claude", "codex", "kas", "opencode"):
             assert crewmate_inherited_backend(harness) == (harness, False)
 
     def test_kiro_cli_reads_as_kas_and_is_not_a_fallback(self):
@@ -68,7 +68,6 @@ class TestResolver:
         "harness",
         [
             "goose",
-            "opencode",
             "strands",
             "copilot",
             # A Crew bot chat could run here, but its workers could not carry their
@@ -1158,7 +1157,7 @@ class TestUnrunnablePin:
         _floor_monkeypatch.setattr(crewmate_harness_notice, "_announced", set())
         _floor_monkeypatch.setattr(crewmate_harness, "_pin_fallback_logged", set())
 
-    @pytest.mark.parametrize("pinned", ["goose", "opencode", "strands", "deepseek"])
+    @pytest.mark.parametrize("pinned", ["goose", "strands", "deepseek"])
     def test_the_pin_runs_on_kas(self, pinned):
         from kiro_crew.crewmate_harness import crewmate_backend_pin, pinned_backend
 
@@ -1282,8 +1281,8 @@ class TestPinFallbackNeedsKas:
         from kiro_crew.crewmate_harness import kas_pin_harnesses
 
         listed = kas_pin_harnesses()
-        assert {"goose", "opencode", "deepseek", "strands"} <= set(listed)
-        assert not {"claude", "codex", "kas", "kiro", "pi"} & set(listed)
+        assert {"goose", "deepseek", "strands"} <= set(listed)
+        assert not {"claude", "codex", "kas", "kiro", "pi", "opencode"} & set(listed)
 
 
 class TestUnpinnedModelJudgedOnTheBotsHarness:

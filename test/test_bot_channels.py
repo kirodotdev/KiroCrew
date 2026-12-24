@@ -652,7 +652,7 @@ class TestGrant:
         assert "spec = granted_chat_spec(spec, session_key)" in src
 
     @pytest.mark.parametrize(
-        ("backend", "without"), [("kas", ""), ("claude", ""), ("opencode", "opencode")]
+        ("backend", "without"), [("kas", ""), ("claude", ""), ("opencode", ""), ("goose", "goose")]
     )
     def test_a_harness_that_mounts_no_grant_is_named(self, backend, without):
         from kiro_crew.dashboard import chat_handlers

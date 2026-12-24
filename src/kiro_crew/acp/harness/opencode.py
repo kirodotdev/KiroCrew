@@ -38,7 +38,7 @@ from kiro_crew.acp.harness_tool_names import (
 )
 from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE, launch_for
-from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
+from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 from kiro_crew.sandbox import scrub_agent_subprocess_env, wrap_argv, wrap_argv_async
 from kiro_crew.terminal_safe import safe_terminal_line
 
@@ -803,6 +803,10 @@ def _verify_opencode_routing(
     # re-maps to a builtin, so no rule exists) is matched by NAME: opencode registers
     # a native mount under the name its config gives it.
     raw_mounts = resolved.get("mcp")
+    read_back.native_servers_enabled = not isinstance(raw_mounts, (dict, type(None))) or any(
+        not isinstance(entry, dict) or entry.get("enabled") is not False
+        for entry in (raw_mounts or {}).values()
+    )
     mounts: set[str] = {str(n) for n in raw_mounts} if isinstance(raw_mounts, dict) else set()
     # Kept so a later re-projection on this spawn is checked against the same native
     # mounts (see refuse_native_mount_of_unhonoured).
@@ -1201,15 +1205,20 @@ class OpencodeLaunch(ProcessAdapter):
         from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 
         subagent = str(getattr(session, "_session_key", None) or "").startswith("subagent:")
-        if subagent or ctx.agent in (MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES):
+        if subagent or ctx.agent in (
+            MATE_CONDUCTOR_AGENT,
+            MATE_WORKER_AGENT,
+            *INSTALLER_MERGED_TEMPLATES,
+        ):
             # A Bot's own chat and a conductor run only Crew's servers, and a spawn_run
             # sub-agent those its spec's tools allowlist grants, all riding the
             # session/new array, so none of the servers opencode's own config mounts.
-            # Read back like the seed: if it does not load (a bare {"enabled": false}
-            # entry is not in every 1.x release's schema), the verified seed stays.
+            # A worker must confirm that only its Bot's servers can start. Older
+            # releases may reject the switch-off, so other chats keep the first seed.
             servers_off = _opencode_config_servers_off(
                 self._config_content, session._harness_read_back().native_mounts
             )
+            off_issue = ""
             if servers_off != self._config_content:
                 off_issue, _remedy = await _wrapped_opencode_read_back(
                     session,
@@ -1220,7 +1229,7 @@ class OpencodeLaunch(ProcessAdapter):
                     expose,
                     self._disable_project_config,
                 )
-                if off_issue:
+                if off_issue and ctx.agent != MATE_WORKER_AGENT:
                     logger.warning(
                         "opencode: the switch-off of the MCP servers in its own config did "
                         "not read back for a %s %s (%s), so they start beside Kiro Crew's "
@@ -1230,8 +1239,12 @@ class OpencodeLaunch(ProcessAdapter):
                         off_issue,
                         OPENCODE_INSTALL_COMMAND,
                     )
-                else:
+                elif not off_issue:
                     self._config_content = servers_off
+            if ctx.agent == MATE_WORKER_AGENT and (
+                off_issue or session._harness_read_back().native_servers_enabled
+            ):
+                raise AcpToolGateUnroutable("OpenCode could not isolate the worker MCP servers")
         return SpawnPlan(
             argv=argv,
             spawn_label=spawn_label,

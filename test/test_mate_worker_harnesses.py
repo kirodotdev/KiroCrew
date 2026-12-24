@@ -22,6 +22,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
+    ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS,
     ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS,
@@ -346,27 +347,30 @@ def test_the_tool_limits_row_names_the_harness_the_session_runs_on(monkeypatch):
     )
 
 
-def test_codex_carries_the_worker_kit(pixel_worker):
-    """codex is in the kit set (codex/worker-kit-live.jsonl), and its mirror hands the
-    session key down, so the worker's array mounts the crewmate's own server."""
+@pytest.mark.parametrize("backend", [ACP_BACKEND_CODEX, ACP_BACKEND_OPENCODE])
+def test_mirror_carries_the_worker_kit(pixel_worker, backend):
+    """The session key selects the Bot-specific worker servers."""
     from kiro_crew.acp.session_provider import AcpSessionProvider
     from kiro_crew.acp_backends import ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT
     from kiro_crew.providers.acp import AcpProvider
-    from kiro_crew.providers.mirrors.codex import codex_projection
+    from kiro_crew.providers.mirrors.registry import MIRRORS
 
-    assert mate_worker.worker_kit_backend_refusal(ACP_BACKEND_CODEX) is None
-    session = SimpleNamespace(_runtime=SimpleNamespace(acp_backend=ACP_BACKEND_CODEX))
+    assert mate_worker.worker_kit_backend_refusal(backend) is None
+    session = SimpleNamespace(_runtime=SimpleNamespace(acp_backend=backend))
     assert AcpSessionProvider.mate_worker_kit_supported.fget(session) is True
     assert AcpSessionProvider.mate_worker_prompt_in_context.fget(session) is True
     assert AcpSessionProvider.mate_worker_tool_limits_supported.fget(session) is False
-    client = SimpleNamespace(backend=ACP_BACKEND_CODEX)
+    client = SimpleNamespace(backend=backend)
     assert AcpProvider.mate_worker_kit_supported.fget(SimpleNamespace(_client=client)) is True
-    assert ACP_BACKEND_CODEX in ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT
-    assert ACP_BACKEND_CODEX not in ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS
+    assert backend in ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT
+    assert backend not in ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS
 
     def names(**kw):
         return {
-            e.get("name") for e in codex_projection(MATE_WORKER_AGENT, **kw).params["mcpServers"]
+            e.get("name")
+            for e in MIRRORS[backend]()
+            .session_projection(MATE_WORKER_AGENT, **kw)
+            .params["mcpServers"]
         }
 
     assert "jira" in names(session_key="dashboard:chat-9")
@@ -572,8 +576,11 @@ def test_a_default_template_crewmate_adds_no_stub_to_the_block(pixel_worker, mon
     assert _NATIVE_PROMPT_STUB not in block
 
 
-def test_the_agent_system_prompt_block_carries_the_crewmates_prompt(pixel_worker, monkeypatch):
-    """claude gets the worker's contract only from the
+@pytest.mark.parametrize("backend", [ACP_BACKEND_CLAUDE, ACP_BACKEND_OPENCODE])
+def test_the_agent_system_prompt_block_carries_the_crewmates_prompt(
+    pixel_worker, monkeypatch, backend
+):
+    """The mirror gets the worker's contract only from the
     ``[AGENT SYSTEM PROMPT]`` block, so it carries the worker's own principles and
     the crewmate's prompt too, in the order the on-disk worker base has them."""
     from kiro_crew.context_assembly.agent_spec import _crewmate_worker_prompt
@@ -581,7 +588,7 @@ def test_the_agent_system_prompt_block_carries_the_crewmates_prompt(pixel_worker
 
     with_prompt = {**PIXEL, "prompt": "Follow the release SOP."}
     (pixel_worker / "pixel.json").write_text(json.dumps(with_prompt), encoding="utf-8")
-    _served_by(ACP_BACKEND_CLAUDE, "dashboard:chat-9")
+    _served_by(backend, "dashboard:chat-9")
     block = _crewmate_worker_prompt(MATE_WORKER_AGENT, BASE["prompt"], "dashboard:chat-9")
     assert block == f"You are the worker.\n\n{mate_worker_prompt()}\n\nFollow the release SOP."
     # KAS's wire spec already carries both, so its block keeps the base.
@@ -709,7 +716,9 @@ def _claude_worker_provider(key, backend=ACP_BACKEND_CLAUDE, **_kwargs):
     ],
     ids=["disabledTools", "excluded-server-tool", "excluded-native-tool", "excluded-unmapped-tool"],
 )
-@pytest.mark.parametrize("backend", [ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_PI])
+@pytest.mark.parametrize(
+    "backend", [ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_PI, ACP_BACKEND_OPENCODE]
+)
 async def test_the_allocation_refuses_a_tool_limited_worker_on_a_mirror(
     pixel_worker, tmp_path, monkeypatch, limits, backend
 ):
