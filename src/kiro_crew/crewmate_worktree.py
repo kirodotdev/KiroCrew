@@ -61,7 +61,7 @@ import re
 import stat
 import subprocess
 import threading
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 from pathlib import PurePath
 from typing import Any
@@ -500,6 +500,52 @@ def _lock(dest: str) -> threading.Lock:
         return _LOCKS.setdefault(dest, threading.Lock())
 
 
+#: The data-home folder holding one lock file per worktree :func:`ensure` looks up.
+_PROCESS_LOCKS_DIR = "crewmate-worktree-locks"
+#: How long :func:`ensure` waits for another process's lookup of the same worktree:
+#: past the several git calls of one add (each bounded at two minutes) and the
+#: edition's ``prepare_worktree``.
+_PROCESS_LOCK_WAIT_SECS = 600.0
+
+
+@contextlib.contextmanager
+def _process_lock(dest: str) -> Iterator[None]:
+    """Hold *dest*'s lookup against every other process on this data home.
+
+    :func:`_lock` orders the threads of one process only. A second gateway,
+    harness or CLI process would see the branch absent too, and every caller but
+    the one that wins :func:`_claim_branch` would be refused. Under this lock the
+    second caller waits, then finds the worktree the first one registered. The
+    lock file is named for a digest of *dest*. Blocking: call it off the event
+    loop, where ``file_lock`` refuses to wait. Raises :class:`WorktreeRefused`
+    when the lock cannot be taken in :data:`_PROCESS_LOCK_WAIT_SECS`, or when the
+    folder or the lock file is a link: neither is ever followed, and nothing's mode
+    is changed.
+    """
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.platform_compat import file_lock
+    from kiro_crew.platform_compat_links import open_create_no_reparse
+
+    digest = hashlib.sha256(_wt()._norm_path(dest).encode("utf-8", "surrogateescape"))
+    folder = config_dir() / _PROCESS_LOCKS_DIR
+    # shortcut: one small lock file per worktree is left in the folder; prune it
+    # if the count of Bot worktrees per data home ever grows large.
+    with contextlib.ExitStack() as held:
+        try:
+            if is_link_or_junction(folder):
+                raise OSError(f"{folder} is a link")
+            # Made owner-only by its mode at creation, inside the owner-only data home.
+            folder.mkdir(mode=0o700, exist_ok=True)
+            # A link at the name is refused on both platforms (O_NOFOLLOW; a
+            # reparse-point check on Windows, which has no O_NOFOLLOW).
+            fd = open_create_no_reparse(folder / f"{digest.hexdigest()[:16]}.lock", 0o600)
+            held.callback(os.close, fd)
+            held.enter_context(file_lock(fd, timeout=_PROCESS_LOCK_WAIT_SECS))
+        except OSError as exc:
+            raise WorktreeRefused(f"could not take the lookup lock for {dest}: {exc}") from exc
+        yield
+
+
 def _works_in_place(repo: str) -> bool:
     """Whether the edition keeps *repo* in its own checkout (``AgentRuntime.works_in_place``)."""
     from kiro_crew.platform.context import current_context, safe_context_call
@@ -532,7 +578,8 @@ def ensure(
     worker has checked out there: that is the worker's own work. Only a worktree
     made here takes *prefix* (:func:`branch_for`). With a *worker* (its session
     key) and a per-worker layout from the edition, the worktree is that worker's
-    own (:func:`worker_path_for`, :func:`worker_branch_for`).
+    own (:func:`worker_path_for`, :func:`worker_branch_for`). A lookup of the same
+    worktree in another process is waited for (:func:`_process_lock`).
     """
     from kiro_crew import crewmate_worktree_leftover as leftover
 
@@ -549,7 +596,7 @@ def ensure(
         dest = worker_path_for(workspace_dir, slug, worker, subpath)
         parents = (WORKTREES_DIR, _name(slug), WORKERS_DIR, _name(worker), *subpath[:-1])
         new_branch = worker_branch_for(slug, worker, repo, prefix)
-    with _lock(dest):
+    with _lock(dest), _process_lock(dest):
         trees = wt._worktree_branches(repo)
         if trees is None:
             raise WorktreeRefused("git could not list this repository's worktrees")
