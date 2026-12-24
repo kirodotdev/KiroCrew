@@ -289,7 +289,9 @@ def _save_record(path: Path, head: str, segments: dict[str, list[int]]) -> None:
                     _LOGGER.error("Archive segment %s lost rows: it had %d", name, most)
         if (current_head, current) == (head, segments) or not (current or segments):
             return
-        _write_record(path, head, segments)
+        # The fifth and sixth numbers are read back from no file.
+        kept = any(isinstance(entry, list) and len(entry) > 4 for entry in segments.values())
+        _write_record(path, head, segments, fsync=kept)
 
 
 def _write_record(

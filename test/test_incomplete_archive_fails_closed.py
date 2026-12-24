@@ -502,6 +502,33 @@ def test_a_read_in_another_process_keeps_retentions_note(tmp_path, monkeypatch):
     assert unclear_archive(log, "chat-1") is False
 
 
+def test_a_record_is_synced_while_it_says_what_no_file_does(tmp_path, monkeypatch):
+    """A power loss after a later write must not take retention's note."""
+    from kiro_crew import history_archive_text as archive
+    from kiro_crew.history_archive_tail import unclear_archive
+
+    monkeypatch.setattr(history_mod, "_SESSION_MAX_BYTES", 1000)
+    monkeypatch.setattr(history_mod, "_SESSION_KEEP_LINES", 1)
+    log = history_mod.ConversationLog(base_dir=tmp_path)
+    recent._worked(log)
+    write, synced = archive.atomic_write, []
+
+    def recorded(path, *args, **kwargs):
+        synced.append(kwargs["fsync"])
+        return write(path, *args, **kwargs)
+
+    monkeypatch.setattr(archive, "atomic_write", recorded)
+    path = log._path(recent._KEY)
+
+    assert log._maybe_rotate(path, recent._KEY, drop_at_most=5) == 5
+    assert synced == [False]  # all it says can be read again from the segments
+    assert recent._expire(log, 1) == 1
+    synced.clear()
+    assert log._maybe_rotate(path, recent._KEY, drop_at_most=5) == 5
+    assert synced == [True]
+    assert unclear_archive(log, recent._KEY) is False
+
+
 @pytest.mark.parametrize("act", ["read", "sweep", "delete"])
 def test_a_record_lock_that_cannot_be_had_stops_no_caller(tmp_path, monkeypatch, act):
     from kiro_crew import history_archive_text as archive
