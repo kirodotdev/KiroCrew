@@ -44,8 +44,9 @@ async def _idle_sweeper(
 ) -> None:
     """Periodically drop idle backends from ``pool`` until ``stop_event``
     is set. One sweep per ``interval`` seconds; sweeps themselves are
-    non-blocking. Backends of ``keep_alive_servers`` are never dropped for
-    being idle (``mcp_gateway.keep_alive_servers``).
+    non-blocking. For each launch of ``keep_alive_servers``
+    (``PoolKey.without_build``), the build a stub attached to last is never
+    dropped for being idle (``mcp_gateway.keep_alive_servers``).
     """
     try:
         while not stop_event.is_set():
