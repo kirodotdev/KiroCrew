@@ -26,7 +26,7 @@ Instance fields written: ``_claude_exclusion_asks_left_out``, ``_claude_exclusio
 ``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
-``_claude_code_pinned``, ``_claude_credential_asks``,
+``_claude_code_pinned``, ``_claude_credential_asks``, ``_claude_file_asks_incomplete``,
 ``_claude_respelled_asks``,
 ``_claude_keeps_commands_in_own_sandbox``, ``_claude_process_loads_user_memory``,
 ``_claude_project_settings_hold``, ``_claude_project_settings_seed``, ``_claude_stdin_settings_refused``,
@@ -141,12 +141,12 @@ _CLAUDE_MODE_PINNED_NOTICE = (
 )
 
 #: The same notice beside another open Crew session's seed, for a session whose own file
-#: asks did not fit the command line (:func:`_claude_session_meta`).
+#: asks could not all be sent (:func:`_claude_session_meta`).
 _CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE = (
-    "ℹ This chat runs in Default mode (it asks before tools run), not the auto mode "
-    "chosen for it. Another open chat holds this folder's Claude settings, and Crew's "
-    "file protection rules do not fit the command line this chat's settings go on. "
-    "To get auto back, close that chat, then start a new session here."
+    "ℹ This chat does not run in the auto mode chosen for it. Another open chat holds "
+    "this folder's Claude settings, and Crew could not send all of its file protection "
+    "rules with this chat's own settings. To get auto back, close that chat, then start "
+    "a new session here."
 )
 
 #: Why the exclusion left a session without Crew's MCP tools, then what the person can
@@ -1135,6 +1135,7 @@ async def _prepare_claude_credential_asks(client: ClaudeAcpClient) -> None:
     that cannot be built in time (a root that cannot be resolved, a stalled disk)
     leave the session without them, with one warning, and the session still starts.
     """
+    client._claude_file_asks_incomplete = False
     client._claude_credential_asks = ()
     try:
         rules = await asyncio.wait_for(
@@ -1142,6 +1143,7 @@ async def _prepare_claude_credential_asks(client: ClaudeAcpClient) -> None:
             timeout=_CLAUDE_CREDENTIAL_ASK_BUILD_TIMEOUT_S,
         )
     except (OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
+        client._claude_file_asks_incomplete = True
         logger.warning(
             "the credential-path ask rules of a claude session could not be built "
             "(%s), so this session's file tools reach those paths without asking Crew",
@@ -1629,13 +1631,17 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         self, "_claude_seed_denies_left_out_pending", frozenset()
     )
     # Whether the session this envelope starts may hold ``auto`` on the exclusion path.
-    # Not when Crew's own file asks were left out to fit the command line: ``auto`` would
-    # then approve an edit of a protected file with no rule sending it to Crew. A rule that
-    # repeats a sent one under the home's second spelling may be left out.
+    # Both file-ask builds must succeed, and every non-repeated rule must be shipped.
+    # Otherwise ``auto`` could edit a protected file without sending the call to Crew.
     beside_seed = bool(excluded and getattr(self, "_claude_exclusion_keeps_auto_pending", False))
-    self._claude_exclusion_keeps_auto = beside_seed and all(
-        ("ask", rule) in shipped
-        for rule in _own_claude_file_asks(self) - set(getattr(self, "_claude_respelled_asks", ()))
+    self._claude_exclusion_keeps_auto = (
+        beside_seed
+        and not getattr(self, "_claude_file_asks_incomplete", False)
+        and all(
+            ("ask", rule) in shipped
+            for rule in _own_claude_file_asks(self)
+            - set(getattr(self, "_claude_respelled_asks", ()))
+        )
     )
     # Not a Side Chat: it drops the ask rules on purpose and never runs in ``auto``.
     self._claude_exclusion_asks_left_out = (

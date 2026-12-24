@@ -82,6 +82,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # before its launch (_prepare_claude_side_read_denies). Empty until then,
         # and a side session whose envelope would carry none is not started.
         self._claude_side_read_denies: tuple[str, ...] = ()
+        # True when either file-ask build failed for the next session envelope.
+        self._claude_file_asks_incomplete = False
         # Credential-path ask rules (_prepare_claude_credential_asks); empty if unbuilt.
         self._claude_credential_asks: tuple[str, ...] = ()
         # Write-protected ask rules (_prepare_claude_write_asks); empty if unbuilt.

@@ -603,9 +603,11 @@ case also writes a `mode_change:claude_auto` SEL record with outcome
 `kept_inherited_mode`, so the operator can see that the requested mode was not applied.
 A session whose current mode is not reported is retained with a warning because Crew
 cannot safely replace an unconfirmed mode. A Side Chat session, a zero-tool
-spec and a session that leaves a foreign `settings.local.json` out, other than another
-Crew session's seed with this session's own file asks all sent ("A project-owned settings file" below: it keeps the mode the pin left it in, and its chat says why; a
-settled `auto` it reaches anyway stops it, below) are never moved. Nor is a session whose foreign
+spec and a session that leaves a foreign `settings.local.json` out, other than
+another Crew session's seed whose file-ask builds succeeded and whose own file asks
+were all sent ("A project-owned settings file" below: it keeps the mode the pin left it
+in, and its chat says why; a settled `auto` it reaches anyway stops it, below) are never
+moved. Nor is a session whose foreign
 `settings.local.json` Crew could not leave out (a project file that sets `hooks` or
 `sandbox` or cannot be examined, or an adapter below the floor): that file loads, so
 Crew does not govern the session's permissions (`_permission_surface_governed`) and
@@ -1598,15 +1600,16 @@ say), and `session/set_mode` needs no file. `_claude_exclusion_keeps_auto` recor
 as the session's envelope is built, so a later re-seed (a model switch, say) does not change it,
 no notice is set, and after the pin the session is treated as one off this path: moved to
 `auto` under the same ceiling, allowed to hold it, and given a row for each unasked call.
-It keeps `auto` only when that envelope carries every file ask of the session's own
-(`_own_claude_file_asks`); one that only repeats another under the home's second spelling
-(`_claude_respelled_asks`) may be missing. This session has no file that carries them, so
-when they are left out to fit the command line (above), `auto` would approve an edit of a
-protected file with no rule sending it to Crew: the session holds `default` instead, and
+It keeps `auto` only when both file-ask builds succeeded and that envelope carries every
+file ask of the session's own (`_own_claude_file_asks`); one that only repeats another
+under the home's second spelling (`_claude_respelled_asks`) may be missing. This session
+has no file that carries them, so when a build fails or rules are left out to fit the
+command line (above), `auto` would approve an edit of a protected file with no rule
+sending it to Crew: the session holds its pinned mode instead, and
 `_CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE` says why in the chat. That session stays held,
 with the same notice, after the other chat closes (`_claude_exclusion_asks_left_out`),
-because its own request does not change. Rules Crew could not build are not counted as
-missing, the same as for a chat alone in the folder.
+because its own request does not change. A chat alone in its folder still starts when a
+rule build fails, as before.
 A project's own file, or a seed anyone edited before that (Claude Code saving a choice in it
 included), still holds `default`.
 Every establishment path (`session/new`, a successful `session/load`, and the

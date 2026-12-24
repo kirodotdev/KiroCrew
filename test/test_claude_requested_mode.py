@@ -753,6 +753,49 @@ async def test_a_second_chat_keeps_auto_only_when_its_own_file_asks_were_sent(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failed_build", ["credential", "write", None], ids=["credential", "write", "both-built"]
+)
+async def test_a_second_chat_holds_auto_when_either_file_ask_build_fails(
+    tmp_path, agents_dir, monkeypatch, failed_build
+):
+    from kiro_crew.acp import client_claude_file_asks as file_asks_mod
+    from kiro_crew.acp import client_claude_session as session_mod
+
+    servers = {"foo": {"command": "/bin/foo", "disabledTools": ["wipe"]}}
+    _write_spec(agents_dir, servers=servers, tools=["@foo"])
+    _client(tmp_path, agent="kirocrew", session_key="first")._write_claude_local_settings()
+    _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
+    second = _client(tmp_path, agent="kirocrew", session_key="second")
+
+    def _credential_rules():
+        if failed_build == "credential":
+            raise OSError("credential rules unavailable")
+        return ("Read(//credential)",)
+
+    def _write_rules():
+        if failed_build == "write":
+            raise OSError("write rules unavailable")
+        return ("Edit(//protected)",)
+
+    monkeypatch.setattr(session_mod, "_claude_credential_ask_rules", _credential_rules)
+    monkeypatch.setattr(file_asks_mod, "_claude_write_ask_rules", _write_rules)
+    monkeypatch.setattr(file_asks_mod, "_respelled_home_asks", lambda rules: frozenset())
+    await session_mod._prepare_claude_credential_asks(second)
+    await file_asks_mod._prepare_claude_write_asks(second)
+    second._write_claude_local_settings()
+    sent, _killed = _adapter_transport(second, monkeypatch, started_mode="default")
+
+    await second._initialize_session()
+
+    kept_auto = failed_build is None
+    assert second._claude_file_asks_incomplete is (not kept_auto)
+    assert ("auto" in [p.get("modeId") for _m, p in sent]) is kept_auto
+    notice = "" if kept_auto else session_mod._CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE
+    assert second.claude_mode_pinned_notice == notice
+
+
+@pytest.mark.asyncio
 async def test_a_second_chat_that_asked_for_bypass_is_still_held_to_default(
     tmp_path, agents_dir, monkeypatch
 ):
@@ -817,7 +860,14 @@ async def test_a_fresh_conversation_shows_the_notice_of_its_own_answer(
 ):
     """``new_conversation`` seeds while the old session is still open, so its envelope sets
     the notice from the new session's answer, even when the re-seed after it does nothing."""
+    from kiro_crew.acp import client_claude_file_asks as file_asks_mod
     from kiro_crew.acp import client_claude_session as session_mod
+
+    monkeypatch.setattr(
+        session_mod, "_claude_credential_ask_rules", lambda: ("Read(//credential)",)
+    )
+    monkeypatch.setattr(file_asks_mod, "_claude_write_ask_rules", lambda: ("Edit(//protected)",))
+    monkeypatch.setattr(file_asks_mod, "_respelled_home_asks", lambda rules: frozenset())
 
     servers = {"foo": {"command": "/bin/foo", "disabledTools": ["wipe"]}}
     _write_spec(agents_dir, servers=servers, tools=["@foo"])
