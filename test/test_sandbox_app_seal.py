@@ -174,9 +174,10 @@ def test_a_retained_read_only_dir_inside_data_keeps_the_rest_of_data_writable(
 
 
 @BOTH
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 folder")
 def test_an_unreadable_folder_under_apps_does_not_fail_the_spawn(crew: Path, backend: str) -> None:
     """``apps/`` itself is not sealed: a shell's mode-000 folder there is not an app."""
+    if os.geteuid() == 0:
+        pytest.skip("root reads a mode-000 folder")
     a = _app(crew, "alpha")
     blocked = crew / "apps" / "zz"
     blocked.mkdir()
@@ -259,6 +260,27 @@ def test_an_operator_read_only_rule_over_the_apps_keeps_every_data_folder_read_o
     plan = sandbox._spawn_plan(backend, "standard")
     assert (a / "data").as_posix() not in plan.operator_writable
     assert (crew / "apps").as_posix() in plan.operator_readonly
+
+
+@BOTH
+def test_an_operator_rule_spelled_through_a_link_and_dotdot_keeps_data_read_only(
+    crew: Path, backend: str
+) -> None:
+    """``link/..`` collapses before the link resolves, as the planner probes it."""
+    import json
+
+    from kiro_crew.config.loader_locations import config_path
+
+    a = _app(crew, "alpha")
+    (crew / "deep" / "er").mkdir(parents=True)
+    (crew / "link").symlink_to(crew / "deep" / "er", target_is_directory=True)
+    spelled = f"{crew}/link/../apps"  # collapses to the real apps folder, resolves elsewhere
+    config_path().parent.mkdir(parents=True, exist_ok=True)
+    config_path().write_text(
+        json.dumps({"agent": {"sandbox_readonly_paths": [spelled]}}), encoding="utf-8"
+    )
+    plan = sandbox._spawn_plan(backend, "standard")
+    assert (a / "data").as_posix() not in plan.operator_writable
 
 
 @BOTH

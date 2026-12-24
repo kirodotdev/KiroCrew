@@ -195,7 +195,10 @@ def app_tree_layer(
     # A file at its name is kept and raises: the spawn fails closed, never unsealed.
     readonly: list[str] = [str(ensure_update_staging_dir())]
     skip = {os.path.basename(os.path.normpath(p)) for p in own}
-    ceilings = [os.path.realpath(p) for p in operator_readonly if os.path.isabs(p)]
+    # normpath first, as the planner probes it: ``link/..`` must resolve the same way here.
+    ceilings = [
+        os.path.realpath(os.path.normpath(p)) for p in operator_readonly if os.path.isabs(p)
+    ]
     held = [os.path.normpath(r) for r in protected_roots]
     # The plan refuses these entries (``operator_readonly_layer``): they govern nothing.
     ceilings = [c for c in ceilings if c != os.sep and not any(path_within(r, c) for r in held)]
