@@ -1026,7 +1026,10 @@ class SkillsLoader:
 
     @staticmethod
     def _cron_referenced_skills() -> set[str]:
-        """Skill keys referenced by any cron job (best-effort, never raises)."""
+        """Skill keys referenced by a stored cron job.
+
+        Raises ``CronStoreUnreadable`` for a cron store file the scheduler's own load fails on.
+        """
         return _auto_skills._cron_referenced_skills()
 
     def _auto_created_ts(self, meta: dict) -> float:

@@ -294,15 +294,20 @@ def list_auto_skills(loader: SkillsLoader) -> list[dict]:
 
 
 def _cron_referenced_skills() -> set[str]:
-    """Skill keys referenced by any cron job (best-effort, never raises).
+    """Skill keys referenced by a stored cron job.
 
-    A skill a cron job depends on must never be archived out from under it.
-    Any import/read failure yields an empty set (no protection, no crash).
+    A skill a cron job depends on is exempt from archival. A cron store file
+    the scheduler's own load fails on raises ``CronStoreUnreadable``: the
+    references are unknown, which is not the same as none. Any other failure
+    to read them yields an empty set.
     """
-    from kiro_crew import skills as sk  # circular import: the facade imports this module
+    # Local: test_runtime_modules_import_no_other_kiro_crew_name bars a module-scope one.
+    from kiro_crew.cron_service.readers import CronStoreUnreadable, skill_references_from_disk
 
-    try:  # pragma: no cover - cron reference API is environment-dependent
-        return set(sk.referenced_skill_names())
+    try:
+        return set(skill_references_from_disk())
+    except CronStoreUnreadable:
+        raise
     except Exception:
         return set()
 
@@ -488,13 +493,31 @@ def run_skill_lifecycle(
     listing is partial, so the pass archives nothing; the hourly caller retries no sooner
     than 5 minutes later (no hot loop). A build that never completes serves no
     rows, so a pass over it would check nothing anyway.
+
+    When the pass reads the cron references itself and the scheduler's load of
+    the cron store file fails, the skills the jobs name are unknown: the pass
+    archives nothing and logs a warning that names the file. Neither the age
+    rule nor the cap bounds the set until the file loads again.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
 
     if now is None:
         now = time.time()
+    cron_store_unreadable = False
     if cron_referenced is None:
-        cron_referenced = loader._cron_referenced_skills()
+        # Local: test_runtime_modules_import_no_other_kiro_crew_name bars a module-scope one.
+        from kiro_crew.cron_service.readers import CronStoreUnreadable
+
+        try:
+            cron_referenced = loader._cron_referenced_skills()
+        except CronStoreUnreadable as unread:
+            cron_referenced = set()
+            cron_store_unreadable = True
+            logger.warning(
+                "Skill lifecycle pass archived no skill: the scheduler cannot load the cron "
+                "store %s, so the skills its jobs name are unknown",
+                unread,
+            )
     extra_exempt = exempt or set()
     stale_cutoff = now - stale_after_days * 86400
     archive_cutoff = now - archive_after_days * 86400
@@ -507,7 +530,7 @@ def run_skill_lifecycle(
         # empty partial listing; the cached rows now answer in full.
         live = loader.list_auto_skills()
     counts["catalog_incomplete"] = incomplete
-    if incomplete:
+    if incomplete or cron_store_unreadable:
         return counts
     if loader._usage is not None:
         # A use another process (`kirocrew run`) wrote to the shared ledger counts too.
