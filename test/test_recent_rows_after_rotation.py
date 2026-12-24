@@ -28,6 +28,7 @@ from kiro_crew import mcp_core
 from kiro_crew.context import build_session_replay
 from kiro_crew.history import ConversationLog, TranscriptWithheld
 from kiro_crew.history_archive_text import rotated_segment_paths
+from kiro_crew.history_files import ARCHIVE_SEGMENT_DELIMITER
 
 _KEY = "dashboard:chat-1"
 _ROLES = frozenset({"user", "assistant"})
@@ -651,7 +652,8 @@ def test_a_discarded_segment_is_not_read(log):
     said = _write(log, drops=_DROPS)
     stem = log._path(_KEY).stem
     newest = rotated_segment_paths(log._dir, stem)[-1]
-    dropped = newest.with_name(newest.name.replace("2026", "2999", 1))
+    dropped = newest.with_name(f"{stem}{ARCHIVE_SEGMENT_DELIMITER}29990101-000000.jsonl")
+    assert not dropped.exists()
     dropped.write_text(
         json.dumps({"_type": "archive", "reason": "compact"})
         + "\n"
