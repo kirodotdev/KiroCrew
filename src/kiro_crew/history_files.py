@@ -347,17 +347,18 @@ def _retained(path: Path) -> bool:
     Such a segment holds rows a dashboard chat would otherwise keep in its live
     file, so retention leaves it to the chat's delete. Raises ``OSError`` for a header
     that does not read as one, which may have carried it: retention keeps that segment
-    too. An empty file holds no row and carries nothing, and neither does an empty object.
+    too. An empty file, or an empty object with nothing after it, holds no row to keep.
     """
     with open(path, "rb") as f:
         head = f.readline(RECORD_CAP)
+        rows_follow = bool(f.read(1))
     if not head:
         return False
     try:
         header = json.loads(head)
     except (ValueError, RecursionError):
         header = None
-    if header != {} and damaged_segment_header(header):
+    if (header != {} or rows_follow) and damaged_segment_header(header):
         raise OSError(f"archive segment {path.name} has a damaged header")
     return header.get("retain") is True
 
