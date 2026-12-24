@@ -115,6 +115,12 @@ def _embed_parent_port(
     """
     if request is None:
         return None
+    from kiro_crew.dashboard.origin import is_trusted_front_request
+
+    if is_trusted_front_request(request):
+        # No Crew credential is read on the trusted-front port, so a token in its
+        # query or cookie names no parent there.
+        return None
     # Prefer the claim the auth middleware validated and stashed on the request:
     # it is set BEFORE the link→session exchange revokes the link nonce, so the
     # first ``?token=`` framed document (whose header the browser enforces) still

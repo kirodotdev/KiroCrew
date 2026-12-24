@@ -1616,6 +1616,29 @@ or let Kiro Crew create it.
 service, so the service runs the same data home rather than a new, empty one in
 `~/.kiro/crew`. Run it from a shell that has the value you want.
 
+### Trusted front
+
+For a deployment that runs its own sign-in service in front of the gateway: an
+identity-aware reverse proxy, or a web backend that already holds the person's
+session. These variables give that front a port of its own. The feature is off by
+default: with no mode set, no port is opened and the gateway behaves exactly as it
+does without these variables. They are read from the
+gateway's own environment when it starts, so set them where Kiro Crew is started
+and restart to change them; no Settings field or `kirocrew config set` key sets
+them.
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `KIROCREW_TRUSTED_FRONT_MODE` | `off`, `header` or `signed`, written exactly so, in lower case with no spaces. Any other value is logged and read as `off`. An LTS build ignores it | unset (`off`) |
+| `KIROCREW_TRUSTED_FRONT_PORT` | The port the front connects to, 1024 to 65535. Required when a mode is set. It must differ from the gateway's own port, `dashboard.entry_port` and the SSM listener's port. A value that cannot be served stops the gateway's start and says why | unset |
+| `KIROCREW_TRUSTED_FRONT_BIND` | The one address the port binds. Unset binds `127.0.0.1` and `::1`. `header` mode takes a loopback address only; any other address stops the start. `signed` mode may name another address, when your organization's `bind_address` policy permits it. `KIROCREW_BIND` does not change this port | unset (loopback) |
+
+The port serves nobody yet: every request on it is answered 403
+`trusted_front_refused`, and no dashboard token, cookie or local secret is read
+there. What the port refuses before that, and why a request on it never counts as
+coming from this computer, is in
+[Dashboard token authentication](../../../docs/system-specs/modules/dashboard-token-auth.md#trusted-front-port-a-front-that-authenticates-the-person-itself).
+
 ### Timezone
 
 The `timezone` key affects three things:

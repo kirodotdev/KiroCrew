@@ -1101,6 +1101,17 @@ async def start_dashboard(
         entry_gate.configured_port(
             _cfg.dashboard.entry_port, _dashboard_sock.getsockname()[1], _entry_ssm_port
         )
+        # The trusted-front port's deployment settings, read at the same point for
+        # the same reason: a value that cannot be served stops the start here.
+        from kiro_crew.dashboard import trusted_front
+
+        _front_settings = trusted_front.load_settings(os.environ)
+        _front_taken = {
+            "the gateway's own port": _dashboard_sock.getsockname()[1],
+            "dashboard.entry_port": _cfg.dashboard.entry_port,
+            "dashboard.shared_crew.ssm_port": _entry_ssm_port,
+        }
+        trusted_front.check_ports(_front_settings, _front_taken)
 
         await _start_app_backends(app, state)
 
@@ -1292,6 +1303,9 @@ async def start_dashboard(
         # The entry port's gate holder, empty until the port is bound after the
         # gateway's own (dashboard/entry_gate.py).
         _entry_ref = app[entry_gate.ENTRY_GATE_APP_KEY] = entry_gate.GateRef()
+        # The trusted-front port's gate holder, filled in the same way
+        # (dashboard/trusted_front.py).
+        _front_ref = app[trusted_front.TRUSTED_FRONT_APP_KEY] = trusted_front.GateRef()
 
         # The ordered chain and the dashboard_url token-auth invariant live with the
         # headless chain in one owner, so the two cannot drift apart unseen.
@@ -1402,6 +1416,9 @@ async def start_dashboard(
             _dashboard_sock.getsockname()[1],
             ssm_port=_entry_ssm_port,
         )
+        # The trusted-front port, when the deployment set one. Inside this guard
+        # for the same reason.
+        await trusted_front.start(_front_ref, runner, _front_settings, _front_taken)
     except BaseException:
         # Every post-reservation failure must release both the app processes and
         # the socket before another process can claim this trusted origin.

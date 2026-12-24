@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     # request time, and only once a gate exists (no-new-work-on-gateway-boot-path).
     import kiro_crew.dashboard.ssm_gate as ssm_gate_types
     import kiro_crew.dashboard.tailnet_direct as tailnet_direct_types
+    import kiro_crew.dashboard.trusted_front as trusted_front_types
 
 from aiohttp import web
 
@@ -36,6 +37,7 @@ from kiro_crew.dashboard.origin import (
     is_https_request,
     is_loopback,
     is_proxied_request,
+    is_trusted_front_request,
     mark_audit_claimed,
 )
 from kiro_crew.dashboard.refresh_tokens import (  # noqa: F401  # REFRESH_COOKIE_PATH: re-export
@@ -176,6 +178,7 @@ def token_auth_middleware(
     tailnet_trust: TailnetTrust | None = None,
     tailnet_direct: tailnet_direct_types.DirectGate | tailnet_direct_types.GateRef | None = None,
     ssm_gate: ssm_gate_types.GateRef | None = None,
+    trusted_front: trusted_front_types.GateRef | None = None,
 ) -> Callable[..., Any]:
     """Factory returning aiohttp middleware for token-based dashboard auth.
 
@@ -219,6 +222,11 @@ def token_auth_middleware(
     SSM port is decided there, by a Crew invite alone, and never enters the token
     flow: a forwarded connection looks like a loopback one, so the port, not the
     request, says it is not the owner.
+
+    *trusted_front* is the holder of the trusted-front port's gate
+    (:mod:`kiro_crew.dashboard.trusted_front`). A request that arrived on that port
+    is decided there and never enters the token flow, so no Crew token, cookie or
+    internal secret is read for it.
     """
 
     # NOTE: the signing-secret and revoked-nonce singletons are NOT warmed
@@ -375,6 +383,15 @@ def token_auth_middleware(
 
     @web.middleware
     async def middleware(request: web.Request, handler: object) -> web.StreamResponse:
+        front = trusted_front.gate if trusted_front is not None else None
+        if is_trusted_front_request(request) or (front is not None and front.owns(request)):
+            # By the mark the outer layer set, and by the socket again, so a chain
+            # built without that layer still never reads a Crew credential here.
+            from kiro_crew.dashboard import trusted_front as trusted_front_module
+
+            return await trusted_front_module.admit(
+                request, handler, log_auth=_log_auth  # type: ignore[arg-type]
+            )
         ssm = ssm_gate.gate if ssm_gate is not None else None
         if ssm is not None and ssm.owns(request):
             from kiro_crew.dashboard import ssm_gate as ssm_gate_module

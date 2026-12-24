@@ -1,0 +1,698 @@
+"""The trusted-front port: its settings, its listener and what a request on it is.
+
+``dashboard/trusted_front``. The ``fronted`` fixture is a gateway on two loopback
+ports (``trusted_front_helpers.serve``); ``plain`` is the same gateway with the
+feature off.
+"""
+
+from __future__ import annotations
+
+import errno
+import json
+import logging
+import socket
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from multidict import CIMultiDict
+from test_entry_gate import (
+    _assert_nothing_left,
+    _has_ipv6_loopback,
+    _record_binds,
+    _reserved_loopback_sockets,
+)
+from test_ssm_loopback_trust_sites import RAW_LOOPBACK_SITES
+from token_auth_helpers import _session_token, clear_nonces  # noqa: F401 -- autouse fixture
+from trusted_front_helpers import INTERNAL_SECRET, OWNER, PROBE, STRICT, refusal, serve
+
+from kiro_crew import edition_locks
+from kiro_crew.dashboard import origin, server, tailnet, trusted_front
+from kiro_crew.dashboard.handlers.updates_step_up import _loopback_peer
+from kiro_crew.dashboard.kiro_relay.limits import LOCAL_CREDENTIAL_HEADERS
+from kiro_crew.dashboard.origin import (
+    TRUSTED_FRONT_REQUEST_KEY,
+    check_host,
+    check_origin,
+    is_direct_local_request,
+    is_host_forwarded_request,
+    is_proxied_request,
+)
+from kiro_crew.dashboard.tailnet import TailnetTrust
+from kiro_crew.dashboard.trusted_front import (
+    ENV_BIND,
+    ENV_MODE,
+    ENV_PORT,
+    GateRef,
+    Settings,
+    TrustedFrontError,
+    TrustedFrontGate,
+    load_settings,
+)
+from kiro_crew.shared_crew.identity import derive_principal
+
+HEADER = Settings(mode="header", port=8444)
+REFUSED = (403, "trusted_front_refused")
+
+
+@pytest_asyncio.fixture
+async def fronted():
+    async for served in serve(HEADER):
+        yield served
+
+
+@pytest_asyncio.fixture
+async def plain():
+    async for served in serve(None):
+        yield served
+
+
+@pytest_asyncio.fixture
+async def runner():
+    built = web.AppRunner(web.Application())
+    await built.setup()
+    try:
+        yield built
+    finally:
+        await built.cleanup()
+
+
+@pytest_asyncio.fixture
+async def reserved_sockets(runner):
+    """Sockets that stay bound; their sites stop before the reservations close."""
+    with _reserved_loopback_sockets(ipv6=_has_ipv6_loopback()) as socks:
+        try:
+            yield socks
+        finally:
+            await runner.cleanup()
+
+
+def _cookie(port: int) -> dict[str, str]:
+    return {"Cookie": f"mc_token_{port}={_session_token(OWNER)}"}
+
+
+# ── the settings ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("environ", [{}, {ENV_MODE: ""}, {ENV_MODE: "off"}])
+def test_no_mode_is_off_whatever_else_is_set(environ, caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.trusted_front"):
+        assert load_settings({**environ, ENV_PORT: "8444", ENV_BIND: "0.0.0.0"}) == Settings()
+    assert ENV_MODE not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["headers", "on", "1", "true", "header,signed", "sign ed"]
+    + ["Header", "SIGNED", " header", "signed ", "header\t", " off "],
+)
+def test_an_unknown_mode_is_off_and_never_another_mode(mode, caplog) -> None:
+    """The three values are matched exactly as written: no trimming, no case folding."""
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.trusted_front"):
+        settings = load_settings({ENV_MODE: mode, ENV_PORT: "not-a-port", ENV_BIND: "0.0.0.0"})
+    assert settings == Settings()
+    assert ENV_MODE in caplog.text
+
+
+@pytest.mark.parametrize("mode", ["header", "signed"])
+def test_a_named_mode_takes_the_port(mode) -> None:
+    assert load_settings({ENV_MODE: mode, ENV_PORT: " 8444 "}) == Settings(mode=mode, port=8444)
+
+
+@pytest.mark.parametrize("port", ["", "0", "80", "1023", "65536", "8444.0", "-1", "abc", "٨٤٤٤"])
+def test_a_port_that_cannot_be_served_stops_the_start(port) -> None:
+    with pytest.raises(TrustedFrontError, match=ENV_PORT):
+        load_settings({ENV_MODE: "header", ENV_PORT: port})
+
+
+@pytest.mark.parametrize("bind", ["0.0.0.0", "::", "10.1.2.3", "fd00::5"])
+def test_header_mode_refuses_a_bind_address_that_is_not_loopback(bind) -> None:
+    with pytest.raises(TrustedFrontError, match="loopback only"):
+        load_settings({ENV_MODE: "header", ENV_PORT: "8444", ENV_BIND: bind})
+
+
+@pytest.mark.parametrize(("bind", "bound"), [("127.0.0.1", "127.0.0.1"), ("::1", "::1")])
+def test_header_mode_may_name_one_loopback_address(bind, bound) -> None:
+    settings = load_settings({ENV_MODE: "header", ENV_PORT: "8444", ENV_BIND: bind})
+    assert settings.bind == bound
+
+
+def test_a_bind_address_that_is_no_address_stops_the_start() -> None:
+    with pytest.raises(TrustedFrontError, match=ENV_BIND):
+        load_settings({ENV_MODE: "signed", ENV_PORT: "8444", ENV_BIND: "front.internal"})
+
+
+def test_signed_mode_binds_the_address_the_policy_permits(monkeypatch) -> None:
+    asked = []
+
+    def _permitted(address, *, audit_tool=""):
+        asked.append((address, audit_tool))
+        return True
+
+    monkeypatch.setattr("kiro_crew.dashboard.urls.bind_permitted", _permitted)
+    settings = load_settings({ENV_MODE: "signed", ENV_PORT: "8444", ENV_BIND: "10.1.2.3"})
+    assert settings == Settings(mode="signed", port=8444, bind="10.1.2.3")
+    assert asked == [("10.1.2.3", "trusted_front_bind")]
+
+
+def test_signed_mode_binds_loopback_when_the_policy_refuses_the_address(monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.dashboard.urls.bind_permitted", lambda *a, **k: False)
+    settings = load_settings({ENV_MODE: "signed", ENV_PORT: "8444", ENV_BIND: "0.0.0.0"})
+    assert settings == Settings(mode="signed", port=8444)
+
+
+def test_the_gateway_bind_address_does_not_widen_the_port() -> None:
+    environ = {ENV_MODE: "signed", ENV_PORT: "8444", "KIROCREW_BIND": "0.0.0.0"}
+    assert load_settings(environ).bind == ""
+
+
+@pytest.mark.parametrize("mode", ["header", "signed"])
+def test_an_lts_build_ignores_the_mode(mode, monkeypatch, caplog) -> None:
+    monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+    edition_locks.reset_logged()
+    try:
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.edition_locks"):
+            assert load_settings({ENV_MODE: mode, ENV_PORT: "8444"}) == Settings()
+    finally:
+        edition_locks.reset_logged()
+    assert edition_locks.UNKEYED_LOCKS["trusted_front"] in caplog.text
+
+
+@pytest.mark.parametrize(
+    "name", ["the gateway's own port", "dashboard.entry_port", "dashboard.shared_crew.ssm_port"]
+)
+def test_the_port_must_differ_from_every_other_port_of_the_gateway(name) -> None:
+    taken = {"the gateway's own port": 5476, "dashboard.entry_port": 0}
+    taken[name] = 8444
+    with pytest.raises(TrustedFrontError, match=name):
+        trusted_front.check_ports(HEADER, taken)
+
+
+def test_a_port_that_is_not_in_use_is_no_clash() -> None:
+    trusted_front.check_ports(HEADER, {"dashboard.entry_port": 0, "ssm": None, "own": 5476})
+    trusted_front.check_ports(Settings(), {"own": 0})
+
+
+# ── the listener ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_off_binds_nothing(runner) -> None:
+    ref = GateRef()
+    assert await trusted_front.start(ref, runner, Settings(), {"own": 5476}) == []
+    assert ref.gate is None
+    assert runner.addresses == []
+
+
+@pytest.mark.asyncio
+async def test_both_loopback_addresses_are_bound_and_the_gate_is_set(
+    runner, monkeypatch, reserved_sockets
+) -> None:
+    port = reserved_sockets["127.0.0.1"].getsockname()[1]
+    asked = _record_binds(monkeypatch, reserved_sockets)
+    ref = GateRef()
+    settings = Settings(mode="header", port=port)
+    sites = await trusted_front.start(ref, runner, settings, {"own": 5476})
+    assert asked[0] == ("127.0.0.1", port) and asked[1:] == [("::1", port)]
+    assert len(sites) == len(reserved_sockets)
+    assert ref.gate == TrustedFrontGate(port=port) and ref.settings is settings
+    app = web.Application()
+    assert trusted_front.bound_port(app) == 0
+    app[trusted_front.TRUSTED_FRONT_APP_KEY] = ref
+    assert trusted_front.bound_port(app) == port
+
+
+@pytest.mark.asyncio
+async def test_a_named_address_is_the_only_one_bound(runner, monkeypatch, reserved_sockets) -> None:
+    port = reserved_sockets["127.0.0.1"].getsockname()[1]
+    asked = _record_binds(monkeypatch, reserved_sockets)
+    ref = GateRef()
+    await trusted_front.start(ref, runner, Settings(mode="signed", port=port, bind="127.0.0.1"), {})
+    assert asked == [("127.0.0.1", port)]
+    assert ref.gate == TrustedFrontGate(port=port, bind="127.0.0.1")
+
+
+@pytest.mark.asyncio
+async def test_a_port_of_the_gateway_stops_the_start_and_binds_nothing(
+    runner, monkeypatch, reserved_sockets
+) -> None:
+    port = reserved_sockets["127.0.0.1"].getsockname()[1]
+    asked = _record_binds(monkeypatch, reserved_sockets)
+    ref = GateRef()
+    with pytest.raises(TrustedFrontError, match="dashboard.entry_port"):
+        await trusted_front.start(
+            ref, runner, Settings(mode="header", port=port), {"dashboard.entry_port": port}
+        )
+    assert asked == []
+    for sock in reserved_sockets.values():
+        sock.close()
+    _assert_nothing_left(runner, ref, port)
+
+
+@pytest.mark.asyncio
+async def test_a_port_already_in_use_stops_the_start_and_leaves_no_gate(runner) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        ref = GateRef()
+        with pytest.raises(TrustedFrontError, match="could not bind"):
+            await trusted_front.start(
+                ref, runner, Settings(mode="header", port=held.getsockname()[1]), {}
+            )
+    assert ref.gate is None
+    assert runner.addresses == []
+
+
+@pytest.mark.asyncio
+async def test_an_ipv6_loopback_held_by_another_process_stops_the_start(
+    runner, monkeypatch, reserved_sockets
+) -> None:
+    port = reserved_sockets["127.0.0.1"].getsockname()[1]
+    real = reserved_sockets["127.0.0.1"]
+
+    def _bind(host, asked_port):
+        if host == "::1":
+            raise OSError(errno.EADDRINUSE, "Address already in use")
+        return real
+
+    monkeypatch.setattr(server, "_bind_once", _bind)
+    ref = GateRef()
+    with pytest.raises(TrustedFrontError, match="could not bind"):
+        await trusted_front.start(ref, runner, Settings(mode="header", port=port), {})
+    assert ref.gate is None
+    assert real.fileno() == -1
+
+
+def _environment(monkeypatch, environ: dict[str, str]) -> None:
+    for name in (ENV_MODE, ENV_PORT, ENV_BIND):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("environ", "asked"),
+    [
+        ({}, Settings()),
+        ({ENV_PORT: "18444"}, Settings()),
+        ({ENV_MODE: "header", ENV_PORT: "18444"}, Settings(mode="header", port=18444)),
+    ],
+    ids=["unset", "port-alone", "header"],
+)
+async def test_the_gateway_start_opens_the_port_the_environment_asks_for(
+    environ, asked, tmp_path, monkeypatch
+) -> None:
+    """The listener itself is not bound here: the start hands it what it read."""
+    import test_dashboard_server_startup_coverage as harness
+
+    _environment(monkeypatch, environ)
+    opened = AsyncMock(return_value=[])
+    monkeypatch.setattr(trusted_front, "start", opened)
+    async with harness._dashboard(tmp_path, monkeypatch) as (started, _state, _spies):
+        ref, on_runner, settings, taken = opened.await_args.args
+        assert settings == asked and on_runner is started
+        assert started.app[trusted_front.TRUSTED_FRONT_APP_KEY] is ref and ref.gate is None
+        assert taken["the gateway's own port"] == harness._fake_reserved_socket().getsockname()[1]
+        assert trusted_front.bound_port(started.app) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_port_the_gateway_already_uses_stops_the_start_before_any_backend(
+    tmp_path, monkeypatch
+) -> None:
+    import test_dashboard_server_startup_coverage as harness
+
+    reserved = harness._fake_reserved_socket()
+    _environment(monkeypatch, {ENV_MODE: "signed", ENV_PORT: str(reserved.getsockname()[1])})
+    spawn = MagicMock(return_value=[])
+    try:
+        with pytest.raises(TrustedFrontError, match="the gateway's own port"):
+            await harness.TestStartDashboardWiring._start_dashboard_for_failure(
+                tmp_path, monkeypatch, reserved_socket=reserved, backend_start_side_effect=spawn
+            )
+        spawn.assert_not_called()
+        reserved.close.assert_called_once_with()
+    finally:
+        await harness._cancel_stray_tasks()
+
+
+def _on_socket(sockname, *, gate=TrustedFrontGate(port=8444)):
+    """A request double whose transport reports *sockname* (or raises it)."""
+    app = web.Application()
+    app[trusted_front.TRUSTED_FRONT_APP_KEY] = GateRef(gate=gate)
+    request = make_mocked_request("GET", PROBE, app=app, headers={"Host": "127.0.0.1:8444"})
+    transport = MagicMock()
+    if isinstance(sockname, BaseException):
+        transport.get_extra_info.side_effect = sockname
+    else:
+        transport.get_extra_info.side_effect = lambda key: (
+            sockname if key == "sockname" else ("127.0.0.1", 50000) if key == "peername" else None
+        )
+    request.protocol.transport = transport
+    return request
+
+
+@pytest.mark.parametrize(
+    ("bind", "sockname", "owned"),
+    [
+        ("", ("127.0.0.1", 8444), True),
+        ("", ("::1", 8444, 0, 0), True),
+        ("", ("127.0.0.1", 5476), False),
+        ("", ("10.1.2.3", 8444), False),
+        ("127.0.0.1", ("::1", 8444, 0, 0), False),
+        ("10.1.2.3", ("10.1.2.3", 8444), True),
+        ("10.1.2.3", ("127.0.0.1", 8444), False),
+        ("10.1.2.3", ("10.1.2.4", 8444), False),
+        ("0.0.0.0", ("10.9.9.9", 8444), True),
+        ("0.0.0.0", ("127.0.0.1", 8444), True),
+        ("0.0.0.0", ("::1", 8444, 0, 0), False),
+        ("::", ("fd00::5", 8444, 0, 0), True),
+        ("fe80::1", ("fe80::1%eth0", 8444, 0, 3), True),
+        ("", "/run/kirocrew/dashboard.sock", False),
+        ("", ("not-an-address", 8444), False),
+        ("", ("127.0.0.1",), False),
+        ("", None, False),
+    ],
+)
+def test_the_gate_owns_a_request_by_its_port_and_the_address_bound(bind, sockname, owned) -> None:
+    gate = TrustedFrontGate(port=8444, bind=bind)
+    assert gate.owns(_on_socket(sockname, gate=gate)) is owned
+
+
+def test_a_gate_owns_nothing_without_a_transport() -> None:
+    assert TrustedFrontGate(port=8444).owns(SimpleNamespace(transport=None)) is False
+    assert TrustedFrontGate(port=8444).owns(_on_socket(OSError("unreadable"))) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sockname", [OSError("unreadable"), None, ("127.0.0.1",)])
+async def test_an_unreadable_socket_address_is_refused_while_the_gate_is_set(
+    monkeypatch, sockname
+) -> None:
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: MagicMock())
+    request = _on_socket(sockname)
+    handler = MagicMock()
+    layer = trusted_front.trusted_front_middleware(strict_internal_paths=frozenset())
+    resp = await layer(request, handler)
+    assert (resp.status, json.loads(resp.body)["code"]) == (400, "trusted_front_socket")
+    handler.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sockname", ["/run/kirocrew/dashboard.sock", ("127.0.0.1", 5476)])
+async def test_a_request_off_the_port_is_served_as_it_arrived(sockname) -> None:
+    request = _on_socket(sockname)
+    seen = []
+
+    async def handler(req):
+        seen.append(req)
+        return web.Response(text="served")
+
+    layer = trusted_front.trusted_front_middleware(strict_internal_paths=frozenset())
+    assert (await layer(request, handler)).text == "served"
+    assert seen == [request] and TRUSTED_FRONT_REQUEST_KEY not in request
+
+
+# ── off is off ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_with_the_feature_off_nothing_listens_and_the_gateway_answers_as_before(
+    plain, fronted
+) -> None:
+    """The same requests on the gateway's own port, feature off and on, answer the same."""
+    assert plain.front_port == 0 and plain.ref.gate is None
+    sent = [
+        {},
+        {"X-Forwarded-User": OWNER},
+        {"Authorization": "Bearer front-credential"},
+        {"X-Internal-Secret": INTERNAL_SECRET},
+    ]
+    for served in (plain, fronted):
+        answers = []
+        for headers in sent:
+            for path in (PROBE, STRICT, "/api/health"):
+                resp = await served.send(path, front=False, headers=headers)
+                answers.append((resp.status, await resp.text()))
+        owner = await served.send(PROBE, front=False, headers=_cookie(served.client.port))
+        body = await owner.json()
+        answers.append((owner.status, body["user"], body["direct_local"], body["forwarded"]))
+        served.answers = answers
+        assert not any(seen["marked"] for seen in served.seen)
+    assert plain.answers == fronted.answers
+    assert plain.answers[-1] == (200, OWNER, True, False)
+
+
+# ── the mark comes from the socket ───────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_request_on_the_port_is_marked_remote_whatever_it_says(fronted) -> None:
+    """No forwarding header on either: only the port the request arrived on differs."""
+    await fronted.send(PROBE, front=False)
+    await fronted.send(PROBE, front=True)
+    own, front = fronted.seen
+    assert own == {
+        "path": PROBE,
+        "remote": "127.0.0.1",
+        "marked": False,
+        "direct_local": True,
+        "forwarded": False,
+    }
+    assert front == {
+        "path": PROBE,
+        "remote": trusted_front.TRUSTED_FRONT_REMOTE,
+        "marked": True,
+        "direct_local": False,
+        "forwarded": True,
+    }
+
+
+def _marked(*, remote: str = "127.0.0.1", headers=None, mark: bool = True, **state):
+    """A request carrying the mark and the peer address a copy of it would read."""
+    transport = SimpleNamespace(
+        get_extra_info=lambda name, default=None: (
+            (remote, 50000) if name == "peername" else default
+        )
+    )
+    request = make_mocked_request(
+        "POST",
+        PROBE,
+        headers=headers or {"Host": "localhost"},
+        transport=transport,
+        app=web.Application(),
+    )
+    if mark:
+        request[TRUSTED_FRONT_REQUEST_KEY] = True
+    for key, value in state.items():
+        request[key] = value
+    return request
+
+
+def test_a_marked_request_is_never_local_even_from_a_loopback_peer() -> None:
+    """A copy of the request reads the socket's peer again and keeps the mark."""
+    request = _marked()
+    assert request.remote == "127.0.0.1"
+    assert is_direct_local_request(request) is False
+    assert is_host_forwarded_request(request) is False
+    assert is_proxied_request(request) is True
+    assert _loopback_peer(request) is False
+    unmarked = _marked(mark=False)
+    assert is_direct_local_request(unmarked) is True and _loopback_peer(unmarked) is True
+
+
+# ── every site that reads a peer address as "this machine" ───────────────────
+
+#: Why each file that tests ``is_loopback(request.remote)`` cannot take a request on
+#: the trusted-front port for this machine's own. The keys are the SSM listener's list
+#: of those files, so a new site is classified here too. ``rewrite`` is the peer the
+#: layer sets, which is no address; ``credential`` is a local secret or the
+#: ``internal_auth`` mark, which no request on the port can carry.
+RAW_SITE_DECISIONS = {
+    "dashboard/origin.py": (
+        "rewrite; is_direct_local_request and is_host_forwarded_request also read the mark"
+    ),
+    "dashboard/token_auth.py": "credential; admission returns before the token flow",
+    "apps/local_caller_sdk.py": "credential: internal_auth is asked first",
+    "dashboard/handlers/core.py": "credential: X-Local-Secret; the routes are remote limits",
+    "dashboard/handlers/core_local_token.py": "credential: X-Local-Secret; a remote limit",
+    "dashboard/handlers/external_terminal.py": "credential: internal_auth",
+    "dashboard/handlers/relay_viewer.py": "credential: X-Local-Secret; a remote limit",
+    "dashboard/handlers/search_segment.py": "credential: internal_auth",
+    "dashboard/handlers/computer_use.py": "credential: internal_auth; a strict internal path",
+    "dashboard/handlers/updates_channel.py": "credential: X-Local-Secret; a remote limit",
+    "dashboard/handlers/updates_step_up.py": "rewrite, and it reads the mark",
+    "dashboard/tailnet.py": "rewrite: a forwarded tailnet peer needs a loopback peer",
+    "dashboard/kiro_relay/ingress.py": "the layer refuses a relay handover on the port",
+}
+
+
+def test_every_raw_loopback_site_is_decided_for_the_trusted_front() -> None:
+    assert set(RAW_SITE_DECISIONS) == set(RAW_LOOPBACK_SITES)
+
+
+def test_the_peer_the_layer_sets_is_no_address() -> None:
+    assert origin.is_loopback(trusted_front.TRUSTED_FRONT_REMOTE) is False
+    request = _marked(remote=trusted_front.TRUSTED_FRONT_REMOTE)
+    # origin.py: no Origin header and no Host header are trusted from loopback only.
+    request.app["allowed_origins"] = {"http://localhost:5476"}
+    assert check_origin(request, require=True) is False
+    hostless = _marked(remote=trusted_front.TRUSTED_FRONT_REMOTE, headers={"X-Any": "1"})
+    hostless.app["allowed_origins"] = {"http://localhost:5476"}
+    assert "Host" not in hostless.headers and check_host(hostless) is False
+    # shared_crew/identity.py: never the local operator.
+    principal = derive_principal(
+        internal=False,
+        app="",
+        token_subject=OWNER,
+        serve_peer=None,
+        direct_peer=None,
+        remote=trusted_front.TRUSTED_FRONT_REMOTE,
+        forwarded=True,
+    )
+    assert principal.is_unknown
+
+
+def test_a_request_on_the_port_names_no_forwarded_tailnet_peer() -> None:
+    trust = TailnetTrust(
+        trust_identity=True, allowed_logins=("alice@example.com",), pin_scope="login"
+    )
+    double = SimpleNamespace(
+        remote=trusted_front.TRUSTED_FRONT_REMOTE,
+        headers=CIMultiDict({"X-Forwarded-For": "100.64.0.11"}),
+        get=lambda key, default=None: default,
+    )
+    assert tailnet._forwarded_peer_candidate(double, trust) is None
+    assert tailnet.is_forwarded_tailnet_request(double, trust) is False
+
+
+# ── what the layer refuses ───────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", LOCAL_CREDENTIAL_HEADERS)
+@pytest.mark.parametrize("path", [PROBE, STRICT, "/api/token/local"])
+async def test_a_local_credential_header_is_refused_on_the_port(fronted, name, path) -> None:
+    resp = await fronted.send(path, front=True, headers={name: INTERNAL_SECRET})
+    assert await refusal(resp) == (403, "trusted_front_local_only")
+    assert fronted.seen == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "code"),
+    [
+        (STRICT, "trusted_front_local_only"),
+        (f"{STRICT}/child", "trusted_front_local_only"),
+        ("/api/instances", "instances_disabled"),
+        ("/api/instances/one", "instances_disabled"),
+        ("/api/token/local", "trusted_front_local_credential"),
+        ("/api/auth/refresh", "trusted_front_local_credential"),
+        ("/api/secrets", "trusted_front_local_credential"),
+        ("/api/shutdown", "trusted_front_shutdown_refused"),
+        ("/api/probe//x", "trusted_front_path_noncanonical"),
+        ("/api/%2e%2e/probe", "trusted_front_path_noncanonical"),
+        ("/api/pro%2562e", "trusted_front_path_noncanonical"),
+    ],
+)
+async def test_a_route_no_remote_caller_reaches_is_refused_on_the_port(fronted, path, code) -> None:
+    resp = await fronted.send(path, front=True, method="POST", encoded=True)
+    assert await refusal(resp) == (403, code)
+    assert "relay" not in (await resp.json())["error"].lower()
+    assert fronted.seen == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "host",
+    [
+        "notes.apps.localhost",
+        "kcr-abc.localhost",
+        "crew.example.com",
+        "127.0.0.2",
+        "10.1.2.3:8444",
+        "[::2]",
+        "localhost..",
+        "127.0.0.1:8444:1",
+    ],
+)
+async def test_a_host_that_does_not_name_the_address_of_the_port_is_refused(fronted, host) -> None:
+    resp = await fronted.send(PROBE, front=True, headers={"Host": host})
+    assert await refusal(resp) == (403, "trusted_front_host")
+    assert fronted.seen == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "host", ["127.0.0.1", "127.0.0.1:1", "localhost", "LOCALHOST:8444", "localhost."]
+)
+async def test_a_host_that_names_the_address_of_the_port_passes_the_layer(fronted, host) -> None:
+    resp = await fronted.send(PROBE, front=True, headers={"Host": host})
+    assert await refusal(resp) == REFUSED
+    assert [seen["marked"] for seen in fronted.seen] == [True]
+
+
+# ── nobody is admitted ───────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_no_crew_credential_opens_the_port(fronted) -> None:
+    """Each of these is served on the gateway's own port and refused on this one."""
+    session = _session_token(OWNER)
+    carried = [
+        {},
+        _cookie(fronted.front_port),
+        _cookie(fronted.client.port),
+        {"Authorization": f"Bearer {session}"},
+        {"X-Forwarded-User": OWNER},
+    ]
+    for headers in carried:
+        for path in (PROBE, "/api/health", "/"):
+            resp = await fronted.send(path, front=True, headers=headers)
+            assert await refusal(resp) == REFUSED, (headers, path)
+            assert "Set-Cookie" not in resp.headers and "X-Auth-Required" not in resp.headers
+    resp = await fronted.send(f"{PROBE}?token={session}", front=True)
+    assert await refusal(resp) == REFUSED
+    served = await fronted.send(PROBE, front=False, headers=_cookie(fronted.client.port))
+    assert served.status == 200
+
+
+def _frame_ancestors(resp) -> str:
+    policy = resp.headers["Content-Security-Policy"]
+    return next(part.strip() for part in policy.split(";") if "frame-ancestors" in part)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("carrier", ["query", "cookie"])
+async def test_a_crew_token_on_the_port_names_no_page_that_may_frame_the_answer(carrier) -> None:
+    """The header policy reads the parent port a Crew token names; not on this port."""
+    token = _session_token(OWNER, extra={"embed_parent_port": "4321"})
+    async for fronted in serve(HEADER, policy=True):
+        for front in (True, False):
+            port = fronted.front_port if front else fronted.client.port
+            path = f"{PROBE}?token={token}" if carrier == "query" else PROBE
+            headers = {"Cookie": f"mc_token_{port}={token}"} if carrier == "cookie" else {}
+            resp = await fronted.send(path, front=front, headers=headers)
+            if front:
+                assert await refusal(resp) == REFUSED
+                assert _frame_ancestors(resp) == "frame-ancestors 'self'"
+            else:
+                assert "http://127.0.0.1:4321" in _frame_ancestors(resp)
+
+
+@pytest.mark.asyncio
+async def test_token_auth_refuses_by_the_socket_when_the_layer_is_absent() -> None:
+    """A chain built without the layer still reads no Crew credential on the port."""
+    from kiro_crew.dashboard.token_auth import token_auth_middleware
+
+    ref = GateRef(gate=TrustedFrontGate(port=8444))
+    auth = token_auth_middleware(trusted_front=ref)
+    request = _on_socket(("127.0.0.1", 8444))
+    handler = MagicMock()
+    resp = await auth(request, handler)
+    assert (resp.status, json.loads(resp.body)["code"]) == REFUSED
+    handler.assert_not_called()
