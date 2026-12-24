@@ -5,6 +5,10 @@ column write applies ``_refuse_vocabulary_write``: an app caller and an admitted
 crew member are refused, and so is a ``dashboard:`` key naming a slot that is
 gone. The person (the browser) keeps full authority, and the create endpoint
 draws on a per-caller budget an internal caller cannot outrun. Reads stay open.
+
+A dashboard session that is neither the owner's nor a Shared Crew teammate's (a
+messaging allow-list link) is refused every board write and every tag create,
+rename and delete; an app token and a channel agent keep what they had.
 """
 
 from __future__ import annotations
@@ -291,3 +295,195 @@ async def test_ensure_skips_a_hand_edited_column_with_non_list_tag_ids(tmp_path,
     async with TestClient(TestServer(app)) as client:
         resp = await client.post("/api/chat/tag-columns", json=body)
         assert resp.status == 201
+
+
+# ── A dashboard session that is not the owner's ────────────────────────────
+
+_OWNER = "U0OWNER"
+#: The subject a messaging allow-list link puts in the dashboard session it mints.
+_NON_OWNER = "U0NONOWNER"
+_TEAMMATE = "U0TEAMMATE"
+_INTERNAL = {"X-Internal-Secret": "s3cret", "X-Internal-Caller": "kirocrew-dashboard"}
+
+
+def _owned_app(tmp_path, monkeypatch):
+    """The tag routes behind a stand-in for token auth's claims, with an owner set.
+
+    ``X-As-User`` is a dashboard session (app claim ``""``) for that subject;
+    ``X-As-App`` an app token; neither leaves the claim absent, as token auth
+    does for an internal caller acting as the person.
+    """
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    state.owner_id = _OWNER
+    state._tags = [dict(_TAG)]
+    state._tag_boards = [dict(c) for c in _COLS]
+    app = _make_tags_app(state, authenticate_owner=False)
+
+    @web.middleware
+    async def _claims(request, handler):
+        if request.headers.get("X-As-User"):
+            request["user"] = request.headers["X-As-User"]
+            request["app"] = ""
+        if request.headers.get("X-As-App"):
+            request["user"] = request.headers["X-As-App"]
+            request["app"] = request.headers["X-As-App"]
+        return await handler(request)
+
+    app.middlewares.insert(0, _claims)
+    monkeypatch.setattr(
+        "kiro_crew.shared_crew.teammate_access.is_shared_crew_teammate",
+        lambda request: request.get("user") == _TEAMMATE,
+    )
+    return state, app
+
+
+_VOCABULARY_WRITES = [
+    ("post", "/api/chat/tags", {"name": "Coined"}),
+    ("patch", "/api/chat/tags/t00000000001", {"name": "Renamed"}),
+    ("delete", "/api/chat/tags/t00000000001", None),
+    *_WRITES,
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method,path,body", _VOCABULARY_WRITES)
+async def test_a_non_owner_dashboard_session_writes_no_tag_or_column(
+    tmp_path, monkeypatch, method, path, body
+):
+    """Mutation guard: drop the owner check and create, rename, delete or a column write
+    answers this session 2xx."""
+    from unittest.mock import MagicMock
+
+    from kiro_crew.dashboard import chat_tags
+
+    audit = MagicMock()
+    monkeypatch.setattr(chat_tags, "sel", lambda: audit)
+    state, app = _owned_app(tmp_path, monkeypatch)
+    async with TestClient(TestServer(app)) as client:
+        kwargs = {"headers": {"X-As-User": _NON_OWNER}}
+        if body is not None:
+            kwargs["json"] = body
+        resp = await getattr(client, method)(path, **kwargs)
+        assert resp.status == 403
+        assert (await resp.json())["code"] == "owner_only"
+    assert state._tags == [_TAG]
+    assert state._tag_boards == _COLS
+    row = audit.log_api_access.call_args.kwargs
+    assert (row["caller"], row["outcome"], row["resources"]) == (
+        _NON_OWNER,
+        "denied",
+        "non_owner_block",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_non_owner_delete_keeps_the_tag_grant(tmp_path, monkeypatch):
+    from kiro_crew.dashboard import chat_tag_grants
+
+    state, app = _owned_app(tmp_path, monkeypatch)
+    async with TestClient(TestServer(app)) as client:
+        made = await client.post(
+            "/api/chat/tags", json={"name": "Owned"}, headers={"X-As-User": _OWNER}
+        )
+        assert made.status == 201
+        tid = (await made.json())["id"]
+        assert chat_tag_grants.has_grant_row(tid)
+        resp = await client.delete(f"/api/chat/tags/{tid}", headers={"X-As-User": _NON_OWNER})
+        assert resp.status == 403
+    assert chat_tag_grants.has_grant_row(tid)
+    assert any(t["id"] == tid for t in state._tags)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method,path,body", _VOCABULARY_WRITES)
+async def test_an_owner_session_from_before_the_owner_was_set_must_sign_in_again(
+    tmp_path, monkeypatch, method, path, body
+):
+    state, app = _owned_app(tmp_path, monkeypatch)
+    async with TestClient(TestServer(app)) as client:
+        kwargs = {"headers": {"X-As-User": "local-app"}}
+        if body is not None:
+            kwargs["json"] = body
+        resp = await getattr(client, method)(path, **kwargs)
+        assert resp.status == 401
+        assert (await resp.json())["code"] == "stale_session_reauth"
+    assert state._tags == [_TAG]
+    assert state._tag_boards == _COLS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "headers",
+    [
+        pytest.param({"X-As-User": _OWNER}, id="owner"),
+        pytest.param({"X-As-User": _TEAMMATE}, id="shared-crew-teammate"),
+        pytest.param(_INTERNAL, id="internal-caller"),
+    ],
+)
+async def test_the_owner_a_teammate_and_an_internal_caller_keep_every_write(
+    tmp_path, monkeypatch, headers
+):
+    create_rate_limit.reset_for_tests()
+    try:
+        state, app = _owned_app(tmp_path, monkeypatch)
+        async with TestClient(TestServer(app)) as client:
+            made = await client.post("/api/chat/tags", json={"name": "Fresh"}, headers=headers)
+            assert made.status == 201
+            tid = (await made.json())["id"]
+            renamed = await client.patch(
+                f"/api/chat/tags/{tid}", json={"name": "Fresher"}, headers=headers
+            )
+            assert renamed.status == 200
+            column = await client.post(
+                "/api/chat/tag-columns", json={"name": "Mine", "tag_ids": [tid]}, headers=headers
+            )
+            assert column.status == 201
+            assert (await client.delete(f"/api/chat/tags/{tid}", headers=headers)).status == 200
+    finally:
+        create_rate_limit.reset_for_tests()
+    assert state._tags == [_TAG]
+
+
+@pytest.mark.asyncio
+async def test_an_app_token_gets_what_it_got_before(tmp_path, monkeypatch):
+    """An app is refused create and rename, and its tag delete is not changed here."""
+    state, app = _owned_app(tmp_path, monkeypatch)
+    headers = {"X-As-App": "some-app"}
+    async with TestClient(TestServer(app)) as client:
+        made = await client.post("/api/chat/tags", json={"name": "Fresh"}, headers=headers)
+        assert made.status == 403
+        assert (await made.json())["code"] == "app_forbidden"
+        renamed = await client.patch(
+            "/api/chat/tags/t00000000001", json={"name": "X"}, headers=headers
+        )
+        assert renamed.status == 403
+        assert (await renamed.json())["code"] == "app_forbidden"
+        deleted = await client.delete("/api/chat/tags/t00000000001", headers=headers)
+        assert deleted.status == 200
+    assert state._tags == []
+
+
+@pytest.mark.asyncio
+async def test_a_channel_reachable_agent_tag_delete_is_not_changed(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from kiro_crew.messaging.link import ChannelLink
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    state.owner_id = _OWNER
+    state.get_or_create_slot("a")
+    state._tags = [dict(_TAG)]
+    link = ChannelLink(channel_type="discord", channel_id="42")
+    monkeypatch.setattr(state.sessions, "get_mirror_link", MagicMock(return_value=link))
+    headers = {"X-Session-Key": "dashboard:a", **_INTERNAL}
+    # No app claim, as token auth leaves it for an internal caller acting as the person.
+    app = _make_tags_app(state, authenticate_owner=False)
+    async with TestClient(TestServer(app)) as client:
+        made = await client.post("/api/chat/tags", json={"name": "Fresh"}, headers=headers)
+        assert made.status == 403
+        assert (await made.json())["code"] == "channel_reachable_caller"
+        resp = await client.delete("/api/chat/tags/t00000000001", headers=headers)
+        assert resp.status == 200
+    assert state._tags == []
