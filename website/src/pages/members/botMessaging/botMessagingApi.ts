@@ -18,6 +18,7 @@
  *   removeMember      DELETE /v1/crew/bot-messaging/conversations/{id}/members/{who}
  *   setListenMode     PUT    /v1/crew/bot-messaging/conversations/{id}/bots/{bot}/listen
  *   getStatus         GET    /v1/crew/bot-messaging/status
+ *   openHome          PUT    /v1/crew/bot-messaging/bots/{bot}/home
  *   subscribe         the dashboard event stream (a change in any of the above)
  */
 import { createHttpBotMessagingApi } from './botMessagingHttpApi'
@@ -56,6 +57,9 @@ export interface Conversation {
   /** Set on a Bot's home channel: that Bot's slug. Its messages are what the
    *  Bot's page shows, and the roster's Channels list leaves it out. */
   homeOf?: string
+  /** On a home channel: its people's names by id, as they joined (a Shared Crew
+   *  teammate is in no user list). */
+  names?: Record<string, string>
 }
 
 export interface BotMessagingStatus {
@@ -98,6 +102,8 @@ export interface BotMessagingApi {
   removeMember(conversationId: string, who: string): Promise<void>
   setListenMode(conversationId: string, bot: string, mode: ListenMode): Promise<void>
   getStatus(): Promise<BotMessagingStatus>
+  /** Bot *bot*'s home channel, made on first ask; the same one each time. */
+  openHome(bot: string): Promise<Conversation>
   /** Calls `onChange` after any change, ours or another member's. */
   subscribe(onChange: () => void): () => void
 }

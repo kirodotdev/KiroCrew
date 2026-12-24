@@ -143,9 +143,11 @@ def _neutralize_fence_markers(text: str) -> str:
     Covers the Slack code-channel seed, thread-parent, calendar-event, todo-text,
     previous-run-result, browser-page and quoted-message fences, open and close. The
     shared marker matcher supplies NFKC, default-ignorable removal, and
-    original-coordinate spans; the replacement remains fence-specific.
+    original-coordinate spans; the replacement remains fence-specific. Controls are
+    left out of the view too: the MCP reply sanitizer deletes them later, so one
+    inside a fence must not hide it here.
     """
-    spans = _marker_spans(text, _UNTRUSTED_FENCE_RES)
+    spans = _marker_spans(text, _UNTRUSTED_FENCE_RES, drop_controls=True)
     return _apply_marker_spans(text, spans, _THREAD_FENCE_NEUTRALIZED)
 
 
@@ -545,6 +547,37 @@ def neutralize_memory_frame(text: str) -> str:
     return _apply_marker_spans(text, _marker_spans(text, _MEMORY_FRAME_RES, drop_controls=True))
 
 
+# The frames ``vector_memory_runtime`` mints around stored facts and episodes:
+# ``[Semantic Memory — ...]`` ... ``[End of semantic memory]``, ``[Task facts — ...]``
+# ... ``[End of task facts]`` and ``[Episodic Memory — ...]`` ... ``[End of episodic
+# memory]``. Not in ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the
+# session-context tail holds the genuine frames. Each stored line is scrubbed of these
+# before its frame is minted, so a stored value cannot close its block early and speak
+# from outside it. Closers match only their exact bracketed form. An opener matches
+# from its bracket through its name, with or without the dash its header uses:
+# ``context_blocks`` opens a block at the bare ``[Semantic Memory``, ``[Task facts``
+# or ``[Episodic Memory``, so every text it reads as one of these openers is matched
+# here. A markdown link titled with one of these names is therefore neutralized too.
+# shortcut: a closer with extra words inside its bracket (``[End of task facts, really]``)
+# is left, as in ``_MEMORY_FRAME_RES``; widen only if one is seen.
+_SEMANTIC_FRAME_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\[\s*END\s*OF\s*(?:(?:SEMANTIC|EPISODIC)\s*MEMORY|TASK\s*FACTS)\s*\]", re.IGNORECASE
+    ),
+    re.compile(r"\[\s*(?:(?:SEMANTIC|EPISODIC)\s*MEMORY|TASK\s*FACTS)", re.IGNORECASE),
+)
+# The stored lines sit inside Crew's own memory block (``memory.py``), so they are
+# scrubbed of that block's frames in the same pass.
+_STORED_MEMORY_FRAME_RES: tuple[re.Pattern[str], ...] = (*_MEMORY_FRAME_RES, *_SEMANTIC_FRAME_RES)
+
+
+def neutralize_semantic_frame(text: str) -> str:
+    """*text* with every look-alike semantic, task-facts, episodic or memory frame neutralized."""
+    return _apply_marker_spans(
+        text, _marker_spans(text, _STORED_MEMORY_FRAME_RES, drop_controls=True)
+    )
+
+
 # The frame ``pinned_memory.render`` mints around a session's pinned memory:
 # ``[Kiro Crew pinned memory]`` ... ``[End of pinned memory]``. Not in
 # ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the post-compaction block
@@ -819,12 +852,21 @@ def _marker_spans(
     Callers can enforce one boundary class without rewriting unrelated trusted
     markers.
     *drop_controls* also leaves C0/C1 control characters other than tab, line
-    feed and carriage return out of the view, so a control inside a marker
-    cannot hide it.
+    feed and carriage return, and lone surrogates, out of the view, so one inside
+    a marker cannot hide it; these are what the MCP reply sanitizer deletes. A
+    prompt keeps them, and a pattern can read one as a boundary (NEXT LINE as a
+    line break, a form feed between words), so text that holds one is also
+    matched on the default view and, when it holds NEXT LINE, on the dropping
+    view with NEXT LINE read as a line feed (one character for one, so the
+    offsets hold). Every match set counts.
     """
     special = _VIEW_SPECIAL_RE
+    kept: list[tuple[int, int]] = []
     if drop_controls and _VIEW_CONTROL_RE.search(text):
         special = _VIEW_SPECIAL_OR_CONTROL_RE
+        kept = _marker_spans(text, patterns)
+        if "\x85" in text:
+            kept += _marker_spans(text.replace("\x85", "\n"), patterns, drop_controls=True)
     if special is _VIEW_SPECIAL_RE and text.isascii():
         # pure ASCII cannot contain confusables — match directly
         raw = [m.span() for pattern in patterns for m in pattern.finditer(text)]
@@ -846,7 +888,9 @@ def _marker_spans(
             norm.append(text[cursor:idx])
             origin.extend(range(cursor, idx))
             cursor = idx + 1
-            if special is not _VIEW_SPECIAL_RE and _VIEW_CONTROL_RE.match(match.group()):
+            if drop_controls and (
+                _VIEW_CONTROL_RE.match(match.group()) or unicodedata.category(match.group()) == "Cs"
+            ):
                 continue
             for compatible in unicodedata.normalize("NFKC", match.group()):
                 if _is_marker_ignorable(compatible):
@@ -872,16 +916,17 @@ def _marker_spans(
                     # Through the last matched char, in original coordinates.
                     raw.append((origin[start], origin[end - 1] + 1))
 
-    return _merge_overlapping_spans(raw)
+    return _merge_overlapping_spans(raw + kept)
 
 
 def _structural_marker_spans(text: str) -> list[tuple[int, int]]:
     """Merged spans of all forgeable primary boundaries in original coords.
 
     Split out from :func:`_neutralize_structural_markers` so the same match set
-    drives both rewriting and user-offset mapping.
+    drives both rewriting and user-offset mapping. Controls are left out of the
+    view, as for the fences, so one inside a boundary marker cannot hide it.
     """
-    return _marker_spans(text, _STRUCTURAL_MARKER_RES)
+    return _marker_spans(text, _STRUCTURAL_MARKER_RES, drop_controls=True)
 
 
 def _apply_marker_spans(

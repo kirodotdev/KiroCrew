@@ -481,6 +481,8 @@ def _require_up_user_bus(name: str, verb: str = "up") -> None:
         return
     try:
         rt.require_backend()
+        if rt.detached.selected():
+            rt.detached.require_unsandboxed()
     except rt.PodError as exc:
         _audit(f"pod.{verb}", "failure", f"name={name}", error=str(exc)[:120])
         raise
@@ -518,6 +520,8 @@ def _limit_updates(name: str, args: argparse.Namespace) -> dict[str, str]:
             "the pod's Job object keeps the resource_limits ceilings.",
             file=sys.stderr,
         )
+    elif rt.detached.selected():
+        print(rt.detached.LIMITS_NOTE, file=sys.stderr)
     return updates
 
 
@@ -543,6 +547,12 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
         # Before any build, so a pod pinned elsewhere costs no provisioning; the
         # check under the lock below is the one that decides.
         _refuse_a_repin(cfg, name, checkout)
+    if rt.detached.selected():
+        # Before the pin, the port claim and any build: nothing is left to undo.
+        old = rt.detached.old_checkout_refusal(name, str(checkout))
+        if old:
+            _audit("pod.up", "denied", f"name={name}", error="checkout predates detached pods")
+            _die(old)
 
     scenario = ""
     if args.seed and rt.is_scenario_ref(args.seed):
@@ -553,16 +563,22 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
             _die(str(exc))
         scenario = args.seed
 
-    # Graduated, teaching errors + auto-provisioning. The venv is cheap and
-    # idempotent so we build it on demand; the dist is the slow SPA build, so we
-    # only run it under explicit --provision consent and otherwise fail loud.
+    # Only a direct CLI builds a venv on demand. The slow dist build needs --provision.
     if getattr(args, "provision", False):
         with _provision_lock(cfg, name):
             if not prov.provision(checkout, build=True):
                 _die(f"provisioning {name!r} failed (see output above)")
     else:
-        if not prov.has_venv(checkout) and not prov.ensure_venv(checkout):
-            _die(f"could not build venv for {name!r} (see output above)")
+        if not prov.has_venv(checkout):
+            if os.environ.get(prov.NO_BUILD_ENV) == "1":
+                _audit("pod.up", "denied", f"name={name}", error="no current venv")
+                _die(
+                    f"{name!r} has no current venv. The gateway-side pod CLI does not build one. "
+                    "Build it in the app's sandbox first. For a worktree of this name, run: "
+                    f"kirocrew pod provision {name} --venv-only"
+                )
+            if not prov.ensure_venv(checkout):
+                _die(f"could not build venv for {name!r} (see output above)")
         if not prov.has_dist(checkout):
             _die(
                 f"no built dist for {name!r}.\n"
@@ -1176,6 +1192,7 @@ def _ls(cfg: PodConfig, args: argparse.Namespace) -> None:
                 **read_json.identity(cfg, n),
                 "provisioned": read_json.provisioned(cfg, n),
                 **read_json.sign_in(cfg, n),
+                **read_json.backend_limits(),
             }
             if usage is not None:
                 row["usage"] = usage.get(n)
@@ -1232,7 +1249,7 @@ def _held_by_systemd(cfg: PodConfig, orphans: list[str]) -> dict[str, str]:
     form only, one ``systemctl show`` per orphan; the ``--json`` documents are not
     judged here.
     """
-    if rt.IS_MACOS or rt.IS_WINDOWS:
+    if not rt.uses_systemd():
         return {}
     held: dict[str, str] = {}
     for n in orphans:
@@ -1345,6 +1362,12 @@ def _restart(cfg: PodConfig, args: argparse.Namespace) -> None:
                 f"pod {name!r} has no env file pinning its checkout, so there is "
                 f"nothing to restart. Start it with `kirocrew pod up {name}`."
             )
+        expected = getattr(args, "expect_checkout", None)
+        if expected is not None:
+            refusal = read_json.pin_refusal(cfg, name, expected)
+            if refusal:
+                _audit("pod.restart", "denied", f"name={name}", error="checkout mismatch")
+                _die(f"pod restart {name}: {refusal}")
         if limit_updates:
             rt.write_env_file(cfg, name, limit_updates)
         port = rt.derive_port(cfg, name)
@@ -1453,13 +1476,16 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "build": read_json.build(cfg, name, pinned),
                     "backend_present": backend_present,
                     **read_json.sign_in(cfg, name),
+                    **read_json.backend_limits(),
+                    **read_json.process(cfg, name),
                 }
             )
         )
     else:
+        died = not up and read_json.process(cfg, name).get("process") == "died"
         print(
             f"{name}: {'up' if up else 'down'}  port={port}  health={_health_label(code)}  "
-            f"{limits.label()}"
+            f"{limits.label()}" + ("  (its process died: `pod up` starts it again)" if died else "")
         )
 
 
@@ -1595,9 +1621,9 @@ def _logs(cfg: PodConfig, args: argparse.Namespace) -> None:
     if getattr(args, "json", False):
         print(json.dumps(read_json.logs(cfg, name, args.lines)))
         return
-    if rt.IS_MACOS or rt.IS_WINDOWS:
-        # Neither launchd nor Task Scheduler has a journal; the plist / the .cmd
-        # wrapper route stdout/stderr to files and recent_journal tails them.
+    if not rt.uses_systemd():
+        # Only systemd has a journal; launchd, the Windows .cmd wrapper and a detached
+        # pod route stdout/stderr to files, and recent_journal tails them.
         print(rt.recent_journal(cfg, name, args.lines))
         return
     try:
@@ -1669,6 +1695,10 @@ def _provision(cfg: PodConfig, args: argparse.Namespace) -> None:
 
 def _run_internal(cfg: PodConfig, args: argparse.Namespace) -> None:
     """Hidden: ExecStart body. Boots the pod's gateway (does not return on success)."""
+    if not rt.detached.start_gate_open():
+        # A detached starter that ended before writing the run record: no pod to boot.
+        print("kirocrew-pod: the start was not recorded, so the pod does not boot")
+        sys.exit(1)
     # Audit BEFORE boot — boot() exec()s the gateway and never returns on success.
     _audit("pod.boot", "allowed", f"name={args.name}")
     rc = rt.boot(cfg, args.name)

@@ -160,6 +160,15 @@ scheme for that mode. The one highlighter pool every view shares starts on the
 active pack's pair and is re-themed when the pack changes, which re-renders the
 open views.
 
+A manifest at any level may declare `"settingsTiles": "palette"` to opt the
+Settings icon tiles into the pack's palette; the default, `"fixed"`, keeps the
+fixed system hues every theme paints. Install refuses any other value
+(`_validate_theme_dir(installing=True)`); a re-read keeps loading and treats an
+unknown value as `"fixed"`. `api_theme_detail` carries `settingsTiles: "palette"`
+only when the manifest says so, and `buildCustomThemeCss` then emits the
+tile-scoped role map (`website/docs/theming-contract.md`). Editor themes have no
+`theme.json` and keep the fixed hues.
+
 Installed packs may also supply the loader **art**, not just select symbols:
 `loader/*.png` `.webp` `.gif` `.svg` (1–8 images, Level 1) are the pack's own
 loader art: one image renders on its own, 2–8 are cycled by the stock carousel.

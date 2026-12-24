@@ -37,6 +37,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     SUBAGENT_HEALTH_META,
     SUBAGENT_HEALTH_PROMPT_KIND,
     TEXT_INJECTED_META_KEY,
+    WIRE_AUTOMATION_META_KEY,
 )
 from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, another_persons
 from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
@@ -46,6 +47,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     SOURCE_CHANNELS_KEY,
     source_channels_of,
 )
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -462,6 +464,10 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         if _sid:
             _meta["sendId"] = _sid
         _meta.update(getattr(slot, "_steer_attachment_meta", {}).pop(steer_msg, {}))
+        # A cron's unread steer goes back as the cron notification it would have
+        # been without `steer`, so every reader of a cron card applies to it. Its
+        # mark stays: the admission sweep re-checks it against its send's audience.
+        _kind = CRON_NOTIFICATION_KIND if _meta.get(WIRE_AUTOMATION_META_KEY) else ""
         # The composer's human asked this to act now; the turn ended before taking
         # it. The mark lets the sub-agent hold release it rather than park it
         # behind a wave its sender chose not to wait for.
@@ -564,6 +570,7 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         qid = slot.queue_insert(
             0,
             steer_msg,
+            kind=_kind,
             meta=_meta,
             directive_user_origin=_requeue_user_origin,
             directive_channel_origin=_channel,
@@ -825,7 +832,11 @@ def _drop_stale_admissions(
         # the recovery window. Every recovery producer stamps admission context
         # at requeue (`_queue_recovery`, the manual continue), so a recovery in
         # a channel-born session still drains: its stamp records linked=True.
-        if q.get("kind") in (CRON_NOTIFICATION_KIND, SUBAGENT_COMPLETION_KIND):
+        # A cron's requeued unread steer is not fresh: it was admitted under the
+        # audience recorded when it was sent, so it is re-checked like a plain entry.
+        if q.get("kind") in (CRON_NOTIFICATION_KIND, SUBAGENT_COMPLETION_KIND) and not (
+            (q.get("meta") or {}).get(WIRE_AUTOMATION_META_KEY)
+        ):
             continue
         if (
             q.get(RESTORED_QUEUE_KEY)
@@ -1036,13 +1047,16 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
     state = turn.state
     _steers_before_settle = list(getattr(slot, "_pending_steers", None) or ())
     _user_steers = [s for s in _steers_before_settle if slot._steer_user_origin.get(s)]
+    _person_steers_before = person_pending_steers(slot)
     _consumed_wake = _settle_consumed_steers(slot, event.text or "", state)
     if _consumed_wake is not None:
         # This turn took a loop's steered wake, so it carries that loop's cycle: a
         # fault that ends it is charged to the loop. It gains no wake authority. The
         # steer names the slot's live loop at its current generation.
         turn._wake_cycle = _consumed_wake
-    _had_person_steer = bool(_steers_before_settle)
+    # A cron's steer is not a person stepping in: it neither marks the turn as one
+    # a person steered nor vetoes a stall or compaction replay of their prompt.
+    _had_person_steer = bool(_person_steers_before)
     if _had_person_steer:
         # A person's steer is in this turn (kiro-cli echoes
         # consumption BEFORE the model's reply streams). Whether

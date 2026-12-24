@@ -173,7 +173,7 @@ page costs the report and never the step: the step's own result stands, with a
 `warning`.
 
 **Judged fast loops and site notes.** With `browser.task_judge` on (off by
-default) and the decision model allowed to help the browser, the end of a
+default; the Decisions card calls it the browser's run check) and the decision model allowed to help the browser, the end of a
 `reflex` loop is judged once more and its answer also carries `judge`: `verdict`
 (`success`, `failure`, `bot_block` or `unsure`), `failure_reason` (one of
 `element_missing`, `error_shown`, `not_found`, `sign_in_required`, `bot_block`,
@@ -184,7 +184,13 @@ but the page did not change", are kept on this computer, and the next `reflex`
 loop or `navigate` on that site gets them (`site_notes`, marked as data). Notes
 are built from the loop's own steps, never from the goal or what the model
 writes, and lose typed values, links, e-mail addresses, long numbers and
-token-like strings first. The loop's own answer is never changed.
+token-like strings first. The judge's request carries the loop's goal, the page's
+title, its outline and the loop's last 12 steps. It reads the page text on screen
+itself, up to 3,000 characters, so it sends that text even after a loop that read
+only the parts the agent named. After a loop the agent asked to see, it also sends a
+screenshot, but only if the screenshot switch is on, the decision model takes
+images and the page may be captured (no password box showing, for example). The
+loop's own answer is never changed.
 
 **Uploading a file.** The `upload` step puts local files into a file field
 on the page (an `<input type=file>`, shown as `[file]` in the outline), given
@@ -359,7 +365,19 @@ on the Decisions card, under Settings → Developer → Feature Previews), the a
 can run a quick loop of many small moves (a game, a long form). The live view
 then shows "Fast mode: N moves · rate", a bar for how much of its step or time
 budget it has used, and, when it stops, why. Take over stops it at the next
-move. Its many steps fold to the last few in the step list.
+move. Its many steps fold to the last few in the step list. Each decision of the
+loop sends the decision model what the agent gave the loop (the goal, any facts,
+the moves and values it may use and when to stop), the page's title and up to
+3,000 characters of the page text on screen, the parts of the page the agent
+names, or both, under **Send outlines of the agent's browser tab**. A loop that
+picks the elements it acts on also sends the page's controls with what its form
+fields hold. Kiro Crew tries to leave out passwords and codes typed in form
+fields, but can miss one, such as a code box the page builds without a real form
+field. A loop the agent asks to see also sends a screenshot with each decision,
+under **Also send screenshots of the agent's browser tab**, and a screenshot
+shows whatever is on screen. Text that holds an API key or token in a known
+format keeps its request from being sent, but a key the page shows in pieces, or
+that a cut to a set length splits, can be sent in part.
 
 **Settings → Browser → Show the live view in chat** turns the view off; under
 **More**, **Quality** and **Max frame rate** set the picture. Password boxes are

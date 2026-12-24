@@ -7115,8 +7115,11 @@ them to `kiro_pids.txt` as `child_pid:parent_pid[:start-id]` entries —
 below); the third field is the
 child's process-start identity (`_pid_start_token`, colon-free, in-process
 and non-blocking on every platform) as the snapshot captured it, never read
-again at write time (`_recorded_start_token`), and omitted when the snapshot
-could not read it.  On Windows both transports' passes walk
+again at write time (`_recorded_start_token`).  A descendant whose start id the
+snapshot could not read had exited before the capture, and neither transport
+records it (`_identified_children` in the `AcpClient` snapshots, the
+`guarded_tree_pass` confirm elsewhere): a row without the field gives the sweep
+nothing to tell a process that reused the number by.  On Windows both transports' passes walk
 `platform_compat.attributed_descendants(<root>, <the root's spawn start id>)`,
 which attributes every parent-child edge by creation order, so a row there is
 `child:root:<creation FILETIME>` for each attributable descendant, however deep.

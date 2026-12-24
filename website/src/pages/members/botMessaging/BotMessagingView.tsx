@@ -3,7 +3,9 @@
  * New channel dialog. Data and actions come from `useBotMessaging.ts`, which reads
  * everything through `botMessagingApi`.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useComposerSendMode } from '../../../hooks/useComposerSendMode'
+import { useComposerSpellcheck } from '../../../hooks/useComposerSpellcheck'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AtSign, Hash, Info, Lock, Plus, SmilePlus, X } from 'lucide-react'
 
@@ -21,6 +23,8 @@ import { fmtTime } from '../../../i18n/format'
 import { reportForError } from '../../../utils/errorReport'
 import type { BotMessagingStatus, Conversation as Channel, ListenMode, Msg } from './botMessagingApi'
 import { REACTION_EMOJI } from './reactionEmoji'
+import { HomeRow, asChatRows, channelName } from './BotHomeRows'
+import { EdgeFade } from '../../../app-sdk/ChatScrollChrome'
 import {
   botMessagingView, isBotMessagingBlocked, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages, useTimeline,
 } from './useBotMessaging'
@@ -34,9 +38,11 @@ function useAction(): { failed: boolean; run: (p: Promise<unknown>) => void } {
   }
 }
 
-/** A channel's name; a DM's, the other members seen from `bot`. */
+/** A channel's name; a DM's, the other members seen from `bot`; a home channel's, its Bot's. */
 function useTitle(c: Channel, bot: string | null): string {
   const { name } = useBotMessagingUsers()
+  // A home channel speaks for its Bot: "Message radar", never its stored id.
+  if (c.homeOf) return name(c.homeOf)
   if (c.kind !== 'dm') return c.name
   const others = c.members.filter(m => m !== bot)
   return bot ? others.map(name).join(', ') : c.members.map(name).join(' · ')
@@ -122,7 +128,7 @@ function MessageText({ text }: { text: string }) {
 
 /** A system row in the reader's language, from what happened; its own text when
  *  the event is one this page does not know. */
-function systemLine(m: Msg, channel: string, name: (id: string) => string, t: (key: string, vars?: Record<string, unknown>) => string): string {
+export function systemLine(m: Msg, channel: string, name: (id: string) => string, t: (key: string, vars?: Record<string, unknown>) => string): string {
   const vars = { by: name(m.event?.by ?? ''), member: name(m.event?.member ?? ''), channel }
   switch (m.event?.type) {
     case 'channel.created': return t('pages.botMessaging.system_created', vars)
@@ -227,8 +233,12 @@ function MessageRow({ m, channelId, run }: { m: Msg; channelId: string; run: (p:
 const MENTION_QUERY = /(?<![A-Za-z0-9_@])@([a-z0-9_-]*)$/i
 
 function Composer({ c, bot }: { c: Channel; bot: string }) {
+  const sendMode = useComposerSendMode()
+  const spellCheck = useComposerSpellcheck()
   const { t } = useTranslation()
-  const { me, name, isBot } = useBotMessagingUsers()
+  const { me, name: userName, isBot } = useBotMessagingUsers()
+  // A home channel names its own people (a teammate is in no user list).
+  const name = (id: string) => channelName(c.names, id) ?? userName(id)
   const actions = useBotMessagingActions()
   // Kept outside this box (useBotMessaging's drafts), so a channel switch or Back,
   // which remounts the box, gives the unsent text back.
@@ -273,7 +283,7 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
     [query, c.members, me],
   )
   const title = useTitle(c, bot)
-  const target = c.kind === 'dm' ? title : `#${c.name}`
+  const target = c.homeOf || c.kind === 'dm' ? title : `#${c.name}`
 
   const readQuery = (value: string, caret: number) => {
     const m = value.slice(0, caret).match(MENTION_QUERY)
@@ -309,8 +319,10 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
   // reopened mid-send never offers it again; a failed send puts it back, ahead
   // of anything typed meanwhile, to retry.
   const send = async () => {
-    const v = text.trim()
-    if (!v || sending) return
+    // Posted as typed: an indented first line stays a code block. Only the
+    // blank check trims, and trailing blank lines are left out.
+    if (!text.trim() || sending) return
+    const v = text.trimEnd()
     const sent = text
     setSending(true)
     setSendFailed(false)
@@ -368,7 +380,10 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
           value={text}
           aria-label={t('pages.botMessaging.composer_placeholder', { target })}
           placeholder={t('pages.botMessaging.composer_placeholder', { target })}
-          className="flex-1 resize-none bg-transparent text-[14px] text-text outline-none placeholder:text-muted"
+          // mc-message-font-text: the reader's message size where a host sets it
+          // (a Bot's home stream), else the 14px default.
+          className="flex-1 resize-none bg-transparent mc-message-font-text text-text outline-none placeholder:text-muted"
+          spellCheck={spellCheck}
           data-testid="bot-messaging-input"
           {...ime.bindComposition<HTMLTextAreaElement>()}
           onChange={e => { edit(e.target.value); readQuery(e.target.value, e.target.selectionStart) }}
@@ -393,7 +408,21 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
               if (e.key === 'Escape') { if (ime.claimKey(e)) setQuery(null); return }
             }
             // Nor a send: an IME commit Enter would post a half-typed message.
-            if (e.key === 'Enter' && !e.shiftKey) { if (ime.claimEnter(e)) void send() }
+            // The reader's send key (Settings > Chat; Return is a new line on a
+            // phone): with Ctrl/Cmd+Enter chosen, a plain Return is a new line;
+            // with Ctrl/Cmd+Enter as the new-line key, it adds one and never sends.
+            if (sendMode === 'enter-ctrl-newline' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+              // An Enter that commits an IME candidate is the IME's.
+              if (!ime.claimEnter(e)) return
+              const box = e.currentTarget
+              const at = box.selectionStart
+              const next = box.value.slice(0, at) + '\n' + box.value.slice(box.selectionEnd)
+              edit(next)
+              requestAnimationFrame(() => { box.selectionStart = box.selectionEnd = at + 1 })
+              return
+            }
+            const sendKey = sendMode !== 'ctrl-enter' || e.ctrlKey || e.metaKey
+            if (e.key === 'Enter' && !e.shiftKey && sendKey) { if (ime.claimEnter(e)) void send() }
           }}
         />
         <SendBtn onClick={() => void send()} disabled={!text.trim() || sending}>{t('pages.botMessaging.send')}</SendBtn>
@@ -527,9 +556,12 @@ export function InfoPanel({ channelId, className = '', onClose }: { channelId: s
 /** The messages and composer of one channel or DM. */
 const NO_SHOWN: ReadonlySet<number> = new Set()
 
-export function Conversation({ channelId, bot, onToggleInfo, infoOpen, covered, headerLead }: {
+export function Conversation({ channelId, bot, onToggleInfo, infoOpen, covered, headerLead, home }: {
   channelId: string
   bot: string
+  /** A Bot's home channel on its own page: no header (the page has one), and
+   *  *aboveComposer* (the status line). */
+  home?: HomeParts
   onToggleInfo?: () => void
   infoOpen?: boolean
   /** Something else lies over the pane (the phone roster drawer): no read marks. */
@@ -615,14 +647,26 @@ export function Conversation({ channelId, bot, onToggleInfo, infoOpen, covered, 
       infoOpen={infoOpen}
       covered={covered}
       headerLead={headerLead}
+      home={home}
       onReached={onReached}
       notice={<ErrorNotice variant="inline" askAgent={!draftHeld} message={markFailed ? t('pages.botMessaging.mark_read_failed') : null} className="mx-4 mt-2" testId="bot-messaging-mark-read-error" />}
+      noticeShown={markFailed}
     />
   )
 }
 
-function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, headerLead, notice, onReached, older }: {
+export interface HomeParts {
+  /** The page's floating header lies over the pane's top: the rows start below it. */
+  topInset: number
+  /** Over the composer: the Bot's live status line. */
+  aboveComposer?: ReactNode
+  /** Under the last row, given the rows drawn. */
+  belowRows?: (msgs: readonly Msg[]) => ReactNode
+}
+
+function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, headerLead, notice, noticeShown = false, onReached, older, home }: {
   c: Channel
+  home?: HomeParts
   covered?: boolean
   msgs: Msg[]
   bot: string
@@ -632,6 +676,8 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
   infoOpen?: boolean
   headerLead?: ReactNode
   notice?: ReactNode
+  /** *notice* says something now. */
+  noticeShown?: boolean
   /** Told the ids of the message rows the scroll pane shows now. */
   onReached?: (ids: number[]) => void
 }) {
@@ -641,6 +687,7 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
   // No hand-off while the message box holds unsent text: leaving would lose it.
   const draftHeld = useBotMessagingDraftHeld()
   const action = useAction()
+  const insetNotices = !!home && (!!readError || action.failed || noticeShown)
   const pane = useRef<HTMLDivElement>(null)
   // The New channel dialog lies over the pane too, so nothing counts as shown under it.
   const { newOpen } = useBotMessagingView()
@@ -664,20 +711,59 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
     // row taller than the pane counts once its end has been seen).
     const fits = el.scrollHeight <= el.clientHeight
     const ids: number[] = []
+    // A home channel's top edge is the page's floating header: a row that ends
+    // under it is not in view.
+    // The header lies over the pane's top unless the notices above took its place.
+    const top = el.scrollTop + (!insetNotices ? (home?.topInset ?? 0) : 0)
     el.querySelectorAll<HTMLElement>('[data-msg-id]').forEach(row => {
       const end = row.offsetTop + row.offsetHeight
       // At the end, the 8px slack that counts as the end counts for the last row too.
-      if (fits || (end > el.scrollTop && end <= bottom + (atBottom ? 8 : 0))) ids.push(Number(row.dataset.msgId))
+      if (fits || (end > top && end <= bottom + (atBottom ? 8 : 0))) ids.push(Number(row.dataset.msgId))
     })
     // Seen rows come from what is in view alone: at the end, join and leave rows
     // can fill the view while the last message stays above it.
     if (ids.length > 0) onReached(ids)
-  }, [msgs, onReached, infoOpen, newOpen, covered])
+  }, [msgs, onReached, infoOpen, newOpen, covered, home?.topInset, insetNotices])
   useEffect(() => { report() }, [report])
   useEffect(() => {
     document.addEventListener('visibilitychange', report)
     return () => document.removeEventListener('visibilitychange', report)
   }, [report])
+  // A home channel draws as the Bot's chat (BotHomeRows): a team chat, more
+  // than one person in it, names each left-side run's author.
+  const { isBot } = useBotMessagingUsers()
+  // People are every member that is not a Bot: a teammate is in no user list.
+  const team = !!home && c.members.filter(id => !isBot(id)).length > 1
+  // A home channel draws no system rows: the gateway makes it with the Bot and
+  // everyone with Crew access is in it, so "created #home-momo" and a member
+  // line say nothing a reader of the Bot's page needs.
+  const homeMsgs = useMemo(() => (home ? msgs.filter(m => !m.system) : []), [home, msgs])
+  const chatRows = useMemo(() => asChatRows(homeMsgs, bot), [homeMsgs, bot])
+  // A home channel reads as the Bot chat, which opens at the newest message
+  // and follows new ones while the reader is at the end.
+  const following = useRef(true)
+  const newest = msgs.length ? msgs[msgs.length - 1].id : 0
+  useLayoutEffect(() => {
+    const el = pane.current
+    if (!home || !el || !following.current) return
+    el.scrollTop = el.scrollHeight
+  }, [home, newest])
+  // A line drawn under the rows (`belowRows`) adds no message: at the end, the
+  // pane keeps the end in view as it grows.
+  const rowsRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = pane.current
+    const rows = rowsRef.current
+    if (!home || !el || !rows || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => { if (following.current) el.scrollTop = el.scrollHeight })
+    observer.observe(rows)
+    return () => observer.disconnect()
+  }, [home])
+  const onPaneScroll = () => {
+    const el = pane.current
+    if (el) following.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8
+    report()
+  }
   const toBottom = () => {
     const el = pane.current
     if (el) el.scrollTop = el.scrollHeight
@@ -685,6 +771,7 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
   }
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={title} data-testid="bot-messaging-conversation">
+      {!home && (
       <header className="flex items-center gap-2 border-b border-border pl-rail-offset-4 pr-rail-offset-4 py-2.5" data-testid="bot-messaging-conversation-header">
         {headerLead}
         {/* min-w-0 + truncate: a long channel name must not push the header's buttons off a phone. */}
@@ -697,6 +784,10 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
           </Btn>
         )}
       </header>
+      )}
+      {/* A home channel's notices start below the page's floating header, which
+          then lies over them instead of the rows; with none, the rows pay for it. */}
+      <div style={insetNotices ? { paddingTop: home.topInset } : undefined} data-testid="bot-messaging-notices">
       {/* The gateway's reason under the generic line, with its report for the hand-off. */}
       <ErrorNotice
         variant="inline"
@@ -709,23 +800,59 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
       />
       <ErrorNotice variant="inline" askAgent={!draftHeld} message={action.failed ? t('pages.botMessaging.action_failed') : null} className="mx-4 mt-2" testId="bot-messaging-action-error" />
       {notice}
+      </div>
       {/* relative: each row's offsetTop is measured from this pane. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <div ref={pane} onScroll={report} className="relative min-h-0 flex-1 overflow-y-auto px-3 py-3" aria-live="polite" data-testid="bot-messaging-messages">
+        {/* A home stream's rows dissolve under the page's floating header: the
+            band under the header card is the page's own colour, and the fade
+            (ChatPane's EdgeFade, 24px) starts below the card, so no row prints
+            through it on a narrow window. With no header over it, the plain fade. */}
+        {home && (
+          <div className="relative z-[1]">
+            {home.topInset > 0 && !insetNotices ? (
+              <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0" style={{ height: home.topInset + 24, background: `linear-gradient(to bottom, var(--bg) ${home.topInset}px, transparent)` }} data-testid="bot-home-top-fade" />
+            ) : <EdgeFade side="top" />}
+          </div>
+        )}
+        <div ref={pane} onScroll={onPaneScroll} className="relative min-h-0 flex-1 overflow-y-auto px-3 py-3" style={home ? { paddingTop: insetNotices ? 12 : home.topInset + 12 } : undefined} aria-live="polite" data-testid="bot-messaging-messages">
           {older}
-          {msgs.map(m => (
+          {home ? (
+            // The chat's reading measure, as the Bot chat's transcript keeps it.
+            <div ref={rowsRef} className="mx-auto w-full px-4" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="bot-home-rows">
+              {homeMsgs.map((m, i) => (
+                <div key={m.id} data-msg-id={m.id}>
+                  <HomeRow msgs={homeMsgs} rows={chatRows} index={i} bot={bot} team={team} names={c.names} />
+                </div>
+              ))}
+              {home.belowRows?.(homeMsgs)}
+            </div>
+          ) : msgs.map(m => (
             <div key={m.id} data-msg-id={m.system ? undefined : m.id}>
               <MessageRow m={m} channelId={c.id} run={action.run} />
             </div>
           ))}
         </div>
-        {below && (
+        {below && !home && (
           <Btn onClick={toBottom} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full shadow-md" data-testid="bot-messaging-new-below">
             {t('pages.botMessaging.new_below')}
           </Btn>
         )}
       </div>
-      <Composer key={c.id} c={c} bot={bot} />
+      {home ? (
+        // The Bot chat's composer column, centred under its messages.
+        <div className="mx-auto w-full" style={{ maxWidth: 'var(--mc-input-width, 900px)' }} data-testid="bot-home-composer-column">
+          {/* In its own row above the composer, never over the newest row. */}
+          {below && (
+            <div className="flex justify-center pt-2">
+              <Btn onClick={toBottom} className="rounded-full shadow-md" data-testid="bot-messaging-new-below">
+                {t('pages.botMessaging.new_below')}
+              </Btn>
+            </div>
+          )}
+          {home.aboveComposer}
+          <Composer key={c.id} c={c} bot={bot} />
+        </div>
+      ) : <Composer key={c.id} c={c} bot={bot} />}
     </section>
   )
 }

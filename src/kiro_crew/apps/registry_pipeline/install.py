@@ -705,6 +705,9 @@ async def install_from_registry(
         widened = update_consent.widened_permissions(
             installed_manifest.permissions, admission_manifest.permissions
         )
+        widened += update_consent.widened_desktop(
+            installed_manifest.desktop, admission_manifest.desktop
+        )
         if widened:
             return {
                 "ok": False,

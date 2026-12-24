@@ -3506,6 +3506,24 @@ Closing a remote item (RFC §5c): after a write that closes a crew-bound item, t
 
 The read row of an item with retired bindings adds `redispatch_due` (open and unbound), `retired_crews` and `close_pending` (its retired slots not yet closed), compact rows included. The redispatch is the conductor's own `session_create(work_item=)`, so it needs a turn the owner sent, as every crew create does: a patrol wake shows `redispatch_due` and cannot place. Placement skips every crew in `retired_crews`, and its reply carries `previous_branch`, the retired worker's last pushed branch, for the seed; the conductor names a new branch, so two workers never push to one. The peer half (replacing a closed worker on the same crew, removing an empty `hub:` mailbox list) is wave 8b.
 
+## The desktop agent's session tools
+
+The desktop agent's chat has three tools of its own that read the owner's sessions
+and bring one up: `sessions_overview`, `sessions_find` and `open_in_app`, on
+`kirocrew-core`, not `kirocrew-dashboard` (computer-use.md, "Sessions and places in
+Kiro Crew"). They are not session-control verbs. `agent.session_control` does not gate
+them and `authorize_target` does not judge them, because nothing they do reaches into a
+session: they read the owner's sidebar list (less app-scoped, incognito and temporary
+sessions, sessions bound to a crew member's private store, and the desktop agent's own
+chats), its cached summaries and the dashboard's content search over those sessions,
+and `open_in_app` brings the main window forward on one of them as a click in the
+sidebar does. They never send to, steer, stop, close, rename or change a session. Only
+a desktop agent chat lists them (`desktop_tools` in the session tool policy), and each
+route refuses any other caller with 403 `not_desktop_agent`. That chat keeps the session
+tools every chat has, which find a closed chat. The desktop agent acts on
+no session; the verbs above, under their own gates, stay the only way one session acts
+on another.
+
 ## Configuration
 
 `agent.session_manager_chain` (bool, default **false**) lets a fenced caller reach

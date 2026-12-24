@@ -1,0 +1,2 @@
+#57205
+ctx.pods.api sends writes that drive a pinned local pod's chats (a message, a chat title, the approval mode, whole-pod YOLO); level 79 stays the minimum for reads.

@@ -12,9 +12,10 @@ description = "Python clients for a Kiro Crew gateway: the Crew API (preview) an
 readme = "README.md"
 license = "Apache-2.0"
 # No license-files: .github/workflows/publish-client-py.yml copies the
-# repository's LICENSE and NOTICE in before it builds, and setuptools' default
-# patterns pick them up. A build from a plain checkout has neither file, and the
-# default patterns, unlike an explicit license-files entry, accept that.
+# repository's LICENSE in beside this package's own NOTICE before it builds, and
+# setuptools' default patterns pick both up. A build from a plain checkout has no
+# LICENSE, and the default patterns, unlike an explicit license-files entry,
+# accept that.
 requires-python = ">=3.10"
 dependencies = [
     "aiohttp>=3.9",
