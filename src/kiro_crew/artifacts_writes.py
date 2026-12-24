@@ -139,7 +139,11 @@ def _creation_stamp(store: ArtifactStore) -> str:
     when = _instant(now)
     if when is None or when > mark:
         return now
-    return (mark + timedelta(microseconds=1)).isoformat(timespec="microseconds")
+    try:
+        stepped = mark + timedelta(microseconds=1)
+    except OverflowError:  # a stamp at the last instant has no later one: the clock stands
+        return now
+    return stepped.isoformat(timespec="microseconds")
 
 
 def _note_created(store: ArtifactStore, stamp: str) -> None:

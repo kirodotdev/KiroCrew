@@ -656,6 +656,23 @@ def test_a_root_the_scan_cannot_list_still_takes_a_create(tmp_path: Path, monkey
     assert lib.create(name="seen", content="c").created_at == "2026-01-01T00:00:00.000006+00:00"
 
 
+def test_a_record_at_the_last_instant_never_stops_a_save(tmp_path: Path, monkeypatch) -> None:
+    """A stamp of ``9999-12-31T23:59:59.999999`` has no later microsecond, so a create
+    behind it keeps the clock instead of failing, on the first scan and after it."""
+    lib = ArtifactStore(tmp_path / "artifacts")
+    now = "9999-12-31T23:59:59.999999+00:00"
+    monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
+    lib.create(name="last", content="a")
+    from kiro_crew import artifacts_writes
+
+    monkeypatch.setattr(artifacts_writes, "_created_high_water", {}, raising=False)
+    now = "2026-01-01T00:00:00.000000+00:00"
+
+    assert lib.create(name="after-restart", content="b").created_at == now
+    assert lib.create(name="cached", content="c").created_at == now
+    assert {a.slug for a in lib.list()} == {"last", "after-restart", "cached"}
+
+
 def test_a_create_that_failed_to_write_moves_no_mark(tmp_path: Path, monkeypatch) -> None:
     """Only a written record moves the mark, so a failed create stamped by a clock set
     ahead does not push the next create's stamp past the corrected clock."""
