@@ -96,12 +96,13 @@ class LocalModel:
     jev_relative_pct: int
     #: The same ratio on the hard tier alone.
     hard_relative_pct: int
-    #: Peak resident memory of the server, measured, in GB.
+    #: Peak resident memory of the server, measured, in GB, in the dtype its launcher
+    #: loads that holds the most on any host.
     peak_ram_gb: float
-    #: Median seconds per decision on 10 CPU cores. Also the preset's declared
+    #: Median seconds per decision on a CPU, measured. Also the preset's declared
     #: typical answer time where it is above the local spec's (``gate.capabilities``).
     p50_secs: float
-    #: 95th-percentile seconds per decision on 10 CPU cores.
+    #: 95th-percentile seconds per decision on a CPU, measured.
     p95_secs: float
     #: ``provider.timeout_ms`` written when the preset is chosen. Each decision
     #: point still clamps its own wait, so a slow answer degrades to "no decision".
@@ -146,9 +147,9 @@ LOCAL_MODELS: tuple[LocalModel, ...] = (
         default_port=8102,
         jev_relative_pct=103,
         hard_relative_pct=109,
-        peak_ram_gb=14.8,
-        p50_secs=2.4,
-        p95_secs=32.0,
+        peak_ram_gb=25.8,
+        p50_secs=3.9,
+        p95_secs=155.6,
         timeout_ms=5000,
         revision="24f7bf77e7ee258a2d158c61ea2dce2b60321010",
         files=(
@@ -314,9 +315,9 @@ LOCAL_MODELS: tuple[LocalModel, ...] = (
         default_port=8104,
         jev_relative_pct=67,
         hard_relative_pct=47,
-        peak_ram_gb=6.0,
-        p50_secs=0.17,
-        p95_secs=0.51,
+        peak_ram_gb=3.1,
+        p50_secs=0.76,
+        p95_secs=5.4,
         timeout_ms=2000,
         revision="55cf4c4ebb4ebe31b2550e8bdf3bd21b99753851",
         # The English checkpoint only: the repository also bundles multilingual and
