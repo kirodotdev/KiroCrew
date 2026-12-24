@@ -37,6 +37,8 @@ from pathlib import PurePosixPath
 from urllib.parse import quote
 
 NOT_PINNED = 3
+COMPARE_FILE_CAP = 300
+PR_FILE_CAP = 3000
 
 # The two quoted outcome shapes `_review_rounds.declared_outcome` reads:
 # `> fixed in <sha>` (bold allowed) and `> Outcome: fixed in <sha>`.
@@ -129,6 +131,8 @@ def _run(args):
 class GitRepo:
     """The two commits, read from the git repository in the current directory."""
 
+    capped = False
+
     def _git(self, *args):
         rc, out, _err = _run(["git", "-c", "core.quotePath=false", *args])
         return rc, out
@@ -167,6 +171,7 @@ class GitHubRepo:
     def __init__(self, repo, pr=""):
         self.repo = repo
         self.pr = pr
+        self.capped = False
 
     def _api(self, route, paginate=False):
         args = [
@@ -183,37 +188,47 @@ class GitHubRepo:
         return json.loads(out) if not paginate else [x for page in _pages(out) for x in page]
 
     def _compare(self, head, fix):
-        # shortcut: compare lists at most 300 files; past that, flagged paths and
-        # tests beyond the cap are not seen. Upgrade to per-commit reads if a fix
-        # range that large appears.
         data = self._api("compare/{}...{}".format(head, fix))
         if data is None:
             raise RuntimeError("cannot compare {} and {}".format(head, fix))
-        return data.get("files", [])
+        files = data.get("files", [])
+        self.capped = self.capped or len(files) >= COMPARE_FILE_CAP
+        return files
+
+    def _pr_files(self):
+        if not self.pr:
+            return []
+        files = self._api("pulls/{}/files?per_page=100".format(self.pr), paginate=True) or []
+        self.capped = self.capped or len(files) >= PR_FILE_CAP
+        return files
 
     def candidates(self, head, fix):
         """The paths the PR and the fix range touch, renamed-from names included."""
-        files = self._compare(head, fix)
-        if self.pr:
-            files = files + (
-                self._api("pulls/{}/files?per_page=100".format(self.pr), paginate=True) or []
-            )
+        files = self._compare(head, fix) + self._pr_files()
         return [n for f in files for n in (f.get("filename"), f.get("previous_filename")) if n]
 
     def _blob(self, sha, path):
         data = self._api("contents/{}?ref={}".format(quote(path), sha))
-        return None if data is None else data.get("sha")
+        return data.get("sha") if isinstance(data, dict) else None
+
+    def _changed_at_fix(self, head, fix, path, compared):
+        fix_blob = self._blob(fix, path)
+        if fix_blob is None and compared:
+            raise RuntimeError("{} is missing at {}".format(path, fix))
+        return fix_blob is not None and fix_blob != self._blob(head, path)
 
     def added_or_modified(self, head, fix):
-        # The compare API diffs from the merge base, so after a rebase it lists the
-        # branch's own older files too; each test it names is checked blob by blob
-        # against the judged head, as `git diff head fix` would.
-        named = [
-            f["filename"]
-            for f in self._compare(head, fix)
-            if f.get("status") in ("added", "modified", "renamed", "copied")
+        # The compare and the PR file list diff from a merge base, not the judged head,
+        # so they can list the branch's own older files; each test they name is checked
+        # blob by blob against the judged head, as `git diff head fix` would.
+        kept = ("added", "modified", "renamed", "copied")
+        compared = {f["filename"] for f in self._compare(head, fix) if f.get("status") in kept}
+        named = compared | {f["filename"] for f in self._pr_files() if f.get("status") in kept}
+        return [
+            p
+            for p in sorted(named)
+            if not is_test(p) or self._changed_at_fix(head, fix, p, p in compared)
         ]
-        return [p for p in named if not is_test(p) or self._blob(fix, p) != self._blob(head, p)]
 
     def text(self, sha, path):
         data = self._api("contents/{}?ref={}".format(quote(path), sha))
@@ -239,11 +254,20 @@ def unpinned(repo, head, fix, paths):
     """The flagged paths no test added or edited in ``head..fix`` reaches.
 
     A deleted test pins nothing, so only added and modified files count. A test
-    that cannot be read raises, so a read failure is never reported as a missing test.
+    that cannot be read raises, and so does a file list that came back at its cap,
+    so a read failure is never reported as a missing test.
     """
     tests = [p for p in repo.added_or_modified(head, fix) if is_test(p)]
     texts = {t: repo.text(fix, t) for t in tests}
-    return [p for p in paths if not any(reaches(p, t, texts[t]) for t in tests)]
+    missing = [p for p in paths if not any(reaches(p, t, texts[t]) for t in tests)]
+    if missing and repo.capped:
+        raise RuntimeError(
+            "a GitHub file list for {}..{} came back at its cap, so a test past it "
+            "cannot be ruled out; run the check in a checkout that has both commits".format(
+                head[:12], fix[:12]
+            )
+        )
+    return missing
 
 
 def main(argv):
