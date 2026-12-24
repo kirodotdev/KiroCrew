@@ -266,6 +266,23 @@ class TestDoctorFlagsSpecPins:
 
         assert cli_doctor._agent_spec_model_problems(agents_dir=agents_dir, cfg=cfg) == []
 
+    def test_a_bots_harness_does_not_hide_a_project_spec_of_the_same_name(self, tmp_path):
+        from kiro_crew import cli_doctor
+        from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+
+        pin = "global.anthropic.claude-opus-5-6[1m]"
+        self._spec(tmp_path / "agents", "reviewer", pin)
+        self._spec(tmp_path / "proj" / ".kiro" / "agents", "reviewer", pin)
+        cfg = KiroCrewConfig()
+        cfg.agent.acp_backend = "kas"
+        cfg.agents["bot"] = KiroCrewAgentConfig(kiro_agent="reviewer", acp_backend="claude")
+
+        problems = cli_doctor._agent_spec_model_problems(
+            agents_dir=tmp_path / "agents", project_dir=tmp_path / "proj", cfg=cfg
+        )
+
+        assert problems == [("reviewer", pin, "claude-opus-5.6")], "the project's spec, once"
+
     def test_appledouble_sidecar_is_not_an_unreadable_spec(self, tmp_path):
         from kiro_crew import cli_doctor
 

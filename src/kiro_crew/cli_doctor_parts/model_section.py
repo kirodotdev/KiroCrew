@@ -385,7 +385,8 @@ def _agent_spec_model_problems(
 
     With *cfg*, a spec is judged only when a harness that reads kiro-cli's ids runs
     it (``crewmate_harness.agent_spec_backends``); claude and codex take their own
-    ids as written. Every spec is still read, so an unreadable one is reported
+    ids as written. A project spec is also judged on the default harness, where the
+    project's template runs. Every spec is still read, so an unreadable one is reported
     whatever the harness.
     """
     from kiro_crew.crewmate_harness import agent_spec_backends, kiro_spelling_applies
@@ -430,10 +431,13 @@ def _agent_spec_model_problems(
                 name = raw_name if isinstance(raw_name, str) and raw_name else path.stem
             else:
                 name = raw_name if isinstance(raw_name, str) else path.stem
-            if cfg is not None and not any(
-                kiro_spelling_applies(backend) for backend in agent_spec_backends(cfg, name)
-            ):
-                continue
+            if cfg is not None:
+                backends = agent_spec_backends(cfg, name)
+                if project_scoped:
+                    # A Bot of this name may run the user's spec, not the project's.
+                    backends.add(cfg.agent.acp_backend)
+                if not any(kiro_spelling_applies(backend) for backend in backends):
+                    continue
             problems.append((name, model, correction))
     except Exception:
         return None
