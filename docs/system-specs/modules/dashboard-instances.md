@@ -89,6 +89,10 @@ writes `custom.latest.<type>` with `ctx.crew_log_append`. The list is part of th
 layout fingerprint, so a script change is a new version and a rollback restores the
 older script with its page. `dashboard_save` stores it (left out, the stored list is
 kept, as `widgets` is) and runs the same body scan a `cron_add` script gets.
+When a page refresh and a user's own script cron both write the same type, the
+record folded last wins: `custom.latest.<type>` keeps one row per type and each
+write replaces it, whoever the writer (`projection_dashboard`), and the bar shows
+that row's age but keeps a failure only for the page's own job.
 
 Only the applied version runs. After `dashboard_apply` (a package or a template),
 `dashboard_rollback` and the person's Keep of a previewed page,
