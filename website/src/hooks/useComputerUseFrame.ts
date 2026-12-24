@@ -58,6 +58,29 @@ export function relaySessionKey(key: string): string {
   return key.startsWith('subagent:') ? key : dashboardAutomationSlotKey(key)
 }
 
+/** The newest screenshot of each turn whose card saw it run, with when it first did, and of
+ *  each sub-agent's run. Kept across a remount (the transcript drops rows that scroll
+ *  away); the one written least recently goes first. */
+const turns = new Map<string, { since: number; picture: RelayedPicture }>()
+const MAX_TURNS = 2 * MAX_SESSIONS
+registerModuleStateReset(() => turns.clear())
+
+const turnPictureKey = (sessionKey: string, turnKey: string) => `${relaySessionKey(sessionKey)}\n${turnKey}`
+
+/** What the card of a sub-agent's run keeps its picture under. */
+export const runTurnKey = (run: string): string => `run:${run}`
+
+function keepTurn(key: string, since: number, picture: RelayedPicture | null): void {
+  const rec = turns.get(key) ?? { since, picture: NONE }
+  if (picture) rec.picture = picture
+  turns.delete(key)
+  turns.set(key, rec)
+  for (const old of turns.keys()) {
+    if (turns.size <= MAX_TURNS) break
+    turns.delete(old)
+  }
+}
+
 /**
  * The relayed screenshots: each is a screenshot the agent's own `computer_get_state`
  * call already captured and already received. The gateway relays those exact bytes
@@ -96,6 +119,7 @@ export class ComputerUseRelayStore {
       if (this.pictures.size <= MAX_SESSIONS) break
       this.pictures.delete(old)
     }
+    if (picture.run) keepTurn(turnPictureKey(key, runTurnKey(picture.run)), picture.lastTs, picture)
     for (const l of this.listeners) l()
   }
 
@@ -125,28 +149,6 @@ if (typeof window !== 'undefined') {
 export function useComputerUseFrame(sessionKey: string | null): RelayedPicture {
   return useSyncExternalStore(computerUseRelayStore.subscribe, () => computerUseRelayStore.picture(sessionKey))
 }
-
-/** Turns whose card has seen them run: when it first did, and the newest screenshot
- *  since. Kept across a remount (the transcript drops rows that scroll away); the turn
- *  whose card saw it run least recently goes first. */
-const turns = new Map<string, { since: number; picture: RelayedPicture }>()
-const MAX_TURNS = 2 * MAX_SESSIONS
-registerModuleStateReset(() => turns.clear())
-
-/**
- * The relayed screenshot of one turn's card (`turnKey`, its anchor). While the turn
- * runs it is the chat's newest screenshot relayed since the anchor row was written
- * (`anchorTs`), also one that came before the card mounted, so a new turn's card never
- * shows an earlier turn's picture and a person who comes back to the chat mid-turn sees
- * this turn's. Both times are the gateway's clock, so a browser whose clock differs from
- * the gateway's drops nothing and lets nothing earlier in. When either is missing (a row
- * with no time, or a gateway that stamps no relay) the bound is this browser's clock
- * when the card first saw the turn run. Once the turn is over it
- * is the last one it showed, so an earlier card never shows a later turn's picture; a
- * card no page ever saw running shows none. The card of a sub-agent's run (`run`) goes by
- * the run a screenshot names, and by no time: its follow-up has the same session.
- */
-const turnPictureKey = (sessionKey: string, turnKey: string) => `${relaySessionKey(sessionKey)}\n${turnKey}`
 
 /** Whether a screenshot of that turn's card is still kept. */
 export const hasTurnPicture = (sessionKey: string, turnKey: string): boolean => !!turns.get(turnPictureKey(sessionKey, turnKey))?.picture.frame
@@ -186,6 +188,20 @@ export const useShowingVersion = (): number => useSyncExternalStore(cb => {
 export const showsTurn = (sessionKey: string, turnKey: string): boolean =>
   hasTurnPicture(sessionKey, turnKey) || showing.has(turnPictureKey(sessionKey, turnKey))
 
+/**
+ * The relayed screenshot of one turn's card (`turnKey`, its anchor). While the turn
+ * runs it is the chat's newest screenshot relayed since the anchor row was written
+ * (`anchorTs`), also one that came before the card mounted, so a new turn's card never
+ * shows an earlier turn's picture and a person who comes back to the chat mid-turn sees
+ * this turn's. Both times are the gateway's clock, so a browser whose clock differs from
+ * the gateway's drops nothing and lets nothing earlier in. When either is missing (a row
+ * with no time, or a gateway that stamps no relay) the bound is this browser's clock
+ * when the card first saw the turn run. Once the turn is over it
+ * is the last one it showed, so an earlier card never shows a later turn's picture; a
+ * card no page ever saw running shows none. The card of a sub-agent's run (`run`) goes by
+ * the run a screenshot names, and by no time: its follow-up has the same session. The
+ * store keeps those as they come, so a run that ended off screen has its last one too.
+ */
 export function useTurnRelayedPicture(sessionKey: string, turnKey: string, anchorTs: number | null, running: boolean, run?: string): RelayedPicture {
   const [firstSeen] = useState(Date.now)
   const now = useComputerUseFrame(running ? sessionKey : null)
@@ -201,14 +217,7 @@ export function useTurnRelayedPicture(sessionKey: string, turnKey: string, ancho
   const fresh = now.frame !== null && own ? now : null
   useEffect(() => {
     if (!running) return
-    const rec = turns.get(key) ?? { since: firstSeen, picture: NONE }
-    if (fresh) rec.picture = fresh
-    turns.delete(key)
-    turns.set(key, rec)
-    for (const old of turns.keys()) {
-      if (turns.size <= MAX_TURNS) break
-      turns.delete(old)
-    }
+    keepTurn(key, firstSeen, fresh)
   }, [key, running, fresh, firstSeen])
   return fresh ?? kept?.picture ?? NONE
 }
