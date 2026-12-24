@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -53,7 +54,11 @@ from kiro_crew.cron_service.schedule import (
 )
 from kiro_crew.dashboard import crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, app_credential_refusal_now
+from kiro_crew.dashboard.crew_api_auth import (
+    OWNER_ONLY_PUBLIC_ROUTES,
+    refused_again,
+    route_refusal_now,
+)
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit, _page
 from kiro_crew.dashboard.crew_api_conversations import CONVERSATIONS_KEY, WORKSPACE_FIELD, Caller
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
@@ -63,7 +68,7 @@ from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_records import MAX_REQUEST_BYTES, request_bytes
 from kiro_crew.dashboard.crew_api_responses import Refusal, parse_request
 from kiro_crew.dashboard.crew_api_schedule_runs import owner_tag, readable_run, runs_of
-from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY
 from kiro_crew.host_timezone import is_local_timezone
 from kiro_crew.shared_crew.admission_entry import run_initiator
 from kiro_crew.validation import MAX_CRON_MESSAGE
@@ -419,15 +424,27 @@ async def _list(request: web.Request) -> web.Response:
 # ── create ──────────────────────────────────────────────────────────────────
 
 
+async def _bot_refusal(request: web.Request, op: str, who: _Who, model: str) -> web.Response | None:
+    """The answer for a *model* the app *who* may not run a turn with now, else ``None``.
+    Once it may, a later refusal of the request is judged by the Bot again before it
+    leaves (:data:`crew_api_scopes.LAST_CHECK_KEY`)."""
+    try:
+        await asyncio.to_thread(crew_api_grant_turn.admit, who.credential, model)
+    except crew_api_grant_turn.TurnRefused as refused:
+        # Asked of this very answer already: not again as it leaves.
+        request.pop(LAST_CHECK_KEY, None)
+        if refused.status < 500:
+            return await refused_again(request, refused.status, refused.code, refused.message)
+        return await _refused(request, op, refused.status, refused.code, refused.message)
+    request[LAST_CHECK_KEY] = functools.partial(_bot_refusal, request, op, who, model)
+    return None
+
+
 async def _model_refusal(request: web.Request, who: _Who, model: str) -> web.Response | None:
     """The answer for a *model* this caller may not schedule, else ``None``."""
     op = CREATE_OPERATION
     if who.credential is not None:
-        try:
-            await asyncio.to_thread(crew_api_grant_turn.admit, who.credential, model)
-        except crew_api_grant_turn.TurnRefused as refused:
-            return await _refused(request, op, refused.status, refused.code, refused.message)
-        return None
+        return await _bot_refusal(request, op, who, model)
     if model not in {row["id"] for row in await usable_models_off_loop()}:
         return await _refused(request, op, 404, "model_not_found", "no agent or Bot has that name")
     return None
@@ -555,9 +572,11 @@ async def _count_and_add(
     op = CREATE_OPERATION
     crons = _crons(request)
     if who.grant_id is not None:
-        # Token auth judged the credential before the wait for the lock: a grant revoked
-        # meanwhile is refused here as the app's next request is.
-        refused = await app_credential_refusal_now(request)
+        # The credential and its Bot were judged before the wait for the lock: what the
+        # owner took away meanwhile is refused here as the app's next request is.
+        refused = await route_refusal_now(request, ("POST", PATH))
+        if refused is None:
+            refused = await _model_refusal(request, who, model)
         if refused is not None:
             return refused
     try:
@@ -737,12 +756,11 @@ async def _run_now(request: web.Request, who: _Who) -> web.Response:
     if job is None:
         return await _not_found(request, op)
     if who.credential is not None:
-        try:
-            await asyncio.to_thread(crew_api_grant_turn.admit, who.credential, job.agent_id)
-        except crew_api_grant_turn.TurnRefused as refused:
-            # The schedule is the caller's and what it runs is not allowed now; the
-            # code (``model_not_found``) tells it from an unknown schedule.
-            return await _refused(request, op, refused.status, refused.code, refused.message)
+        # The schedule is the caller's and what it runs may not be allowed now; the
+        # code (``model_not_found``) tells it from an unknown schedule.
+        refusal = await _bot_refusal(request, op, who, job.agent_id)
+        if refusal is not None:
+            return refusal
     # Admitted under the caller who asked for it, as their own turns are.
     initiator = await run_initiator(request)
     job_id = job.id
