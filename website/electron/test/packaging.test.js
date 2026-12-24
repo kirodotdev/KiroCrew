@@ -781,10 +781,16 @@ describe("first-download installer design contract", () => {
       ],
       "the update progress contract must cover every default electron-builder installer language"
     );
-    assert.match(
-      installer,
-      /LangString KiroUpdateProgress 1033 "This can take several minutes\. \$\{PRODUCT_NAME\} will reopen automatically\."/
-    );
+    assert.match(installer, /^LangString KiroUpdateProgress 1033 "This can take several minutes\."$/m);
+    // The same text shows after a plain quit, which leaves the app closed, so no
+    // language may promise a reopen: no product name, no word for "again".
+    for (const [, language, text] of installer.matchAll(/^LangString KiroUpdateProgress (\d+) "(.*)"$/gm)) {
+      assert.doesNotMatch(
+        text,
+        /PRODUCT_NAME|Kiro|reopen|wieder|rouvr|volver|重新|再び|다시|riapr|opnieuw|igen|igjen|uudelleen|снова|reabert|ponownie|знову|znov|újra|سيُعاد|yeniden|อีกครั้ง|mở lại/i,
+        `the update progress text for language ${language} must not promise a reopen`
+      );
+    }
     assert.match(
       installer,
       /Function KiroWelcomePre[\s\S]*?\$KiroVisibleUpdate == 1[\s\S]*?Abort[\s\S]*?FunctionEnd/
