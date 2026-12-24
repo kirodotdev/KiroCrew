@@ -2966,6 +2966,12 @@ Any launcher outside the layout is spawned as given. A CLI that runs as
 `python -m kiro_crew` (`_ran_as_module`; the desktop app's own `kirocrew` command does)
 is started again the same way, from `respawn_executable()`: `PATH` is not asked, since
 another Kiro Crew may come first there.
+With `KIROCREW_RESTART_VIA_PYTHON=1` in the environment, `_spawn_detached_gateway`
+skips launcher resolution, the tree swap and the `_ran_as_module` respawn, and starts
+`-P -m kiro_crew gateway` on `sys.executable`. The variable is not passed on to the
+replacement. It is meant only for the Windows `gateway-restart` skill's Python fallback,
+which runs when the launcher fails to start, so the replacement does not start through
+that same launcher.
 
 The marker is written for **every** dashboard-serving gateway, including a
 source-tree `python -m kiro_crew` launch with no console script beside

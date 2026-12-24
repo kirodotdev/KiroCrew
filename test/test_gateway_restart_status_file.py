@@ -296,6 +296,77 @@ def test_both_platform_scripts_and_the_skill_agree_on_the_status_file() -> None:
         assert "restart-status" in path.read_text(encoding="utf-8"), path.name
 
 
+def test_the_windows_fallback_runs_the_package_entry_point() -> None:
+    for path in (PS_SCRIPT, SKILL_DOC):
+        text = path.read_text(encoding="utf-8")
+        assert "-m kiro_crew.cli" not in text, path.name
+        assert "-m kiro_crew restart" in text, path.name
+
+
+def test_the_windows_fallback_looks_for_python_beside_the_launcher() -> None:
+    text = PS_SCRIPT.read_text(encoding="utf-8")
+    assert "$binDir = Split-Path $bin" in text
+    assert (
+        "@($binDir, $(if ($binDir) { Split-Path $binDir })) | Where-Object { $_ }"
+        ' | ForEach-Object { Join-Path $_ "python.exe" }'
+    ) in text
+    assert "Test-Path -LiteralPath $_ -PathType Leaf" in text
+
+
+def _windows_fallback() -> str:
+    text = PS_SCRIPT.read_text(encoding="utf-8")
+    catch = text.index("} catch {\n    $err = $_.Exception.Message")
+    return text[catch : text.index("Write-ArtifactExclusive $StatusFile $status")]
+
+
+def test_the_windows_fallback_is_guarded_and_logs_its_outcome() -> None:
+    fallback = _windows_fallback()
+    assert "    try {\n        $binDir" in fallback
+    assert '$logLine += " fallback FAIL:' in fallback
+    assert '$logLine += " fallback $venvPython exit=${status}: $fbRedacted"' in fallback
+    assert '$logLine += " fallback: no python.exe beside or above the launcher"' in fallback
+
+
+def test_the_windows_fallback_respawns_through_its_own_python() -> None:
+    fallback = _windows_fallback()
+    handoff = '$env:KIROCREW_RESTART_VIA_PYTHON = "1"'
+    assert handoff in fallback
+    assert fallback.index(handoff) < fallback.index("& $venvPython")
+    assert "$env:PATH" not in fallback
+
+
+def test_the_windows_fallback_drops_the_python_path_overrides() -> None:
+    fallback = _windows_fallback()
+    scrub = (
+        'if ($venvPython -ne (Join-Path $binDir "python.exe"))'
+        " { Remove-Item Env:PYTHONPATH, Env:PYTHONHOME -ErrorAction SilentlyContinue }"
+    )
+    assert scrub in fallback
+    assert fallback.index(scrub) < fallback.index("& $venvPython")
+
+
+def test_the_windows_fallback_keeps_the_working_directory_off_sys_path() -> None:
+    fallback = _windows_fallback()
+    assert "& $venvPython @pyFlags -m kiro_crew restart" in fallback
+    assert "& $venvPython -m" not in fallback
+
+
+def test_the_windows_fallback_logs_its_redacted_output() -> None:
+    fallback = _windows_fallback()
+    assert "restart 2>&1 | Out-Null" not in fallback
+    assert "$fbOutput = & $venvPython @pyFlags -m kiro_crew restart 2>&1" in fallback
+    assert "$fbRedacted = \"$fbOutput\" -replace '([?&]token=)\\S+', '$1REDACTED'" in fallback
+
+
+def test_the_skill_ties_the_python_fallback_to_a_launcher_that_fails_to_start() -> None:
+    text = SKILL_DOC.read_text(encoding="utf-8")
+    assert "If resolution fails, the script falls back to PATH lookup and then to" not in text
+    assert "If the launcher it runs fails to start, the script falls back to" in text
+    assert "`KIROCREW_RESTART_VIA_PYTHON=1`" in text
+    assert "clears `PYTHONPATH` and `PYTHONHOME`" in text
+    assert "When neither folder holds a `python.exe`, there is no fallback" in text
+
+
 def _resume_monitor_bounds() -> tuple[int, int, int]:
     """``interval_secs``, ``max_cycles`` and ``max_runtime_secs`` from the skill's monitor."""
     import re

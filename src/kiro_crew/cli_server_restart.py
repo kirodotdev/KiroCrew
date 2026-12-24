@@ -391,18 +391,22 @@ def _spawn_detached_gateway(
     if log_fh is None:
         log_fh = open(log_path, "a", encoding="utf-8", opener=owner_only_opener)  # noqa: SIM115
 
+    child_env = env_without_workspace_fallback(os.environ)
+    via_python = child_env.pop("KIROCREW_RESTART_VIA_PYTHON", None) == "1"
     # The PATH fallback goes through ``resolved_command_casing`` for the same
     # reason as in ``_own_console_script``: a ``kirocrew.EXE`` spelling makes a
     # Windows launcher shim exit at once, after the old gateway was stopped.
-    bin_path = _own_console_script()
+    bin_path: str | None = None
     python: str | None = None
-    if bin_path is None and _ran_as_module():
-        # deferred: only a restart needs the update engine (_launcher_in_current_tree).
-        from kiro_crew.platform import wheel_engine
+    if not via_python:
+        bin_path = _own_console_script()
+        if bin_path is None and _ran_as_module():
+            # deferred: only a restart needs the update engine (_launcher_in_current_tree).
+            from kiro_crew.platform import wheel_engine
 
-        python = wheel_engine.respawn_executable()
-    elif bin_path is None:
-        bin_path = resolved_command_casing(shutil.which("kirocrew"))
+            python = wheel_engine.respawn_executable()
+        elif bin_path is None:
+            bin_path = resolved_command_casing(shutil.which("kirocrew"))
     if bin_path:
         bin_path = _launcher_in_current_tree(bin_path)
     if bin_path:
@@ -438,7 +442,7 @@ def _spawn_detached_gateway(
         stderr=subprocess.STDOUT,
         close_fds=True,
         cwd=str(Path.home()),
-        env=env_without_workspace_fallback(os.environ),
+        env=child_env,
         start_new_session=platform_compat.IS_POSIX,
         creationflags=(
             platform_compat._SUBPROCESS_NO_WINDOW | platform_compat.CREATE_NEW_PROCESS_GROUP
