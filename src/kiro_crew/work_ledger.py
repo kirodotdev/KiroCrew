@@ -115,6 +115,7 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
         work_slots_naming_board,
     )
     from kiro_crew.crew_log.store import unprovable_session_units
+    from kiro_crew.crew_log.store_units import destination_reads
 
     with ExitStack() as held:
         held.enter_context(conductor_lock(slot_key, create=True))
@@ -139,12 +140,15 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
         # rebuild would overwrite those committed reports with blanks. A report made
         # since is in both logs and folds once, because the fold drops an item event
         # it already holds (same event id). This is the operator's rebuild, not a read
-        # path; every read and eager advance folds the board's own units alone.
-        extra_slots = list(_bound_workers(slot_key))
-        for other in work_slots_naming_board(slot_key):
-            if other not in extra_slots:
-                extra_slots.append(other)
-        folded = read_slot_projection(slot_key, WORK_FOLD_NAME, also_slots=extra_slots).value
+        # path; every read and eager advance folds the board's own units alone. The
+        # rebuild rewrites the board from what it reads, so its reads never take the slot
+        # index's unconfirmed map (``destination_reads``).
+        with destination_reads():
+            extra_slots = list(_bound_workers(slot_key))
+            for other in work_slots_naming_board(slot_key):
+                if other not in extra_slots:
+                    extra_slots.append(other)
+            folded = read_slot_projection(slot_key, WORK_FOLD_NAME, also_slots=extra_slots).value
         header = folded.get("conductor") if isinstance(folded, dict) else None
         if not isinstance(header, dict) or not header.get("entries"):
             # No entry names this board: nothing recorded, so nothing to rebuild

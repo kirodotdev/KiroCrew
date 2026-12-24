@@ -29,7 +29,11 @@ class _RootUnlistable(Exception):
 
 
 def shared_listing(
-    root: Path, *, strict: bool, omit_disproved: bool = False
+    root: Path,
+    *,
+    strict: bool,
+    omit_disproved: bool = False,
+    lagging: "dict[str, tuple[str, ...]] | None" = None,
 ) -> "dict[str, tuple[str, ...]]":
     """The slot map from a listing that STARTED after this call did.
 
@@ -49,8 +53,14 @@ def shared_listing(
     answer (any other exception: it reaches only the caller that ran the listing, and
     the waiters go round again, the first of them listing for itself, as a waiter on
     main's lock would).
+
+    *lagging* is the unverified map main lets this caller take instead of waiting
+    (``session_units_by_slot``'s ``servable``; None for a strict caller and for one
+    choosing a write destination). It is returned when a listing is already running.
     """
     with su._SLOT_SCAN_DONE:
+        if lagging is not None and su._SLOT_SCAN_STATE["running"]:
+            return lagging
         want = su._SLOT_SCAN_STATE["started"] + 1
         while True:
             if su._SLOT_SCAN_STATE["done"] >= want:
@@ -98,6 +108,7 @@ def _list_slot_index(
     the root propagates; what a caller does with it, and the unprovable-unit check a
     strict caller makes, are the caller's (:func:`shared_listing`).
     """
+    local_changes = su._LOCAL_UNIT_CHANGES[0]
     try:
         names = sorted(os.listdir(root))
         listed_ns = su._monotonic_ns()
@@ -115,6 +126,7 @@ def _list_slot_index(
         and not su._any_now_provable(root, cached[2])
     ):
         su._SLOT_INDEX_TRUST[0] = su._next_trust(stat_key, cached, now_ns, listed_ns)
+        su._SLOT_INDEX_LISTED[0] = (cached, local_changes)
         return cached[1], cached[2]
     rows: "dict[str, list[tuple[int, str]]]" = {}
     unproven: list[str] = []
@@ -205,4 +217,5 @@ def _list_slot_index(
     su._PROVED_ROWS[0] = (root_id, memo, built)
     su._slot_index = built
     su._SLOT_INDEX_TRUST[0] = su._next_trust(stat_key, built, now_ns, listed_ns)
+    su._SLOT_INDEX_LISTED[0] = (built, local_changes)
     return by_slot, built[2]

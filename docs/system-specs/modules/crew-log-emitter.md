@@ -1933,7 +1933,14 @@ last slot `session_ledger._slots_named_for` names from that key, a `cron:<id>` k
 tab (its filename fold `cron_<id>` names no slot) and any other key's filename fold
 (`late_writes._joining_slot`). Its ledger write is also looked up in that slot's units, which all
 fold after it, and handed to that slot's newest unit once one of them carried the ledger, so a
-write captured before that slot's carry is never replaced by it. A unit the writer has no slot key for (closed, which drops its key, or not opened
+write captured before that slot's carry is never replaced by it. A report, steer or relay destination
+is never chosen from the slot index's unconfirmed no-wait map: the two lookups that name one
+(`session_ledger.newest_work_unit`, `work_crew_log_units`) read inside
+`store_units.destination_reads`, and every module that files a work record picks its unit through
+them, so the work folds that read through them wait as on main. The work-ledger rebuild
+(`work_ledger.rebuild_from_projection`) reads inside it too; other projection and prompt
+reads keep the no-wait path. A unit the writer has no
+slot key for (closed, which drops its key, or not opened
 by this process) is claimed alone, so its writer notes the key first, a header read before the
 job, and for a raw-key header that key is the joining slot's (`late_writes.note_writer_slot`): the
 writer keeps the key a queued job was admitted under while the unit owes work, so a raw key would
