@@ -333,17 +333,18 @@ def _scan_once(agents_dir: Path, names: list[str]) -> None:
     if not names:
         return
     pins = agent_spec_pins.spec_pins()
-    label = {"operation": "kas_agent_projection", "source": "unknown"}
+    # The label of the look-up this answers for (``kas_agents._declared_spec``).
+    asks = "kas_agent_projection"
 
     def one(name: str, rows: Any = None) -> tuple[Path, dict[str, Any]] | None:
         claim = spec_reads.declared_spec_claim(
-            agents_dir, name, **label, pins=pins, parsed_rows=rows
+            agents_dir, name, operation=asks, source="unknown", pins=pins, parsed_rows=rows
         )
         return None if claim is None else (claim.path, claim.spec)
 
     def every() -> dict[str, tuple[Path, dict[str, Any]] | None]:
         rows = [
-            (spec_reads._read_agent_spec(path, **label), path)
+            (spec_reads._read_agent_spec(path, operation=asks, source="unknown"), path)
             for path in spec_reads.iter_agent_spec_files(agents_dir)
         ]
         found = {}
