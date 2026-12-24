@@ -154,7 +154,9 @@ start of the session never shares its process, and the record lapses with the en
 a later close the host answers (`_unconfirmed_teardowns`); then the chat is placed as any
 other. No other chat joins that engine. A start that failed after its placement
 (`ChatSharePlacement.abandon`) is judged the same way on every harness: a teardown returns
-whether or not it was answered, so `teardown_confirmed` decides.
+whether or not it was answered, so `teardown_confirmed` decides. A `session/load` its chat
+gave up (`acp/abandoned_load_fabric.py`) counts the same until it settled and was closed: the
+engine finishes it and then owns the session. It closes the engine to no other chat.
 
 **A returning session's last engine is kept for 4,096 keys** (`MAX_LAST_ENGINES`). An engine
 serves chats, steps and sub-agents for hours, each under a key of its own. Past the bound the

@@ -205,9 +205,11 @@ class _Entry(_main._Entry):
 
     def holds_unconfirmed(self, session_key: str) -> bool:
         """Whether this runtime may still hold *session_key*'s session: its close went
-        unconfirmed and no later one was answered (``_unconfirmed_teardowns``)."""
+        unconfirmed and no later one was answered (``_unconfirmed_teardowns``), or a load of
+        it that was given up is not settled and closed (``acp.abandoned_load_fabric``)."""
         sid = self.unconfirmed.get(session_key)
-        return bool(sid) and sid in getattr(self.runtime, "_unconfirmed_teardowns", ())
+        maybe = ("_unconfirmed_teardowns", "_given_up_loads")
+        return bool(sid) and any(sid in getattr(self.runtime, ids, ()) for ids in maybe)
 
     def running_turns(self) -> int:
         """How many turns run on this engine now, from the set its runtime keeps for its
@@ -662,8 +664,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         return closed
 
     def note_unconfirmed_close(self, pid: int, session_key: str, session_id: str) -> None:
-        """*session_key*'s ``session/close`` of *session_id* on *pid* went unanswered: its
-        next start goes back there (:meth:`_pick`)."""
+        """*session_key*'s ``session/close`` of *session_id* on *pid* went unanswered, or its
+        load there was given up: its next start goes back there (:meth:`_pick`)."""
         for entry in self._entries:
             if session_key and _pid_of(entry.runtime) == pid and self._alive(entry):
                 # The rows whose close was answered since say nothing any more.

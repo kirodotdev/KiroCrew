@@ -2,8 +2,9 @@
 
 The engine finishes a load whose start was stopped or timed out, and then owns the session:
 it ignores the chat's next load of it, and a prompt from any other engine is refused. So
-such a load is kept to its end and the session it left is closed with its record kept, and
-the next load of the same id on that engine waits for the close.
+such a load is kept to its end and the session it left is closed with its record kept. Until
+then the chat's next start goes back to that engine
+(``FabricRuntimeOwnership.note_unconfirmed_close``), and its load there waits for the close.
 """
 
 from __future__ import annotations
@@ -11,11 +12,15 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Coroutine
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import cron_wake_fabric
 from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout, answer_lost
 from kiro_crew.acp.session_provider_shared import close_after_unconfirmed_close
+from kiro_crew.runtime_ownership import table
+
+if TYPE_CHECKING:
+    from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
 logger = logging.getLogger("kiro_crew.acp.runtime")
 
@@ -44,7 +49,18 @@ async def load_or_close(
             _close_once_settled(runtime, session_id, session_key or "", load)
         )
         _CLOSING[(id(runtime), session_id)] = closing
-        closing.add_done_callback(lambda _t: _CLOSING.pop((id(runtime), session_id), None))
+        given_up = runtime.__dict__.setdefault("_given_up_loads", set())
+        given_up.add(session_id)
+
+        def settled(_closing: asyncio.Task[None]) -> None:
+            _CLOSING.pop((id(runtime), session_id), None)
+            given_up.discard(session_id)
+
+        closing.add_done_callback(settled)
+        pid = getattr(runtime, "pid", None)
+        if isinstance(pid, int):
+            owners = cast("FabricRuntimeOwnership", table())
+            owners.note_unconfirmed_close(pid, session_key or "", session_id)
         raise
 
 

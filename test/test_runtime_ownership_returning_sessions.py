@@ -15,6 +15,7 @@ import pytest
 import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import cpu_lane
+from kiro_crew.acp import abandoned_load_fabric
 from kiro_crew.acp.session_provider_shared import close_after_unconfirmed_close
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 from kiro_crew.providers.chat_share_fabric import ChatSharePlacement
@@ -240,3 +241,50 @@ def test_an_unconfirmed_close_answered_later_leaves_no_row(table, spawn):
     asyncio.run(scenario())
     [entry] = table._entries
     assert list(entry.unconfirmed) == [_key("b")]
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["loaded", "refused"])
+def test_a_chat_whose_load_was_given_up_goes_back_until_it_settled(
+    table, spawn, monkeypatch, answered
+):
+    """The engine finishes a load its chat stopped waiting for and then owns the session, so
+    a load of it anywhere else ends in prompts refused. Its start burst sent the chat on."""
+    chat, sid = _key("a"), "sess_a"
+
+    async def scenario():
+        [anchor, left] = await _settled(table, spawn, [_key("anchor"), chat])
+        engine = anchor.runtime
+        answer, closed = asyncio.Event(), []
+
+        async def evict(session_id: str) -> bool:
+            closed.append(session_id)
+            return True
+
+        async def load() -> None:
+            await answer.wait()
+            if not answered:
+                raise RuntimeError("no such session")
+
+        engine.evict_session = evict
+        giving_up = asyncio.ensure_future(
+            abandoned_load_fabric.load_or_close(engine, sid, chat, load())
+        )
+        await asyncio.sleep(0)
+        giving_up.cancel()
+        await asyncio.gather(giving_up, return_exceptions=True)
+        await table.release(left.lease)
+        for i in range(rof.START_BURST):  # the engine takes no other start now
+            assert (await table.acquire("k", _key(i), spawn, cap=64)).runtime is engine
+        other = await table.acquire("k", _key("other"), spawn, cap=64)
+        assert other.runtime is not engine
+        first = await table.acquire("k", chat, spawn, cap=64)
+        await table.release(first.lease)
+        answer.set()
+        await abandoned_load_fabric.wait_closed(engine, sid)
+        after = await table.acquire("k", chat, spawn, cap=64)
+        return engine, first.runtime, after.runtime, closed
+
+    engine, first, after, closed = asyncio.run(scenario())
+    assert first is engine
+    assert after is not engine, "settled: placed as any other"
+    assert closed == ([sid] if answered else [])
