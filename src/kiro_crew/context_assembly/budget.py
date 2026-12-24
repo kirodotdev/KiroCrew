@@ -225,6 +225,30 @@ def _effective_window(window_tokens: int | None) -> int:
     return window_tokens
 
 
+_STARTUP_CONTEXT_CAP_FIELDS = (
+    "base",
+    "lessons_startup",
+    "prefs_startup",
+    "skills",
+    "project_skill_bodies",
+    "steering",
+)
+
+
+def startup_context_chars(window_tokens: int | None) -> int:
+    """Capped Crew context, in characters, admitted to a fresh session.
+
+    The projection counts ``base``, ``lessons_startup``, ``prefs_startup``,
+    ``skills``, ``project_skill_bodies`` and ``steering`` from the builder's cap
+    resolver. Fixed framing with no separate cap spends ``base``. The successor's
+    first confirmed reading covers uncapped per-turn blocks and provider overhead.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    caps = ctx._resolve_caps(window_tokens)
+    return sum(getattr(caps, field) for field in _STARTUP_CONTEXT_CAP_FIELDS)
+
+
 @functools.lru_cache(maxsize=16)
 def _resolve_caps_cached(window: int) -> _ResolvedCaps:
     # Window metadata never enlarges discretionary Crew context. Keep a single

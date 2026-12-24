@@ -128,7 +128,7 @@ async def _record_chunks(gateway: Gateway, chunks: dict[str, list[str]], ready: 
                     if frame.get("type") == "chat_chunk":
                         data = frame["data"]
                         chunks.setdefault(data["slot"], []).append(data["content"])
-                    elif frame.get("type") == "chat.turn.completed":
+                    elif frame.get("type") == "chat_done":
                         chunks.setdefault("done:" + frame["data"]["slot"], []).append("1")
 
 
@@ -197,10 +197,12 @@ async def test_every_reader_gets_the_turns_chat_chunk_text(
             await asyncio.wait_for(
                 asyncio.gather(a.task, b.task, c.task), FALLBACK_TIMEOUT_SECS * 2
             )
-            # The chat_chunk frames for the turn have all arrived once it ended.
+            # chat_done comes after every chat_chunk frame of the turn, and once the chat is
+            # free. chat.turn.completed and the stream's end come while the turn still holds
+            # the chat, when a regenerate is refused with 409.
             deadline = time.monotonic() + FALLBACK_TIMEOUT_SECS
             while not chunks.get("done:" + key):
-                assert time.monotonic() < deadline, "the turn's end frame never came"
+                assert time.monotonic() < deadline, "the chat_done frame never came"
                 await asyncio.sleep(0.05)  # flake-ok: polls a frame list another task fills
             wire = "".join(chunks.get(key, []))
 

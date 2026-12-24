@@ -885,6 +885,16 @@
       "guidable": true
     },
     {
+      "id": "chat.compaction-method",
+      "label": "Compaction Method",
+      "tab": "chat",
+      "route": "/settings/chat/advanced?highlight=key%3Asession.compaction_method",
+      "description": "Before Soft restarts the session, it holds new messages and waits up to 10 minutes for sub-agents that share the chat's process, then stops any still running.",
+      "hint": "What runs at the Auto-Compact Threshold. Soft makes no summary call and runs in dashboard chats only; elsewhere, Native runs. On DeepSeek, Native restarts without a summary.",
+      "configKey": "session.compaction_method",
+      "guidable": true
+    },
+    {
       "id": "chat.compaction-time-limit-seconds",
       "label": "Compaction Time Limit (seconds)",
       "tab": "chat",
@@ -1937,6 +1947,14 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.artifacts-via-crew-api",
       "hint": "Covers: the Artifacts list, an artifact's Versions list, its comments, and the open chat's finished replies and tool calls. Turn this off if a covered page fails to load.",
+      "guidable": true
+    },
+    {
+      "id": "developer.ask-kiro-crew",
+      "label": "Ask Kiro Crew",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.ask-kiro-crew",
+      "hint": "Opens a small panel over the app you are using, where you tell Kiro Crew what to do in it.",
       "guidable": true
     },
     {

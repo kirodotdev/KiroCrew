@@ -98,6 +98,22 @@ finish, read the browser console, take a screenshot (saved as a PNG it can show
 you in the chat), and list, switch or close its own tabs. Like typing, filling
 never reaches a password field.
 
+When the agent reads a page, what a field marked as secret holds is left out: a
+password box, and a field whose name, id or autocomplete says it takes a password,
+passcode, one-time code, card code or token. The agent still sees that the field is
+there. A button, a link or a heading keeps its text whatever it is called (a hidden
+`value` on it is left out), and so do the choices a page's own select offers; the one it
+marks as chosen is left out, wherever the page lists the choices. It can miss a field: one the page does not mark this way is read like the
+rest of the page, and a script the agent runs with `js`, or a screenshot of a field
+the page built itself, can still show what it holds.
+
+An app's own agent works only on the pages you approved for that app. A frame from
+another page inside one of them is off limits too: the agent's clicks, scrolls, drags,
+choices, uploads and typing do not go into it, and it is told so. In an approved page
+that is shown inside such a page the agent can click by position only: typing, scrolling and
+acting on a listed element could move the page around it. The agent can open the approved
+page itself in the tab and work there.
+
 A screenshot takes optional arguments: `full` for the whole scrollable page,
 `ref` for one element, `region` (`[x, y, width, height]`, the same pixels a
 click uses) for a box magnified up to four times so small text is readable, and
@@ -369,6 +385,11 @@ Once the chat has browsed,
 the tab has two modes, **Agent browser** (the expanded live view and replay) and
 **Local preview**; switching to Local preview brings the live view back to the
 chat.
+
+In the desktop app you can add notes to a page in this tab. A note names the element
+you pick, without what a field marked as secret holds. The picture attached with your
+notes still shows the page as you see it, so remove it before you send if it shows a
+code or a password you do not want in the chat.
 
 ## Settings → Browser
 

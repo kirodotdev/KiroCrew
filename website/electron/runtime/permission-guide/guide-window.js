@@ -181,6 +181,13 @@ function createGuideWindow({
     return guide;
   }
 
+  /** The guide's size in points: GUIDE_SIZE is its page's, which has the
+   *  dashboard's zoom, as every page of that origin. */
+  function size() {
+    const zoom = alive() ? win.webContents.getZoomFactor() : 1;
+    return { width: Math.ceil(GUIDE_SIZE.width * zoom), height: Math.ceil(GUIDE_SIZE.height * zoom) };
+  }
+
   /** Move the guide to `bounds`, and show it, without activating the app, if it is not showing. */
   function place(bounds) {
     if (!alive()) return;
@@ -214,6 +221,7 @@ function createGuideWindow({
   return {
     open,
     close,
+    size,
     place,
     readFrame,
     /** Whether `webContents` is the open guide's own document. */

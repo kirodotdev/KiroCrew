@@ -160,6 +160,8 @@ function resolveDeepLink(raw) {
 
 // What `kirocrew://ask` opens when the desktop agent is not offered: its card.
 const DESKTOP_AGENT_SETUP_ROUTE = "/settings/computer-use";
+// What it opens instead while the agent's feature preview is off: its switch.
+const DESKTOP_AGENT_PREVIEW_ROUTE = "/settings/developer/feature-previews?highlight=developer.ask-kiro-crew";
 
 // The Ask app's links, exactly as it sends them: the scheme and host, which
 // may come in another ASCII case, and nothing after them, or after them its
@@ -187,7 +189,8 @@ function afterAskLink(raw) {
 /**
  * The Ask app's links. `kirocrew://ask` shows the desktop agent's panel and
  * carries nothing else. The deep-link handler, not the route, decides what it
- * does: the route is the setup page it opens when the agent is not offered.
+ * does: the route is the setup page it opens when the agent is not offered,
+ * and the handler opens `DESKTOP_AGENT_PREVIEW_ROUTE` while its preview is off.
  * `kirocrew://ask/quit` is the Ask app's Quit: the panel ends its listening,
  * and nothing opens, so its route is never read.
  *
@@ -412,6 +415,7 @@ function markTouchesNonAscii(chars, i) {
 }
 
 module.exports = {
+  DESKTOP_AGENT_PREVIEW_ROUTE,
   DESKTOP_AGENT_SETUP_ROUTE,
   SCHEME,
   crewChatRoute,

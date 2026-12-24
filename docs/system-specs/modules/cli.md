@@ -695,6 +695,8 @@ paused (`user_paused`, `enabled` false) and a `command` failing `_vet_shell_comm
 dropped, through `_sanitize_imported_crons(..., drop_malformed=False)` — the restore
 keeps its own shape handling (merge skips an unusable store, replace validates it), so
 only the per-job rules apply: the vet, the pause, and the grant and creator rules below.
+When the bundle's store is installed whole (replace, or a merge into a home with none), a
+job the scheduler cannot load is also taken out and named (`unloadable`).
 A hook in the staged `hooks.json` that has a `command` is restored with `enabled` false by
 `portability_vetting._disable_imported_script_hooks`, which parses the file's bytes the
 way the hook store does, keeps every other top-level key (webhook resume contexts) and
@@ -705,7 +707,8 @@ disabled and dropped names, and where to switch each back on (Schedules, Hooks).
 `mcp_cron_vet._command_cron_platform_refusal`) is kept and paused the same way, but the
 sanitizer returns it in a third list, `unrunnable`, audited with that refusal: the restore
 prints it in its own group with the advice to recreate it as a script or message cron, and
-the dashboard import lists it in `unrunnable_crons` instead of `paused_crons`. A merge
+the dashboard import lists it in `unrunnable_crons` instead of `paused_crons`. The jobs the
+dashboard import drops are in `rejected_crons`, which the import card names as an error. A merge
 into a home that already has a `hooks.json` keeps that file, so no bundle hook is named.
 Message-only crons are restored enabled, but never with a carried approval: the import drops
 each job's `owner_approval_mode`, `person_owner_key` and `approval_mode`, and keeps
@@ -1407,7 +1410,7 @@ prints the second policy for this build's host policies.
 - **get** — prints full effective config (with defaults resolved) or a single dot-path value
 - **set key value** — sets a value with auto type detection (bool/int/float/JSON/string). Rejects unknown leaf keys.
 - **set --file path** — replaces entire config from a JSON file. File read routed through `hooks.safe_read_file()` (blocks sensitive paths).
-- **edit** — opens a copy of `config.json` in `$EDITOR` (one program name, no arguments; it must wait until the file is closed; on Windows a bare name that `PATH` resolves to a `.cmd` or `.bat` starts by its absolute path, so a launcher such as `code` starts, and an editor that `CreateProcess` cannot start prints one line naming it and exits 1) and saves the result as Kiro Crew's own write, so it takes effect at once. An unchanged copy writes nothing and says the editor must wait until the file is closed (a GUI launcher such as `code` returns at once). Refuses while `config.json` has a pending outside edit, and keeps the edited copy (printing its path) when the result is refused or the editor exits non-zero. Creates default config if missing.
+- **edit** — opens a copy of `config.json` in `$EDITOR` (one program name, no arguments; it must wait until the file is closed; on Windows a bare name that `PATH` resolves to a `.cmd` or `.bat` starts by its absolute path, so a launcher such as `code` starts; on every platform an editor that cannot start prints one line naming it and the rule and exits 1) and saves the result as Kiro Crew's own write, so it takes effect at once. An unchanged copy writes nothing and says the editor must wait until the file is closed (a GUI launcher such as `code` returns at once). Refuses while `config.json` has a pending outside edit, and keeps the edited copy (printing its path) when the result is refused or the editor exits non-zero. Creates default config if missing.
 - **pending** — lists, applies or discards a settings file held for review after an outside edit, with the same writer as Settings > Security (see the table above and [config.md](config.md)).
 
 All write paths emit SEL audit events (`config_get`, `config_set`, `config_set_file`, `config_edit`, and `security.config_pending.apply` / `security.config_pending.discard` with caller `cli`).
@@ -3222,7 +3225,13 @@ Without `--when-idle`, `restart` behaves as below.
    — `sudo systemctl` for the system unit, `systemctl --user` (never sudo) for
    the per-user one (single
    atomic operation, smaller down-window than stop+start, and the
-   supervisor stays in charge of the lifecycle the whole time). The exit
+   supervisor stays in charge of the lifecycle the whole time). Each scope
+   first runs `systemctl reset-failed kirocrew.service` (best-effort: a failure
+   does not stop the restart, and the system scope uses `sudo -n`, so this step
+   never asks for a password), because the unit's
+   `StartLimitBurst` counts operator-requested starts too, so a few planned
+   restarts in a row would otherwise leave it stopped with `start-limit-hit`.
+   A crash loop after the restart is still capped. The exit
    code of `systemctl restart` is not the verdict: the unit is `Type=simple`,
    whose start job completes the moment the process is forked, so a gateway
    that exits on start still gets exit 0. `service.linux.restart()` therefore
@@ -3696,6 +3705,9 @@ pins the contract.
     Linux 2 runs `npx` servers on an nvm Node that does not load.
     `PATH` is the installer's, behind `~/.local/bin`, mise's shims, the nvm
     version bin dirs found on it, and the system dirs (`service_path()`).
+    An installer entry that is not absolute (`.`, `node_modules/.bin`), or
+    that has a control character, is left out, as the cutover's `PATH` leaves
+    it out (`inheritable_path_entry()`).
     Under `sudo`, whose `secure_path` names no nvm dir, entries under root's
     home are dropped and the `SUDO_USER` account's nvm Node is read from its
     passwd home instead: `~/.nvm`, then `~/.config/nvm`, the version
@@ -3849,6 +3861,13 @@ pins the contract.
     an operator who wants core files sets `LimitCORE=infinity` in a drop-in
     (`systemctl [--user] edit kirocrew`). An installed unit keeps its text
     until `kirocrew service install` re-renders it.
+  - No journal level prefix: `SyslogLevelPrefix=no`. stdout and stderr go to
+    the journal, where a line that starts with `<N>` would set its own
+    priority. The gateway writes no such prefix itself, so one can only come
+    from a logged value that holds a line break. With the setting off every
+    line is filed at the stream's own priority, its text unchanged. An
+    installed unit keeps its text until `kirocrew service install` re-renders
+    it.
   - **A home another gateway already serves is not retried.** `kirocrew
     gateway` takes `<home>/gateway.lock` before it binds anything. One
     predicate decides whether a refusal is the kind a restart cannot heal:

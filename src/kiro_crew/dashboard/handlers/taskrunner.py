@@ -1140,7 +1140,11 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
 
 
 async def api_taskrunner_plan(request: web.Request) -> web.Response:
-    """POST /api/taskrunner/plan — decompose input into a plan without executing."""
+    """POST /api/taskrunner/plan — decompose input into a plan without executing.
+
+    ``"include_memory": false`` plans and later runs every step without the memory
+    group, as on ``api_taskrunner_start``.
+    """
     owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.plan")
     if owner_denied is not None:
         return owner_denied
@@ -1186,6 +1190,8 @@ async def api_taskrunner_plan(request: web.Request) -> web.Response:
             execution_context=execution,
             # The owner pressed Plan and watches the banner; an app token does not.
             start_priority=owner_start_priority(request),
+            # Only an explicit false withholds memory, as on start.
+            include_memory=body.get("include_memory") is not False,
         )
         state.task_runner._plan_task = asyncio.current_task()
         # Shared Crew fair admission for the planning model call, charged to the

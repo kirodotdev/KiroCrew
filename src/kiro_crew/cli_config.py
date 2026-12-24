@@ -761,17 +761,16 @@ def _run_editor(editor: str, path: Path) -> int:
     Ctrl-C is the editor's to handle, but the terminal also sends it to this process
     while the editor runs a shell command, so SIGINT is ignored here until it exits.
 
-    On Windows ``windows_programs.editor_launch`` chooses how it starts, and an editor
-    that ``CreateProcess`` cannot start prints one line here and exits 1.
+    ``windows_programs.editor_launch`` chooses how it starts, and an editor that cannot
+    start, on any platform, prints one line here and exits 1.
     """
     try:
         proc = subprocess.Popen(editor_launch(editor, path), env=dict(os.environ))
     except OSError as e:
-        if not platform_compat.IS_WINDOWS:
-            raise
+        example = "notepad" if platform_compat.IS_WINDOWS else "vi"
         print(
-            f"❌ Could not start the editor {editor!r} ({e.strerror or e}); nothing was "
-            "written. Set EDITOR to one program on PATH with no arguments, e.g. notepad",
+            f"❌ Could not start the editor {editor!r} ({e.strerror or e}); no edit was "
+            f"saved. Set EDITOR to one program on PATH with no arguments, e.g. {example}",
             file=sys.stderr,
         )
         sys.exit(1)

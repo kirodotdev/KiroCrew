@@ -53,7 +53,13 @@ WITHDRAWN = [
 ]
 
 
-def _withdraw(kind: str, monkeypatch, store, grant_id: str) -> None:
+async def _withdraw(kind: str, monkeypatch, store, grant_id: str) -> None:
+    """Make the change in a worker thread, as the owner's routes do. On the event loop a
+    change of the grant's record is refused while a lease's check reads that record."""
+    await asyncio.to_thread(_change, kind, monkeypatch, store, grant_id)
+
+
+def _change(kind: str, monkeypatch, store, grant_id: str) -> None:
     if kind in ("bots_chat", "responses_write"):
         lost = {"bots_chat": "bots:chat", "responses_write": "responses:write"}[kind]
         installed.narrow(store, APP, [s for s in ALL if s != lost], caller="app_lifecycle")
@@ -158,7 +164,30 @@ async def test_each_withdrawal_ends_the_turn_at_its_next_lease(
     monkeypatch.setattr(backgrounds, "LEASE_SECS", 0)
     async with _background(real, store, monkeypatch) as turn:
         assert turn.running  # the grant gives all the turn needs, so the lease holds
-        _withdraw(kind, monkeypatch, store, turn.grant_id)
+        await _withdraw(kind, monkeypatch, store, turn.grant_id)
+        await async_wait_until(lambda: turn.kept)
+        assert (turn.kept, turn.announced) == ([UNVERIFIED], ["incomplete"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", ["bots:chat", "responses:write"])
+async def test_a_withdrawal_whose_record_write_is_refused_still_ends_the_turn(
+    real, store, monkeypatch, lost
+) -> None:
+    """A registration on the event loop does not wait for the grant's record: the record
+    keeps the scope, and the checks go by what the owner approves now."""
+    from kiro_crew.apps import crew_api_grant
+
+    monkeypatch.setattr(backgrounds, "LEASE_SECS", 0)
+    narrow = Mock(side_effect=la.RecordBusy("the grant record is in use"))
+    monkeypatch.setattr(installed, "narrow", narrow)
+    async with _background(real, store, monkeypatch) as turn:
+        assert turn.running
+        left = [s for s in ALL if s != lost]
+        monkeypatch.setattr(crew_api_grant, "_approved_now", lambda name: (left, name))
+        crew_api_grant.after_record_write(APP, True)
+        narrow.assert_called_once()
+        assert lost in store._load()["grants"][turn.grant_id]["scopes"]
         await async_wait_until(lambda: turn.kept)
         assert (turn.kept, turn.announced) == ([UNVERIFIED], ["incomplete"])
 
@@ -171,7 +200,7 @@ async def test_the_sweep_after_a_withdrawal_ends_the_turn_at_once(
     async with _background(real, store, monkeypatch) as turn:
         assert await stop_ended_grant_turns(real.state) == 0
         assert turn.running
-        _withdraw(kind, monkeypatch, store, turn.grant_id)
+        await _withdraw(kind, monkeypatch, store, turn.grant_id)
         assert await stop_ended_grant_turns(real.state) == 1
         await async_wait_until(lambda: turn.kept)
         assert (turn.kept, turn.announced) == ([ended], [ended[0]])
@@ -206,7 +235,7 @@ async def test_the_sweep_leaves_a_turn_whose_app_is_being_updated_to_the_lease(
             assert await stop_ended_grant_turns(real.state) == 0
             assert turn.running
         # The update is over and took the scope: the next sweep stops the turn at once.
-        _withdraw("responses_write", monkeypatch, store, turn.grant_id)
+        await _withdraw("responses_write", monkeypatch, store, turn.grant_id)
         assert await stop_ended_grant_turns(real.state) == 1
         await async_wait_until(lambda: turn.kept)
         assert turn.kept == [UNVERIFIED]
@@ -244,7 +273,7 @@ async def test_a_deleted_bot_ends_the_turn_through_the_config_watch(
 ) -> None:
     callback, change = _agents_watcher(real, monkeypatch)
     async with _background(real, store, monkeypatch) as turn:
-        _withdraw("bot_deleted", monkeypatch, store, turn.grant_id)
+        await _withdraw("bot_deleted", monkeypatch, store, turn.grant_id)
         await callback(change)
         await async_wait_until(lambda: turn.kept)
         assert turn.kept == [UNVERIFIED]
@@ -315,7 +344,7 @@ async def test_a_retry_is_judged_after_the_read_of_its_turn(real, store, monkeyp
             built = await find(*args, **kwargs)
             assert built["status"] == "in_progress"
             if lost:
-                _withdraw(lost, monkeypatch, store, turn.grant_id)
+                await _withdraw(lost, monkeypatch, store, turn.grant_id)
             return built
 
         monkeypatch.setattr(reads, "_find", _found)
@@ -345,7 +374,7 @@ async def test_a_withdrawn_turn_is_kept_with_what_it_used(real, store, monkeypat
         _note_turn_billed(
             SimpleNamespace(slot=slot, _turn_usage_noted=False), TurnUsage(credits=1.5)
         )
-        _withdraw("bots_chat", monkeypatch, store, turn.grant_id)
+        await _withdraw("bots_chat", monkeypatch, store, turn.grant_id)
         assert await stop_ended_grant_turns(real.state) == 1
         await async_wait_until(lambda: turn.kept)
         assert turn.kept == [UNVERIFIED]

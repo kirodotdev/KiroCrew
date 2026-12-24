@@ -248,6 +248,16 @@ async def test_computer_use_off_is_refused(hub, facts, path: str) -> None:
 
 
 @pytest.mark.parametrize("path", ROUTES)
+async def test_a_policy_over_computer_use_is_refused_as_one(hub, facts, monkeypatch, path) -> None:
+    monkeypatch.setattr(hub_mod, "computer_use_locked", lambda: True)
+    # While Computer Use reads as on, no policy is over it.
+    assert (await _post("owner", path, GOOD[path]))[0] == 200
+    facts.facts = ls.LiveFacts(False, True, 5, True, True)
+    status, body = await _post("owner", path, GOOD[path])
+    assert (status, body["code"]) == (403, "computer_use_not_allowed")
+
+
+@pytest.mark.parametrize("path", ROUTES)
 async def test_the_setting_off_is_refused(hub, facts, path: str) -> None:
     facts.facts = ls.LiveFacts(True, False, 5, True, True)
     status, body = await _post("owner", path, GOOD[path])

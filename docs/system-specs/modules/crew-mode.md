@@ -4977,6 +4977,28 @@ returns a piece, `crewmate_prompts.fill(key, **values)` fills its named
 assembler, every key an assembler names exists, and no sentence of any piece
 is left as a literal in those modules.
 
+A Bot with a member id is also told of its own knowledge library. The execution record
+decides, not the desk (`mate_worker.is_told_of_own_library`):
+
+| Turn | Text |
+|---|---|
+| the Bot itself: its desk, a channel turn, a task run or hook, a scheduled turn or sequence on its own agent, a sub-agent that runs as it on its own agent | `conductor.knowledge_item` |
+| its own worker (`mate_worker.is_own_worker_execution`): a hand-off, a scheduled turn, a sub-agent run on it | `worker.knowledge` |
+| a delegate on any other template | none |
+| a Bot with no member id, and its worker | none |
+| a heartbeat, a chat that is no Bot's | none |
+
+An incognito or temporary session gets its row's text, which says that such a chat adds
+nothing. `test_every_caller_gets_the_text_its_record_calls_for` pins the table. At the
+desk the text follows `conductor.crew_log_section`; elsewhere it follows the identity.
+Both texts name what goes there with
+`knowledge_add_document` (an SOP or runbook, a long write-up, a research result, a
+retro), to search it with `local_knowledge_search` before that work is done again, and
+what stays in memory; the worker also names the `source_uri` in its report's
+`artifacts`. A Bot with no member id has no such library (its documents go to the Global
+one), so it and its worker are told neither. That is why the text is not in
+`worker.principles`: the worker template is shared and cannot tell the two apart.
+
 Every crewmate-only concept and tool is named once in the conductor's own
 system section: `conductor.crew_log_section` (`[YOUR CREW LOG, DASHBOARD AND
 TOOLS]`), added after `[HOW YOU WORK]` at the desk, a phrase each: the crew
@@ -7549,8 +7571,10 @@ tool appends to its reply. `work_dispatch` makes both calls and appends the note
 once, the seed's (the newer), or the create's when the seed carried none. A server of the worker's
 that the worker spec withholds from every session on its harness, decided from the
 spec before any session starts (`mate_capability_catalog.spec_unusable`, the
-start's own rule: `kas_spec_projection.spec_withheld` on KAS,
-`session_mcp_withheld.spec_withheld` on claude and codex), or that the target
+start's own rule: on KAS, `kas_spec_projection.spec_withheld` and each entry the
+spec itself switches off, which KAS is never handed, named "switched off" as the
+session's report names it; on claude and codex, `session_mcp_withheld.spec_withheld`),
+or that the target
 worker slot's MCP report says its session cannot use, is left off the worker's
 list and named in a sentence of its own instead (`dispatch.worker_unusable`).
 The spec answers on `session_create`, on a send that starts a new session and
