@@ -38,6 +38,9 @@ _BODY_AHEAD_MAX_BYTES = 2 * 1024 * 1024
 # Decision requests buffered at once. Laya bounds this itself by admitting before
 # it reads a body; the read-ahead comes first, so it carries its own bound.
 _READ_AHEAD_SLOTS = 4
+
+CHOICE_11_PLUS_TEMPERATURE = 1.0
+
 # The gateway counts this server ready only once it echoes this secret, so a
 # program that took the port while the weights loaded is never mistaken for it.
 ATTEST = os.environ.pop("KIROCREW_LOCAL_ATTEST", "")
@@ -148,6 +151,13 @@ async def _read_ahead(receive: Any) -> list | None:
             return messages
 
 
+def _set_choice_11_plus_temperature(agent: Any) -> None:
+    agent.temperature_by_options = {
+        **agent.temperature_by_options,
+        "choice:11+": CHOICE_11_PLUS_TEMPERATURE,
+    }
+
+
 async def _reply(send: Any, status: int, body: bytes) -> None:
     await send(
         {
@@ -182,6 +192,9 @@ args = parser.parse_args()
 router = Router(models={"english": args.weights}, device="cpu", max_loaded=1)
 router.preload(["english"])
 app = create_app(router)
+_set_choice_11_plus_temperature(router.load("english"))
+served = router.load("english").temperature_by_options["choice:11+"]
+print(f"laya choice:11+ temperature={served}", file=sys.stderr, flush=True)
 
 
 @app.get("/kirocrew-attest", include_in_schema=False)
