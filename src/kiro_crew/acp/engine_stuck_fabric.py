@@ -34,7 +34,7 @@ from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_CANCEL, METHOD_INITIALIZ
 from kiro_crew.platform_compat_stopped import process_is_stopped
 from kiro_crew.platform_compat_tree_end import freeze_tree
 from kiro_crew.runtime_ownership import authorize_runtime_kill, table
-from kiro_crew.runtime_recovery_fabric import STUCK_REASON
+from kiro_crew.runtime_recovery_fabric import STUCK_REASON, name_stuck
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
@@ -131,7 +131,10 @@ async def _watch(runtime: AcpRuntime, watch: _Watch) -> None:
             # the mark on, every session's own teardown signals this tree too, so the whole
             # of it is frozen before and ended in the same step of the loop.
             frozen = await asyncio.to_thread(freeze_tree, pid, runtime._start_time)
-            runtime._mark_dead(f"{STUCK_REASON}{why}")
+            died, reason = not runtime.is_alive(), f"{STUCK_REASON}{why}"
+            runtime._mark_dead(reason)
+            if not died:  # else its own death came first and keeps its reason
+                name_stuck(runtime, reason)
             if authorize_runtime_kill(runtime, reason=why, caller="engine_stuck_fabric"):
                 frozen.end()
             cast("FabricRuntimeOwnership", table()).end_stuck(runtime)

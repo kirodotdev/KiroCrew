@@ -22,7 +22,7 @@ import logging
 import math
 import time
 from collections.abc import Hashable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import runtime_death
@@ -61,6 +61,14 @@ AIMED_MAX = 256
 
 #: How the death reason of an engine ended as stuck begins (``acp.engine_stuck_fabric``).
 STUCK_REASON = "engine stuck: "
+
+
+def name_stuck(runtime: object, reason: str) -> None:
+    """*runtime* was just declared dead as stuck: its death says so to every session on it.
+    One that records nothing had the reason withheld, and *reason* is Crew's own words."""
+    death = runtime_death.death_of(runtime)
+    if death is not None and death.reason != reason:
+        runtime_death._deaths[runtime] = replace(death, reason=reason)
 
 
 def recovery_text(client: object, text: str) -> str:

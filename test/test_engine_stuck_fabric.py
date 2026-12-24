@@ -19,12 +19,13 @@ from typing import Any, AsyncIterator
 import pytest
 import pytest_asyncio
 
-from kiro_crew import platform_compat, runtime_ownership
+from kiro_crew import platform_compat, runtime_ownership, runtime_recovery_fabric
 from kiro_crew.acp import engine_stuck_fabric as stuck
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeDead
 from kiro_crew.acp.session_provider_shared import close_after_unconfirmed_close
 from kiro_crew.acp.types import METHOD_CANCEL, METHOD_PROMPT, METHOD_SESSION_CLOSE
 from kiro_crew.acp_backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.dashboard.chat_utils import _CONN_RECOVER_MSG
 from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
@@ -186,6 +187,20 @@ async def test_a_frozen_engine_is_found_with_nobody_pressing_stop(engine, lease_
     await _prompt(rt, "sid-b")
     await _dead(rt)
     await finished(child.wait(), "ended with no next start asking for it")
+
+
+@posix_only
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded", [True, False], ids=["persistent", "incognito"])
+async def test_the_retried_turn_of_every_chat_can_be_told(engine, lease_table, recorded):
+    """A death keeps none of a session's words for a chat that records nothing; why this
+    engine was ended is Crew's own word, and that chat's commands were cut too."""
+    rt = await engine()
+    rt.recording_allowed = recorded
+    os.kill(rt.pid, signal.SIGSTOP)
+    await _prompt(rt, "sid-a")
+    await _dead(rt)
+    assert "stopped partway" in runtime_recovery_fabric.recovery_text(rt, _CONN_RECOVER_MSG)
 
 
 @pytest.mark.asyncio
