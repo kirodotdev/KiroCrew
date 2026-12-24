@@ -340,12 +340,10 @@ async def test_a_reopen_parks_the_chat_with_the_servers_it_takes_out_excluded(
 
 def test_the_parked_agent_keeps_its_own_exclusions_and_the_callers_load_is_not_changed():
     own = {"id": "a", "excludedTools": ["@x/y"], "mcpServers": {"mcp": {}, "files": {}}}
-    load = {"mcpServers": [], "_meta": {"kiro": {"customAgents": [own], "settings": {"s": 1}}}}
+    load = {"mcpServers": [], "_meta": {"kiro": {"customAgents": [own]}}}
     before = json.dumps(load)
     bare = {"id": "a", "excludedTools": ["@x/y"], "includeMcpJson": False}
-    parking = {"mcpServers": [], "_meta": {"kiro": {"customAgents": [bare], "settings": {"s": 1}}}}
-    out = ours.parked_without_files(parking, load)
+    out = ours.parked_without_files(bare, load)
     # ``@mcp`` would be every MCP tool to the engine.
-    assert _excluded(out) == ["@x/y", "@files", "@mcp/*"]
-    assert out["_meta"]["kiro"]["settings"] == {"s": 1}
+    assert out == {**bare, "excludedTools": ["@x/y", "@files", "@mcp/*"]}
     assert json.dumps(load) == before and bare["excludedTools"] == ["@x/y"]

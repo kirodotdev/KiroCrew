@@ -22,10 +22,12 @@ its old engine does not fit founds one, and the engines there are serve on. Fabr
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -128,10 +130,25 @@ def deferral_surface(
         return ""
 
 
+#: The settings the engine being founded is keyed by, for its handshake (:func:`founding`).
+_FOUNDING: ContextVar[str] = ContextVar("kas_founding_surface", default="")
+
+
+@contextlib.contextmanager
+def founding(keyed: str) -> Iterator[None]:
+    """Start the engine inside under the key value *keyed*, ``""`` for one that has none.
+    Its handshake reads it on this task or one started from it (:func:`list_to_send`)."""
+    token = _FOUNDING.set(keyed)
+    try:
+        yield
+    finally:
+        _FOUNDING.reset(token)
+
+
 def list_to_send(runtime: Any, spec: dict[str, Any] | None, own: list[str]) -> list[str]:
-    """The ``neverDefer`` *runtime*'s handshake sends: the list it was placed under when that
+    """The ``neverDefer`` *runtime*'s handshake sends: the list it is founded under when that
     still fits *spec*, else *own*, which closes the engine to joins. Blocking."""
-    keyed = getattr(runtime, "_placed_surface", "")
+    keyed = _FOUNDING.get()
     listed = _listed(keyed)
     kind = DEFERS if runtime.defers_mcp_tools else DIRECT
     if not spec or not keyed.startswith(f"{SURFACE_PREFIX}{kind}:"):

@@ -545,7 +545,8 @@ class ChatSharePlacement:
         """
 
         async def found() -> AcpRuntime:
-            runtime = await spawn()
+            with kas_deferral_share_fabric.founding(self.spawn_surface()):
+                runtime = await spawn()
             backend = self._provider._client.backend
             version = chat_runtime_sharing_fabric.chat_sharing_version_of(runtime)
             refusal = chat_runtime_sharing_fabric.version_refusal(backend, version)
@@ -945,12 +946,6 @@ def _live_surfaces() -> tuple[str, ...]:
     )
 
 
-def carry_surface(share: Any, runtime: AcpRuntime) -> None:
-    """Hand *runtime*, the engine *share* founds, the settings its key promises
-    (``kas_deferral_share_fabric.list_to_send``)."""
-    setattr(runtime, "_placed_surface", share.spawn_surface())
-
-
 async def _read_facts(
     provider: AcpProvider,
     session_key: str,
@@ -1264,7 +1259,6 @@ async def _refuses_native_subagents(
 __all__ = [
     "ChatSharePlacement",
     "carry_refusal",
-    "carry_surface",
     "prejoined_placement",
     "resolve_chat_share",
 ]

@@ -713,12 +713,6 @@ async def load_session(
         # parked copy must be gone before the load below.
         if person_waits(start_priority, focus_resume=focus_resume) and self.can_release():
             parking = parking_load(load_params)
-            if parking is not None and runtime_fabric_on():
-                from kiro_crew.acp.kas_file_servers_fabric import (  # noqa: PLC0415
-                    parked_without_files,
-                )
-
-                parking = parked_without_files(parking, load_params)
     else:
         # The same last word every other host's session/new gets: codex asks its
         # adapter to hold the ``session/resume`` reply for the array's MCP startup.

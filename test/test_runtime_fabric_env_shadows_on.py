@@ -81,11 +81,20 @@ def start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 @pytest.mark.asyncio
 async def test_the_projection_sends_the_shadow_and_never_the_value(start):
-    sent = await start({"envy": _stdio(TOKEN="${env:A05_VALUE}"), "plain": _stdio(TOKEN="x")})
-    assert _user_servers(sent) == {"envy"}, "only the server that needs one is shadowed"
-    [name] = kas_env_launch.batch_snapshot_names([sent])
-    snapshot = json.loads((kas_env_launch.snapshot_dir() / name).read_text(encoding="utf-8"))
-    assert snapshot["env"]["TOKEN"] == VALUE
+    """Every file server the agent reaches is Kiro Crew's to launch, one per chat, so the
+    plain one is declared too. Its literal is as private as a resolved reference: both stay
+    in the launch file."""
+    literal = github_classic(seed=43)
+    sent = await start({"envy": _stdio(TOKEN="${env:A05_VALUE}"), "plain": _stdio(TOKEN=literal)})
+    assert _user_servers(sent) == {"envy", "plain"}
+    assert literal not in json.dumps(sent)
+    launched = {}
+    for server in ("envy", "plain"):
+        entry = {"mcpServers": {server: sent["mcpServers"][server]}}
+        [name] = kas_env_launch.batch_snapshot_names([entry])
+        text = (kas_env_launch.snapshot_dir() / name).read_text(encoding="utf-8")
+        launched[server] = json.loads(text)["env"]["TOKEN"]
+    assert launched == {"envy": VALUE, "plain": literal}
 
 
 @pytest.mark.asyncio

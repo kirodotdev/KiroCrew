@@ -300,13 +300,29 @@ class TestTheInstalledAgents(_Admitted):
         rt = AcpRuntime(acp_backend=ACP_BACKEND_KAS, founder_session_key=_CHAT.format(1))
         rt._agent, rt._tool_search, rt._work_dir = agent, _ON, "/work"
         rt._harness.bundle_engine_version = "0.66.179-node22.23.4"
-        chat_share_fabric.carry_surface(SimpleNamespace(spawn_surface=lambda: placed), rt)
-        asyncio.run(rt._handshake_client_capabilities())
+        with share.founding(placed):
+            asyncio.run(rt._handshake_client_capabilities())
         return rt
 
     def test_the_engine_is_sent_the_list_it_was_placed_under(self, monkeypatch):
         placed = self.surface("one")
         assert share.surface_of(self._handshaken(monkeypatch, "one", placed)) == placed
+
+    def test_the_founding_engine_reads_the_list_its_chat_is_keyed_by(self):
+        """Through the table, whose founding may run on a task of its own."""
+        read: list[str] = []
+        engine = self.engine("one")
+
+        async def spawn():
+            async def handshake():
+                read.append(share._FOUNDING.get())
+
+            await asyncio.create_task(handshake())
+            return engine
+
+        placed = self.placement("one", 1)
+        assert asyncio.run(placed.place(spawn)) is engine
+        assert read == [placed.key.spec_generation] and share._FOUNDING.get() == ""
 
     def test_a_spec_that_moved_is_sent_its_own_list_and_the_engine_closes(self, monkeypatch):
         placed = self.surface("one")
