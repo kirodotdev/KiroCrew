@@ -11904,7 +11904,7 @@
         "outcome_discarded": "Scartata. La pagina live non è cambiata.",
         "outcome_closed": "Anteprima finita. Ora questa è la pagina live.",
         "outcome_undo": "Per annullare, chiedi a {{name}} di ripristinare la dashboard precedente.",
-        "outcome_refresh_failed": "Gli script di aggiornamento della pagina precedente sono ancora pianificati. Crew li rimuove al prossimo riavvio. Non devi fare nulla."
+        "outcome_refresh_failed": "Gli script di aggiornamento della pagina precedente sono ancora pianificati. Crew li rimuove al prossimo riavvio."
       },
       "browserLiveStage": {
         "stage_load_failed": "Impossibile caricare la vista del browser dell’agente. Controlla la connessione al gateway e riprova.",

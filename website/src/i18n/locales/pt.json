@@ -11904,7 +11904,7 @@
         "outcome_discarded": "Descartada. A página no ar não mudou.",
         "outcome_closed": "Prévia encerrada. Esta é a página no ar agora.",
         "outcome_undo": "Para desfazer, peça para {{name}} restaurar o painel anterior.",
-        "outcome_refresh_failed": "Os scripts de atualização da página antiga ainda estão agendados. A Crew os remove no próximo reinício. Você não precisa fazer nada."
+        "outcome_refresh_failed": "Os scripts de atualização da página antiga ainda estão agendados. A Crew os remove no próximo reinício."
       },
       "browserLiveStage": {
         "stage_load_failed": "Não foi possível carregar a visualização do navegador do agente. Verifique a conexão com o gateway e tente novamente.",

@@ -11394,7 +11394,7 @@
         "outcome_discarded": "버렸어요. 라이브 페이지는 바뀌지 않았어요.",
         "outcome_closed": "미리보기가 끝났어요. 이제 이게 라이브 페이지예요.",
         "outcome_undo": "되돌리려면 {{name}}에게 이전 대시보드로 되돌려 달라고 해요.",
-        "outcome_refresh_failed": "이전 페이지의 새로 고침 스크립트가 아직 예약되어 있습니다. Crew가 다음 재시작 때 제거합니다. 따로 하실 일은 없습니다."
+        "outcome_refresh_failed": "이전 페이지의 새로 고침 스크립트가 아직 예약되어 있습니다. Crew가 다음 재시작 때 제거합니다."
       },
       "browserLiveStage": {
         "stage_load_failed": "에이전트 브라우저 화면을 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",

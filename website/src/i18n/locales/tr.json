@@ -11332,7 +11332,7 @@
         "outcome_discarded": "Atıldı. Yayındaki sayfa değişmedi.",
         "outcome_kept": "Saklandı. Yayındaki sayfa artık bu.",
         "outcome_undo": "Geri almak için {{name}} adlı bottan önceki panoyu geri yüklemesini isteyin.",
-        "outcome_refresh_failed": "Eski sayfanın yenileme betikleri hâlâ zamanlanmış. Crew bunları bir sonraki yeniden başlatmada kaldırır. Bir şey yapmanıza gerek yok.",
+        "outcome_refresh_failed": "Eski sayfanın yenileme betikleri hâlâ zamanlanmış. Crew bunları bir sonraki yeniden başlatmada kaldırır.",
         "roster_failed": "Bot listesi yüklenemediği için önizleme gösterilemiyor.",
         "tab_title": "{{name}} (önizleme)"
       },

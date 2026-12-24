@@ -180,12 +180,12 @@ bar links an off row straight to that job in Schedule (`/schedule?job=<id>`). Ea
 has its own row below the ages and the button. Both steps are the owner's, so the bar shows a teammate (or a viewer not yet
 known to be the owner, `useViewerIsNotOwner`) the ages with no button, and an off job as
 waiting for the Crew's owner. When the page in force, its records or its jobs cannot be read, the read and the press answer 503
-`refresh_state_unreadable` and the bar shows its read-failed notice, never "no scripts" or "no data"; it offers no hand-off, since the bar reads again on its next poll. A press that answers it after its scripts started (`started` in the body) spent its 30 s, so the bar holds the button and reads the state again rather than saying the press failed. A press on a cron store that cannot be read answers 503 `refresh_state_unreadable`; a press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
+`refresh_state_unreadable` and the bar shows its read-failed notice, never "no scripts" or "no data". A press that answers it after its scripts started (`started` in the body) spent its 30 s, so the bar holds the button and reads the state again rather than saying the press failed. A press on a cron store that cannot be read answers 503 `refresh_state_unreadable`; a press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
 spend the 30 s. The bar shows a failing script, a failed read and a refused press as
 error notices. Each source has one repair line: a changed script's notice, else a failing
 one's (its raw error goes only into the agent prompt), and a source with a notice gets
-no turn-on link and no "owner turns it on" tail on its row. A press that starts nothing
-offers no agent hand-off: its next step is the owner's own.
+no turn-on link and no "owner turns it on" tail on its row. Every notice offers "Ask the agent" (`errors-use-error-notice`): staged in the Bot's
+own chat box, or a navigation through the Members page's leave guard.
 
 ## Summary fields run a model only on change
 

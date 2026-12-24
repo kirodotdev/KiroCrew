@@ -5096,7 +5096,7 @@
         "outcome_discarded": "Discarded. The live page didn’t change.",
         "outcome_closed": "Preview ended. This is the live page now.",
         "outcome_undo": "To undo, ask {{name}} to restore the previous dashboard.",
-        "outcome_refresh_failed": "The old page's refresh scripts are still scheduled. Crew removes them on the next restart. There's nothing you need to do."
+        "outcome_refresh_failed": "The old page's refresh scripts are still scheduled. Crew removes them on the next restart."
       },
       "browserLiveStage": {
         "stage_load_failed": "The agent's browser view couldn't load. Check the connection to the gateway, then try again.",

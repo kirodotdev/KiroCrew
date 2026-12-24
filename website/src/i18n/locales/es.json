@@ -11904,7 +11904,7 @@
         "outcome_discarded": "Descartada. La página activa no cambió.",
         "outcome_closed": "Vista previa terminada. Esta es la página activa ahora.",
         "outcome_undo": "Para deshacerlo, pídele a {{name}} que restaure el panel anterior.",
-        "outcome_refresh_failed": "Los scripts de actualización de la página anterior siguen programados. Crew los elimina en el próximo reinicio. No tienes que hacer nada."
+        "outcome_refresh_failed": "Los scripts de actualización de la página anterior siguen programados. Crew los elimina en el próximo reinicio."
       },
       "browserLiveStage": {
         "stage_load_failed": "No se pudo cargar la vista del navegador del agente. Comprueba la conexión con el gateway y vuelve a intentarlo.",

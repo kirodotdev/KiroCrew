@@ -11649,7 +11649,7 @@
         "outcome_discarded": "Verworfen. Die Live-Seite hat sich nicht geändert.",
         "outcome_closed": "Vorschau beendet. Das ist jetzt die Live-Seite.",
         "outcome_undo": "Zum Rückgängigmachen bitte {{name}}, das vorherige Dashboard wiederherzustellen.",
-        "outcome_refresh_failed": "Die Aktualisierungsskripte der alten Seite sind noch geplant. Crew entfernt sie beim nächsten Neustart. Du musst nichts tun."
+        "outcome_refresh_failed": "Die Aktualisierungsskripte der alten Seite sind noch geplant. Crew entfernt sie beim nächsten Neustart."
       },
       "browserLiveStage": {
         "stage_load_failed": "Die Ansicht des Agent-Browsers konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es erneut.",

@@ -80,6 +80,10 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
     event.preventDefault()
     leave(() => navigate(to), to)
   }
+  // Every notice's "Ask the agent": staged in the Bot's own chat box when the host
+  // gives `onStage`, else a navigation run through the same guard, so a draft on the
+  // Members page is asked about first, never lost.
+  const handoffGate = (proceed: () => void) => leave(proceed)
   const queryClient = useQueryClient()
   // Under the page's own key, so a page change (`dashboard_instance_changed`) re-reads it.
   const key = [MEMBER_DASHBOARD_QUERY_PREFIX, slug, member, 'refresh-state']
@@ -127,7 +131,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
   if (state.isError) {
     return (
       <div className="px-3 py-1.5 border-b border-[var(--border)]">
-        <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} noHandoffReason="The bar reads the state again on its own poll; there is nothing for the agent to do." testId="dashboard-refresh-read-failed" />
+        <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} report={reportForError(state.error)} askAgent onStage={onStage} gate={handoffGate} testId="dashboard-refresh-read-failed" />
       </div>
     )
   }
@@ -189,6 +193,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           askAgent
           askAgentPrompt={t('pages.membersPage.dashboardRefresh.ask_restore', { source: source.label || source.type })}
           onStage={onStage}
+          gate={handoffGate}
           testId="dashboard-refresh-script-changed"
         />
       ))}
@@ -202,6 +207,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           askAgent
           askAgentPrompt={t('pages.membersPage.dashboardRefresh.ask_fix', { source: source.label || source.type, error: source.last_error || '' })}
           onStage={onStage}
+          gate={handoffGate}
           testId="dashboard-refresh-script-failed"
         />
       ))}
@@ -209,7 +215,10 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
         <ErrorNotice
           variant="inline"
           message={t('pages.membersPage.dashboardRefresh.not_started')}
-          noHandoffReason="The next step is the owner's own: turn a refresh on in Schedule, or wait for the running one."
+          report={reportForError(press.error)}
+          askAgent
+          onStage={onStage}
+          gate={handoffGate}
           testId="dashboard-refresh-press-failed"
         />
       )}
@@ -220,6 +229,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           report={reportForError(press.error)}
           askAgent
           onStage={onStage}
+          gate={handoffGate}
           testId="dashboard-refresh-press-failed"
         />
       )}

@@ -11394,7 +11394,7 @@
         "outcome_discarded": "已丢弃。正式页面没有变化。",
         "outcome_closed": "预览已结束。现在这就是正式页面。",
         "outcome_undo": "想撤销，就让 {{name}} 恢复之前的仪表板。",
-        "outcome_refresh_failed": "旧页面的刷新脚本仍在计划中。Crew 会在下次重启时删除它们。你无需执行任何操作。"
+        "outcome_refresh_failed": "旧页面的刷新脚本仍在计划中。Crew 会在下次重启时删除它们。"
       },
       "browserLiveStage": {
         "stage_load_failed": "无法加载代理浏览器视图。请检查与网关的连接，然后重试。",

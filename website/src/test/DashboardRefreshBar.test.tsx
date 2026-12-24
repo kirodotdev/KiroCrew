@@ -93,15 +93,17 @@ describe('DashboardRefreshBar', () => {
     expect(screen.queryByTestId('dashboard-refresh-turn-on')).toBeNull()
   })
 
-  it('a press that starts nothing offers no agent hand-off', async () => {
+  it('a press that starts nothing stages the agent hand-off in the Bot chat', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0 })
     vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(
       new ApiError(409, 'refresh_not_started', JSON.stringify({ error: 'x', code: 'refresh_not_started' })),
     )
-    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    const staged: string[] = []
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" onStage={(text) => staged.push(text)} />)
     fireEvent.click(await screen.findByTestId('dashboard-refresh-button'))
     const notice = await screen.findByTestId('dashboard-refresh-press-failed')
-    expect(within(notice).queryByRole('button', { name: /ask the agent/i })).toBeNull()
+    fireEvent.click(within(notice).getByRole('button', { name: /ask the agent/i }))
+    expect(staged).toHaveLength(1)
   })
 
   it('a press on an unreadable store that started nothing does not hold the button', async () => {
@@ -179,11 +181,13 @@ describe('DashboardRefreshBar', () => {
     expect(screen.queryByTestId('dashboard-refresh-press-failed')).toBeNull()
   })
 
-  it('a failed read retries by itself and hands nothing to the agent', async () => {
+  it('a failed read stages the agent hand-off in the Bot chat (errors-use-error-notice)', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockRejectedValue(new ApiError(503, 'refresh_state_unreadable', '{}'))
-    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    const staged: string[] = []
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" onStage={(text) => staged.push(text)} />)
     const notice = await screen.findByTestId('dashboard-refresh-read-failed', {}, { timeout: 5000 })
-    expect(within(notice).queryByRole('button', { name: /ask the agent/i })).toBeNull()
+    fireEvent.click(within(notice).getByRole('button', { name: /ask the agent/i }))
+    expect(staged).toHaveLength(1)
   })
 
   it('keeps the button and its hint in one group at the row end', async () => {
