@@ -21,6 +21,7 @@ createRoot(document.getElementById('root')!).render(
 )
 
 let picked = false
+let asked = false
 const timer = setInterval(() => {
   const input = document.querySelector<HTMLInputElement>('input[type="file"]')
   if (input && !picked) {
@@ -31,9 +32,21 @@ const timer = setInterval(() => {
     input.dispatchEvent(new Event('change', { bubbles: true }))
     return
   }
-  const button = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Import')
-  if (picked && button && !button.disabled) {
+  const button = (text: string) => [...document.querySelectorAll('button')]
+    .filter(b => b.textContent?.trim() === text && !b.disabled)
+  // Choose Replace, press Import, then confirm it in the dialog.
+  const replace = [...document.querySelectorAll('[role="option"]')].find(o => o.textContent?.trim() === 'Replace')
+  if (!picked || !button('Import').length) return
+  if (!asked) {
+    if (replace) (replace as HTMLElement).click()
+    else if (button('Replace').length) {
+      asked = true
+      button('Import')[0].click()
+    } else button('Merge')[0]?.click()
+    return
+  }
+  if (button('Import').length > 1) {
     clearInterval(timer)
-    button.click()
+    button('Import').at(-1)?.click()
   }
 }, 50)
