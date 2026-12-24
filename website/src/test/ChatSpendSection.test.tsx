@@ -29,7 +29,6 @@ function spend(over: Partial<ChatSpend> = {}): ChatSpend {
     credits_subagents: 1.5,
     subagents_pending: false,
     usd: null,
-    first_ts: 1, last_ts: 2,
     tokens: { input: 1200, output: 340, cache_create: 50, cache_read: 9000 },
     tokens_reported: 9,
     by_model: [

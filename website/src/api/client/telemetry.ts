@@ -31,8 +31,6 @@ export type ChatSpend = {
   /** True while the sub-agent part is being read for the first time. */
   subagents_pending: boolean
   usd: { credits: number } | null
-  first_ts: number | null
-  last_ts: number | null
   tokens: { input: number; output: number; cache_create: number; cache_read: number }
   tokens_reported: number
   by_model: ChatSpendRow[]

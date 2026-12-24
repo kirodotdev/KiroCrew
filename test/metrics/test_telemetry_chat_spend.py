@@ -145,6 +145,39 @@ def test_a_dollar_billed_chat_reads_in_dollars(_isolated_shards, monkeypatch):
     assert out["credits_subagents"] is None
 
 
+def test_a_tab_linked_to_a_dashboard_chat_reads_the_chats_bare_key_rows(
+    _isolated_shards, monkeypatch
+):
+    now = _now(monkeypatch)
+    t = NOW - timedelta(hours=1)
+    _write(
+        _isolated_shards,
+        [
+            _row(t, slot="chat-5-1798000000", credits=3.0),
+            _row(t, slot="workflow-run-9", credits=1.0),
+            _row(t, slot="chat-6-1798000000", credits=40.0),
+        ],
+    )
+    out = chat_spend("workflow-run-9", linked="dashboard:chat-5-1798000000", now=now)
+    assert out["credits"] == 4.0 and out["turns"] == 2
+
+
+def test_a_bad_dollar_amount_beside_valid_credits_keeps_the_turn(_isolated_shards, monkeypatch):
+    now = _now(monkeypatch)
+    _write(_isolated_shards, [_row(NOW - timedelta(hours=2), credits=2.0, cost=0.5)])
+    day = NOW.astimezone().strftime("%Y-%m-%d")
+    with (_isolated_shards / f"{day}.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps(_row(NOW - timedelta(hours=1), credits=1.0)).replace(
+                '"credits": 1.0', '"credits": 1.0, "cost": 1e999'
+            )
+            + "\n"
+        )
+    out = chat_spend(SLOT, now=now)
+    assert out["credits"] == 3.0 and out["turns"] == 2
+    assert out["usd"] == {"credits": 0.5}
+
+
 def test_a_chat_billed_in_both_units_counts_each_turn_once_with_both_amounts(
     _isolated_shards, monkeypatch
 ):

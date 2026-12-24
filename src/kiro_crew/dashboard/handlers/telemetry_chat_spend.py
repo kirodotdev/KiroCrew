@@ -39,6 +39,7 @@ from kiro_crew.dashboard.handlers.usage import (
     _purpose_of,
     _shards_in_window,
     rank_spend,
+    spend_key_for_slot,
 )
 from kiro_crew.usage_rows import slot_rows
 
@@ -67,15 +68,23 @@ def _start_epoch(slot: str) -> float | None:
 def _row_keys(slot: str, linked: str) -> Callable[[str], bool]:
     """Which row ``slot`` values belong to the tab *slot* linked to session *linked*.
 
-    The tab's own key, and the linked session's. A cron job's session is
-    ``cron:<job>`` and each run writes ``cron:<job>:<run>``, every one shown in the
-    job's tab, so a linked cron key also takes its runs.
+    The tab's own key, and any row filed under the linked session
+    (:func:`spend_key_for_slot`, the one rule that maps a row's key to a session
+    key, so a ``dashboard:chat-…`` link takes the bare ``chat-…`` rows its chat
+    wrote). A cron job's session is ``cron:<job>`` and each run writes
+    ``cron:<job>:<run>``, every one shown in the job's tab, so a linked cron key also
+    takes its runs.
     """
-    keys = {slot, linked} - {""}
     cron_prefix = linked + ":" if linked.startswith("cron:") and linked.count(":") == 1 else ""
 
     def keep(key: str) -> bool:
-        return key in keys or bool(cron_prefix and key.startswith(cron_prefix))
+        if key == slot:
+            return True
+        if not linked or not key:
+            return False
+        return spend_key_for_slot(key) == linked or bool(
+            cron_prefix and key.startswith(cron_prefix)
+        )
 
     return keep
 
@@ -141,17 +150,17 @@ def chat_spend(slot: str, linked: str = "", now: float | None = None) -> dict[st
     by_purpose: dict[str, dict[str, Any]] = {}
     tokens = dict.fromkeys(_TOKEN_FIELDS, 0)
     tokens_reported = 0
-    first_ts: float | None = None
-    last_ts: float | None = None
 
-    for ts, obj in rows:
-        credits, cost = _amount(obj, "credits"), _amount(obj, "cost")
-        # A row whose amount is not a finite number is dropped whole, as the Spend
-        # tab drops it: it cannot be counted, and it is not a free turn.
-        if credits is None or cost is None:
+    for _ts, obj in rows:
+        # Each unit is checked on its own, as each Spend tab view checks only its
+        # own: a row whose amount in the chat's unit is not a finite number is
+        # dropped (it cannot be counted, and it is not a free turn), while a bad
+        # dollar amount beside valid credits costs only that dollar amount.
+        main_raw = _amount(obj, "cost" if unit == "usd" else "credits")
+        if main_raw is None:
             continue
-        main = cost if unit == "usd" else credits
-        usd = cost if mixed else 0.0
+        main = main_raw
+        usd = (_amount(obj, "cost") or 0.0) if mixed else 0.0
         reported = [f for f in _TOKEN_FIELDS if _coerce_int(obj.get(f)) > 0]
         for f in reported:
             tokens[f] += _coerce_int(obj.get(f))
@@ -159,8 +168,6 @@ def chat_spend(slot: str, linked: str = "", now: float | None = None) -> dict[st
         total += main
         usd_total += usd
         turns += 1
-        first_ts = ts if first_ts is None else first_ts
-        last_ts = ts
         model = (
             model_registry.canonicalize_for_provider(
                 str(obj.get("model") or ""), str(obj.get("provider") or "")
@@ -188,8 +195,6 @@ def chat_spend(slot: str, linked: str = "", now: float | None = None) -> dict[st
         "credits_subagents": None if part is None else round(part, places),
         "subagents_pending": bool(pending and part is None),
         "usd": {"credits": round(usd_total, 4)} if mixed else None,
-        "first_ts": None if first_ts is None else round(first_ts, 3),
-        "last_ts": None if last_ts is None else round(last_ts, 3),
         "tokens": tokens,
         "tokens_reported": tokens_reported,
         "by_model": _rank(by_model, total, places, mixed),
