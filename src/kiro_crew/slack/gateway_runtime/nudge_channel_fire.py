@@ -60,6 +60,7 @@ if TYPE_CHECKING:
         reset_current_trigger,
         run_in_embed_pool,
         save_conversation_turn_off_loop,
+        sel,
         session_store_for_turn,
         set_current_trigger,
         stream_and_collect,
@@ -220,6 +221,39 @@ async def _fire_slack_inner_nudge(
         # unattended turn for a channel the policy does not admit.
         logger.warning("AutoNudge: slack channel refused by policy for loop %s", loop.id)
         return _delivery_result(wake_message, MonitorDispatchResult.UNAVAILABLE)
+    from kiro_crew.messaging import privacy_mode
+
+    async def _restricted(*, restore: bool = True) -> bool:
+        """Whether the thread is Temporary or Incognito; a True answer is SEL-recorded.
+
+        Such a thread hosts no loop, so its wake runs no turn. The durable record is
+        restored first; with ``restore`` False, a False answer comes back with no await.
+        """
+        if restore:
+            await privacy_mode.hydrate_inbound(self.sessions, key)
+        if not privacy_mode.is_restricted(key):
+            return False
+        from kiro_crew.autonudge_authz import LOOP_HOSTING_REFUSED_ERROR
+
+        logger.info("AutoNudge: slack thread %s is private — wake refused (loop %s)", key, loop.id)
+        try:
+            await asyncio.to_thread(
+                lambda: sel().log_tool_invocation(
+                    session_key=key,
+                    source="autonudge",
+                    tool_name="monitor_fire",
+                    outcome="denied",
+                    error=LOOP_HOSTING_REFUSED_ERROR,
+                    metadata={"loop_id": loop.id},
+                )
+            )
+        except Exception:  # noqa: BLE001 - auditing must never break the fire path
+            logger.warning("fire-refusal SEL audit failed for loop %s", loop.id, exc_info=True)
+        return True
+
+    if await _restricted():
+        # A plain loop is kept and this tick skipped; a structured wake is undeliverable.
+        return _delivery_result(wake_message, MonitorDispatchResult.UNAVAILABLE)
     if wake_message is None:
         # Snapshot message, sentinel AND config generation TOGETHER, before
         # the compose_nudge_body() await, so a concurrent PATCH during that
@@ -294,7 +328,12 @@ async def _fire_slack_inner_nudge(
             context_provider=client,
             resumed=_resumed,
             skill_trigger_text=trigger_text,
+            # A mode that landed while this wake waited for the session builds without reads.
+            blocks_reads=is_thread_temporary(key),
         )
+        if await _restricted():
+            # The mode landed after the first check: the prompt is dropped and no turn runs.
+            return _delivery_result(wake_message, MonitorDispatchResult.UNAVAILABLE)
         from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
 
         # A wake's text is the runtime's, not the person's words, so the whole prompt
@@ -373,6 +412,13 @@ async def _fire_slack_inner_nudge(
             async def _capture_completion(completion: Any) -> None:
                 _raw_dispositions.append(completion.disposition)
 
+            async def _authorize_wake(monitor_id: str, fingerprint: str) -> bool:
+                # The driver asks this last, with no await between a yes and the stream.
+                claim = _completion_hook.authorization_callback  # type: ignore[union-attr]
+                if claim is not None and not await claim(monitor_id, fingerprint):
+                    return False
+                return not await _restricted(restore=False)
+
             from kiro_crew.wrapper_chain import effective_agent
 
             approval = self._interactive_approval("autonudge", nudge_key=key)
@@ -402,7 +448,7 @@ async def _fire_slack_inner_nudge(
                             _completion_hook.monitor_id,
                             _completion_hook.fingerprint,
                             _capture_completion,
-                            authorization_callback=_completion_hook.authorization_callback,
+                            authorization_callback=_authorize_wake,
                             acceptance_callback=_completion_hook.mark_accepted,
                         )
                     )

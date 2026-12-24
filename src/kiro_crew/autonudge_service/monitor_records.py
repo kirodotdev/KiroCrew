@@ -888,6 +888,7 @@ async def update_monitor(
     creation_surface: MonitorCreationSurface | None = None,
     also_wake_on: Sequence[str] | None = None,
     _prior_snapshot_out: list[NudgeLoop] | None = None,
+    admission_check: Callable[[], bool] | None = None,
 ) -> NudgeLoop | None:
     """Patch an active structured record without implicit revival.
 
@@ -912,6 +913,7 @@ async def update_monitor(
             creation_surface=creation_surface,
             also_wake_on=also_wake_on,
             _prior_snapshot_out=_prior_snapshot_out,
+            admission_check=admission_check,
             admission=admission,
         ),
         cancel_callback_on_exit=True,
@@ -939,6 +941,7 @@ async def _update_monitor_admitted(
     creation_surface: MonitorCreationSurface | None,
     also_wake_on: Sequence[str] | None,
     _prior_snapshot_out: list[NudgeLoop] | None,
+    admission_check: Callable[[], bool] | None = None,
     admission: _MutationAdmission,
 ) -> NudgeLoop | None:
     """The structured patch ``update_monitor`` owns once admitted."""
@@ -946,6 +949,11 @@ async def _update_monitor_admitted(
         raise ValueError("budgets and budget_patch are mutually exclusive")
     async with _monitor_mutation_guard(self, monitor_id):
         async with self._lock:
+            if admission_check is not None and not admission_check():
+                raise NudgeAdmissionRefused(
+                    "session changed before monitor update committed",
+                    reason=NudgeAdmissionReason.SESSION_CHANGED,
+                )
             loop = self._loops.get(monitor_id)
             state = loop.monitor if loop is not None else None
             if loop is None or state is None or state.outcome is not None:
