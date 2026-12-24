@@ -663,7 +663,7 @@ class TestGrant:
         ):
             assert bot_grant.chat_harness_without_tools(_cfg(), MOMO) == without
 
-    @pytest.mark.parametrize(("without", "brief"), [("", True), ("opencode", False)])
+    @pytest.mark.parametrize(("without", "brief"), [("", True), ("goose", False)])
     def test_the_slack_brief_names_only_tools_the_chat_mounts(self, without, brief):
         facade = bot_grant.facade_entry("slack-momo", MOMO, "/h")
         with (
@@ -812,7 +812,7 @@ class TestRoute:
     async def test_a_bot_on_a_harness_without_the_tools_cannot_connect(self):
         with (
             _Patched(),
-            patch.object(bot_grant, "chat_harness_without_tools", return_value="opencode"),
+            patch.object(bot_grant, "chat_harness_without_tools", return_value="goose"),
         ):
             async with TestClient(TestServer(_app())) as client:
                 put = await client.put(
@@ -822,11 +822,11 @@ class TestRoute:
                 body = await put.json()
                 got = await (await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")).json()
         assert put.status == 409, body
-        assert body["code"] == "harness_without_channel_tools" and body["harness"] == "OpenCode"
+        assert body["code"] == "harness_without_channel_tools" and body["harness"] == "goose"
         # Refused before a token or an entry is written.
         assert _Vault.store == {} and not config_path().exists()
-        assert got["no_tools_harness"] == "OpenCode" and got["connections"] == []
-        assert "Kiro Agent" in got["reply_harnesses"] and "OpenCode" not in got["reply_harnesses"]
+        assert got["no_tools_harness"] == "goose" and got["connections"] == []
+        assert "OpenCode" in got["reply_harnesses"] and "goose" not in got["reply_harnesses"]
 
     @pytest.mark.asyncio
     async def test_add_read_edit_remove(self):
