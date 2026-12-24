@@ -967,6 +967,36 @@ async def test_a_file_truncated_mid_stream_never_completes_a_gzip_body(
 
 
 @pytest.mark.asyncio
+async def test_a_file_truncated_mid_stream_closes_an_identity_body(
+    ui_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The identity body announced the whole length, so a short one must close its
+    connection: kept alive, the client waits for bytes that never come."""
+    from kiro_crew.apps import routes_static
+    from kiro_crew.testing.wait import default_timeout
+
+    payload = _bundle(8192)
+    (ui_root / "entry.mjs").write_bytes(payload)
+    monkeypatch.setattr(app_routes, "_UI_STREAM_CHUNK", 1024)
+    real_read = routes_static.os.read
+    reads = {"n": 0}
+
+    def _shrinking_read(fd: int, n: int) -> bytes:
+        reads["n"] += 1
+        return real_read(fd, n) if reads["n"] == 1 else b""
+
+    monkeypatch.setattr(routes_static.os, "read", _shrinking_read)
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.get(
+            f"/apps/{APP}/ui/entry.mjs", headers={"Accept-Encoding": "identity"}
+        )
+        assert resp.status == 200
+        assert resp.content_length == len(payload)
+        with pytest.raises(ClientPayloadError):
+            await asyncio.wait_for(resp.read(), timeout=default_timeout())
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "encoded",
     [

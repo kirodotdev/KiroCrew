@@ -768,3 +768,30 @@ async def test_a_healthy_stream_reads_and_closes_on_the_transfer_pool(tmp_path, 
     assert threads
     assert all(n.startswith(("mc-pathprobe", "mc-pathxfer")) for n in threads), threads
     assert threads[-1].startswith("mc-pathxfer")
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_shrinks_while_streamed_closes_the_connection(tmp_path, mock_sel):
+    """A body cut short by a shrinking file ends its connection, as the static route does.
+
+    The head already announced the whole length, so a kept-alive connection would
+    leave the player waiting for bytes that never come.
+    """
+    from kiro_crew.dashboard.file_api import transfer
+
+    payload = b"\x00\x00\x00\x20ftypisom" + bytes(range(256)) * 2048
+    f = tmp_path / "recording.mp4"
+    f.write_bytes(payload)
+    real_read = transfer._media_read_chunk
+
+    def read_then_shrink(fobj, offset, n):
+        chunk = real_read(fobj, offset, n)
+        with open(f, "r+b") as same_inode:
+            same_inode.truncate(offset + len(chunk))
+        return chunk
+
+    with patch(f"{_FILES}._media_read_chunk", read_then_shrink):
+        status, body, short = await _get_stream_body(f)
+    assert status == 200
+    assert short
+    assert body == payload[: len(body)] and len(body) < len(payload)
