@@ -10,10 +10,10 @@ front-served server got the engine's default 60 s to connect. KAS reads
 from __future__ import annotations
 
 import pytest
+from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp.kas_legacy_negotiation import _pin_legacy_negotiation
 from kiro_crew.acp.kas_settings_mcp import KIRO_CLI_MCP_TIMEOUT_MS
-from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.mcp_gateway import STUB_MODULE, http_session
 
 STUB_MS = 150_000
@@ -116,8 +116,7 @@ def test_crews_own_silence_timer_reads_a_front_server_as_its_stub(front, monkeyp
         http_session.http_element(_stub("github"), 40000, FRONT_TOKEN),
         {"type": "http", "name": "remote", "url": "https://r.example/mcp", "headers": []},
     ]
-    handle = AcpSessionHandle.__new__(AcpSessionHandle)
-    handle._session_id = "s"
+    handle = bare_session_handle("s")
     handle.record_mcp_launches(None, wire)
     assert handle._mcp_network_servers == ({"remote"} if fabric == "1" else {"github", "remote"})
 
