@@ -336,6 +336,161 @@ async def test_the_route_records_only_the_launch_the_card_showed(home, tmp_path,
     assert len(resets) == 1  # open chats restart only once the record is written
 
 
+_LAUNCH = {"command": "kc-cmd", "args": ["--key=kc-arg"], "env": {"TOKEN": "kc-env"}}
+_FORGED_NAME = "a\n000000000000 .mcp.json\n/safe\x1b[2K\u202e"
+_PEM_NAME = "-----BEGIN RSA PRIVATE KEY-----"  # the log clears all that follows this
+_VS, _CGJ = "\ufe00", "\u034f"  # two marks that print as nothing
+
+
+async def _press(monkeypatch, body: dict[str, Any], rows: list[Any], fail: bool = False):
+    """One Allow press on a real request that names no caller. The event log is a
+    stand-in that keeps each row in *rows*, or raises when *fail*. It holds every write
+    until the answer is back, so a route that waits for its write loses the row."""
+    import asyncio
+    import threading
+    from unittest.mock import Mock
+
+    from aiohttp import streams
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew import sel
+    from kiro_crew.dashboard.handlers import _shared, project_mcp_approve
+
+    answered = threading.Event()
+
+    def _log(**row: Any) -> None:
+        if not answered.wait(5) or fail:
+            raise OSError("no log")
+        rows.append(row)
+
+    monkeypatch.setattr(_shared, "require_owner_dashboard_request", _owner)
+    monkeypatch.setattr(sel, "sel", lambda: Mock(log_api_access=_log))
+    _count_resets(monkeypatch)
+    loop = asyncio.get_running_loop()
+    payload = streams.StreamReader(Mock(_reading_paused=False), 2**16, loop=loop)
+    payload.feed_data(json.dumps(body).encode())
+    payload.feed_eof()
+    request = make_mocked_request("POST", "/api/mcp/project-servers/approve", payload=payload)
+    try:
+        return await project_mcp_approve.api_mcp_project_server_approve(request)
+    finally:
+        answered.set()  # then wait for the one write thread to drain (main has none)
+        pool = getattr(project_mcp_approve, "_AUDIT_POOL", None)
+        if pool is not None:
+            await asyncio.wrap_future(pool.submit(lambda: None))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "fail"),
+    [("planted", False), ("api_key: hunter2hunter2", False), (_PEM_NAME, False), ("planted", True)],
+)
+async def test_an_approval_writes_its_own_event(home, tmp_path, monkeypatch, name, fail):
+    from kiro_crew.sel import _redact_and_clip
+
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "r\u00e9po \u9879\u76ee")
+    _write(folder, KIRO_PROJECT_MCP_FILE, {name: _LAUNCH})
+    [server] = approvals.pending_servers(folder)
+    rows: list[dict[str, Any]] = []
+    done = await _press(monkeypatch, _card_params(server), rows, fail)
+    # A write that fails, like one that is slow, leaves the answer as it is on main.
+    answer = {"approved": name, "folder": server.folder, "file": server.file}
+    assert done.status == 200 and json.loads(done.body) == {**answer, "sessions_reset": 1}
+    assert approvals.pending_servers(folder) == []
+    if fail:
+        assert rows == []
+        return
+    assert len(rows) == 1
+    row = rows[0]
+    seen = (row["operation"], row["outcome"], row["error"], row["caller"], row["forwarded"])
+    assert seen == ("project_mcp_approval.approved", "approved", "", "dashboard_user", None)
+    # Raw text, one part a line, so the log's own redaction reads each as it would alone.
+    head = f"{server.fingerprint[:12]} {server.file}\n{server.folder}\n"
+    assert row["resources"] == head + name
+    stored = _redact_and_clip(row["resources"])
+    assert stored.startswith(head) and "hunter2" not in stored
+    leaks = ("kc-cmd", "kc-arg", "kc-env", server.fingerprint[:13])  # never the launch
+    assert not [part for part in leaks if part in str(row)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _FORGED_NAME,
+        "xoxb-1\u200b2",
+        'a" b',
+        "<9-character name>",
+        "n" * 201,
+        r"a\X0Ab",
+        "\u2764\ufe0f",
+    ],
+)
+def test_a_text_that_cannot_stand_as_it_is_leaves_only_its_length(text):
+    from kiro_crew.dashboard.handlers.project_mcp_approve import _shown
+
+    assert _shown(text, "name") == f"<{len(text)}-character name>"
+    assert _shown("n" * 200, "name") == "n" * 200 and _shown("it's (a) b", "name") == "it's (a) b"
+    assert _shown(r"C:\Users\joe\x0\repo", "folder") == r"C:\Users\joe\x0\repo"
+    assert _shown("/r\u00e9po/\u9879\u76ee \u2764", "folder") == "/r\u00e9po/\u9879\u76ee \u2764"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pair",  # (folder tail, name) of two presses that ``kirocrew security`` once printed alike
+    [
+        (("r", r"evil\x0agood"), (r"r\x0aevil", "good")),
+        (("r", r"x\X0A<4-character name>"), (r"r\x0Ax", "<abc")),
+        (("r", r"n\x0a<7-character folder>\x0agood"), (r"r\x0an\x0a<7-character folder>", "good")),
+        (("r", f"evil\\{_VS}x0agood"), (f"r\\{_VS}x0aevil", "good")),
+        (("r", f"evil\\{_CGJ}x0agood"), (f"r\\{_CGJ}x0aevil", "good")),
+        (("r", f"{_VS}<9-character name>"), ("r", "\0" * 9)),
+        (("r", f"{_CGJ}<4-character name>"), ("r", "a\nbc")),
+        ((f"r\\{_VS}x0a{_VS}<12-character folder>", "good"), ("r", "good")),
+    ],
+)
+async def test_two_presses_never_print_as_the_same_line(home, tmp_path, monkeypatch, pair):
+    from kiro_crew.terminal_safe import normalize_for_scanning, safe_terminal_line
+
+    rows: list[dict[str, Any]] = []
+    for tail, name in pair:  # no such folder, so the real ``approve`` refuses each as changed
+        body = {"folder": str(tmp_path / tail), "file": ".mcp.json", "server": name}
+        assert (await _press(monkeypatch, {**body, "fingerprint": "ab" * 32}, rows)).status == 409
+    # As a person reads the list line: the unseen marks gone, and only its two line breaks.
+    seen = [normalize_for_scanning(safe_terminal_line(row["resources"])) for row in rows]
+    assert seen[0] != seen[1] and [line.lower().count(r"\x0a") for line in seen] == [2, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (approvals.ApprovalStale("x"), 409, "changed"),
+        (approvals.RecordFull("x"), 409, "record_full"),
+        (approvals.RecordUnreadable("x"), 503, "record_unreadable"),
+        (OSError("disk"), None, None),  # any other error leaves as on main, with no event here
+    ],
+)
+async def test_each_refusal_writes_one_denied_event(tmp_path, monkeypatch, error, status, code):
+    from unittest.mock import Mock
+
+    from kiro_crew.dashboard.handlers import project_mcp_approve
+
+    monkeypatch.setattr(project_mcp_approve, "approve", Mock(side_effect=error))
+    folder = f"{tmp_path.anchor}kc-repo"
+    body = {"folder": folder, "file": ".mcp.json", "server": _FORGED_NAME, "fingerprint": "ab" * 32}
+    rows: list[dict[str, Any]] = []
+    if status is None:
+        with pytest.raises(OSError, match="disk"):
+            await _press(monkeypatch, body, rows)
+    else:
+        refused = await _press(monkeypatch, body, rows)
+        assert (refused.status, json.loads(refused.body)["code"]) == (status, code)
+    events = [(r["operation"], r["outcome"], r["error"], r["resources"]) for r in rows]
+    shown = f"abababababab .mcp.json\n{folder}\n<{len(_FORGED_NAME)}-character name>"
+    assert events == [("project_mcp_approval.denied", "denied", code, shown)][: status is not None]
+
+
 @pytest.mark.asyncio
 async def test_the_route_is_the_owners_only(home, monkeypatch):
     from aiohttp import web
