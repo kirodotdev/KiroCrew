@@ -7636,6 +7636,11 @@
       "bot_paused_notice_many": "Você pausou este Bot. {{count}} workers parados. Retome pelo perfil dele.",
       "bot_paused_notice_other": "Você pausou este Bot. {{count}} workers parados. Retome pelo perfil dele."
     },
+    "modeSetAside": {
+      "trust_hint": "Aprova isto e ativa a Confiança até o {{productName}} reiniciar. Etapas iniciadas por um trabalho em segundo plano que terminou ainda podem perguntar.",
+      "wake_outside_turn": "Pergunta mesmo com Confiança ou YOLO: um trabalho em segundo plano que terminou iniciou esta etapa, e esse trabalho pode ter vindo de fora das suas próprias mensagens.",
+      "wake_shared_crew": "Pergunta mesmo com Confiança ou YOLO: um trabalho em segundo plano que terminou iniciou esta etapa com a prévia da Crew compartilhada ativada, e outra pessoa pode ter escrito neste chat."
+    },
     "guideLayer": {
       "region_label": "Guia",
       "close": "Fechar",

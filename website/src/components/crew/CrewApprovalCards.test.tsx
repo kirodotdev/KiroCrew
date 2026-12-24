@@ -172,6 +172,29 @@ describe('CrewApprovalCards (owner decision B)', () => {
     expect(screen.queryByRole('button', { name: 'Trust this crew member' })).toBeNull()
   })
 
+  it.each([false, true])('says why a job wake asked on Trust, and Trust promises no more than it does (compact %s)', async (compact) => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const row = waiting('w1')
+    await renderCards([{ ...row, pending_approval_info: { ...row.pending_approval_info, mode_set_aside: 'wake_shared_crew' } }, waiting('w2')], compact)
+    const [held, plain] = screen.getAllByTestId('crew-approval-card')
+    expect(within(held).getByTestId('mode-set-aside')).toHaveTextContent('while the Shared Crew preview is on, and someone else may have written in this chat')
+    expect(within(plain).queryByTestId('mode-set-aside')).toBeNull()
+    const hint = (card: HTMLElement) => compact
+      ? within(card).getByRole('button', { name: 'Trust' }).getAttribute('title')
+      : within(card).getByTestId('crew-approval-trust-row').textContent
+    expect(hint(held)).toContain('Steps a finished background job starts can still ask')
+    expect(hint(held)).not.toContain('without asking')
+    expect(hint(plain)).toContain('without asking')
+  })
+
+  it('names nothing for a hold this build does not know', async () => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const row = waiting('w1')
+    await renderCards([{ ...row, pending_approval_info: { ...row.pending_approval_info, mode_set_aside: 'a_rule_this_build_does_not_know' } }])
+    expect(screen.queryByTestId('mode-set-aside')).toBeNull()
+    expect(screen.getByTestId('crew-approval-trust-row')).toHaveTextContent('without asking')
+  })
+
   it('leaves the stack live when the request is decided elsewhere', async () => {
     api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
     const store = await renderCards([waiting('w1'), waiting('w2')])

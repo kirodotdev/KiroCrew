@@ -7636,6 +7636,11 @@
       "bot_paused_notice_many": "Tu as mis ce Bot en pause. {{count}} workers arrêtés. Reprends-le depuis son profil.",
       "bot_paused_notice_other": "Tu as mis ce Bot en pause. {{count}} workers arrêtés. Reprends-le depuis son profil."
     },
+    "modeSetAside": {
+      "trust_hint": "Approuve ceci et active Confiance jusqu’au redémarrage de {{productName}}. Les étapes lancées par une tâche en arrière-plan terminée peuvent encore demander.",
+      "wake_outside_turn": "Une demande est faite même en Confiance ou YOLO. Une tâche en arrière-plan terminée a lancé cette étape, et cette tâche vient peut-être d’ailleurs que de tes propres messages.",
+      "wake_shared_crew": "Une demande est faite même en Confiance ou YOLO. Une tâche en arrière-plan terminée a lancé cette étape pendant que l’aperçu Crew partagée est activé, et quelqu’un d’autre a peut-être écrit dans ce chat."
+    },
     "guideLayer": {
       "region_label": "Guide",
       "close": "Fermer",

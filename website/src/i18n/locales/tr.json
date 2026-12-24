@@ -4101,6 +4101,11 @@
       "worker_reopen": "Ana sohbeti aç",
       "worker_root_closed_composer": "Ana sohbet kapalı. {{name}} ile mesajlaşmak için yeniden açın."
     },
+    "modeSetAside": {
+      "trust_hint": "Bunu onaylar ve {{productName}} yeniden başlatılana kadar Güven'i açar. Biten bir arka plan işinin başlattığı adımlar yine sorabilir.",
+      "wake_outside_turn": "Güven veya YOLO açıkken bile sorar: Bu adımı biten bir arka plan işi başlattı ve bu iş senin kendi mesajların dışından gelmiş olabilir.",
+      "wake_shared_crew": "Güven veya YOLO açıkken bile sorar: Paylaşılan Ekip önizlemesi açıkken bu adımı biten bir arka plan işi başlattı ve bu sohbete başka biri yazmış olabilir."
+    },
     "crewPrFacts": {
       "read": "okunma: {{time}}"
     },
