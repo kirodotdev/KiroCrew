@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 #: Largest single SSE event or JSON answer accepted; a bigger event is skipped. A
 #: ``resources/updated`` notification is a few hundred bytes.
@@ -69,8 +69,14 @@ async def _sse_messages(content: Any, on_oversize: Callable[[], None] = lambda: 
             yield msg
 
 
-async def _sse_events(content: Any, on_oversize: Callable[[], None] = lambda: None) -> Any:
+async def _sse_events(
+    content: Any,
+    on_oversize: Callable[[], None] = lambda: None,
+    on_skip: Optional[Callable[[], None]] = None,
+) -> Any:
     """The JSON objects of each event of a stream; oversize and malformed events are skipped.
+
+    *on_skip* is called for each skipped event.
 
     Lines are split here rather than by aiohttp's line reader, whose own line
     limit would end the stream on a long event instead of skipping it. At most
@@ -143,10 +149,11 @@ async def _sse_events(content: Any, on_oversize: Callable[[], None] = lambda: No
                 in_long_line = False
                 continue
             if not line:
-                if data and not oversize:
-                    event = _sse_event(data)
-                    if event:
-                        yield event
+                event = _sse_event(data) if data and not oversize else []
+                if event:
+                    yield event
+                elif (data or oversize) and on_skip is not None:
+                    on_skip()  # an event was dropped: its reader may need to say so
                 data, size, oversize = [], 0, False
             elif line.startswith(b"data:") and not oversize:
                 chunk_data = line[5:].lstrip(b" ")

@@ -363,6 +363,11 @@ class _Listener:
             return False
         return await self._service._uri_refused(self._key, uri, reason, holder=self.holder)
 
+    async def on_event_state(self, uri: str, state: dict[str, Any]) -> bool:
+        if not self._current():
+            return True  # a superseded holder keeps nothing; its stream is going away
+        return await _finish_mutation(self._service._event_state_moved(self._key, uri, state))
+
 
 class ResourceSubscriptionService:
     """The holders, their record and their caps, for every session."""
@@ -449,6 +454,12 @@ class ResourceSubscriptionService:
         self._unsaved_bare: set[tuple[str, str, str]] = set()
         #: How many held texts each was over the bound for (said once on release).
         self._unsaved_dropped: dict[tuple[str, str, str], int] = {}
+        #: (session, server, URI) of every subscribe call between its holder call
+        #: and the end of its commit.
+        self._committing: set[tuple[str, str, str]] = set()
+        #: A server refusal that reached such a call before its commit: the commit
+        #: answers it instead of adding or resuming the URI.
+        self._refused_unsaved: dict[tuple[str, str, str], str] = {}
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -962,6 +973,7 @@ class ResourceSubscriptionService:
                         record.paused_reason = carry.paused_reason
                         record.paused_uris = dict(carry.paused_uris)
                         record.subscriptions = dict(carry.subscriptions)
+                        record.event_state = dict(carry.event_state)
                     self._records[key] = record
                 installed = record
                 resume_held = self._hold_events_until_resumed(key, existing)
@@ -1002,6 +1014,7 @@ class ResourceSubscriptionService:
             if not was_subscribed:
                 self._unsaved.setdefault(unsaved, "")
             saved = False
+            self._committing.add(unsaved)
             try:
                 try:
                     bound = budget.allowance(
@@ -1067,6 +1080,10 @@ class ResourceSubscriptionService:
                                     f"the subscription for {server!r} was removed",
                                     REFUSED_GATEWAY_UNAVAILABLE,
                                 )
+                            refused = self._refused_unsaved.pop(unsaved, None)
+                            if refused is not None:
+                                # The server ended it after accepting, before this save.
+                                raise SubscribeRefused(refused, REFUSED_NOT_SUBSCRIBABLE)
                             proposed = _copy_record(current)
                             if installed is not None:
                                 proposed.paused_reason = ""
@@ -1078,6 +1095,12 @@ class ResourceSubscriptionService:
                             ]
                             if uri not in proposed.uris:
                                 proposed.uris.append(uri)
+                            # An event key's cursor from its stream's first answer,
+                            # which arrived before the key was in the record.
+                            event_state = getattr(holder, "event_state", None)
+                            state = event_state(uri) if event_state is not None else None
+                            if state is not None:
+                                proposed.event_state[uri] = state
                             kept = proposed.subscriptions.get(uri)
                             proposed.subscriptions[uri] = SubscriptionMeta(
                                 id=kept.id if kept is not None else new_subscription_id(),
@@ -1122,6 +1145,8 @@ class ResourceSubscriptionService:
                 # once the save landed, and never when it did not. A resumed
                 # URI's gap is judged on the committed record instead: a refused
                 # retry of a paused URI still commits its resume.
+                self._committing.discard(unsaved)
+                self._refused_unsaved.pop(unsaved, None)
                 if uri not in resume_held:
                     self._release_held(key, uri, send=saved)
                 self._release_held_events(key, resume_held)
@@ -1713,6 +1738,7 @@ class ResourceSubscriptionService:
             awaiting_subscribe=awaiting_subscribe,
             ping_interval_secs=self._ping_interval,
             reconnect_delay_secs=self._reconnect_delay,
+            event_state=record.event_state,
         )
         listener.holder = holder  # type: ignore[assignment]
         self._holders[record.key] = holder  # type: ignore[assignment]
@@ -1886,6 +1912,18 @@ class ResourceSubscriptionService:
     ) -> bool:
         return await _finish_mutation(self._commit_refusal(key, uri, reason, holder))
 
+    async def _event_state_moved(
+        self, key: tuple[str, str], uri: str, state: dict[str, Any]
+    ) -> bool:
+        """Write *uri*'s new event cursor and seen ids; whether the store has them.
+
+        The holder reports an event only once this answers True, so a restart never
+        replays an event the session was woken for (persist before publish).
+        """
+        from kiro_crew.mcp_gateway.resource_remote_admission import _save_event_state
+
+        return await _save_event_state(self, key, uri, state)
+
     async def _commit_refusal(
         self,
         key: tuple[str, str],
@@ -1901,8 +1939,13 @@ class ResourceSubscriptionService:
             record = self._records.get(key)
             if record is None:
                 return False
+            in_flight = (key[0], key[1], uri)
+            if in_flight in self._committing:
+                # A subscribe of it has not committed: that commit refuses instead
+                # of adding or resuming it. A stored key is still paused below.
+                self._refused_unsaved[in_flight] = reason
             if uri not in record.uris and uri not in record.paused_uris:
-                # Unsubscribed while the refusal queued: nothing is left to pause.
+                # Unsubscribed while the refusal queued (or never saved): nothing to pause.
                 return True
             proposed = _copy_record(record)
             if uri in proposed.uris:

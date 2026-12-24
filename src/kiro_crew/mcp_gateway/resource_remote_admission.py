@@ -19,6 +19,20 @@ if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.resource_holder_http import RemoteEntry
     from kiro_crew.mcp_gateway.resource_subscriptions import ResourceSubscriptionService
 
+#: The longest a restore pass waits on a record whose last check answered slowly:
+#: it waits twice that check's time, from the base bound up to this.
+RESTORE_CHECK_MAX_SECS = 60.0
+#: Restore checks running at once, ones a pass gave up on included: a stalled read
+#: holds a worker thread until it returns, so no more start past this.
+RESTORE_READS_MAX = 4
+
+
+def _check_bound(last_took: float) -> float:
+    """How long a pass waits on a record's check, given how long its last one took."""
+    from kiro_crew.mcp_gateway import resource_subscriptions as rs
+
+    return min(RESTORE_CHECK_MAX_SECS, max(rs.RESTORE_CHECK_SECS, 2 * last_took))
+
 
 async def _describe_remote_record(
     service: "ResourceSubscriptionService", session_key: str, server: str
@@ -133,9 +147,10 @@ async def _dormant_keys(
     """The stored remote records a restore leaves unstarted (§4.11), with why.
 
     The records are checked side by side, each within
-    :data:`~kiro_crew.mcp_gateway.resource_subscriptions.RESTORE_CHECK_SECS`: one
-    stalled checkout leaves its own record dormant (the reviver asks again) and
-    holds up no other.
+    :data:`~kiro_crew.mcp_gateway.resource_subscriptions.RESTORE_CHECK_SECS` (or
+    twice its last check's time, up to :data:`RESTORE_CHECK_MAX_SECS`): one stalled
+    checkout leaves its own record dormant (the reviver asks again) and holds up no
+    other, and at most :data:`RESTORE_READS_MAX` checks run at once.
     """
     from kiro_crew.mcp_gateway import resource_subscriptions as rs
 
@@ -148,19 +163,56 @@ async def _dormant_keys(
     asked = check
     #: One check in flight per record: a pass that times out leaves it running (a
     #: thread blocked on a stalled checkout cannot be cancelled) and the next pass
-    #: waits on the same one, so a stuck read never takes a second worker.
-    # Kept until a pass consumes its answer for that same record (one that finishes
-    # between passes is not lost), and dropped once the record was replaced.
-    in_flight: dict[Any, "tuple[HolderRecord, asyncio.Future[Any]]"] = service.__dict__.setdefault(
-        "_restore_checks", {}
-    )
+    #: waits on the same one, so a stuck read never takes a second worker. An
+    #: answer that came in before this pass is dropped and asked again (the entry
+    #: may have changed since); the next wait is sized to how long it took.
+    in_flight: dict[Any, Any] = service.__dict__.setdefault("_restore_checks", {})
+    #: Every check still running, ones dropped with their record included.
+    running: set[Any] = service.__dict__.setdefault("_restore_reads", set())
+    took: dict[Any, float] = service.__dict__.setdefault("_restore_check_took", {})
+    held_now = getattr(service, "_records", None)
+    if held_now is not None:
+        # Against the service's records, not this call's (a reviver checks one at a
+        # time): a removed record's timing goes, every other one's is kept.
+        for gone in set(took) - set(held_now):
+            del took[gone]
+    loop = asyncio.get_running_loop()
+    #: Passes are counted, not timed: a coarse clock (Windows) gives an answer that
+    #: came in between two passes the same reading as the next pass's start.
+    passes: list[int] = service.__dict__.setdefault("_restore_passes", [0])
+    passes[0] += 1
+    this_pass = passes[0]
+
+    def start(record: HolderRecord) -> "tuple[HolderRecord, asyncio.Future[Any], list[int]]":
+        begun, done_in = loop.time(), []
+        future = asyncio.ensure_future(asked(record))
+        running.add(future)
+
+        def finished(f: "asyncio.Future[Any]") -> None:
+            running.discard(f)
+            done_in.append(passes[0])  # the pass that was last to start
+            took[record.key] = loop.time() - begun
+            if not f.cancelled():
+                f.exception()  # retrieved: a dropped one logs no unretrieved error
+
+        future.add_done_callback(finished)
+        return record, future, done_in
 
     async def one(record: HolderRecord) -> "bool | str | BaseException":
         held = in_flight.get(record.key)
-        if held is None or held[0] is not record:
-            held = in_flight[record.key] = (record, asyncio.ensure_future(asked(record)))
+        if held is not None and (held[0] is not record or (held[2] and held[2][0] < this_pass)):
+            held = None  # another record now, or an answer from before this pass
+        deadline = loop.time() + _check_bound(took.get(record.key, 0.0))
+        if held is None:
+            # At the cap, it waits for a running check to end, within its own bound.
+            while len(running) >= RESTORE_READS_MAX:
+                left = deadline - loop.time()
+                if left <= 0:
+                    return TimeoutError("too many restore checks are still running")
+                await asyncio.wait(set(running), timeout=left, return_when=asyncio.FIRST_COMPLETED)
+            held = in_flight[record.key] = start(record)
         pending = held[1]
-        await asyncio.wait({pending}, timeout=rs.RESTORE_CHECK_SECS)
+        await asyncio.wait({pending}, timeout=max(0.0, deadline - loop.time()))
         if not pending.done():
             # Still in flight: the next pass waits on the same check.
             return TimeoutError("the restore check did not answer in time")
@@ -194,3 +246,32 @@ async def _dormant_keys(
                 "these and subscribe again on the new one"
             )
     return dormant
+
+
+async def _save_event_state(
+    service: "ResourceSubscriptionService", key: Any, uri: str, state: dict[str, Any]
+) -> bool:
+    """Write *uri*'s new event cursor and seen ids; whether the store has them
+    (:meth:`ResourceSubscriptionService._event_state_moved`)."""
+    from kiro_crew.mcp_gateway import resource_subscriptions as rs
+
+    async with service._write_lock:
+        record = service._records.get(key)
+        if service._closed or service._unreadable or record is None:
+            return False
+        if uri not in record.uris:
+            # Its subscribe has not committed yet: that commit takes the
+            # holder's state, so nothing is lost by not writing it here.
+            return True
+        proposed = rs._copy_record(record)
+        proposed.event_state[uri] = state
+        try:
+            await asyncio.to_thread(service._store.put, proposed)
+        except (OSError, rs.StoreUnreadable) as exc:
+            rs.logger.warning(
+                "resource subscriptions: could not record an event cursor: %s",
+                type(exc).__name__,
+            )
+            return False
+        service._records[key] = proposed
+        return True
