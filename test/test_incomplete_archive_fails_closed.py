@@ -576,6 +576,16 @@ def test_a_segment_whose_recorded_rows_changed_under_the_sweep_stays(tmp_path, m
     assert [p.exists() for p in due] == [True, False, False]
 
 
+def test_a_segment_a_save_retained_after_the_sweep_listed_it_stays(tmp_path):
+    from kiro_crew import history_archive_text as archive
+
+    due = _recorded_segments_due(tmp_path)
+    archive.retain_segments(tmp_path, "chat-1", due[:1])
+    os.utime(due[0], (0, 0))  # a coarse file clock: the new header looks no younger
+    assert archive.remove_expired_segments(tmp_path, {"chat-1": due}, 1.0) == 2
+    assert [p.exists() for p in due] == [True, False, False]
+
+
 def _chat_whose_sensitive_segment_expired(base: Path) -> history_mod.ConversationLog:
     from kiro_crew.history_archive_text import remove_expired_segments
     from kiro_crew.history_consolidation_skills import _SENSITIVE_TOOL_PATTERNS

@@ -525,8 +525,8 @@ def _judge_segment(path: Path, recorded: int) -> _Verdict | None:
     """Whether *path* is clear, as the sensitive-session guard judges it.
 
     A damaged or emptied segment, or one of fewer rows than the *recorded*, is not.
-    ``None`` when it, or its header, could not be read: it then stays for the next
-    sweep. The caller holds the chat's lock.
+    ``None`` when a save marked it to outlive retention, or when it, or its header,
+    could not be read: it then stays. The caller holds the chat's lock.
     """
     from kiro_crew.history import _session_touched_sensitive
     from kiro_crew.history_archive_tail import segment_rows_newest_first
@@ -540,7 +540,8 @@ def _judge_segment(path: Path, recorded: int) -> _Verdict | None:
             yield row
 
     try:
-        _retained(path)  # raises for a header damaged since the sweep listed it
+        if _retained(path):  # marked since the sweep listed it, or damaged: raises
+            return None
     except OSError:
         _LOGGER.warning("Expired segment %s kept: header unread", path.name)
         return None

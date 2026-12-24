@@ -12,7 +12,9 @@ import json
 import os
 import time
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 from aiohttp import web
@@ -1625,8 +1627,6 @@ def test_a_read_that_ends_after_the_chats_delete_leaves_no_record(log, monkeypat
 
 
 def test_the_delete_waits_for_a_record_that_is_being_written(log, monkeypatch):
-    from pathlib import Path
-
     from kiro_crew import history_archive_text as archive
 
     _worked(log)
@@ -1724,13 +1724,19 @@ def _sensitive(log: ConversationLog) -> bool:
     return _rotated_session_touched_sensitive(log, _KEY)
 
 
+def _sweep(log: ConversationLog, stem: str, due: list[Path]) -> int:
+    """A retention sweep of *due* as an append's rotation cuts them: without the mark to keep."""
+    from kiro_crew import history_archive_text as archive
+
+    real = archive._retained  # still raises for a damaged header
+    with mock.patch.object(archive, "_retained", lambda path: real(path) and False):
+        return archive.remove_expired_segments(log._dir, {stem: due}, time.time() + 60)
+
+
 def _expire(log: ConversationLog, count: int | None = None) -> int:
     """A retention sweep that finds the oldest *count* segments due; how many it removed."""
-    from kiro_crew.history_archive_text import remove_expired_segments
-
     stem = log._path(_KEY).stem
-    due = rotated_segment_paths(log._dir, stem)[:count]
-    return remove_expired_segments(log._dir, {stem: due}, time.time() + 60)
+    return _sweep(log, stem, rotated_segment_paths(log._dir, stem)[:count])
 
 
 def _worked(log: ConversationLog, tool: str = "ls", *, drops: tuple[int, ...] = (20,)) -> None:

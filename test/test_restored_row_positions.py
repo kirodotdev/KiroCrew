@@ -30,6 +30,7 @@ from test_recent_rows_after_rotation import (
     _request,
     _row,
     _segments_a_second_apart,
+    _sweep,
     _tools,
     _write_rows,
 )
@@ -836,9 +837,7 @@ async def test_rows_lost_before_the_load_do_not_stand_for_a_deleted_file(
 
     def act() -> None:
         if sweep:
-            from kiro_crew.history_archive_text import remove_expired_segments
-
-            assert remove_expired_segments(log._dir, {path.stem: [later]}, 1e12) == 1
+            assert _sweep(log, path.stem, [later]) == 1
         if deleted:
             assert log.delete_session(keys[1])
 
