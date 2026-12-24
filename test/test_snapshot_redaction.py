@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from redaction_structured_cases import github_classic
 
+from conftest import requires_symlinks
 from kiro_crew import snapshot as snap
 from kiro_crew import snapshot_redact
 
@@ -322,6 +323,99 @@ class TestTheProductsOwnKnowledgeLibraryCanLeave:
             snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
 
         assert "written by a newer Kiro Crew" in str(refused.value.details)
+
+
+class TestBytecodeCachesDoNotStopTheCopy:
+    CACHE = "skills/x/scripts/__pycache__/run.cpython-312.pyc"
+    SCRIPT = {"skills/x/scripts/run.py": b"print(1)\n"}
+    BYTECODE = b"\xcb\r\r\n\x00\x00"
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "run.cpython-312.pyc",
+            "run.cpython-313t.pyc",
+            "run.pypy310.pyc",
+            "run.cpython-312.opt-2.pyc",
+            "run.cpython-312-pytest-8.3.2.pyc",
+            "run.cpython-312-pytest-9.0.0rc1.pyc",
+            "sync.jobs.cpython-312.pyc",
+        ],
+    )
+    def test_a_cache_beside_its_script_is_left_out_and_named(self, tmp_path, workdir, name):
+        cache = f"skills/x/scripts/__pycache__/{name}"
+        script = "skills/x/scripts/sync.jobs.py"
+        source = _bundle_with(tmp_path, {**self.SCRIPT, script: b"", cache: self.BYTECODE})
+
+        copy, _report = snap.redacted_bundle_copy(source, workdir)
+
+        names = _member_names(copy)
+        assert any(n.endswith("scripts/run.py") for n in names)
+        assert not any(n.endswith(".pyc") for n in names)
+        assert json.loads(_read_member(copy, "MANIFEST.json"))["redaction"]["dropped"] == [
+            "Python cache files (1)"
+        ]
+        assert any(n.endswith(".pyc") for n in _member_names(source)), "only the copy changes"
+
+    def test_the_report_counts_the_caches_and_not_their_folder(self, tmp_path, workdir):
+        folder = "skills/x/scripts/__pycache__"
+        files = {
+            **self.SCRIPT,
+            self.CACHE: self.BYTECODE,
+            f"{folder}/run.cpython-313.pyc": self.BYTECODE,
+            f"{folder}/notes.txt": b"mine\n",
+        }
+
+        copy, report = snap.redacted_bundle_copy(_bundle_with(tmp_path, files), workdir)
+
+        assert any(n.endswith("__pycache__/notes.txt") for n in _member_names(copy))
+        assert report.dropped == ["Python cache files (2)"]
+
+    @pytest.mark.parametrize(
+        "files",
+        [
+            {CACHE: BYTECODE},
+            {**SCRIPT, "skills/x/scripts/run.pyc": BYTECODE},
+            {**SCRIPT, "skills/x/scripts/__pycache__/run.bin": BYTECODE},
+            {**SCRIPT, "skills/x/scripts/__pycache__/other.cpython-312.pyc": BYTECODE},
+            {**SCRIPT, "skills/x/scripts/__pycache__/deep/run.cpython-312.pyc": BYTECODE},
+            {**SCRIPT, "skills/x/scripts/__pycache__/run.notes.pyc": BYTECODE},
+            {**SCRIPT, "skills/x/scripts/__pycache__/run.cpython-.pyc": BYTECODE},
+            {**SCRIPT, "skills/x/scripts/__pycache__/run.cpython-312.saved.pyc": BYTECODE},
+            {**SCRIPT, "skills/x/scripts/__pycache__/run.old.cpython-312.pyc": BYTECODE},
+        ],
+        ids=[
+            "no-script",
+            "outside-the-folder",
+            "another-file",
+            "another-script",
+            "deeper",
+            "no-python-tag",
+            "no-version-in-the-tag",
+            "more-after-the-tag",
+            "the-script-of-another-name",
+        ],
+    )
+    def test_what_python_would_not_write_again_still_refuses(self, tmp_path, workdir, files):
+        with pytest.raises(snap.RedactionFailed):
+            snap.redacted_bundle_copy(_bundle_with(tmp_path, files), workdir)
+
+    @requires_symlinks
+    @pytest.mark.parametrize("linked", ["cache", "script"])
+    def test_a_link_is_not_taken_for_a_cache_or_its_script(self, tmp_path, linked):
+        folder = tmp_path / "stage" / "skills"
+        (folder / "__pycache__").mkdir(parents=True)
+        for name, path, content in (
+            ("cache", folder / "__pycache__" / "run.cpython-312.pyc", self.BYTECODE),
+            ("script", folder / "run.py", b"print(1)"),
+        ):
+            target = tmp_path / "elsewhere" if name == linked else path
+            target.write_bytes(content)
+            if target != path:
+                path.symlink_to(target)
+
+        with pytest.raises(snapshot_redact.OpaqueFilesPresent):
+            snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
 
 
 class TestTheOptOut:
