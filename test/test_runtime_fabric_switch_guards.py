@@ -14,6 +14,7 @@ import os
 import sys
 import textwrap
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -1439,9 +1440,9 @@ def test_off_all_is_mains_plus_the_written_additions(held_main: tuple[Path, Path
     modules = sorted(
         n for n in set(ours_named) & set(mains_named) if ours_named[n] or mains_named[n]
     )
-    head, main = g.off_all_listings(g.SRC, modules, home), g.off_all_listings(
-        main_src, modules, home
-    )
+    # Side by side: each compiles most of the package, and they share one child bound.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        head, main = pool.map(lambda src: g.off_all_listings(src, modules, home), (g.SRC, main_src))
     found, added = [], {}
     for name in modules:
         ours, theirs = head.get(name, {}), main.get(name, {})
