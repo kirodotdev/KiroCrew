@@ -235,9 +235,22 @@ sees the shims folder first on `PATH` as its own and a shim (`node`, `npm`,
 (trusted configs) and global `config.toml`; mise's global config root
 (`~/.tool-versions`, `~/.mise.toml`) still follows its `HOME`.
 
-The selected binary runs `mise env --json` from the user's home with a ten-second
-timeout. Returned string values are merged into the gateway environment for
-later child processes. `KIROCREW_NO_MISE` skips discovery and activation. Missing
+The selected binary runs `mise -C <home> env --json` with a ten-second timeout,
+inside the sandbox at the configured tier (`env_mise._run_mise`, through the
+kiro-cli probes' runner `kiro_cli._sandboxed_probe`), because mise's default
+install folder `~/.local/bin` is one the sandboxed agent writes. It does not take
+the pinned kiro-cli's first-party carve-out (`_sandboxed_probe(first_party=False)`),
+so on a host with no sandbox backend and no `agent.sandbox_allow_unsandboxed_exec`
+the run is refused: mise's tools are not added (a Node MCP server then runs on the
+system `node`), and the start-up activation logs one warning with the sandbox's own reason and remedy plus `KIROCREW_NO_MISE`. On Windows, where the runner applies no sandbox, mise runs only where `agent.sandbox_allow_unsandboxed_exec` (its platform default there) allows it. `KIROCREW_NO_MISE` also stops `_mise_which`. `acp.client._mise_which` runs
+`mise which <tool>` the same way. Returned string values are merged into the
+gateway environment for later child processes, except the names
+`env_mise.mise_env_denied` names (`KIROCREW_*`, `LD_*`, `DYLD_*`, `PYTHON*`,
+`GIT_*`, `NODE_OPTIONS`, `BASH_ENV`, `ENV`, `HOME`, any case): mise prints every
+`[env]` entry of the configs it reads, and those names steer Kiro Crew or the
+programs it starts later. A dropped name and a non-zero exit (an untrusted config
+in the home turns the whole activation off) are logged as warnings.
+`KIROCREW_NO_MISE` skips discovery and activation. When the gateway itself repairs Node (`cli._ensure_node(skip_mise=True)` at start, and the update child `update_boot_apply` starts), it sets `KIROCREW_NODE_REPAIR_NO_MISE`, and `ensure-node.sh` then runs no mise step (`_source_mise`, mise's `which node` candidate, `_ensure_mise`, `mise use -g`); an nvm already on the host still repairs Node, and on generic Linux the glibc-217 build too; on macOS and AL2023 a host with no nvm gets the script's `Node install failed` hint and the person runs `bash ensure-node.sh` (which uses mise) in a terminal. `NVM_DIR` is one of the names `activate_mise` drops, since that repair sources `$NVM_DIR/nvm.sh`. `bash ensure-node.sh` from a terminal and the installer keep the mise steps. Missing
 mise or a failed invocation remains non-fatal, and so does a candidate whose
 probe raises (`env._mise_bin` skips a path whose `stat` or access check raises
 `OSError`, such as `EACCES`, like a missing one). Registered MCP search directories
@@ -2484,7 +2497,10 @@ One flag is a MODE rather than a check and short-circuits before the list above 
    `npm run build` in `website/` to see it, and the CLI's "see the log above"
    prints only when a tail was printed. An update `POST /api/update` arms runs
    this same command at the next start (`update_boot_apply`), so it takes this
-   path too.
+   path too; that child's `PATH` starts with the trusted system folders
+   (`platform_compat.trusted_system_path`), the rest after them, so its `git` by
+   name is the one the update check ran (`trusted_git_bin`), not one planted first
+   on the gateway's `PATH`. Windows keeps the gateway's `PATH`.
    A failed install is also non-destructive: `npm ci` deletes `node_modules` before it
    installs, so the tree is moved aside and restored unless the install succeeds
    (`node_modules_txn.NodeModulesBackup`). A failed install therefore costs the

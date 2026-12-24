@@ -856,10 +856,13 @@ def test_the_live_adapter_reads_the_host_the_builders_always_read(live_host: Pat
         str(live_host / ".config" / "environment.d"),
         str(live_host / ".config" / "user-tmpfiles.d"),
         str(live_host / ".local" / "share" / "user-tmpfiles.d"),
+        str(live_host / ".config" / "mise"),
+        str(live_host / ".local" / "state" / "mise"),
         os.path.join(xdg, "systemd"),
         os.path.join(xdg, "autostart"),
         os.path.join(xdg, "environment.d"),
         os.path.join(xdg, "user-tmpfiles.d"),
+        os.path.join(xdg, "mise"),
         # Flatpak's exports folder, named outright (absent here, so nothing is sealed).
         str(live_host / ".local" / "share" / "flatpak" / "exports" / "share" / "systemd"),
         str(live_host / ".local" / "share" / "flatpak" / "exports" / "share" / "dbus-1"),

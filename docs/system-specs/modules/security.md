@@ -397,8 +397,13 @@ Linux, at every tier: `~/.config/systemd` (the user manager's units and `user.co
 `~/.local/share/systemd`, `~/.local/share/dbus-1` (session-bus activation),
 `~/.config/autostart`, `~/.config/environment.d`, and `~/.config/user-tmpfiles.d` and
 `~/.local/share/user-tmpfiles.d` (rules `systemd-tmpfiles --user` applies at login,
-which can write any of the person's files), plus the same folders under the gateway's
-own absolute `XDG_CONFIG_HOME` / `XDG_DATA_HOME`, under each absolute entry of the
+which can write any of the person's files), `~/.config/mise` and `~/.local/state/mise`
+(the gateway runs `mise env` at every start and takes what mise's global config, and
+each config its trust list names, sets: `env.activate_mise`; so a sandboxed `mise use -g`
+or `mise trust` fails, and the person runs it in their own terminal; a `MISE_CONFIG_DIR` or
+`MISE_STATE_DIR` the gateway carries is sealed and created instead when it is inside the home), plus the same
+folders under the gateway's own absolute `XDG_CONFIG_HOME` / `XDG_DATA_HOME` /
+`XDG_STATE_HOME`, under each absolute entry of the
 gateway's `XDG_CONFIG_DIRS` / `XDG_DATA_DIRS` that is inside the home (the user manager,
 the session bus and the desktop search those lists too), and under Flatpak's exports
 folder `~/.local/share/flatpak/exports/share` by name, and under an absolute
@@ -429,7 +434,9 @@ services (`keep_session_services`: Dev Fleet's pod verbs, which write their own 
 units) gets none of the run-later seals. A write gets `Read-only file system` (Linux)
 or `Operation not permitted` (macOS, start files at `cc` / `strict`); the person runs
 that command in their own terminal. Not covered by this rule: macOS
-`~/Library/LaunchAgents` (`kirocrew service install` writes its plist there); shell start files and global git files at `standard`;
+`~/Library/LaunchAgents` (`kirocrew service install` writes its plist there); mise's
+config and state folders on macOS (there the name filter in `env.activate_mise` and
+mise's sandboxed run stand alone); shell start files and global git files at `standard`;
 at `cc` and `strict`, a shell start file, X session file or global git file that does
 not exist yet, which a sandboxed command can still create (the seal stops a change to a
 file the person has, not a new one; no empty stand-in is put in the home); files a

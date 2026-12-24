@@ -35,8 +35,10 @@ import logging
 import os
 import signal
 import sys
+from collections.abc import Mapping
 
 from kiro_crew import platform_compat, update_next_start
+from kiro_crew.env_mise import NODE_REPAIR_NO_MISE_ENV
 from kiro_crew.platform.update_provider import INSTALLER_TIMEOUT_TERM_GRACE_SECS
 
 logger = logging.getLogger(__name__)
@@ -215,6 +217,27 @@ async def _stop_apply_child(proc: asyncio.subprocess.Process) -> None:
     await platform_compat.kill_and_reap(proc)
 
 
+def _apply_child_env(env: Mapping[str, str]) -> dict[str, str]:
+    """*env* with the trusted system folders first on ``PATH``, for the apply child.
+
+    The child runs ``git`` (fetch, reset, diff) by name. The gateway's ``PATH`` leads
+    with folders the sandboxed agent writes as the same account (``~/.local/bin``),
+    so a ``git`` planted there would decide which tree is installed. The update check
+    that offered this update ran ``trusted_git_bin()``, from these same folders, so
+    its ``git`` is found first. The rest of ``PATH`` stays after them: the build
+    needs ``node`` and ``npm``, which live in the person's own folders. Windows has
+    no trusted ``PATH`` (``trusted_system_path`` is ``None``) and keeps *env* as is.
+    """
+    child = dict(env)
+    # The update's Node repair (``ensure-node.sh``) runs no mise from the home either.
+    child[NODE_REPAIR_NO_MISE_ENV] = "1"
+    trusted = platform_compat.trusted_system_path()
+    if trusted is not None:
+        rest = child.get("PATH", "")
+        child["PATH"] = os.pathsep.join(part for part in (trusted, rest) if part)
+    return child
+
+
 async def _run_apply_child() -> tuple[bool, str]:
     """Run ``kirocrew update`` as a child. ``(ok, tail of its output or the reason)``."""
     from kiro_crew.platform.context import PlatformCompositionError, redact_via_context
@@ -222,6 +245,7 @@ async def _run_apply_child() -> tuple[bool, str]:
 
     proc = await asyncio.create_subprocess_exec(
         *platform_compat.isolated_python_argv("-P", "-m", "kiro_crew", "update"),
+        env=_apply_child_env(os.environ),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,

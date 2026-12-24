@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import signal
 import sys
 from unittest.mock import patch
@@ -18,6 +19,7 @@ import pytest
 from spawn_test_helpers import unblocked_signals
 
 from kiro_crew import platform_compat, update_boot_apply, update_next_start
+from kiro_crew.env_mise import NODE_REPAIR_NO_MISE_ENV
 from kiro_crew.testing.wait import await_until, default_timeout
 
 
@@ -961,3 +963,50 @@ def test_a_standalone_apply_tail_matches_the_baseline_redactor() -> None:
 
     assert ok is True
     assert tail == redact(out.decode()).strip()
+
+
+def test_the_apply_child_finds_the_trusted_git_before_the_gateway_path(monkeypatch) -> None:
+    """The child runs ``git`` by name; a planted one first on PATH must not win.
+
+    The gateway's PATH leads with a folder the sandboxed agent writes. The child
+    gets the trusted system folders first, the rest after them, and the rest of
+    its environment unchanged.
+    """
+    seen: dict = {}
+
+    class _Done:
+        returncode = 0
+        pid = 4242
+
+        async def communicate(self):
+            return b"ok", None
+
+    async def fake_spawn(*args, **kwargs):
+        seen.update(kwargs)
+        return _Done()
+
+    trusted = os.pathsep.join(["/usr/bin", "/bin"])
+    inherited = os.pathsep.join(["/home/u/.local/bin", "/usr/bin"])
+    monkeypatch.setattr(platform_compat, "trusted_system_path", lambda: trusted)
+    monkeypatch.setenv("PATH", inherited)
+    monkeypatch.setenv("KEEP_ME", "1")
+    with patch("asyncio.create_subprocess_exec", fake_spawn):
+        ok, _ = asyncio.run(update_boot_apply._run_apply_child())
+    assert ok is True
+    assert seen["env"]["PATH"] == os.pathsep.join([trusted, inherited])
+    assert seen["env"]["KEEP_ME"] == "1"
+
+
+def test_the_apply_child_env_is_unchanged_without_a_trusted_path(monkeypatch) -> None:
+    """Windows has no trusted PATH: the child keeps the gateway's own."""
+    monkeypatch.setattr(platform_compat, "trusted_system_path", lambda: None)
+    assert update_boot_apply._apply_child_env({"PATH": "C:\\x"}) == {
+        "PATH": "C:\\x",
+        NODE_REPAIR_NO_MISE_ENV: "1",
+    }
+
+
+def test_the_apply_child_repairs_node_without_mise(monkeypatch) -> None:
+    """The update's ``ensure-node.sh`` run is the gateway's too: no home mise."""
+    monkeypatch.setattr(platform_compat, "trusted_system_path", lambda: None)
+    assert update_boot_apply._apply_child_env({})[NODE_REPAIR_NO_MISE_ENV] == "1"

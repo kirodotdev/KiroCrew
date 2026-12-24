@@ -359,6 +359,10 @@ FIRST_PARTY_SPAWNS: frozenset[str] = frozenset(
         # reaches it. The flag only keeps a backend-less host probing, unconfined,
         # as these probes always ran; wherever a backend exists they now run
         # inside the sandbox, because that binary's directory is agent-writable.
+        # The gateway's own ``mise env --json`` and ``mise which <tool>`` come
+        # through it too (``env_mise._run_mise``) but pass the flag False: the
+        # carve-out is for the pinned kiro-cli only, so a backend-less host refuses
+        # the mise run.
         "kiro_cli.py::_sandboxed_probe",
         "kiro_prerequisite_process.py::_run_process",
         "kiro_prerequisite_process.py::_prepare_sandboxed_spawn",

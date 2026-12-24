@@ -860,7 +860,6 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # staleness warning. No agent input reaches command, args, or cwd.
         "dashboard/stale_bundle_guard.py::_backend_website_tree",
         "env.py::_run",
-        "env.py::activate_mise",
         # Node bootstrap: runs the bundled ``ensure-node.sh`` (a fixed `bash
         # <script>` argv, script path derived from KIROCREW_PROJECT_DIR / the
         # module's own location, never agent input) when no node resolves. Same

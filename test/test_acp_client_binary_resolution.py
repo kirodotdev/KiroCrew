@@ -5,7 +5,7 @@ executables, mise, the kiro-cli override and node installs.
 import os
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from acp_client_helpers import _native_projection_for_fake_processes  # noqa: F401 - fixture
@@ -636,22 +636,62 @@ class TestResolveClaudeCodeExecutable:
 
 
 class TestMiseWhich:
-    def test_returns_path_on_success(self, tmp_path, monkeypatch):
+    @pytest.fixture
+    def mise(self, tmp_path, monkeypatch):
+        """``shutil.which`` finds a mise; ``env_mise._run_mise`` answers as set."""
+        from kiro_crew import env_mise
         from kiro_crew.acp import client as client_mod
-        from kiro_crew.acp.client import _mise_which
-
-        script = tmp_path / "claude-agent-acp"
-        script.write_text("#!/usr/bin/env node\n")
-        script.chmod(0o755)
 
         monkeypatch.setattr(
             client_mod.shutil,
             "which",
             lambda name: str(tmp_path / "mise") if name == "mise" else None,
         )
-        mock_run = MagicMock(return_value=MagicMock(returncode=0, stdout=str(script) + "\n"))
-        monkeypatch.setattr(client_mod, "subprocess_mod", MagicMock(run=mock_run))
+        calls: list[tuple] = []
+        answer: dict = {"value": None}
+
+        def _run(mise, args, env, timeout_secs):
+            calls.append((mise, args, timeout_secs))
+            return answer["value"]
+
+        monkeypatch.setattr(env_mise, "_run_mise", _run)
+        return answer, calls
+
+    def test_returns_path_on_success(self, tmp_path, mise):
+        from kiro_crew.acp.client import _mise_which
+
+        answer, calls = mise
+        script = tmp_path / "claude-agent-acp"
+        script.write_text("#!/usr/bin/env node\n")
+        script.chmod(0o755)
+        answer["value"] = (0, str(script) + "\n")
         assert _mise_which("claude-agent-acp") == str(script)
+        # Through the sandboxed runner, never a plain spawn in the gateway.
+        assert calls == [(str(tmp_path / "mise"), ["which", "claude-agent-acp"], 5)]
+
+    def test_path_is_the_last_line_after_a_warning(self, tmp_path, mise):
+        """The runner's output holds stderr too: the path is mise's last line."""
+        from kiro_crew.acp.client import _mise_which
+
+        answer, _ = mise
+        script = tmp_path / "node"
+        script.write_text("#!/bin/sh\n")
+        answer["value"] = (0, "mise WARN something\n" + str(script) + "\n")
+        assert _mise_which("node") == str(script)
+
+    def test_a_path_that_cannot_be_checked_is_a_miss(self, mise, monkeypatch):
+        """An ``OSError`` from the file check (a stale mount) lets discovery go on."""
+        from kiro_crew.acp import client as client_mod
+        from kiro_crew.acp.client import _mise_which
+
+        answer, _ = mise
+        answer["value"] = (0, "/stale/mount/node\n")
+
+        def stale(self):
+            raise OSError(116, "Stale file handle")
+
+        monkeypatch.setattr(client_mod.Path, "is_file", stale)
+        assert _mise_which("node") is None
 
     def test_returns_none_when_mise_not_installed(self, monkeypatch):
         from kiro_crew.acp import client as client_mod
@@ -660,70 +700,19 @@ class TestMiseWhich:
         monkeypatch.setattr(client_mod.shutil, "which", lambda name: None)
         assert _mise_which("claude-agent-acp") is None
 
-    def test_returns_none_on_nonzero_exit(self, tmp_path, monkeypatch):
-        from kiro_crew.acp import client as client_mod
+    def test_returns_none_on_nonzero_exit(self, mise):
         from kiro_crew.acp.client import _mise_which
 
-        monkeypatch.setattr(
-            client_mod.shutil,
-            "which",
-            lambda name: str(tmp_path / "mise") if name == "mise" else None,
-        )
-        mock_run = MagicMock(return_value=MagicMock(returncode=1, stdout=""))
-        monkeypatch.setattr(client_mod, "subprocess_mod", MagicMock(run=mock_run))
+        answer, _ = mise
+        answer["value"] = (1, "")
         assert _mise_which("claude-agent-acp") is None
 
-    def test_returns_none_on_timeout(self, tmp_path, monkeypatch):
-        import subprocess
-
-        from kiro_crew.acp import client as client_mod
+    def test_returns_none_when_it_could_not_run(self, mise):
         from kiro_crew.acp.client import _mise_which
 
-        monkeypatch.setattr(
-            client_mod.shutil,
-            "which",
-            lambda name: str(tmp_path / "mise") if name == "mise" else None,
-        )
-        mock_sub = MagicMock()
-        mock_sub.run = MagicMock(side_effect=subprocess.TimeoutExpired("mise", 5))
-        mock_sub.TimeoutExpired = subprocess.TimeoutExpired
-        monkeypatch.setattr(client_mod, "subprocess_mod", mock_sub)
+        answer, _ = mise
+        answer["value"] = None
         assert _mise_which("claude-agent-acp") is None
-
-    @pytest.mark.parametrize("host_encoding", ["cp1252", "ascii"])
-    def test_non_ascii_path_survives_a_non_utf8_host_codepage(
-        self, tmp_path, monkeypatch, host_encoding
-    ):
-        """mise prints the path as UTF-8; a profile dir like ``José`` must resolve.
-
-        The stand-in decodes the way ``subprocess`` does: with ``encoding=`` when
-        given, else the host code page. cp1252 mangles the path (no such file, so
-        the lookup falls through to None); ascii raises ``UnicodeDecodeError``,
-        which escapes the ``TimeoutExpired``/``OSError`` handler.
-        """
-        import subprocess
-
-        from kiro_crew.acp import client as client_mod
-        from kiro_crew.acp.client import _mise_which
-
-        script = tmp_path / "José" / "node"
-        script.parent.mkdir()
-        script.write_text("#!/bin/sh\n", encoding="utf-8")
-        payload = (str(script) + "\n").encode("utf-8")
-
-        def _decoding_run(argv, **kwargs):
-            codec = kwargs.get("encoding") or host_encoding
-            return subprocess.CompletedProcess(argv, 0, payload.decode(codec), "")
-
-        monkeypatch.setattr(
-            client_mod.shutil,
-            "which",
-            lambda name: str(tmp_path / "mise") if name == "mise" else None,
-        )
-        mock_sub = MagicMock(run=_decoding_run)
-        mock_sub.TimeoutExpired = subprocess.TimeoutExpired
-        monkeypatch.setattr(client_mod, "subprocess_mod", mock_sub)
-        assert _mise_which("node") == str(script)
 
 
 class TestResolveKiroBinEnvOverride:

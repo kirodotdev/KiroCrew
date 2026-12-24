@@ -25,7 +25,7 @@ from kiro_crew.env_krb5_keyring import (  # noqa: F401  (re-exported from env)
     _warn_keyring_ccache_once,
     krb5_keyring_ccache,
 )
-from kiro_crew.env_mise import _mise_bin, _pin_mise_dirs
+from kiro_crew.env_mise import _mise_bin, _pin_mise_dirs, _run_mise, mise_env_denied
 from kiro_crew.env_spec import (  # noqa: F401  (re-exported from env)
     _SPEC_ENV_DENIED_PREFIXES,
     _SPEC_ENV_RESERVED_PREFIXES,
@@ -1462,9 +1462,11 @@ def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
 
     Best-effort: returns ``[]`` when mise is absent, ``KIROCREW_NO_MISE`` is set,
     or invoking/parsing fails; the gateway always starts. Returns the sorted
-    names of vars added or changed, for logging. ``mise env --json`` emits only
-    mise-managed vars, so the merge is bounded; it runs from ``$HOME`` so the
-    user's GLOBAL config applies, not a ``.mise.toml`` in the daemon's cwd.
+    names of vars added or changed, for logging. mise runs inside the sandbox
+    (:func:`kiro_crew.env_mise._run_mise`), from ``$HOME`` (``-C``) so the user's
+    GLOBAL config applies, not a ``.mise.toml`` in the daemon's cwd. mise prints
+    every ``[env]`` entry of the configs it reads, so the names
+    :func:`kiro_crew.env_mise.mise_env_denied` names are dropped, not merged.
     First :func:`_pin_mise_dirs` sets mise's own dirs, so a child that changes
     ``HOME`` keeps a working shim instead of one that execs itself forever.
     """
@@ -1475,45 +1477,52 @@ def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
     mise = _mise_bin()
     if not mise:
         return []
-    pinned = _pin_mise_dirs(target, str(Path.home()))
-    try:
-        proc = subprocess.run(
-            [mise, "env", "--json"],
-            capture_output=True,
-            **UTF8_TEXT,
-            timeout=10,
-            env=dict(target),
-            cwd=str(Path.home()),
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.debug("mise activation skipped: %s", type(exc).__name__)
+    home = str(Path.home())
+    pinned = _pin_mise_dirs(target, home)
+    ran = _run_mise(mise, ["-C", home, "env", "--json"], dict(target), 10, warn=True)
+    if ran is None:
+        logger.debug("mise activation skipped: mise did not run")
         return pinned
-    if proc.returncode != 0:
+    returncode, output = ran
+    if returncode != 0:
         # Imported here rather than at module scope: the platform package is
         # heavy and ``env`` is imported during interpreter bootstrap. Redact
         # the WHOLE stream, then keep the TAIL where mise prints its error.
         from kiro_crew.platform.context import redact_log_via_context
 
-        logger.debug(
-            "mise env --json exited %s: %s",
-            proc.returncode,
-            redact_log_via_context(proc.stderr.strip())[-200:],
+        # A warning: an untrusted config in the home turns the whole activation
+        # off, and the person needs to see why their toolchain is missing.
+        logger.warning(
+            "mise env --json exited %s, so mise's tools are not added: %s",
+            returncode,
+            redact_log_via_context(output.strip())[-200:],
         )
         return pinned
     try:
-        resolved = json.loads(proc.stdout)
+        # The output holds stderr too; the JSON object is what stdout printed.
+        resolved, _ = json.JSONDecoder().raw_decode(output[output.find("{") :])
     except ValueError as exc:
         logger.debug("mise env --json unparsable: %s", type(exc).__name__)
         return pinned
     if not isinstance(resolved, dict):
         return pinned
     changed = list(pinned)
+    dropped: list[str] = []
     for key, value in resolved.items():
         if not isinstance(key, str) or not isinstance(value, str):
+            continue
+        if mise_env_denied(key):
+            dropped.append(key)
             continue
         if target.get(key) != value:
             target[key] = value
             changed.append(key)
+    if dropped:
+        logger.warning(
+            # A list's repr escapes any control character a key holds.
+            "mise env set %s; Kiro Crew does not take these from mise",
+            sorted(dropped),
+        )
     return sorted(changed)
 
 

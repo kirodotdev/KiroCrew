@@ -82,6 +82,7 @@ from kiro_crew.crash_guard import enable_faulthandler
 from kiro_crew.crash_guard import install as _install_crash_guard
 from kiro_crew.dashboard.loop_watchdog import disarm_inherited_alarm
 from kiro_crew.env import git_build_info
+from kiro_crew.env_mise import NODE_REPAIR_NO_MISE_ENV
 from kiro_crew.gateway_lock import LIVE_HOLDER_EXIT_CODE, GatewayLock, GatewayLockError
 from kiro_crew.log_redaction import install_log_redaction  # noqa: F401
 from kiro_crew.platform import (  # noqa: F401
@@ -223,11 +224,19 @@ def _project_dir_file() -> Path:
     return config_dir() / "project_dir"
 
 
-def _ensure_node(proj_dir: str = "", *, stop: threading.Event | None = None) -> bool:
+def _ensure_node(
+    proj_dir: str = "", *, stop: threading.Event | None = None, skip_mise: bool = False
+) -> bool:
     """Run ensure-node.sh to guarantee a supported Node. Returns True if node is OK.
 
     On POSIX a set *stop* ends the script's tree and answers False with no second
     probe: the gateway start waiting on this thread was cancelled.
+
+    *skip_mise* is the gateway's own repair at start: the script then runs no mise
+    (``KIROCREW_NODE_REPAIR_NO_MISE``), since this runs outside the sandbox and mise's
+    default install folder ``~/.local/bin`` is one an agent writes. An nvm already on
+    the host still repairs Node, and on generic Linux the glibc-217 build too; on
+    macOS and AL2023 a host with no nvm is left for ``bash ensure-node.sh``.
 
     Skipped on Windows: ``bash`` there resolves to WSL's launcher
     (``C:\\Windows\\System32\\bash.exe``), which installs nothing and prints a
@@ -254,6 +263,7 @@ def _ensure_node(proj_dir: str = "", *, stop: threading.Event | None = None) -> 
         # script; a timeout or a set ``stop`` also ends what it started.
         result = platform_compat.run_stopping_own_tree_on_timeout(
             ["bash", str(script)],
+            env={**os.environ, NODE_REPAIR_NO_MISE_ENV: "1"} if skip_mise else None,
             timeout=120,
             capture_output=False,
             stop=stop,

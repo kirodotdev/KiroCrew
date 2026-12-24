@@ -409,6 +409,10 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "~/.local/share/dbus-1",
             "~/.local/share/systemd",
             "~/.local/share/user-tmpfiles.d",
+            # mise's config and state folders: ``~/.config`` and ``~/.local/state``
+            # hold the user's other tools' config and state, which agents write.
+            "~/.config/mise",
+            "~/.local/state/mise",
             # Flatpak's exports folder also holds the ``.desktop`` files and icons that
             # ``flatpak install --user`` writes from an agent shell.
             "~/.local/share/flatpak/exports/share/dbus-1",
