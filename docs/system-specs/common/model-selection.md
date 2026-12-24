@@ -197,7 +197,10 @@ Crew reads that row once after `initialize` (`_kiro/configuration/getState`,
 `_kiro/configuration/state` of the connection view (the reader loop's
 `_follow_shared_model_picker`), only from an engine whose `agentCapabilities` carry
 the flag and the method (`serves_shared_picker`), and records it beside the catalog
-under the vault identity (`kas_model_catalog.record_hidden_models`). The bundle-route
+under the vault identity (`kas_model_catalog.record_hidden_models`). The read after
+`initialize` logs an INFO line with the number of hidden models when the view holds the
+row, and one when the read fails; a view without the row, the answer on every start of
+an account that hid nothing, is logged at DEBUG. The bundle-route
 picker marks each such model's row `hidden_by_account: true`
 (`models_kas_bundle._picker_row`); the chat picker leaves those models out on top of
 Crew's own hidden list (`filterInteractiveModels`), the Selectable Models editor
