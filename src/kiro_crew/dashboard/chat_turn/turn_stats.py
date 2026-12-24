@@ -1323,11 +1323,11 @@ def _check_context_of_a_cut_turn(turn: _ChatTurn) -> None:
     a message is already queued: the turn that runs it checks at its own end, and a
     recovery must not wait behind a summary. Never raises: the permit's release follows.
     """
-    if turn._context_checked or not turn._acquired or turn.slot.is_closing:
-        return
-    if turn.needs_session_reset or turn.needs_conversation_discard or turn.slot._queue:
-        return
     try:
+        if turn._context_checked or not turn._acquired or turn.slot.is_closing:
+            return
+        if turn.needs_session_reset or turn.needs_conversation_discard or turn.slot._queue:
+            return
         if _gateway_shutdown_requested(turn.state):
             return
         if turn.state.sessions.get_provider(turn.session_key) is not turn.client:

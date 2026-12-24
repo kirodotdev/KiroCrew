@@ -26,6 +26,7 @@ def _turn(
     slot = SimpleNamespace(_turn_channel_origin=channel_origin, _active_turn_session_key="chat-1-1")
     turn = SimpleNamespace(
         _acquired=acquired,
+        _context_checked=True,
         _code_channel_turn=code_channel_turn,
         _deferred_options_expiry=False,
         _mirror_active_task="",
