@@ -649,11 +649,21 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   (`socket_error`).
 - **Sender check.** In the server, per bot, deny by default:
   `bots.<bot>.allow_senders` lists the chat user ids the bot hears. `"*"` is every
-  person, never a bot: another app's or bot's post (`bot_id`, or subtype
-  `bot_message`) reaches a bot only when its own id is listed, so two bots on `"*"`
-  cannot answer each other without end. A listed Bot id's live message follows
-  the chat's Trust like a person's (Whose message, below): what that Bot says
-  can come from someone else's input. An `allow_senders` list over 500 ids
+  sender: a person, and another app's or bot's post (`bot_id`, or subtype
+  `bot_message`) too. The server still drops the app's own posts, under its user
+  id or its bot id (`auth.test`). So that two bots on `"*"` cannot answer each
+  other without end, the gateway (`deliver` in `channel_host/boot.py`) counts, per
+  bot and thread, the turns in a row started by bots whose id the list does not
+  name; the top level of a conversation counts as one thread. At
+  `slack.trusted_bot_turn_limit` (5 by default, the built-in Slack's own loop
+  guard) the next such post is taken off the queue and starts no turn, until a
+  person's plain message there starts the count again (a reaction or a button
+  press does not). The count is kept in memory, a
+  held message is counted only once its turn starts, and a bot listed by id is
+  not counted, nor is an event that does not say who posted it (another chat
+  app's server that marks no bot). A bot's live message, listed by id or heard through `"*"` in a
+  listed conversation, follows the chat's Trust like a person's (Whose message,
+  below): what that Bot says can come from someone else's input. An `allow_senders` list over 500 ids
   skips that bot with a warning; it is never cut short.
 - **Conversation check.** In the gateway, per bot: `bots.<bot>.allow_conversations`
   lists the conversation ids the bot takes events from, and an empty or missing
@@ -681,19 +691,20 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   anyone on the Bot's allowed senders list can run tools with no approval, as
   the owner can from the dashboard. An id written in the list is followed
   whoever posts under it, a person or another Bot. A `*` in the list is every
-  person in the conversations the Bot's `allow_conversations` lists: the channel
+  sender, a person or another bot (Slackbot's own post included), in the
+  conversations the Bot's `allow_conversations` lists: the channel
   list is the permission, so the Bots page saves `*` only beside at least one
-  channel, and `*` gives no grant to a bot (Slackbot's own post included), to a
+  channel, and `*` gives no grant in a
   one-to-one direct message, to a Bot whose conversation list is empty, or on an
   entry whose `channel_type` has no direct-message rule (one that names none
   falls back to its server name), where a direct message cannot be told apart. The owner's own label stays a person's
-  own post's (maintainer decision of 2026-12-21). In Normal mode a tool still asks, unless an
+  own post's (maintainer decisions of 2026-12-21 and, for bots under `*`, 2026-12-23). In Normal mode a tool still asks, unless an
   always-allow pattern the owner saved covers it. This departs from draft RFC
   #53085 (its open question 1) by the owner's decision. A Slack message's turn follows the chat's Trust, YOLO and
   always-allow rules when all of this holds: the entry names a Bot (`"bot"`; an
   entry bound to a `"session"` key by hand gives no grant, as the decision covers
   a Bot's own chat), the sender's id is written in the
-  Bot's `allow_senders`, or the list holds `*` and a person posted it in a
+  Bot's `allow_senders`, or the list holds `*` and it was posted in a
   conversation the Bot's `allow_conversations` lists (not a one-to-one direct
   message), it is a plain message, and the running Slack server read it from Slack
   itself: off its socket, or from Slack's history when it reads what was said
@@ -722,10 +733,9 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   In code, `deliver.listed_message` says so: the event is a plain message
   (`kind` is `message`), its `data.live` is `"true"`, its `vouched` call answers
   yes, and its `user_id` is one the bot's list admits (`boot.proven_listed`):
-  named in `allow_senders`, or, under `*`, a person's post
-  (`deliver.person_message`: `sender_is_bot` is `false`) in a conversation
+  named in `allow_senders`, or, under `*`, any sender's post in a conversation
   `BotSpec.lists_channel` answers yes for. `deliver.owner_message` also needs
-  `person_message`, so an app's post under the owner's id is headed `allowed
+  `person_message` (`sender_is_bot` is `false`), so an app's post under the owner's id is headed `allowed
   sender`, and the people record is read for a person's own post only. The shim
   (`EventsShim._take`) writes `live`, `workspace` and `vouched` itself, over
   whatever the event holds, from what the server answers beside the events, and
@@ -1419,9 +1429,10 @@ Slack access); a link is saved as the id in it. It also takes `*`, saved only
 beside at least one channel that is no one-to-one direct message (checked on the
 list a save sends or keeps; refused `everyone_needs_channel`), and listed in no
 `senders` row. A hint under the field names the outcome: on Trust a listed Slack
-bot runs tools without asking, like a listed person, and `*` lets everyone in
-the listed channels and group direct messages do the same, never a bot or a
-one-to-one direct message.
+bot runs tools without asking, like a listed person, and `*` lets every person
+and bot in the listed channels and group direct messages do the same, never in a
+one-to-one direct message. A third hint names the one difference in treatment:
+under `*`, a bot not listed by id gets only a few turns in a row in one thread.
 shortcut: the Bot app's own workspace is not known to the dashboard, so a sender
 of a Bot app in another workspace reads `applied` though its turn gets `guest`;
 the dialog says roles need the built-in Slack's workspace. A save the config floor
@@ -1524,7 +1535,8 @@ loop, boot wiring, delivery lookups), `test/test_channel_host_trust_delivery.py`
 message delivered under Trust or YOLO, its tool call at the approval card),
 `test/test_channel_host_owner_turn.py` (whose turn a message starts: a listed
 sender's live message under Trust and YOLO, one not proven live, a sender heard
-only through `*`, the look-alikes, the owner's label),
+only through `*`, a person or another bot, the bot turn limit, the look-alikes,
+the owner's label),
 `test/test_bot_channels.py` (the Bots page
 catalog, the grant and the routes),
 `test/test_channel_host_shared_connection.py` (two Bots on one Slack app: each
