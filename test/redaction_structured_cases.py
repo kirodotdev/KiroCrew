@@ -939,7 +939,7 @@ WRAPPED_BINARY = wrapped(
 
 
 def _wrapped_secret_cases(T: str) -> list[tuple[str, str, str, list[str]]]:
-    """An encoded credential wrapped over lines (#57771): one hit over the whole block."""
+    """An encoded credential wrapped over lines: one hit over the whole block."""
     b64 = base64.b64encode(WRAPPED_PLAIN.encode()).decode()
     hexed = WRAPPED_PLAIN.encode().hex()
     # 116 bytes: two 76-character lines and a last line of three characters and ``=``.
@@ -958,6 +958,8 @@ def _wrapped_secret_cases(T: str) -> list[tuple[str, str, str, list[str]]]:
             # What is printed around the block is no part of it.
             ("b64_over_exit_status", "$ cmd", wrapped(exact, 76), "0\n$ next"),
             ("b64_over_a_short_word", "$ cmd", wrapped(exact, 76), "done\n$ next"),
+            ("b64_over_ok", "$ cmd", wrapped(exact, 76), "OK\n$ next"),
+            ("b64_under_equal_divider", "-" * 76, wrapped(b64, 76), "$ next"),
             ("b64_over_a_word", "$ cmd", wrapped(exact, 76), "BuildFinishedSuccessfully\n"),
             ("b64_under_divider", "-" * 80, wrapped(b64, 76), "-" * 80),
             ("b64_under_path", "$ base64 /" + "d/" * 42 + "k", wrapped(b64, 76), "$ next"),
@@ -966,7 +968,7 @@ def _wrapped_secret_cases(T: str) -> list[tuple[str, str, str, list[str]]]:
 
 
 def _wrapped_benign_cases() -> list[tuple[str, str]]:
-    """Wrapped text that holds no credential stays as written (#57771)."""
+    """Wrapped text that holds no credential stays as written."""
     clean = "The staging database moved to the new host on Monday; see the runbook.\n" * 3
     return [
         ("encoded.wrapped_binary_with_a_text_line", WRAPPED_BINARY),

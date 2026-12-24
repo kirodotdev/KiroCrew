@@ -950,7 +950,7 @@ def test_a_completed_block_split_by_the_floor_keeps_its_retained_body_masked() -
 
 
 #: A labelled fake password ahead of more than 4 KiB of text, so its base64 block is
-#: past ``encoded.TEXT_HOLD_MAX`` before it ends (#57771).
+#: past ``encoded.TEXT_HOLD_MAX`` before it ends.
 _LONG_WRAPPED = "db_password=" + synth(40, B64, 71) + "\n" + "plain log text line\n" * 250
 
 

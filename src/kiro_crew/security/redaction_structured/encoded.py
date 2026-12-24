@@ -324,8 +324,14 @@ def _own_last_line(lines: list[str], decode: Callable[[str], str | None], pad: b
     that read on as text after the line above. A word under the block (``done``, an exit
     status) is not: it decodes to bytes that are no text. Unsure reads as the block's own."""
     last = lines[-1]
-    if len(last) % 4 == 1 if pad else len(last) % 2:
+    spare = len(last) % 4 if pad else len(last) % 2
+    if spare == 1:
         return False
+    if spare:
+        # A tool writes the unused bits of a last partial quantum as zero; ``OK`` has some set.
+        at = _ALPHABET.index(last[-1])
+        if (at - 2 * (at > 63)) & (15 if spare == 2 else 3):
+            return False
     above, both = decode(lines[-2]), decode(lines[-2] + last)
     if above is None or both is None:
         return True
@@ -394,6 +400,10 @@ def _read_blocks(
 
     for starts, end, lines, is_open in blocks:
         width = len(lines[0])
+        if len(lines) > 1 and len(lines[1]) == width and not may_mask(lines[0]):
+            # A line as wide as the wrap right above a block (a divider) is no part of it.
+            if may_mask(lines[1]):
+                starts, lines = starts[1:], lines[1:]
         stop = end
         while pad and stop < n and stop - end < 2 and text[stop] == "=":
             stop += 1
