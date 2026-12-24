@@ -804,13 +804,16 @@ def test_a_sign_in_listener_keeps_a_stranger_off_ipv6_localhost(monkeypatch):
     monkeypatch.setattr(portal, "CALLBACK_PORTS", (0,))
     sock, _port = portal.bind_allowed_port()
     bound = sock.getsockname()[1]
+    hold = getattr(sock, "_hold", None)
     try:
         with pytest.raises(OSError):
             _v6_listener(bound).close()
     finally:
         sock.close()
-    # Closing the listener releases the hold with it.
-    _v6_listener(bound).close()
+    assert hold is not None
+    # Closing the listener closes the hold with it. Checked on the socket, not by
+    # rebinding the port, which another worker may take in between.
+    assert hold.fileno() == -1
 
 
 @needs_ipv6
@@ -828,7 +831,15 @@ def test_a_sign_in_skips_a_port_whose_ipv6_localhost_is_taken(monkeypatch):
             raise OSError(errno.EADDRINUSE, "address already in use")
         return None
 
+    listeners: list[socket.socket] = []
+
+    class Recorded(portal._HeldListener):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            listeners.append(self)
+
     monkeypatch.setattr(portal.ssm, "hold_loopback_port", hold)
+    monkeypatch.setattr(portal, "_HeldListener", Recorded)
     # Port 0: the OS picks each port at bind time, so no other listener can take it first.
     monkeypatch.setattr(portal, "CALLBACK_PORTS", (0, 0))
     sock, port = portal.bind_allowed_port()
@@ -837,13 +848,10 @@ def test_a_sign_in_skips_a_port_whose_ipv6_localhost_is_taken(monkeypatch):
         assert len(held) == 2
         assert sock.getsockname()[1] == held[1]
         assert not _port_is_closed(held[1])
-        # The skipped candidate's IPv4 socket was closed, so its port is free again.
-        if held[0] != held[1]:
-            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            try:
-                probe.bind(("127.0.0.1", held[0]))
-            finally:
-                probe.close()
+        # The skipped candidate's IPv4 socket was closed. Checked on the socket, not
+        # by rebinding its port, which another worker may take in between.
+        assert len(listeners) == 2 and listeners[1] is sock
+        assert listeners[0].fileno() == -1
     finally:
         sock.close()
 
