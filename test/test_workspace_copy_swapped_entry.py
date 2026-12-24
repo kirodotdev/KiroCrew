@@ -63,7 +63,7 @@ def _arrange(monkeypatch: pytest.MonkeyPatch, home: Path, case: str) -> str:
     if "linked" in case:
         real = home / ("nest/real" if name == "nest" else "real-source")
         real.parent.mkdir(exist_ok=True)
-        (home / "workspace-staging").rename(real)
+        (home / "workspace-staging").rename(real)  # rename-ok: POSIX only, no open handle
         os.symlink(real.relative_to(home), home / "workspace-staging")
     done: list[str] = []
 
@@ -137,7 +137,7 @@ class TestAnEntryThatChangedAfterItsScreenFailsTheCreate:
 def test_a_source_under_a_folder_that_cannot_be_listed_copies_as_before(home: Path, path) -> None:
     locked = home / "locked"
     locked.mkdir()
-    (home / "workspace-staging").rename(locked / "real")
+    (home / "workspace-staging").rename(locked / "real")  # rename-ok: POSIX only
     os.symlink("locked/real", home / "workspace-staging")
     os.chmod(locked, 0o311)  # may be entered, may not be listed
     try:
