@@ -716,6 +716,9 @@ def git_neutralizer_env(*, skip: frozenset[str] = frozenset()) -> dict[str, str]
             # hazard. Resolved here rather than at import so the lookup is not
             # cached across a long-lived gateway.
             resolved = platform_compat.trusted_system_bin(value)
+            if resolved is not None and platform_compat.IS_WINDOWS:
+                # Git for Windows runs a backslash path through `sh -c`, which strips them.
+                resolved = resolved.replace("\\", "/")
             value = resolved if resolved is not None else os.devnull
         env[f"GIT_CONFIG_VALUE_{index}"] = value
     return env

@@ -5,33 +5,59 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage, ToolActivity } from '../../types'
-import { computerToolIn, desktopAgentFeed, isToolErrorOutput, stepFromRow, stepLabel, stepRows, type DesktopAgentStep } from './desktopAgentSteps'
+import { computerToolNamed, desktopAgentFeed, isToolErrorOutput, stepFromRow, stepLabel, stepRows, type DesktopAgentStep } from './desktopAgentSteps'
 
 const tool = (title: string, meta: Record<string, unknown> = {}): ChatMessage =>
   ({ role: 'tool', content: `Tool: ${title}`, cls: 'msg msg-t', meta })
 const user = (content: string): ChatMessage => ({ role: 'user', content, cls: 'msg msg-u' })
 const assistant = (content: string, role = 'assistant'): ChatMessage => ({ role, content, cls: 'msg msg-a' })
 
-describe('computerToolIn', () => {
-  it('reads a bare or a qualified tool name', () => {
-    expect(computerToolIn('computer_click')).toBe('computer_click')
-    expect(computerToolIn('mcp__kirocrew__computer_press_key')).toBe('computer_press_key')
-    expect(computerToolIn('@kirocrew/computer_get_state')).toBe('computer_get_state')
-    expect(computerToolIn('server.computer_scroll')).toBe('computer_scroll')
-    expect(computerToolIn('Running computer_type_text')).toBe('computer_type_text')
+/** Every form a backend names a Computer Use call in, from the recorded frames under
+ *  `test/fixtures/acp_frames/` (Codex: `test_acp_runtime_dispatch_tools.py`; the pooled
+ *  gateway: `test/fixtures/tool_call_titles.json`), with this server and tool in place. */
+const NAMED: [string, string][] = [
+  ['Strands, or a stamped name', 'computer_get_state'],
+  ['kiro-cli', 'Running: @kirocrew-computer/computer_get_state'],
+  ['KAS', '@kirocrew-computer/computer_get_state'],
+  ['the pooled gateway', 'kirocrew-computer___computer_get_state'],
+  ['DeepSeek, Strands and Claude\'s stamp', 'mcp__kirocrew-computer__computer_get_state'],
+  ['pi', 'mcp__kirocrew_computer__computer_get_state'],
+  ['Codex', 'mcp.kirocrew-computer.computer_get_state'],
+  ['opencode, MiMo Code and Antigravity', 'kirocrew-computer_computer_get_state'],
+  ['Claude', 'kirocrew-computer: computer_get_state'],
+  ['goose', 'kirocrew-computer: computer get state'],
+]
+/** Titles that only mention a tool: a shell call's command, a test filter, a path, prose. */
+const MENTIONED = [
+  'grep -rn computer_click src',
+  'Running: grep computer_click src',
+  'Running: computer_click',
+  'pytest -k computer_click',
+  'test/computer_click',
+  'cat src/kiro_crew/computer_use/computer_click',
+  'Read notes on computer_click',
+  'Running computer_type_text',
+  'computer_click then computer_scroll',
+  'computer_click in Notes',
+  'kirocrew-computer: use computer_click',
+]
+
+describe('computerToolNamed', () => {
+  it.each(NAMED)('reads the name as %s writes it', (_backend, title) => {
+    expect(computerToolNamed(title)).toBe('computer_get_state')
+    expect(stepFromRow(tool(title), 0)?.tool).toBe('computer_get_state')
   })
 
-  it('refuses a name glued to another word, or one the gateway does not ship', () => {
-    expect(computerToolIn('mycomputer_click')).toBeNull()
-    expect(computerToolIn('computer_clicks')).toBeNull()
-    expect(computerToolIn('computer_')).toBeNull()
-    expect(computerToolIn('shell')).toBeNull()
-    expect(computerToolIn('')).toBeNull()
+  it.each(MENTIONED)('is no call for a title that mentions a tool: %s', title => {
+    expect(computerToolNamed(title)).toBeNull()
+    expect(stepFromRow(tool(title), 0)).toBeNull()
   })
 
-  it('takes the last tool name when a title holds two', () => {
-    expect(computerToolIn('computer_click then computer_scroll')).toBe('computer_scroll')
-    expect(computerToolIn('computer_click then xcomputer_scroll')).toBe('computer_click')
+  it('refuses another server\'s tool of the same name, and a name the gateway does not ship', () => {
+    for (const title of [
+      '@other/computer_click', 'mcp__other__computer_click', 'other: computer_click', 'other_computer_click', 'mycomputer_click',
+      'computer_clicks', 'computer_', '@kirocrew-computer/computer_clicks', 'kirocrew-computer', 'shell', '',
+    ]) expect(computerToolNamed(title), title).toBeNull()
   })
 })
 
@@ -100,7 +126,7 @@ describe('desktopAgentFeed', () => {
 
   it('marks a reply that is still streaming', () => {
     const feed = desktopAgentFeed([user('hi'), assistant('Work', 'streaming')])
-    expect(feed).toEqual({ steps: [], reply: 'Work', streaming: true, request: '\u0000hi' })
+    expect(feed).toEqual({ steps: [], reply: 'Work', replyLast: true, streaming: true, request: '\u0000hi' })
   })
 
   it('a reply carries the words the chat shows, with none of its choice or card markup', () => {
@@ -116,7 +142,7 @@ describe('desktopAgentFeed', () => {
   })
 
   it('is empty before anything was asked', () => {
-    expect(desktopAgentFeed([])).toEqual({ steps: [], reply: '', streaming: false, request: '' })
+    expect(desktopAgentFeed([])).toEqual({ steps: [], reply: '', replyLast: false, streaming: false, request: '' })
   })
 
   // A steer guides the running request; it starts none, so the request's steps

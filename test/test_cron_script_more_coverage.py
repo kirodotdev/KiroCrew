@@ -234,7 +234,8 @@ class TestKillRunningProcess:
     def test_unknown_job_returns_false(self):
         assert kill_running_process("nope") is False
 
-    def test_already_exited_process_returns_false(self):
+    def test_already_exited_process_returns_false(self, monkeypatch):
+        monkeypatch.setattr(cron_script.platform_compat, "IS_POSIX", True)
         proc = _FakeProc(returncode=0)
         cron_script._RUNNING_PROCS["j1"] = proc
         assert kill_running_process("j1") is False
@@ -1293,7 +1294,7 @@ class TestRunScriptSandboxed:
         assert "not json at all" in result["error"]
 
     def test_timeout_kills_the_group_and_reaps_before_reporting(self, script_run, monkeypatch):
-        script_run.proc = _FakeProc(comm_raises_timeout=1)
+        script_run.proc = _FakeProc(comm_raises_timeout=1, returncode=None)
         killed: list[object] = []
         monkeypatch.setattr(cron_script, "_kill_proc_group", killed.append)
 
@@ -1575,7 +1576,7 @@ class TestRunCommandSandboxed:
         assert len(result["output"]) < len(payload)
 
     def test_timeout_kills_the_group(self, command_run, monkeypatch):
-        command_run.proc = _FakeProc(comm_raises_timeout=1)
+        command_run.proc = _FakeProc(comm_raises_timeout=1, returncode=None)
         killed: list[object] = []
         monkeypatch.setattr(cron_script, "_kill_proc_group", killed.append)
 

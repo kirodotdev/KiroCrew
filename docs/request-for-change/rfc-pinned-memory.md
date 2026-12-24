@@ -17,7 +17,8 @@ superseded-by: []
 - Status: in-progress. Sections 1 to 9 describe what the stack builds. Two parts are
   on main: [#46364](https://github.com/kirodotdev/KiroCrew/pull/46364) (merged)
   builds the pins, the send after compaction and the tool, behind the
-  `memory.pinned_memory` preview, off by default;
+  `memory.pinned_memory` preview, off by default (on by default since the
+  2026-12-18 decision record);
   [#46450](https://github.com/kirodotdev/KiroCrew/pull/46450) (merged) draws each pin
   change as a line in the chat. Two are still open:
   [#47044](https://github.com/kirodotdev/KiroCrew/pull/47044) reminds the agent to
@@ -43,8 +44,8 @@ Pinned memory lets a chat name a few memories it must not lose. A pin names one
 existing memory of the chat's own store: a fact, a lesson or an episode. After every
 compaction the gateway reads each pinned memory as it is now and sends it whole,
 ahead of the ranked rules. The agent pins, on its own judgement or when the person
-asks; the person has no picker. It is a preview, off by default, with one switch in
-Settings -> Memory.
+asks; the person has no picker. It is on by default (decision record 2026-12-18), with
+one switch in Settings -> Memory that turns it off.
 
 This RFC also proposes one addition: a chat that starts worker chats can pin memories
 of its own store onto them. A bot puts its hard rules in every task brief, and a
@@ -109,7 +110,8 @@ Non-goals:
 ## 4. What a person sees
 
 - One switch, **Settings -> Memory**, with a Preview badge (`memory.pinned_memory`,
-  `off` or `enforce`, default `off`; `config/memory_sections.py`).
+  `off` or `enforce`, default `enforce` since the 2026-12-18 decision record;
+  `config/memory_sections.py`).
 - A short line in the chat for each pin and unpin: `Pinned: <first 80 characters>`
   (#46450; drawn by `PinnedMemoryRow`, used in `website/src/cards/ConversationCard.tsx`).
   It has nothing to press.
@@ -186,8 +188,12 @@ and the 80% reminder of #47044.
 
 - `memory.pinned_memory=off` stops every send and change and keeps each chat's list;
   the tool answers that it is off. `enforce` turns it on.
-- Off by default (decision record 2026-12-03). The switch carries the same Preview
-  badge as other preview settings.
+- On by default (decision record 2026-12-18, which supersedes the 2026-12-03 one that
+  shipped it off). A rule-loss bench on main (3 rules taught early, the same 3 saved as
+  plain lessons beside 500 or more short rules that share more words with the next
+  task, then a compaction) kept 1 of 3 as plain lessons and 3 of 3 pinned; the block
+  for 3 rules is 529 characters, sent only on the first turn after a compaction. The
+  switch carries the same Preview badge as other preview settings.
 - Turning it on later starts sending the pins a chat already has. A chat whose prompt
   was built before the switch went on gets the tool line once on its next turn.
 - Section 11 rides the same switch. No new setting.

@@ -661,10 +661,12 @@ def write_value(
     retirement_embedding: list[float] | None = None,
     retirement_embedding_resolved: bool = False,
     retirement_value_json: str | None = None,
+    proposals: list[tuple[int, bool]] | None = None,
 ) -> tuple[SemanticRejectCode, str] | None:
     """Write a semantic memory entry with full validation pipeline.
 
-    Returns None if written, (code, message) if rejected.
+    Returns None if written, (code, message) if rejected. A write kept as a review
+    proposal also appends ``(proposal id, the row is removed)`` to *proposals*.
 
     *facets* stamps the crew lineage's carve axes and is ignored on v1. It is
     applied only on a SUCCESSFUL write, so a rejected value leaves no axis
@@ -718,6 +720,7 @@ def write_value(
         retirement_embedding=retirement_embedding,
         retirement_embedding_resolved=retirement_embedding_resolved,
         retirement_value_json=retirement_value_json,
+        _proposals=proposals,
     )
     if conflict is not None:
         logger.info("Semantic write rejected for %r: %s", key, conflict)
@@ -908,7 +911,7 @@ def fact_identities(store: VectorMemoryStore) -> dict[str, dict]:
             for row in rows
         }
 
-    kept = _count_cache.cached_count(store, "fact_identities", read)
+    kept = _count_cache.cached_count(store, "fact_identities", read, single_flight=True)
     return {key: dict(identity) for key, identity in kept.items()}
 
 
@@ -1425,7 +1428,9 @@ def semantic_candidates_v2(
     rows = _index_rows.fact_rows(store, found)
     identities = store._fact_identities()
     selected = []
-    for scanned, raw in enumerate(store._eligible_rows(rows, "fact")):
+    for scanned, raw in enumerate(
+        store._eligible_rows(rows, "fact", whole_population=not found.answers)
+    ):
         stop_if_abandoned(scanned)
         row = dict(raw)
         blob = row.get("embedding")

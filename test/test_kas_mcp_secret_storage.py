@@ -18,6 +18,7 @@ import logging
 import sys
 
 import pytest
+from kas_stub_engine_helpers import run_stub_as_kas_engine
 
 from kiro_crew.acp import kas_secret_storage as kss
 from kiro_crew.acp import runtime_spawn_launch
@@ -205,21 +206,35 @@ async def test_the_kiro_cli_3_12_kiro_path_sign_in_is_served(tmp_path):
     assert await answer(second, kss.METHOD_SECRET_GET, {"key": owned}) == {"value": _TOKEN_VALUE}
 
 
+def _registration(client_id: str, **fields: object) -> str:
+    """A ``client`` value shaped like the engine's."""
+    return json.dumps({"client_id": client_id, "client_name": "Kiro", **fields})
+
+
 @pytest.mark.asyncio
-async def test_a_client_registration_moves_to_the_path_client_key(tmp_path):
+@pytest.mark.parametrize(
+    "fields",
+    [{}, {"created_at": 2}, {"client_secret": "new"}],
+    ids=["as-read", "stored-later", "changed"],
+)
+async def test_a_client_registration_moves_to_the_path_client_key(tmp_path, fields):
+    old, changed = _registration("C1"), "client_secret" in fields
+    moved = _registration("C1", **fields)
     first = _server(tmp_path)
-    await first.answer(kss.METHOD_SECRET_STORE, {"key": _CLIENT_KEY, "value": "legacy"})
+    await first.answer(kss.METHOD_SECRET_STORE, {"key": _CLIENT_KEY, "value": old})
     await first.answer(kss.METHOD_SECRET_STORE, {"key": _TOKENS_KEY, "value": _TOKEN_VALUE})
 
     engine = _server(tmp_path)
     assert await engine.answer(kss.METHOD_SECRET_GET, {"key": _PATH_CLIENT_KEY}) == {}
-    assert await engine.answer(kss.METHOD_SECRET_GET, {"key": _CLIENT_KEY}) == {"value": "legacy"}
-    await engine.answer(kss.METHOD_SECRET_STORE, {"key": _PATH_CLIENT_KEY, "value": "reg"})
+    assert await engine.answer(kss.METHOD_SECRET_GET, {"key": _CLIENT_KEY}) == {"value": old}
+    await engine.answer(kss.METHOD_SECRET_STORE, {"key": _PATH_CLIENT_KEY, "value": moved})
     await engine.answer(kss.METHOD_SECRET_DELETE, {"key": _CLIENT_KEY})
 
+    # A changed registration is another one, so the tokens keep the one they have.
     later = _server(tmp_path)
-    assert await later.answer(kss.METHOD_SECRET_GET, {"key": _CLIENT_KEY}) == {}
-    assert await later.answer(kss.METHOD_SECRET_GET, {"key": _PATH_CLIENT_KEY}) == {"value": "reg"}
+    kept = {"value": old} if changed else {}
+    assert await later.answer(kss.METHOD_SECRET_GET, {"key": _CLIENT_KEY}) == kept
+    assert await later.answer(kss.METHOD_SECRET_GET, {"key": _PATH_CLIENT_KEY}) == {"value": moved}
     assert await later.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY}) == {
         "value": _TOKEN_VALUE
     }
@@ -506,6 +521,398 @@ async def test_an_overlapping_get_cannot_record_an_older_revision_than_a_store(t
     assert await _server(tmp_path).answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY}) == {}
 
 
+class _Writes(kss.McpGrantStore):
+    """The grant store, recording the names each vault write stores."""
+
+    def __init__(self, data_home) -> None:
+        super().__init__(data_home)
+        self.written: list[set[str]] = []
+
+    async def store(self, key: str, value: str) -> str:
+        self.written.append({key})
+        return await super().store(key, value)
+
+    async def store_together(self, values, again=None):
+        self.written.append(set(values))
+        return await super().store_together(values, again)
+
+
+@pytest.mark.asyncio
+async def test_a_kept_apart_sign_in_reaches_the_vault_only_with_its_tokens(tmp_path):
+    """A fresh sign-in beside a saved one leaves it in place until the new one completes."""
+    vault = kss.McpGrantStore(tmp_path)
+    await vault.store(_TOKENS_KEY, _sign_in("R1"))
+    await vault.store(_CLIENT_KEY, "reg-1")
+    saved = {key: vault.get(key) for key in (_TOKENS_KEY, _CLIENT_KEY)}
+    writes = _Writes(tmp_path)
+    server = kss.SecretStorageServer(writes)
+    server.keep_apart((_TOKENS_KEY, _PATH_TOKENS_KEY, _CLIENT_KEY, _PATH_CLIENT_KEY))
+
+    # The engine reads no saved sign-in, and its reset clears none of the vault's.
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY}) == {}
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": _CLIENT_KEY}) == {}
+    for key in (_TOKENS_KEY, _PATH_TOKENS_KEY, _CLIENT_KEY, _PATH_CLIENT_KEY):
+        assert await server.answer(kss.METHOD_SECRET_DELETE, {"key": key}) == {}
+    assert (
+        await server.answer(kss.METHOD_SECRET_STORE, {"key": _CLIENT_KEY, "value": "reg-2"}) == {}
+    )
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": _CLIENT_KEY}) == {"value": "reg-2"}
+    assert {key: vault.get(key) for key in saved} == saved
+    assert writes.written == []
+
+    # The tokens store is the completed sign-in: it and the held registration go
+    # in one vault write.
+    assert await _store_sign_in(server, _sign_in("R2")) == {}
+    assert writes.written == [{_CLIENT_KEY, _TOKENS_KEY}]
+    assert (vault.get(_TOKENS_KEY) or ("",))[0] == _sign_in("R2")
+    assert (vault.get(_CLIENT_KEY) or ("",))[0] == "reg-2"
+    assert vault.get(_PATH_TOKENS_KEY) is None and vault.get(_PATH_CLIENT_KEY) is None
+
+    # From then on the names are served from the vault, as for any process.
+    await vault.store(_CLIENT_KEY, "reg-3")
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": _CLIENT_KEY}) == {"value": "reg-3"}
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY}) == {
+        "value": _sign_in("R2")
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_process_writing_over_seen_only_never_replaces_another_writers_entry(tmp_path):
+    """The engine kept for its refresh beside a second sign-in writes only over what it read."""
+    vault = kss.McpGrantStore(tmp_path)
+    await vault.store(_TOKENS_KEY, _sign_in("R1"))
+    await vault.store(_CLIENT_KEY, "reg-1")
+    server = _server(tmp_path)
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY}) == {
+        "value": _sign_in("R1")
+    }
+    server.write_over_seen_only()
+
+    # Its refresh of the entry it read lands.
+    assert await _store_sign_in(server, _sign_in("R2")) == {}
+    assert (vault.get(_TOKENS_KEY) or ("",))[0] == _sign_in("R2")
+
+    # Once another writer replaced it, its store is answered but not written.
+    await vault.store(_TOKENS_KEY, _sign_in("R3"))
+    assert await _store_sign_in(server, _sign_in("R4")) == {}
+    assert (vault.get(_TOKENS_KEY) or ("",))[0] == _sign_in("R3")
+
+    # A key it never read is not cleared.
+    assert await server.answer(kss.METHOD_SECRET_DELETE, {"key": _CLIENT_KEY}) == {}
+    assert (vault.get(_CLIENT_KEY) or ("",))[0] == "reg-1"
+
+
+class _HeldWrite(kss.McpGrantStore):
+    """The grant store, holding its writes until released; records each read."""
+
+    def __init__(self, data_home) -> None:
+        super().__init__(data_home)
+        self.writing = asyncio.Event()
+        self.release = asyncio.Event()
+        self.written = False
+        #: For each vault read, whether the held write had landed by then.
+        self.reads_after_write: list[bool] = []
+
+    def get(self, key: str) -> tuple[str, str] | None:
+        self.reads_after_write.append(self.written)
+        return super().get(key)
+
+    def saved_client(self, names):
+        self.reads_after_write.append(self.written)
+        return super().saved_client(names)
+
+    async def store_together(self, values, again=None):
+        self.writing.set()
+        await self.release.wait()
+        revisions = await super().store_together(values, again)
+        self.written = True
+        return revisions
+
+
+@pytest.mark.asyncio
+async def test_a_held_registration_read_during_the_sign_in_write_is_the_new_one(tmp_path):
+    await kss.McpGrantStore(tmp_path).store(_CLIENT_KEY, "reg-1")
+    writes = _HeldWrite(tmp_path)
+    server = kss.SecretStorageServer(writes)
+    server.keep_apart((_TOKENS_KEY, _CLIENT_KEY))
+    await server.answer(kss.METHOD_SECRET_STORE, {"key": _CLIENT_KEY, "value": "reg-2"})
+
+    signed_in = asyncio.create_task(_store_sign_in(server, _sign_in("R2")))
+    await async_wait_until(writes.writing.is_set)
+    # While the write runs, a read never reaches the vault's old registration.
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": _CLIENT_KEY}) == {"value": "reg-2"}
+    # A registration stored meanwhile goes in the next write.
+    await server.answer(kss.METHOD_SECRET_STORE, {"key": _CLIENT_KEY, "value": "reg-3"})
+    assert writes.reads_after_write == []
+    writes.release.set()
+
+    await async_wait_until(signed_in.done)
+    assert signed_in.result() == {}
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": _CLIENT_KEY}) == {"value": "reg-3"}
+    assert writes.reads_after_write == [True]
+    assert (writes.get(_TOKENS_KEY) or ("",))[0] == _sign_in("R2")
+
+
+class _FailingWrite(kss.McpGrantStore):
+    """The grant store, whose one write fails."""
+
+    async def store_together(self, values, again=None):
+        raise OSError("disk full")
+
+
+@pytest.mark.asyncio
+async def test_a_kept_apart_sign_in_whose_write_fails_stays_apart(tmp_path):
+    vault = kss.McpGrantStore(tmp_path)
+    await vault.store(_TOKENS_KEY, _sign_in("R1"))
+    await vault.store(_CLIENT_KEY, "reg-1")
+    server = kss.SecretStorageServer(_FailingWrite(tmp_path))
+    server.keep_apart((_TOKENS_KEY, _CLIENT_KEY))
+    await server.answer(kss.METHOD_SECRET_STORE, {"key": _CLIENT_KEY, "value": "reg-2"})
+
+    with pytest.raises(kss.SecretStorageRefused):
+        await _store_sign_in(server, _sign_in("R2"))
+
+    # Nothing reached the vault, and the process still reads its own sign-in, never
+    # the new tokens beside the vault's old registration.
+    assert (vault.get(_TOKENS_KEY) or ("",))[0] == _sign_in("R1")
+    assert (vault.get(_CLIENT_KEY) or ("",))[0] == "reg-1"
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": _CLIENT_KEY}) == {"value": "reg-2"}
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY}) == {
+        "value": _sign_in("R2")
+    }
+
+
+@pytest.mark.asyncio
+async def test_two_servers_kept_apart_on_one_engine_complete_independently(tmp_path):
+    """A chat engine serves many servers: one sign-in writes and releases only its own."""
+    other_tokens, other_client = f"kiro.mcp.{'ef' * 32}.tokens", f"kiro.mcp.{'ef' * 32}.client"
+    vault = kss.McpGrantStore(tmp_path)
+    for key, value in ((_TOKENS_KEY, _sign_in("R1")), (other_tokens, _sign_in("O1"))):
+        await vault.store(key, value)
+    writes = _Writes(tmp_path)
+    server = kss.SecretStorageServer(writes)
+    server.keep_apart((_TOKENS_KEY, _CLIENT_KEY))
+    server.keep_apart((other_tokens, other_client))
+    for key in (_TOKENS_KEY, _CLIENT_KEY, other_tokens, other_client):
+        await server.answer(kss.METHOD_SECRET_DELETE, {"key": key})
+    await server.answer(kss.METHOD_SECRET_STORE, {"key": _CLIENT_KEY, "value": "reg-2"})
+    await server.answer(kss.METHOD_SECRET_STORE, {"key": other_client, "value": "other-reg-2"})
+
+    assert await _store_sign_in(server, _sign_in("R2")) == {}
+
+    assert writes.written == [{_CLIENT_KEY, _TOKENS_KEY}]
+    assert (vault.get(_TOKENS_KEY) or ("",))[0] == _sign_in("R2")
+    # The other server's half-done sign-in stays in memory, its saved one untouched.
+    assert (vault.get(other_tokens) or ("",))[0] == _sign_in("O1")
+    assert vault.get(other_client) is None
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": other_tokens}) == {}
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": other_client}) == {
+        "value": "other-reg-2"
+    }
+
+
+async def _get(server: kss.SecretStorageServer, key: str) -> dict:
+    return await server.answer(kss.METHOD_SECRET_GET, {"key": key})
+
+
+async def _held_sign_in(tmp_path) -> tuple[kss.McpGrantStore, kss.SecretStorageServer, int]:
+    """A saved sign-in, and an engine whose reset cleared it under a hold and re-registered."""
+    vault = kss.McpGrantStore(tmp_path)
+    await vault.store(_TOKENS_KEY, _sign_in("R1"))
+    await vault.store(_CLIENT_KEY, "reg-1")
+    server = kss.SecretStorageServer(vault)
+    token = server.keep_apart((_TOKENS_KEY, _CLIENT_KEY))
+    for key in (_TOKENS_KEY, _CLIENT_KEY):
+        await server.answer(kss.METHOD_SECRET_DELETE, {"key": key})
+    await server.answer(kss.METHOD_SECRET_STORE, {"key": _CLIENT_KEY, "value": "reg-2"})
+    return vault, server, token
+
+
+@pytest.mark.asyncio
+async def test_a_released_hold_drops_what_it_staged_and_reads_the_vault_again(tmp_path):
+    """A sign-in that ended unfinished leaves this engine reading the saved one."""
+    vault, server, token = await _held_sign_in(tmp_path)
+    assert await _get(server, _CLIENT_KEY) == {"value": "reg-2"}
+
+    server.release_apart(token)
+    # Read from the vault, whoever wrote it since.
+    await vault.store(_CLIENT_KEY, "reg-3")
+    assert await _get(server, _CLIENT_KEY) == {"value": "reg-3"}
+    assert await _get(server, _TOKENS_KEY) == {"value": _sign_in("R1")}
+
+
+@pytest.mark.asyncio
+async def test_an_older_hold_cannot_release_a_newer_one(tmp_path):
+    _, server, older = await _held_sign_in(tmp_path)
+    newer = server.keep_apart((_TOKENS_KEY, _CLIENT_KEY))
+
+    server.release_apart(older)
+    assert await _get(server, _TOKENS_KEY) == {}
+    assert await _get(server, _CLIENT_KEY) == {"value": "reg-2"}
+    server.release_apart(newer)
+    assert await _get(server, _CLIENT_KEY) == {"value": "reg-1"}
+
+
+@pytest.mark.asyncio
+async def test_a_release_after_the_sign_in_was_saved_changes_nothing(tmp_path):
+    """The hold ended with its write: a release at the attempt's ceiling has nothing left."""
+    vault, server, token = await _held_sign_in(tmp_path)
+    assert await _store_sign_in(server, _sign_in("R2")) == {}
+    # The next sign-in on this engine keeps the names apart again.
+    server.keep_apart((_TOKENS_KEY, _CLIENT_KEY))
+    await server.answer(kss.METHOD_SECRET_DELETE, {"key": _TOKENS_KEY})
+
+    server.release_apart(token)
+    assert await _get(server, _TOKENS_KEY) == {}
+    assert (vault.get(_TOKENS_KEY) or ("",))[0] == _sign_in("R2")
+    assert (vault.get(_CLIENT_KEY) or ("",))[0] == "reg-2"
+
+
+async def _taken_over_after_its_sign_in(
+    data_home, order: str
+) -> tuple[kss.SecretStorageServer, int]:
+    """An earlier attempt's sign-in saved around a newer hold, then the newer attempt's reset.
+
+    Set up like :func:`_held_sign_in`. In *order* ``takeover-during-the-write`` the
+    newer :meth:`keep_apart` runs while the earlier tokens store is being written;
+    in ``takeover-before-the-store`` it runs before that store arrives. Either way
+    the newer reset's deletes come after the store: in the first its tokens delete
+    waits on that key's lock, in the second the engine queues that reset.
+    Returns the server and the newer hold's token.
+    """
+    names = (_TOKENS_KEY, _CLIENT_KEY)
+    vault = kss.McpGrantStore(data_home)
+    await vault.store(_TOKENS_KEY, _sign_in("R1"))
+    await vault.store(_CLIENT_KEY, "reg-1")
+    writes = _HeldWrite(data_home)
+    server = kss.SecretStorageServer(writes)
+    server.keep_apart(names)
+    for key in names:
+        await server.answer(kss.METHOD_SECRET_DELETE, {"key": key})
+    await server.answer(kss.METHOD_SECRET_STORE, {"key": _CLIENT_KEY, "value": "reg-2"})
+
+    if order == "takeover-during-the-write":
+        signed_in = asyncio.create_task(_store_sign_in(server, _sign_in("R2")))
+        await async_wait_until(writes.writing.is_set)
+        newer = server.keep_apart(names)
+        writes.release.set()
+        await async_wait_until(signed_in.done)
+        assert signed_in.result() == {}
+    else:
+        newer = server.keep_apart(names)
+        writes.release.set()
+        assert await _store_sign_in(server, _sign_in("R2")) == {}
+    for key in names:
+        await server.answer(kss.METHOD_SECRET_DELETE, {"key": key})
+    return server, newer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["takeover-during-the-write", "takeover-before-the-store"])
+async def test_an_earlier_sign_in_landing_after_a_takeover_leaves_the_newer_hold_on(
+    tmp_path, order
+):
+    """The earlier sign-in is saved, and the newer attempt's reset clears only memory."""
+    server, newer = await _taken_over_after_its_sign_in(tmp_path / "abandoned", order)
+    vault = kss.McpGrantStore(tmp_path / "abandoned")
+    assert (vault.get(_TOKENS_KEY) or ("",))[0] == _sign_in("R2")
+    assert (vault.get(_CLIENT_KEY) or ("",))[0] == "reg-2"
+    assert await _get(server, _TOKENS_KEY) == {}
+    # The newer attempt is abandoned: its release reads the earlier sign-in.
+    server.release_apart(newer)
+    assert await _get(server, _TOKENS_KEY) == {"value": _sign_in("R2")}
+
+    # The newer attempt completes instead: its own sign-in ends its hold.
+    server, _ = await _taken_over_after_its_sign_in(tmp_path / "completed", order)
+    assert await _store_sign_in(server, _sign_in("R3")) == {}
+    assert not server.holds_apart((_TOKENS_KEY, _CLIENT_KEY))
+    vault = kss.McpGrantStore(tmp_path / "completed")
+    assert (vault.get(_TOKENS_KEY) or ("",))[0] == _sign_in("R3")
+
+
+@pytest.mark.asyncio
+async def test_a_takeover_released_during_the_earlier_write_leaves_the_server_to_that_write(
+    tmp_path,
+):
+    """The newer attempt ended first, so the earlier write ends what is left of the hold."""
+    names = (_TOKENS_KEY, _CLIENT_KEY)
+    await kss.McpGrantStore(tmp_path).store(_CLIENT_KEY, "reg-1")
+    writes = _HeldWrite(tmp_path)
+    server = kss.SecretStorageServer(writes)
+    server.keep_apart(names)
+    await server.answer(kss.METHOD_SECRET_STORE, {"key": _CLIENT_KEY, "value": "reg-2"})
+    signed_in = asyncio.create_task(_store_sign_in(server, _sign_in("R2")))
+    await async_wait_until(writes.writing.is_set)
+    newer = server.keep_apart(names)
+
+    server.release_apart(newer)
+    assert server.holds_apart(names)
+    writes.release.set()
+    await async_wait_until(signed_in.done)
+
+    assert signed_in.result() == {}
+    assert not server.holds_apart(names)
+    assert await _get(server, _TOKENS_KEY) == {"value": _sign_in("R2")}
+    assert await _get(server, _CLIENT_KEY) == {"value": "reg-2"}
+
+
+@pytest.mark.asyncio
+async def test_a_release_during_the_sign_in_write_leaves_that_server_to_the_write(tmp_path):
+    await kss.McpGrantStore(tmp_path).store(_CLIENT_KEY, "reg-1")
+    writes = _HeldWrite(tmp_path)
+    server = kss.SecretStorageServer(writes)
+    token = server.keep_apart((_TOKENS_KEY, _CLIENT_KEY))
+    await server.answer(kss.METHOD_SECRET_STORE, {"key": _CLIENT_KEY, "value": "reg-2"})
+    signed_in = asyncio.create_task(_store_sign_in(server, _sign_in("R2")))
+    await async_wait_until(writes.writing.is_set)
+
+    server.release_apart(token)
+    # The new tokens are on their way: the vault's old registration is not read.
+    assert await _get(server, _CLIENT_KEY) == {"value": "reg-2"}
+    writes.release.set()
+
+    await async_wait_until(signed_in.done)
+    assert signed_in.result() == {}
+    assert (writes.get(_TOKENS_KEY) or ("",))[0] == _sign_in("R2")
+    assert (writes.get(_CLIENT_KEY) or ("",))[0] == "reg-2"
+
+
+@pytest.mark.asyncio
+async def test_a_release_after_the_sign_in_write_failed_keeps_that_sign_in(tmp_path):
+    """The engine signed in and could not save it: the release keeps its own sign-in."""
+    vault = kss.McpGrantStore(tmp_path)
+    await vault.store(_TOKENS_KEY, _sign_in("R1"))
+    await vault.store(_CLIENT_KEY, "reg-1")
+    server = kss.SecretStorageServer(_FailingWrite(tmp_path))
+    token = server.keep_apart((_TOKENS_KEY, _CLIENT_KEY))
+    assert server.holds_apart((_TOKENS_KEY,))
+    await server.answer(kss.METHOD_SECRET_STORE, {"key": _CLIENT_KEY, "value": "reg-2"})
+    with pytest.raises(kss.SecretStorageRefused):
+        await _store_sign_in(server, _sign_in("R2"))
+
+    server.release_apart(token)
+    assert await _get(server, _TOKENS_KEY) == {"value": _sign_in("R2")}
+    assert await _get(server, _CLIENT_KEY) == {"value": "reg-2"}
+    assert server.holds_apart((_TOKENS_KEY, _CLIENT_KEY))
+
+
+@pytest.mark.asyncio
+async def test_a_process_writing_over_seen_only_reads_no_entry_another_process_wrote(tmp_path):
+    """The kept engine reading the new sign-in could refresh or clear it."""
+    vault = kss.McpGrantStore(tmp_path)
+    await vault.store(_TOKENS_KEY, _sign_in("R1"))
+    server = _server(tmp_path)
+    await server.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY})
+    server.write_over_seen_only()
+    await vault.store(_TOKENS_KEY, _sign_in("R2"))
+
+    assert await server.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY}) == {}
+    # Its refused refresh then clears nothing, and its re-save lands nowhere.
+    assert await server.answer(kss.METHOD_SECRET_DELETE, {"key": _TOKENS_KEY}) == {}
+    assert await _store_sign_in(server, _sign_in("R3")) == {}
+    assert (vault.get(_TOKENS_KEY) or ("",))[0] == _sign_in("R2")
+
+
 @pytest.mark.parametrize("method", [[], {}, {"m": 1}, None, 7, ["_kiro/secret/get"]])
 def test_a_non_string_method_is_never_a_secret_method(method):
     assert kss.is_secret_method(method) is False
@@ -578,10 +985,10 @@ async def test_a_linked_grant_directory_is_refused(tmp_path):
 async def test_a_vault_failure_is_a_value_free_refusal(tmp_path, monkeypatch, caplog):
     store = kss.McpGrantStore(tmp_path)
 
-    async def boom(key, value):
+    def boom(name, value):
         raise ValueError(f"cannot write {tmp_path} {value}")
 
-    monkeypatch.setattr(store, "store", boom)
+    monkeypatch.setattr(store._vault, "_encrypt_entry", boom)
     caplog.set_level(logging.DEBUG)
     with pytest.raises(kss.SecretStorageRefused) as exc:
         await kss.SecretStorageServer(store).answer(
@@ -841,14 +1248,11 @@ _STUB_AGENT_SPEC = {
 def kas_secret_stub(tmp_path, monkeypatch):
     script = tmp_path / "kas_stub.py"
     script.write_text(_STUB_AGENT)
-    launcher = tmp_path / "kiro-cli-stub"
+    launcher = tmp_path / "kas-engine-stub"
     launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
     launcher.chmod(0o755)
 
-    async def fake_bin(*, environ=None, home=None) -> str:
-        return str(launcher)
-
-    monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin_for_spawn", fake_bin)
+    run_stub_as_kas_engine(monkeypatch, launcher, tmp_path / "kas-engine")
     monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
     capture = tmp_path / "capture.json"
     monkeypatch.setenv("KIROCREW_TEST_SECRET_CAPTURE", str(capture))

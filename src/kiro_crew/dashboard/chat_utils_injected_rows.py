@@ -192,6 +192,20 @@ _QUIET_END_REFUSED_CONTINUE_MSG = (
     "NOT call nothing_to_do again, do NOT restart the request, and do NOT "
     "re-run any tool or step that already completed."
 )
+#: The same continuation for a turn that had a tool call blocked, was told why
+#: in-band, and then ended without a reply. The two bodies above are false for it:
+#: they say everything above already happened, and a blocked call never ran. It
+#: covers a refused quiet end after the block too, so it names ``nothing_to_do``.
+_REFUSED_CALL_NO_REPLY_CONTINUE_MSG = (
+    f"{EMPTY_RESPONSE_RECOVERY_PREFIX}\n"
+    "This request still has no closing reply, and Kiro Crew blocked one or more "
+    "tool calls made for it. The block was NOT a user action. No part of a "
+    "blocked call ran: if it chained several shell commands, none of them ran. "
+    "The host notice sent with the block gives the reason and what to do next: follow "
+    "it and finish the request now, or say in text what is still blocked and the exact "
+    "step a person would run. Do NOT end with nothing_to_do, do NOT restart the "
+    "request, and do NOT re-run any tool or step that already completed."
+)
 #: Shares :data:`EMPTY_RESPONSE_RECOVERY_PREFIX` with
 #: :data:`_EMPTY_AUTO_CONTINUE_MSG` rather than minting a marker of its own. The
 #: marker is what ``RecoveryCard.tsx`` classifies a transcript row by, and both
@@ -230,6 +244,7 @@ _SYNTHETIC_RECOVERY_MSGS = (
     _EMPTY_AUTO_CONTINUE_MSG,
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
     _QUIET_END_REFUSED_CONTINUE_MSG,
+    _REFUSED_CALL_NO_REPLY_CONTINUE_MSG,
     _PROMISE_ONLY_CONTINUE_MSG,
     _COMPACTION_CONTINUE_MSG,
 )
@@ -329,6 +344,14 @@ SEED_DECLINED_NOTICE_KIND = "seed_declined"
 #: of the turn (``isAlwaysVisible`` in ``website/src/pages/chat/TurnBlock.tsx``):
 #: it is the only sign that such a server never connects in this session.
 MCP_SIGN_IN_UNSUPPORTED_NOTICE_KIND = "mcp_sign_in_unsupported"
+
+#: ``meta.kind`` of the session-start notice when one of its lines says a tool, or a
+#: setting a tool server needs, was refused or withheld from the agent
+#: (``AcpProvider.withheld_notice_names_refusal``), and of the notice that the session
+#: lacks Kiro Crew's own servers (``mcp_session._notice_unresolved_control_plane``).
+#: Kept out of the collapsed steps the same way; a session-start notice without such a
+#: line has no kind and folds.
+TOOLS_WITHHELD_NOTICE_KIND = "tools_withheld"
 
 
 #: Row-level kind for the terminal `error` row a prompt-time MODEL ENTITLEMENT
@@ -483,8 +506,8 @@ WORKFLOW_FOLLOWUP_KIND = "workflow_followup"
 HEARTBEAT_PROMPT_KIND = "heartbeat_prompt"
 
 #: A running sub-agent's health notice to its parent's chat
-#: (``subagent_manager/health_notice``): the run stalled or has run long, and the
-#: parent decides whether to wait, steer or stop it. The gateway's words, so it
+#: (``subagent_manager/health_notice``): the run stalled outside any tool call, and
+#: the parent decides whether to wait, steer or stop it. The gateway's words, so it
 #: drains as an ``inject`` row (``injectKind: subagent_health``), never the
 #: person's bubble. Not kept across a restart: the run it describes is gone.
 SUBAGENT_HEALTH_PROMPT_KIND = "subagent_health_prompt"

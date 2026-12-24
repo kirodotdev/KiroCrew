@@ -124,6 +124,7 @@ _LISTING_IMPORTS = (
     "config/sections.py",
     "constants.py",
     "context_management.py",
+    "cron_service/approval_modes.py",
     "cron_service/model.py",
     "dashboard_agentic.py",
     "dashboard_templates/page_look.py",

@@ -24,6 +24,9 @@ because the provider, not Claude Code's own sign-in, refused the credentials.
 Claude Code's own sign-in prompt ("Not logged in · Please run /login") is left
 as it was: there the formatter's sign-in wording is the remedy. Any other error,
 and a turn that ends without one, delivers the held chunk before it.
+
+:func:`hold_read_receipts` keeps such a text from marking a steer read. It serves the
+shared session (``session_handle_turn``) too, which delivers the text as a reply.
 """
 
 from __future__ import annotations
@@ -32,10 +35,19 @@ import re
 from contextlib import aclosing
 from typing import AsyncGenerator
 
-from kiro_crew.acp._dispatch import redact_text
+from kiro_crew.acp._dispatch import parse_claude_compaction_notice, redact_text
+from kiro_crew.acp.steering_wire import ClaudeSteerRuns
 from kiro_crew.acp.structured_error_data import CREDENTIALS_REFUSED_TEXT
 from kiro_crew.acp.transport_errors import AcpError
-from kiro_crew.acp.types import EVENT_TEXT_CHUNK, AcpEvent
+from kiro_crew.acp.types import (
+    EVENT_COMPLETE,
+    EVENT_STEER_CONSUMED,
+    EVENT_SUBAGENT_LIST,
+    EVENT_TEXT_CHUNK,
+    EVENT_THINKING_CHUNK,
+    EVENT_TOOL_CALL_FACTS,
+    AcpEvent,
+)
 
 #: Claude Code's sign-in prompt; claude-agent-acp's ``isLoginRequiredText`` reads the same.
 _LOGIN_PROMPT = re.compile(r"\brun /login\b", re.IGNORECASE)
@@ -77,6 +89,9 @@ async def hold_failure_text(
     async with aclosing(events) as inner:
         try:
             async for event in inner:
+                if event.kind == EVENT_TOOL_CALL_FACTS:
+                    yield event
+                    continue
                 if held is not None:
                     released, held = held, None
                     yield released
@@ -95,3 +110,89 @@ async def hold_failure_text(
             raise
     if held is not None:
         yield held
+
+
+def _says_nothing_of_the_reply(event: AcpEvent) -> bool:
+    """Whether *event* is another session's, a child's, a notice or a tool call's own
+    fields, which can come
+    between a failed request's text and its error."""
+    return (
+        event.runtime_global
+        or bool(event.sub_session_id)
+        or event.harness_notice is not None
+        or event.kind in (EVENT_SUBAGENT_LIST, EVENT_TOOL_CALL_FACTS)
+    )
+
+
+#: The events only Claude itself, or its turn's end, sends. A tool call, its updates and
+#: an approval can be a sub-agent's or a Workflow agent's, with nothing that says so.
+_CLAUDES_OWN = frozenset(
+    {EVENT_COMPLETE, EVENT_STEER_CONSUMED, EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK}
+)
+
+
+def _is_claudes_own(event: AcpEvent) -> bool:
+    """Whether *event* is one only Claude or its turn's end sends. The adapter's own
+    compaction notice comes as text too, with nothing but its words to tell it by."""
+    return event.kind in _CLAUDES_OWN and not (
+        event.kind == EVENT_TEXT_CHUNK and parse_claude_compaction_notice(event.text) is not None
+    )
+
+
+async def hold_read_receipts(
+    events: AsyncGenerator[AcpEvent, None], runs: ClaudeSteerRuns
+) -> AsyncGenerator[AcpEvent, None]:
+    """*events*, with no steer reported read on the text of a failed model request.
+
+    A read receipt whose proof is a text chunk carries that chunk's ``message_id``
+    (``ClaudeSteerRuns.proof_text_id``). It is held with the chunk until Claude's next
+    output or the turn's end, which releases both in order: the text was a reply. When the
+    turn fails right behind them instead, whatever the error, the chunk was that error's
+    text, or nothing shows it was not: the receipt is dropped, so the caller queues the
+    steer, and the chunk goes on without it.
+
+    Claude's output is an event :func:`_is_claudes_own` names, or a tool call *runs* counts as
+    Claude's own. Any other event lets the text out and leaves the receipt held.
+    """
+    held: list[AcpEvent] = []
+    text_out = False
+    seen = 0
+    async with aclosing(events) as inner:
+        try:
+            async for event in inner:
+                receipt = event.kind == EVENT_STEER_CONSUMED and bool(event.message_id)
+                if held and _says_nothing_of_the_reply(event):
+                    yield event
+                    continue
+                if held and not _is_claudes_own(event) and runs.own_output == seen:
+                    for earlier in held:
+                        if earlier.kind != EVENT_STEER_CONSUMED:
+                            yield earlier
+                            text_out = True
+                    held = [e for e in held if e.kind == EVENT_STEER_CONSUMED]
+                    yield event
+                    continue
+                if held and (
+                    event.message_id == held[0].message_id
+                    if receipt
+                    else event.kind == EVENT_TEXT_CHUNK
+                    and held[-1].kind == EVENT_STEER_CONSUMED
+                    and not text_out
+                ):
+                    held.append(event)
+                    continue
+                released, held, text_out = held, [], False
+                for earlier in released:
+                    yield earlier
+                if receipt:
+                    held.append(event)
+                    seen = runs.own_output
+                    continue
+                yield event
+        except Exception:
+            for earlier in held:
+                if earlier.kind != EVENT_STEER_CONSUMED:
+                    yield earlier
+            raise
+    for earlier in held:
+        yield earlier

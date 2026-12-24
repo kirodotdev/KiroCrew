@@ -118,6 +118,58 @@ _CANONICAL_DISPATCH_MERGE_GROUP_EXPR = (
     + _GROUP_THEN_HOSTED_TAIL
 )
 
+
+def _admitted(expression: str) -> str:
+    """The admission clause of a canonical route: everything before its label."""
+    return expression.removeprefix("${{ ").split(" && format(", 1)[0]
+
+
+_LINUX_ROUTE = "format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt)"
+_WINDOWS_LARGE_ROUTE = (
+    "format('codebuild-kirocrew-gha-windows-{0}-{1} instance-size:large', "
+    "github.run_id, github.run_attempt)"
+)
+_ADMITTED = _admitted(_CANONICAL_ROUTING_EXPR)
+_GROUP_OR_HOSTED = _GROUP_THEN_HOSTED_TAIL.removeprefix("|| ").removesuffix(" }}")
+# Each OS leg's destination off the fleet: its own platform's group label, hosted
+# in a fork, and `matrix.os` itself for the macOS leg.
+_OFF_FLEET_MATRIX = (
+    "matrix.os == 'ubuntu-latest' && "
+    "(github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' "
+    "|| 'ubuntu-latest') || matrix.os == 'windows-latest' && "
+    "(github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' "
+    "|| 'windows-latest') || matrix.os"
+)
+# The routes below share ci.yml's admission and put the fleet in front of the
+# destination the job had before, so a run the fleet does not admit lands where it
+# landed. Only that destination differs between them.
+_CANONICAL_OS_MATRIX_EXPR = (
+    f"${{{{ {_ADMITTED} && (matrix.os == 'ubuntu-latest' && {_LINUX_ROUTE} || "
+    f"matrix.os == 'windows-latest' && {_WINDOWS_LARGE_ROUTE}) || {_OFF_FLEET_MATRIX} }}}}"
+)
+_CANONICAL_HOSTED_TAIL_EXPR = f"${{{{ {_ADMITTED} && {_LINUX_ROUTE} || 'ubuntu-latest' }}}}"
+_CANONICAL_HOSTED_2204_EXPR = f"${{{{ {_ADMITTED} && {_LINUX_ROUTE} || 'ubuntu-22.04' }}}}"
+_CANONICAL_SLACK_RS_EXPR = (
+    f"${{{{ {_ADMITTED} && matrix.os == 'ubuntu-22.04' && {_LINUX_ROUTE} || matrix.os }}}}"
+)
+_CANONICAL_CLIENT_PY_EXPR = (
+    f"${{{{ {_admitted(_CANONICAL_MERGE_GROUP_ROUTING_EXPR)} && {_LINUX_ROUTE} || "
+    f"matrix.runner || ({_GROUP_OR_HOSTED}) }}}}"
+)
+# Jobs whose whole expression is not their workflow's default one.
+_INLINE_EXPRESSION_BY_JOB = {
+    ("denial-differential.yml", "denial-differential"): _CANONICAL_OS_MATRIX_EXPR,
+    ("security-scope-review.yml", "adjudicate"): _CANONICAL_OS_MATRIX_EXPR,
+    ("client-py.yml", "test"): _CANONICAL_CLIENT_PY_EXPR,
+    ("crew-sdk.yml", "typescript"): _CANONICAL_HOSTED_TAIL_EXPR,
+    ("crew-sdk.yml", "rust"): _CANONICAL_HOSTED_TAIL_EXPR,
+    ("crew-ui.yml", "typescript"): _CANONICAL_HOSTED_TAIL_EXPR,
+    ("codeql.yml", "docs-only"): _CANONICAL_HOSTED_TAIL_EXPR,
+    ("merged-readiness-audit.yml", "audit"): _CANONICAL_HOSTED_TAIL_EXPR,
+    ("channel-slack-rs.yml", "check"): _CANONICAL_SLACK_RS_EXPR,
+    ("channel-slack-rs.yml", "parity"): _CANONICAL_HOSTED_2204_EXPR,
+}
+
 # These lanes take no fleet route: untrusted-content model execution,
 # schedule/issue triggers, an isolation contract tied to hosted paths, or a
 # tag-triggered release job whose capacity must not depend on the tagger. The
@@ -126,9 +178,7 @@ _CANONICAL_DISPATCH_MERGE_GROUP_EXPR = (
 # fleet's actor admission leaves any tagger outside CODEBUILD_ACTOR_IDS on the
 # shared standard pool and the tagger rotates with the on-call.
 _PERMANENT_EXCEPTIONS = {
-    ("security-scope-review.yml", "diff"),
     ("security-scope-review.yml", "generate"),
-    ("security-scope-review.yml", "validate"),
     ("security-scope-review.yml", "publish"),
     ("issue-summary.yml", "summarize"),
     ("issue-triage.yml", "triage"),
@@ -275,16 +325,10 @@ _HOSTED_EXCEPTION_RUNNERS: dict[tuple[str, str], object] = {
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' "
         "|| 'ubuntu-latest' }}"
     ),
-    # The same-repo scope lane's four non-matrix jobs: a group label is not a fleet
-    # route. The label form, not `group:`, because the workflow fires on `pull_request`
-    # and a contributor's fork cannot reach an org group.
-    ("security-scope-review.yml", "diff"): (
-        "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
-    ),
+    # The same-repo scope lane's credentialed job and its commenting one: a group
+    # label is not a fleet route. The label form, not `group:`, because the workflow
+    # fires on `pull_request` and a contributor's fork cannot reach an org group.
     ("security-scope-review.yml", "generate"): (
-        "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
-    ),
-    ("security-scope-review.yml", "validate"): (
         "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}"
     ),
     ("security-scope-review.yml", "publish"): (
@@ -332,6 +376,23 @@ _EXPECTED_ROUTED_JOBS = {
     # own, so this route is the whole lane's destination.
     ("internal-content-scan.yml", "scan"),
     ("codeql.yml", "analyze"),
+    ("codeql.yml", "docs-only"),
+    # The OS-matrix lanes: the Linux and Windows legs, never the macOS one.
+    ("denial-differential.yml", "denial-differential"),
+    ("security-scope-review.yml", "adjudicate"),
+    # The scope lane's two other jobs that hold a read-only token.
+    ("security-scope-review.yml", "diff"),
+    ("security-scope-review.yml", "validate"),
+    ("adoption-pin-verify.yml", "verify"),
+    ("client-py.yml", "test"),
+    ("python-next.yml", "sweep"),
+    ("python-next.yml", "tests"),
+    ("crew-sdk.yml", "typescript"),
+    ("crew-sdk.yml", "rust"),
+    ("crew-ui.yml", "typescript"),
+    ("channel-slack-rs.yml", "check"),
+    ("channel-slack-rs.yml", "parity"),
+    ("merged-readiness-audit.yml", "audit"),
 }
 _PUSH_ONLY_WORKFLOWS = {
     "release.yml",
@@ -345,10 +406,10 @@ _BASE_ONLY_PR_WORKFLOWS = {"sensitive-change-review.yml"}
 _READINESS_WORKFLOWS = {"pr-readiness.yml"}
 _DISPATCH_MERGE_GROUP_WORKFLOWS = {"main-ratchet-audit.yml"}
 # The fleet-routed workflows that declare a `merge_group` trigger.
-_MERGE_GROUP_WORKFLOWS = {"ci.yml", "fast-gate.yml", "build.yml"}
+_MERGE_GROUP_WORKFLOWS = {"ci.yml", "fast-gate.yml", "build.yml", "client-py.yml"}
 # Inline routes at LARGE compute in a workflow whose other inline routes are not:
 # the workflow's own expression with the size suffix and nothing else changed.
-_INLINE_LARGE_JOBS = {("ci.yml", "backend-lint")}
+_INLINE_LARGE_JOBS = {("ci.yml", "backend-lint"), ("python-next.yml", "tests")}
 # Fleet-routed `workflow_call` callees that take the merge-group expression: a callee's
 # `github.event_name` is its caller's. Kept apart because the trigger-parity check reads
 # declared triggers, and a callee declares none.
@@ -359,7 +420,6 @@ _MERGE_GROUP_CALLEE_WORKFLOWS = {"internal-content-scan.yml"}
 _MERGE_GROUP_HOSTED_WORKFLOWS = {
     "merge-queue-readiness.yml",
     "internal-content-scan-gate.yml",
-    "client-py.yml",
 }
 
 
@@ -395,6 +455,24 @@ _CANONICAL_WINDOWS_CONSUMER_EXPR = "${{ " + _WINDOWS_CONSUMER + " }}"
 _CANONICAL_BOOT_MATRIX_EXPR = (
     f"${{{{ matrix.os == 'ubuntu-latest' && ({_LINUX_LARGE_CONSUMER}) || "
     f"matrix.os == 'windows-latest' && ({_WINDOWS_CONSUMER}) || matrix.os }}}}"
+)
+# New-test stability reads both resolvers. The file bound keeps a run the fleet's
+# 60-minute build timeout would cut on the group, so its off-fleet destination is
+# spelled out rather than read from an output that names the fleet.
+_CANONICAL_NEW_TEST_STABILITY_EXPR = (
+    "${{ github.event.pull_request.changed_files < 100 && ("
+    "matrix.os == 'ubuntu-latest' && "
+    "startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && "
+    f"format('{_LINUX_LARGE_LABEL}', github.run_id, github.run_attempt) || "
+    "matrix.os == 'windows-latest' && "
+    "startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && "
+    f"format('{_WINDOWS_LARGE_LABEL}', github.run_id, github.run_attempt)) || "
+    f"{_OFF_FLEET_MATRIX} }}}}"
+)
+# The fleet when admitted, else the hosted image this job always had, not the group.
+_CANONICAL_HOSTED_ONLY_CONSUMER_EXPR = (
+    "${{ startsWith(needs.changes.outputs.linux_runner, 'codebuild-') && "
+    f"format('{_LINUX_LABEL}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}}}"
 )
 _CANONICAL_DESKTOP_X64_EXPR = (
     "${{ matrix.os == 'ubuntu-22.04' && ("
@@ -436,6 +514,8 @@ _EXPECTED_RESOLVER_CONSUMER_JOBS = {
     ("ci.yml", "real-adapter-contract"): _CANONICAL_CONSUMER_EXPR,
     # Default Linux: `pip download` only, so neither tier binds.
     ("ci.yml", "wheel-closure"): _CANONICAL_CONSUMER_EXPR,
+    ("ci.yml", "new-test-stability"): _CANONICAL_NEW_TEST_STABILITY_EXPR,
+    ("ci.yml", "wheel-engine-real-venv"): _CANONICAL_HOSTED_ONLY_CONSUMER_EXPR,
 }
 # Jobs that spell a fleet label behind a resolver's admission rather than carry
 # the inline policy; each one's whole expression is pinned where it is listed.
@@ -447,6 +527,8 @@ def _all_workflow_files() -> list[Path]:
 
 
 def _expected_inline_expression(workflow_name: str, job_id: str = "") -> str:
+    if (workflow_name, job_id) in _INLINE_EXPRESSION_BY_JOB:
+        return _INLINE_EXPRESSION_BY_JOB[(workflow_name, job_id)]
     if (workflow_name, job_id) in _INLINE_LARGE_JOBS:
         return _expected_inline_expression(workflow_name).replace(
             "format('codebuild-kirocrew-gha-linux-{0}-{1}'",
@@ -666,35 +748,24 @@ def test_build_desktop_routes_only_the_x64_leg_through_the_shared_policy() -> No
     assert release["jobs"]["build-desktop"]["runs-on"] == "${{ matrix.os }}"
 
 
-def test_both_ci_label_matrix_lanes_route_each_leg_to_its_own_group() -> None:
-    """`backend-test-ipv6` and `new-test-stability` share ONE routing string.
+def test_new_test_stability_routes_each_leg_to_its_own_group() -> None:
+    """Behind the fleet, each leg reaches its own larger-runner group by LABEL.
 
-    Both reach the larger-runner groups by LABEL inside a `github.repository`
-    conditional, so a fork degrades to hosted instead of queueing until the 24-hour
-    cancel. The trailing `|| matrix.os` makes a dropped arm quiet, and nothing else
-    reads `new-test-stability`'s line.
+    The label sits inside a `github.repository` conditional, so a fork degrades to
+    hosted instead of queueing until the 24-hour cancel. The trailing `|| matrix.os`
+    makes a dropped arm quiet.
     """
     workflow = yaml.safe_load((_WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
-    expected = (
-        "${{ matrix.os == 'ubuntu-latest' && "
-        "(github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' "
-        "|| 'ubuntu-latest') || matrix.os == 'windows-latest' && "
-        "(github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' "
-        "|| 'windows-latest') || matrix.os }}"
-    )
-    for job_name, rendered in (
-        ("backend-test-ipv6", "Backend Tests (IPv6, ${{ matrix.os }})"),
-        ("new-test-stability", "New-test stability (${{ matrix.os }})"),
-    ):
-        job = workflow["jobs"][job_name]
-        assert job["runs-on"] == expected, job_name
-        # `matrix.os` itself must stay the hosted image names: the rendered
-        # check name interpolates it, so changing a value renames the context
-        # branch protection and the readiness poll look for.
-        matrix = job["strategy"]["matrix"]
-        legs = matrix["os"] if "os" in matrix else [e["os"] for e in matrix["include"]]
-        assert legs == ["ubuntu-latest", "windows-latest"], job_name
-        assert job["name"] == rendered, job_name
+    job = workflow["jobs"]["new-test-stability"]
+    assert job["runs-on"] == _CANONICAL_NEW_TEST_STABILITY_EXPR
+    # `matrix.os` itself must stay the hosted image names: the rendered
+    # check name interpolates it, so changing a value renames the context
+    # branch protection and the readiness poll look for.
+    assert [leg["os"] for leg in job["strategy"]["matrix"]["include"]] == [
+        "ubuntu-latest",
+        "windows-latest",
+    ]
+    assert job["name"] == "New-test stability (${{ matrix.os }})"
 
 
 def test_merge_queue_readiness_budget_covers_ci_critical_path() -> None:

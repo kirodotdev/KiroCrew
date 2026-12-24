@@ -14,6 +14,7 @@ const { BACKEND_URL, BOUNDED, fakeWebContents, harness } = require("./desktop-ag
 const { registerDesktopAgentIpc, refusedConfig } = require("../runtime/desktop-agent/ipc");
 const { createMicOwner, MIC_STATUSES } = require("../runtime/desktop-agent/mic-owner");
 const { SUGGESTED_HOTKEY } = require("../runtime/desktop-agent/hotkey");
+const { TRAY_FACES } = require("../runtime/desktop-agent/tray-face");
 const { ENABLED_KEY, HOTKEY_KEY } = require("../runtime/desktop-agent/index");
 
 const INVOKES = {
@@ -123,6 +124,33 @@ test("a malformed state is ignored and answers false", BOUNDED, async () => {
   assert.equal(h.agent.trayItems().length, 1);
 });
 
+test("the state's menu bar face is one of a closed list; any other is rest", BOUNDED, async () => {
+  const { h } = await withPanel();
+  const panel = h.panel();
+  const wc = panel.webContents;
+  const faces = [];
+  const put = async (state) => {
+    assert.equal(await h.invoke(STATE, wc, state), true, JSON.stringify(state));
+    faces.push(h.trayFaces().at(-1));
+  };
+  // Each face of the list once, rest last so the unknown ones below start from
+  // a face other than rest.
+  const order = [...TRAY_FACES.filter((face) => face !== "rest"), "rest"];
+  for (const tray of order) await put({ live: true, tray });
+  assert.deepEqual(faces, order);
+  await put({ live: false, tray: "done" });
+  faces.length = 0;
+  for (const tray of [undefined, "Done", "working", "unknown", 3, null, { face: "done" }]) {
+    await put({ live: true, tray });
+    await put({ live: false, tray });
+  }
+  assert.deepEqual(faces, Array.from({ length: 14 }, () => "rest"));
+  // A face from anyone but the panel puts nothing on the item.
+  const before = h.trayFaces().length;
+  assert.equal(await h.invoke(STATE, h.dashboard(), { live: false, tray: "done" }), false);
+  assert.equal(h.trayFaces().length, before);
+});
+
 test("the panel's sends apply in the order they arrived, whatever the gate's timing", BOUNDED, async () => {
   const applied = [];
   const handlers = new Map();
@@ -204,7 +232,7 @@ test("a gate or an owner that fails answers the channel's no and never rejects",
 test("the panel itself passes the gate, and reads the settings", BOUNDED, async () => {
   const { h, wc } = await withPanel();
   assert.deepEqual(await h.invoke("desktop-agent:get-config", wc), {
-    enabled: true, hotkey: SUGGESTED_HOTKEY, suggested: SUGGESTED_HOTKEY, offered: true,
+    enabled: true, hotkey: SUGGESTED_HOTKEY, suggested: SUGGESTED_HOTKEY, offered: true, owned: true, askApp: false,
   });
 });
 

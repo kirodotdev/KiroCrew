@@ -93,7 +93,7 @@ from kiro_crew.platform_compat import is_link_or_junction, rmtree_force
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from kiro_crew.apps.backend_runtime.provisioning import _PinnedDir
     from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
@@ -171,6 +171,7 @@ def install_app(
     source_commit: str = "",
     agent_tools_consent: list[str] | tuple[str, ...] = (),
     held_consent: Mapping[str, list[str]] | None = None,
+    hosts_consent: Sequence[str] = (),
 ) -> AppResult:
     """Install an app from a local directory path.
 
@@ -196,6 +197,10 @@ def install_app(
     owner's click sent back (``builtin_owner_held.card_consent``). A built-in's held
     entries among them count as the owner's approval; with none, its held entries wait
     for the owner on the app's page (``builtin_owner_held.record_consent``).
+
+    ``hosts_consent`` is the ``hosts`` entries that card listed and the owner's click sent
+    back (``hosts_grant.card_hosts_consent``). ``permissions.hosts`` is approved only when
+    it is exactly what the installed manifest declares; otherwise it waits for the owner.
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -590,10 +595,17 @@ def install_app(
         grants = _consented_grant_entries(declared)
         grants["agentTools"] = _card_approved_agent_tools(name, declared, agent_tools_consent)
         # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+        from kiro_crew.apps.hosts_grant import GRANT_FAMILY as HOSTS
+        from kiro_crew.apps.hosts_grant import approved_on_install
+
+        grants[HOSTS] = approved_on_install(declared, hosts_consent)
+        # Function-local, so this facade owner gains no module name (``_facade_mirror``).
         from kiro_crew.apps.builtin_owner_held import record_consent
 
-        # Before the set, as the page's approval: only what this install's card listed.
-        record_consent(name, grants, held_consent or {}, replace=True)
+        # Before the set, as the page's approval: only what this install's card listed,
+        # its agent tools included.
+        shown = {**(held_consent or {}), "agentTools": list(grants["agentTools"])}
+        record_consent(name, grants, shown, replace=True)
         _write_approved_grants(name, grants)
         if not manifest.ui.startup:
             protected_app_state.write_startup_text(name, None)
@@ -834,11 +846,24 @@ def update_app(
         old_permissions=baseline.grants if baseline is not None else grant_source(old_manifest),
         new_permissions=grant_source(manifest),
     )
-    grant_widening = _widening_entries(name, approved_grants, grant_source(manifest))
-    widened_grants = any(grant_widening.values())
     # Same discriminator as ``manager_builtins._builtin_owns_install`` (a later
     # owner, so not importable here): only ``register_builtin_apps`` writes it.
     builtin_owned = existing.source == "builtin" or existing.origin == "builtin"
+    # What waits is what the record this update writes will hold back, not the outgoing
+    # one; a built-in's record stays the built-in's.
+    from kiro_crew.apps.app_agent_tools import tool_approval  # noqa: PLC0415 - facade cycle
+
+    tools = tool_approval(
+        name,
+        manifest,
+        repository=(
+            None
+            if builtin_owned and _adoption is None
+            else (_adoption.repository if _adoption else source_repository)
+        ),
+    )
+    grant_widening = _widening_entries(name, approved_grants, grant_source(manifest), tools=tools)
+    widened_grants = any(grant_widening.values())
     if _adoption is not None:
         if not builtin_owned:
             return AppResult(

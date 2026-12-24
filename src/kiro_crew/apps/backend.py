@@ -94,6 +94,7 @@ from kiro_crew.apps.backend_runtime.ports import (  # noqa: E402
     PortUnavailableError,
     _adoption_allowed,
     _allocated_ports,
+    _attributed_spawn,
     _capture_adopted_owners,
     _claim_port,
     _probe_adoption_health,
@@ -1374,26 +1375,35 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         # both flags explicitly (NOT via **dict unpack — that breaks mypy's Popen
         # overload resolution on the build fleet): start_new_session=True is a
         # no-op on Windows, creationflags resolves to 0 (no-op) on POSIX.
+        # Imported here, as the gateway's MCP backend start does, so this module binds no new name.
+        from kiro_crew.deploy.engine import aws_spawn_command
+
         try:
-            proc = popen_limited(
-                sandboxed_cmd,
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                cwd=cwd,
-                env=env,
-                start_new_session=platform_compat.IS_POSIX,
-                # Suspended on Windows until _own_spawned_tree has given it a tree Job.
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
-                | platform_compat.CREATE_SUSPENDED,
-                # An app whose host grants ask for it (``build_rlimit``) gets the
-                # elevated-but-finite NOFILE ceiling: the backend is the ANCESTOR
-                # of its build workloads (vite/pip) and a 1024 hard cap starves
-                # every descendant. All other apps keep the standard policy.
-                profile=(
-                    RLIMIT_PROFILE_BUILD
-                    if app_name in _host_grants.build_rlimit_apps()
-                    else RLIMIT_PROFILE_TOOL
+            # Spawned and recorded for attribution in one step: a call the child
+            # makes while it starts is already its app's.
+            proc = _attributed_spawn(
+                app_name,
+                lambda: popen_limited(
+                    # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+                    aws_spawn_command(sandboxed_cmd),
+                    stdout=log_fh,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    cwd=cwd,
+                    env=env,
+                    start_new_session=platform_compat.IS_POSIX,
+                    # Suspended on Windows until _own_spawned_tree has given it a tree Job.
+                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                    | platform_compat.CREATE_SUSPENDED,
+                    # An app whose host grants ask for it (``build_rlimit``) gets the
+                    # elevated-but-finite NOFILE ceiling: the backend is the ANCESTOR
+                    # of its build workloads (vite/pip) and a 1024 hard cap starves
+                    # every descendant. All other apps keep the standard policy.
+                    profile=(
+                        RLIMIT_PROFILE_BUILD
+                        if app_name in _host_grants.build_rlimit_apps()
+                        else RLIMIT_PROFILE_TOOL
+                    ),
                 ),
             )
         except OSError:
@@ -1675,15 +1685,26 @@ if _typing.TYPE_CHECKING:
         _PORT_PROBE_TIMEOUT,
         _SPAWN_SURVIVAL_CHECKS,
         _SPAWN_SURVIVAL_INTERVAL,
+        _exited_root_left_workers,
         _find_free_port,
+        _leads_recorded_session,
         _listening_pids,
         _pid_is_self_or_descendant_of,
         _port_is_listening,
+        _prune_exited_children_locked,
+        _spawn_attribution_lock,
         _spawn_owns_listener,
+        _spawned_children,
+        _spawned_job_members,
+        _spawned_job_roots,
+        _spawned_sessions,
+        process_ancestry,
         recorded_backend_port,
         spawned_backend_owner,
         spawned_backend_owns_pid,
+        spawned_child_app,
         unstopped_backend_port,
+        weakref,
     )
     from kiro_crew.apps.backend_runtime.probe import (  # noqa: F401
         _HEALTH_CHECK_TIMEOUT,
@@ -1774,6 +1795,7 @@ if _typing.TYPE_CHECKING:
     from kiro_crew.apps.backend_runtime.startup import (  # noqa: F401
         _BOOT_SPAWN_MAX_WORKERS,
         _preclaim_fixed_ports,
+        _rederive_stale_worker_spec,
         _start_backends_concurrently,
         concurrent,
         list_apps,

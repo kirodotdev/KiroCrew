@@ -27,6 +27,7 @@ from kiro_crew.memory_recall import (
     MAX_RECALL_PAYLOAD_BYTES,
     _transport_size,
     recall_json,
+    version_suffix,
 )
 from kiro_crew.vector_memory import VectorMemoryStore, create_member_database, open_member_database
 
@@ -128,7 +129,7 @@ def _mode_report(home: Path, mode: str, vectors: dict[str, list[float]]) -> dict
             context_ids = [row["id"] for row in context["retrieval"]["episodes"]]
             evidence_ok = all(
                 row["retrieval"]["admitted"]
-                and f"[memory:{row['id']}]" in context["episodic_context"]
+                and f"[memory:{row['id']}{version_suffix(row)}]" in context["episodic_context"]
                 for row in context["retrieval"]["episodes"]
             )
             if not evidence_ok:
@@ -188,13 +189,15 @@ def _bounded_oversized_result(context: dict) -> dict:
         "selected": oversized is not None,
         "nonempty_text": bool(oversized and oversized.get("text")),
         "text_truncated": bool(oversized and oversized.get("text_truncated") is True),
-        "rendered_id": "[memory:oversized]" in context["episodic_context"],
+        "rendered_id": f"[memory:oversized{version_suffix(oversized or {})}]"
+        in context["episodic_context"],
         "total_chars_matches": context["total_chars"] == actual_chars,
         "within_context_cap": actual_chars <= 200,
         "within_transport_budget": transport_bytes <= MAX_RECALL_PAYLOAD_BYTES,
         "transport_retained_id": (
             "oversized" in transport_selected_ids
-            and "[memory:oversized]" in transported.get("episodic_context", "")
+            and f"[memory:oversized{version_suffix(oversized or {})}]"
+            in transported.get("episodic_context", "")
         ),
     }
     return {

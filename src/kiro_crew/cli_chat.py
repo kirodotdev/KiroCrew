@@ -112,9 +112,13 @@ REFUSAL_KEPT_NOTE = "↪ No other model answered; the text above is the reply."
 
 
 def _restream(result: ChatResult, text: str) -> QuotedDirectiveFilter:
-    """Set ``--json``'s collected text to *text*; the filter left as if it had streamed it."""
+    """Set ``--json``'s collected text to *text*; the filter left as if it had streamed it.
+
+    *text* ends at the turn's last tool call (a refusal hop's cut) or at its end (a
+    refusal terminal's put-back), so its last line is ended, as the call ended it.
+    """
     quoted = QuotedDirectiveFilter()
-    result.parts[:] = [quoted.feed(text)]
+    result.parts[:] = [quoted.feed(text) + quoted.flush()]
     return quoted
 
 
@@ -404,12 +408,6 @@ async def _chat(
     result: ChatResult | None = None,
 ) -> None:
     """Run a single message or interactive chat session; :class:`ChatRun` documents *run*."""
-    # A stored Kiro CLI pick runs on KAS where kiro-cli offers v3; this process
-    # never ran the gateway's KAS floor, so establish that evidence here, before
-    # the config load below reads the pick. Probe-once, off the event loop.
-    from kiro_crew.agent_sdk.backends import ensure_kiro_cli_kas_verdict
-
-    await asyncio.to_thread(ensure_kiro_cli_kas_verdict)
     cfg = KiroCrewConfig.load()
     # Chat records local metrics too, so it tells a terminal-only user once,
     # like `gateway` and `run`.
@@ -1656,8 +1654,13 @@ async def _send_and_print(
                 emit(quoted.feed(event.text))
             elif event.kind == EVENT_AGENT_SWITCHED and hooks is not None:
                 hooks = await switched(provider, hooks, event)
-            elif event.kind == EVENT_TOOL_CALL and hooks is not None:
-                await hooks.on_tool_call(event)
+            elif event.kind == EVENT_TOOL_CALL:
+                # The call ends the line the quoted-marker filter holds, as in the
+                # channel driver: a marker quoted just before it is dropped, not run
+                # into the text after the call, where it does not read as a marker.
+                emit(quoted.flush())
+                if hooks is not None:
+                    await hooks.on_tool_call(event)
             elif event.kind == EVENT_TOOL_RESULT and hooks is not None:
                 await hooks.on_tool_result(event)
             elif event.kind == EVENT_SUBAGENT_ACTIVITY and hooks is not None:

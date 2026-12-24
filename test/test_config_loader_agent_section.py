@@ -431,6 +431,13 @@ class TestDenyOverrideLoad:
             loaded = _load_from_dict({"agent": {"deny_override": bad}})
             assert loaded.agent.deny_override is False, bad
 
+    def test_the_help_says_how_long_a_yes_lasts_on_trust(self) -> None:
+        from kiro_crew.config.sections_agent import AgentConfig
+
+        help_text = AgentConfig.__dataclass_fields__["deny_override"].metadata["help"]
+        assert "On Trust, one yes covers that kind of command for the session" in help_text
+        assert "a rule held for you asks each time" in help_text
+
     def test_round_trips_through_to_dict(self) -> None:
         loaded = _load_from_dict({"agent": {"deny_override": False}})
         assert _load_from_dict(loaded.to_dict()).agent.deny_override is False

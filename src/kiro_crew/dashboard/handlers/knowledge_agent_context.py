@@ -11,18 +11,32 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from functools import partial
 
 from aiohttp import web
 
 from kiro_crew.config.loader import KiroCrewConfig, coerce_config_field, data_home, read_config_text
 from kiro_crew.dashboard.body_numbers import body_int
-from kiro_crew.dashboard.crew_api_app_turn import knowledge_document_refusal
+from kiro_crew.dashboard.crew_api_app_turn import (
+    grant_allows_knowledge_change,
+    knowledge_document_refusal,
+)
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_for_dashboard_caller,
 )
-from kiro_crew.dashboard.handlers.knowledge_access import _pipeline, _sel_log, _store
+from kiro_crew.dashboard.handlers.knowledge_access import (
+    _audited_write,
+    _pipeline,
+    _sel_log,
+    _store,
+    destination_reader,
+    knowledge_reader,
+    knowledge_writer,
+    refusal,
+)
 from kiro_crew.executors import run_in_embed_pool
+from kiro_crew.knowledge import audience
 from kiro_crew.knowledge.agent_source import add_agent_document
 from kiro_crew.knowledge.ingestion import _redact
 from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
@@ -92,12 +106,19 @@ def _read_knowledge_config() -> dict:
     return knowledge_cfg if isinstance(knowledge_cfg, dict) else {}
 
 
-async def ranked_results(request: web.Request, query: str, limit: int) -> list[dict]:
+async def ranked_results(
+    request: web.Request,
+    query: str,
+    limit: int,
+    *,
+    reader: audience.KnowledgeReader = audience.OWNER,
+) -> list[dict]:
     """The knowledge library's ranked rows for *query*, remote sources interleaved.
 
     Each row is ``HybridRetriever.search``'s, unredacted: the caller redacts what it
     sends. ``search_for_context`` and ``POST /v1/crew/knowledge/search`` both search
-    through here.
+    through here. *reader* decides which sources are searched: the owner's page
+    reads every source, an app credential reads Global ones only.
     """
     store = _store(request)
     embedder = request.app.get("knowledge_embedder")
@@ -108,7 +129,11 @@ async def ranked_results(request: web.Request, query: str, limit: int) -> list[d
     # hands each thread its own sqlite connection, so all sqlite
     # access is thread-safe here. mc-embed bulkhead: the query embed occupies
     # the shared model.
-    results = await run_in_embed_pool(retriever.search, query, limit=limit)
+    # The reader's hidden sources are read by each statement of the search
+    # itself (``knowledge/audience.py``), never listed up front.
+    results = await run_in_embed_pool(
+        retriever.search, query, limit=limit, scope=audience.scope_for(reader)
+    )
 
     # Remote bedrock_kb sources are queried live under a hard timeout and
     # fail OPEN (empty on any failure), then interleaved by rank inside the
@@ -126,9 +151,10 @@ async def ranked_results(request: web.Request, query: str, limit: int) -> list[d
 
 
 async def search_for_context(request: web.Request) -> web.Response:
-    """GET /api/knowledge/search-for-context?q=...&limit=N
+    """GET /api/knowledge/search-for-context?q=...&limit=N&slot=<chat>
 
-    Returns top results formatted for chat injection cards.
+    Returns top results formatted for chat injection cards. ``slot`` names the
+    chat the result goes into; the search then reads only what its agent may.
     Each result includes token count so frontend can show budget.
     """
     owner_denied = await require_owner_for_dashboard_caller(
@@ -155,7 +181,11 @@ async def search_for_context(request: web.Request) -> web.Response:
     except ValueError:
         limit = top_n
 
-    results = await ranked_results(request, q, limit)
+    # A search for a chat (``slot``, empty for a chat not opened yet) reads what
+    # that chat's agent may; the owner's search for no chat reads every source;
+    # an app or a tool reads its own view.
+    reader = await destination_reader(request, request.query.get("slot"))
+    results = await ranked_results(request, q, limit, reader=reader)
 
     cards = []
     total_tokens = 0
@@ -183,12 +213,35 @@ async def search_for_context(request: web.Request) -> web.Response:
     )
 
 
+async def _session_keeps_nothing(request: web.Request) -> bool:
+    """Whether the calling session is incognito or temporary.
+
+    Read from the session's attested execution record (a worker or a sub-agent
+    carries the mode of the chat that started it), then from the live session
+    the dashboard tracks, the test every memory write takes.
+    """
+    from kiro_crew.dashboard.handlers._shared import _is_restricted_session, member_request_scope
+
+    scope = await member_request_scope(request)
+    execution = scope.execution if scope.verified else None
+    if execution is not None and getattr(execution, "memory_mode", "persistent") != "persistent":
+        return True
+    state = request.app.get("state")
+    if state is None:
+        return False
+    # On the loop, as every other caller runs it: it walks maps the loop changes.
+    return _is_restricted_session(state, request)
+
+
 async def add_agent_document_route(request: web.Request) -> web.Response:
     """POST /api/knowledge/agent-document -- the agent adds one document.
 
-    Gated on ``knowledge.auto_add_documents``. Lives on the gateway rather than in
-    the MCP process because ingestion needs the pipeline (reader, chunker,
-    extraction pool, embedder), which only the gateway holds.
+    A document for the Global library is gated on ``knowledge.auto_add_documents``,
+    which keeps that library to what the owner asked it to hold. A bot's document
+    goes to its own source, which other bots' knowledge searches leave out, so the
+    switch does not stop it. Lives on the gateway rather than in the MCP process
+    because ingestion needs the pipeline (reader, chunker, extraction pool,
+    embedder), which only the gateway holds.
     """
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.agent_document.add")
     if owner_denied is not None:
@@ -196,16 +249,6 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
     # A local grant's session adds a document only under the read_write memory setting.
     if (grant_denied := await knowledge_document_refusal(request)) is not None:
         return grant_denied
-    cfg = KiroCrewConfig.load()
-    if not cfg.knowledge.auto_add_documents:
-        return web.json_response(
-            {
-                "error": "Adding documents to the knowledge library is turned off "
-                "(knowledge.auto_add_documents).",
-                "code": "auto_add_documents_disabled",
-            },
-            status=403,
-        )
     pipeline = _pipeline(request)
     if not pipeline:
         return web.json_response(
@@ -215,12 +258,40 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    # Decided after the body is in, so a grant lost or a chat turned incognito
+    # during the upload stops the write.
+    # A bot's document goes to that bot's own source, read from its session.
+    member_id, unproven = await knowledge_writer(request)
+    if unproven is not None:
+        return unproven
+    # A bot's incognito or temporary chat, and a worker or child it started, adds
+    # nothing to the bot's memory, so it adds no document either.
+    if member_id is not None and await _session_keeps_nothing(request):
+        return refusal(
+            "agent_document.add",
+            "restricted_session",
+            "This chat adds nothing to memory or knowledge. Add the document from a "
+            "chat that keeps memory.",
+        )
+    if (
+        member_id is None
+        and not (await asyncio.to_thread(KiroCrewConfig.load)).knowledge.auto_add_documents
+    ):
+        return web.json_response(
+            {
+                "error": "Adding documents to the knowledge library is turned off "
+                "(knowledge.auto_add_documents).",
+                "code": "auto_add_documents_disabled",
+            },
+            status=403,
+        )
     result = await add_agent_document(
         pipeline,
         title=str(body.get("title") or ""),
         content=str(body.get("content") or ""),
         reason=str(body.get("reason") or ""),
         source_uri=str(body.get("source_uri") or ""),
+        member_id=member_id,
     )
     if result.get("status") == "error":
         # A coded error is extraction that cannot run on this host (a harness
@@ -236,6 +307,117 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
         status=result.get("status", ""),
     )
     return web.json_response(result)
+
+
+def _internal_only(request: web.Request) -> web.Response | None:
+    """The refusal for an ``agent-*`` route reached without the internal secret."""
+    if request.get("internal_auth") is True:
+        return None
+    return web.json_response(
+        {"error": "internal callers only", "code": "internal_only"}, status=403
+    )
+
+
+async def agent_scope(request: web.Request) -> web.Response:
+    """GET /api/knowledge/agent-scope -- which sources the calling tool may read (INTERNAL).
+
+    The knowledge tools search the library where they run, in the MCP server,
+    so every reader shares one vector cache. Who the reader is is decided
+    HERE, from the caller's own session (``knowledge_reader``): ``member`` is
+    the calling bot, or ``null`` for any other caller, which reads Global only.
+    The tool's search reads the hidden sources inside each statement
+    (``knowledge/audience.py``), so a source made for another bot a moment ago
+    is hidden too. ``may_change`` says whether the caller may change the
+    library (``knowledge_dedup`` deletes only when it is true): false for a
+    session the gateway cannot vouch for, and for a local grant's session whose
+    grant is not ``read_write``.
+    """
+    if (refused := _internal_only(request)) is not None:
+        return refused
+    from kiro_crew.dashboard.handlers._shared import member_request_scope
+
+    reader = await knowledge_reader(request)
+    scope = await member_request_scope(request)
+    # A session the gateway cannot vouch for changes nothing, as knowledge_writer refuses it.
+    may_change = (not scope.session or scope.verified) and await grant_allows_knowledge_change(
+        request
+    )
+    return web.json_response({"member": reader.member_id, "may_change": may_change})
+
+
+async def agent_remove_source(request: web.Request) -> web.Response:
+    """POST /api/knowledge/agent-remove-source -- ``knowledge_remove_source`` (INTERNAL).
+
+    A bot removes a source that is for it alone, and nothing else: a Global
+    source, another bot's, and a remote (bedrock_kb) one are the owner's to
+    remove, on the Knowledge page. Another bot's source reads as absent.
+    """
+    if (refused := _internal_only(request)) is not None:
+        return refused
+    # Removing deletes documents, so a local grant's session needs read_write, as to add one.
+    grant_denied = await knowledge_document_refusal(
+        request, "knowledge.agent_source.remove", "remove a source from"
+    )
+    if grant_denied is not None:
+        return grant_denied
+    # One id: the default cap is the bound.
+    body, body_err = await read_bounded_json(request)
+    if body_err is not None:
+        return body_err
+    assert body is not None
+    source_id = str(body.get("source_id") or "")
+    reader = await knowledge_reader(request)
+    if reader.member_id is None:
+        return refusal(
+            "agent_source.remove",
+            "not_a_bot",
+            "Only a bot removes its own sources. The owner removes the rest on the "
+            "Knowledge page.",
+            source_id=source_id,
+        )
+    store = _store(request)
+    row = await asyncio.to_thread(
+        lambda: store.db.execute(
+            "SELECT id, name, source_type, audience FROM sources WHERE id = ?", (source_id,)
+        ).fetchone()
+    )
+    if row is None or not audience.may_read_source(reader, row["audience"]):
+        # Another bot's source reads as absent, to the caller and in the event alike.
+        return refusal(
+            "agent_source.remove",
+            "unknown_source",
+            "not found",
+            status=404,
+            source_id=source_id,
+            member=reader.member_id,
+        )
+    # The label lives in the agent-writable library, so the registration is read
+    # from its sealed attestation, as ``delete_source`` reads it.
+    from kiro_crew import aws_consent
+
+    try:
+        registered = await asyncio.to_thread(aws_consent.has_source_attestation, source_id)
+    except Exception:
+        registered = True
+    if (
+        audience.normalize_audience(row["audience"]) != reader.member_id
+        or row["source_type"] == "bedrock_kb"
+        or registered
+    ):
+        return refusal(
+            "agent_source.remove",
+            "not_own_source",
+            "This source is not this bot's own. The owner removes it on the Knowledge page.",
+            source_id=source_id,
+            member=reader.member_id,
+        )
+    await _audited_write(
+        # "own": an entity this source never mentioned (a bundle import's) stays.
+        partial(store.delete_source_cascade, source_id, prune="own"),
+        event="agent_source.delete",
+        fields={"source_id": source_id, "member": reader.member_id},
+    )
+    return web.json_response({"status": "deleted", "name": row["name"]})
 
 
 async def remote_search(request: web.Request) -> web.Response:

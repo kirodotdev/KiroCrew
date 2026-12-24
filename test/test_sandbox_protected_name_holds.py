@@ -104,6 +104,22 @@ def _hooks_dir_as_the_live_home_spells_it(_floor_monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_moved_tool_store(_floor_monkeypatch):
+    """Pin the tool-store variables off, so the population is the one a host without them plans.
+
+    A store such a variable moves is masked by its own name below one of the person's
+    own folders, so the population would follow the environment the suite runs in. The
+    config home stays the floor's.
+    """
+    # Imported on use: without that module this setup errors, not the file's collection.
+    from kiro_crew.sandbox_moved_stores import _MOVED_STORE_VARS
+
+    for _rel, name, _leaf, _is_file in _MOVED_STORE_VARS:
+        if name != "XDG_CONFIG_HOME":
+            _floor_monkeypatch.delenv(name, raising=False)
+
+
 #: Protected names held by an ENCLOSING stand-in mask today. The scratch
 #: index stays behind the whole scratch-root mask for the namespace lifetime,
 #: including after the gateway atomically republishes the index.
@@ -368,6 +384,17 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "~/.config/gcloud",
             "~/.config/gh",
             "~/.kiro/crew-auth-staging",
+            # The desktop app's data folder also holds the ``logs`` that ``kirocrew
+            # desktop`` reads, so only its ``Network`` cookie jar is held.
+            "~/.config/kirocrew-desktop/Network",
+            "~/.config/kirocrew-desktop-nightly/Network",
+            "~/.config/kirocrew-desktop-lts/Network",
+            "~/Library/Application Support/kirocrew-desktop/Network",
+            "~/Library/Application Support/kirocrew-desktop-nightly/Network",
+            "~/Library/Application Support/kirocrew-desktop-lts/Network",
+            "~/AppData/Roaming/kirocrew-desktop/Network",
+            "~/AppData/Roaming/kirocrew-desktop-nightly/Network",
+            "~/AppData/Roaming/kirocrew-desktop-lts/Network",
             # ``~/.kiro/settings`` holds kiro-cli's other settings, which it writes.
             "~/.kiro/settings/mcp.json",
             # ``~/.kiro`` also holds kiro-cli's agents, settings and state beside hooks.

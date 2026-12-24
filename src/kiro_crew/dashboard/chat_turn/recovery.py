@@ -35,6 +35,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT
 from kiro_crew.llm_helpers import acp_error_is_throttle, acp_error_needs_sign_in
+from kiro_crew.session_compaction_methods import ROTATION_NOTICE_META_KEY
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -236,6 +237,11 @@ async def _note_cycle_failure(
       the same bug every interval is exactly the no-progress waste this bound
       ends.
 
+    A spent usage limit (the ``usage_limit`` tag, read with ``getattr`` like the
+    others) is charged as ``spent_limit``: no cycle can pass it before it resets,
+    so the service charges the whole streak and the loop stands down before its
+    next cycle rather than after five failed ones.
+
     Scoped to the fired loop by BOTH its id (``loop_id``) AND its config
     generation (``expected_generation``), captured at fire time, so neither a
     stale completion of a since-revised loop (A->B->A) nor a stale completion of
@@ -273,7 +279,10 @@ async def _note_cycle_failure(
         svc = _autonudge_failed_get()
         if svc is not None:
             await svc.notify_cycle_failed(
-                slot_key, loop_id=loop_id, expected_generation=expected_generation
+                slot_key,
+                loop_id=loop_id,
+                expected_generation=expected_generation,
+                spent_limit=getattr(exc, "usage_limit", False) is True,
             )
     except Exception:
         logger.debug("autonudge.notify_cycle_failed failed", exc_info=True)
@@ -384,13 +393,13 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         return {"kind": SIGN_IN_REQUIRED_KIND}
     if getattr(exc, "usage_limit", False):
         # The turn ends on its limit row; background passes wait for the reset too
-        # (the usage_limit_pause rule, a no-op with the preview off).
+        # (the usage_limit_pause rule, a no-op while the reset is unknown).
         from kiro_crew.usage_limit_pause import limit_reset_at, note_hold
 
         reset_at = limit_reset_at(exc)
         if reset_at is not None:
             note_hold(reset_at)
-        return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc)}
+        return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc, reset_at)}
     if getattr(exc, "image_dimension_wedge", False) is True:
         return {"kind": IMAGE_REPAIR_KIND}
     # A request the model service could not parse takes the overflow's card: the
@@ -443,28 +452,21 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     return None
 
 
-def _limit_reset_meta(exc: BaseException) -> dict[str, object]:
-    """``reset_at``, the ISO instant a usage limit opens again, for the card to show,
-    and ``window``, the Kiro window it is (``five_hour``, ``weekly``, ``monthly``).
+def _limit_reset_meta(exc: BaseException, resolved: float | None = None) -> dict[str, object]:
+    """``reset_at``, the ISO instant a usage limit opens again, for the card to show.
 
-    Empty unless the error read one (``AcpError.usage_limit_reset_at``), so a
-    limit row with no readable reset clause keeps exactly ``{"kind": ...}``. The
-    window is only ever set while the ``usage_limit_windows`` preview is on, and an
-    ``unknown`` one is left out.
+    *resolved* is the pause rule's reset (``usage_limit_pause.limit_reset_at``): for
+    a Kiro 402, which names none, the newest reading's spent window. Else the
+    error's own clause (``AcpError.usage_limit_reset_at``). Empty when neither is
+    known, so such a limit row keeps exactly ``{"kind": ...}``.
     """
-    from kiro_crew.usage_limit_contract import UsageWindow
-
-    meta: dict[str, object] = {}
-    window = getattr(exc, "usage_limit_window", None)
-    if isinstance(window, UsageWindow) and window is not UsageWindow.UNKNOWN:
-        meta["window"] = window.value
-    at = getattr(exc, "usage_limit_reset_at", None)
+    at = resolved if resolved is not None else getattr(exc, "usage_limit_reset_at", None)
     if isinstance(at, bool) or not isinstance(at, (int, float)):
-        return meta
+        return {}
     try:
-        return {"reset_at": datetime.fromtimestamp(at, tz=timezone.utc).isoformat(), **meta}
+        return {"reset_at": datetime.fromtimestamp(at, tz=timezone.utc).isoformat()}
     except (OverflowError, OSError, ValueError):
-        return meta
+        return {}
 
 
 def _relay_takes_crew_sign_in(text: str) -> bool | None:
@@ -703,18 +705,19 @@ def _drop_queued_replay(state: DashboardState, slot: _ChatSlot, queue_id: str) -
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": queue_id})
 
 
-def _forget_swept_replays(slot: _ChatSlot) -> None:
+def _forget_swept_replays(slot: _ChatSlot, running: frozenset[ReplayFamily] = frozenset()) -> None:
     """Forget, at the head of the drain, the replays whose entry already left the queue.
 
     The admission sweep, a merge or any other removal can take a replay's entry
     without touching the ledger: a containment change is not a stop, a rebind or
     user input, so no revocation names it, and an empty queue would return before
     the drain's re-checks run. Done before the queue is read, so a later entry
-    cannot inherit the record or its spent allowance.
+    cannot inherit the record or its spent allowance. *running* are the families
+    whose replay the starting turn is: their entry left the queue to run.
     """
     from kiro_crew.dashboard.recovery_replays import ENTRY_FAMILIES, POLICIES, replays_of
 
-    head = tuple(f for f in ENTRY_FAMILIES if POLICIES[f].swept_at == "head")
+    head = tuple(f for f in ENTRY_FAMILIES if POLICIES[f].swept_at == "head" and f not in running)
     for family, entry_id in replays_of(slot).sweep((q.get("id") for q in slot._queue), head):
         _rearm_allowances(slot, POLICIES[family].sweep_refunds)
         logger.info(POLICIES[family].sweep_log, slot.key, entry_id)
@@ -862,10 +865,13 @@ async def _rearm_turn_episode(
     _is_refusal_retry_turn: bool,
     _synthetic_recovery_turn: bool,
     _synthetic_payload: bool,
+    _replay: frozenset[ReplayFamily] = frozenset(),
 ) -> None:
     """Settle the refusal-retry record and the empty-response episode for this dispatch."""
     from kiro_crew.dashboard.recovery_replays import ReplayFamily, replays_of
 
+    # Not every turn starts from the drain: a rewind runs the edited message itself.
+    _forget_swept_replays(slot, _replay)
     if _is_refusal_retry_turn:
         replays_of(slot).disarm(ReplayFamily.CONTENT_FILTER)
     elif message not in _SYNTHETIC_RECOVERY_MSGS and not _synthetic_recovery_turn:
@@ -883,11 +889,12 @@ async def _rearm_turn_episode(
     # poisoned-conversation and sign-in requeues among them), and each is queued by a
     # turn that ran those words: rung 1 needs the counter below 1 while the flag is
     # only set with it at 2 or more, and the others' own dispatch already cleared it.
-    # Keyed here, not on the continuation bodies, because three controls discard a
-    # queued continuation WITHOUT resetting the counter (the hard-kill Stop's queue
-    # clear, a plan Cancel's owner-scoped discard, a rewind commit's rebuild).
+    # Keyed here, not on the continuation bodies: those are fixed strings a person can
+    # paste. A continuation discarded before it ran is the ledger's
+    # (``ReplayFamily.NO_REPLY``), which hands its budget back too.
     if not _synthetic_payload:
         slot._empty_episode_productive = False
+        slot._empty_episode_refused = False
 
 
 async def _purge_superseded_continuations(state: DashboardState, slot: _ChatSlot) -> bool:
@@ -1261,6 +1268,12 @@ COMPACT_AFTER_TURN_NOTICE = (
 #: ``meta["notice"]`` on that row. A notice marker keeps ``is_turn_interrupted``
 #: from reading the row as a ``/compact`` result: nothing has been compacted yet.
 COMPACT_AFTER_TURN_NOTICE_KIND = "compact_after_turn"
+#: ``meta`` key on that row naming the rotation method (``session.compaction_method``)
+#: the turn read. A rotation keeps recent turns instead of summarizing, so the
+#: CompactionCard words the notice for it from this key. The row also carries
+#: :data:`ROTATION_NOTICE_META_KEY`, which leaves this display status out of
+#: replay. With ``native`` the row carries neither method key.
+COMPACT_AFTER_TURN_METHOD_KEY = "compaction_method"
 
 
 def _tool_rows_settled(slot: Any) -> bool:
@@ -1282,7 +1295,12 @@ def _tool_rows_settled(slot: Any) -> bool:
 
 
 async def _notice_compaction_after_turn(
-    state: DashboardState, slot: Any, client: Any, session_key: str
+    state: DashboardState,
+    slot: Any,
+    client: Any,
+    session_key: str,
+    *,
+    rotation_method: str = "",
 ) -> bool:
     """Tell the person "will compact after this turn", once, while the turn still runs.
 
@@ -1293,6 +1311,11 @@ async def _notice_compaction_after_turn(
     can make it once per turn. A display row only: the model is not told anything
     and the turn runs on unchanged. Never compacts: compaction stays where it was,
     after the turn. Never raises.
+
+    *rotation_method* is the rotation method the turn read from
+    ``session.compaction_method`` (empty with ``native``). The row records it
+    under :data:`COMPACT_AFTER_TURN_METHOD_KEY` for the card and
+    :data:`ROTATION_NOTICE_META_KEY` for replay filtering.
     """
     try:
         # `is not True`: only the manager's own verdict counts, never a truthy stand-in.
@@ -1305,6 +1328,10 @@ async def _notice_compaction_after_turn(
         return False
     if not _tool_rows_settled(slot):
         return False
+    meta = {"kind": "compaction", "notice": COMPACT_AFTER_TURN_NOTICE_KIND}
+    if rotation_method:
+        meta[COMPACT_AFTER_TURN_METHOD_KEY] = rotation_method
+        meta[ROTATION_NOTICE_META_KEY] = rotation_method
     try:
         # Finalize the clients' streaming message first. Pre-tool narration was
         # persisted without a broadcast, so an open client still holds it as the
@@ -1316,7 +1343,7 @@ async def _notice_compaction_after_turn(
             "assistant",
             COMPACT_AFTER_TURN_NOTICE.format(pct=pct, limit=limit),
             "msg msg-a",
-            meta={"kind": "compaction", "notice": COMPACT_AFTER_TURN_NOTICE_KIND},
+            meta=meta,
         )
     except Exception:
         logger.debug("compact-after-turn: notice row failed", exc_info=True)

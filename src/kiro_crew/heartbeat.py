@@ -177,7 +177,7 @@ _MEMORY_BACKUP_OFFSET = 30
 # _JOB_TIMEOUT_SECS (1800s / 30 min): a heartbeat turn runs without a human
 # present, so it MUST be bounded — otherwise a single non-allowlisted tool
 # approval blocks HEARTBEAT.md task processing indefinitely.
-HEARTBEAT_TASK_TIMEOUT_SECS = 1800  # 30 min per heartbeat task
+HEARTBEAT_TASK_TIMEOUT_SECS = 30 * 60
 # How long gateway shutdown waits for cancelled heartbeat tasks to unwind.
 _STOP_DRAIN_SECS = 10
 HEARTBEAT_FILE = "HEARTBEAT.md"
@@ -380,6 +380,11 @@ class HeartbeatService:
                 "HEARTBEAT.md tasks off (KIROCREW_HEARTBEAT_TASKS is 0/false/no): "
                 "tasks stay in the file until it is turned back on",
             )
+
+    @property
+    def running(self) -> bool:
+        """Whether the tick loop runs: from ``start()`` until ``stop()`` or its end."""
+        return self._task is not None and not self._task.done()
 
     def stop(self) -> None:
         self._memory_backup_stop.set()

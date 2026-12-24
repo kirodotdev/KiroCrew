@@ -365,11 +365,28 @@ Rollback restores only paths whose mutation actually began. A phase-one copy of 
 later, untouched tree is not written back over live data that arrived while an earlier
 component was being replaced.
 
+A replace keeps this install's live `config.json`, `config.local.json` and
+`hooks.json` unless you pass `--include-config`, because a running gateway applies
+them within seconds (`agent.approval_mode`, `agent.jail` and
+`agent.dangerously_skip_permissions` need a restart). The command prints which of the
+three it kept; `--dry-run` prints the same notice. A file that does not exist yet is
+still installed from the bundle, and the notice names it, except `config.local.json`
+while `config.json` is kept: that overlay outranks `config.json`, so the notice names it
+as not installed. With `--include-config` the
+three files are overwritten after the old ones are saved. Whenever any of the three is
+installed, picked or not, hooks that run commands and command or script cron jobs come
+back disabled or paused, and the
+command warns that the bundle may not come from this install and that its config can
+change sandbox, approval and channel settings. The dashboard import says the same in its
+result.
+
 ### What merge does per component
 
 - **Memory**: existing entries win, new keys are added
 - **Crons**: deduplicated by job name. Existing jobs are kept; new jobs are
   imported with fresh IDs. If either cron file has a JSON shape the merger cannot use, the cron merge is skipped.
+  A job in the snapshot that the scheduler cannot load, or that has no name, is left out and reported. A replace,
+  or a merge into an install with no cron file, also leaves out and names a job that cannot load, and restores the rest.
 - **Notifications**: deduplicated by timestamp. On a platform without
   `O_NOFOLLOW` (native Windows), a merge into an existing `notifications.jsonl`
   is skipped with a message and no `✅ notifications` tick; the dashboard import
@@ -393,8 +410,8 @@ component was being replaced.
   installed owner-only, as its own writer creates it. A bundle's `config.local.json` is never installed by a merge, even
   where the receiving install has none: that overlay outranks `config.json`, so
   it is reported (`↩️  config.local.json: not applied ...`) instead. To take the
-  bundle's settings, re-run with `--mode replace --components config`, which
-  saves the current files in the pre-restore backup first.
+  bundle's settings, re-run with `--mode replace --components config
+  --include-config`, which saves the current files in the pre-restore backup first.
 - **Workspace and skills**: only files that do not exist at the destination are
   copied. `skill-usage.json` is merged per skill instead: each keeps its later last
   use and its larger use count, so neither machine's last use of a skill is lost
@@ -418,9 +435,15 @@ kept exactly as it is. Like `kirocrew restore`, it never installs the archive's
 `config.local.json`, even where this install has none, because that overlay
 outranks `config.json`. The result names every settings file it kept, so a Merge
 that brought none of your settings back says so. To restore the archive's
-settings over this install's, choose Replace in the mode menu and import again:
-Replace installs all four files, saving the ones it replaces to
-`pre-restore-<timestamp>/` first. Replace also leaves `session_map.json` alone,
+settings over this install's, choose Replace in the mode menu, tick the box that also
+replaces `config.json` and `hooks.json`, and import again. Replace always restores
+`ui-prefs.json` and `notification_settings.json`; `config.json`, `config.local.json`
+and `hooks.json` replace this install's files only with the box ticked (the dialog
+says so and, when ticked, warns that the archive's config can change your sandbox, approval
+and channel settings), and
+the files it replaces are saved to `pre-restore-<timestamp>/` first. A file that does
+not exist yet is installed either way, except `config.local.json` while `config.json` is
+kept: that overlay would outrank the kept file, so it is named as not installed. Replace also leaves `session_map.json` alone,
 and installs the archive's `workspace_dir` only when it is a plain folder under
 this home (not the home itself, the data home or a folder holding it, or a
 protected folder); otherwise this install's copy stays and the result names it.
@@ -428,6 +451,22 @@ A settings file in the archive that is not
 usable is named in the result and never installed, in either mode.
 Memory, crons, workspace files and skills follow the never-overwrite rules
 above in both tools.
+
+**Restore only a bundle you made.** The settings files a restore installs are the
+bundle's own, with its approval, hook and sandbox settings, such as the tools and
+sources it approves without asking. Replace installs the bundle's `config.json` and,
+if it has one, its `config.local.json`. If the bundle has no `config.local.json`,
+this install's own one stays, and its settings still win over the restored ones. A
+merge installs the bundle's `config.json` only where this install has no
+`config.json` yet, which in practice is a home where
+Kiro Crew has never run (`kirocrew setup`, which the installer runs, and the first
+start each write one). The restore does not pause scheduled jobs that only send the
+agent a message, so one that is on runs at its next time under the settings then in
+effect; it pauses a job that runs a command or a script. On a running gateway, the
+tools and sources the bundle approves without asking take effect when the gateway
+reloads the restored settings, with no restart; a setting that needs a restart, such
+as `agent.dangerously_skip_permissions` (approve every tool), applies from the next
+start.
 
 The dashboard export also carries your chat folders (`folders.json`). The
 import adds every folder this install does not have, matched by its id, and
@@ -459,6 +498,21 @@ is already on here keeps only the data this machine has. The list holds at
 most 200 apps; the import says how many more the other machine had, which it
 could not check. An archive from an older version lists no apps, and its import
 names none.
+
+The dashboard export is a backup of this install. It leaves out Kiro Crew's own
+credential files (`.env`, `.local_secret`, `sel_hmac.key`, `telemetry_salt`)
+wherever they sit, and never reads the secrets vault. The match is by exact
+file name, so other credential files in your workspace folder, such as
+`.env.local`, `.aws/credentials` or `.ssh/id_rsa`, go into the archive.
+Your settings, memory, the files in `workspace/`, `plan_memory/` and
+`skills/`, and the cron and hook lists are copied as written: a token typed
+into a setting, a cron job's `env` values and anything written into a job's
+or a hook's command go into the archive. To
+keep a script job's secret out of it, save the secret in
+**Settings → Secrets** and approve the job's request for it on the Schedule page
+(`secret_env`). The grant holds only the secret's name. Approving it does not
+remove a value the job already holds in its `env` map, and the archive still
+carries that value, so take it out of the job as well.
 
 The dashboard export leaves out folders that tools rebuild inside your
 workspace folder (`node_modules`, `.venv`, `venv` and tool caches such as

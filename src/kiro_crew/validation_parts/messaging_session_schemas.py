@@ -313,6 +313,13 @@ KNOWLEDGE_DEDUP_SCHEMA = ToolSchema(
     ],
 )
 
+KNOWLEDGE_REMOVE_SOURCE_SCHEMA = ToolSchema(
+    tool_name="knowledge_remove_source",
+    fields=[
+        FieldSpec("source_id", str, required=True, max_len=200),
+    ],
+)
+
 KNOWLEDGE_ADD_DOCUMENT_SCHEMA = ToolSchema(
     tool_name="knowledge_add_document",
     fields=[
@@ -684,9 +691,8 @@ WORK_DISPATCH_SCHEMA = ToolSchema(
         FieldSpec("backend", str, required=False, max_len=MAX_SHORT_STRING),
         _TRIGGER_SKILLS_FIELD,
         # A worker guidance file's name (``kiro_crew.worker_guidance``). Accepted here
-        # whatever the ``conductor_worker_guidance`` preview says, so the tool answers
-        # a call carrying it with the typed ``guidance_preview_off`` rather than this
-        # schema's unknown-field error.
+        # in every edition, so an LTS build answers a call carrying it with the typed
+        # ``guidance_off_in_lts`` rather than this schema's unknown-field error.
         FieldSpec("guidance", str, required=False, max_len=64),
     ],
 )

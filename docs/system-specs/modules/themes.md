@@ -160,6 +160,15 @@ scheme for that mode. The one highlighter pool every view shares starts on the
 active pack's pair and is re-themed when the pack changes, which re-renders the
 open views.
 
+A manifest at any level may declare `"settingsTiles": "palette"` to opt the
+Settings icon tiles into the pack's palette; the default, `"fixed"`, keeps the
+fixed system hues every theme paints. Install refuses any other value
+(`_validate_theme_dir(installing=True)`); a re-read keeps loading and treats an
+unknown value as `"fixed"`. `api_theme_detail` carries `settingsTiles: "palette"`
+only when the manifest says so, and `buildCustomThemeCss` then emits the
+tile-scoped role map (`website/docs/theming-contract.md`). Editor themes have no
+`theme.json` and keep the fixed hues.
+
 Installed packs may also supply the loader **art**, not just select symbols:
 `loader/*.png` `.webp` `.gif` `.svg` (1–8 images, Level 1) are the pack's own
 loader art: one image renders on its own, 2–8 are cycled by the stock carousel.
@@ -253,6 +262,20 @@ as they did before. Only a compiled edition theme's own CSS can override the
 rule. An installed pack cannot: `chat-drop-art` is not an `overrides.css` class
 hook, so `scopeOverridesCss` drops any rule that targets it, and palette tokens
 cannot reach the hardcoded shadow value.
+
+## Terminal text contrast
+
+The built-in terminal's 16 ANSI colours come from the active theme
+(`website/src/utils/terminalPalette.ts`), and ANSI white is the light end of
+that palette, so on a light theme it is the terminal background itself. Shells
+paint ordinary text in it (PowerShell's PSReadLine draws arguments as `\e[37m`).
+`CliPanel` therefore builds its one xterm with `minimumContrastRatio: 4.5`
+(`TERMINAL_MIN_CONTRAST_RATIO`, WCAG AA). xterm darkens or lightens a cell's
+foreground at render time only when it falls below that ratio against the cell's
+background, so the floor holds in both polarities and for every theme, an
+installed pack included. Backgrounds and colours that already pass the floor are
+unchanged. The option is set at construction and a theme change only swaps
+`options.theme`, so the floor stays in force across theme switches.
 
 ## Install Pipeline
 

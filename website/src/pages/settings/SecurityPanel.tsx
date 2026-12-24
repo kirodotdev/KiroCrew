@@ -43,6 +43,7 @@ import { BrowserSecuritySection } from './SecurityPanelBrowser'
 import { FEATURES, LayersSection } from './SecurityPanelLayers'
 import { GovernancePolicyViewer } from './SecurityPanelGovernance'
 import { ConfigPendingCards } from './SecurityPanelConfigPending'
+import { ApprovalModesSection } from './SecurityPanelApprovalModes'
 export { trustFailureMessage, registryTrustFailureMessage } from './SecurityPanelTrust'
 export { RedactionAllowedHostsCard, RedactionSection } from './SecurityPanelRedaction'
 export { FEATURE_LABEL_KEY, FEATURE_DESCRIPTION_KEY } from './SecurityPanelLayers'
@@ -166,7 +167,7 @@ const SECURITY_SECTIONS: readonly SecuritySectionDef[] = [
   { key: 'layers', icon: <Layers size={15} />, group: 'enforced' },
   { key: 'governance', icon: <Gavel size={15} />, group: 'enforced' },
   { key: 'docs', icon: <BookOpen size={15} />, group: 'reference' },
-  // YOLO, at the bottom on its own: it approves everything.
+  // YOLO, at the bottom on its own: it approves nearly everything.
   { key: 'approval', icon: <Rocket size={15} className="text-danger" />, group: 'danger' },
 ]
 
@@ -294,9 +295,12 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
           <>
             {key === 'posture' && <PostureSection />}
             {key === 'approvalFlow' && (
-              <Suspense fallback={<div className="h-24" aria-hidden />}>
-                <ApprovalFlowSection />
-              </Suspense>
+              <>
+                <ApprovalModesSection />
+                <Suspense fallback={<div className="h-24" aria-hidden />}>
+                  <ApprovalFlowSection />
+                </Suspense>
+              </>
             )}
             {key === 'approval' && (
               <SettingsSection title={i18nT('pages.settings.securityPanel.yolo_auto_approve')}>

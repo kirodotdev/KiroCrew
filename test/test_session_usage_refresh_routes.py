@@ -87,6 +87,8 @@ class TestPollNeverRefreshesInsideTheInterval:
         monkeypatch.setattr(
             sessions_mod, "_fetch_whoami", AsyncMock(return_value=dict(_IDENTITY_A))
         )
+        # The kiro-cli reading, on a Kiro CLI harness the vault does not own.
+        monkeypatch.setattr(sessions_mod, "_vault_owns_usage", AsyncMock(return_value=False))
         request = self._request()
         spawn = AsyncMock(return_value=_mock_proc(SAMPLE_USAGE.encode()))
         with (
@@ -319,6 +321,9 @@ class TestUsageRefreshRoute:
             sessions_mod, "_fetch_whoami", AsyncMock(return_value=dict(_IDENTITY_A))
         )
         monkeypatch.setattr(sessions_mod, "reject_if_kiro_unverified", AsyncMock(return_value=None))
+        # The kiro-cli reading: a Kiro CLI harness, which Kiro Crew's vault does not
+        # own (on KAS the vault owns it and no scrape runs).
+        monkeypatch.setattr(sessions_mod, "_vault_owns_usage", AsyncMock(return_value=False))
         yield
         _reset_usage_globals()
 

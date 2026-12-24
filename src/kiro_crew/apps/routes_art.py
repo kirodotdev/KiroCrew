@@ -978,7 +978,7 @@ async def handle_blob_proxy(request: web.Request) -> web.Response:
         cache_path,
         headers={
             "Content-Type": content_type,
-            "Cache-Control": "public, max-age=86400",  # 24h browser cache
+            "Cache-Control": f"public, max-age={24 * 60 * 60}",
             "Content-Security-Policy": "default-src 'none'; sandbox",
         },
     )

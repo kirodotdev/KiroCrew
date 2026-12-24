@@ -1078,3 +1078,10 @@ def test_a_value_word_before_the_subcommand_is_rejected_by_the_parser(
         cli.main()
     assert exc.value.code == 2
     assert "invalid choice: '8080'" in capsys.readouterr().err
+
+
+def test_a_request_for_work_folders_is_counted_and_none_is_given() -> None:
+    row = _row(requested_workspace_roots=["/work/a", "/work/a\u200b"])
+    shown = "\n".join(cli_grants._described(row, NOW, None))
+    assert "Work folders asked   2" in shown
+    assert "/work/a" not in shown

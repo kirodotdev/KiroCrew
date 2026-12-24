@@ -24,6 +24,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     MENTION_TYPED_WORDS_META_KEY,
     TEXT_INJECTED_META_KEY,
 )
+from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, turn_follows_chat_mode
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.session_directive_apply import QUIET_END_REFUSED_USER_TURN
 from kiro_crew.dashboard.slot_queue_repository import (
@@ -53,6 +54,8 @@ if TYPE_CHECKING:
         _REPLAYS_COMPLETION_KEY,
         _RESTORED_RETRY_KEY,
         TURN_ACTOR_META_KEY,
+        stamp_reported_agent,
+        turn_reported_agent,
     )
     from kiro_crew.dashboard.chat_turn.recipient import (
         MIRROR_ECHO_OWED_META_KEY,
@@ -60,7 +63,10 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.recovery import _session_stop_generation_for
     from kiro_crew.dashboard.chat_turn.regenerate_swap import carry_regenerate_target
-    from kiro_crew.dashboard.chat_turn.turn_entry import _directive_reply_optional
+    from kiro_crew.dashboard.chat_turn.turn_entry import (
+        _directive_reply_optional,
+        _session_stop_generation,
+    )
     from kiro_crew.dashboard.session_directive_apply import DirectiveOutcome
 
 
@@ -285,6 +291,9 @@ def _queue_recovery(
         from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 
         _recovery_meta[CARD_ORIGIN_META_KEY] = True
+    # A retry follows no mode when the turn it repeats followed none. Said either way:
+    # a crew's steer takes the owner mark off this entry, and its text is still the crew's.
+    _recovery_meta[OUTSIDE_TEXT_META_KEY] = not turn_follows_chat_mode(slot)
     if turn._sound_automation is not None:
         # A queue batch's explicit verdict and a peer's server mark survive a
         # retry. True keeps the peer quiet; False tells the drain not to fall
@@ -366,6 +375,8 @@ def _queue_recovery(
             if _entry.get("id") == _recovery_qid:
                 _entry[_REPLAYS_COMPLETION_KEY] = True
                 break
+        # And it reports as the agent the completion did.
+        stamp_reported_agent(slot, _recovery_qid, turn_reported_agent(turn))
     if turn._wake_cycle:
         # A loop's own cycle retried is still that cycle: its fault charges the loop.
         for _entry in slot._queue:
@@ -401,6 +412,10 @@ def _queue_recovery(
                 getattr(state, "sessions", None), _refusal_key or session_key
             ),
         )
+    if ReplayFamily.NO_REPLY in turn._replay and index == 0 and _replays_this_turn:
+        # The same for a no-reply continuation put back before the model used it (a
+        # signed-out CLI): what the person sends meanwhile still wins over it.
+        _arm_no_reply_continuation(turn, _recovery_qid)
     # A queued continuation means the turn is NOT a terminal dead end: it will
     # run on this same slot. Retract any dead-turn bell a terminal arm set
     # earlier this turn (a refusal arm whose Stop-hook continuation is queued
@@ -408,6 +423,18 @@ def _queue_recovery(
     # choke point does not ring "a chat stopped" while the chat continues.
     turn.died_notice = None
     return _recovery_qid
+
+
+def _arm_no_reply_continuation(turn, queue_id: str) -> None:
+    """Record the no-reply continuation queued as *queue_id*, for both ledger seams."""
+    slot = turn.slot
+    replays_of(slot).arm(
+        ReplayFamily.NO_REPLY,
+        entry_id=queue_id,
+        session_key=turn.session_key,
+        stop_gen=getattr(slot, "_stop_generation", 0),
+        session_stop_gen=_session_stop_generation(turn),
+    )
 
 
 def _replay_owes_delivery(turn) -> bool:

@@ -42,6 +42,9 @@ if TYPE_CHECKING:
         save_slot_off_loop,
         sel,
     )
+    from kiro_crew.dashboard.chat_turn.background_compaction import (
+        _drop_background_summary,
+    )
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_repeat_loop_notice
     from kiro_crew.dashboard.chat_turn.segment_flush import (
         _TOOL_GROUP_ROLES,
@@ -137,6 +140,8 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
         if event.text == "completed":
             _compaction_completed = True
             turn._compaction_completed = _compaction_completed
+            # The session's history changed under its background summary.
+            _drop_background_summary(turn.session_key, "kas_compacted_first")
             _restore_skills_context_after_compaction(turn)
             # The rest of this turn runs on the summary: send the session's
             # pinned memory now, not only on the next prompt. Scheduled, so this

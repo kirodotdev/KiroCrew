@@ -84,7 +84,7 @@ def _isolate(monkeypatch, home: Path) -> None:
     # memory.txt reads the real /proc and the real process family; keep it off the host.
     monkeypatch.setattr("kiro_crew.diag.memory_snapshot.render", lambda *a, **k: "")
     monkeypatch.setattr(diagnostics, "_kiro_cli_chat_log", lambda: None)
-    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda: [])
+    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda **_kw: [])
     monkeypatch.setattr(diagnostics, "_kiro_cli_version", lambda: "kiro-cli 2.14.2")
     _pin_provenance(monkeypatch)
 
@@ -401,7 +401,7 @@ def test_nested_data_home_keeps_relative_tail(tmp_path, monkeypatch):
     # memory.txt reads the real /proc and the real process family; keep it off the host.
     monkeypatch.setattr("kiro_crew.diag.memory_snapshot.render", lambda *a, **k: "")
     monkeypatch.setattr(diagnostics, "_kiro_cli_chat_log", lambda: None)
-    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda: [])
+    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda **_kw: [])
     monkeypatch.setattr(diagnostics, "_kiro_cli_version", lambda: "kiro-cli 2.14.2")
     _pin_provenance(monkeypatch)
     (data_home / "gateway.log").write_text(
@@ -750,9 +750,10 @@ def test_midline_authorization_header_is_redacted(tmp_path, monkeypatch):
     home = tmp_path / "home"
     _isolate(monkeypatch, home)
     (home / "gateway.log").write_text(
-        "ERROR request failed; request used Authorization: Basic "
+        "13:00:00 ERROR request failed; request used Authorization: Basic "
         "TWlkTGluZUxFQUsxMjNhYmM=\n"
-        "note: the x-api-key: MIDLINEkey456xyz was rejected\nplain\n"
+        "13:00:01 WARNING note: the x-api-key: MIDLINEkey456xyz was rejected\n"
+        "13:00:02 INFO plain\n"
     )
     r = diagnostics.collect_bundle(
         note="repro: sent Authorization: Bearer NOTEleak789tok",
@@ -811,15 +812,15 @@ def test_tail_truncation_keeps_credentials_attached_to_their_anchor(tmp_path, mo
     so a cut landing *inside* `Authorization: Basic <b64>` would keep the secret
     and drop the token that redacts it. The tail therefore starts on a line
     boundary. Built with a tiny max_bytes so the boundary is exercised without
-    writing 4 MiB.
+    writing 4 MiB. Its lines start records, as a cut member starts at one.
     """
     home = tmp_path / "home"
     _isolate(monkeypatch, home)
     monkeypatch.setattr(diagnostics, "_MAX_MEMBER_BYTES", 200)
 
     secret = "TAILboundaryLEAK123456789abcdefXYZ"
-    # Pad so the 200-byte window starts partway through the Authorization line.
-    log = "x" * 300 + "\n" + f"Authorization: Basic {secret}\n" + "tail marker line\n"
+    # Pad so the 200-byte window starts partway through the padding line.
+    log = "x" * 300 + f"\n02:09:54 Authorization: Basic {secret}\n02:09:55 tail marker line\n"
     (home / "gateway.log").write_text(log)
 
     r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
@@ -861,10 +862,10 @@ def test_quoted_serialized_headers_are_redacted(tmp_path, monkeypatch):
     home = tmp_path / "home"
     _isolate(monkeypatch, home)
     (home / "gateway.log").write_text(
-        '{"headers": {"authorization": "Basic UVVPVEVEbGVha0FCQzEyMw=="}}\n'
-        "{'x-api-key': 'QUOTEDkeyLEAK456xyz'}\n"
-        '"set-cookie" : "sid=QUOTEDcookieLEAK789"\n'
-        "keep this line\n"
+        '13:00:00 INFO {"headers": {"authorization": "Basic UVVPVEVEbGVha0FCQzEyMw=="}}\n'
+        "13:00:01 INFO {'x-api-key': 'QUOTEDkeyLEAK456xyz'}\n"
+        '13:00:02 INFO "set-cookie" : "sid=QUOTEDcookieLEAK789"\n'
+        "13:00:03 INFO keep this line\n"
     )
     r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
     with zipfile.ZipFile(r.zip_path) as z:

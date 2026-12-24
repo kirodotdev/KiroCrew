@@ -21,6 +21,7 @@ const { makeUpdaterLogger } = require("./update-logger");
 const { createUpdateArm } = require("./runtime/update/update-arm");
 const { createGatewayArm } = require("./runtime/update/gateway-arm");
 const overnight = require("./runtime/update/overnight");
+const installRetry = require("./runtime/update/install-retry");
 const { isRelaunching } = require("./relaunch-intent");
 const { detectWsl2 } = require("./wsl-detection");
 const { crashNoticeSummary } = require("./crash-collector");
@@ -70,6 +71,8 @@ function createIpcRegistrar({
   // only to redeem an external-terminal grant at this shell's own gateway.
   readInternalSecret = () => "",
   fetchFn = (url, init) => fetch(url, init),
+  // The same for a request that carries the internal secret (gateway-socket.js).
+  gatewayFetchFn = fetchFn,
   // The update channel this build must follow, "" when Settings decides (an oss
   // build). See runtime/update/policy-channel.js.
   getRequiredChannel = requiredUpdateChannelFor(),
@@ -86,6 +89,9 @@ function createIpcRegistrar({
   petContentProtection = null,
   // Whether the OS is ending the session (powerMonitor `shutdown`), for the updater.
   isOsSessionEnding = () => false,
+  // The install window (runtime/update/install-splash.js). Optional: absent, a
+  // quit-time install shows no window of its own.
+  installSplash = null,
 } = {}) {
   if (!electron) throw new Error("createIpcRegistrar: electron is required");
   if (!store) throw new Error("createIpcRegistrar: store is required");
@@ -384,6 +390,7 @@ function createIpcRegistrar({
       get externalTerminal() { return externalTerminal; },
       get fetchFn() { return fetchFn; },
       get gateway() { return gateway; },
+      get gatewayFetchFn() { return gatewayFetchFn; },
       get ipcMain() { return ipcMain; },
       get isEndpointId() { return isEndpointId; },
       get isLocalGatewayEnabled() { return isLocalGatewayEnabled; },
@@ -456,18 +463,27 @@ function createIpcRegistrar({
    * or gateway.connect(). preload exposes updateAPI immediately, so a slow or
    * failed boot must not leave a visible button with no IPC handler behind it.
    */
+  const isMainGatewayLocal = () => windows.security.isGatewayLocalForWindow(windows.getMainWindow()) === true;
   // Only the gateway this app spawned is judged by this app's version: locality
   // proves nothing (another installation's gateway, or a tunnel, can answer on
   // loopback), so the kernel must name our own child as the listener.
   const isOwnGateway = async () => {
     try {
-      return windows.security.isGatewayLocalForWindow(windows.getMainWindow()) === true
+      return isMainGatewayLocal()
         && typeof gateway.ownsLocalListener === "function"
         && (await gateway.ownsLocalListener()) === true;
     } catch { return false; }
   };
-  const gatewayArm = createGatewayArm({ backendUrl, fetchGatewayAuth, cookieHeader, log: makeUpdaterLogger(log) });
-  const overnightGateway = { isOwn: isOwnGateway, readSetting: () => gatewayArm.overnightSetting() };
+  // The switch read sends a borrowed session cookie over Chromium's stack, as the window's own requests do.
+  const sessionFetch = electron.net && typeof electron.net.fetch === "function"
+    ? (url, init) => electron.net.fetch(url, init)
+    : null;
+  const gatewayArm = createGatewayArm({
+    backendUrl, fetchGatewayAuth, cookieHeader, cookieFetchImpl: sessionFetch, log: makeUpdaterLogger(log),
+  });
+  // The switch is read from the main window's gateway while it is on this
+  // computer, whether this app started it or not.
+  const overnightGateway = { isOwn: isOwnGateway, isLocal: isMainGatewayLocal, readSetting: () => gatewayArm.overnightSetting() };
   // No automatic download until the gateway's switch is read; see createPreferenceGate.
   const preferenceGate = overnight.createPreferenceGate({
     store,
@@ -526,6 +542,14 @@ function createIpcRegistrar({
         },
         onUpdateState: broadcastUpdateState,
         isOsSessionEnding,
+        // macOS: an install that did not land is tried again at the next start.
+        onInstallStarting: (install) => installRetry.noteInstall(store, install),
+        // Only when no dashboard window is in front of the person: an open one
+        // shows the update card's stages instead.
+        showInstallWindow: (version) => {
+          const win = windows.getMainWindow();
+          if (installSplash && !(win && !win.isDestroyed() && win.isVisible())) installSplash.show(version);
+        },
         log: makeUpdaterLogger(log),
       });
     } catch (error) {
@@ -551,6 +575,7 @@ function createIpcRegistrar({
       ...updater.getInfo(),
       disabled: updater.disabled, policyGoverned,
       overnightFailed: overnight.failedVersion(store),
+      installRetryFailed: installRetry.failedTarget(store, app.getVersion()),
     });
 
     // One-way notification from the renderer: the gateway status reported that
@@ -723,11 +748,16 @@ function createIpcRegistrar({
     });
     // The switch itself is the gateway's overnight_update, which the dashboard
     // writes; the app only re-reads it here, so it has one writer.
-    ipcMain.handle("update:set-auto-download", async (_event, enabled) => {
+    ipcMain.handle("update:set-auto-download", async (event, enabled) => {
       if (typeof enabled !== "boolean") {
         return { ok: false, error: `invalid value: ${typeof enabled}` };
       }
-      const isLocal = () => windows.security.isGatewayLocalForWindow(windows.getMainWindow()) === true;
+      // Only the main window's gateway is this app's: a remote crew's window, or
+      // one showing another port, sends a switch that is not this app's.
+      let origin = "";
+      try { origin = new URL(event.senderFrame.url).origin; } catch { /* torn-down frame */ }
+      const isLocal = () => origin === backendUrl && isMainGatewayLocal()
+        && windows.security.isGatewayLocalForWindow(gateWindowFor(event.sender)) === true;
       await overnight.savePreference({ store, gateway: overnightGateway, enabled, isLocal, log: makeUpdaterLogger(log) });
       if (overnight.overnightPreference(store)) updater.check();
       return { ok: true, info: updaterInfo() };

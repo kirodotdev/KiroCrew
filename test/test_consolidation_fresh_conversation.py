@@ -32,7 +32,7 @@ from kiro_crew import history_consolidation_skills as skills
 from kiro_crew.llm_helpers import background_turn, stream_and_collect
 from kiro_crew.session import CONSOLIDATE_KEY
 from kiro_crew.testing import fake_acp_backend
-from kiro_crew.testing.harness import fake_acp_backend_launcher
+from kiro_crew.testing.fake_kas_engine import fake_kas_engine_env
 
 #: These tests start background helper turns, which are skipped while the host's
 #: memory posture is critical (see ``ample_host_free_memory``).
@@ -60,7 +60,10 @@ def _real_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[obje
     )
     store = tmp_path / "native-store"
     store.mkdir()
-    monkeypatch.setenv("KIROCREW_KIRO_BIN", str(fake_acp_backend_launcher(tmp_path)))
+    # Every KAS spawn runs Kiro Crew's own engine: here the packaged fake ACP
+    # backend behind the engine's install record (``testing.fake_kas_engine``).
+    for name, value in fake_kas_engine_env(tmp_path / "kas-engine").items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setenv(fake_acp_backend.NATIVE_STORE_ENV, str(store))
     agent_mod.kiro_agents_dir_path().mkdir(parents=True, exist_ok=True)
     _install_lite_agent_fallback()

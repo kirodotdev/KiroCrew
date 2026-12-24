@@ -98,6 +98,22 @@ finish, read the browser console, take a screenshot (saved as a PNG it can show
 you in the chat), and list, switch or close its own tabs. Like typing, filling
 never reaches a password field.
 
+When the agent reads a page, what a field marked as secret holds is left out: a
+password box, and a field whose name, id or autocomplete says it takes a password,
+passcode, one-time code, card code or token. The agent still sees that the field is
+there. A button, a link or a heading keeps its text whatever it is called (a hidden
+`value` on it is left out), and so do the choices a page's own select offers; the one it
+marks as chosen is left out, wherever the page lists the choices. It can miss a field: one the page does not mark this way is read like the
+rest of the page, and a script the agent runs with `js`, or a screenshot of a field
+the page built itself, can still show what it holds.
+
+An app's own agent works only on the pages you approved for that app. A frame from
+another page inside one of them is off limits too: the agent's clicks, scrolls, drags,
+choices, uploads and typing do not go into it, and it is told so. In an approved page
+that is shown inside such a page the agent can click by position only: typing, scrolling and
+acting on a listed element could move the page around it. The agent can open the approved
+page itself in the tab and work there.
+
 A screenshot takes optional arguments: `full` for the whole scrollable page,
 `ref` for one element, `region` (`[x, y, width, height]`, the same pixels a
 click uses) for a box magnified up to four times so small text is readable, and
@@ -182,7 +198,8 @@ for this chat: read, click, type, upload and run scripts" on the upload card
 "Trust one site" below). Both store the same grant for the session; uploads
 there then run without a card while the tab stays on that site.
 With either, a file in a folder the strict sandbox hides (such as `~/.config/gh` or
-`~/.kube`) still asks. The field must be shown and enabled, and each
+`~/.kube`) still asks, on Trust and YOLO too; in a run with nobody to ask, the step is
+refused. The field must be shown and enabled, and each
 file must be an ordinary file (not a link), at most 25 MiB, outside
 the protected locations the agent can never read (credential folders, Kiro
 Crew's own keys and policy). The browser gets a copy taken at the moment the
@@ -221,11 +238,15 @@ Protocol command to its tab and returns the answer, and `http_get` fetches a
 public web address as plain HTTP, without the browser's cookies, and returns the
 page (a redirect comes back as its new address, which takes another step). Each one asks you on its own card in the chat with
 **Allow** and **Deny**, even on the default agent, which runs other browser steps
-without asking. All three run without a card when you trust all tools or YOLO
-is on. A sub-agent run (started with `spawn_run`, `spawn_sub_agents` or by an
-app) can never run `js`, `cdp`, `http_get` or `upload`, whatever mode the chat
-that started it is in: the step is refused, and the run is told not to retry it
-and to report it to whoever started the run. Otherwise `cdp` and `http_get` ask every time, whatever site you trusted,
+without asking. All three, and `upload`, run without a card when you trust all tools or
+YOLO is on, in every kind of session: your chat, a conductor's worker, a Bot, a turn
+that a finished background job starts, a sub-agent run, a workflow's step, and a scheduled job.
+A sub-agent run or a workflow's step follows the chat or job that started it, also after the job's own
+turn ended, and a scheduled job follows its own approval mode, or YOLO for the whole gateway, whoever made
+the job. With neither mode on, those two have
+nobody to show a card to, so the step is refused, and a sub-agent run is told to report
+it to whoever started it. A sub-agent run that an app started itself never runs these four steps. Outside
+Trust and YOLO, `cdp` and `http_get` ask every time, whatever site you trusted,
 and `js` also runs without a card in the agent's current tab on a site you trusted
 for reading, clicking, typing and uploading; a page that tells the agent to run a
 script or a DevTools command can then make it run one without asking. A `js` card
@@ -364,6 +385,11 @@ Once the chat has browsed,
 the tab has two modes, **Agent browser** (the expanded live view and replay) and
 **Local preview**; switching to Local preview brings the live view back to the
 chat.
+
+In the desktop app you can add notes to a page in this tab. A note names the element
+you pick, without what a field marked as secret holds. The picture attached with your
+notes still shows the page as you see it, so remove it before you send if it shows a
+code or a password you do not want in the chat.
 
 ## Settings → Browser
 

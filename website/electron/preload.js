@@ -20,10 +20,13 @@ contextBridge.exposeInMainWorld("kirocrew", {
   platform: process.platform,
   isElectron: true,
   // True when this window is a frameless Linux window (a runtime decision --
-  // desktop environment + operator override -- made in main.js, carried here
-  // via webPreferences.additionalArguments). The SPA reserves header space
-  // for the injected caption controls only when this is set.
-  linuxFrameless: process.argv.includes("--kc-linux-frameless"),
+  // desktop environment + operator override -- made in main.js). The SPA
+  // reserves header space for the injected caption controls only when this is
+  // set. Asked of the window's own WebContents, not read from the renderer's
+  // command line: a renderer process can serve this view without the view's
+  // webPreferences.additionalArguments on it. Every window that loads this
+  // preload answers the ask, since an unanswered sendSync blocks the renderer.
+  linuxFrameless: ipcRenderer.sendSync("dashboard:linux-frameless") === true,
   // This shell serves the in-app application menu on a frameless Linux window:
   // `menuItems` and `executeMenu` in window-lifecycle.js answer for that
   // surface, not Windows alone. The SPA and the shell install separately, so an
@@ -186,11 +189,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("focus-mode:toggle", handler);
     return () => ipcRenderer.removeListener("focus-mode:toggle", handler);
   },
-  // The OS refused to open a link in the browser (external-scheme.js,
-  // openExternalSafely). Only an http(s) address reaches the page.
+  // The OS refused to open a link (external-scheme.js, openExternalSafely).
+  // Only an http(s) address or an editor link reaches the page.
   onExternalOpenFailed: (cb) => {
     const handler = (_e, url) => {
-      if (typeof url === "string" && /^https?:\/\//i.test(url)) cb(url);
+      if (typeof url === "string" && /^(?:https?|vscode|vscode-insiders|kiro):\/\//i.test(url)) cb(url);
     };
     ipcRenderer.on("external-open-failed", handler);
     return () => ipcRenderer.removeListener("external-open-failed", handler);
@@ -409,21 +412,23 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
 }
 
 // The desktop agent (runtime/desktop-agent/): its settings, opening the Ask
-// app, the panel's shortcut, Ask app summon and tray Stop, the panel's state,
-// mic claim and size, and the stop every other dashboard document hears when
-// the panel starts listening. The main process decides from the sender and the
-// gateway's owner; `offered` in `getConfig()` is false where it cannot work. A
-// shortcut press or summon that lands before the page subscribes is kept, once,
-// for its first subscriber. macOS only; absent in plain browsers and in windows
-// on another machine's gateway.
+// app, the panel's shortcut, Ask app summon, tray Stop and hidden window, the
+// panel's state, mic claim and size, and the stop every other dashboard
+// document hears when the panel starts listening. The main process decides
+// from the sender and the gateway's owner; `offered` in `getConfig()` is false
+// where it cannot work. A shortcut press or summon that lands before the page
+// subscribes is kept, once, for its first subscriber; a kept press is dropped
+// when the panel's window hides or the screen locks first. macOS only; absent
+// in plain browsers and in windows on another machine's gateway.
 if (!REMOTE_GATEWAY && process.platform === "darwin") {
   const subscribe = (channel, cb) => {
     const handler = () => cb();
     ipcRenderer.on(channel, handler);
     return () => ipcRenderer.removeListener(channel, handler);
   };
-  /** A subscribe for *channel* that keeps one arrival with no subscriber for the first one. */
-  const keptForFirstSubscriber = (channel) => {
+  /** A subscribe for *channel* that keeps one arrival with no subscriber for
+   *  the first one, until *dropOn* arrives. */
+  const keptForFirstSubscriber = (channel, dropOn) => {
     const listeners = new Set();
     let pending = false;
     ipcRenderer.on(channel, () => {
@@ -433,6 +438,11 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
       }
       for (const cb of [...listeners]) cb();
     });
+    if (dropOn) {
+      ipcRenderer.on(dropOn, () => {
+        pending = false;
+      });
+    }
     return (cb) => {
       const listener = () => cb();
       listeners.add(listener);
@@ -443,9 +453,17 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
       return () => listeners.delete(listener);
     };
   };
-  const onShortcut = keptForFirstSubscriber("desktop-agent:shortcut");
+  const onShortcut = keptForFirstSubscriber("desktop-agent:shortcut", "desktop-agent:panel-hidden");
   const onSummon = keptForFirstSubscriber("desktop-agent:summon");
   contextBridge.exposeInMainWorld("desktopAgentAPI", {
+    // This shell keeps the panel window's top-left corner when the page asks
+    // for a new size (panel-window.js `panelBounds`), so the page pins its
+    // orb there and grows right and down. An older shell keeps the window's
+    // top edge and center instead, and the page there grows from the center
+    // as it did. A literal, not a runtime probe: the flag ships in the same
+    // bundle as the placement it promises, so an older shell omits it by not
+    // having this line.
+    pinsPanelOrigin: true,
     getConfig: () => ipcRenderer.invoke("desktop-agent:get-config"),
     setConfig: (cfg) => {
       const request = {};
@@ -459,16 +477,22 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
     openAskApp: () => ipcRenderer.invoke("desktop-agent:open-ask-app"),
     onShortcut: (cb) => onShortcut(cb),
     onSummon: (cb) => onSummon(cb),
-    // What the panel is doing; the main process answers true once it has
-    // applied it. The panel asks for a run only after that answer.
-    reportState: (s) => ipcRenderer.invoke("desktop-agent:state", {
-      live: s?.live === true,
-      listening: s?.listening === true,
-    }),
+    // What the panel is doing and the menu bar item's face when it names one;
+    // the main process answers true once it has applied it. The panel asks
+    // for a run only after that answer.
+    reportState: (s) => {
+      const state = { live: s?.live === true, listening: s?.listening === true };
+      if (typeof s?.tray === "string") state.tray = s.tray;
+      return ipcRenderer.invoke("desktop-agent:state", state);
+    },
     hidePanel: () => ipcRenderer.send("desktop-agent:hide"),
     getMicStatus: () => ipcRenderer.invoke("desktop-agent:mic-status"),
     askMic: () => ipcRenderer.invoke("desktop-agent:ask-mic"),
     onShellStop: (cb) => subscribe("desktop-agent:shell-stop", cb),
+    // The panel's window hid, whatever hid it: the panel ends its listening.
+    onPanelHidden: (cb) => subscribe("desktop-agent:panel-hidden", cb),
+    // The panel is in view again: its window shows, and no lock covers it.
+    onPanelShown: (cb) => subscribe("desktop-agent:panel-shown", cb),
     onStopOtherVoice: (cb) => subscribe("desktop-agent:stop-other-voice", cb),
     claimMic: () => ipcRenderer.send("desktop-agent:claim-mic"),
     // The panel page's measured size; the main process clamps it and answers

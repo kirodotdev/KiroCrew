@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
 from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
@@ -392,16 +391,17 @@ async def _handle_yolo(
         # on a slow home. The sibling slash path in handler.py already offloads it.
         result = await asyncio.to_thread(so.activate, "slack")
         if not result.active:
-            # Arming can be REFUSED by policy, not just fail on audit. Reporting an
-            # audit fault for a policy denial sends the owner to the wrong place, so
-            # the two causes are told apart and they have two different places to
-            # look: the org's policy, or the audit system. Same split as the slash
-            # path in ``handler.py``, which must not drift from this one. The verdict
-            # is a memory read (pushed at ceiling install), so no thread.
+            # Arming can be REFUSED by policy, which the reply names. Any other
+            # refusal (the audit, the kept record's save, a newer change) gets one
+            # reply that names no cause, as the result cannot tell them apart. Same
+            # split as the bang path in ``handler.py``, which must not drift from this
+            # one. The verdict is a memory read (pushed at ceiling install), so no thread.
             if not yolo_policy_permits():
                 await respond("🔒 YOLO mode is disabled by your organization's policy.")
             else:
-                await respond("❌ Failed to activate YOLO mode (audit system unavailable).")
+                from kiro_crew.safety_override import ARM_REFUSED_TEXT
+
+                await respond(ARM_REFUSED_TEXT)
             return
         sel().log_api_access(
             caller=caller_id,
@@ -728,7 +728,12 @@ _RESTART_SESSION_CLOSE_SECS = 5.0
 async def _handle_restart(
     orch: GatewayOrchestrator, caller_id: str, args: str, respond: Callable
 ) -> None:
-    """Restart the gateway process (owner-only, requires systemd supervisor)."""
+    """Restart the gateway process (owner-only).
+
+    A gateway the generated service definition launched tears down and exits, and its
+    service manager starts it again. Any other one re-execs itself in place, as the
+    dashboard's Restart button does (:mod:`kiro_crew.slack.restart_in_place`).
+    """
     if not is_owner(caller_id):
         sel().log_tool_invocation(
             session_key="",
@@ -740,18 +745,22 @@ async def _handle_restart(
         await respond("⛔ Only the owner can restart the gateway.")
         return
 
-    if not os.environ.get("INVOCATION_ID"):
+    # Only the marker consumed at launch proves a service manager will start this
+    # process again: INVOCATION_ID and KIROCREW_POD pass to every descendant, so a
+    # gateway started from a shell under some unit or pod carries them too.
+    from kiro_crew.config.loader import launched_as_managed_service
+
+    relaunched = launched_as_managed_service()
+    state = orch.dashboard_state
+    if not relaunched and state is None:
         sel().log_tool_invocation(
             session_key="",
             source="slack",
             tool_name="/kirocrew restart",
             outcome="denied",
-            resources=f"user={caller_id},reason=no_supervisor",
+            resources=f"user={caller_id},reason=not_ready",
         )
-        await respond(
-            "⛔ Restart requires a process supervisor (systemd). "
-            "Running in bare mode — restart manually."
-        )
+        await respond("⛔ The gateway is still starting. Try again in a moment.")
         return
 
     # The successor reaps every app backend, and the exit can land between a cutover's
@@ -782,6 +791,20 @@ async def _handle_restart(
             await respond("♻️ Restarting gateway…")
         except Exception:
             logger.debug("Restart notification failed", exc_info=True)
+        if not relaunched and state is not None:
+            from kiro_crew.slack import restart_in_place
+
+            refused = await restart_in_place.start(state, respond)
+            if refused is not None:
+                sel().log_tool_invocation(
+                    session_key="",
+                    source="slack",
+                    tool_name="/kirocrew restart",
+                    outcome="denied",
+                    resources=f"user={caller_id},reason={refused[0]}",
+                )
+                await respond(f"⛔ {refused[1]}")
+            return
         # The exit below skips the gateway shutdown's app-update drain. An
         # unattended app update between stopping its app and putting it back gets
         # the same wait shutdown gives it, and the loop starts no other. One still
@@ -858,6 +881,17 @@ async def _handle_restart(
         from kiro_crew.dashboard.chat_persistence import wait_for_unwinding_turns
 
         await wait_for_unwinding_turns(orch.dashboard_state)
+        # close_all() leaves a sub-agent run on its parent's shared runtime running:
+        # its tenancy refuses the kill. Stopped the way the gateway's shutdown stops
+        # it; one under an open chat is left for the next start to resume.
+        subagents = getattr(orch, "subagent_mgr", None)
+        if subagents is not None:
+            # Imported here, like the other restart helpers below, so the facade
+            # manifest in slack/events.py, one line short of its line cap, needs
+            # no line for it.
+            from kiro_crew.restart_session_close import stop_subagents_for_restart
+
+            await stop_subagents_for_restart(subagents.cancel_all())
         # os._exit() below skips the dashboard cleanup hook and atexit, so the writes
         # still queued in memory (the session's log, trace spans, the member event
         # log) would die with the process: drained here, bounded, before the SEL and
@@ -908,7 +942,8 @@ async def _handle_restart(
 
         platform_compat.hard_exit(1)
     finally:
-        # Reached only when the restart raised instead of exiting.
+        # Reached when the restart raised or was refused, or once the in-place restart
+        # has a task, which holds restart_pending itself.
         restart_pending.release(claim)
 
 

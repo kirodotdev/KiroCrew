@@ -212,8 +212,9 @@ class TestTheRunningTurnIsSpentOutOfTheConsentedCeiling:
         )
 
     def test_the_request_is_served_before_the_activity(self):
+        # Words, since a tail never starts inside a run of key characters.
         request, activity = ms.running_turn_excerpts(
-            _rows(("user", "R" * 40), ("assistant", "A" * 40)), budget=50
+            _rows(("user", "R" * 40), ("assistant", "A " * 20)), budget=50
         )
         assert request == "R" * 40, "the shorter half, and the one the activity answers"
         assert len(activity) == 10, "the activity gets what is left of the shared budget"
@@ -247,7 +248,7 @@ class TestTheRunningTurnIsSpentOutOfTheConsentedCeiling:
 
     def test_the_message_excerpt_is_capped(self, answer):
         asked = answer(ms.CHOICE_STEER)
-        asyncio.run(ms.steer_or_queue("x" * (ms.MAX_MESSAGE_CHARS + 500)))
+        asyncio.run(ms.steer_or_queue("x " * (ms.MAX_MESSAGE_CHARS // 2 + 250)))
         assert len(asked[0]["state"]["message"]) == ms.MAX_MESSAGE_CHARS
 
 
@@ -317,60 +318,64 @@ class TestTheTurnTextIsRedacted:
         ), "no cleaned text is the only safe answer for text about to leave the machine"
 
 
+class TestATailNeverStartsInsideAKey:
+    """The redactors leave a bare ``sk-`` key and only the gate reads it, so each tail
+    :func:`ms.redacted` takes starts after such a key, never inside it."""
+
+    KEY = "sk-" + "a1B2c3D4e5" * 3
+
+    @pytest.mark.parametrize("into", [1, 3, 10, len(KEY) - 1])
+    def test_a_tail_cut_inside_a_bare_key_keeps_no_part_of_it(self, into):
+        text = "head words " + self.KEY + " tail words"
+        assert self.KEY in ms.redacted(text, len(text)), "the redactors leave this key"
+        limit = len(text) - text.index(self.KEY) - into
+        assert ms.redacted(text, limit) == " tail words"
+
+    def test_a_tail_cut_at_a_space_is_unchanged(self):
+        assert ms.redacted("one two three", 5) == "three"
+        assert ms.redacted("one two three", 6) == " three"
+
+    def test_neither_half_sends_part_of_a_bare_key_across_its_cut(self):
+        request, _activity = ms.running_turn_excerpts(
+            _rows(("user", "deploy " + self.KEY + " now")), budget=20
+        )
+        assert request == " now"
+        _empty, activity = ms.running_turn_excerpts(
+            _rows(("user", ""), ("chunk", "log " + self.KEY + " end")), budget=12
+        )
+        assert activity == " end"
+
+
 class TestNoSingleRowDecidesHowMuchTextIsScanned:
-    """The crossing row keeps a TAIL of its own share plus :data:`ms.SCAN_MARGIN_CHARS`.
+    """The crossing row keeps the TAIL of its own share (``credential_cut.cut_tail``).
 
     ``MAX_ACTIVITY_ROWS`` bounds how many rows are read and the consented budget
-    bounds what is sent. Neither bounds how much text the scanners run over: that
-    is the crossing row's job, and taking it whole lets one pathological row
-    decide. The margin is what makes bounding it safe rather than a fragment
-    source, so each test here pins the bound and the margin together.
+    bounds what is sent. Neither bounds how much text one row adds: that is the
+    crossing row's job, and taking it whole lets one row decide.
     """
 
     #: A vendor token the canonical redactor does NOT carry and the gate DOES, so
-    #: it reaches ``scrub_reason`` intact and is the shape that proves a straddling
-    #: credential is still refused rather than quietly cleaned.
+    #: it is the shape that proves the cut itself leaves a straddling credential out.
     CRED = "sk-" + "a" * 32
 
-    def test_a_credential_straddling_the_budgets_cut_is_whole_and_refused(self):
-        """The cut the BUDGET makes falls inside the key; the margin keeps it whole.
-
-        The bound is asserted on the same row, because the budget's clip runs
-        AFTER the scanners: without it this 6.5 KB row reaches them entire.
-        """
-        from kiro_crew.decisions import gate as gate_mod
-
+    def test_a_credential_straddling_the_budgets_cut_is_left_out_whole(self):
         room = ms.MAX_ACTIVITY_CHARS
         # The key ends 1481 characters from the row's end, so the budget's own cut
         # at ``room`` lands eighteen characters into it.
-        row = "F" * 5000 + " " + self.CRED + " " + "T" * (room - 20)
+        tail = " " + ("T " * room)[: room - 20]
+        row = "F" * 5000 + " " + self.CRED + tail
         _request, activity = ms.running_turn_excerpts(
             _rows(("user", ""), ("chunk", row)), budget=200_000
         )
-        assert len(activity) <= room + ms.SCAN_MARGIN_CHARS, (
-            "one row decided how much text was scanned: the crossing row keeps its"
-            " share of the budget plus the scan margin, not all of itself"
-        )
-        assert self.CRED in activity, (
-            "the margin exists so a key straddling the budget's cut is whole for"
-            " the scanners; a fragment would match no pattern"
-        )
-        assert (
-            gate_mod.scrub_reason({"running_turn": {"activity": activity}}, [], model="jev-latest")
-            == gate_mod.ERROR_SCRUBBED_CREDENTIAL
-        ), "whole, so the gate still refuses the request instead of sending a fragment"
+        assert activity == tail
 
-    def test_the_cut_is_advanced_to_whitespace_so_it_halves_no_token(self):
-        """No pattern either scanner carries matches across whitespace."""
+    def test_the_cut_halves_no_word(self):
         filler = "word " * 400 + "wo"
         _request, activity = ms.running_turn_excerpts(
             _rows(("user", ""), ("chunk", "F" * 3000 + " " + filler)), budget=200_000
         )
-        assert len(activity) <= ms.MAX_ACTIVITY_CHARS + ms.SCAN_MARGIN_CHARS
-        assert activity.startswith("word"), (
-            "the raw cut landed inside a word; it is advanced past the first"
-            " whitespace in the margin so no token can be halved"
-        )
+        assert ms.MAX_ACTIVITY_CHARS - 5 < len(activity) <= ms.MAX_ACTIVITY_CHARS
+        assert activity.lstrip().startswith("word ")
 
     def test_a_pem_key_straddling_the_cut_leaves_no_body_line(self):
         """A credential branch that SPANS whitespace: no cut inside one is safe.
@@ -389,8 +394,7 @@ class TestNoSingleRowDecidesHowMuchTextIsScanned:
         body_line = "Zm9vYmFy" * 8
         pem = header + "\n" + "\n".join([body_line] * 40) + "\n" + footer
         room = ms.MAX_ACTIVITY_CHARS
-        # The body straddles the cut the budget makes, and the margin is full of
-        # the body's own newlines, so a whitespace cut is always available there.
+        # The body straddles the cut the budget makes.
         _request, activity = ms.running_turn_excerpts(
             _rows(("user", ""), ("chunk", "F" * 3000 + " " + pem + " " + "T" * (room - 20))),
             budget=200_000,
@@ -420,9 +424,7 @@ class TestNoSingleRowDecidesHowMuchTextIsScanned:
         floor and outside the gate's table, so nothing downstream catches it. The
         row is redacted before it is cut, which is what keeps the pair together.
 
-        Driven with a small ``room_left`` on purpose: the row is then SHORTER than
-        the margin, so the cut is its own first whitespace rather than one deep
-        inside it.
+        Driven with a small ``room_left`` on purpose: the cut falls inside the value.
         """
         _request, activity = ms.running_turn_excerpts(
             _rows(
@@ -434,20 +436,13 @@ class TestNoSingleRowDecidesHowMuchTextIsScanned:
         )
         assert secret not in activity
 
-    def test_a_crossing_row_with_no_whitespace_in_the_margin_is_dropped(self):
-        """Every cut inside one token can halve a secret, so the row is dropped.
-
-        A ``JWT_MULTI_SEGMENT`` has no maximum length, so no margin makes a cut
-        inside an unbroken token safe. Dropping costs one row; keeping it would put
-        a suffix no pattern matches on the wire.
-        """
-        unbroken = "J" * (ms.MAX_ACTIVITY_CHARS + ms.SCAN_MARGIN_CHARS + 500)
+    def test_a_crossing_row_that_is_one_unbroken_run_is_dropped(self):
+        """Every cut inside one token can halve a secret, so nothing of the row is kept."""
+        unbroken = "J" * (ms.MAX_ACTIVITY_CHARS + 500)
         _request, activity = ms.running_turn_excerpts(
             _rows(("user", ""), ("chunk", unbroken), ("chunk", "readable")), budget=200_000
         )
-        assert activity == "readable", (
-            "the unbroken row is dropped, and the rows that can be bounded safely" " are still kept"
-        )
+        assert activity == "readable", "the rows that can be cut are still kept"
 
     def test_a_row_inside_the_room_is_byte_identical(self):
         """Nothing changes for a row that fits: the bound is the crossing row only."""
@@ -495,7 +490,8 @@ class TestAnOverLongRequestIsDroppedNotCut:
         "extra, kept", [(0, True), (1, False)], ids=["at-the-limit", "one-over"]
     )
     def test_the_limit_is_exact(self, extra, kept):
-        row = "w" * (ms.MAX_REQUEST_SCAN_CHARS - 5 + extra) + " tail"
+        # Words, since a tail never starts inside a run of key characters.
+        row = ("w " * ms.MAX_REQUEST_SCAN_CHARS)[: ms.MAX_REQUEST_SCAN_CHARS - 5 + extra] + " tail"
         request, _activity = ms.running_turn_excerpts(_rows(("user", row)), budget=200_000)
         if kept:
             assert request.endswith(" tail") and len(request) == ms.MAX_RUNNING_MESSAGE_CHARS
@@ -542,7 +538,7 @@ class TestAnOverLongCrossingRowIsSkippedNotScanned:
         if kept:
             assert activity.endswith(" tail"), "a row within the limit is still excerpted"
             assert value not in activity, "and still redacted before the clip"
-            assert len(activity) <= ms.MAX_ACTIVITY_CHARS + ms.SCAN_MARGIN_CHARS
+            assert len(activity) <= ms.MAX_ACTIVITY_CHARS
         else:
             assert activity == ""
 

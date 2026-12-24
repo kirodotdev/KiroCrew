@@ -9,6 +9,7 @@ import { api } from '../api/client'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { timeAgo } from '../utils/timeAgo'
 import { lastActivityEpoch, localDaysAgo } from './chat/sessionOrder'
+import { useSessionSortKey } from '../hooks/useSessionSortKey'
 import { relativeLuminance } from '../lib/iconContrast'
 import { errMessage } from '../utils/thunkError'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
@@ -113,18 +114,21 @@ export default function SessionsPage() {
     })
   }, [visible, chip, query, unread])
 
+  const { sortKey } = useSessionSortKey()
+  const manualSort = sortKey === 'manual'
   const groups = useMemo(() => {
     const now = Date.now()
     const by: Record<PageGroup, ChatSlot[]> = { pinned: [], today: [], yesterday: [], earlier: [] }
     // Pinned slots surface in their own group; unpinned bucket by local day.
     for (const s of filtered) by[s.pinned ? 'pinned' : recencyGroup(lastActivityEpoch(s) * 1000, now)].push(s)
     for (const g of GROUP_ORDER) by[g].sort((a, b) => lastActivityEpoch(b) - lastActivityEpoch(a))
-    // The sidebar's pinned section is MANUALLY ordered (the gateway's pinned
-    // order, carried on each row as `pin_rank`); honor it here so the two
-    // surfaces agree. Rows with no rank keep the recency sort, after ranked ones.
-    by.pinned.sort((a, b) => (a.pin_rank ?? Infinity) - (b.pin_rank ?? Infinity))
+    // Under the sidebar's Manual sort its pinned section follows the person's
+    // own pinned order (the gateway's, carried on each row as `pin_rank`), so
+    // this page does too. Rows with no rank keep the recency sort, after ranked
+    // ones. Under every other sort the pinned rows stay newest first.
+    if (manualSort) by.pinned.sort((a, b) => (a.pin_rank ?? Infinity) - (b.pin_rank ?? Infinity))
     return by
-  }, [filtered])
+  }, [filtered, manualSort])
 
   const groupLabel: Record<PageGroup, string> = {
     // Same label the sidebar's pinned filter uses, so the two surfaces agree.
@@ -215,7 +219,7 @@ export default function SessionsPage() {
           />
         </div>
       )}
-      <div className="flex items-center gap-2 px-4 md:px-6 pb-2">
+      <div className="flex items-center gap-2 pl-rail-offset-4 pr-rail-offset-4 md:pl-rail-offset-6 md:pr-rail-offset-6 pb-2">
         <SearchInput
           type="search"
           aria-label={i18nT('pages.sessionsPage.search_placeholder')}

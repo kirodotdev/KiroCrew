@@ -34,6 +34,7 @@ from kiro_crew.sandbox import (
     popen_limited,
     published_config_files,
     refused_by_config_save,
+    scrub_agent_denied_env,
     without_python_env,
     wrap_argv,
 )
@@ -143,6 +144,10 @@ def warn_if_started_from_agent_session() -> bool:
 
 def assert_human_action(action: str) -> None:
     """Refuse a destructive/sensitive cloud mutation from an agent session.
+
+    The gateway is the allowed caller: for the owner's own click, and for an app's host
+    under the owner's standing ``hosts`` grant (``apps/hosts_sdk.py``), whose unattended
+    deletes name the stack id the launch recorded.
 
     Kiro Crew marks every process it spawns for an agent (see
     :func:`_in_agent_session`: the spawn markers, the sandbox marker it remembers,
@@ -400,7 +405,8 @@ def _run_aws_once(
     else:
         sandboxed, cleanup = wrap_argv(argv, mode="standard")
     sandboxed = cgroup_scope_argv(sandboxed)  # cgroup DoS ceiling
-    env = without_python_env(aws_spawn_env(argv[0]))
+    # The standard tier's launcher keeps the gateway-owned credentials: drop them here.
+    env = scrub_agent_denied_env(without_python_env(aws_spawn_env(argv[0])))
     proc: Optional[subprocess.Popen[str]] = None
     mark: int | None = None
     try:

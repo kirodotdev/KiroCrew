@@ -253,7 +253,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     rowMotionHeld, opensElsewhere, peerId, peerName,
   } = view
   // From the row-status store: only a row whose answer flips re-renders on a chat switch.
-  const { isActive, isSidebarActiveSlot, reclickPanel, isCrewParent, isUnread, nextIsActive, isForking } = useRowStatus(s, dividerNext)
+  const { isActive, isSidebarActiveSlot, reclickPanel, reclickHeld, isCrewParent, isUnread, nextIsActive, isForking } = useRowStatus(s, dividerNext)
   // No divider touches the open row: its highlight separates it.
   const showDivider = dividerNext !== null && !isActive && !nextIsActive
   // A Crew Mode root (stamped by the gateway, `crew_mode.stamp_rows`) is drawn as
@@ -531,9 +531,10 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     const manualOff = !isPinned && manualReorderOff === true
     // Shown on the rows a drag can place in the manual order.
     const manualHandle = manualSort && !isPinned && dndRow && pinnedReorderEnabled && !manualOff
-    // Alt+ArrowUp/Down moves a pinned row in every sort, and an unpinned row
-    // only under Manual: in another sort the chord stays the page's (the
-    // transcript's turn step), and a keystroke never switches the sort.
+    // Alt+ArrowUp/Down moves a pinned row in every sort (outside Manual the
+    // move switches the sort to Manual, as a drop does), and an unpinned row
+    // only under Manual: in another sort its chord stays the page's (the
+    // transcript's turn step).
     const keyboardMovable = dndRow && pinnedReorderEnabled && (isPinned || manualSort) && !manualOff
     const agentName = s.agent || defaultAgent || ''
     // What the row SHOWS, kept separate from `agentName` on purpose. That value
@@ -1457,6 +1458,11 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           }) : undefined}
           onClick={e => {
             if (reclickTogglesPanel(e, reclickPanel && !isMobile && connected && !foreignRow && !isRenaming)) { onSelectSlot?.(s.key); return } // the open chat: side panel (see chrome)
+            // Settings turned that click off: a plain click on the open chat stays put
+            // rather than re-fetching its transcript. Modifier-clicks, the row's own
+            // controls and a failed open's retry (`reclickHeld` is false) go on below.
+            if (reclickHeld && !isMobile && connected && !foreignRow && !isRenaming && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey
+              && !(e.target as HTMLElement).closest?.('[data-fork], [data-close]')) { onSelectSlot?.(s.key); return }
             // A browser emits two click events before dblclick. Let the first
             // select an inactive session, but do not fetch it a second time
             // before the title's double-click handler opens rename.
@@ -1507,7 +1513,11 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           {/* The root of the Crew Mode worker in the pane: said for readers too,
               not by the tint alone. */}
           {isCrewParent && <span className="sr-only" data-testid="crew-parent-hint">{i18nT('components.crewMode.parent_row_hint')}</span>}
-          {isPinnedDropOver && activeDraggedKey !== null && activeDraggedKey !== s.key && (
+          {/* An unpinned chat joining the pinned rows lands where it is
+              dropped only under Manual; another sort places the new pin
+              itself, so no line shows there. */}
+          {isPinnedDropOver && activeDraggedKey !== null && activeDraggedKey !== s.key
+            && (manualSort || !isPinned || activeDraggedPinnedIndex >= 0) && (
             <RowInsertionLine pinned={isPinned} joining={isPinned && activeDraggedPinnedIndex < 0}
               below={isPinned ? activeDraggedPinnedIndex < pinnedOrderIndex : activeDraggedDrawnIndex < drawnOrderIndex} />
           )}

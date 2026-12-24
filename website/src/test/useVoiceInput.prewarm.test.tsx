@@ -110,6 +110,20 @@ describe('useVoiceInput mic pre-warming', () => {
     expect(stops()).toHaveLength(1)
   })
 
+  it.each([false, true])('a duplex start leaves a reply playing (streaming=%s)', async streaming => {
+    // The desktop agent's hands-free session listens while a reply is read
+    // aloud; its own barge-in decides when the reply stops.
+    const useVoiceInput = await loadHook()
+    const dispatch = vi.spyOn(window, 'dispatchEvent')
+    const capture = streaming ? streamStart : getUserMedia
+    const { result } = renderHook(() => useVoiceInput(() => {}, { streaming }))
+
+    await act(async () => { await result.current.start({ duplex: true }) })
+
+    expect(capture).toHaveBeenCalledTimes(1)
+    expect(dispatch.mock.calls.filter(([event]) => event.type === 'voice-stop')).toHaveLength(0)
+  })
+
   it('prewarm() acquires the mic stream', async () => {
     const useVoiceInput = await loadHook()
     const { result } = renderHook(() => useVoiceInput(() => {}))

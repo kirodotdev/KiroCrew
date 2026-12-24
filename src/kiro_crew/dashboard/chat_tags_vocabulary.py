@@ -500,12 +500,35 @@ async def api_chat_tag_update(request: web.Request) -> web.Response:
             safe_name = str(body["name"]).strip()
             safe_name, _ = redact_exfiltration_urls(safe_name)
             safe_name, _ = redact_credentials(safe_name)
-            safe_name = safe_name.strip()[:_NAME_MAX]
+            # Strip again after the cut: a cut can end on a space, and the
+            # name readers compare stripped names.
+            safe_name = safe_name.strip()[:_NAME_MAX].strip()
             if not safe_name:
                 # Parity with create: never persist an empty name (e.g. the
                 # whole input was a redacted credential).
                 return web.json_response(
                     {"error": "name required", "code": "name_required"}, status=400
+                )
+            # Parity with create, which returns the existing tag of a name
+            # (case-insensitive): two tags with one name leave a name that
+            # cannot say which tag it means, so a rename onto a taken name is
+            # refused. Stored names compare stripped, as the readers do.
+            lower = safe_name.lower()
+            taken = next(
+                (
+                    t
+                    for t in state._tags
+                    if t.get("id") != tid and str(t.get("name") or "").strip().lower() == lower
+                ),
+                None,
+            )
+            if taken is not None:
+                return web.json_response(
+                    {
+                        "error": f"another tag is already named {taken.get('name')}",
+                        "code": "name_taken",
+                    },
+                    status=409,
                 )
             tag["name"] = safe_name
         if "color" in body:

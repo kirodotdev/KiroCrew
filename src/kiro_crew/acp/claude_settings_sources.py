@@ -24,8 +24,9 @@ only when none does (:func:`a_source_chooses_default_mode`).
 from __future__ import annotations
 
 import os
+import plistlib
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -35,23 +36,33 @@ from kiro_crew.user_json import loads_user_json, loads_user_jsonc
 #: Ceiling on a Claude Code settings file read only to inspect a few keys.
 CLAUDE_SETTINGS_MAX_BYTES = 1 << 20
 
+#: The same for Claude Code's global config, which also holds a record per project, so it
+#: grows with use. It guards the gateway's memory: the whole file is parsed.
+_GLOBAL_CONFIG_MAX_BYTES = 16 << 20
 
-def claude_config_dir() -> Path | None:
+
+def claude_config_dir(env: Mapping[str, str] | None = None) -> Path | None:
     """The user's Claude config directory, or None when no home directory resolves.
 
     The resolution the ``claude`` CLI itself makes (``CLAUDE_CONFIG_DIR``, else
     ``~/.claude``), read in the gateway because the child inherits its environment.
+    A launch with variables of its own passes the child's whole *env*.
     """
-    override = os.environ.get("CLAUDE_CONFIG_DIR")
+    override = (os.environ if env is None else env).get("CLAUDE_CONFIG_DIR")
     if override:
         return Path(override)
+    home = env.get("USERPROFILE" if platform_compat.IS_WINDOWS else "HOME") if env else None
+    if home:
+        return Path(home) / ".claude"
     try:
         return Path.home() / ".claude"
     except RuntimeError:
         return None
 
 
-def read_claude_settings_bytes(path: Path, *, follow_links: bool) -> bytes | None:
+def read_claude_settings_bytes(
+    path: Path, *, follow_links: bool, max_bytes: int = CLAUDE_SETTINGS_MAX_BYTES
+) -> bytes | None:
     """The bytes of a Claude Code settings file, read bounded and non-blocking.
 
     ``O_NONBLOCK`` so a FIFO cannot block the open, a regular-file check on the
@@ -82,17 +93,17 @@ def read_claude_settings_bytes(path: Path, *, follow_links: bool) -> bytes | Non
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > CLAUDE_SETTINGS_MAX_BYTES:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
             return None
         chunks: list[bytes] = []
         total = 0
-        while total <= CLAUDE_SETTINGS_MAX_BYTES:
-            chunk = os.read(fd, CLAUDE_SETTINGS_MAX_BYTES + 1 - total)
+        while total <= max_bytes:
+            chunk = os.read(fd, max_bytes + 1 - total)
             if not chunk:
                 break
             chunks.append(chunk)
             total += len(chunk)
-        if total > CLAUDE_SETTINGS_MAX_BYTES:
+        if total > max_bytes:
             return None
         return b"".join(chunks)
     except OSError:
@@ -387,6 +398,221 @@ def a_source_keeps_commands_in_its_sandbox(
     )
 
 
+#: Set to a true value, each keeps Claude Code from loading any memory file. An empty value
+#: does not; every other value counts here, since a doubt keeps Crew's own copy.
+_NO_MEMORY_ENV = (
+    "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+    "CLAUDE_CODE_SIMPLE",
+    "CLAUDE_CODE_SAFE_MODE",
+    "CLAUDE_CODE_RESTRICTED",
+)
+
+#: The variables that say where the user's config directory is.
+_CONFIG_DIR_ENV = ("CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE")
+
+
+def _names_no_memory(env: Mapping[str, Any]) -> bool:
+    """Whether *env* sets one of :data:`_NO_MEMORY_ENV`, or the entry point under which
+    Claude Code follows no link out of the user's config directory."""
+    return (
+        any(env.get(name) for name in _NO_MEMORY_ENV)
+        or env.get("CLAUDE_CODE_ENTRYPOINT") == "local-agent"
+    )
+
+
+#: Where an organization's device management puts a policy for Claude Code, beside the
+#: managed settings folder: the macOS preferences folder and domain, and the registry key
+#: read under both hives (https://code.claude.com/docs/en/managed-settings).
+_MACOS_MANAGED_PREFERENCES = Path("/Library/Managed Preferences")
+_MACOS_POLICY_PLIST = "com.anthropic.claudecode.plist"
+_WINDOWS_POLICY_KEY = r"SOFTWARE\Policies\ClaudeCode"
+
+
+def _settings_withhold_user_memory(data: object) -> bool:
+    """Whether parsed settings can keep Claude Code from a user memory file.
+
+    They can with ``claudeMdExcludes``, an ``env`` that turns them off
+    (:func:`_names_no_memory`) or moves the config directory, the ``managed-only``
+    project-instructions value, or a ``policyHelper``, whose program computes settings
+    Crew does not see. Anything that is not an object counts too: Crew
+    then sends its own copy.
+    """
+    if not isinstance(data, dict):
+        return True
+    env = data.get("env")
+    if platform_compat.IS_WINDOWS and isinstance(env, dict):
+        # Windows takes a variable's name in any letter case.
+        env = {name.upper(): value for name, value in env.items()}
+    return (
+        bool(data.get("claudeMdExcludes") or data.get("policyHelper"))
+        or (
+            isinstance(env, dict)
+            and (_names_no_memory(env) or not env.keys().isdisjoint(_CONFIG_DIR_ENV))
+        )
+        or "managed-only" in str(data.get("pluginConfigs"))
+    )
+
+
+def _withholds_user_memory(
+    path: Path, *, follow_links: bool = True, max_bytes: int = CLAUDE_SETTINGS_MAX_BYTES
+) -> bool:
+    """:func:`_settings_withhold_user_memory` for the settings file or plist at *path*.
+
+    False when there is none, True when one exists and cannot be read.
+    """
+    try:
+        raw = read_claude_settings_bytes(path, follow_links=follow_links, max_bytes=max_bytes)
+    except FileNotFoundError:
+        return False
+    if raw is None:
+        return True
+    try:
+        if path.suffix == ".plist":
+            return _settings_withhold_user_memory(plistlib.loads(raw))
+        encoding = "utf-16-le" if raw.startswith(b"\xff\xfe") else "utf-8"
+        return _settings_withhold_user_memory(loads_user_jsonc(raw.decode(encoding)))
+    except Exception:  # noqa: BLE001 - plistlib raises parser errors of several kinds
+        return True
+
+
+#: How a program file starts on Linux, macOS (thin or universal) and Windows. A shell
+#: script, a batch file and a file that names no interpreter start with none of these.
+_PROGRAM_MAGIC = (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"MZ")
+
+#: Whether the ``claude`` Crew found for its latest launch is a program: what the steering
+#: list of a chat with no session goes by, because finding it again runs ``mise``.
+_found_claude_is_program = True
+
+
+def note_found_claude(path: str | None) -> bool:
+    """Whether the ``claude`` Crew found at *path* is a program, kept for
+    :func:`next_launch_loads_user_memory`. ``None`` is the adapter's own, which is one.
+
+    A script counts as no: it can start Claude Code with ``--bare``, which loads no rule.
+    """
+    global _found_claude_is_program  # noqa: PLW0603
+    is_program = path is None
+    if path is not None:
+        try:
+            with open(path, "rb") as file:
+                is_program = file.read(4).startswith(_PROGRAM_MAGIC)
+        except OSError:
+            pass
+    _found_claude_is_program = is_program
+    # Not read back: launches run on threads, and another may have written since.
+    return is_program
+
+
+def environment_loads_user_memory(env: Mapping[str, str]) -> bool:
+    """Whether a Claude Code process launched with *env* loads the user memory files Crew
+    reads: *env* does not turn them off (:func:`_names_no_memory`), names the gateway's
+    own home and config directory, the one :func:`claude_config_dir` answers, and names no
+    program of the user's, which can start Claude Code with ``--bare``. Asked before Crew
+    names the program itself."""
+    if platform_compat.IS_WINDOWS:
+        # Windows takes a variable's name in any letter case.
+        env = {name.upper(): value for name, value in env.items()}
+    return (
+        not _names_no_memory(env)
+        and not env.get("CLAUDE_CODE_EXECUTABLE")
+        and all(env.get(name) == os.environ.get(name) for name in _CONFIG_DIR_ENV)
+    )
+
+
+def next_launch_loads_user_memory() -> bool:
+    """:func:`environment_loads_user_memory` for a process launched now, with today's
+    ``agent.env`` and the ``claude`` the latest launch found. A running one keeps the
+    environment it was launched with."""
+    from kiro_crew.acp.agent_env import agent_env_overlay
+
+    return _found_claude_is_program and environment_loads_user_memory(
+        {**os.environ, **agent_env_overlay()}
+    )
+
+
+def _account_name() -> str:
+    """The login name of the account this process runs as, ``""`` when it has none."""
+    uid = platform_compat.effective_uid()
+    if uid is None:
+        return ""
+    import pwd  # Unix-only
+
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return ""
+
+
+def _device_policy_withholds_user_memory() -> bool:
+    """:func:`_settings_withhold_user_memory` for a policy the device's management delivers.
+
+    On macOS the preferences for the device and for this account, on Windows the
+    ``Settings`` value under both hives. An existing one that cannot be read counts, and
+    so does an account with no name, whose preferences cannot be found. Under WSL always
+    True: an administrator can extend the Windows side's policy to it, which Crew does
+    not read.
+    """
+    from kiro_crew.sandbox import is_wsl
+
+    if is_wsl():
+        return True
+    if platform_compat.IS_MACOS:
+        account = _account_name()
+        return not account or any(
+            _withholds_user_memory(folder / _MACOS_POLICY_PLIST)
+            for folder in (_MACOS_MANAGED_PREFERENCES, _MACOS_MANAGED_PREFERENCES / account)
+        )
+    if not platform_compat.IS_WINDOWS:
+        return False
+    # Typed ``Any``: mypy runs with ``--platform linux``, where ``winreg`` has no attributes.
+    import winreg as _winreg
+
+    reg: Any = _winreg
+    for hive in (reg.HKEY_LOCAL_MACHINE, reg.HKEY_CURRENT_USER):
+        try:
+            with reg.OpenKey(hive, _WINDOWS_POLICY_KEY) as key:
+                value = reg.QueryValueEx(key, "Settings")[0]
+            if _settings_withhold_user_memory(loads_user_jsonc(value)):
+                return True
+        except FileNotFoundError:
+            continue
+        except Exception:  # noqa: BLE001 - a policy that cannot be read counts
+            return True
+    return False
+
+
+def a_source_withholds_user_memory(project: str | None) -> bool:
+    """Whether a session in *project* may not get all of the user's own memory files.
+
+    True when a settings file does what :func:`_withholds_user_memory` looks for: the
+    files :func:`_a_source_decides` reads, the server-managed copy in the config
+    directory, Claude Code's own global config (``~/.claude.json``, or the older
+    ``.config.json``), whose ``env`` it applies too, and the ``settings.local.json`` of a
+    folder above, which Claude Code reads at the repository's root (it reads no
+    ``settings.json`` there); or the device's own policy does
+    (:func:`_device_policy_withholds_user_memory`). The environment is the process's, not
+    the session's: :func:`environment_loads_user_memory`.
+    """
+    if _device_policy_withholds_user_memory():
+        return True
+    config_dir = claude_config_dir()
+    if config_dir is not None:
+        if _withholds_user_memory(config_dir / "remote-settings.json"):
+            return True
+        if any(
+            _withholds_user_memory(path, max_bytes=_GLOBAL_CONFIG_MAX_BYTES)
+            for path in (config_dir / ".config.json", Path.home() / ".claude.json")
+        ):
+            return True
+    work_dir = Path(project).expanduser() if project else None
+    if work_dir is not None and any(
+        _withholds_user_memory(folder / ".claude" / "settings.local.json", follow_links=False)
+        for folder in work_dir.resolve().parents
+    ):
+        return True
+    return _a_source_decides(_withholds_user_memory, work_dir)
+
+
 def _a_source_decides(
     decides: Callable[..., bool],
     work_dir: Path | None,
@@ -502,3 +728,44 @@ def user_models_a_family_entry_covers(
         if policy is not None and policy.get("availableModelsMatch") == "exact":
             return []
     return covered
+
+
+def listed_model_ids(
+    *,
+    config_dir: Path | None = None,
+    managed_dir: Path | None = None,
+) -> tuple[dict[str, str], str]:
+    """The model id for each version the user's enforced ``availableModels`` names, by its
+    entry, and whose list it is: ``"user"`` or ``"managed"``.
+
+    A managed list replaces the user's, as in Claude Code. The project's list is not
+    read: a cloned repository controls it. An alias (``opus``) is left out, since Claude
+    Code can refuse an alias beside the versioned ids the same list holds. An entry that
+    ``modelOverrides`` maps is returned as its target, the id claude-agent-acp gives that
+    entry's picker row: under any other spelling the adapter matches the alias's row and
+    asks for the alias. They keep the list's own order.
+
+    ``({}, "")`` when no readable file holds a list. Blocking; never raises.
+    """
+    user_dir = config_dir or claude_config_dir()
+    managed = managed_dir or platform_compat.claude_code_managed_settings_dir()
+    user_files = [user_dir / "settings.json"] if user_dir is not None else []
+    entries: list[str] = []
+    source = ""
+    overrides: dict[str, Any] = {}
+    for tier, files in (("user", user_files), ("managed", _managed_settings_files(managed))):
+        tier_entries: list[str] | None = None
+        for path in files:
+            settings = _settings_object(path) or {}
+            mapped = settings.get("modelOverrides")
+            if isinstance(mapped, dict):
+                overrides.update(mapped)
+            listed = settings.get("availableModels")
+            if isinstance(listed, list):
+                tier_entries = tier_entries or []
+                tier_entries.extend(e.strip() for e in listed if isinstance(e, str))
+        if tier_entries is not None:
+            entries, source = tier_entries, tier
+    versioned = [e for e in entries if any(ch.isdigit() for ch in _split_window_marker(e)[0])]
+    ids = {entry: overrides.get(entry) or entry for entry in versioned}
+    return {entry: i for entry, i in ids.items() if isinstance(i, str)}, source

@@ -48,6 +48,13 @@ export function invalidateFileDiffSummaries(qc: Pick<QueryClient, 'invalidateQue
   void qc.invalidateQueries({ queryKey: ['file-diff-summary', path] })
 }
 
+/** The summaries of one file against one chat's recorded edits (`base=snapshot`):
+ *  the lookup said the stored sides are gone, and a tab on that same change id
+ *  would keep the summary it cached before. */
+export function invalidateSnapshotSummaries(qc: Pick<QueryClient, 'invalidateQueries'>, path: string, slot: string): void {
+  void qc.invalidateQueries({ queryKey: ['file-diff-summary', path, 'snapshot', slot] })
+}
+
 /**
  * How many mounted views of each summary query are on screen. Two views of one
  * file (its ordinary tab and its working-tree diff tab) share one query and one

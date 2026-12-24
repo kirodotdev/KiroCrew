@@ -402,6 +402,14 @@ describe('the panel', () => {
     expect(screen.getByTestId('deploy-retry')).toBeTruthy()
   })
 
+  it('leaves out a host an app launched for itself', async () => {
+    cloudLaunches.mockResolvedValue({ jobs: [job({ launched_by: 'host-check' })] })
+    renderWithProviders(<DeployMyCrewDialog open onClose={() => {}} members={MEMBERS} />)
+
+    await waitFor(() => expect(screen.getByTestId('deploy-state-none')).toBeTruthy())
+    expect(screen.queryByTestId('deploy-details')).toBeNull()
+  })
+
   it('offers the deploy action when nothing is launched, and leads into Settings', async () => {
     cloudLaunches.mockResolvedValue({ jobs: [] })
     const onClose = vi.fn()

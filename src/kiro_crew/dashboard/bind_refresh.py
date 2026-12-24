@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 #: Process exit status after a stop for a refused bind address. Non-zero so a supervisor
 #: relaunches the gateway, and its own value (``EX_NOPERM`` from ``sysexits.h``) so a
-#: post-mortem tells it from the other self-initiated stops (69, 72, 75).
+#: post-mortem tells it from the other self-initiated stops (69, 72).
 BIND_REFUSED_EXIT_CODE = 77
 
 #: The first wait before a refusal checks again for an idle gateway; each later wait
@@ -113,13 +113,16 @@ async def _restart_or_stop(state: DashboardState) -> None:
 
 
 def _idle(state: DashboardState) -> bool:
-    """No restart or update step owns the process and the census reads quiescent."""
+    """No restart or update step owns the process and the census reads quiescent.
+
+    A claimed cron run counts as work (``updates_apply._restart_census``).
+    """
     from kiro_crew.dashboard.handlers import updates
 
     if state._gateway_restart_in_progress or update_ownership.current_owner() is not None:
         return False
     # Unwired or failed reads ``None``: not idle.
-    census = updates._quiescence_of(state, quiet_window_secs=quiescence.QUIET_WINDOW_SECS)
+    census = updates._restart_census(state, quiet_window_secs=quiescence.QUIET_WINDOW_SECS)
     return census is not None and census.quiescent
 
 

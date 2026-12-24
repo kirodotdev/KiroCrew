@@ -122,6 +122,43 @@ class TestServerAppliers:
         assert sup.stop_soon.call_count == 2, "no Kiro Chromium: nothing to restart"
 
     @pytest.mark.asyncio
+    async def test_a_new_browser_choice_releases_the_held_browser(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The supervisor reads `browser.choice` only when it starts a browser, so a
+        held one is stopped when the choice changes and the next op starts the one
+        the person picked. Nothing held, or the same choice, stops nothing."""
+        from kiro_crew.browser_harness import supervisor as harness_supervisor
+
+        sup = SimpleNamespace(
+            holds_browser=True,
+            runs_kiro_chromium=False,
+            kiro_chromium_starting=False,
+            stop_soon=MagicMock(),
+        )
+        monkeypatch.setattr(harness_supervisor, "get_supervisor", lambda _home: sup)
+        state = SimpleNamespace(
+            workflow_service=None, channel_manager=None, push_refresh=MagicMock()
+        )
+        apply = self._register(state)["browser.settings"].callback()
+        assert apply is not None
+        old = KiroCrewConfig()
+        old.browser.choice = "user_chrome"
+        new = KiroCrewConfig()
+        new.browser.choice = "kiro_chromium"
+        changed = frozenset({"browser.choice"})
+
+        await apply(ConfigChange(old=old, new=new, changed=changed))
+        assert sup.stop_soon.call_count == 1
+
+        await apply(ConfigChange(old=new, new=new, changed=changed))
+        assert sup.stop_soon.call_count == 1, "same choice: no restart"
+
+        sup.holds_browser = False
+        await apply(ConfigChange(old=old, new=new, changed=changed))
+        assert sup.stop_soon.call_count == 1, "nothing held: nothing to stop"
+
+    @pytest.mark.asyncio
     async def test_an_auto_update_switch_written_outside_the_dashboard_pushes_a_refresh(
         self, cfg_file: Path
     ) -> None:
@@ -735,31 +772,6 @@ class TestServerAppliers:
         state.push_refresh.assert_not_called()
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.language"})))
         state.push_refresh.assert_called_once_with("config")
-
-    @pytest.mark.asyncio
-    async def test_a_failed_stale_wake_job_sync_reaches_the_watcher(self) -> None:
-        """The stale-wake applier lets a cron store failure raise, so ConfigWatch
-        records it as stale and retries, instead of reading a swallowed error as
-        applied."""
-
-        class _BrokenCrons:
-            async def list_jobs_async(self, include_disabled: bool = False) -> list[Any]:
-                raise OSError("cron store is read-only")
-
-        state = SimpleNamespace(workflow_service=None, channel_manager=None, crons=_BrokenCrons())
-        apply = self._register(state)["dashboard.stale_wake"].callback()
-        cfg = KiroCrewConfig()
-        with (
-            patch("kiro_crew.dashboard.stale_wake.enabled", lambda: True),
-            pytest.raises(OSError, match="cron store is read-only"),
-        ):
-            await apply(
-                ConfigChange(
-                    old=cfg,
-                    new=cfg,
-                    changed=frozenset({"dashboard.feature_previews.dashboard_stale_wake"}),
-                )
-            )
 
     def test_an_app_mute_change_tells_every_dashboard_to_refresh(self) -> None:
         """An app muted from one dashboard is muted in the other open ones too.

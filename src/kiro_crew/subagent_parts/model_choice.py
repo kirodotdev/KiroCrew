@@ -53,7 +53,11 @@ def _refused_spawn_pin(info: SubagentInfo, client: object) -> str:
     own pin (``info.model``) counts: a configured role pin or a routed tier is
     the operator's default choice, and a session that stays on the backend
     default in its place keeps working as before. A refusal of another model
-    (the default a foreign pin fell back to) is not this pin's either. Never raises.
+    (the default a foreign pin fell back to) is not this pin's either.
+
+    A pin another harness's model list owns is reported too, as the pin itself:
+    every start path scopes such a pin out and inherits the harness default
+    without recording a refusal (:func:`_spawn_pin_out_of_scope`). Never raises.
     """
     pinned = str(info.model or "").strip()
     if not pinned or pinned == DEFAULT_MODEL:
@@ -62,9 +66,39 @@ def _refused_spawn_pin(info: SubagentInfo, client: object) -> str:
         refused = getattr(client, "model_pin_refused", "")
     except Exception:
         return ""
-    if not isinstance(refused, str) or not _names_one_model(refused, pinned):
-        return ""
-    return refused
+    if isinstance(refused, str) and _names_one_model(refused, pinned):
+        return refused
+    return pinned if _spawn_pin_out_of_scope(pinned, client) else ""
+
+
+def _spawn_pin_out_of_scope(pinned: str, client: object) -> bool:
+    """Whether the harness *client* runs on scopes *pinned* out as another harness's model.
+
+    The same judgement every start path makes before it drops a pin to the harness
+    default: the dedicated client's startup model, the shared runtime's configured
+    model and the warm-pool claim all ask :func:`model_scope.pin_applies` with the
+    session's advertised list, and none of them records the drop in
+    ``model_pin_refused``, because for a configured pin inheriting is the intended
+    outcome. A harness that takes the model as a launch argument (Strands) advertises
+    no model list, so ``pin_applies`` has no evidence against its pin and it passes.
+    An unreadable backend is no evidence. Never raises.
+    """
+    from kiro_crew import model_scope
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.drivers.acp import advertised_model_ids
+
+    try:
+        backend = getattr(getattr(client, "client", client), "backend", "")
+    except Exception:
+        return False
+    if not isinstance(backend, str) or not backend:
+        return False
+    try:
+        advertised = advertised_model_ids(getattr(client, "available_models")())
+    except Exception:
+        advertised = []
+    namespace = capabilities_for(backend).model_id_namespace
+    return not model_scope.pin_applies(pinned, namespace, advertised=advertised)
 
 
 def _names_one_model(a: str, b: str) -> bool:

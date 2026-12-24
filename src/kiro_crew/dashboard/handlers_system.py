@@ -42,7 +42,7 @@ from kiro_crew.embeddings import (
 )
 from kiro_crew.executors import system_metrics_executor
 from kiro_crew.loop_lock import LoopBoundLock
-from kiro_crew.owner_only_files import restrict_file_to_owner_soft
+from kiro_crew.owner_only_files import publish_staged_once, restrict_file_to_owner_soft
 from kiro_crew.platform import current_context
 from kiro_crew.safety_override import (
     cached_disabled_approval_modes,
@@ -171,9 +171,8 @@ def _get_telemetry_salt() -> bytes:
             os.close(tmp_fd)
             tmp_fd = -1
             restrict_file_to_owner_soft(tmp_path)  # the hard link shares the DACL
-            os.link(tmp_path, str(salt_file))
-            return salt
-        except FileExistsError:
+            if publish_staged_once(tmp_path, salt_file):
+                return salt
             data = salt_file.read_bytes()
             if len(data) == 32:
                 return data
@@ -250,6 +249,13 @@ def _mcp_events_at_start() -> bool:
     return preview_at_start()
 
 
+def _bot_messaging_at_start() -> bool:
+    """The bot_messaging switch as this gateway read it at start, policy aside."""
+    from kiro_crew.channel_host import bot_messaging_boot
+
+    return bot_messaging_boot.started_with_preview
+
+
 def _slack_v2_configured() -> bool:
     """Whether ``channel_servers.servers`` names at least one server (a config read)."""
     try:
@@ -313,6 +319,8 @@ async def api_status(request: web.Request) -> web.Response:
             "slack_v2_at_start": _slack_v2_at_start(),
             # The mcp_events switch as this gateway read it at start.
             "mcp_events_at_start": _mcp_events_at_start(),
+            # Whether this gateway runs bot messaging, which it starts at start only.
+            "bot_messaging_at_start": _bot_messaging_at_start(),
             # Whether config names a Slack v2 server: until it does, a restart starts none.
             "slack_v2_configured": slack_v2_configured,
             # Why the entry port was closed while the gateway runs; "" when it was not.
@@ -379,6 +387,11 @@ def _get_static_system_info() -> dict[str, object]:
         except Exception:
             # Not Apple Silicon, or no answer: keep the arch as reported.
             pass
+    elif sys.platform == "win32":
+        # platform.machine() names the process on Windows (kiro_crew turns its
+        # WMI source off), so an x64 build on Windows on ARM64 reads AMD64; name
+        # the host beside it, as the diagnostics bundle's machine: line does.
+        arch = system_windows_probes.windows_machine_label(arch)
 
     info: dict[str, object] = {
         "hostname": platform.node(),
@@ -847,6 +860,17 @@ def _collect_system_metrics() -> dict[str, object]:
 
     _apply_mcp_process_counts(data)
 
+    # Host battery: left out with no system battery or no readable power
+    # source, so a desktop's or a server's frame gains nothing. Imported here:
+    # test_perf_boot_path pins the battery reader off the gateway's boot.
+    from kiro_crew.platform_compat_battery import battery_percent
+
+    source = platform_compat.power_source()
+    percent = battery_percent() if source != platform_compat.POWER_UNKNOWN else None
+    if percent is not None:
+        data["battery_pct"] = percent
+        data["on_battery"] = source == platform_compat.POWER_BATTERY
+
     # In-process embedder monitoring — the model runs inside the gateway process
     # now (no external server), so report functional availability instead of a
     # separate PID. Field names ollama_running/ollama_remote are kept for
@@ -1069,11 +1093,15 @@ def _collect_channel_governance() -> dict[str, object]:
     from kiro_crew.platform.governance_profiles import (
         GOVERNANCE_ERROR_REASON,
         HOST_SESSION_KEY,
-        governance_permits,
+        governance_permits_each,
     )
 
+    # One call for every channel: the profiles folder is read once per page read.
+    decisions = governance_permits_each(
+        "channels", _channel_members(), session_key=HOST_SESSION_KEY, fail_closed=True
+    )
     result: dict[str, object] = {}
-    for member in _channel_members():
+    for member, decision in decisions.items():
         # fail_closed=True so a genuine governance-evaluation ERROR denies (agrees
         # with the connect-time startup gate). But for the read-only DISPLAY we
         # must distinguish a real POLICY deny (``false`` → "Off by admin") from a
@@ -1086,9 +1114,6 @@ def _collect_channel_governance() -> dict[str, object]:
         # constant (not a hand-copied string) keeps this in lockstep with the reason
         # the evaluator emits. Byte-identical on the no-policy default build: every
         # member is a permitting Decision → ``true``.
-        decision = governance_permits(
-            "channels", member, session_key=HOST_SESSION_KEY, fail_closed=True
-        )
         permitted = bool(getattr(decision, "permitted", False))
         reason = str(getattr(decision, "reason", "") or "")
         if not permitted and GOVERNANCE_ERROR_REASON in reason:

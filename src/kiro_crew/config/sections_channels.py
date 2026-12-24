@@ -296,7 +296,7 @@ def _coerce_whatsapp_groups(raw: object) -> list[dict]:
             mode = "mention"
         try:
             cooldown = int(entry.get("cooldown_s", _WHATSAPP_GROUP_COOLDOWN_DEFAULT))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             cooldown = _WHATSAPP_GROUP_COOLDOWN_DEFAULT
         if cooldown < 0:
             # Keyed by list position: a group id does not belong in a log line.
@@ -1090,6 +1090,9 @@ class ChannelServersConfig:
             "no one). Optional allow_conversations lists the conversation ids the "
             "bot listens in (none means every conversation; on Slack a one-to-one "
             "direct message always passes; a group direct message must be listed). "
+            "Optional owner_id is the Crew owner's own member id on the bot's chat "
+            "app: on Slack it names the owner's messages in the workspace the "
+            "server's token proved, as words for the model only. "
             "The dashboard answers the bot's tool approvals. A bad "
             "entry is skipped with a warning. Takes effect after a restart.",
             restart=True,

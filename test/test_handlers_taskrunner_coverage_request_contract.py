@@ -44,6 +44,9 @@ from kiro_crew.dashboard.handlers.taskrunner import (
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 from kiro_crew.taskrunner import TaskRun
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 
 class TestNonObjectBodiesAcrossConvertedHandlers:
     """Every converted handler answers 400, never 5xx, on a non-object body.

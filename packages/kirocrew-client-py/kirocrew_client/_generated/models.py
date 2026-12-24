@@ -19,6 +19,18 @@ class ApprovalDecisionRequest(BaseModel):
     decision: Literal["allow", "deny"]
 
 
+class ApprovalOption(BaseModel):
+    id: str | None
+    kind: str | None
+    """
+    allow_once, allow_always, reject_once or reject_always. Open set.
+    """
+    label: str | None
+    """
+    The engine's text for the option, redacted. Null when it gave none, or for its size.
+    """
+
+
 class Bot(BaseModel):
     """
     Roster and status, these fields only. It is the cut-down view apps get of the Owner tier's BotRosterRow (GET /v1/crew/owner/bots): only id, name, description, avatar, status and has_goal, and only the grant's Bot range. Private chat (including the last line), briefing, rules, conversations and private memory are never here, and no Public operation returns them.
@@ -185,6 +197,10 @@ class Features(BaseModel):
     }
     approvals: bool | None = None
     background: bool | None = None
+    chat_create: bool | None = None
+    """
+    Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).
+    """
     client_tools: bool | None = None
     file_uploads: bool | None = None
     """
@@ -194,6 +210,10 @@ class Features(BaseModel):
     instance_events: bool | None = None
     mcp_tools: bool | None = None
     mid_turn_question: bool | None = None
+    tool_call_details: bool | None = None
+    """
+    Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them.
+    """
     webhooks: bool | None = None
 
 
@@ -241,6 +261,24 @@ class Crew(BaseModel):
     Known values: idle, running, needs_approval. Open set: a later server may send others.
     """
     title: str | None = None
+    workdir: str | None = None
+    """
+    The turn's working directory as stored, present when the conversation was made with crew (workspace amendment, 2026-12-18, proposed).
+    """
+
+
+class ConversationWorkspace(BaseModel):
+    """
+    The working directory every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    workdir: Annotated[str, Field(max_length=1024)]
+    """
+    An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`).
+    """
 
 
 class CreateArtifactRequest(BaseModel):
@@ -256,6 +294,24 @@ class CreateArtifactRequest(BaseModel):
     """
     name: str
     tags: Annotated[list[str] | None, Field(max_length=16)] = None
+
+
+class CreateBotRequest(BaseModel):
+    """
+    Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or a model.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: Annotated[str, Field(max_length=80)]
+    """
+    The new Bot's name, held to the dashboard's Bot name rules.
+    """
+    template: str
+    """
+    The name of one of the App's own agents, as its agent file declares it.
+    """
 
 
 class CreateCommentRequest(BaseModel):
@@ -330,16 +386,22 @@ class Format(BaseModel):
 
 class Format1(BaseModel):
     """
-    The crew validates the last reply against this schema; when it does not conform the whole turn is failed with error.code structured_output_invalid.
+    Amendment, 2026-12-18, proposed, in place of a failed turn with error.code structured_output_invalid: the turn's session is given one tool, submit_result, whose input schema is `schema`, and the agent hands its result in it. Arguments that do not match are answered as the tool's error, so the agent can call again in the same turn. The answer's output_text is the last matching arguments, as JSON. A turn that ends without a result is asked once more; with still none it is incomplete with reason output_schema_mismatch and no output. A schema outside the subset the gateway checks is 400 invalid_request.
     """
 
     description: str | None = None
+    """
+    What the result is; the agent reads it with the tool.
+    """
     name: Annotated[str, Field(max_length=64, pattern="^[A-Za-z0-9_-]+$")]
     schema_: Annotated[dict[str, Any], Field(alias="schema")]
     """
-    JSON Schema; at most 100 properties and 5 levels.
+    JSON Schema; at most 100 properties and 5 levels. Amendment, 2026-12-18, proposed: the root is an object schema, and every subschema uses only type, required, properties, additionalProperties, items, enum, const, pattern (at most 508 characters, each `$` counted as two, each `.` as seven, each `\\s` as 17, each `\\S` as 18, each `\\B` as six, each `(?<name>` as one more, and each `[`, `&`, `|`, `~` and `-` that is not a range operator inside a character class as two; read as ECMAScript without the `u` flag, so `\\d` and `\\w` match ASCII, `\\s` the ECMAScript whitespace set, `$` only the end and `.` no line terminator; a pattern outside this subset is refused with 400: literal characters up to U+FFFF, `^ $ . |`, groups `( (?: (?= (?! (?<= (?<!` and `(?<name>` with an ASCII name, the quantifiers `* + ?`, `{n}`, `{n,}` and `{n,m}`, each maybe lazy, after something other than a lookaround, the escapes `\\d \\D \\w \\W \\s \\S \\b \\B \\t \\n \\r \\f \\v`, `\\xHH`, `\\uHHHH` other than a surrogate, `\\0` before no digit and a backslash before ASCII punctuation, and character classes of those characters and escapes other than `\\S` and `\\B`, and not `[]` or `[^]`; back-references, inline flags and a `{` that starts no quantifier are refused), minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems, maxItems and uniqueItems, beside annotations such as title, description, default and format. When a subschema lists properties, a property it does not list is accepted unless additionalProperties is false or a subschema that refuses it. Every `type` names a JSON Schema type and a `type` list is not empty, length and item limits are non-negative integers, and no value in the schema nests deeper than 32 levels. The schema and the description take at most 64 KiB together as JSON (a proposed limit).
     """
     strict: bool | None = True
+    """
+    Amendment, 2026-12-18, proposed: accepted and changes nothing; the result is always checked against the schema.
+    """
     type: Literal["json_schema"]
 
 
@@ -449,6 +511,10 @@ class GrantBots(BaseModel):
     The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bots lists the app only Bots from it.
     """
 
+    app_created_ids: list[str] | None = None
+    """
+    With mode selected, the Bots this app created that it may use as well, none of them ticked by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed).
+    """
     ids: list[str] | None = None
     """
     With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only).
@@ -517,9 +583,17 @@ class GrantRequestDecision(BaseModel):
     """
     Only with approve: the scopes to give. Must be a subset of requested_scopes. Left out: all requested scopes except bots:chat, which is given only when scopes names it (amendment, accepted by a maintainer on 2026-12-03).
     """
+    workspace_roots: list[str] | None = None
+    """
+    Only with approve: the work folders to give, a subset of requested_workspace_roots with no repeat; one the app did not ask for is 400 invalid_request. Left out: none, because a folder is never given by default. Each must be an existing directory now (400 mount_not_found) reached through no symbolic link (400 mount_is_link), and may not be, hold or sit in the Kiro Crew data home or the folder that holds the installed Apps' own work folders, <workspace root>/apps (403 mount_forbidden). The grant keeps each with the identity it has now, and a folder gives a working directory only while the same directory is at that path: one moved, replaced or turned into a link gives none until the owner gives it again in a new consent (work folder amendment, 2026-12-20, proposed).
+    """
 
 
 class Bots(BaseModel):
+    app_created_ids: list[str] | None = None
+    """
+    With mode selected, the Bots this app created that it may use as well, none of them ticked by the user. Present only when there are any (amendment, 2026-12-22, proposed).
+    """
     ids: list[str] | None = None
     mode: str | None = None
     """
@@ -619,23 +693,27 @@ class ListEnvelope(BaseModel):
     object: Literal["list"]
 
 
-class McpApprovalRequestItem(BaseModel):
+class McpApprovalRequestItemCrew(BaseModel):
     """
-    The id is the instance-wide approval id.
+    Amendment, 2026-12-23, proposed: fields added by Crew, filled only for the machine owner in GET /v1/crew/chats/{chat_id}/stream. No other route gives them.
     """
 
-    approval_url: AnyUrl | None = None
+    options: list[ApprovalOption] | None = None
     """
-    Address of the approval page (a proposal). The app hands it to the user, who signs in in a small window under the Kiro Crew host name and answers there. The app itself cannot answer.
+    Amendment, 2026-12-23, proposed: the options the engine offered with the request, in its order. For display only: the decision route takes `allow` or `deny`, never an option id. Null when the engine offered none or it is not known. At most 1,024 options and 16,384 bytes of JSON. That bound protects the gateway's memory: what one waiting approval holds, and what the chat stream holds of it. The largest of 136 lists recorded from 12 engines takes 326 bytes. Past it the first option that allows and the first that rejects are kept, by their `kind`, a one-time one first; long labels are null, the longest first and those of these two last; then other options are left out from the end. A list too large to redact, by the limits of `McpCallItemCrew.input`, and one the stream has no room for (its limit for the long fields of a turn, in `McpCallItemCrew.input`) give only the kinds of these two. In a list that was cut, the `kind` of these two is the one the gateway answers them as when the engine gave none. When no option is left the list is null and `options_truncated` is true, never empty.
     """
-    arguments: str | None = None
+    options_truncated: bool | None = None
     """
-    Summary.
+    Amendment, 2026-12-23, proposed: whether an option, an id or a label was left out of `options` for its size. True with null `options` when none of them could be kept. False when the engine offered none. Null when nothing is held of the request.
     """
-    id: Annotated[str, Field(pattern="^apr_")]
-    name: str
-    server_label: str
-    type: Literal["mcp_approval_request"]
+    tool_call_id: str | None = None
+    """
+    The `crew.tool_call_id` of the call that waits on this approval. Null when the engine named none, and when another call of the turn was already seen whose id redacts to the same text, as it could not say which call it is for. Null too past the first 512 calls of the turn, for an id over 1,024 bytes, and for a long one when the turn has no room for it.
+    """
+    tool_call_id_truncated: bool | None = None
+    """
+    Amendment, 2026-12-23, proposed: whether the engine named the call and `tool_call_id` leaves it out. False when it is given or the engine named none. Null when nothing is held of the request.
+    """
 
 
 class McpApprovalResponseInput(BaseModel):
@@ -646,21 +724,6 @@ class McpApprovalResponseInput(BaseModel):
     approval_request_id: Annotated[str, Field(pattern="^apr_")]
     approve: bool
     type: Literal["mcp_approval_response"]
-
-
-class McpCallItemCrew(BaseModel):
-    """
-    Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
-    """
-
-    tool_call_id: str | None = None
-    """
-    Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn.
-    """
-    ts: str | None = None
-    """
-    Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row that opened this call carries (`ts`, ISO 8601), copied unchanged; null when the row has none.
-    """
 
 
 class McpTool(BaseModel):
@@ -758,6 +821,14 @@ class BackgroundRequest(BaseModel):
     """
     The rule's family, which names what it protects.
     """
+    deny_override_irreversible: str | None = None
+    """
+    Set when the refused command cannot be undone. The high-risk row's reason.
+    """
+    deny_override_once_only: str | None = None
+    """
+    Set when an allow covers this one call only.
+    """
     deny_override_reason: str | None = None
     """
     The rule's reason.
@@ -765,6 +836,10 @@ class BackgroundRequest(BaseModel):
     deny_override_rule: str | None = None
     """
     Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
+    """
+    deny_override_session_only: str | None = None
+    """
+    Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the rule's family or rule for this one rule, then each other scope it covers, as in session_allow.
     """
     id: str
     """
@@ -778,6 +853,10 @@ class BackgroundRequest(BaseModel):
     run_task_id: str | None = None
     """
     The task run a task gate belongs to.
+    """
+    session_allow: str | None = None
+    """
+    Set when an allow covers this kind of call for the rest of the chat's session. Names each scope it covers, one a line, a cloud service as it is and a Bot limit after "limit:". Opens with 1 when none is a cloud service.
     """
     soft_confirm: str | None = None
     """
@@ -814,6 +893,33 @@ class DecidedBy2(BaseModel):
     via: str | None = None
     """
     api. Open set.
+    """
+
+
+class OwnerApprovalCrew(BaseModel):
+    """
+    Amendment, 2026-12-23, proposed: fields added by Crew. Kept in memory only, so each is null on a record from before a gateway restart.
+    """
+
+    chat: str | None
+    """
+    The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it, and when the list leaves the chat out or the chat was cleared or closed since.
+    """
+    options: list[ApprovalOption] | None
+    """
+    Amendment, 2026-12-23, proposed: the options the engine offered with the request, in its order. For display only: the decision route takes `allow` or `deny`, never an option id. Null when the engine offered none or it is not known. At most 1,024 options and 16,384 bytes of JSON. That bound protects the gateway's memory: what one waiting approval holds, and what the chat stream holds of it. The largest of 136 lists recorded from 12 engines takes 326 bytes. Past it the first option that allows and the first that rejects are kept, by their `kind`, a one-time one first; long labels are null, the longest first and those of these two last; then other options are left out from the end. A list too large to redact, by the limits of `McpCallItemCrew.input`, and one the stream has no room for (its limit for the long fields of a turn, in `McpCallItemCrew.input`) give only the kinds of these two. In a list that was cut, the `kind` of these two is the one the gateway answers them as when the engine gave none. When no option is left the list is null and `options_truncated` is true, never empty.
+    """
+    options_truncated: bool | None
+    """
+    Amendment, 2026-12-23, proposed: whether an option, an id or a label was left out of `options` for its size. True with null `options` when none of them could be kept. False when the engine offered none. Null when nothing is held of the request.
+    """
+    tool_call_id: str | None
+    """
+    The engine's id of the tool call that waits on this approval, the `crew.tool_call_id` of its mcp_call item. Null when the engine named none, for a request no chat turn raised, and when another call of the turn was already seen whose id redacts to the same text. Null too past the first 512 calls of the turn, and for an id over 1,024 bytes.
+    """
+    tool_call_id_truncated: bool | None
+    """
+    Amendment, 2026-12-23, proposed: whether the engine named the call and `tool_call_id` leaves it out. False when it is given or the engine named none. Null when nothing is held of the request.
     """
 
 
@@ -893,6 +999,144 @@ class OwnerArtifactVersions(BaseModel):
     versions: list[int]
 
 
+class OwnerBotAvatarStaged(BaseModel):
+    ok: bool
+    staged: bool
+    token: str | None = None
+
+
+class OwnerBotAvatarUpload(BaseModel):
+    file: bytes
+
+
+class OwnerBotConfig(BaseModel):
+    """
+    One Bot's row of the roster (GET /api/members). A value that reads like a credential is shown masked.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    acp_backend: str | None = None
+    """
+    The harness the Bot's chats start on; empty follows the default. Not in the roster row.
+    """
+    approval_mode: str | None = None
+    autocompact_pct: float | None = None
+    description: str | None = None
+    display_name: str | None = None
+    kiro_agent: str | None = None
+    max_workers: int | None = None
+    memory_store: str | None = None
+    model: str | None = None
+    name: str
+    reasoning_effort: str | None = None
+    session_color: str | None = None
+    """
+    Not in the roster row.
+    """
+    slug: str
+    source: str | None = None
+    """
+    The Bot's stored source, the value PATCH writes, not the roster row's display category.
+    """
+    starters: list[str] | None = None
+    """
+    The prompts the Bot's empty chat offers. Left out when starters_masked is true.
+    """
+    starters_masked: bool | None = None
+    """
+    Present and true when a stored starter is masked, so starters is left out and PATCH refuses a starters list (409 starters_masked).
+    """
+    worker_conducts: bool | None = None
+    worker_model: str | None = None
+    worker_reasoning_effort: str | None = None
+    workspace: str | None = None
+
+
+class StartersLeftOutItem(BaseModel):
+    characters: list[str] | None = None
+    """
+    Present when reason is dropped_characters; each character taken out, once, as U+XXXX.
+    """
+    place: int
+    """
+    The value's 1-based place in the list sent.
+    """
+    reason: str
+    """
+    Known values: not_text, empty, too_long, credential, repeated, over_limit, dropped_characters. Open set: a later server may send others.
+    """
+
+
+class OwnerBotConfigSaved(BaseModel):
+    """
+    The answer of PUT /api/agents/{name}.
+    """
+
+    memory_store: str | None = None
+    name: str
+    ok: bool
+    starters: list[str] | None = None
+    """
+    The starters saved, when the body carried a starters list.
+    """
+    starters_left_out: list[StartersLeftOutItem] | None = None
+    """
+    Each starter value left out or cut, when the body carried a starters list.
+    """
+    warnings: list[str] | None = None
+
+
+class OwnerBotConfigUpdate(BaseModel):
+    """
+    The fields to change (PUT /api/agents/{name}); a field left out keeps its value. Any other field is 400 invalid_request.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    acp_backend: str | None = None
+    approval_mode: Literal["normal", "trust_reads", "trust"] | None = None
+    autocompact_pct: float | None = None
+    avatar: dict[str, Any] | None = None
+    """
+    The face; {} resets it to the one made from the name, and null is 400 invalid_request. To put a picture staged by POST .../avatar in place: {"kind": "image", "promote": true, "token": <the upload's token>}.
+    """
+    dashboard_card_send: bool | None = None
+    description: str | None = None
+    display_name: str | None = None
+    expected_approval_mode: str | None = None
+    """
+    The mode the caller last read; 409 approval_mode_conflict when it changed since. Only beside approval_mode.
+    """
+    expected_kiro_agent: str | None = None
+    """
+    The template the caller last read; 409 stale_binding when it changed since. Only with kiro_agent as the one other field.
+    """
+    kiro_agent: str | None = None
+    max_workers: int | None = None
+    model: str | None = None
+    """
+    A model id; an empty string follows the default, and null is 400 invalid_request.
+    """
+    reasoning_effort: str | None = None
+    session_color: str | None = None
+    show_sessions_in_list: bool | None = None
+    source: str | None = None
+    star_order: int | None = None
+    starred: bool | None = None
+    starters: list[str] | None = None
+    triggers: str | None = None
+    worker_conducts: bool | None = None
+    worker_model: str | None = None
+    worker_reasoning_effort: str | None = None
+    workspace: str | None = None
+    """
+    A workspace name; a blank one is 400 invalid_request.
+    """
+
+
 class OwnerBotGoals(BaseModel):
     """
     A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
@@ -911,6 +1155,56 @@ class OwnerBotGoals(BaseModel):
     schedules: dict[str, Any]
     slug: str
     spend: dict[str, Any] | None = None
+
+
+class OwnerBotRegister(BaseModel):
+    """
+    The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    approval_mode: str | None = None
+    description: str | None = None
+    display_name: str | None = None
+    kiro_agent: str | None = None
+    """
+    The agent the Bot boots from. Required when the Bot is created.
+    """
+    model: str | None = None
+    reasoning_effort: str | None = None
+    session_color: str | None = None
+    source: str | None = None
+    triggers: str | None = None
+    workspace: str | None = None
+
+
+class OwnerBotRegistered(BaseModel):
+    created: bool
+    """
+    true when this call made the Bot.
+    """
+    member_id: str | None = None
+    """
+    The new Bot's immutable identity. Only on a create.
+    """
+    name: str
+    """
+    The Bot's config name.
+    """
+    slug: str
+    """
+    The Bot's slug, the path value of its other Owner routes.
+    """
+    warnings: list[str] | None = None
+    """
+    The create's warnings, as POST /api/agents answers them. Only on a create, when there are any.
+    """
+
+
+class OwnerBotRemoved(BaseModel):
+    ok: bool
 
 
 class Plan(BaseModel):
@@ -1090,6 +1384,14 @@ class Crew2(BaseModel):
     """
 
     ignored_parameters: list[str] | None = None
+    omitted_tool_items: Annotated[int | None, Field(ge=0)] = None
+    """
+    How many tool calls and approvals the turn made that the live output leaves out, because the turn passed the most tool items one answer gives. Present only when not zero, and only in the live answer; the response is then `incomplete` with reason `tool_call_limit`, unless the turn failed, was cancelled or hit another limit first. A stored response holds no count.
+    """
+    stop_reason: str | None = None
+    """
+    Amendment, 2026-12-23, proposed: only in GET /v1/crew/chats/{chat_id}/stream. Why the engine ended the turn, in its own word: end_turn, max_tokens, max_turn_requests, refusal or cancelled (open set). Null while the turn runs, and when the engine gave no reason, as when the gateway ended the turn itself.
+    """
 
 
 class Error2(BaseModel):
@@ -1100,13 +1402,38 @@ class Error2(BaseModel):
 class IncompleteDetails(BaseModel):
     reason: str | None = None
     """
-    Open enum. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified. Open set: a later server may send others.
+    Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch. Open set: a later server may send others.
     """
 
 
 class ScheduleRun(BaseModel):
     response: Annotated[str, Field(pattern="^resp_")]
     schedule: str
+
+
+class ToolCallDiff(BaseModel):
+    """
+    Amendment, 2026-12-23, proposed: one edit of a tool call, redacted. Both texts are null when the edits of the call are over 262,144 bytes together and this one did not fit, or when the edits are too large to redact together, by the limits of `McpCallItemCrew.input`. `path` is null then too when it cannot be shown to be safe, or is over 4,096 characters. `diffs_truncated` of the call is true whenever any of this is left out.
+    """
+
+    new_text: str | None
+    old_text: str | None
+    """
+    Null beside a `new_text` for a file the edit makes.
+    """
+    path: str | None
+
+
+class ToolCallLocation(BaseModel):
+    """
+    Amendment, 2026-12-23, proposed: one file a tool call works on, its path redacted.
+    """
+
+    line: Annotated[int | None, Field(ge=0)]
+    """
+    The line as the engine counts it.
+    """
+    path: str
 
 
 class UpdateArtifactRequest(BaseModel):
@@ -1192,7 +1519,7 @@ class UpdateScheduleSpec2(BaseModel):
 
 class Usage(BaseModel):
     """
-    Filled when token counts are known; otherwise the whole field is null, never 0.
+    Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript).
     """
 
     credits: float | None = None
@@ -1534,6 +1861,7 @@ class ConversationList(BaseModel):
 
 
 class CreateConversationRequest(BaseModel):
+    crew: ConversationWorkspace | None = None
     items: Annotated[list[Any] | None, Field(max_length=0)] = None
     """
     Initial items are not accepted (they would put a conversation that never happened into history).
@@ -1571,11 +1899,13 @@ class Error1(BaseModel):
                 "grant_request_already_resolved",
                 "resync_required",
                 "payload_too_large",
+                "unsupported_media_type",
                 "capability_unavailable",
                 "entitlement_not_requested",
                 "entitlement_not_held",
                 "idempotency_key_reused",
                 "idempotency_key_in_use",
+                "name_taken",
                 "idempotency_result_gone",
                 "rate_limited",
                 "concurrency_limit",
@@ -1684,7 +2014,7 @@ class Event(BaseModel):
     """
     type: str
     """
-    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started. Open set: a later server may send others.
+    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
     """
 
 
@@ -1782,6 +2112,10 @@ class GrantRequest(BaseModel):
     """
     Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)
     """
+    granted_workspace_roots: list[str] | None = None
+    """
+    Only when approved; the work folders the owner gave, which may be none (work folder amendment, 2026-12-20, proposed).
+    """
     id: Annotated[str, Field(pattern="^greq_")]
     namespace: Literal["default"]
     """
@@ -1801,6 +2135,10 @@ class GrantRequest(BaseModel):
     The entitlements the app asked for in the space-separated entitlements parameter of GET /oauth/authorize; empty when it sent none. A scope that needs an entitlement may be asked only together with it, and quota.elevated is refused when asked, with error=invalid_scope on the redirect (proposed amendment, 2026-12-07). memory.global may be asked; it unlocks no scope by itself and lets the owner turn on the grant's memory_global (proposed amendment, 2026-12-16).
     """
     requested_scopes: list[str]
+    requested_workspace_roots: list[str] | None = None
+    """
+    The folders the app asks its conversations may work in (POST /v1/conversations crew.workdir), sent as the repeated workspace_roots query parameter of GET /oauth/authorize, one folder per occurrence; empty when it sent none. Each is an absolute path written without . or .., at most 1024 characters, with no repeat and at most 32 of them; any other value redirects with error=invalid_request. Asking reads no filesystem, and asking again requires the same values in the same order (work folder amendment, 2026-12-20, proposed).
+    """
     sample_titles: Annotated[list[str] | None, Field(max_length=3)] = None
     """
     Only on a pending request that asks for chats:list; up to three titles of the newest chats the scope would list, redacted and cut as the app would get them, so the owner sees what titles show (amendment, 2026-12-06, proposed).
@@ -1869,25 +2207,79 @@ class KeyResult(BaseModel):
     updated_at: int | None = None
 
 
-class McpCallItem(BaseModel):
+class McpApprovalRequestItem(BaseModel):
     """
-    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
+    The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet.
     """
 
+    approval_url: AnyUrl | None = None
+    """
+    Address of the approval page (a proposal). The app hands it to the user, who signs in in a small window under the Kiro Crew host name and answers there. The app itself cannot answer.
+    """
     arguments: str | None = None
     """
     Summary.
     """
-    crew: McpCallItemCrew | None = None
-    error: str | None = None
-    id: str
+    crew: McpApprovalRequestItemCrew | None = None
+    id: Annotated[str, Field(pattern="^apr_")]
     name: str
-    output: str | None = None
-    """
-    Summary.
-    """
     server_label: str
-    type: Literal["mcp_call"]
+    type: Literal["mcp_approval_request"]
+
+
+class McpCallItemCrew(BaseModel):
+    """
+    Amendment, 2026-12-17, proposed: fields added by Crew, filled only for the machine owner in GET /v1/crew/chats/{chat_id}/items and, `ts` left out, in GET /v1/crew/chats/{chat_id}/stream. No other route gives them. Amendment, 2026-12-23, proposed: `kind` to `output_bytes` are what the engine said of the call, under the names and values the Agent Client Protocol gives them. The chat's items give only `kind` and `status`: a saved chat keeps no more, so there `input` to `output_bytes` are always null, and only the stream of the running turn gives them. In the stream `input_truncated`, `diffs_truncated` and `locations_truncated` tell why a field is null: true when the engine gave more than is shown, false when nothing is left out, so a null beside it was never given, and all three null when the gateway holds no details of the call. A field the engine did not give is null, and so are `kind` and `status` for a call saved before they were kept: nothing is guessed from a text. Every text of them is redacted in full, whatever the owner's redaction setting. In the stream an item shows what was known when it was added, and again when it was done; of what the engine says of a call after its result, only the `kind` and the `status` are given, in the items.
+    """
+
+    diffs: list[ToolCallDiff] | None = None
+    """
+    Only in the stream. The edits the call made or proposes, redacted together. At most 1,024 of them. One that does not fit keeps its path, without its texts, and so do all when the texts do not fit the bound of the turn that `input` names. Null when the engine gave none, or when the paths do not fit that bound either.
+    """
+    diffs_truncated: bool | None = None
+    """
+    Only in the stream. Whether an edit, a path or a text the engine gave is left out of `diffs`. False when it gave no edit. Null when the gateway holds no details of the call.
+    """
+    input: dict[str, Any] | None = None
+    """
+    Only in the stream; null in the chat's items, where the item's `arguments` still gives the input as text. The call's input object, redacted value by value and key by key. A part the redactor could not settle, or that is part of a private key written over several values, is left out, with "[REDACTED: redaction unavailable]" in its place. Null with `input_truncated` true when the input is too large to keep, over 1,000,000 bytes of JSON, 10,000 keys and values or 32 levels, or cannot be shown redacted. In the stream also when it does not fit beside the long fields the turn's calls already have, with the options of its approvals, in 8,388,608 bytes. Each long field is weighed on its own, the smallest of a call first.
+    """
+    input_truncated: bool | None = None
+    """
+    Only in the stream. Whether the engine gave an input object that `input` leaves out whole, for its size or because it could not be shown redacted. False when it gave no input object. Null when the gateway holds no details of the call.
+    """
+    kind: str | None = None
+    """
+    The kind of tool: read, edit, delete, move, search, execute, think, fetch, switch_mode or other. Open set. One over 64 characters is cut and ends in "…", and so is one that takes over 128 bytes with the status in the chat's file. Null only when the engine gave none or the gateway holds none.
+    """
+    locations: list[ToolCallLocation] | None = None
+    """
+    Only in the stream. The files the call works on, redacted together. At most 1,024 of them and 262,144 bytes; one past that, or with a path over 4,096 characters, is left out. Null when the engine gave none, when none can stay, when they are too large to redact, by the limits of `input`, and when they do not fit the bound of the turn that `input` names.
+    """
+    locations_truncated: bool | None = None
+    """
+    Only in the stream. Whether a file or a line the engine gave is left out of `locations`. False when it gave no files. Null when the gateway holds no details of the call.
+    """
+    output_bytes: Annotated[int | None, Field(ge=0)] = None
+    """
+    Only in the stream. The size in UTF-8 bytes of the output text the engine sent, after it is redacted in full, whatever the owner's redaction setting, and before the gateway cuts it. Images are not counted. Null when it is not known, and when the engine marked that output as cut.
+    """
+    output_truncated: bool | None = None
+    """
+    Only in the stream. Whether the tool's output was cut before it was kept, by the engine or by the gateway. Null when there is no output yet, and when it is not known.
+    """
+    status: str | None = None
+    """
+    The call's status as the engine last gave it. `failed` is only here: the item's own `status` says whether the call ended, not how. A call that was denied, cancelled or interrupted keeps the last status the engine gave it, which can be pending or in_progress after the turn ended. Null when the last word the engine gave is none of these. Known values: pending, in_progress, completed, failed. Open set: a later server may send others.
+    """
+    tool_call_id: str | None = None
+    """
+    Amendment, 2026-12-17, proposed; also in the chat stream since the amendment of 2026-12-23, proposed. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn. It is redacted like the fields below, so the stream, the items and an approval give one call the same id. When two calls of a turn have ids that redact to the same text, `kind` to `output_bytes` are null for both from then on, and what an event of the stream already said of the first call is not taken back. They are null too for a call past the first 512 of its turn, and for one whose id is over 1,024 bytes.
+    """
+    ts: str | None = None
+    """
+    Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row that opened this call carries (`ts`, ISO 8601), copied unchanged; null when the row has none.
+    """
 
 
 class MessageInput(BaseModel):
@@ -1964,6 +2356,7 @@ class OwnerApproval(BaseModel):
     """
     When the gateway gave the id.
     """
+    crew: OwnerApprovalCrew | None = None
     decided_at: int | None = None
     decided_by: DecidedBy2 | None = None
     """
@@ -2016,84 +2409,6 @@ class Quota(BaseModel):
     Unix seconds.
     """
     used_credits: float | None = None
-
-
-class Response(BaseModel):
-    """
-    Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period GET returns 404 not_found. Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: the `crew_api.retention_days` setting is not built yet; a response is kept 30 days.
-    """
-
-    conversation: Conversation1 | None = None
-    created_at: int
-    """
-    Unix seconds.
-    """
-    crew: Crew2 | None = None
-    """
-    Fields added by Crew.
-    """
-    error: Error2 | None = None
-    id: Annotated[str, Field(pattern="^resp_")]
-    incomplete_details: IncompleteDetails | None = None
-    metadata: Metadata | None = None
-    model: str
-    object: Literal["response"]
-    output: list[
-        Annotated[
-            MessageItem | FunctionCallItem | McpCallItem | McpApprovalRequestItem | ReasoningItem,
-            Field(discriminator="type"),
-        ]
-    ]
-    status: str
-    """
-    requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Known values: queued, in_progress, requires_action, completed, failed, cancelled, incomplete. Open set: a later server may send others.
-    """
-    usage: Usage | None = None
-
-
-class ResponseStreamEvent(BaseModel):
-    """
-    SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know.
-    """
-
-    arguments: str | None = None
-    code: str | None = None
-    """
-    Only on error.
-    """
-    content_index: int | None = None
-    delta: str | None = None
-    item: Annotated[
-        MessageItem
-        | FunctionCallItem
-        | McpCallItem
-        | McpApprovalRequestItem
-        | ReasoningItem
-        | None,
-        Field(discriminator="type"),
-    ] = None
-    item_id: str | None = None
-    level: str | None = None
-    """
-    Only on crew.notice. Known values: info, warning. Open set: a later server may send others.
-    """
-    message: str | None = None
-    output_index: int | None = None
-    part: OutputText | None = None
-    response: Response | None = None
-    """
-    For response.* lifecycle events.
-    """
-    sequence_number: Annotated[int, Field(ge=0)]
-    summary_index: int | None = None
-    """
-    Only on response.reasoning_summary_*.
-    """
-    text: str | None = None
-    type: str
-    """
-    Known values: response.created, response.queued, response.in_progress, response.completed, response.failed, response.incomplete, response.output_item.added, response.output_item.done, response.content_part.added, response.content_part.done, response.output_text.delta, response.output_text.done, response.function_call_arguments.delta, response.function_call_arguments.done, response.mcp_call.in_progress, response.mcp_call.completed, response.mcp_call.failed, response.reasoning_summary_part.added, response.reasoning_summary_part.done, response.reasoning_summary_text.delta, response.reasoning_summary_text.done, error, crew.notice. Open set: a later server may send others.
-    """
 
 
 class LastRun(BaseModel):
@@ -2210,6 +2525,10 @@ class UpdateGrantRequest(BaseModel):
     The owner pauses this app in one step: the grant records pause.by user. After that a wake is 403 grant_paused, a tool call returns the tool error grant_paused, and queued wakes are dropped.
     """
     wake_limits: WakeLimits | None = None
+    workspace_roots: list[str] | None = None
+    """
+    The new full list; it may only drop work folders the grant holds. Naming one it does not hold is 403 insufficient_scope, and the grant is not changed; an installed App's grant is 422 capability_unavailable. A conversation made in a dropped folder is refused from its next turn with 403 workspace_not_granted (work folder amendment, 2026-12-20, proposed).
+    """
 
 
 class UpdateScheduleRequest(BaseModel):
@@ -2247,18 +2566,6 @@ class Capabilities(BaseModel):
     """
 
 
-class ChatItemList(BaseModel):
-    """
-    One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed. Row times and tool call ids amended 2026-12-17, proposed.
-    """
-
-    data: list[Annotated[MessageItem | McpCallItem, Field(discriminator="type")]]
-    first_id: str | None = None
-    has_more: bool
-    last_id: str | None = None
-    object: Literal["list"]
-
-
 class ChatList(BaseModel):
     """
     The filtered list, newest first by default. first_id and last_id name the first and last returned chats, or null for an empty list. Amendment, 2026-12-08, proposed. One page of that list (after, limit); without limit the page runs to the end of the list.
@@ -2268,18 +2575,6 @@ class ChatList(BaseModel):
     first_id: str | None = None
     has_more: bool
     instances: list[ChatInstance]
-    last_id: str | None = None
-    object: Literal["list"]
-
-
-class ConversationItemList(BaseModel):
-    """
-    Paged list. Page by id cursor: the next page passes `after=last_id`.
-    """
-
-    data: list[MessageItem | FunctionCallItem | McpCallItem | McpApprovalRequestItem]
-    first_id: str | None = None
-    has_more: bool
     last_id: str | None = None
     object: Literal["list"]
 
@@ -2381,6 +2676,10 @@ class Grant(BaseModel):
     """
     usage_7d: list[Usage7dItem] | None = None
     wake_limits: WakeLimits | None = None
+    workspace_roots: list[str] | None = None
+    """
+    The work folders the owner gave a local grant and has not taken back with PATCH, as given; empty for an installed App's grant, whose work folder is its own (GET /v1/crew/grant) (work folder amendment, 2026-12-20, proposed).
+    """
 
 
 class GrantList(BaseModel):
@@ -2432,18 +2731,113 @@ class GrantSelf(BaseModel):
     """
     After a revocation the token stops working and this object cannot be read (401 token_revoked). Known values: active, throttled, paused. Open set: a later server may send others.
     """
-
-
-class InputItemList(BaseModel):
+    workspace_roots: list[str] | None = None
     """
-    Paged list. Page by id cursor: the next page passes `after=last_id`.
+    The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home (workspace amendment, 2026-12-18, proposed). A local grant has the folders the owner gave it in the decision, each while the same directory is at its path (work folder amendment, 2026-12-20, proposed).
     """
 
-    data: list[MessageItem | FunctionCallItem | McpCallItem | McpApprovalRequestItem]
-    first_id: str | None = None
-    has_more: bool
-    last_id: str | None = None
-    object: Literal["list"]
+
+class McpCallItem(BaseModel):
+    """
+    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused.
+    """
+
+    arguments: str | None = None
+    """
+    Summary.
+    """
+    crew: McpCallItemCrew | None = None
+    error: str | None = None
+    id: str
+    name: str
+    output: str | None = None
+    """
+    Summary.
+    """
+    server_label: str
+    status: str | None = None
+    """
+    Amendment, 2026-12-18, proposed: in a turn's output, `in_progress` while the call runs, `completed` once its result came, `incomplete` when the turn ended first. Known values: in_progress, completed, incomplete. Open set: a later server may send others.
+    """
+    type: Literal["mcp_call"]
+
+
+class Response(BaseModel):
+    """
+    Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period GET returns 404 not_found. Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: the `crew_api.retention_days` setting is not built yet; a response is kept 30 days.
+    """
+
+    conversation: Conversation1 | None = None
+    created_at: int
+    """
+    Unix seconds.
+    """
+    crew: Crew2 | None = None
+    """
+    Fields added by Crew.
+    """
+    error: Error2 | None = None
+    id: Annotated[str, Field(pattern="^resp_")]
+    incomplete_details: IncompleteDetails | None = None
+    metadata: Metadata | None = None
+    model: str
+    object: Literal["response"]
+    output: list[
+        Annotated[
+            MessageItem | FunctionCallItem | McpCallItem | McpApprovalRequestItem | ReasoningItem,
+            Field(discriminator="type"),
+        ]
+    ]
+    status: str
+    """
+    requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Known values: queued, in_progress, requires_action, completed, failed, cancelled, incomplete. Open set: a later server may send others.
+    """
+    usage: Usage | None = None
+
+
+class ResponseStreamEvent(BaseModel):
+    """
+    SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know. Amendment, 2026-12-18, proposed: each item of the turn's output has its own `output_index`, in turn order. A `message` item is `response.output_item.added`, its `response.content_part.added`, its deltas, then `response.output_text.done`, `response.content_part.done` and `response.output_item.done`; a tool call or an approval ends it first. An `mcp_call` item is `response.output_item.added` (`in_progress`) and `response.mcp_call.in_progress`, then, when its result came, `response.mcp_call.completed` and `response.output_item.done` (`completed`), or at the turn's end `response.output_item.done` alone (`incomplete`). An `mcp_approval_request` item is `response.output_item.added` and `response.output_item.done` at once. The text the `message` items carry is the turn's reply as earlier builds gave it. Not sent: `response.mcp_call.failed` and `response.mcp_call_arguments.*`. `sequence_number` increases but can jump: in the stream of `POST /v1/responses` it jumps to 2097152 at the first event that a stream of the reply alone does not send (a tool call or an approval); a turn with neither is numbered from 0 to its end, and all text with no tool item between it is one `message` item. A response keeps its reply alone, so `GET /v1/responses/{id}?stream=true` sends the reply's events, and a `starting_after` past its last event, as a cursor taken after that jump is, gets the whole reply stream again from `response.created`, ending with the terminal event: the client drops the text it gathered and rebuilds it.
+    """
+
+    arguments: str | None = None
+    code: str | None = None
+    """
+    Only on error.
+    """
+    content_index: int | None = None
+    delta: str | None = None
+    item: Annotated[
+        MessageItem
+        | FunctionCallItem
+        | McpCallItem
+        | McpApprovalRequestItem
+        | ReasoningItem
+        | None,
+        Field(discriminator="type"),
+    ] = None
+    item_id: str | None = None
+    level: str | None = None
+    """
+    Only on crew.notice. Known values: info, warning. Open set: a later server may send others.
+    """
+    message: str | None = None
+    output_index: int | None = None
+    part: OutputText | None = None
+    response: Response | None = None
+    """
+    For response.* lifecycle events.
+    """
+    sequence_number: Annotated[int, Field(ge=0)]
+    summary_index: int | None = None
+    """
+    Only on response.reasoning_summary_*.
+    """
+    text: str | None = None
+    type: str
+    """
+    Known values: response.created, response.queued, response.in_progress, response.completed, response.failed, response.incomplete, response.output_item.added, response.output_item.done, response.content_part.added, response.content_part.done, response.output_text.delta, response.output_text.done, response.function_call_arguments.delta, response.function_call_arguments.done, response.mcp_call.in_progress, response.mcp_call.completed, response.mcp_call.failed, response.reasoning_summary_part.added, response.reasoning_summary_part.done, response.reasoning_summary_text.delta, response.reasoning_summary_text.done, error, crew.notice. Open set: a later server may send others.
+    """
 
 
 class Schedule(BaseModel):
@@ -2480,9 +2874,33 @@ class ScheduleList(BaseModel):
     object: Literal["list"]
 
 
+class ChatItemList(BaseModel):
+    """
+    One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed. Row times and tool call ids amended 2026-12-17, proposed.
+    """
+
+    data: list[Annotated[MessageItem | McpCallItem, Field(discriminator="type")]]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
+
+
+class ConversationItemList(BaseModel):
+    """
+    Paged list. Page by id cursor: the next page passes `after=last_id`.
+    """
+
+    data: list[MessageItem | FunctionCallItem | McpCallItem | McpApprovalRequestItem]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
+
+
 class CreateResponseRequest(BaseModel):
     """
-    Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`.
+    Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
     """
 
     background: bool | None = False
@@ -2546,3 +2964,15 @@ class EntryGrantCreated(BaseModel):
     Shown in this answer alone.
     """
     grant: Grant
+
+
+class InputItemList(BaseModel):
+    """
+    Paged list. Page by id cursor: the next page passes `after=last_id`.
+    """
+
+    data: list[MessageItem | FunctionCallItem | McpCallItem | McpApprovalRequestItem]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]

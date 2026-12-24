@@ -539,6 +539,9 @@ def _others_hold_one_event(log: Any) -> None:
 
 async def _clean_stop(client, log: Any) -> None:
     await bot_wake.lose_running_wakes(client.app)
+    # Closed before its markers go, as close_event_waits does, so the startup step's
+    # stream preparation, which may still be running, writes no marker after them.
+    log.close()
     await asyncio.to_thread(log.closed_cleanly)
 
 

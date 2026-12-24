@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import os
+import traceback
 from datetime import datetime
 from fnmatch import fnmatch, fnmatchcase
 from pathlib import Path
@@ -18,18 +19,21 @@ from kiro_crew import _sqlite_compat
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.embeddings import PRIORITY_NORMAL
 from kiro_crew.platform_compat_links import strip_extended_length_prefix
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import as_written_refusal, is_sensitive_path
 from kiro_crew.sel import sel
 
 from .chunker import CHUNK_TOKEN_SIZE, MAX_CHUNKS_PER_FILE
 from .dedup import dedup_document
 from .folder_extraction_backfill import backfill_for_scan, backfill_last, put_back, refused_read
+from .folder_extraction_backfill import write_if_failed as _write_if_failed
 from .ingestion import FileTooLargeError, run_to_completion
 from .kiroignore import KIROIGNORE_FILENAME
 from .kiroignore import load as load_kiroignore
 from .readers import FileReader, open_shared
 from .store import is_auto_registered
 
+# Paths are logged with %r: a name read from disk may hold a line break, and %s
+# would write the text after it as a log record of its own.
 logger = logging.getLogger(__name__)
 
 # Build-output dirs are excluded because a rebuild deletes/recreates hundreds of
@@ -181,6 +185,18 @@ def _within(candidate: str, base: str) -> bool:
     except ValueError:
         # Different drives on Windows -- definitionally not contained.
         return False
+
+
+def _is_restricted(resolved: str, walked: str) -> bool:
+    """Whether the file the walk found at *walked*, which resolves to *resolved*, is protected.
+
+    The walk goes into a Windows folder junction, so a store in a moved application data
+    folder can resolve to a path no rule names: it is judged by *walked* too.
+    """
+    if is_sensitive_path(resolved):
+        return True
+    walked = os.path.abspath(walked)
+    return as_written_refusal(resolved, pre_resolved=True, handed=walked) is not None
 
 
 def _resolve_at_ingest(file_path: str, root: str, confined: bool) -> tuple[str, str]:
@@ -468,7 +484,7 @@ class FolderWatcher:
         # A knowledge folder can sit on a slow or network mount, so even this
         # existence check runs in a worker thread.
         if not await asyncio.to_thread(Path(uri).is_dir):
-            logger.warning("Folder source %s path missing: %s", source_id, uri)
+            logger.warning("Folder source %s path missing: %r", source_id, uri)
             return {"error": f"Directory not found: {uri}"}
 
         # An int cap is used as stored, 0 included. Any other shape (a string, a
@@ -581,12 +597,11 @@ class FolderWatcher:
                 existing[fp].update(item_ids="[]", text_hash=None)
                 if existing[fp].get("status") not in _KEEPS_BYTES_HASH:
                     existing[fp]["content_hash"] = ""
-        # Each stale row the scan can read is read first, past the file cap; a
-        # 'failed'/'skipped' one waits for the user. So does an includer an
-        # earlier sweep retired but did not reach (its bytes hash is empty), even
-        # if its target has come back, and one left 'scanning', which may hold a
-        # newer group than its record names. Both have a record: retirement keeps
-        # it, and a group is never named before its record is written.
+        # Each stale row the scan can read is read first, past the file cap; a 'failed'/'skipped'
+        # one only as step 5's gate allows. So is an includer an earlier sweep retired but did not
+        # reach (empty bytes hash), even if its target came back, and one left 'scanning', which may
+        # hold a newer group than its record names. Both have a record: retirement keeps it, and a
+        # group is never named before its record is written.
         reread = {
             fp for fp in records
             if fp in existing and fp in all_discovered_paths
@@ -594,12 +609,12 @@ class FolderWatcher:
             and (existing[fp].get("status") == "scanning"
                  or not existing[fp].get("content_hash"))}
         reread.update(fp for fp in gone if existing[fp].get("status") not in ("failed", "skipped"))
-        selected, repairs = await backfill_for_scan(self.store, source_id, props, self.pipeline, existing, walked, discovered)
+        selected, repairs, refused = await backfill_for_scan(self.store, source_id, props, self.pipeline, existing, walked, discovered)
         reread.update(repairs)
         if reread:
             discovered = ([f for f in walked if f[0] in reread]
                           + [f for f in discovered if f[0] not in reread])
-        discovered = backfill_last(discovered, repairs)
+        discovered = backfill_last(discovered, repairs, refused, existing)
         for file_path in removed:
             await self._handle_deleted(source_id, file_path, existing[file_path])
             stats["deleted"] += 1
@@ -643,9 +658,8 @@ class FolderWatcher:
 
             state = existing.get(file_path)
 
-            # 'skipped' and 'failed' need the user to act, so they stay out of the
-            # scan until they do.
-            if state and state.get("status") in ("skipped", "failed"):
+            # 'skipped' waits for the user, and so does an unchanged 'failed' row the pool did not refuse.
+            if state and (state.get("status") == "skipped" or (state.get("status") == "failed" and file_path not in refused and mtime == state.get("mtime", 0))):
                 stats["skipped"] += 1
                 continue
 
@@ -685,7 +699,7 @@ class FolderWatcher:
             # behind a retirement earned by content the user has already replaced.
             # This is why the hash is read first: the decision cannot be made without
             # it, and it costs one read on the single sweep that retires the row
-            # (later sweeps take the 'failed' gate above and read nothing).
+            # (later sweeps take the 'failed' gate above until the file changes).
             prior_attempts = int(state.get("attempts") or 0) if state else 0
             if state and state.get("status") == "scanning":
                 if content_hash != state.get("content_hash"):
@@ -705,10 +719,11 @@ class FolderWatcher:
                     stats["failed"] += 1
                     continue
 
-            if (state and not forced and state.get("status") == "done"
-                    and content_hash == state.get("content_hash")):
-                # Touched but content unchanged
-                await self._persist_state(source_id, file_path, content_hash, mtime, state.get("item_ids", "[]"), now, "done", commit=False)
+            if state and not forced and state.get("status") in ("done", "failed") and file_path not in refused and content_hash == state.get("content_hash"):
+                if state["status"] == "done":  # touched but content unchanged
+                    await self._persist_state(source_id, file_path, content_hash, mtime, state.get("item_ids", "[]"), now, "done", commit=False)
+                else:  # a 'failed' row keeps its reason, unless a Skip or Retry replaced it
+                    await _write_if_failed(self, source_id, file_path, content_hash, mtime, now, "failed", state.get("error_message"))
                 continue
 
             # A row that owned nothing holds a claim for its PREVIOUS content. The
@@ -737,9 +752,11 @@ class FolderWatcher:
             # The incremented attempt count rides along, so the row itself carries how
             # much of its retry budget is left even though nothing else in this sweep
             # survives an abrupt exit.
-            await self._persist_state(source_id, file_path, content_hash, mtime,
-                                      json.dumps(old_ids), now, "scanning",
-                                      attempts=prior_attempts + 1)
+            if not state or state.get("status") != "failed":
+                await self._persist_state(source_id, file_path, content_hash, mtime, json.dumps(old_ids), now, "scanning", attempts=prior_attempts + 1)
+            elif not await _write_if_failed(self, source_id, file_path, content_hash, mtime, now, "scanning", attempts=prior_attempts + 1):
+                stats["skipped"] += 1  # a Skip or Retry pressed since the sweep loaded the row stands
+                continue
 
             # For every file, not only an AsciiDoc name: the reader is picked by
             # the resolved suffix, so a `.md` link to an `.adoc` file inlines too.
@@ -755,13 +772,12 @@ class FolderWatcher:
 
             item_ids, outcome = await self._ingest_file(
                 file_path, source_id, namespace, props, old_ids, root=uri,
-                embed_priority=embed_priority,
-                include_paths=include_paths, included=included,
-                on_progress=_count_extracted, read_stamps=selected.get(file_path),
+                embed_priority=embed_priority, include_paths=include_paths, included=included,
+                on_progress=_count_extracted, read_stamps=selected.get(file_path, {} if file_path in refused else None),
                 on_duplicate=lambda text_hash: self._record_deduped_state(
                     source_id, file_path, content_hash, mtime, now, text_hash, included))
             if outcome == "refused":
-                await put_back(self, source_id, file_path, existing[file_path], now, stats, reread, selected)
+                await put_back(self, source_id, file_path, existing[file_path], now, stats, reread, selected, refused)
             elif item_ids is None:
                 # Ingestion failed. The 'scanning' marker above is only a crash hint,
                 # so it has to be replaced with a terminal status here rather than
@@ -852,7 +868,7 @@ class FolderWatcher:
             try:
                 dedup_document(self.store, source_id, file_path=fpath, apply=True)
             except Exception:
-                logger.debug("Per-file dedup skipped for %s", fpath, exc_info=True)
+                logger.debug("Per-file dedup skipped for %r", fpath, exc_info=True)
 
     def _walk(self, root: str, ignore_patterns: list[str], extra_skip_dirs: set[str],
               include_extensions: set[str] | None = None,
@@ -976,10 +992,10 @@ class FolderWatcher:
                 if include_extensions is not None and ext not in include_extensions:
                     continue
                 resolved = str(Path(full_path).resolve())
-                if is_sensitive_path(resolved):
+                if _is_restricted(resolved, full_path):
                     continue
                 if confine_to_root and not _within(resolved, root_real):
-                    logger.debug("Skipping %s: resolves outside %s", full_path, root_real)
+                    logger.debug("Skipping %r: resolves outside %r", full_path, root_real)
                     continue
                 try:
                     st = os.stat(full_path)
@@ -1243,7 +1259,7 @@ class FolderWatcher:
         the claim; each of these rows is re-read and re-claims through the dedup
         gate if it is still a duplicate. The record stays, so a sweep stopped
         before the re-read still finds the row stale, except on a 'failed' or
-        'skipped' row, which the scan does not re-read. One write transaction,
+        'skipped' row, which Retry or the 'failed' gate reads. One write transaction,
         then the graph reload. Synchronous: run off the event loop.
         """
         not_claimants = {*removed, *file_paths}
@@ -1365,7 +1381,7 @@ class FolderWatcher:
             self.store.db.commit()
 
         await run_to_completion(_archive_and_forget)
-        logger.info("Deleted file removed: %s (%d items)", file_path, len(item_ids))
+        logger.info("Deleted file removed: %r (%d items)", file_path, len(item_ids))
 
     async def _ingest_file(self, file_path: str, source_id: str, namespace: str, props: dict,
                            old_item_ids: list[str],
@@ -1386,7 +1402,7 @@ class FolderWatcher:
 
         *on_progress* is forwarded to the pipeline, so the caller can charge a
         failed ingest for the chunks it reached. *read_stamps* is a backfill
-        re-read's edit baseline.
+        re-read's edit baseline, or empty for a refused file's (:func:`refused_rows`).
 
         Returns ``(item_ids, outcome)`` where *outcome* is ``"done"``, ``"deduped"``
         (the pre-ingest gate found this exact content in the Library), or, with
@@ -1407,7 +1423,7 @@ class FolderWatcher:
         if confined:
             if not root_real or not _within(resolved, root_real):
                 logger.warning(
-                    "TOCTOU: path escaped the source root at ingest time: %s -> %s",
+                    "TOCTOU: path escaped the source root at ingest time: %r -> %r",
                     file_path, resolved)
                 sel().log_tool_invocation(
                     session_key="watcher", agent="folder-watcher",
@@ -1421,8 +1437,8 @@ class FolderWatcher:
                                           json.dumps(old_item_ids), now, "failed",
                                           "path resolved outside the source root")
                 return None, "failed"
-        if is_sensitive_path(resolved):
-            logger.warning("TOCTOU: sensitive path blocked at ingest time: %s -> %s", file_path, resolved)
+        if _is_restricted(resolved, file_path):
+            logger.warning("TOCTOU: sensitive path blocked at ingest time: %r -> %r", file_path, resolved)
             sel().log_tool_invocation(
                 session_key="watcher", agent="folder-watcher",
                 tool_name="knowledge.source.file.ingest_denied",
@@ -1506,7 +1522,7 @@ class FolderWatcher:
                 return
             except Exception:
                 logger.warning(
-                    "could not persist committed group for %s inside the "
+                    "could not persist committed group for %r inside the "
                     "commit callback; retrying under the writer lock",
                     file_path, exc_info=True)
             try:
@@ -1519,7 +1535,7 @@ class FolderWatcher:
                     raise
             except Exception:
                 logger.warning(
-                    "could not persist committed group for %s inside the "
+                    "could not persist committed group for %r inside the "
                     "commit callback; deferring to the caller's state write",
                     file_path, exc_info=True)
 
@@ -1578,10 +1594,19 @@ class FolderWatcher:
                 raise
             if (refusal := refused_read(e, read_stamps, file_path)) == "refused":
                 return None, refusal
-            # An oversized file and a refusal are logged already. The row reads
-            # 'failed', not 'skipped', so the Knowledge page shows why, with Retry.
+            # An oversized file and a refusal are logged already. The row reads 'failed', not 'skipped', so the Knowledge page shows why.
             if refusal is None and not isinstance(e, FileTooLargeError):
-                logger.exception("Failed to ingest %s", file_path)
+                # The frames, not exc_info: a stock traceback ends with the error's
+                # own text, and a read error quotes the file's name. Each frame is
+                # named from memory; a stock one reads its source line from disk.
+                # shortcut: a chained cause's frames are not listed; use
+                # logger.exception once the log formatter escapes line breaks.
+                frames = "\n".join(
+                    f'  File "{frame.f_code.co_filename}", line {lineno}, in {frame.f_code.co_name}'
+                    for frame, lineno in traceback.walk_tb(e.__traceback__))
+                logger.error(
+                    "Failed to ingest %r: %s: %r\nTraceback (most recent call last):\n%s",
+                    file_path, type(e).__name__, str(e), frames)
             now = datetime.now().isoformat()
             await self._persist_state(source_id, file_path, "", 0, json.dumps(old_item_ids), now, "failed", str(e)[:500])
             return None, refusal or "failed"

@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.config.paths import config_dir
 from kiro_crew.owner_only_files import ensure_directory, owner_only_opener_for
 from kiro_crew.runtime_ownership import PidRefcount
@@ -292,7 +292,11 @@ def _pid_file_lock():  # type: ignore[no-untyped-def]
 
 
 def _read_pid_file_text(path: Path) -> str:
-    """A PID tracking file's text; raises ``OSError`` exactly as ``read_text`` does.
+    """A PID tracking file's text; raises ``OSError`` as ``read_text`` does.
+
+    A Windows sharing violation is retried inside the bounded budget first
+    (off the event loop only), so another program's brief hold on the file does
+    not end the boot sweep.
 
     The files hold ASCII digits and colons, so a byte that is not UTF-8 is
     damage, and a strict decode would raise ``UnicodeDecodeError`` -- which no
@@ -301,7 +305,9 @@ def _read_pid_file_text(path: Path) -> str:
     field they sit in fails its ``int()`` parse and each reader's
     malformed-entry rule applies to it exactly as to an ASCII-garbled one.
     """
-    return path.read_text(encoding="utf-8", errors="replace")
+    return retry_read_sharing_window(
+        lambda: path.read_text(encoding="utf-8", errors="replace"), path
+    )
 
 
 def _rewrite_pid_file(path: Path, content: str) -> bool:

@@ -13,9 +13,12 @@ whose folder holds nothing gets no change.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SEED_LOCAL_SETTINGS
+
+if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.claude_project_settings_gate import ProjectSettingsHold
 
 
 class ClaudeAuxSettingsUnroutable(RuntimeError):
@@ -64,6 +67,57 @@ def _merged(seed: dict[str, Any], settings: Any) -> dict[str, Any]:
     return merged
 
 
+def _without_resaved_seed_asks(
+    work_dir: str, settings: dict[str, Any], hold: ProjectSettingsHold
+) -> dict[str, Any]:
+    """*settings* less Crew's own file asks that a seed Claude Code saved again carries,
+    when they take the settings past one spawn's argument limit.
+
+    For an adapter below 0.114.0, which puts them on the command line, where a start
+    fails with ``E2BIG``. The asks are dropped as a chat session in that folder drops
+    them (``client_claude_file_asks._fit_inline_own_file_asks``); an ask another held
+    file carries stays. A seed the hold could not read safely (one that links to a
+    sensitive path, say) is not read here either, so nothing is dropped.
+    """
+    import copy
+    from pathlib import Path
+
+    from kiro_crew.acp import client_claude_file_asks as file_asks
+    from kiro_crew.acp import client_claude_session as session
+    from kiro_crew.agent_sdk.claude_project_settings_gate import (
+        links_to_sensitive,
+        project_settings_hold,
+    )
+
+    path = Path(work_dir) / ".claude" / "settings.local.json"
+    if (
+        session._within_settings_arg_limit(settings)
+        or path in hold.restrictions_unread
+        or links_to_sensitive(path)
+        or not session._holds_crew_seed_claude_code_resaved(path)
+    ):
+        return settings
+    others = project_settings_hold(work_dir, local_is_crews=True, tiers_out=hold.tiers)
+    kept = {rule for kind, rule in others.restrictions if kind == "ask"}
+    try:
+        own = (
+            set(session._claude_credential_ask_rules()),
+            set(file_asks._claude_write_ask_rules()),
+        )
+    except (OSError, RuntimeError, ValueError):
+        return settings
+    fitted = copy.deepcopy(settings)
+    file_asks._fit_inline_own_file_asks(
+        own,
+        fitted,
+        kept,
+        side=False,
+        fits=session._fits_credential_ask_argv_budget,
+        log_credential_over=session._log_credential_asks_over_argv_budget,
+    )
+    return fitted
+
+
 def _apply(params: dict[str, Any], agent_version: str | None) -> dict[str, Any]:
     from kiro_crew.acp.client_claude_session import _claude_adapter_honours_setting_sources
     from kiro_crew.agent_sdk.claude_project_settings_gate import carry_held_rules, folder_hold
@@ -88,6 +142,7 @@ def _apply(params: dict[str, Any], agent_version: str | None) -> dict[str, Any]:
         from kiro_crew.acp.harness.claude import (
             CLAUDE_SETTINGS_STDIN_DELIVERY,
             name_settings_delivery,
+            settings_go_over_stdin,
         )
 
         # The held tier's own restrictions still apply, as in a chat session, and the
@@ -96,6 +151,15 @@ def _apply(params: dict[str, Any], agent_version: str | None) -> dict[str, Any]:
         over_stdin = options.get("settingsDelivery") == CLAUDE_SETTINGS_STDIN_DELIVERY
         if hold.restrictions or hold.switches:
             options["settings"] = carry_held_rules(options.get("settings"), hold)
+            if (
+                seed is None
+                and "local" in hold.tiers
+                and agent_version is not None
+                and not settings_go_over_stdin(agent_version)
+            ):
+                options["settings"] = _without_resaved_seed_asks(
+                    params["cwd"], options["settings"], hold
+                )
         name_settings_delivery(options, over_stdin=over_stdin)
     claude_code["options"] = options
     meta["claudeCode"] = claude_code

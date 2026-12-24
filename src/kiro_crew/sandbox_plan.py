@@ -128,7 +128,10 @@ class SandboxRequest:
     exec_cwd: str = ""
     #: The folder the spawn works in. Its project MCP files
     #: (``project_mcp_files.project_mcp_targets``) join the kiro-cli seals, so a
-    #: server planted there cannot start in the next session. Empty: none sealed.
+    #: server planted there cannot start in the next session, and a tool store its own
+    #: variable moves inside it is not masked unless the folder holds ``$HOME`` or a link
+    #: the agent could replace leads to it or to the store (``sandbox_moved_stores``).
+    #: Empty: none sealed.
     project_folder: str = ""
 
 
@@ -164,6 +167,17 @@ class PlanHost:
     #: Resolved spellings of existing tier mask sources that differ from their names.
     #: Read-only windows must not shadow a mask reached through a symlink.
     mask_target_spellings: tuple[str, ...] = ()
+    #: The stores a tier entry hides at its ``$HOME`` default, where the tool's own
+    #: variable in the gateway's environment moved them: folders, masked like a tier
+    #: entry, and single files, masked like :attr:`cc_files`. They may sit in the person's
+    #: own folders, so like :attr:`project_mcp_targets` they never refuse an operator's
+    #: write exception that holds them: the mask is applied after it and lands on top.
+    moved_store_dirs: tuple[str, ...] = ()
+    moved_store_files: tuple[str, ...] = ()
+    #: Seatbelt only: of each policy file a governance variable names, its name, each link
+    #: on its walk and the file, each carved out of a moved store folder's read deny where
+    #: it lies in it. The namespace backend masks no store that holds any step of that walk.
+    moved_store_exposed: tuple[str, ...] = ()
     #: ``$HOME``-relative single files the cc and strict tiers mask.
     cc_files: tuple[str, ...] = ()
     #: ``$HOME``-relative files the cc tier re-exposes read-only inside a masked tree.
@@ -173,7 +187,8 @@ class PlanHost:
     unlink_exempt_dirs: tuple[str, ...] = ()
     #: ``$HOME``-relative crew-home ceilings, sealed read-only.
     crew_readonly_targets: tuple[str, ...] = ()
-    #: ``$HOME``-relative crew-home leaves the sandbox hides.
+    #: ``$HOME``-relative crew-home leaves the sandbox hides, and the desktop app's cookie
+    #: jars; Seatbelt write-seals each.
     crew_hidden_dirs: tuple[str, ...] = ()
     #: Masked trees whose namespace stand-in is sealed read-only, private windows
     #: included (:attr:`Mask.seal_around_windows`), as absolute paths in every spelling
@@ -214,11 +229,12 @@ class PlanHost:
     #: registry (``settings/mcp.json``), the user's hooks directory and every installed
     #: app's ``app.json``.
     kiro_agents_targets: tuple[str, ...] = ()
-    #: The project MCP files of :attr:`SandboxRequest.project_folder`, and the files and
-    #: folders a hook link reaches outside the hooks folder, sealed read-only. Names in
-    #: the person's own folders, so unlike the other seals they
-    #: never refuse a writable exception, window or carve-out that holds the folder:
-    #: the seal is applied after those and lands on top of them.
+    #: The project MCP files of :attr:`SandboxRequest.project_folder`, the files and
+    #: folders a hook link reaches outside the hooks folder and the policy files the
+    #: governance variables name, sealed read-only. Names in the person's own folders,
+    #: so unlike the other seals they never refuse a writable exception, window or
+    #: carve-out that holds the folder: the seal is applied after those and lands on
+    #: top of them.
     project_mcp_targets: tuple[str, ...] = ()
     #: The existing folders above :attr:`project_mcp_targets` and above the gateway
     #: checkouts' git control files (:attr:`git_control_readonly`), guarded against rename
@@ -309,8 +325,8 @@ class PlanHost:
     #: keeps the caller's bus address (a pod unit call whose call site asked for it).
     #: Both lists above are empty then.
     session_services_kept: bool = False
-    #: Namespace only: the per-uid directory the launcher hands tmux as ``TMUX_TMPDIR``
-    #: (``sandbox_tmux._tmux_socket_dir``), or "" when it could not be made or verified.
+    #: Namespace only: the directory the launcher hands tmux as ``TMUX_TMPDIR``
+    #: (``sandbox_tmux._tmux_socket_dir``), or "" when no private directory could be made.
     tmux_tmpdir: str = ""
 
 
@@ -356,9 +372,10 @@ class Mask:
     write_sealed: bool = False
     #: Seatbelt only: the tree may be a plain file, so it also takes a literal write deny.
     literal_write_sealed: bool = False
-    #: Seatbelt only: a tier credential tree that is not write-sealed. Its root and its
-    #: entries cannot be moved or deleted, because the read deny is a path rule that a
-    #: moved entry would leave behind; writing in place and creating files stay allowed.
+    #: Seatbelt only: a tier credential tree, or a folder store a tool's setting moves out
+    #: of one, that is not write-sealed. Its root and its entries cannot be moved or
+    #: deleted, because the read deny is a path rule that a moved entry would leave
+    #: behind; writing in place and creating files stay allowed.
     unlink_sealed: bool = False
 
 
@@ -1194,7 +1211,8 @@ def _mask_sources(dirs: list[str], host: PlanHost) -> list[str]:
 
     The tier list under ``$HOME``, then the same list re-anchored under a pod's
     remapped home, the relocated governance cache and crew-home leaves, the md-notebook
-    state directories a planted link degraded, and the voice runtime.
+    state directories a planted link degraded, the voice runtime, and the tool stores
+    their own variables moved out from under the list.
     """
     return (
         [os.path.join(host.home, d) for d in dirs]
@@ -1209,6 +1227,7 @@ def _mask_sources(dirs: list[str], host: PlanHost) -> list[str]:
         + list(host.relocated_crew_hidden)
         + list(host.md_notebook_degraded_dirs)
         + list(host.voice_runtime_roots)
+        + list(host.moved_store_dirs)
     )
 
 
@@ -1275,6 +1294,8 @@ def _namespace_plan(
 
     dirs = _tier_dirs(request, host, caps)
     files = list(host.cc_files) if tier in ("cc", "strict") else []
+    tier_files = [fold(os.path.join(home, f)) for f in files]
+    store_files = list(dict.fromkeys(tier_files + [fold(p) for p in host.moved_store_files]))
     expose_files = list(host.cc_expose_files) if tier == "cc" else []
     env_prefixes = _env_scrub_prefixes(request, host)
     hide_ssh = tier == "strict"
@@ -1383,21 +1404,24 @@ def _namespace_plan(
         + unhidden
         + [path for path in readonly if path not in set(runtime_parents)]
         + ([os.path.join(home, ".ssh")] if hide_ssh else []),
-        literal_guards=[fold(os.path.join(home, f)) for f in files],
+        literal_guards=store_files,
         carveable_parents=runtime_parents
         + installer_carveable_parents(readonly)
         + list(host.installer_canonical_parents),
     )
-    # The operator's layer, checked against every crew rule this plan emits. The
-    # launcher applies it before them all, so each crew rule lands on top of it.
+    # The operator's layer, checked against every crew rule this plan emits but the moved
+    # tool stores (:attr:`PlanHost.moved_store_dirs`). The launcher applies it before them
+    # all, so each crew rule lands on top of it. A file the project seal holds refuses no
+    # exception, masked or not (a policy file an enforced harness's mask also hides): its
+    # mask, like its seal, lands on top.
+    unguarded = {*host.project_mcp_targets, *(fold(path) for path in host.moved_store_dirs)}
     operator_readonly, operator_writable, operator_refusals = operator_readonly_layer(
         host.operator_readonly_probes,
         host.operator_exception_probes,
-        crew_subtree_guards=kept
-        + unhidden
+        crew_subtree_guards=[path for path in kept + unhidden if path not in unguarded]
         + exception_guards
         + ([os.path.join(home, ".ssh")] if hide_ssh else []),
-        crew_literal_guards=[fold(os.path.join(home, f)) for f in files],
+        crew_literal_guards=tier_files,
         protected_roots=stand_in_roots(host.uid),
         canonical_only=True,
     )
@@ -1477,7 +1501,7 @@ def _namespace_plan(
                 )
             )
         ),
-        files=tuple(fold(os.path.join(home, f)) for f in files),
+        files=tuple(store_files),
         expose=tuple(expose),
         windows=tuple(windows),
         readonly_windows=tuple(ro_windows),
@@ -1535,6 +1559,7 @@ def _seatbelt_plan(
     # The tier list's credential trees that also take an unlink deny, in each spelling
     # their read deny uses (``$HOME`` and a pod's remapped home): every entry but the
     # exempt ones and the crew-home leaves (``crew_hidden_dirs``), which have their own seals.
+    # The moved tool-store folders take it too: no folder row moves an exempt entry.
     held_dirs = tuple(
         d
         for d in dirs
@@ -1550,6 +1575,7 @@ def _seatbelt_plan(
             host.pod_masked_subleaves,
         )
     )
+    unlink_held.update(host.moved_store_dirs)
     # Seatbelt cannot re-apply a mask nested inside a private window -- its rules cannot
     # be ordered that way -- so a window holding a masked leaf is refused.
     windows_for, window_refusals = private_windows(
@@ -1583,7 +1609,11 @@ def _seatbelt_plan(
             )
             continue
         is_crew_secret = target in crew_hidden
-        exposed = sorted(f for f in expose_abs if f.startswith(target + "/"))
+        carve = (
+            *expose_abs,
+            *(host.moved_store_exposed if target in host.moved_store_dirs else ()),
+        )
+        exposed = sorted({f for f in carve if f.startswith(target + "/")})
         write_sealed = is_policy_cache_dir(target) or is_voice_runtime_dir(target) or is_crew_secret
         masks.append(
             Mask(
@@ -1676,29 +1706,45 @@ def _seatbelt_plan(
         )
     )
     home_files = [os.path.join(home, f) for f in files]
+    store_files = list(dict.fromkeys(home_files + list(host.moved_store_files)))
     # Validated against every seal the profile emits, and emitted last: Seatbelt is
     # last-match-wins, so this allow overrides only the runtime parent's write seal.
     writable, carveout_refusals = writable_carveouts(
         request.extra_writable_dirs,
         {probe.raw: probe for probe in host.carveout_probes},
         subtree_guards=masked_targets + readonly + caller_targets + ([ssh_dir] if hide_ssh else []),
-        literal_guards=ancestor_guards + home_files,
+        literal_guards=ancestor_guards + store_files,
         carveable_parents=list(runtime_parents)
         + installer_carveable_parents(readonly)
         + list(host.installer_canonical_parents),
     )
     # The operator's layer is rendered FIRST and the crew rules after it, so on every
     # path both match, the later crew rule decides. Its exceptions are still checked
-    # against every crew rule, including the runtime parent's write seal.
+    # against every crew rule, including the runtime parent's write seal, but the moved
+    # tool stores (:attr:`PlanHost.moved_store_dirs`). A caller mask on a file the project
+    # seal holds refuses none, as on the namespace plan, and nor do the guards above it
+    # that only that mask needs.
+    sealed_files = set(host.project_mcp_targets)
+    crew_ancestors = {*host.voice_runtime_ancestor_guards, *host.readonly_ancestor_guards}
+    operator_ancestor_guards = [
+        guard
+        for guard in ancestor_guards
+        if guard in crew_ancestors
+        or any(
+            path.startswith(guard.rstrip("/") + "/")
+            for path in live_caller
+            if path not in sealed_files
+        )
+    ]
     operator_readonly, operator_writable, operator_refusals = operator_readonly_layer(
         host.operator_readonly_probes,
         host.operator_exception_probes,
-        crew_subtree_guards=masked_targets
+        crew_subtree_guards=[t for t in masked_targets if t not in host.moved_store_dirs]
         + exception_guards
-        + caller_targets
+        + [path for path in caller_targets if path not in sealed_files]
         + runtime_parents
         + ([ssh_dir] if hide_ssh else []),
-        crew_literal_guards=ancestor_guards + home_files,
+        crew_literal_guards=operator_ancestor_guards + home_files,
         protected_roots=[],
         canonical_only=False,
     )
@@ -1712,7 +1758,7 @@ def _seatbelt_plan(
         runtime_ancestor_guards=tuple(
             dict.fromkeys((*ancestor_guards, *host.project_ancestor_guards))
         ),
-        files=tuple(home_files),
+        files=tuple(store_files),
         expose=tuple((path, os.path.basename(path)) for path in sorted(expose_abs)),
         windows=tuple(dict.fromkeys([*windows_for, *caller_windows])),
         readonly_windows=tuple(ro_windows),
@@ -1753,7 +1799,7 @@ def user_runtime_root(uid: int) -> str:
 
     One spelling for both readers: :func:`namespace_payload` lists it as a stand-in
     root, and the live adapter probes the SAME path for a per-user manager
-    (``sandbox_argv._runtime_dir_is_durable``), so the two can never name different
+    (``sandbox_session_services._runtime_dir_is_durable``), so the two can never name different
     directories.
     """
     return f"/run/user/{uid}"

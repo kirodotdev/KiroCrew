@@ -115,135 +115,15 @@ It needs only
 an Apple-Silicon host with Rosetta 2; the script fails fast with instructions
 otherwise, and `UNIVERSAL=0` is the opt-out.)
 
-### Bundled kiro-cli — an opt-in, off by default
+### No kiro-cli in the app
 
-The shipped app carries **no** kiro-cli. It detects the one the user installed
-(`kiro_cli.known_kiro_cli_dirs`), and the first-run gate shows the install and
-sign-in commands until it finds one; the KAS bundle route (next section) needs
-no kiro-cli at all. Bundling is off for three reasons. A bundled copy ranks above
-every system install, so the gate reads it as "installed" and its users never
-install kiro-cli themselves. The copy is frozen at `packaging/kiro-cli-version`
-instead of following upstream, so kiro-cli fixes reach it only when someone bumps
-the pin. And it is the largest single payload: ~250 MB of the macOS universal
-update zip, within ~50 MiB of the 1 GiB Squirrel cliff, 100-200 MB on every other
-platform. Everything
-below describes the `BUNDLE_KIRO_CLI=1` opt-in; the code paths it names stay in
-the tree and are exercised only by such a build.
-
-With `BUNDLE_KIRO_CLI=1`, the build stages a pinned, sha256-verified
-kiro-cli into the app's resources at `backend-dist/kiro-cli/`. On macOS and
-Linux, the staged payload is the single `kiro-cli-chat` binary, not upstream's
-layout: the `kiro-cli` launcher resolves `kiro-cli-chat` through `$HOME/.local/bin` and
-`PATH` and never through its own directory, so a bundle entered through the
-launcher would silently run whatever copy the user has installed (or fail on a
-clean machine) while still answering `--version` and `whoami` itself.
-`kiro-cli-chat` is the process every session is anyway and carries every
-subcommand the app uses. The Windows build administratively extracts the
-upstream MSI without installing it or writing PATH/registry state, then stages
-`kiro-cli.exe` plus the four Visual C++ runtime DLLs it imports
-(`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll`),
-taken from Microsoft's Visual C++ 2015-2022 x64 redistributable and never from
-the build host. `packaging/vc-runtime-pin.json` pins that installer's immutable
-download URL, its sha256 and each DLL's sha256; `packaging/vc_runtime.py`
-unpacks the four without running the installer, fails the build on any
-mismatch, and records the version in `VC-RUNTIME-VERSION` beside
-`BUNDLED-VERSION`. DirectML (`directml.dll`) is deliberately not bundled: it is
-an OS component on desktop Windows, the same dependency upstream's own
-installer has, so a Windows Server Core build host must supply it.
-`kiro_cli.bundled_kiro_cli_entry` owns
-the platform split. The release is pinned in two files that travel together:
-`packaging/kiro-cli-version`
-names the version and `packaging/kiro-cli-sha256` holds the sha256 of each
-artifact the build stages (the universal macOS DMG, the two Linux gnu zips, and
-the Windows x64 MSI) in
-`sha256sum` format keyed by the artifact's release path, `<version>/<file>`.
-Upstream hosts every release under that prefix but publishes a manifest for
-`latest` alone, so a pinned build fetches the
-pinned version's own artifact URL and verifies it against the committed sha: it
-never reads the mutable manifest, a hotfix rebuild of an older tag keeps working
-after upstream releases, and a version bump without matching sha lines fails
-closed with the bump procedure in the error. The Docker image reads the same two
-files: `docker/Dockerfile` bind-mounts them from the build context (admitted by
-`.dockerignore`), installs that version's Linux zip after checking it against
-its `kirocli-<arch>-linux.zip` sha line, and never reads the manifest, and
-`publish-docker.yml` labels the image with the pinned version. A
-`BUNDLE_KIRO_CLI=1` desktop build reads them too. `KIRO_CLI_VERSION=latest`
-resolves the manifest instead and takes the version and sha it names, for a local
-build that wants the newest release (still sha256-verified). Bumping both files,
-after testing against the new release, is the whole procedure for
-shipping a newer kiro-cli in such a build ([release](release.md), step 1). On macOS the binary is
-extracted from the universal `Kiro CLI.dmg` (one Mach-O serves both arches; the
-DMG download is ~375 MB for kiro-cli 2.37.1); Linux uses the matching per-arch zip
-(~165 MB); Windows uses the x64 MSI (~385 MB). Downloads are cached per user
-under `~/.cache/kirocrew-build/kiro-cli`,
-so a rebuild against the same pin fetches nothing. A `BUNDLED-VERSION` file
-beside the payload records provenance; a clean-room smoke — empty `HOME`, minimal
-`PATH`, so no install on the build host can answer for the staged binary — runs
-three probes: `--version`, `login --help`, and one ACP `initialize` round trip
-over stdio, the call every
-Kiro Crew session opens with, so the lane log on each platform proves the staged
-payload is self-contained there before it is sealed into the app; and a layout
-gate refuses a payload that carries a nested `.app`/`.framework` under
-`Resources/`, which the signing manifest cannot seal per file.
-
-At runtime the Electron shell (`gateway-env.js`, `bundledKiroCliEnvironment`)
-exports the directory as `KIROCREW_BUNDLED_KIRO_DIR` when it spawns the
-gateway, and only when the directory shipped; the backend resolver
-(`kiro_cli.known_kiro_cli_dirs`) ranks it **above** any system install (the app
-was built against that exact version) but **below** the `KIROCREW_KIRO_BIN`
-operator override. That override is the escape when the pinned release must be
-swapped without waiting for an app update, and a Finder- or Dock-launched app
-does not read the user's shell profile, so it is set the way
-[macos-troubleshooting](../guides/macos-troubleshooting.md) sets `PATH` for the
-app: `launchctl setenv KIROCREW_KIRO_BIN /absolute/path/to/kiro-cli`, then
-relaunch the app (the Electron shell spawns the gateway with its own
-environment, `main.js`, so a launchd-session variable reaches the resolver); on
-Linux the equivalent is `systemctl --user set-environment` for a
-desktop-session launcher. The same ranking feeds the pinned off-`PATH` spawns
-(`pin_kiro_cli`), so the version check, the readiness probe and every ACP
-session all run the bundled copy. The shell hands the directory over only after
-the staged entry has answered `--version` on the user's machine (one bounded
-`spawnSync` in `gateway-env.js`): a copy that is present but does not run there
--- a glibc below the binary's floor, a quarantine flag, a truncated payload --
-is logged and NOT exported, so discovery falls through to the user's own
-kiro-cli exactly as an unbundled build does instead of every session failing
-on a binary the user never chose. Beside the directory, the shell sets
-`KIRO_NO_AUTO_UPDATE=1` once for the whole gateway process tree, so every child
-that runs the bundled copy — ACP sessions, the model listing, `whoami`, the
-usage scrape, `kirocrew doctor`, the readiness probes — inherits kiro-cli's
-documented switch for its startup update check by construction, rather than
-each spawn site remembering to merge it. Upstream compiles that check for
-Windows (the upstream chat-cli crate's `cli/mod.rs` at v2.24.0 gates the
-whole block on `target_os = "windows"`; upstream's auto-update guide documents
-the variable), so it stops the bundled Windows copy from self-updating. It also
-guards upstream's stated "FUTURE: re-enable for all platforms", which would
-otherwise write into the signed, sealed bundle. Accepted side effect: a system
-kiro-cli an operator forces through `KIROCREW_KIRO_BIN` also skips the check
-while running as a child of the app (its own terminal use is unaffected), and
-the user's `app.disableAutoupdates` setting is never written. The setup gate
-serves the copy's quoted absolute path as the click-to-copy sign-in command (it
-is not on the user's shell `PATH`) with a one-line hint that the path is the
-app's built-in kiro-cli (`bundled_cli` in the status payload). On Windows that
-command also sets `KIRO_NO_AUTO_UPDATE` for itself (`Set-Item Env:…` inside the
-`powershell.exe -Command` string, which an interactive PowerShell would
-interpolate away if it were `$env:`): the user's terminal is outside the
-gateway tree, and it is the Windows copy that compiles the self-update. The
-gate refuses the
-in-place **Update** (and the gateway auto-update's `kiro-cli update`
-step, and `kirocrew update`'s) because the copy is replaced by the next app
-update. `kiro-cli login` is still the user's own step — bundling covers the
-binary, never the credential.
-
-The install smokes check the INSTALLED tree either way. By default (no bundle)
-both refuse a tree that carries `backend-dist/kiro-cli/`, so a payload the build
-was not asked for cannot ship unnoticed. With `BUNDLE_KIRO_CLI=1` set for the
-smoke as well, the Windows smoke (`scripts/smoke-windows-install.ps1`) checks that the staged `kiro-cli.exe` runs from where the installer put it and reports the pinned version, and that the installed `kirocrew doctor` resolves that copy when `KIROCREW_BUNDLED_KIRO_DIR` names its directory; the macOS smoke (`scripts/smoke-macos-install.sh`, job `smoke-install-macos` in `build-desktop.yml`) runs the installed `kiro-cli-chat`, then launches the REAL app and reads the gateway child's environment back: `KIROCREW_BUNDLED_KIRO_DIR` and `KIRO_NO_AUTO_UPDATE=1` present, no probe fall-through line in `gateway-launch.log`, and the installed doctor resolving the bundled copy. That launch is the only place the shell's hand-off runs against a shipped bundle. Without the flag both smokes still mount or install the artifact, run the installed launcher, launch the app and wait for `/api/health`.
-
-The payload adds one Mach-O of a few hundred MB to the macOS signing zip (about
-1 GB in total), which is what `packaging/signing/sign.sh`'s poll window was sized
-for; the Windows installer grows by about 190 MB before outer installer
-compression.
-
+The app carries **no** kiro-cli, and the build has no switch to stage one: every
+chat runs Kiro Crew's own KAS engine, which the build stages (next section). The
+install smokes check the INSTALLED tree: both `scripts/smoke-macos-install.sh` and
+`scripts/smoke-windows-install.ps1` refuse a tree that carries
+`backend-dist/kiro-cli/`, and the Electron shell exports no kiro-cli directory to
+the gateway (`website/electron/gateway-env.js`). A kiro-cli the user installed
+themselves is not used for chats.
 
 ### Bundled KAS engine — the `agent.kas_bundle` route with no download
 
@@ -335,8 +215,7 @@ tree (`sandbox_tiers._resolved_install_root_targets`; the rules are in the
 The backend (`acp.kas_bundle.installed_bundle`) reads the exported root as a
 SECOND root after the data home's `engines/kas`: an operator's own `kirocrew kas
 install` (or a `--unpinned` test install) wins over the copy the app was built
-with, the same precedence `KIROCREW_KIRO_BIN` has over the bundled kiro-cli.
-`kirocrew kas status` and `kirocrew doctor` say which one answered (`built into
+with. `kirocrew kas status` and `kirocrew doctor` say which one answered (`built into
 the app`), the status payload carries `installed.bundled`, and the Settings card
 reads "Built-in engine … (included with the app)" for the
 app's copy, plain "Built-in engine …" for the data home's.
@@ -359,13 +238,11 @@ smoke reads the shell's export off a real gateway child, so a build whose root
 electron-builder moved or dropped fails there rather than on an opted-in user's
 first prompt.
 
-Bundling the engine does not save `agent.kas_bundle`: unset, the packaged app
-prefers the built-in engine once Kiro Crew is signed in, and a host signed in
-only to kiro-cli keeps the relay until then (`acp/kas_build_default`). Nothing in
-the build, the installer or the shell saves the switch; the KAS row of Settings →
-Agent Harness is where the user chooses. `BUNDLE_KAS=0 make desktop` opts a build out (the payload is ~55 MB
-compressed, ~370 MB extracted per architecture); the switch then needs
-`kirocrew kas install` first, exactly as a pure-wheel pip install does. CI refuses
+Bundling the engine saves no setting: every KAS chat runs Kiro Crew's own
+engine (`acp/kas_route.py`), and `agent.kas_bundle` is ignored.
+`BUNDLE_KAS=0 make desktop` opts a build out (the payload is ~55 MB
+compressed, ~370 MB extracted per architecture); the gateway then installs the
+pinned engine at its first start, exactly as for a pure-wheel pip install. CI refuses
 `BUNDLE_KAS=0` (`GITHUB_ACTIONS=true`), so no released artifact ships without the
 engine (the engine guarantee, #39623); the opt-out is for local builds. `KAS_BUNDLE_URL`
 names another manifest host (a mirror serving the same bytes; the pin refuses
@@ -441,10 +318,6 @@ Two properties are load-bearing and worth knowing before you touch that lane:
   than assuming it equals the runner's glibc. The AppImage links against
   it, which is why both Linux legs stay on 22.04 (glibc 2.35) rather than moving
   to 24.04 (2.39) — the newer floor would exclude AL2023, Debian 12 and RHEL 9.
-  A `BUNDLE_KIRO_CLI=1` build adds kiro-cli to that floor: at 2.37.1
-  `kiro-cli-chat` requires `GLIBC_2.34` on x86_64 and `GLIBC_2.30` on aarch64, so
-  it does not narrow the supported distro set. Re-measure both pinned zips when
-  updating the CLI pin.
 
 **Building your own package locally.** `make desktop` needs no arch flags: it
 detects the host and emits an AppImage for it, so running it on an ARM box
@@ -717,8 +590,6 @@ The script honors these environment flags:
 | `TARGET_ARCH=arm64` / `TARGET_ARCH=x86_64` | macOS, with `UNIVERSAL=0`: build the single-arch app for the NAMED arch rather than the host's (x86_64 on Apple Silicon runs under Rosetta 2). Arch-gates the backend and the shell; the artifact always carries `-arm64` / `-x64`. Refused outside macOS or with any other value |
 | `SKIP_FRONTEND=1` | Reuse an already-built `website/dist` |
 | `SKIP_ELECTRON=1` | Stop after the bundled backend (no electron-builder) |
-| `BUNDLE_KIRO_CLI=1` | Stage a pinned kiro-cli into the app (default `0`: the app detects the user's own install; see [Bundled kiro-cli](#bundled-kiro-cli--an-opt-in-off-by-default)) |
-| `KIRO_CLI_VERSION=<version>` / `latest` | With `BUNDLE_KIRO_CLI=1`: override the `packaging/kiro-cli-version` pin; `latest` resolves the upstream manifest instead (still sha256-verified) |
 | `KIROCREW_MANAGED_INSTALL_MARKER=<file>` | Bake that JSON file into the app as the externally-managed marker; a missing or malformed file fails the build (see [Baking the marker into the app](#baking-the-marker-into-the-app-editions)) |
 | `KIROCREW_AUTH_SERVER_ALLOWLIST=<list>` | Bake a comma-separated host list (`*.example.com,intranet.example.org`) into the app so its web contents, the Browser panel included, answer Kerberos/Negotiate challenges from those hosts; Electron gets it as its integrated-auth server switch before app ready. The switch is process-wide, so a page the agent drives in the Browser panel also signs in to those hosts as the user; list only hosts the agent may read as the user. Credential delegation is never enabled. A malformed list fails the build. Unset, the app appends no switch: on macOS and Linux it answers integrated auth for no host, and on Windows Chromium follows the Windows security-zone policy, answering NTLM and Negotiate for hosts in the Intranet zone or set to automatic logon. A baked list replaces that zone check on Windows |
 
@@ -781,8 +652,11 @@ same way). Key details:
 - **Windows `Scripts\` launchers are relocatable** — pip's `Scripts\<name>.exe`
   launchers embed the build machine's absolute `python.exe` in their `#!` line,
   and `Scripts\` is on every agent's `PATH`. Both Windows bundle writers run
-  `packaging/relocate_windows_scripts.py`, which replaces each one with
-  `Scripts\<name>.cmd` running `<name>-script.py` under `%~dp0..\python.exe`
+  `packaging/relocate_windows_scripts.py`, which writes each one's script out as
+  `<name>-script.py` and rewrites `<name>.exe` with the same stub, a `#!` naming
+  `<launcher_dir>\..\python.exe`, and a bootstrap that runs that script with
+  the caller's arguments as a list. It writes no `.cmd`, which cmd.exe would
+  parse, splitting an argument at `&` and expanding `%NAME%` in it
   (`Scripts\kirocrew.cmd` is the `bin\` shim's copy). Native executables such as
   `uv.exe` stay as they are; a frozen launcher with no script payload fails the
   build. `test/test_build_desktop_windows_launcher.py` pins both writers.
@@ -982,9 +856,12 @@ waiting. An answer, plain or `commit`, idle or busy, that carries `held_off`
 (the gateway reports a worktree removal or a cutover's writes in progress)
 stops nothing: the shell sends `release` under the rule described below and
 keeps using the old gateway, after the warning above when it is one from this
-app's bundle, and the next launch decides again. The gateway's idle answer does not count a cron run that is claimed
+app's bundle, and the next launch decides again. An older gateway's idle answer does not count a cron run that is claimed
 (one waiting out its start jitter included) or a cron fire still under way, and
-a stop cuts such a run with nothing to rerun it. So a committed idle answer
+a stop cuts such a run with nothing to rerun it; a current gateway counts every
+claimed run as background work and answers busy. The fallback-page restart stops only on a commit answer whose
+`cron_claims` is 0: a count above 0, or none, withdraws its stop and releases
+the hold. So a committed idle answer
 must also prove that no cron run would be cut. A gateway that sends
 `cron_claims` on its `commit` answer proves it with 0: from before it counts,
 and for as long as the hold stands, it claims no new cron run (the timer claims
@@ -1445,46 +1322,16 @@ failure worse than the transient one the gate prevents. Like `resolver_gate` it
 needs `node`, and logs a visible SKIP rather than failing when none is on PATH,
 so a `node`-less build environment still produces a bundle (unvalidated).
 
-The gateway-hosted dashboard then checks both prerequisites needed by the ACP
-provider:
-
-1. It discovers the app's own bundled copy — `kiro-cli-chat` in
-   `KIROCREW_BUNDLED_KIRO_DIR`, only for a `BUNDLE_KIRO_CLI=1` build — then `kiro-cli` on the inherited
-   `PATH`, `~/.local/bin`, `~/.cargo/bin`, Homebrew locations, or the macOS
-   `Kiro CLI.app` bundle.
-2. It verifies the first candidate selected by the shared ACP resolver with
-   `kiro-cli --version`. A broken or untrusted higher-priority candidate blocks
-   readiness instead of approving a later binary that ACP would not launch.
-3. It verifies authentication with `kiro-cli whoami`.
-
-If either check fails, the shared React setup gate appears in both the desktop
-shell and browser dashboard. Kiro Crew performs neither setup step: the gate
-links out to <https://kiro.dev/cli/> to obtain the CLI, and names the commands
-the user runs to sign in — `kiro-cli login` for a personal account, or
-`kiro-cli login --use-device-flow --license pro` for organization SSO. Both
-tiers are shown because the browser portal the bare command opens offers a free
-Builder ID alongside organization SSO, so an SSO user who picks the wrong one
-authenticates successfully and only discovers the mismatch later as models
-missing from their account. The gate's only control is **Check again**, which
-re-probes the host; it opens the dashboard once `kiro-cli whoami` succeeds.
-An installed candidate that cannot start is shown as needing repair rather than
-as merely signed out; one that runs is directly usable for sign-in regardless of
-install source (toolbox, Homebrew, winget, the official installer, or a
-self-updated bundle) — trust is "the CLI runs, and it has a valid login", not
-where it was installed. A broken existing macOS app bundle or Linux user-local
-binary is repaired through the official interactive guide when the upstream
-installer requires terminal confirmation before replacing it. Installation and
-sign-in never start silently in the background. Setup subprocesses receive a
-minimal allowlisted environment rather than the desktop shell's credentials;
-version probes use the strict OS sandbox and hide every known Kiro identity
-store. `whoami` and device-login run for any runnable candidate; they use a
-standard sandbox with a temporary home containing only Kiro identity token
-files, so unrelated AWS, SSH, GitHub, Kubernetes, and Kiro Crew state remain
-unavailable, and POSIX auth still executes a private snapshot of the exact
-resolved bytes. Timed-out commands signal a POSIX process group only
-while its leader still anchors that identity; on Windows, exact retained process
-handles terminate observed descendants without trusting recycled PIDs. Cleanup
-finishes before the gateway permits a retry.
+The gateway-hosted dashboard then checks what the default KAS harness needs:
+Kiro Crew's own engine (the desktop app carries it) and Kiro Crew's own Kiro
+sign-in. On a first run, before setup is finished, a missing one opens the
+shared React first-run setup screens in both the desktop shell and the browser
+dashboard: they show the sign-in, or the reason the engine cannot start (the
+engine download or its error, the sandbox, the agent specs), and let another
+configured harness finish setup instead. Outside a locked LTS gateway, an install that finished setup opens the
+dashboard even when signed out; sign in again from the Kiro account settings. A
+locked LTS build shows only its organization sign-in at startup, with no other
+harness to pick; sign in there. kiro-cli is not needed and is not used.
 Hosting setup in the gateway provides one implementation and one UI for the
 desktop app, local browser, remote browser, Linux, and Windows.
 
@@ -1497,6 +1344,24 @@ main window to the crew, so that crew's own setup runs where its agents will
 only while the port's gateway is this app's own child; an adopted gateway is not
 the app's to stop. If the gateway does not stop, nothing is saved and the app
 keeps using it. The way back is the failure dialog's Start Local Gateway, below.
+
+### A slow gateway is not ended
+
+Two watchers can end a gateway whose event loop is silent: the gateway's own
+stall watchdog (`dashboard/loop_watchdog.py`, 25 s) and the app's liveness
+monitor (`gateway-liveness.js`, six missed probes, about a minute). Both follow
+one deadline, and the gateway sets it. While a silent loop still works
+(`dashboard/loop_progress.py`: its callbacks move on, or the running one gets
+little CPU), the watchdog moves its alarm, up to 145 s of silence, and writes
+the new deadline into the header of its crash-dump file. At six missed probes
+the app reads that header for the child it spawned
+(`gateway-stall-deadline.js`) and waits until the deadline has passed by 15 s.
+Only a probe that timed out waits: a refused connection or a 5xx does not. After
+thirty missed probes, about five minutes, the app restarts the gateway anyway.
+Without a readable deadline for that child the six probes decide alone. That is
+always so on a Windows source install: the app starts the virtual environment's
+`kirocrew.exe`, which runs the gateway as a child of its own, so the pid in the
+header is not the one the app knows.
 
 ### Restart gateway in Settings → About
 
@@ -1525,6 +1390,18 @@ renders draws no restart control of its own, so the card never shows two; on an
 adopted gateway that body keeps its own `POST /api/restart` control. This is the
 control `kirocrew restart` names when it refuses a gateway the app supervises.
 
+### When the app's own gateway dies
+
+A gateway this app spawned that crashes or exits with an error while the
+dashboard is open is started again at once, through the same respawn owner, and
+the main window reconnects without being raised (`restartsAtOnce` and
+`restartExitedGateway` in `gateway-supervisor.js`). The start still probes the
+port first, so a gateway that took it meanwhile is adopted, not doubled. A clean
+exit, `SIGTERM` or `SIGINT` is a stop somebody asked for, and a gateway that dies
+again within a minute of such a restart may keep dying: both are left to the
+liveness monitor's six missed probes. An exit during a quit, an update install,
+the switch to a remote crew or Settings' restart starts nothing here.
+
 ### The gateway-failure dialog
 
 When this launch ends with no usable gateway, the shell shows one dialog
@@ -1533,7 +1410,10 @@ the state). It always offers **Retry**, plus the actions the state allows. While
 the app waits for the gateway, the splash counts toward the deadline ("Waiting for gateway… 12s of
 120s"). A timeout on a gateway this app spawned and whose process is still
 running is titled "gateway is not answering" and points at the launch log;
-its Retry keeps that process and waits again. The actions:
+its Retry keeps that process and waits again. A gateway that answers `/api/live`
+and is gone before the dashboard loads does not leave a blank window: when the
+load fails, the splash returns and the wait runs again, which ends at once on
+this dialog when the gateway this app spawned has exited. The actions:
 
 - **Add Remote Crew** / **Edit Remote Crew** opens the remote-crew form
   (`runtime/gateway/remote-crew-prompt.js`) to save or correct the crew this
@@ -1625,6 +1505,11 @@ closes the popup and collapses the labels back to the hamburger. The menu surfac
 uses the dashboard theme because native Windows popups capture window input and
 cannot support hover switching; a narrow IPC bridge keeps command execution and
 standard Electron roles in the main process.
+File > Exit (Quit on Linux) carries `CommandOrControl+Q` itself
+(`app-menu.js`): Electron's `quit` role gives that chord on every platform but
+Windows, so Ctrl+Q quits on both and the titlebar menu shows it beside Exit. The
+key goes through Electron's native accelerator dispatch, not the `app-menu:*`
+IPC, and runs the same `quit` role as a click; macOS keeps the role's own Cmd+Q.
 The View submenu's **Toggle Focus Mode** flips focus mode from the native menu,
 which is the way out that stays visible once focus mode has hidden the
 dashboard's own top-bar toggle; it is a plain item (no check mark, no
@@ -1928,7 +1813,7 @@ this snapshot.
   boundary. This applies before CPython constructs redirected stdout/stderr and
   is inherited by the Gateway's `os.execv` successor plus its MCP/session
   children. Consequently the initial launch, Tailnet/explicit restart, update
-  and stale-asset re-exec, and Electron liveness respawn all use the same UTF-8
+  re-exec, and Electron liveness respawn all use the same UTF-8
   contract instead of falling back to the Windows ANSI code page or an
   incompatible inherited POSIX encoding override.
 - Leaves the inherited child `PATH` unchanged on Linux and Windows. A
@@ -1961,6 +1846,20 @@ this snapshot.
   `kirocrew gateway` command gets SIGTERM, then SIGKILL after a grace window.
   Identity is re-read before each signal, so a recycled pid or a `kirocrew mcp-*`
   child is never signalled.
+- Windows shutdown, restart and sign-out end the app without a quit: Electron
+  emits `session-end` on the main window and never `before-quit`. So that the
+  gateway still gets its graceful stop,
+  [`session-end-stop.js`](../../website/electron/session-end-stop.js) listens for
+  `session-end` on every main window the app builds (win32 only) and starts the
+  same fire-and-forget stop a tray quit makes, with no user stop and no restart.
+  The launch log then reads `session end: Windows is ending the session;
+  stopping the gateway` before `Stopping gateway gracefully...`. The stop is
+  started early, not awaited: the session end is not held. From then on the app
+  counts as quitting and as an OS session end, so the supervisor starts no new
+  gateway and no update command runs. Whichever of the session end and the quit
+  stops the gateway first owns the stop, so the other adds no second
+  `/api/shutdown`. Pinned by
+  `website/electron/test/session-end-gateway-stop.test.js`.
 - The liveness monitor's wedge kill (`killGatewayProcessTree` in
   `runtime/gateway/shutdown.js`) runs `taskkill /T /F` on Windows on the
   gateway child this app spawned without reading its command line first: the
@@ -2109,7 +2008,14 @@ clear the quarantine flag.
 
 ### The nested Ask app (`Contents/Applications/`)
 
-The macOS app carries a second, small app, Ask Kiro Crew, at
+**No build ships it now.** The owner decided on 2026-12-22 that Kiro Crew must not install
+a second app that the person was not told about. `website/electron/package.json` has no
+`beforePack` hook and no `mac.extraFiles` entry for it, and
+`website/electron/test/ask-app-packaging.test.js` fails when either comes back. Both
+signing lanes accept an app without `Contents/Applications`. The rest of this section
+describes the build as it was, for the day the app is offered with the person's consent.
+
+The macOS app carried a second, small app, Ask Kiro Crew, at
 `Contents/Applications/Ask <display name>.app` (Ask Kiro Crew Nightly, Ask Kiro Crew
 LTS), which shows the desktop agent's panel
 ([computer-use → The Ask app](../system-specs/modules/computer-use.md#the-desktop-agent-macos)).
@@ -2365,16 +2271,23 @@ container defers to its image.
 Settings → About shows one automatic-update switch, **Update overnight**
 (`overnight_update`), in the desktop app's window and in a browser. Where the
 app's own updater owns the install, the app reads the same key (and downloads
-nothing by itself until it has read it from the gateway it runs, or for two
-minutes after start when that gateway does not answer:
+nothing by itself until it has read it from the gateway on this computer that its
+main window shows, started by the app or not, or for two minutes after start when
+that gateway does not answer:
 `overnight.createPreferenceGate`; with nothing read and nothing cached it is
 off, the key's default), so the row is
 drawn in the app's update section and is never held by the gateway's
 `update_auto_effect`; a gateway the app attaches to rather than bundles shows the
 gateway's row, under the same rule, `website/src/utils/updateSwitches.ts`. A
-local gateway the app did not start is never read back, so the value set in the
-window is the app's own (`overnight.savePreference`); a remote crew's switch
-never reaches the app. Where
+local gateway the app did not start is read with the session the main window
+signed in with (the local secret goes only to the app's own gateway), over that
+session's network stack, since the gateway pins a session to the loopback address
+it signed in from (`gateway-arm.js` `cookieFetchImpl`), and a save
+reads the switch back (`overnight.savePreference`); only while the gateway does
+not answer, or answers without the switch (an older gateway), is the value set
+in a window kept, and only from a window showing the main window's gateway. The
+switch of a remote crew (one recorded for its port) never reaches the app, and
+the overnight restart runs only for the gateway the app runs. Where
 `config.local.json` sets `overnight_update`, the switch says so (the note appears
 once a save, a refusal or a check reports the pin) and stays usable, since a
 click is how a removed override is noticed. The app's install-on-quit is owned by

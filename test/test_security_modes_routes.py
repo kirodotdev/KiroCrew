@@ -121,10 +121,66 @@ class TestAllChats:
         a = _slot(SESSION)
         state = SimpleNamespace(_slots={a.key: a})
         resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "trust", "slot": a.key}))
-        assert resp.status == 200 and _body(resp) == {"ok": True, "mode": "trust", "applied": 2}
+        assert resp.status == 200 and _body(resp) == {
+            "ok": True,
+            "mode": "trust",
+            "applied": 2,
+            "saved": True,
+        }
         assert route.defaults == ["trust"]
         assert [(m, p) for m, p, _plan in route.applied] == [("trust", a)]
         assert isinstance(route.applied[0][2], list)
+
+    @pytest.mark.asyncio
+    async def test_off_saves_all_chats_off_and_changes_no_chat(
+        self, route: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import kiro_crew.sel as sel_module
+        from kiro_crew.dashboard import yolo_migration
+
+        cancelled: list[bool] = []
+        monkeypatch.setattr(yolo_migration, "cancel", lambda: cancelled.append(True) or True)
+        # Off needs no mode the policy permits: it widens nothing.
+        monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: False)
+        a = _slot(SESSION)
+        state = SimpleNamespace(_slots={a.key: a})
+        resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "off", "slot": a.key}))
+        assert resp.status == 200 and _body(resp) == {
+            "ok": True,
+            "mode": "off",
+            "applied": 0,
+            "saved": True,
+        }
+        assert route.defaults == ["off"]
+        assert route.applied == []
+        assert cancelled == [True]
+        audit = sel_module.sel().log_api_access.call_args.kwargs
+        assert audit["operation"] == "all_chats_mode:off" and audit["outcome"] == "disabled"
+
+    @pytest.mark.asyncio
+    async def test_off_is_refused_while_the_old_yolo_move_drop_is_not_saved(
+        self, route: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import yolo_migration
+
+        # A restart would turn All chats back on as Trust after this Off: nothing is written.
+        monkeypatch.setattr(yolo_migration, "cancel", lambda: False)
+        resp = await mode_scope.api_all_chats_mode(
+            _Req(SimpleNamespace(_slots={}), {"mode": "off"})
+        )
+        assert resp.status == 503 and _body(resp)["code"] == mode_scope.NOT_SAVED_CODE
+        assert route.defaults == [] and route.applied == []
+
+    @pytest.mark.asyncio
+    async def test_off_is_locked_while_yolo_is_on_for_the_gateway(
+        self, route: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
+        resp = await mode_scope.api_all_chats_mode(
+            _Req(SimpleNamespace(_slots={}), {"mode": "off"})
+        )
+        assert resp.status == 409 and _body(resp)["code"] == "gateway_yolo_on"
+        assert route.defaults == []
 
     @pytest.mark.asyncio
     async def test_an_unknown_mode_is_refused(self, route: SimpleNamespace) -> None:
@@ -192,6 +248,24 @@ class TestTheAllChatsDefaultIsDurable:
         assert calls == [("write", True), target]
 
 
+class TestANormalPressReadsBackAsOn:
+    @pytest.mark.asyncio
+    async def test_a_normal_press_is_lit_and_a_legacy_normal_is_off(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.sections_dashboard import all_chats_choice
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        # Every config a full save wrote before this change holds the old default.
+        (tmp_path / "config.json").write_text(
+            json.dumps({"dashboard": {"default_approval_mode": "normal"}}), encoding="utf-8"
+        )
+        assert all_chats_choice(KiroCrewConfig.load().dashboard.default_approval_mode) == "off"
+        await mode_scope._write_default("normal")
+        assert all_chats_choice(KiroCrewConfig.load().dashboard.default_approval_mode) == "normal"
+
+
 class TestARefusedDirectorySyncIsNotAFailedSave:
     """GPT F3 on 4d310845: a change already in force is never answered as failed."""
 
@@ -208,7 +282,7 @@ class TestARefusedDirectorySyncIsNotAFailedSave:
         a = _slot(SESSION)
         state = SimpleNamespace(_slots={a.key: a}, notify=lambda _k, _t, body: notes.append(body))
         resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "normal", "slot": a.key}))
-        assert resp.status == 200
+        assert resp.status == 200 and _body(resp)["saved"] is False
         assert route.defaults == ["normal"] and route.applied
         assert notes == [kept_grants.NOT_SAVED]
 
@@ -260,11 +334,15 @@ def scope_move(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     grant = SimpleNamespace(has_grant=lambda: True, deactivate=seen.deactivated.append)
     monkeypatch.setattr(so, "safety_override", lambda: grant)
     monkeypatch.setattr(so, "yolo_policy_permits", lambda: True)
-    monkeypatch.setattr(
-        chat_yolo,
-        "set_available",
-        lambda on, *, reason: seen.available.append((on, reason)) or True,
-    )
+    seen.saved = True
+
+    def _set_available(on, *, reason, saved=None):
+        seen.available.append((on, reason))
+        if saved is not None and not seen.saved:
+            saved.ok = False
+        return True
+
+    monkeypatch.setattr(chat_yolo, "set_available", _set_available)
 
     async def _finish(_state):
         seen.finished += 1
@@ -313,9 +391,9 @@ class TestMovingTheYoloScope:
 
     @pytest.mark.asyncio
     async def test_a_scope_the_disk_did_not_keep_raises_the_not_saved_notice(
-        self, scope_move: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+        self, scope_move: SimpleNamespace
     ) -> None:
-        monkeypatch.setattr(chat_yolo, "last_write_saved", lambda: False)
+        scope_move.saved = False
         notes: list[str] = []
         state = SimpleNamespace(notify=lambda _kind, _title, body: notes.append(body))
         assert await mode_scope.set_yolo_scope(state, "chat") == ""
@@ -328,10 +406,11 @@ class TestMovingTheYoloScope:
         from kiro_crew.dashboard import chat_trust_restart
 
         monkeypatch.setattr(chat_trust_restart, "record_acknowledged", lambda _s: True)
-        monkeypatch.setattr(chat_yolo, "last_write_saved", lambda: False)
         notes: list[str] = []
         state = SimpleNamespace(notify=lambda _kind, _title, body: notes.append(body))
         await mode_scope.record_or_notify(state)
+        assert notes == []
+        await mode_scope.record_or_notify(state, False)
         assert notes == [kept_grants.NOT_SAVED]
 
     def test_a_failed_record_write_is_reported_as_not_saved(
@@ -365,6 +444,16 @@ class TestMovingTheYoloScope:
         state = SimpleNamespace(notify=lambda *_a: None, push_slots_update=lambda: None)
         assert await mode_scope.set_yolo_scope(state, chat_yolo.SCOPE_CHAT) == "activation_refused"
         assert chat_yolo.scope() == chat_yolo.SCOPE_OFF
+
+    @pytest.mark.asyncio
+    async def test_a_refused_per_chat_save_still_ends_the_whole_gateway_grant(
+        self, scope_move: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The grant ends before the Per chat save, so a save the disk refuses
+        # leaves YOLO off, never on the wider Whole gateway.
+        monkeypatch.setattr(chat_yolo, "set_available", lambda _on, **_kw: False)
+        assert await mode_scope.set_yolo_scope(SimpleNamespace(), "chat") == "activation_refused"
+        assert scope_move.deactivated == ["dashboard"] and scope_move.finished == 1
 
     def test_an_off_while_per_chat_is_being_saved_wins(
         self, home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
@@ -472,9 +561,40 @@ class TestAChatsOwnYoloPick:
         assert resp.status == 200 and _body(resp)["scope"] == chat_yolo.SCOPE_CHAT
         assert a._mode_own_pick is True
         # The own-pick mark is written before the answer.
-        recorded.assert_awaited_once_with(state)
+        recorded.assert_awaited_once_with(state, True)
         assert chat_pick.swept == [a.key] and chat_pick.rechecked == [{a.key}]
         assert chat_pick.finished == 1
+
+    @pytest.mark.asyncio
+    async def test_the_owners_yolo_pick_clears_the_chats_job_wake_mark(
+        self, chat_pick: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _slot(SESSION, _wake_foreign_wrote=True, _others_wrote=True)
+        monkeypatch.setattr(mode_scope, "record_or_notify", AsyncMock())
+        resp = await mode_scope.chat_yolo_pick(
+            SimpleNamespace(_slots={a.key: a}), a, owner_set=True, audit_caller=str
+        )
+        assert resp.status == 200
+        assert a._wake_foreign_wrote is False and a._others_wrote is True
+
+    @pytest.mark.asyncio
+    async def test_a_foreign_write_while_the_yolo_pick_runs_keeps_the_mark(
+        self, chat_pick: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard.deny_override import mark_wake_foreign
+
+        a = _slot(SESSION, _wake_foreign_wrote=True)
+        monkeypatch.setattr(mode_scope, "record_or_notify", AsyncMock())
+
+        def _arm_then_a_third_chat_steers(*_a, **_k):
+            mark_wake_foreign(a)
+            return True
+
+        monkeypatch.setattr(chat_yolo, "arm", _arm_then_a_third_chat_steers)
+        resp = await mode_scope.chat_yolo_pick(
+            SimpleNamespace(_slots={a.key: a}), a, owner_set=True, audit_caller=str
+        )
+        assert resp.status == 200 and a._wake_foreign_wrote is True
 
     @pytest.mark.asyncio
     async def test_a_yolo_a_newer_pick_ended_answers_no_waiting_card(
@@ -608,14 +728,20 @@ class TestAChatsOwnYoloPick:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         ended: list[str] = []
-        monkeypatch.setattr(chat_yolo, "end_all", lambda *, reason: ended.append(reason) or 0)
+
+        def _end_all(*, reason: str, saved: chat_yolo.Saved) -> int:
+            ended.append(reason)
+            saved.ok = False  # the disk refused this end's write
+            return 0
+
+        monkeypatch.setattr(chat_yolo, "end_all", _end_all)
         recorded = AsyncMock()
         monkeypatch.setattr(mode_scope, "record_or_notify", recorded)
         state = SimpleNamespace()
         assert await mode_scope.after_pick(state, None, owner_set=True) is None
         assert ended == ["picked"]
         # The end is on disk, or said not to be, before the answer.
-        recorded.assert_awaited_once_with(state)
+        recorded.assert_awaited_once_with(state, False)
 
 
 class TestAPickForEveryChatSupersedesTheOldYoloMove:
@@ -823,9 +949,14 @@ class TestANewChatStartsOnApproveForMe:
 def channel(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     import kiro_crew.sel as sel_module
 
-    seen = SimpleNamespace(armed=True, ended=[], live=False, audits=[])
-    monkeypatch.setattr(chat_yolo, "arm", lambda *_a, **_k: seen.armed)
-    monkeypatch.setattr(chat_yolo, "end", lambda key, **_k: seen.ended.append(key))
+    seen = SimpleNamespace(armed=True, ended=[], live=False, audits=[], saved=True)
+
+    def _wrote(saved=None, **_k) -> None:
+        if saved is not None and not seen.saved:
+            saved.ok = False
+
+    monkeypatch.setattr(chat_yolo, "arm", lambda *_a, **k: _wrote(**k) or seen.armed)
+    monkeypatch.setattr(chat_yolo, "end", lambda key, **k: _wrote(**k) or seen.ended.append(key))
     monkeypatch.setattr(chat_yolo, "live", lambda _k: seen.live)
     log = MagicMock()
     log.log_api_access.side_effect = lambda **kw: seen.audits.append(kw["resources"])
@@ -861,14 +992,21 @@ class TestSlackYoloPerChannel:
         assert channel.audits == []
 
     @pytest.mark.asyncio
-    async def test_pin_a_refused_arm_reply_names_the_audit(
-        self, channel: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("arg", ["on", "renew"])
+    async def test_a_refused_arm_reply_names_no_cause_it_cannot_tell(
+        self, channel: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, arg: str
     ) -> None:
-        # Pins today's wording (https://github.com/kirodotdev/KiroCrew/issues/55136): a
-        # refused arm names the audit whatever refused it.
+        # ``arm`` answers False for a refused audit, a record the disk did not save
+        # or a newer change, so the reply names none of them.
         channel.armed = False
+        channel.live = True
         monkeypatch.setattr(so, "yolo_policy_permits", lambda: True)
-        assert "audit system unavailable" in await channel_yolo.run("on", "C1", "U1", "/yolo")
+        reply = await channel_yolo.run(arg, "C1", "U1", "/yolo")
+        assert reply.startswith("❌") and "try again" in reply.lower()
+        assert "audit" not in reply and kept_grants.NOT_SAVED not in reply
+        # A refused save of this arm that dropped the live grant's record says so.
+        channel.saved = False
+        assert kept_grants.NOT_SAVED in await channel_yolo.run(arg, "C1", "U1", "/yolo")
 
     @pytest.mark.asyncio
     async def test_off_ends_it_and_any_other_word_reports_it(
@@ -883,9 +1021,9 @@ class TestSlackYoloPerChannel:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("arg", ["on", "off"])
     async def test_a_change_the_disk_did_not_keep_says_so(
-        self, channel: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, arg: str
+        self, channel: SimpleNamespace, arg: str
     ) -> None:
-        monkeypatch.setattr(chat_yolo, "last_write_saved", lambda: False)
+        channel.saved = False
         assert kept_grants.NOT_SAVED in await channel_yolo.run(arg, "C1", "U1", "/yolo")
         # A status read changes nothing, so it says nothing about the disk.
         assert kept_grants.NOT_SAVED not in await channel_yolo.run("", "C1", "U1", "/yolo")
@@ -992,7 +1130,7 @@ class TestBangYolo:
         assert so.safety_override().has_grant() is False
 
     @pytest.mark.asyncio
-    async def test_an_arm_the_audit_refused_names_the_audit(
+    async def test_a_refused_arm_names_no_cause(
         self, slack, sessions, owner, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
@@ -1001,7 +1139,7 @@ class TestBangYolo:
             so.SafetyOverride, "activate", lambda _self, _src: SimpleNamespace(active=False)
         )
         await _bang("!yolo on", slack, sessions)
-        assert "audit system unavailable" in _texts(slack)
+        assert so.ARM_REFUSED_TEXT in _texts(slack)
 
 
 class TestTheOldYoloMove:
@@ -1265,10 +1403,11 @@ class TestTheOldYoloMove:
         monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: False)
         state = SimpleNamespace(_slots={}, push_slots_update=lambda: None, notify=lambda *_a: None)
         # The owner presses All chats Normal while the chats are still restoring.
-        await mode_scope._press_all_chats(state, "normal", None, None)
+        answer = await mode_scope._press_all_chats(state, "normal", None, None)
+        assert answer.status == 503
         state._chat_trust_restored = True
         assert await yolo_migration.apply_pending(state) is False
-        assert applied == ["normal"]
+        assert applied == []
 
     @pytest.mark.asyncio
     async def test_a_cancel_the_disk_refused_says_not_saved(
@@ -1283,9 +1422,47 @@ class TestTheOldYoloMove:
         state = SimpleNamespace(
             _slots={}, push_slots_update=lambda: None, notify=lambda *a: notes.append(a)
         )
+        # Refused like Off: a restart could move every chat to Trust over this press.
         answer = await mode_scope._press_all_chats(state, "normal", None, None)
+        assert answer.status == 503 and _body(answer)["code"] == mode_scope.NOT_SAVED_CODE
+        mode_scope._write_default.assert_not_awaited()
+        mode_scope.apply_all_chats.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_off_after_a_refused_drop_retries_the_drop(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        monkeypatch.setattr(mode_scope, "_write_default", AsyncMock(return_value=True))
+        yolo_migration.mark("test")
+        disk_ok = False
+        monkeypatch.setattr(kept_grants, "remove_record", lambda *_a, **_k: disk_ok)
+        monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: disk_ok)
+        state = SimpleNamespace(_slots={}, push_slots_update=lambda: None, notify=lambda *a: None)
+        # The record may still name the move: a retried Off is refused until the drop holds.
+        for _ in range(2):
+            answer = await mode_scope._press_off(state, None)
+            assert answer.status == 503
+        mode_scope._write_default.assert_not_awaited()
+        disk_ok = True
+        answer = await mode_scope._press_off(state, None)
         assert answer.status == 200
-        assert notes and notes[0][2] == kept_grants.NOT_SAVED
+        mode_scope._write_default.assert_awaited_once_with("off")
+
+    @pytest.mark.asyncio
+    async def test_an_off_after_boot_failed_to_drop_the_move_retries_the_drop(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        monkeypatch.setattr(mode_scope, "_write_default", AsyncMock(return_value=True))
+        yolo_migration.mark("test")
+        disk_ok = False
+        monkeypatch.setattr(kept_grants, "remove_record", lambda *_a, **_k: disk_ok)
+        monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: disk_ok)
+        # Boot drops the move itself (a newer off-switch), and the disk refuses it.
+        assert yolo_migration._write(False, False) is False
+        state = SimpleNamespace(_slots={}, push_slots_update=lambda: None, notify=lambda *a: None)
+        assert (await mode_scope._press_off(state, None)).status == 503
+        disk_ok = True
+        assert (await mode_scope._press_off(state, None)).status == 200
 
     @pytest.mark.asyncio
     async def test_a_declared_grant_this_start_armed_is_never_moved_to_trust(

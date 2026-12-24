@@ -1,10 +1,11 @@
 """The ``card_update`` frame: one change card's public record, sent to owner tabs only.
 
 :func:`kiro_crew.dashboard.handlers.change_cards._broadcast` sends it after it records
-a public change in the card's conversation row and the slot list. A write step's start
-sends it alone, because the row and the slot list are folded only from a step's result,
-while every open view of the card must learn that a step runs, so none offers a press
-over it.
+a public change in the card's conversation row and the slot list. A step's start (a
+write's or the launch check's), a step withdrawn because it raised and a read step whose
+result could not be saved send it alone, because the row and the slot list are folded
+only from a step's result, while every open view of the card must learn whether a step
+runs, so none offers a press over it or keeps showing it running.
 """
 
 from __future__ import annotations

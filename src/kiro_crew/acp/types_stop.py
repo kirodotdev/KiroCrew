@@ -59,6 +59,15 @@ STOP_REASON_COMPACTION_FAILED = "error: compaction failed"
 # cancel it is that cancel, left unanswered.
 STOP_REASON_CANCEL_UNACKED = "error: cancel unacked"
 
+
+def engine_stop_reason(stated: object, *, refused: bool) -> str:
+    """The engine's own word for ``AcpEvent.engine_stop_reason``: what its prompt answer
+    *stated*, or ``refusal`` when it reported a content filter (*refused*)."""
+    if refused:
+        return STOP_REASON_REFUSAL
+    return stated if isinstance(stated, str) else ""
+
+
 # ── Stop-reason classes ──
 #
 # ``EVENT_COMPLETE`` only says a stream/turn ENDED; it is not proof the work

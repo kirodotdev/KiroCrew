@@ -982,7 +982,9 @@ async def test_a_secret_rotation_that_is_not_a_reinstall_does_not_strand_the_gra
     rows = Mock(spec=["log_api_access"])
     monkeypatch.setattr(installed, "sel", lambda: rows)
     monkeypatch.setattr(crew_api_grant, "_store", lambda: store)
-    crew_api_grant.reconcile_at_start([{"name": APP}, {"name": OTHER_APP}])
+    # The Apps here have a folder and no install record; the start reads one.
+    monkeypatch.setattr("kiro_crew.apps.manager._read_installed", lambda name: Mock())
+    crew_api_grant.reconcile_at_start()
     assert store.grant(old) is None
     row = rows.log_api_access.call_args.kwargs
     assert (row["operation"], row["outcome"]) == ("local_auth.installed.revoke", "revoked")

@@ -26,9 +26,10 @@ from kiro_crew import cron_inflight
 from kiro_crew.cron import CronJob, CronService, CronStoreUnreadable
 from kiro_crew.cron_history import CronHistoryStore, CronRunRecord
 from kiro_crew.cron_service.execution import interruption_note
-from kiro_crew.cron_service.store import _CRONS_FILE
+from kiro_crew.cron_service.schedule import _TIMER_POLL_SECS
+from kiro_crew.cron_service.store import _CRONS_FILE, CronStoreBusy
 from kiro_crew.dashboard import crash_dump_store
-from kiro_crew.stall_attribution import attribute_dump, describe
+from kiro_crew.stall_attribution import StallAttribution, attribute_dump, describe
 from kiro_crew.testing.wait import finished
 
 pytestmark = pytest.mark.asyncio
@@ -52,6 +53,8 @@ def _abandoned_marker(
     started_at: float,
     run: str | None = None,
     phase: str | None = None,
+    domain: str | None = None,
+    trigger: str | None = None,
 ) -> None:
     d = cron_inflight.running_dir(base)
     d.mkdir(parents=True, exist_ok=True)
@@ -60,10 +63,12 @@ def _abandoned_marker(
         "name": name,
         "started_at": started_at,
         "pid": pid,
-        "pid_domain": crash_dump_store._pid_domain(),
+        "pid_domain": domain or crash_dump_store._pid_domain(),
     }
     if phase is not None:
         payload["phase"] = phase
+    if trigger is not None:
+        payload["trigger"] = trigger
     (d / (f"{job_id}.json" if run is None else f"{job_id}.{run}.json")).write_text(
         json.dumps(payload), encoding="utf-8"
     )
@@ -93,6 +98,37 @@ async def _recording_service(
     svc.set_interrupt_alert(notice)
     await svc.start()
     return svc
+
+
+async def _held_through_start(
+    base: Path, dumps: Path, monkeypatch: pytest.MonkeyPatch, ran: list[str]
+) -> tuple[CronService, list[bool]]:
+    """A service over *base* started while another process holds its store.
+
+    Every read of the store raises EACCES while the returned list is non-empty
+    (``held.clear()`` releases it). Every dispatch is recorded into *ran*, and
+    the timer is not armed: the test ticks it.
+    """
+    store = base / _CRONS_FILE
+    held = [True]
+    read_bytes = Path.read_bytes
+
+    def store_read(path: Path) -> bytes:
+        if held and path == store:
+            raise PermissionError(errno.EACCES, "held by another process")
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", store_read)
+
+    async def on_job(j: CronJob) -> str | None:
+        ran.append(j.id)
+        return None
+
+    svc = await CronService.create(base_dir=base, on_job=on_job)
+    svc._dumps_dir = dumps
+    monkeypatch.setattr(svc, "_arm_timer", lambda: None)
+    await svc.start()
+    return svc, held
 
 
 class TestBreaker:
@@ -414,6 +450,34 @@ class TestBreaker:
             await svc.stop()
         assert notices == [(job.id, note)]
 
+    async def test_a_cut_run_is_filed_under_the_trigger_its_marker_names(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        """The row filed for a cut run says how the run was started: a cut
+        manual run must not read as a timer run. A marker an older
+        build wrote, with no trigger, still files as ``scheduled``."""
+        seed = CronService(base_dir=tmp_path)
+        manual = seed.add_job(name="manual-cut", message="m", every_secs=3600)
+        legacy = seed.add_job(name="legacy-cut", message="m", every_secs=3600)
+        seed._save()
+        started_at = time.time() - 600
+        _abandoned_marker(
+            tmp_path, manual.id, manual.name, 4_100_021, started_at, run="manrun", trigger="manual"
+        )
+        _abandoned_marker(tmp_path, legacy.id, legacy.name, 4_100_022, started_at, run="oldrun")
+        svc = await CronService.create(base_dir=tmp_path)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        await svc.start()
+        try:
+            rows, _ = await svc._history.get_job_history(manual.id)
+            assert [(r["run_id"], r["status"], r["trigger"]) for r in rows] == [
+                ("manrun", "cancelled", "manual")
+            ]
+            rows, _ = await svc._history.get_job_history(legacy.id)
+            assert [(r["run_id"], r["trigger"]) for r in rows] == [("oldrun", "scheduled")]
+        finally:
+            await svc.stop()
+
     async def test_a_run_cut_in_its_jitter_wait_is_filed_as_never_started(
         self, tmp_path: Path, dead_pids: set[int]
     ) -> None:
@@ -615,6 +679,186 @@ class TestBreaker:
             await svc.stop()
         assert notices == []
 
+    async def test_a_store_held_through_start_parks_the_cut_one_shot_on_the_first_tick(
+        self, tmp_path: Path, dead_pids: set[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Another process holds the store through ``create()`` and ``start()``, so
+        the breaker keeps the marker. The first tick that reads the store parks the
+        one-shot before its due scan, instead of running it again."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(
+            name="release-step", message="hi", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
+        )
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_041, _ONE_SHOT_SLOT + 5, run="heldrun")
+        ran: list[str] = []
+        svc, held = await _held_through_start(tmp_path, tmp_path / "no-dumps", monkeypatch, ran)
+        try:
+            assert [m.run_token for m in cron_inflight.abandoned_markers(tmp_path)] == ["heldrun"]
+            held.clear()
+            await svc._on_timer()
+            runs = [c.task for c in svc._claims.values() if c.task is not None]
+            await finished(asyncio.gather(*runs), what="the runs the tick started")
+            assert ran == []
+            parked = svc.get_job(job.id)
+            assert parked is not None
+            assert parked.enabled is False and parked.auto_paused is True
+            assert cron_inflight.abandoned_markers(tmp_path) == []
+        finally:
+            await svc.stop()
+
+    @pytest.mark.parametrize(
+        ("seam", "fault"),
+        [
+            ("_file_cut_run", CronStoreBusy("held by a concurrent writer")),
+            ("_file_cut_run", PermissionError(errno.EACCES, "sharing violation")),
+            ("_file_cut_run", RuntimeError("boom")),
+            ("_save", OSError(errno.ENOSPC, "disk full")),
+        ],
+        ids=["lock timeout", "lock open denied", "unexpected error", "park not written"],
+    )
+    async def test_a_failed_retry_at_the_first_tick_keeps_the_cut_one_shot_out(
+        self,
+        tmp_path: Path,
+        dead_pids: set[int],
+        monkeypatch: pytest.MonkeyPatch,
+        seam: str,
+        fault: Exception,
+    ) -> None:
+        """The store is held through start, and the first readable tick's breaker
+        retry fails to file the cut run: a lock timeout, a denied lock-file open, any
+        other error, or a park the store did not write. That tick runs nothing, keeps
+        the marker and polls at the normal interval; the next tick parks the one-shot."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(
+            name="release-step", message="hi", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
+        )
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_042, _ONE_SHOT_SLOT + 5, run="busyrun")
+        ran: list[str] = []
+        svc, held = await _held_through_start(tmp_path, tmp_path / "no-dumps", monkeypatch, ran)
+        real = getattr(svc, seam)
+        faulty = [True]
+
+        def once_failing(*args: object, **kwargs: object) -> object:
+            if faulty:
+                faulty.pop()
+                raise fault
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(svc, seam, once_failing)
+        try:
+            held.clear()
+            await svc._on_timer()
+            runs = [c.task for c in svc._claims.values() if c.task is not None]
+            await finished(asyncio.gather(*runs), what="the runs the first tick started")
+            assert ran == []
+            assert [m.run_token for m in cron_inflight.abandoned_markers(tmp_path)] == ["busyrun"]
+            assert svc._effective_delay() == _TIMER_POLL_SECS
+            await svc._on_timer()
+            runs = [c.task for c in svc._claims.values() if c.task is not None]
+            await finished(asyncio.gather(*runs), what="the runs the second tick started")
+            assert ran == []
+            parked = svc.get_job(job.id)
+            assert parked is not None
+            assert parked.enabled is False and parked.auto_paused is True
+            assert cron_inflight.abandoned_markers(tmp_path) == []
+            on_disk = CronService(base_dir=tmp_path).get_job(job.id)
+            assert on_disk is not None and on_disk.enabled is False and on_disk.auto_paused is True
+        finally:
+            await svc.stop()
+
+    async def test_a_store_moved_aside_after_start_keeps_the_cut_ones_marker(
+        self, tmp_path: Path, dead_pids: set[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The store is held through start, then moved aside before the first tick.
+        That tick keeps the marker; once the store is back, the next tick parks the
+        one-shot instead of running it."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(
+            name="release-step", message="hi", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
+        )
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_043, _ONE_SHOT_SLOT + 5, run="asiderun")
+        store = seed._path
+        aside = store.with_name(store.name + ".aside")
+        ran: list[str] = []
+        svc, held = await _held_through_start(tmp_path, tmp_path / "no-dumps", monkeypatch, ran)
+        try:
+            held.clear()
+            store.rename(aside)  # rename-ok: the operator moves the store aside
+            await svc._on_timer()
+            assert ran == []
+            assert [m.run_token for m in cron_inflight.abandoned_markers(tmp_path)] == ["asiderun"]
+            aside.rename(store)  # rename-ok: the operator puts the store back
+            await svc._on_timer()
+            runs = [c.task for c in svc._claims.values() if c.task is not None]
+            await finished(asyncio.gather(*runs), what="the runs the tick started")
+            assert ran == []
+            parked = svc.get_job(job.id)
+            assert parked is not None
+            assert parked.enabled is False and parked.auto_paused is True
+            assert cron_inflight.abandoned_markers(tmp_path) == []
+        finally:
+            await svc.stop()
+
+    @pytest.mark.parametrize("fault", ["lock timeout", "disk full"])
+    async def test_an_unsettled_pause_keeps_a_blamed_foreign_domain_one_shot_out(
+        self, tmp_path: Path, dead_pids: set[int], monkeypatch: pytest.MonkeyPatch, fault: str
+    ) -> None:
+        """The dump blames a run whose gateway died in another PID namespace, so its
+        owner cannot be probed here. The first readable tick's pause cannot take the
+        store lock, or cannot write the pause (disk full): that tick dispatches
+        nothing, keeps the marker and polls, and the next one pauses the job."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(
+            name="release-step", message="hi", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
+        )
+        old_domain = "crew-7f3a/pid:[4026532001]"
+        dump = write_dump(tmp_path / "dumps", 1, CRON_STACK, mtime=time.time(), domain=old_domain)
+        _abandoned_marker(
+            tmp_path, job.id, job.name, 1, _ONE_SHOT_SLOT + 5, run="podrun", domain=old_domain
+        )
+        ran: list[str] = []
+        svc, held = await _held_through_start(tmp_path, tmp_path / "dumps", monkeypatch, ran)
+        pause, save = svc._pause_for_loop_stall, svc._save
+        faulty = [True]
+
+        def pause_once_busy(attribution: StallAttribution) -> tuple[bool, str | None]:
+            if faulty:
+                faulty.pop()
+                raise CronStoreBusy("held by a concurrent writer")
+            return pause(attribution)
+
+        def save_once_full(jobs: list[CronJob] | None = None) -> None:
+            if faulty:
+                faulty.pop()
+                raise OSError(errno.ENOSPC, "disk full")
+            save(jobs)
+
+        if fault == "lock timeout":
+            monkeypatch.setattr(svc, "_pause_for_loop_stall", pause_once_busy)
+        else:
+            monkeypatch.setattr(svc, "_save", save_once_full)
+        try:
+            held.clear()
+            await svc._on_timer()
+            runs = [c.task for c in svc._claims.values() if c.task is not None]
+            await finished(asyncio.gather(*runs), what="the runs the first tick started")
+            assert ran == []
+            assert faulty == [], "the first tick did not retry the pause"
+            assert [j.enabled for j in svc._jobs if j.id == job.id] == [True]
+            assert [m.run_token for m in cron_inflight.read_markers(tmp_path)] == ["podrun"]
+            assert svc._breaker_deferred is True
+            assert svc._effective_delay() == _TIMER_POLL_SECS
+            await svc._on_timer()
+            runs = [c.task for c in svc._claims.values() if c.task is not None]
+            await finished(asyncio.gather(*runs), what="the runs the second tick started")
+            assert ran == []
+            parked = svc.get_job(job.id)
+            assert parked is not None
+            assert parked.enabled is False and parked.auto_paused is True
+            assert dump.name in (parked.last_error or "")
+        finally:
+            await svc.stop()
+
     async def test_a_one_shot_cut_in_its_jitter_wait_stays_due(
         self, tmp_path: Path, dead_pids: set[int]
     ) -> None:
@@ -686,10 +930,11 @@ class TestBreaker:
             await again.stop()
         assert notices == [(job.id, note)]
 
-    async def test_a_one_shot_park_save_failure_holds_this_boot_and_retries(
+    async def test_a_one_shot_park_save_failure_is_retried_on_the_first_tick(
         self, tmp_path: Path, dead_pids: set[int]
     ) -> None:
-        """A failed pause save keeps the in-memory job non-due until retry."""
+        """A failed park save leaves the job as the store holds it and keeps the
+        marker; the first tick runs nothing and parks it, and the next boot keeps it."""
         seed = CronService(base_dir=tmp_path)
         job = seed.add_job(
             name="launch-reminder", message="hi", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
@@ -717,17 +962,22 @@ class TestBreaker:
             store_patch.setattr(CronService, "_save", fail_once)
             await svc.start()
             try:
-                held = svc.get_job(job.id)
-                assert held is not None
-                assert held.enabled is False and held.auto_paused is True
+                cached = svc.get_job(job.id)
+                assert cached is not None
+                assert cached.enabled is True and cached.auto_paused is False
                 on_disk = CronService(base_dir=tmp_path).get_job(job.id)
                 assert on_disk is not None
                 assert on_disk.enabled is True and on_disk.auto_paused is False
                 assert [m.run_token for m in cron_inflight.read_markers(tmp_path)] == ["cutrun"]
-                # Exercise the first due scan; the in-memory pause must win.
+                # The first due scan retries the park before it can run the job.
                 await svc._on_timer()
+                runs = [c.task for c in svc._claims.values() if c.task is not None]
+                await finished(asyncio.gather(*runs), what="the runs the first tick started")
                 assert ran == []
-                assert [m.run_token for m in cron_inflight.read_markers(tmp_path)] == ["cutrun"]
+                parked = CronService(base_dir=tmp_path).get_job(job.id)
+                assert parked is not None
+                assert parked.enabled is False and parked.auto_paused is True
+                assert cron_inflight.abandoned_markers(tmp_path) == []
             finally:
                 await svc.stop()
         assert failed is True
@@ -1256,6 +1506,25 @@ class TestRunMarker:
         (marker,) = seen[0]
         assert marker.job_id == job.id and marker.name == "probe" and marker.pid == os.getpid()
         assert cron_inflight.read_markers(tmp_path) == []
+
+    async def test_a_manual_run_writes_its_trigger_on_its_marker(self, tmp_path: Path) -> None:
+        seen: list[list[cron_inflight.RunningMarker]] = []
+
+        async def on_job(job: CronJob) -> str | None:
+            seen.append(cron_inflight.read_markers(tmp_path))
+            return None
+
+        svc = await CronService.create(base_dir=tmp_path, on_job=on_job)
+        job = svc.add_job(name="probe", message="m", every_secs=3600, strict_schedule=True)
+        svc._running = True
+        await svc._run_job_isolated(job, svc._claim_run(job.id, "manual"))
+        assert [[m.trigger for m in markers] for markers in seen] == [["manual"]]
+
+    async def test_a_malformed_trigger_reads_as_scheduled(self, tmp_path: Path) -> None:
+        for bad in (7, "", "Manual", "x" * 33, "a b", "\u00e9"):
+            _abandoned_marker(tmp_path, "j1", "n", 4_100_023, 1.0, run="r1", trigger=bad)  # type: ignore[arg-type]
+            (marker,) = cron_inflight.read_markers(tmp_path)
+            assert marker.trigger == "scheduled", bad
 
     async def test_a_run_in_its_jitter_wait_is_on_disk_before_the_wait(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

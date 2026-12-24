@@ -109,48 +109,17 @@ def test_a_kas_row_never_asks_for_kiro_clis_commands():
     assert AcpAuthRequired("x", backend="kas").kiro_cli_sign_in is False
 
 
-@pytest.mark.parametrize(
-    ("route", "expected"),
-    [
-        (None, {"kind": "auth_required"}),
-        ("bundle", {"kind": "auth_required"}),
-        ("relay", {"kind": "kiro_cli_sign_in", "crew_sign_in": True}),
-    ],
-)
-def test_a_signed_out_relay_offers_both_sign_ins(monkeypatch, route, expected):
-    """kiro-cli's relay runs on Crew's sign-in when its vault holds one, else on
-    kiro-cli's, so its row offers kiro-cli's commands and the Sign in button. A
-    KAS pick and a stored Kiro CLI pick both reach the relay through this route.
-    The bundle keeps the Sign in button alone."""
+@pytest.mark.parametrize("route", [None, "bundle"])
+def test_a_signed_out_kas_row_offers_crew_sign_in_alone(monkeypatch, route):
+    """KAS runs only Kiro Crew's own engine on Kiro Crew's own sign-in, so its row
+    keeps the Sign in button alone and never asks for kiro-cli's commands,
+    whether or not a spawn recorded the route."""
     from kiro_crew.acp import kas_route
     from kiro_crew.acp.transport_errors import AcpAuthRequired
     from kiro_crew.dashboard.chat_turn.recovery import _terminal_error_meta
 
-    live = {
-        None: None,
-        "bundle": kas_route.KasRoute(bundle=True, reason=kas_route.REASON_CONFIGURED),
-        "relay": kas_route.KasRoute(bundle=False),
-    }[route]
+    live = {None: None, "bundle": kas_route.OWN_ENGINE}[route]
     monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", live)
     meta = _terminal_error_meta(AcpAuthRequired("Not signed in.", backend="kas"))
-    assert {k: meta[k] for k in expected} == expected
-    assert ("crew_sign_in" in meta) is (route == "relay")
-
-
-@pytest.mark.parametrize(("crew_auth", "crew_sign_in"), [(False, False), (True, True)])
-def test_a_launcher_relay_offers_crew_sign_in_only_when_the_vault_answers_it(
-    monkeypatch, crew_auth, crew_sign_in
-):
-    """A relay pinned to kiro-cli's launcher runs on kiro-cli's sign-in alone unless
-    Crew's vault answers it, so the Sign in button is left out otherwise."""
-    from kiro_crew.acp import kas_route
-    from kiro_crew.acp.transport_errors import AcpAuthRequired
-    from kiro_crew.dashboard.chat_turn.recovery import _terminal_error_meta
-
-    route = kas_route.KasRoute(
-        bundle=False, reason=kas_route.REASON_KIRO_CLI_LAUNCHER, crew_auth=crew_auth
-    )
-    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", route)
-    meta = _terminal_error_meta(AcpAuthRequired("Not signed in.", backend="kas"))
-    assert meta["kind"] == "kiro_cli_sign_in"
-    assert ("crew_sign_in" in meta) is crew_sign_in
+    assert meta["kind"] == "auth_required"
+    assert "crew_sign_in" not in meta

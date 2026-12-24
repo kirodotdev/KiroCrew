@@ -15,8 +15,8 @@ Slack code channel take, never through ``apply_approval_mode``: that is a person
 press, and its Reads ends a declared YOLO grant, which opening a chat must not do.
 So the seed clamps to the ``approval_modes`` policy, leaves YOLO alone, and writes
 the ``mode_change:<mode>`` SEL record under :data:`SEED_CALLER`. A Trust start marks
-``_trust_owner_set``: the owner chose it for their own chats, so it answers override
-cards as the owner's own Trust press does, and no other creation path gets it.
+``_trust_owner_set``: the owner chose it for their own chats, so it is on record as the
+owner's own, as their Trust press is, and no other creation path gets the mark.
 
 Only the machine owner's own create gets it. A Shared Crew teammate, an app, a cron,
 an agent's internal call, a crewmate's chat (its Profile seeds it at the first turn,
@@ -43,7 +43,7 @@ SEED_CALLER = "chat_default_mode"
 
 
 def configured_mode(cfg: Any) -> str:
-    """The stored start mode; a missing, unknown or mistyped value reads as ``normal``."""
+    """The stored start mode; All chats off, or a missing, unknown or mistyped value, is ``normal``."""
     from kiro_crew.config.sections import DEFAULT_APPROVAL_MODES
 
     dashboard = getattr(cfg, "dashboard", None)

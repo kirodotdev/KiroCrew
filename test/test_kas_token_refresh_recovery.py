@@ -281,24 +281,16 @@ class TestAFailClosedStart:
         assert acp_error_is_transient(raised.value) is False
 
     @pytest.mark.asyncio
-    async def test_a_refused_sign_in_names_this_runtimes_route(
-        self, runtime, data_home, monkeypatch
-    ):
-        """The prompt names the route THIS runtime was spawned on, even when another
-        chat's spawn has since moved the process-wide one."""
+    async def test_a_refused_sign_in_names_crews_own_engine(self, runtime, data_home):
+        """The prompt names Kiro Crew's own engine, the only route a KAS runtime runs."""
         from kiro_crew.acp import kas_route
         from kiro_crew.acp.harness.kas import KasHarness
         from kiro_crew.agent_sdk import host_auth
 
-        own = kas_route.KasRoute(bundle=True, reason=kas_route.REASON_NO_KIRO_CLI)
+        own = kas_route.OWN_ENGINE
         harness = KasHarness()
         harness.spawn_route = own
         runtime._harness_resolved = harness
-        monkeypatch.setattr(
-            kas_route,
-            "_LAST_SPAWN_ROUTE",
-            kas_route.KasRoute(bundle=False, reason=kas_route.REASON_KIRO_CLI_LAUNCHER),
-        )
         TokenStore(data_home).save(_token())
         with _refresh(RefreshRejected("social refresh failed: HTTP 401")):
             with pytest.raises(AcpAuthRequired) as raised:

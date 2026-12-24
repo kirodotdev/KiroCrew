@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import { useLocation } from 'react-router-dom'
 import type { ComputerUseConfigData } from '../../api/client'
@@ -22,6 +22,8 @@ vi.mock('../../api/client', () => ({
 import { api } from '../../api/client'
 import { ComputerUsePanel, commitNumericDraft, permissionPollInterval } from './ComputerUsePanel'
 import { setupDoc } from '../../test/computerUseSetupFixtures'
+import { i18nT } from '../../i18n/t'
+import { cachePreviewFlag, PREVIEW_ASK_KIRO_CREW } from '../../utils/previewFlags'
 
 const ENABLE_LABEL = /enable computer use/i
 
@@ -773,8 +775,9 @@ describe('ComputerUsePanel layout (one card, like Settings > Browser)', () => {
 describe('ComputerUsePanel: the desktop agent card', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.setItem(PREVIEW_ASK_KIRO_CREW, '1')
     ;(api.getDesktopAgentState as ReturnType<typeof vi.fn>).mockResolvedValue({
-      available: true, reason: '', screenshots: false, speak_replies: false, slot: '', session_key: '',
+      available: true, reason: '', screenshots: false, speak_replies: false, preview: true, slot: '', session_key: '',
       run: { state: 'idle', reason: '', target_app: '' },
     })
     window.desktopAgentAPI = {
@@ -790,7 +793,22 @@ describe('ComputerUsePanel: the desktop agent card', () => {
       claimMic: vi.fn(),
     }
   })
-  afterEach(() => { delete window.desktopAgentAPI })
+  afterEach(() => {
+    delete window.desktopAgentAPI
+    localStorage.removeItem(PREVIEW_ASK_KIRO_CREW)
+  })
+
+  it('draws no Ask Kiro Crew section while its feature preview is off, and the rest of the page stays', async () => {
+    localStorage.removeItem(PREVIEW_ASK_KIRO_CREW)
+    await renderPanel()
+    expect(await screen.findByTestId('cu-main-card')).toBeInTheDocument()
+    await waitFor(() => expect(window.desktopAgentAPI!.getConfig).toHaveBeenCalled())
+    expect(screen.queryByRole('heading', { name: i18nT('desktopAgent.ask') })).toBeNull()
+    expect(screen.queryByTestId('desktop-agent-turn-on-computer-use')).toBeNull()
+    expect(api.getDesktopAgentState).not.toHaveBeenCalled()
+    act(() => { cachePreviewFlag(PREVIEW_ASK_KIRO_CREW, true) })
+    expect(await screen.findByRole('heading', { name: i18nT('desktopAgent.ask') }, LAZY_DIALOG)).toBeInTheDocument()
+  })
 
   it('Turn on Computer Use makes the enable switch\'s own save', async () => {
     await renderPanel()

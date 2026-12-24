@@ -197,6 +197,16 @@ function Story({ d, billing, totals, onClose, onShare, sheetOpen, shareEnabled, 
   )
 }
 
+class SitesUnavailable extends Error {}
+
+/** The site-list line, or null. Hidden while a read is in flight: its result decides. Held, Share is off, so no step is named. */
+function siteListNoticeKey({ sitesFailed, reading, held, menuOpen }: { sitesFailed: boolean; reading: boolean; held: boolean; menuOpen: boolean }): string | null {
+  if (!sitesFailed || reading) return null
+  if (held) return 'pages.wrapped.share_sites_unavailable_held'
+  // On "All 5 cards" a failed read opens no menu (see menuOpen), so there is none to close.
+  return menuOpen ? 'pages.wrapped.share_sites_unavailable' : 'pages.wrapped.share_sites_unavailable_all'
+}
+
 function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: WrappedData; billing: Billing; totals: ReadState; init: SheetState; onClose: () => void; onHandoff: () => void }) {
   const { t } = useTranslation()
   const [mode, setMode] = useState<Mode>(init.mode)
@@ -206,6 +216,12 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   const [menu, setMenu] = useState(false)
   const [toast, setToast] = useState('')
   const [error, setError] = useState('')
+  // A failed site read is kept apart from `error`: its line depends on whether the menu is open.
+  const [sitesFailed, setSitesFailed] = useState(false)
+  // Closed by the person; every new read reopens the question, so the next failure shows the line again.
+  const [sitesDismissed, setSitesDismissed] = useState(false)
+  // A Share or site tap's own read is in flight.
+  const [tapReading, setTapReading] = useState(false)
   const [policy, setPolicy] = useState<Awaited<ReturnType<typeof readShareSites>> | null>(null)
   const livePolicy = useSharePolicy()
   const liveSites = livePolicy.sites?.join(',')
@@ -215,16 +231,28 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   useEffect(() => {
     let live = true
     setPolicy(null)
-    void readShareSites().then(read => { if (live) setPolicy(read) })
+    void readShareSites().then(read => {
+      if (!live) return
+      setPolicy(read)
+      // A failed read shows the line too; one that worked clears it, even when it allows no site.
+      setSitesFailed(read.failed)
+      setSitesDismissed(false)
+    })
     return () => { live = false }
   }, [mode, pick, liveSites])
   const currentPolicy = async () => {
-    const read = await readShareSites()
+    setTapReading(true)
+    let read: Awaited<ReturnType<typeof readShareSites>>
+    try { read = await readShareSites() } finally { setTapReading(false) }
     setPolicy(read)
+    setSitesDismissed(false)
     if (read.failed) {
+      setSitesFailed(true)
       setMenu(true)
-      throw new Error(i18nT('pages.chat.share.sites_unavailable'))
+      throw new SitesUnavailable()
     }
+    // A tap's good read also clears a line the effect's failed reread left.
+    setSitesFailed(false)
     return read.sites
   }
   const exportOne = useRef<HTMLDivElement>(null)
@@ -246,6 +274,7 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   // An export that carries the hours card waits for the credits answer, so a
   // pending or failed config read never ships a card that silently drops them.
   const held = credits === null && (mode === 'all' || (!isSum && init.card === 1))
+  const siteNotice = siteListNoticeKey({ sitesFailed: sitesFailed && !sitesDismissed, reading: policy === null || tapReading, held, menuOpen })
   const oneName = isSum ? `kiro-crew-wrapped-${d.year}.png` : `kiro-crew-wrapped-${d.year}-${init.card + 1}.png`
   const allName = (i: number) => `kiro-crew-wrapped-${d.year}-${i + 1}.png`
   const oneBlob = () => nodeToBlob(exportOne.current!.firstElementChild as HTMLElement)
@@ -257,8 +286,9 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   const run = async (f: () => Promise<string>) => {
     setBusy(true)
     setError('')
+    // Only a site-list read clears the site-list line: Download or Copy leaves it standing.
     setToast('')
-    try { setToast(await f()) } catch (e) { setError(i18nT('pages.wrapped.toast_failed', { reason: e instanceof Error ? e.message : String(e) })) } finally { setBusy(false) }
+    try { setToast(await f()) } catch (e) { if (e instanceof SitesUnavailable) setSitesFailed(true); else setError(i18nT('pages.wrapped.toast_failed', { reason: e instanceof Error ? e.message : String(e) })) } finally { setBusy(false) }
   }
   const rowName = `kiro-crew-wrapped-${d.year}-row.png`
   const zipName = `kiro-crew-wrapped-${d.year}.zip`
@@ -464,6 +494,7 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
           </>
         )}
         <ErrorNotice message={error} askAgent onHandoff={onHandoff} />
+        <ErrorNotice message={siteNotice && i18nT(siteNotice)} onDismiss={() => setSitesDismissed(true)} askAgent onHandoff={onHandoff} />
         {held && <ReadError error={billing.error} onRetry={billing.retry} onHandoff={onHandoff} />}
         <ReadError error={totals.error} onRetry={totals.retry} onHandoff={onHandoff} />
       </div>

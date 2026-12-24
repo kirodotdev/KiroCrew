@@ -19,6 +19,7 @@ in ``VOCABULARY_PATHS``, which is what lets its ``ACP_BACKEND*`` names be define
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
@@ -591,14 +592,15 @@ ACP_BACKEND_PERMISSION_CONFIG: dict = {
 #: Seatbelt) inside Crew's, which Crew's seccomp filter and macOS both refuse, so
 #: no command runs inside Codex's own sandbox; one runs only when Codex asks to
 #: leave that sandbox and Crew's gate approves the ask, still inside Crew's wrap.
-#: ``external-sandbox`` (offered only when the harness sets
+#: ``external-sandbox`` (codex-acp 2.17.0 and later, offered only when the harness sets
 #: ``CODEX_ACP_EXTERNAL_SANDBOX=true``) runs commands inside Crew's wrap with
-#: Codex's ``untrusted`` approvals, so unsafe commands and edits still ask, while a
-#: command Codex counts as safe (a plain read) runs without reaching Crew's gate.
+#: Codex's ``untrusted`` approvals, so commands and patches ask first, plain reads
+#: included, unless a rule saved in Codex allows them. The harness offers it only with Codex's terminal sessions off, because
+#: text typed into one would not ask.
 #: ``resolve_spawn_masks`` refuses every unwrapped tier, so the host sandbox this
 #: mode relies on is always there. Crew writes it only while the operator turned
-#: ``agent.codex_external_sandbox`` on (:func:`codex_external_sandbox_enabled`); the
-#: spawn env always lets the adapter offer it, and an offer alone changes nothing.
+#: ``agent.codex_external_sandbox`` on (:func:`codex_external_sandbox_enabled`); an
+#: offer alone changes nothing.
 ACP_BACKEND_PREFERRED_PERMISSION_CONFIG: dict = {
     ACP_BACKEND_CODEX: ("mode", "external-sandbox"),
 }
@@ -914,17 +916,19 @@ def permission_value_for(backend: str, config_options: object) -> str:
 def codex_external_sandbox_enabled() -> bool:
     """Whether ``agent.codex_external_sandbox`` is a JSON ``true``.
 
-    Off by default and when absent. Read from the gateway's last applied config when
-    there is one, else from disk. Off when the config cannot be read: ``read-only``
-    is the value every codex session wrote before this setting existed.
+    Read from the gateway's last applied config when there is one, else from disk. Off
+    when any part that can hold the setting was not read, since that part may say false:
+    the load itself fills such a part with the defaults.
     """
     try:
-        # Call-time: the config loader pulls in the config plane this leaf stays off.
+        # Call-time: these pull in the config plane and ``cryptography``, which this leaf
+        # stays off.
+        from kiro_crew.auth.bridge import _read_whole
         from kiro_crew.config import live
         from kiro_crew.config.loader import KiroCrewConfig
 
         cfg = live.snapshot() or KiroCrewConfig.load()
-        return cfg.agent.codex_external_sandbox is True
+        return cfg.agent.codex_external_sandbox is True and _read_whole(cfg)
     except Exception:  # noqa: BLE001 - an unreadable config keeps read-only
         return False
 
@@ -962,8 +966,11 @@ class KnownLimitation:
     #: The condition: the session is affected while Kiro Crew does NOT write this
     #: ``(option_id, value)`` (:func:`permission_value_for`).
     missing_config_value: tuple[str, str]
-    #: What the user reads, in English like every other new-chat notice.
+    #: What goes wrong and what to avoid, in English like every other new-chat notice.
+    #: :func:`_way_out` adds the step.
     message: str
+    #: The setting that has to be on: its key, and its label in Settings.
+    setting: tuple[str, str]
     #: The package the fix ships in.
     needs_adapter: str
     #: The first ``needs_adapter`` release with the fix; ``""`` while none exists.
@@ -978,40 +985,54 @@ class KnownLimitation:
 #: no command runs inside Codex's own sandbox; one runs only when Codex asks to
 #: leave that sandbox and Crew's gate approves the ask, still inside Crew's wrap.
 #: The condition is that same write, so the notice cannot disagree with what the
-#: session writes. No codex-acp release offers the mode yet
-#: (agentclientprotocol/codex-acp#732 is unmerged), so ``fixed_in`` is empty.
+#: session writes.
 KNOWN_LIMITATIONS: tuple[KnownLimitation, ...] = (
     KnownLimitation(
         id="codex_shell_in_crew_sandbox",
         harness=ACP_BACKEND_CODEX,
         missing_config_value=ACP_BACKEND_PREFERRED_PERMISSION_CONFIG[ACP_BACKEND_CODEX],
         message=(
-            "Shell commands, git included, cannot run inside Codex's own sandbox in "
-            "this codex chat: Kiro Crew keeps Codex in its read-only mode, whose own "
-            "sandbox cannot start inside Kiro Crew's sandbox. Codex may then ask to "
-            "run a command outside its own sandbox. Kiro Crew answers that request "
-            "as it answers any other command: it asks you unless this chat already "
-            "lets the command run, and the command still runs inside Kiro Crew's "
-            "sandbox. A command that runs can read every file Codex reads, "
-            "including ~/.codex/auth.json, so avoid Trust mode in codex chats. "
-            "codex-acp's external-sandbox mode avoids the failed first try; no "
-            "release adds it yet (agentclientprotocol/codex-acp#732), and Kiro Crew "
-            "uses it only when agent.codex_external_sandbox is on."
+            "Shell commands fail in this Codex chat until Codex asks to run them outside "
+            "its own sandbox. Avoid Trust mode in Codex chats: a command that runs can read "
+            "every file Codex reads, including ~/.codex/auth.json."
         ),
+        setting=("agent.codex_external_sandbox", "Codex: use codex-acp's external-sandbox mode"),
         # ``ACP_BACKEND_NODE_ADAPTER_PACKAGES[codex]``, spelled out: this leaf may not
         # import ``backends_launch``; a test holds the two equal.
         needs_adapter="@agentclientprotocol/codex-acp",
-        fixed_in="",
+        fixed_in="2.17.0",
     ),
 )
 
 
-def known_limitation_issue(backend: str, config_options: object) -> str:
+def _way_out(entry: KnownLimitation, adapter_version: str) -> str:
+    """The step that ends *entry*, naming only what this session lacks. ``""`` on Windows,
+    where the harness never asks for the mode."""
+    if sys.platform == "win32":
+        return ""
+    steps = []
+    found, fixed = (re.match(r"(\d+)\.(\d+)\.(\d+)", v) for v in (adapter_version, entry.fixed_in))
+    if found and fixed and tuple(map(int, found.groups())) < tuple(map(int, fixed.groups())):
+        steps.append(
+            f"update the codex-acp that kirocrew doctor shows to {entry.fixed_in} or later"
+        )
+    turned_on = codex_external_sandbox_enabled()
+    if not turned_on:
+        key, label = entry.setting
+        steps.append(f'turn on "{label}" with: kirocrew config set {key} true')
+    if not steps:
+        return ' See "Codex replies in chat, but shell commands fail" in the troubleshooting guide.'
+    # No full stop after the command, which a person may copy too.
+    return f" For new chats, {', then '.join(steps)}{'.' if turned_on else ''}"
+
+
+def known_limitation_issue(backend: str, config_options: object, adapter_version: str = "") -> str:
     """The notice for each :data:`KNOWN_LIMITATIONS` entry this session has, else ``""``.
 
     *config_options* is the session's ``session/new`` ``configOptions``. Silent
     while there are none (both drivers start from ``[]``), as the other new-chat
     notices are before the handshake: no options is no evidence of a missing offer.
+    *adapter_version* is the release the session's adapter reported, ``""`` when unread.
     """
     if not isinstance(config_options, list) or not config_options:
         return ""
@@ -1019,7 +1040,11 @@ def known_limitation_issue(backend: str, config_options: object) -> str:
     if not entries:
         return ""
     written = (permission_config_for(backend)[0], permission_value_for(backend, config_options))
-    return " ".join(entry.message for entry in entries if entry.missing_config_value != written)
+    return " ".join(
+        entry.message + _way_out(entry, adapter_version)
+        for entry in entries
+        if entry.missing_config_value != written
+    )
 
 
 def permission_setting_for(backend: str) -> tuple:

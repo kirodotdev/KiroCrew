@@ -82,16 +82,22 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
             _loop.call_soon_threadsafe(_resync)
 
         chat_yolo.set_change_callback(_yolo_changed)
+        # A chat's own Trust keeps the "auto" it wrote while its YOLO is masked.
+        from kiro_crew.dashboard.approval_posture import session_trust_writes_auto
+
+        chat_yolo.set_trust_reader(lambda session: session_trust_writes_auto(state, session))
         _yolo_watch = asyncio.create_task(chat_yolo.watch(), name="chat-yolo-watch")
         state._background_tasks.add(_yolo_watch)
         _yolo_watch.add_done_callback(state._background_tasks.discard)
         # Session restores spawn a kiro-cli process per restored tab — the last
         # large group of the startup battery, so it too gets a cautious-boot window.
         await cautious_boot.pause_before("session restore")
+        from kiro_crew.history_first_lines import hold_first_lines
         from kiro_crew.shared_crew.host_hooks import mark_sessions_restored
 
         try:
-            with state.suspend_slots_push():
+            # Both restores and the listing between them need every first line.
+            with hold_first_lines(state.conversation_log), state.suspend_slots_push():
                 await chat.restore_open_slots_async(state)
                 restored = await chat.restore_recent_sessions_async(
                     state,

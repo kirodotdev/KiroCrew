@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import QuestionCard from './QuestionCard'
+import CompactQuestionCard from './CompactQuestionCard'
 import ErrorNotice from './ErrorNotice'
 import StatusNotice from './StatusNotice'
 import { i18nT } from '../i18n/t'
@@ -8,9 +9,9 @@ import { appendSlotMessage, clearQuestionCard, isAnsweredQuestionEnding, markQue
 import { api, ApiError } from '../api/client'
 import { RaisedBy } from './chat-input/TypingLockBanner'
 import { useRaisedBy } from '../pages/chat/shared-crew/useRaisedBy'
-import { answerFailureKey, answerRejectedMessage, answerRejectionReason, answersAsText } from '../utils/questionAnswers'
+import { answerFailureKey, answerRejectedMessage, answerRejectionReason, answersAsText, type DraftAnswers } from '../utils/questionAnswers'
 
-interface PendingQuestionCardProps {
+interface PendingQuestionCardBase {
   /** Slot this card belongs to. Cards are keyed per slot, so the single-chat
    *  view passes the active slot and each grid pane passes its own. */
   slotKey: string | null
@@ -40,6 +41,42 @@ interface PendingQuestionCardProps {
   canAnswer?: () => boolean
 }
 
+/** The desktop agent panel's compact card (`CompactQuestionCard`) in place of
+ *  the chat's; the notices go under it, at the panel's words column. */
+interface CompactCardProps {
+  compact: true
+  /** The first control in its head row: the run's Stop. */
+  lead?: ReactNode
+  /** The host's hold on the answer's request (`useQuestionRequest`). */
+  request?: QuestionRequest
+}
+
+/** Every chat's card: no head row and no press arm. */
+interface ChatCardProps {
+  compact?: false
+  lead?: never
+  request?: never
+}
+
+type PendingQuestionCardProps = PendingQuestionCardBase & (CompactCardProps | ChatCardProps)
+
+type QuestionRequest = ReturnType<typeof useQuestionRequest>
+
+/** A pending question's identity: its ask, else the server's name for a card
+ *  nothing waits on, else its slot. */
+export const questionKeyOf = (card: { ask_id?: string; serverCardId?: string; slot: string }): string => card.ask_id ?? card.serverCardId ?? card.slot
+
+/** One answer or dismissal on its way, and why the last one did not land, each
+ *  by the identity of the question it is of (`lockKey` below). A host that takes
+ *  the card off the screen while the question still waits (the desktop agent's
+ *  panel, for an approval) holds it and passes it as `request`, so the card
+ *  comes back with its request still out, or with its error. */
+export function useQuestionRequest() {
+  const [busyFor, setBusyFor] = useState<string | null>(null)
+  const [failure, setFailure] = useState<{ id: string; message: string } | null>(null)
+  return { busyFor, setBusyFor, failure, setFailure }
+}
+
 /**
  * The pending `ask_question` card for one slot, with the answer round-trip.
  *
@@ -49,7 +86,8 @@ interface PendingQuestionCardProps {
  * silently start a second turn and strand the blocked tool call. One
  * implementation means a pane cannot drift from the main view.
  */
-export default function PendingQuestionCard({ slotKey, onFallbackSend, onDirectSend, locked = false, canAnswer }: PendingQuestionCardProps) {
+export default function PendingQuestionCard(props: PendingQuestionCardProps) {
+  const { slotKey, onFallbackSend, onDirectSend, locked = false, canAnswer } = props
   const dispatch = useAppDispatch()
   const chatStore = useAppStore()
   // Optional-chained: existing tests build partial preloaded chat state without
@@ -88,7 +126,8 @@ export default function PendingQuestionCard({ slotKey, onFallbackSend, onDirectS
      permanently disabled -- an unanswerable card, and a blocked agent. Comparing
      against the current ask makes a new card self-clearing, and also stops a
      stale in-flight response from locking it. */
-  const [busyFor, setBusyFor] = useState<string | null>(null)
+  const own = useQuestionRequest()
+  const { busyFor, setBusyFor, failure, setFailure } = props.request ?? own
   // Why the last answer / dismiss did NOT land, for the retryable branches
   // below. They used to keep the card with no message at all, so a user whose
   // answer had silently failed saw the same card and did not know to retry.
@@ -99,7 +138,6 @@ export default function PendingQuestionCard({ slotKey, onFallbackSend, onDirectS
   // busy guard uses), and rendered only while that identity is still the card
   // on screen: a request for card A that rejects after card B has replaced it
   // in the slot must not paint A's failure under B.
-  const [failure, setFailure] = useState<{ id: string; message: string } | null>(null)
   if (!pending) return durableNotice
 
   const cardSlot = pending.slot
@@ -108,7 +146,7 @@ export default function PendingQuestionCard({ slotKey, onFallbackSend, onDirectS
      round-trip too, so it needs the same one-at-a-time guard the blocking
      resolve has — keyed by the ask's identity rather than a bare boolean, for
      the reason above. */
-  const lockKey = askId ?? pending.serverCardId ?? cardSlot
+  const lockKey = questionKeyOf(pending)
   const busy = busyFor === lockKey
   /** Whether a press may answer or dismiss the card now (`locked`, `canAnswer`). */
   const open = () => !locked && (canAnswer?.() ?? true)
@@ -239,6 +277,52 @@ export default function PendingQuestionCard({ slotKey, onFallbackSend, onDirectS
       })
   }
 
+  const cardProps = {
+    questions: pending.questions,
+    askId,
+    draftAnswers: pending.draftAnswers,
+    busy: busy || locked,
+    onDraftChange: (answers: DraftAnswers) => dispatch(setQuestionDraft({ slot: cardSlot, answers })),
+    // Always offered. A blocked card resolves the wait with no answer; a
+    // legacy card blocks nothing, so dismiss only has its needs_input status
+    // to retire. Without it, a card that can only be answered stays parked on
+    // top of the composer until the session is reset.
+    onDismiss: () => { if (askId) resolve(undefined); else dismissStateless() },
+    onSubmit: (answers: Record<string, string>) => {
+      if (!open()) return
+      if (!askId) {
+        // Legacy card: nothing is blocked, so the answer is just a message,
+        // and it is sent right away. Falls back to onFallbackSend only when no
+        // direct sender was supplied (older callers and tests).
+        const text = asText(answers)
+        if (text.trim()) (onDirectSend ?? onFallbackSend)(text)
+        clearThisCard()
+        return
+      }
+      resolve(answers)
+    },
+  }
+  const failed = failure && failure.id === lockKey ? failure.message : null
+
+  if (props.compact) {
+    return (
+      <>
+        {/* Remount per card, a card with no ask by the server's name for it: one that
+            takes another's place with the same questions waits to be read too. The
+            stored answers come back with it. */}
+        <CompactQuestionCard key={lockKey} {...cardProps} closed={locked} lead={props.lead} />
+        <div className="flex flex-col gap-1 pr-3 pb-2 pl-18 empty:hidden">
+          {raisedBy && <div className="flex"><RaisedBy name={raisedBy} /></div>}
+          {/* No hand-off: the card above holds the answers the failed request did not deliver.
+              The panel's inline notice, at most two lines tall, so a long
+              error never takes the card's room; the whole text is its tooltip. */}
+          <ErrorNotice variant="inline" message={failed} messageClassName="line-clamp-2" messageTooltip={failed ?? undefined} onDismiss={() => setFailure(null)} testId="pending-question-error" />
+          {durableNotice}
+        </div>
+      </>
+    )
+  }
+
   return (
     <>
     {raisedBy && <div className="mb-1 flex"><RaisedBy name={raisedBy} /></div>}
@@ -247,36 +331,14 @@ export default function PendingQuestionCard({ slotKey, onFallbackSend, onDirectS
       // text in its own state, so without a fresh key the next question in this
       // pane would inherit the previous one's picks.
       key={askId ?? cardSlot}
-      questions={pending.questions}
-      askId={askId}
-      draftAnswers={pending.draftAnswers}
-      busy={busy || locked}
-      onDraftChange={(answers) => dispatch(setQuestionDraft({ slot: cardSlot, answers }))}
-      // Always offered. A blocked card resolves the wait with no answer; a
-      // legacy card blocks nothing, so dismiss only has its needs_input status
-      // to retire — withholding the control left a card that could ONLY be
-      // answered, parked on top of the composer until the session was reset.
-      onDismiss={() => { if (askId) resolve(undefined); else dismissStateless() }}
-      onSubmit={(answers) => {
-        if (!open()) return
-        if (!askId) {
-          // Legacy card: nothing is blocked, so the answer is just a message —
-          // and it is sent RIGHT NOW. Falls back to onFallbackSend only when no
-          // direct sender was supplied (older callers / tests).
-          const text = asText(answers)
-          if (text.trim()) (onDirectSend ?? onFallbackSend)(text)
-          clearThisCard()
-          return
-        }
-        resolve(answers)
-      }}
+      {...cardProps}
     />
     {/* No hand-off: the card above holds the selected answers and the custom
         answer text, which the failed request did not deliver — the navigation
         would discard them. Retry is the card's own Submit / Dismiss. */}
     <ErrorNotice
       className="mt-2"
-      message={failure && failure.id === lockKey ? failure.message : null}
+      message={failed}
       onDismiss={() => setFailure(null)}
       testId="pending-question-error"
     />

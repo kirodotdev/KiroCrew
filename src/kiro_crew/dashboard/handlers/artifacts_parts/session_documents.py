@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Iterator, Mapping
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from aiohttp import web
@@ -149,7 +149,9 @@ def _collect_session_docs(
     for e in sorted(best.values(), key=lambda d: d["_mtime"], reverse=True):
         mt = e.pop("_mtime")
         raw_path = e["path"]
-        e["updated_at"] = datetime.fromtimestamp(mt).isoformat() if mt else ""
+        # UTC with its offset, as every artifact time is: the page parses the
+        # string in the browser's zone, which need not be the gateway's.
+        e["updated_at"] = datetime.fromtimestamp(mt, tz=timezone.utc).isoformat() if mt else ""
         # saved/slug are keyed by the real source_path.
         e["saved"] = raw_path in saved_map
         e["slug"] = saved_map.get(raw_path, "")

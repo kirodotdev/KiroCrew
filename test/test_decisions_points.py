@@ -263,9 +263,20 @@ def test_the_menu_is_capped_and_ordered_deterministically():
 
 
 def test_the_state_bounds_the_prose_it_sends():
-    state = sel.build_state("x" * 5000, [{"key": "build", "description": "d" * 500}])
+    state = sel.build_state("x " * 2500, [{"key": "build", "description": "d " * 250}])
     assert len(state["message"]) == sel.MAX_MESSAGE_CHARS
-    assert state["candidates"] == [{"key": "build", "description": "d" * sel.MAX_DESCRIPTION_CHARS}]
+    cut = ("d " * 250)[: sel.MAX_DESCRIPTION_CHARS - 1] + "\u2026"
+    assert state["candidates"] == [{"key": "build", "description": cut}]
+
+
+def test_the_menu_hands_each_description_whole_to_the_screen_that_cuts_it():
+    """The screen cuts where no key is halved, so the key the cap would halve is not sent."""
+    description = "w " * 95 + "sk-" + "a" * 32
+    rows = sel.candidates_from_loader(
+        _loader(("k", {"triggers": "zebra", "description": description})), "zebra", None
+    )
+    assert rows == [{"key": "k", "description": description}]
+    assert sel.screen_candidates(rows) == [{"key": "k", "description": "w " * 95 + "\u2026"}]
 
 
 def test_the_menu_against_the_real_skills_loader(tmp_path):
@@ -366,7 +377,7 @@ def test_message_chars_counts_what_was_sent_and_not_what_was_typed(typed, expect
     value into the node id, and a multi-kB id is exported as an environment
     variable on Windows.
     """
-    text = "x" * typed
+    text = ("x " * typed)[:typed]
     assert sel.message_chars(text) == expected
     assert len(sel.message_excerpt(text)) == expected
 
@@ -383,7 +394,7 @@ def test_the_excerpt_the_request_carries_is_the_one_message_chars_measures():
     second cap written beside this one could drift, and the reader of the strip
     would be told more characters left than actually did.
     """
-    text = "y" * (sel.MAX_MESSAGE_CHARS + 500)
+    text = "y " * (sel.MAX_MESSAGE_CHARS // 2 + 250)
     state = sel.build_state_rows(text, [{"key": "k", "description": "d"}], [])
     assert len(state["message"]) == sel.message_chars(text) == sel.MAX_MESSAGE_CHARS
 
@@ -471,6 +482,26 @@ def test_a_pick_over_an_empty_baseline_needs_the_floor(bg_loop, enabled, monkeyp
         loader, "take over all three PRs", None, session_key="s", loop=bg_loop
     )
     assert picked == expected
+
+
+#: A description whose 200-character cut lands ten characters into a vendor key.
+_KEY_AT_THE_CUT = "w " * 95 + "sk-" + "a" * 32
+
+
+def test_a_baseline_skill_whose_description_the_cut_would_halve_stays_on_the_menu(
+    bg_loop, enabled, monkeypatch
+):
+    """The description is cut before the key, so the skill is offered and can be picked."""
+    spy = AsyncMock(return_value=_answers("review"))
+    monkeypatch.setattr(core, "decide", spy)
+    loader = _loader(
+        ("review", {"triggers": "code review", "description": _KEY_AT_THE_CUT}),
+        ("build", {"triggers": "compile", "description": "d"}),
+    )
+    picked = sel.selected_skills(loader, "review this code", None, session_key="s", loop=bg_loop)
+    assert picked == ["review"]
+    _point, state, questions = spy.await_args.args
+    assert "sk-" not in str(state) and questions[0].options[0] == "review"
 
 
 def test_a_low_pick_over_a_matched_baseline_is_still_used(bg_loop, enabled, monkeypatch):
@@ -747,13 +778,26 @@ def test_prior_turns_are_sent_newest_first():
 def test_the_budget_stops_the_walk_and_clips_the_last_turn_admitted():
     trace = {}
     rows = sel.build_history(
-        _turns(("user", "a" * 50), ("assistant", "b" * 50), ("user", "c" * 50)),
+        _turns(("user", "a " * 25), ("assistant", "b " * 25), ("user", "c " * 25)),
         "now",
         history_budget_chars=60,
         trace=trace,
     )
-    assert [row["text"] for row in rows] == ["c" * 50, "b" * 10]
+    assert [row["text"] for row in rows] == ["c " * 25, "b b b b b\u2026"]
     assert trace == {"history_chars": 60, "truncated": 1}, "one clip, and the budget spent exactly"
+
+
+def test_a_cut_that_ends_short_of_the_budget_still_stops_the_walk():
+    """The cut ends before a key, so budget is left, and no older turn is cut as well."""
+    trace = {}
+    rows = sel.build_history(
+        _turns(("user", "older " * 10), ("assistant", "b " * 5 + "x" * 80)),
+        "now",
+        history_budget_chars=60,
+        trace=trace,
+    )
+    assert [row["text"] for row in rows] == ["b " * 5 + "\u2026"]
+    assert trace == {"history_chars": 11, "truncated": 1}
 
 
 def test_an_install_with_no_consented_ceiling_sends_no_prior_turns(monkeypatch):

@@ -23,6 +23,7 @@ import {
   openPoint,
   SCOPE_SWITCH,
   toolArgsSwitch,
+  DERIVE_ON_CONFIG,
   stubGateway,
   stubHostedProvider,
 } from '../../test/decisionsCardTestUtils'
@@ -50,13 +51,15 @@ const MAIN_SWITCH_FREE = namedCeiling('MAIN_SWITCH_FREE', 5000)
 
 /** The point that carries each scope, for a test that needs to reach its switch. */
 const SCOPE_POINT: Record<string, string> = {
-  tool_args: 'Risky tool-call notes',
+  // A request scope rather than the point's own: drawn on the model-routing panel.
+  tool_args: "Model for the turn's difficulty",
   compaction: 'Which tool calls a compaction would keep (measured only)',
   memory_text: 'Which recalled memories reach the prompt',
   nudge_evidence: 'Quiet check-ins: wake or skip',
+  desktop_text: 'Voice: speech meant for Kiro Crew',
 }
 
-type ScopeName = 'tool_args' | 'compaction' | 'memory_text' | 'nudge_evidence'
+type ScopeName = 'tool_args' | 'compaction' | 'memory_text' | 'nudge_evidence' | 'desktop_text'
 
 /**
  * Open the panel that owns a scope and hand back its switch.
@@ -93,7 +96,7 @@ async function scopeSwitchOnPanel(scope: ScopeName) {
   openPoint(SCOPE_POINT[scope])
   await waitFor(
     () => {
-      expect(screen.getByText(/logged as/i)).toBeInTheDocument()
+      expect(screen.getByTitle(/logged as/i)).toBeInTheDocument()
     },
     POINT_PANEL_DRAWS,
   )
@@ -142,7 +145,7 @@ describe('the whole-transcript consent scope', () => {
     // The whole point of a third leaf: an owner who consented to sending, and even to
     // tool arguments, has not consented to a whole transcript. Asserted one panel at a
     // time, because each switch is the OK for its own point.
-    stubGateway(consentOf(true, { tool_args: true }))
+    stubGateway(consentOf(true, { tool_args: true }), DERIVE_ON_CONFIG)
     renderSection()
     expect((await openScope('tool_args')).getAttribute('aria-checked')).toBe('true')
     expect((await openScope('compaction')).getAttribute('aria-checked')).toBe('false')
@@ -191,7 +194,7 @@ describe('the whole-transcript consent scope', () => {
     await openScope('compaction')
     // The identifier a reader greps the decision log for, on the panel for the point
     // it belongs to.
-    expect(screen.getByTitle('compaction.keep')).toBeInTheDocument()
+    expect(screen.getByTitle('logged as compaction.keep')).toBeInTheDocument()
     cleanup()
     // And a gateway that does not ship the point names it nowhere: the card holds a
     // label per id and no list of its own, so the row and the identifier both go.
@@ -202,9 +205,9 @@ describe('the whole-transcript consent scope', () => {
     )
     renderSection()
     await waitFor(() => {
-      expect(screen.getByTitle('skills.select')).toBeInTheDocument()
+      expect(screen.getByTitle('logged as skills.select')).toBeInTheDocument()
     })
-    expect(screen.queryByTitle('compaction.keep')).toBeNull()
+    expect(screen.queryByTitle('logged as compaction.keep')).toBeNull()
     expect(
       screen.queryByRole('tab', { name: /Which tool calls a compaction would keep/i }),
     ).toBeNull()
@@ -267,7 +270,7 @@ describe('the whole-transcript scope reports its own in-flight and failed states
   it('freezes the main switch while the TOOL-ARGUMENT scope write is in flight too', async () => {
     // Same hazard, other scope: a condition that named only one of the two covered part
     // of its own subject.
-    stubGateway(consentOf(true))
+    stubGateway(consentOf(true), DERIVE_ON_CONFIG)
     const held = heldSave()
     vi.spyOn(api, 'saveDecisionsScope').mockReturnValue(held.promise)
     renderSection()
@@ -350,7 +353,7 @@ describe('the recalled-memory scope switch', () => {
   it('is not granted by the tool-argument scope', async () => {
     // Two independent decisions. A card that read one switch off the other would
     // show a consent the owner never gave.
-    stubGateway(consentOf(true, { tool_args: true }))
+    stubGateway(consentOf(true, { tool_args: true }), DERIVE_ON_CONFIG)
     renderSection()
     await openScope('tool_args')
     await waitFor(() => {
@@ -465,7 +468,7 @@ describe('a scope write and the main switch cannot interleave', () => {
     // about the WRITE, not about two switches being on screen together: this card draws
     // one point's panel at a time, so the second scope is reached by opening its own
     // panel while the first write is still outstanding, and its switch must refuse.
-    stubGateway(consentOf(true, { tool_args: true }))
+    stubGateway(consentOf(true, { tool_args: true }), DERIVE_ON_CONFIG)
     let release = () => {}
     vi.spyOn(api, 'saveDecisionsScope').mockImplementation(
       () => new Promise(resolve => { release = () => resolve(consentOf(true, { tool_args: true })) }),
@@ -498,7 +501,7 @@ describe('a refused scope write says so', () => {
   // in one place would leave a reader unable to tell which write was refused.
 
   it('surfaces a refused tool-argument write, naming that switch', async () => {
-    stubGateway({ enabled: true })
+    stubGateway({ enabled: true }, DERIVE_ON_CONFIG)
     vi.spyOn(api, 'saveDecisionsScope').mockRejectedValue(new Error('dashboard owner required'))
     renderSection()
     await openScope('tool_args')
@@ -506,7 +509,7 @@ describe('a refused scope write says so', () => {
     await waitFor(() => {
       expect(screen.getByTestId('decisions-save-error')).toBeInTheDocument()
     })
-    expect(screen.getByTestId('decisions-save-error').textContent).toContain('Also send tool-call arguments')
+    expect(screen.getByTestId('decisions-save-error').textContent).toContain('Also send sub-agent tasks')
   })
 
   it('surfaces a refused recalled-memory write, naming that switch', async () => {
@@ -538,7 +541,7 @@ describe('a refused scope write says so', () => {
     await openScope('memory_text')
     const text = document.body.textContent ?? ''
     expect(text).toContain('Which recalled memories reach the prompt')
-    expect(text).toContain('memory.recall')
+    expect(screen.getByTitle('logged as memory.recall')).toBeInTheDocument()
   })
 
   it('reports memory.recall as needing your OK while its scope is not granted', async () => {
@@ -559,7 +562,7 @@ describe('a refused scope write says so', () => {
     // count in the copy goes stale the moment a scope lands. The note now names no
     // number and no list, and points at the per-scope switches, which are the source
     // of truth; each scope's switch names its own category.
-    stubGateway({ enabled: true })
+    stubGateway({ enabled: true }, DERIVE_ON_CONFIG)
     renderSection()
     await waitFor(() => {
       expect(screen.getByText(/sent over the internet to the decision model/i)).toBeInTheDocument()
@@ -574,11 +577,14 @@ describe('a refused scope write says so', () => {
       .filter(row => row.needs_scope !== null)
       .map(row => row.needs_scope)
       .sort()
-    expect(scoped).toEqual(['browser', 'compaction', 'memory_text', 'nudge_evidence', 'tool_args'])
+    expect(scoped).toEqual(['browser', 'compaction', 'desktop_text', 'memory_text', 'nudge_evidence'])
     // The browser point's switch is pinned by its own describe at the end of this file.
     for (const scope of scoped.filter(s => s !== 'browser') as ScopeName[]) {
       expect(await openScope(scope)).toBeInTheDocument()
     }
+    // And the one REQUEST scope, which no row names as its need: a sub-agent start's
+    // routing question carries it, so the model-routing panel draws its switch.
+    expect(await openScope('tool_args')).toBeInTheDocument()
   })
 
   it('says WHICH switch could not be saved', async () => {
@@ -627,7 +633,7 @@ describe('a refused scope write says so', () => {
     })
     // One notice, and it names the scope that failed and not the one beside it.
     expect(screen.getByTestId('decisions-save-error').textContent).toContain('Also send snippets of recalled memories')
-    expect(screen.getByTestId('decisions-save-error').textContent).not.toContain('Also send tool-call arguments')
+    expect(screen.getByTestId('decisions-save-error').textContent).not.toContain('Also send sub-agent tasks')
   })
 })
 
@@ -673,6 +679,64 @@ describe("the wake judge's point on the card", () => {
     stubGateway(consentOf(false))
     renderSection()
     expect(await scopeSwitchOnPanel('nudge_evidence')).toBeNull()
+  })
+})
+
+describe("the desktop agent's addressee point on the card", () => {
+  /* The hands-free desktop agent asks `voice.addressed` whether an utterance was
+   * meant for it, and that point needs its own strict scope: what was heard near
+   * the desktop can be people talking to each other, so it is never covered by a
+   * yes given for any other category.
+   */
+
+  it('draws the desktop_text switch off on the voice.addressed panel', async () => {
+    stubGateway(consentOf(true))
+    renderSection()
+    const toggle = await openScope('desktop_text')
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('shows the switch already on when the scope is granted', async () => {
+    stubGateway(consentOf(true, { desktop_text: true }))
+    renderSection()
+    const toggle = await openScope('desktop_text')
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('saves the switch as the desktop_text scope', async () => {
+    stubGateway(consentOf(true))
+    const save = vi.spyOn(api, 'saveDecisionsScope').mockResolvedValue(consentOf(true, { desktop_text: true }))
+    renderSection()
+    const toggle = await openScope('desktop_text')
+    toggle.click()
+    await waitFor(() => {
+      expect(save).toHaveBeenCalledWith('desktop_text', true)
+    })
+  })
+
+  it('names the point in plain words rather than as a raw id', async () => {
+    stubGateway(consentOf(true))
+    renderSection()
+    await waitFor(() => {
+      expect(pointRow(SCOPE_POINT.desktop_text)).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('tab', { name: /^voice\.addressed$/ })).not.toBeInTheDocument()
+  })
+
+  it('says on the row what leaves the machine, and keeps the rest in its tip', async () => {
+    stubGateway(consentOf(true))
+    renderSection()
+    const toggle = await openScope('desktop_text')
+    const description = document.getElementById(toggle.getAttribute('aria-describedby') ?? '')
+    expect(description?.textContent).toBe("Sends what Kiro Crew hears, its last line and the front app's name. It may be other people talking.")
+    const tip = toggle.closest('[data-setting-label]')?.querySelector('[data-settings-hint] button')
+    expect(tip?.getAttribute('title')).toBe('Speech not meant for it is never kept. When off, only named speech or a quick answer to its question is taken.')
+  })
+
+  it('withholds the switch entirely while Decisions consent is off', async () => {
+    stubGateway(consentOf(false))
+    renderSection()
+    expect(await scopeSwitchOnPanel('desktop_text')).toBeNull()
   })
 })
 

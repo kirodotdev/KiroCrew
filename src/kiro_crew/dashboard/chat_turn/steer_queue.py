@@ -38,6 +38,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     SUBAGENT_HEALTH_PROMPT_KIND,
     TEXT_INJECTED_META_KEY,
 )
+from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, another_persons
 from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
 from kiro_crew.dashboard.slot_queue_repository import (
     RESTORED_QUEUE_KEY,
@@ -532,6 +533,12 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             # takes the mark the hand-off's queued entry carries: the text is the
             # sender's words, never a dashboard command to run on drain.
             _meta[COMMANDS_OFF_META_KEY] = True
+        if another_persons(_origin, _owner, _channel) or (
+            not _owner and getattr(slot, "_turn_foreign_steered", False) is True
+        ):
+            # Another person's words take no chat mode as their own turn either: a dashboard
+            # user's, or, in a turn such words reached, any text that is not the owner's.
+            _meta[OUTSIDE_TEXT_META_KEY] = True
         _maybe_delivered: set[str] = getattr(slot, "_steer_possibly_delivered", set())
         # An RPC still in flight counts too: its frame may already be in the
         # pipe, and its verdict lands after this entry may have drained.
@@ -843,12 +850,23 @@ def _drop_stale_admissions(
         _remove_queued_by_id(slot.messages, q["id"])
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": q["id"]})
         _change = _sc.describe_containment_change(changed, mirror_unverified=_mirror_unverified)
+        # Another session's message, or a channel conversation's, has a sender
+        # who is told on its own transcript or in its channel (below), so the
+        # notice here offers no resend step; a message typed in this chat keeps it.
+        _from_session = (
+            _sc.send_origin_slot(q.get("meta")) not in ("", slot.key)
+            or _sc.channel_recipient_of(q.get("meta")) is not None
+        )
         slot.append(
             "notice",
             f"⚠️ Queued message dropped: {_change} after it was queued, so the "
             "authorization that admitted it no longer holds.",
             "msg msg-info",
-            meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_QUEUED_MESSAGE_DROPPED, change=_change),
+            meta=gn.gateway_notice_meta(
+                gn.GATEWAY_NOTICE_QUEUED_MESSAGE_DROPPED,
+                change=_change,
+                **({"from_session": 1} if _from_session else {}),
+            ),
         )
         # A cross-session delivery has a SENDER waiting on it, and the notice
         # above is on the target's transcript, which that sender does not read.

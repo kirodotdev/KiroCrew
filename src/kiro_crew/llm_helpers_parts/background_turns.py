@@ -233,6 +233,7 @@ async def run_bg_oneliner(
     start_priority: StartPriority = StartPriority.BACKGROUND,
     memory_gate: bool = True,
     confirm_session: Callable[[Any], Awaitable[None]] | None = None,
+    prompt_gate: Callable[[], None] | None = None,
 ) -> str:
     """Stream a single prompt through an ephemeral background session and return
     the accumulated text.
@@ -241,6 +242,9 @@ async def run_bg_oneliner(
     set and before anything is sent; raising refuses the turn, and the session
     is destroyed as after any other failure. For a caller that must judge what
     this session itself consumed, which a check before acquisition cannot see.
+    ``prompt_gate`` is handed to the session's prompt, which calls it as close to
+    the write as the session allows (under the write lock on a Kiro handle); a
+    raise there ends the turn with nothing sent.
 
     ``start_priority`` orders the session's start; FOREGROUND only for a caller a
     person is waiting on (rule: ``kiro_crew.start_priority``). A BACKGROUND call
@@ -348,7 +352,10 @@ async def run_bg_oneliner(
         # quoted history, not an attachment. Inlining it would send image blocks
         # that a text-only background model rejects, so the turn goes out
         # text-only; the scrub only swaps a readable reference for the marker.
-        async for event in session.prompt(strip_image_refs(prompt), allow_image=False):
+        prompt_kwargs: dict[str, Any] = {"allow_image": False}
+        if prompt_gate is not None:
+            prompt_kwargs["prompt_gate"] = prompt_gate
+        async for event in session.prompt(strip_image_refs(prompt), **prompt_kwargs):
             text = refusal.fold(event, text)
             if event.kind == EVENT_TEXT_CHUNK:
                 if max_output_bytes is not None:
@@ -884,6 +891,9 @@ async def background_turn(
     """
     from kiro_crew.session import BACKGROUND_AGENT, BACKGROUND_KEY  # circular import
 
+    # Function-local: a module-level name here would join the facade's served surface.
+    from kiro_crew.tracing.turn_anomalies import nobody_waits
+
     key = session_key or BACKGROUND_KEY
     # Pinned before the first suspension point: the owning slot can be reset or
     # recycled while this turn runs, and its successor is a different ledger unit.
@@ -1044,7 +1054,9 @@ async def background_turn(
     # saw fail, or one a cancel or timeout cut, reports no interaction event.
     block_completed = False
     try:
-        with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND):
+        # The caller collects this turn's reply for its own work (a memory pass, its
+        # judges, a channel chat's title), so no person waits on what the turn shows.
+        with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND), nobody_waits():
             yield client
         block_completed = True
     finally:

@@ -1,0 +1,16 @@
++81
+`argv_floor_git._git_push_name_may_run` reads a literal `git_push` as a push everywhere but a
+search for it, so `grep -rn git_push src/` and `grep -rln "git push\|git_push" src/` are no
+longer refused as an unverifiable push. It replaces the `|git_push` arm of
+`_GIT_PUBLISH_GLUE_RE`, which matched the text anywhere. The name is a mention only in an
+argument of grep, egrep, fgrep or rg on a plain-ASCII line of only those and a few filters,
+with no `$`, backtick, `!`, `@`, brace, bracket, `,`, `<`, `""`, `#`, `'`, `^` or `%`, no
+backslash but a plain one in double quotes, no subshell, here-document, assignment prefix, `--`
+but a lone `--` word (`rg --pre`, ugrep `--filter`), search glob, or pipe into a shell; it is a
+push everywhere else. The floor's per-segment loop reuses the whole line's answer, and a part
+of the line the gate reads alone (a `bash -c` payload, a substitution body) is a mention only
+when the whole submitted line is one too. It is the new function with its blank lines (69), its
+once-per-call mark, which reads each text once per gate call, and that mark's import (2), its
+call, keyword and two docstring lines in `_is_git_publish` (7), the one answer and a mention
+segment counted as seen in `_git_publish_floor_tags` (2) and its entry in the `argv_floor`
+facade (1); the regex and its comment keep their line count.

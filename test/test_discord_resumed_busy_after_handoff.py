@@ -162,6 +162,16 @@ async def test_a_dropped_queued_message_is_reported_back_to_the_dm(tmp_path) -> 
     assert "send it again" in notice
     assert _SECRET not in notice, "the quoted excerpt takes the egress redaction"
     assert 'Text: "use ' in notice and "for this" in notice, "and still names the message"
+    # The dashboard reader did not write it, so its own notice offers no resend.
+    from kiro_crew.dashboard import gateway_notice as gn
+
+    (row,) = [
+        m
+        for m in slot.messages
+        if (m.get("meta") or {}).get(gn.GATEWAY_NOTICE_META_KEY)
+        == gn.GATEWAY_NOTICE_QUEUED_MESSAGE_DROPPED
+    ]
+    assert row["meta"].get(gn.GATEWAY_NOTICE_ARGS_KEY, {}).get("from_session") == 1
 
 
 @pytest.mark.asyncio

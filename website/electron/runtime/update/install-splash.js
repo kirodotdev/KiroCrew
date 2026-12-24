@@ -13,6 +13,14 @@ function createInstallSplash({ BrowserWindow, page, log, isQuitting = () => fals
   let applying = false;
 
   function show(version) {
+    // Already up (a start-time retry whose quit-time install asks again): keep
+    // the one window rather than stacking a second.
+    if (applying && win && !win.isDestroyed()) {
+      return () => {
+        applying = false;
+        if (win && !win.isDestroyed()) win.hide();
+      };
+    }
     applying = true;
     try {
       win = new BrowserWindow({

@@ -505,6 +505,7 @@ one that ended on a tool result: each prompt of the step streams through
 - `_start_lock` serializes concurrency admission, completed-run pruning, ID allocation, durable planning-placeholder persistence, and `_tasks` registration
 - Step, review and decompose sessions are opened through `sessions.open_task_session(..., agent=...)` so the task runs with the run's explicit `run.agent`, or, when there is none, the template its own captured carrier names, resolved per run as each session opens (`inherited_step_agent`, § Module Architecture); `get_or_create()` is only the lesson-extraction fallback when there is no runtime key
 - A fresh Codex session on the run's shared runtime applies Crew's model and reasoning settings before it is registered for a turn. When Crew's model resolution yields no pin, the adapter selects the model. Crew applies the configured effort if that model offers it and leaves the adapter's effort in place otherwise. If Codex refuses a model pin or an offered effort, startup closes the session and reports the setting that failed before sending a prompt.
+- A fresh KAS session on the run's shared runtime (planner, step, review, lesson) starts on the model and effort a chat on the same agent gets, applied before the session is registered. A pin the account is not served, or an effort KAS refuses, is logged as a warning and the run goes on with the model the session has.
 - Each step gets its own session: `taskrunner:{task_id}:task{N}` (fresh per step, reset after)
 - Each task gets its own work dir: `{work_dir}/{spec_stem}/`
 - `cancel(task_id)` cancels specific task; `cancel()` cancels all. A cancel sent while a pause is still in progress (`pausing`) wins: the run ends `cancelled` with its unfinished steps cancelled, as a cancel on a running run does. A stop-frozen run whose pause `_settle_stopped_run` is already writing keeps that pause
@@ -896,7 +897,7 @@ The `/api/projects` alias (list, get, rename, delete) answers only the owner and
 | GET | `/api/taskrunner` | Status with all runs, each with its `task_details` |
 | POST | `/api/taskrunner` | Start from file path or inline (`__inline__:` prefix) |
 | POST | `/api/taskrunner/cancel` | Cancel specific (`{task_id}` in body) or all |
-| POST | `/api/taskrunner/plan` | Decompose input into a planned project |
+| POST | `/api/taskrunner/plan` | Decompose input into a planned project. `"include_memory": false` plans and later runs every step without the memory group |
 | POST | `/api/taskrunner/plan/cancel` | Cancel planning |
 | POST | `/api/taskrunner/from-chat` | Create or update a plan from chat-provided steps |
 | DELETE | `/api/taskrunner/{task_id}` | Delete finished run from memory + disk |
@@ -925,7 +926,26 @@ screens it through `_validate_spec_path` (`hooks.validate_file_path`, off the ev
 loop): a traversal, a missing file or a UNC/laundered link answers
 `400 invalid_spec_path`, and a sensitive credential path answers `403 access_denied`.
 
-Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
+Task Runner is off by default (`taskrunner.enabled` defaults to `false`, and only a
+literal `true` turns it on), so a new install shows no Task Runner. An upgraded
+install keeps the state it had: the gateway, off the event loop once the dashboard
+socket is bound (after `KIROCREW_READY`, in `gateway_runtime/service_boot.py`), so the
+boot never waits on it, stores `taskrunner.enabled` once in `config.json` when the file
+holds no bool (`taskrunner_switch.settle_task_runner_default`). That load writes the
+marker below only on a home that has none, so it never changes an earlier build's. The proof
+of an earlier build is a `connections_ui_migrated.json` marker without the
+`taskrunner_new_home` field this build adds when it writes that marker; the marker
+is read only as a regular file, at most 4 KiB, and one it cannot read decides
+nothing. An upgrade stores the old `projects` record's state while the install
+holds it, else `true` (those builds read any value but a literal `false` as on); a
+new home stores `false`; a missing `config.json` is left to the default document the
+start writes, which holds `false`. No config load and no CLI command writes it, a
+stored bool, a malformed section and an unreadable file are never touched (the load reports the file), and a contended lock is tried again,
+single-shot each time, about every 0.5 s for up to 10 tries off the loop (past that
+the next start settles it). The write leaves the `meta` stamp as it is, since pending migrations
+read the old version. A non-bool `taskrunner.enabled` in `config.local.json` is read
+as unset, so `config.json`'s value shows through: only a literal `true` turns Task
+Runner on, and the overlay file is not rewritten. Shortcut: a home no 0.7+ build loaded cleanly reads as new. Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
 Settings > Display > Sidebar): `POST /api/taskrunner` answers 409 `app_disabled`
 ("Task Runner is turned off. Turn it on in Settings > Display > Sidebar to start
 tasks.") before any inline spec is written. The code is still `app_disabled`, the
@@ -937,7 +957,9 @@ retired, and while neither `config.json` nor `config.local.json` holds
 the check reads it as well (the `builtin`-origin record only, never an app a user
 installed under the same name), so an off record (the owner's protected
 disable included) refuses the start on a gateway started without the dashboard,
-which never runs the cleanup, and after a cleanup whose write failed. `POST /api/taskrunner/plan`, `/from-chat`, `/refine`,
+which never runs the cleanup, and after a cleanup whose write failed. An on record
+never turns it on, and the cleanup carries only an off record, since the record sits
+in a tree in-sandbox code can write. `POST /api/taskrunner/plan`, `/from-chat`, `/refine`,
 `/{task_id}/execute` and `/{task_id}/retry` answer the same before a plan is
 made, a refine session started or a run admitted (`_task_runner_disabled`).
 The `task_run` MCP tool relays the start refusal, and

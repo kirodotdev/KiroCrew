@@ -338,9 +338,9 @@ def _validate_steering_dirs(value: object) -> tuple[list[str], str | None]:
     list-level rules a single project path does not need: a ``16``-entry cap,
     a per-entry length bound, and rejection of duplicates within one folder
     (compared by the resolved realpath, so two spellings of one directory are
-    still a duplicate). Its UNC gate, applied BEFORE resolution, runs on every
-    platform, the project path's on Windows only -- on Windows
-    ``realpath``/``isdir`` on ``\\\\host\\share`` opens an SMB connection to
+    still a duplicate). Its UNC gate, applied BEFORE resolution, runs on Windows
+    only, like the project path's -- there ``realpath``/``isdir`` on
+    ``\\\\host\\share`` opens an SMB connection to
     that host, so untrusted text must not reach the filesystem unless it names
     a share this gateway already writes to (``unc_probe_allowed``). An empty
     list is valid and resolves to ``[]`` -- and is the ONE spelling that clears
@@ -361,11 +361,11 @@ def _validate_steering_dirs(value: object) -> tuple[list[str], str | None]:
         stripped = entry.strip()
         if not stripped:
             return [], "steering directory must not be empty"
-        if is_unc_shape(stripped) and not unc_probe_allowed(stripped):
+        if os.name == "nt" and is_unc_shape(stripped) and not unc_probe_allowed(stripped):
             # Lexical check only; never touches the network. Same refusal the
             # attachment and prompt-block readers apply to untrusted UNC text.
-            # Before the absolute-path check on purpose: a UNC spelling is not
-            # "absolute" on POSIX, and this is the refusal that must win.
+            # Windows only, as for the project path: elsewhere a doubled
+            # leading slash is an ordinary local path and names no host.
             return [], "Steering directory must not be a network (UNC) path"
         if not os.path.isabs(stripped) and not stripped.startswith("~"):
             return [], "Steering directory must be an absolute path"

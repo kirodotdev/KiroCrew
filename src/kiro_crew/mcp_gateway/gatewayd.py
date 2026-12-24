@@ -203,6 +203,7 @@ from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _apply_replace_targets,
     _apply_set_spawn_capacity,
     _apply_stand_down,
+    _claimed_for,
     _control_sender_refusal,
     _owner_sender_refusal,
     _pong_payload,
@@ -241,22 +242,30 @@ from kiro_crew.mcp_gateway.daemon.identity import (  # noqa: F401
     _MAX_MOUNT_SESSIONS,
     _MAX_MOUNTS_PER_SESSION,
     _MAX_TOKEN_BINDINGS,
+    _MAX_UNMATCHED_SESSION_KEY_LEN,
+    _MAX_UNMATCHED_TOKEN_LEN,
     _MOUNT_LEDGER_SINCE,
     _MOUNT_NAME_CAP,
     _SESSION_MOUNTS,
     _SESSION_MOUNTS_EVICTED,
     _SESSION_MOUNTS_OVERFLOWED,
     _TOKEN_BINDINGS,
+    _UNMATCHED_CLAIM_WARN_SECS,
+    _UNMATCHED_CLAIMS,
+    _UNMATCHED_CLAIMS_EVICTED,
+    _answers_as,
     _apply_recaller,
     _attested_session_key,
     _bind_agents,
     _bind_token,
     _caller_confined,
     _caller_from_register,
+    _claim_has_stub,
     _confine,
     _conn_index_add,
     _conn_index_discard,
     _mount_key,
+    _note_unmatched_claim,
     _peer_admitted,
     _pid_live_tenants,
     _record_session_mount,
@@ -273,6 +282,7 @@ from kiro_crew.mcp_gateway.daemon.identity import (  # noqa: F401
     _token_agents,
     _token_caller,
     _token_is_unbound,
+    _warn_unmatched_claims,
 )
 from kiro_crew.mcp_gateway.daemon.launch import (  # noqa: F401
     _LAUNCH_APPROVAL_SNAPSHOT,
@@ -668,8 +678,9 @@ async def run_gatewayd(
             whose ``last_used_at`` is older than this is evicted by the
             idle sweeper (runs every ``idle_timeout_secs / 4``, minimum
             500 ms).
-        keep_alive_servers: Server names whose idle backends the sweeper
-            keeps for the daemon's whole run (``mcp_gateway.keep_alive_servers``,
+        keep_alive_servers: Server names whose idle backend the sweeper
+            keeps for the daemon's whole run, one build per launch
+            (``PoolKey.without_build``; ``mcp_gateway.keep_alive_servers``,
             empty by default).
         stop_event: Caller-owned event. Setting it triggers graceful
             shutdown: accept loop exits, in-flight handlers get

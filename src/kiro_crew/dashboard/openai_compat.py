@@ -22,6 +22,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import chat_names
 from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import _neutralize_structural_markers
@@ -38,12 +39,14 @@ from kiro_crew.dashboard.chat_utils import (
     _sync_dashboard_slots,
 )
 from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
+from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 from kiro_crew.dashboard.kiro_readiness import (
     KAS_TURN_REFUSED_CODE,
     reject_if_kiro_unverified,
     rerun_signs_in_via_kiro_cli,
     turn_gate_target,
 )
+from kiro_crew.dashboard.outside_text import sender_is_outside
 from kiro_crew.dashboard.relay_archive import (
     CRON_RUN_READ_ONLY_CODE,
     CRON_RUN_READ_ONLY_ERROR,
@@ -82,7 +85,7 @@ logger = logging.getLogger(__name__)
 _OPENAI_OBJECT_CHAT = "chat.completion"
 _OPENAI_OBJECT_CHUNK = "chat.completion.chunk"
 _MAX_MESSAGES = 200
-_MAX_PROMPT_BYTES = 100 * 1024  # 100 KiB
+_MAX_PROMPT_BYTES = 100 * 1024
 _REDACT_MARGIN = 256  # hold back chars >= max redactable pattern length
 _UNSUPPORTED_ROLES = frozenset(("tool", "function"))
 
@@ -207,6 +210,28 @@ def _redact(text: str) -> str:
     text, _ = redact_exfiltration_urls(text)
     text, _ = redact_credentials(text)
     return text
+
+
+def _app_unscoped() -> web.Response:
+    return web.json_response(
+        {"error": {"message": "app cannot reach unscoped slots", "type": "forbidden"}}, status=403
+    )
+
+
+def _name_refused(app: str) -> web.Response:
+    """The answer for a name that holds a credential and is no open chat of the caller's."""
+    refusal = chat_names.refuse("openai_compat.chat", app, openai=True)
+    return _app_unscoped() if app else refusal
+
+
+def _still_loading_response() -> web.Response:
+    """The dashboard's own caller named a tab the startup restore has yet to bring."""
+    error = {
+        "message": "Session is still loading",
+        "type": "invalid_request_error",
+        "code": "session_loading",
+    }
+    return web.json_response({"error": error, "code": "session_loading"}, status=409)
 
 
 def _foreign_slot_response() -> web.Response:
@@ -432,6 +457,16 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
     sandboxed = await _sandboxed.is_sandboxed_internal_caller(request)
     if sandboxed and await _sandboxed.chat_send_refusal(request) is not None:
         return _session_required_response()
+    if slot_id:
+        app = request.get("app", "")
+        try:
+            slot_id = await chat_names.usable(state, slot_id, app, own=True)
+        except chat_names.StillLoading:
+            return _still_loading_response()
+        if not slot_id:
+            return _name_refused(app)
+    # What such an agent sends is no more the owner's crew's than the turn it runs in.
+    outside = sandboxed and sender_is_outside(state, await _sandboxed.attested_session(request))
     normalized_slot_id = _normalize_slot_key(slot_id) if slot_id else ""
     if request.get("app", "") and normalized_slot_id.casefold().startswith(
         members_mod.DM_SLOT_KEY_PREFIX
@@ -526,18 +561,10 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         if not request.get("app", "") and await state.session_still_loading(
             _normalize_slot_key(slot_id)
         ):
-            return web.json_response(
-                {
-                    "error": {
-                        "message": "Session is still loading",
-                        "type": "invalid_request_error",
-                        "code": "session_loading",
-                    },
-                    "code": "session_loading",
-                },
-                status=409,
-            )
+            return _still_loading_response()
         freshly_created = _normalize_slot_key(slot_id) not in state._slots
+        if freshly_created and slot_id.reuse_only:  # its chat closed meanwhile
+            return _name_refused(request.get("app", ""))
         try:
             slot = state.get_or_create_slot(slot_id)
         except ValueError as exc:
@@ -662,11 +689,8 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                 resources="ephemeral",
                 error="app cannot create ephemeral unscoped slots",
             )
-            return web.json_response(
-                {"error": {"message": "app cannot reach unscoped slots", "type": "forbidden"}},
-                status=403,
-            )
-        slot_name = f"oai-{completion_id}"
+            return _app_unscoped()
+        slot_name = chat_names.ClearedName(f"oai-{completion_id}")
         freshly_created = True
         slot = state.get_or_create_slot(slot_name)
         # One request's slot, popped when it returns: nobody views its card.
@@ -694,10 +718,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             )
             if slot_id and freshly_created:
                 state._slots.pop(slot.key, None)
-            return web.json_response(
-                {"error": {"message": "app cannot reach unscoped slots", "type": "forbidden"}},
-                status=403,
-            )
+            return _app_unscoped()
         if request_app != slot._app:
             sel().log_api_access(
                 caller=request_app,
@@ -923,6 +944,12 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                     slot,
                     prompt,
                     _directive_user_origin=is_dashboard_caller and not sandboxed,
+                    # The owner's own request, never a teammate's or a bare secret's: the
+                    # chat's Trust or YOLO answers no other person's turn.
+                    _directive_owner_origin=(
+                        persons_request and is_host_owner_dashboard_request(request)
+                    ),
+                    _outside_text=outside,
                     # The prompt is the flattened conversation, not one typed
                     # message: it never starts a KAS MCP sign-in.
                     _message_is_typed=False,

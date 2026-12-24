@@ -153,10 +153,10 @@ LOCK_FILENAME = "gateway.lock"
 #: 78 is ``EX_CONFIG`` from ``sysexits.h`` ("unconfigured or misconfigured
 #: state"): two supervisors pointed at one home is a host configuration, and
 #: the remedy is to change it -- stop the sibling or isolate ``KIROCREW_HOME``
-#: -- never to try again. Distinct from the two statuses the RUNNING gateway
-#: exits with on purpose to be relaunched, 69 (``EX_UNAVAILABLE``, listener
-#: lost) and 75 (``EX_TEMPFAIL``, stale assets), so a journal histogram tells
-#: the three apart.
+#: -- never to try again. Distinct from the statuses the RUNNING gateway exits
+#: with on purpose to be relaunched, 69 (``EX_UNAVAILABLE``, listener lost), 72
+#: (``EX_OSFILE``, persistence lost) and 77 (``EX_NOPERM``, bind address
+#: refused), so a journal histogram tells them apart.
 #:
 #: Lives here rather than in ``cli`` because ``cli`` returns the value while
 #: ``service/linux`` exempts it, and both import this module -- one
@@ -565,9 +565,15 @@ class GatewayLock:
                 # (a sibling unlinked it): the same lost race as a replaced
                 # inode, so it takes the same bounded retry.
                 continue
-            # platform_compat.try_acquire_lock: fcntl.flock LOCK_EX|LOCK_NB on
-            # POSIX; msvcrt.locking LK_NBLCK on Windows. Returns True iff acquired.
-            if not platform_compat.try_acquire_lock(fd, exclusive=True):
+            # fcntl.flock LOCK_EX|LOCK_NB on POSIX; msvcrt.locking LK_NBLCK on
+            # Windows. False means another holder has the lock; a file system that
+            # cannot lock at all raises, and no other gateway is implied then.
+            try:
+                taken = platform_compat.try_acquire_lock_or_raise(fd, exclusive=True)
+            except OSError as exc:
+                os.close(fd)
+                raise LockFileError(self._home, _unlockable_message(self._path, exc)) from exc
+            if not taken:
                 recorded = _read_pid(fd)
                 held = _fstat_or_none(fd)
                 os.close(fd)
@@ -1538,6 +1544,16 @@ def _home_is_anchored(home: Path, path: Path) -> bool:
     if probe_error is None:
         probe_error = OSError("directory-lock probe supplied no error")
     raise LockProbeError(path, probe_error) from probe_error
+
+
+def _unlockable_message(path: Path, cause: OSError) -> str:
+    """The refusal for a lock file whose file system cannot take a lock at all."""
+    code = errno.errorcode.get(cause.errno or 0, cause.errno)
+    return (
+        f"{path} is on a file system that cannot take a file lock ({code}: "
+        f"{cause.strerror or cause}), so a second gateway could not be kept out and this "
+        "one does not start; set KIROCREW_HOME to a folder on a local drive"
+    )
 
 
 def _indeterminate_anchor_message(home: Path, cause: OSError) -> str:

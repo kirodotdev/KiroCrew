@@ -3,8 +3,8 @@
 This is the cross-OS end-to-end floor: a real ``kirocrew gateway`` subprocess, a
 real HTTP round trip, a real ACP session and a real prompt turn, on every
 platform Kiro Crew ships to. Everything is offline and credential-less -- the
-agent binary is the packaged fake ACP backend, wired through
-``KIROCREW_KIRO_BIN`` exactly as ``test/test_e2e_smoke.py`` does -- so no model,
+agent is the packaged fake ACP backend behind a fake KAS engine root
+(``spawn_feature_gateway(kas_backend=...)``) -- so no model,
 no token and no network is involved.
 
 WHY THIS FILE EXISTS. Before it, nothing on ``windows-latest`` or ``macos-15``
@@ -84,7 +84,7 @@ _DEFAULT_SANDBOX_MODE = "auto"
 # tested twice.
 _SEED_SANDBOX_MODES: dict[str, str] = {"minimal": "off", "rich": _DEFAULT_SANDBOX_MODE}
 
-# The provider the ``KIROCREW_KIRO_BIN`` seam requires. The fake backend is only
+# The provider the fake KAS engine seam requires. The fake backend is only
 # reached when the resolved provider is ``acp``; asserting it up front turns a
 # provider change into a named failure instead of a no-reply timeout.
 _EXPECTED_PROVIDER = "acp"
@@ -225,12 +225,12 @@ def _booted(
     returns its path, for a module whose cases need the fake backend wrapped.
     ``headless`` boots ``gateway --headless``: the API alone, on 127.0.0.1.
 
-    ``KIROCREW_KIRO_BIN`` is set before the spawn (the child inherits
-    ``os.environ``) and restored in ``finally``, so a fake backend can never leak
-    into a later test in this interpreter. On Windows the value is a ``.cmd``
-    shim (``fake_acp_backend_launcher``): ``CreateProcess`` cannot run a ``.py``
-    path, which is exactly how the first Windows run of this module produced a
-    healthy gateway that never answered a prompt.
+    The binary reaches the gateway as ``kas_backend``: the fake KAS engine root's
+    launcher starts it, so it is this gateway's alone and nothing in
+    ``os.environ`` has to be restored. On Windows the value is a ``.cmd`` shim
+    (``fake_acp_backend_launcher``): ``CreateProcess`` cannot run a ``.py`` path,
+    which is exactly how the first Windows run of this module produced a healthy
+    gateway that never answered a prompt.
 
     The first request is made INSIDE this context so a reset or refused
     connection reports the gateway's exit status and stderr tail instead of a
@@ -242,6 +242,7 @@ def _booted(
     """
     try:
         from kiro_crew.testing import fake_acp_backend
+        from kiro_crew.testing.fake_kas_engine import seed_placeholder_sign_in
         from kiro_crew.testing.harness import fake_acp_backend_launcher, spawn_feature_gateway
     except ImportError as exc:  # pragma: no cover - packaging regression
         _unresolved(f"kiro_crew.testing is not importable: {exc}")
@@ -250,29 +251,25 @@ def _booted(
     if not backend_path.is_file():
         _unresolved(f"packaged fake ACP backend is missing at {backend_path}")
 
-    previous = os.environ.get("KIROCREW_KIRO_BIN")
     with tempfile.TemporaryDirectory(prefix="kc-fake-backend-") as launcher_dir:
         build = launcher or fake_acp_backend_launcher
-        os.environ["KIROCREW_KIRO_BIN"] = str(build(Path(launcher_dir)))
-        try:
-            with spawn_feature_gateway(
-                fixture=fixture, approval="reads", headless=headless
-            ) as handle:
-                try:
-                    client = _Client(handle.port, handle.token)
-                    client.diagnostics = handle.diagnostics
-                except OSError as exc:
-                    raise AssertionError(
-                        f"first request to the booted gateway failed: {exc!r}\n"
-                        f"{handle.diagnostics()}"
-                    ) from exc
-                _await_memory_recovery(client)
-                yield handle, client
-        finally:
-            if previous is None:
-                os.environ.pop("KIROCREW_KIRO_BIN", None)
-            else:
-                os.environ["KIROCREW_KIRO_BIN"] = previous
+        with spawn_feature_gateway(
+            fixture=fixture,
+            approval="reads",
+            headless=headless,
+            kas_backend=build(Path(launcher_dir)),
+        ) as handle:
+            try:
+                client = _Client(handle.port, handle.token)
+                client.diagnostics = handle.diagnostics
+            except OSError as exc:
+                raise AssertionError(
+                    f"first request to the booted gateway failed: {exc!r}\n"
+                    f"{handle.diagnostics()}"
+                ) from exc
+            _await_memory_recovery(client)
+            seed_placeholder_sign_in(handle.home)
+            yield handle, client
 
 
 def _resolved_agent_setting(client: _Client, key: str) -> str:
@@ -391,7 +388,7 @@ def test_gateway_boots_and_answers_health() -> None:
 def test_resolved_provider_is_acp() -> None:
     """The gateway resolves the ``acp`` provider, so the fake-backend seam fires.
 
-    ``KIROCREW_KIRO_BIN`` is only consulted on the acp path. Asserting the
+    The fake KAS engine is only reached on the acp path. Asserting the
     provider here turns a provider default change into a named failure rather
     than a reply that never arrives. That the acp path actually RAN is proved by
     the turn tests below, not by this one.
@@ -399,7 +396,7 @@ def test_resolved_provider_is_acp() -> None:
     with _booted("minimal") as (_handle, client):
         provider = _resolved_agent_setting(client, "provider")
         assert provider == _EXPECTED_PROVIDER, (
-            "the KIROCREW_KIRO_BIN seam needs the acp provider; the gateway "
+            "the fake KAS engine seam needs the acp provider; the gateway "
             f"resolved provider={provider!r}"
         )
 

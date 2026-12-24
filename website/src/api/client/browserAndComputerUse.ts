@@ -6,6 +6,28 @@
 
 import type { ClientTransport } from './transport'
 import { TAB_ID } from '../tabId'
+import { withDeadline } from '../../lib/withDeadline'
+
+/** How many characters of the utterance and of the agent's last line the
+ *  addressee check sends. The server keeps less (`computer_use.text_limit`) and
+ *  sizes the route's body for this many (`ADDRESSED_TEXT_MAX_CHARS` in
+ *  `dashboard/handlers/computer_use_desktop_agent.py`). */
+export const ADDRESSED_TEXT_MAX_CHARS = 2000
+
+/** How long the addressee check may take, its answer read included, before it
+ *  reads as `none`. The decision model's own wait is `REALTIME_LATENCY_MS`
+ *  (500 ms, `computer_use/desktop_agent/addressed.py`); the rest is room for the
+ *  route's settings reads and the decision log's write around it. A check
+ *  nothing answers in time is held for a press, as a none is. */
+export const ADDRESSED_DEADLINE_MS = 1500
+
+/** *text*'s first `ADDRESSED_TEXT_MAX_CHARS` characters, never half a pair. */
+function clipForAddressee(text: string): string {
+  if (text.length <= ADDRESSED_TEXT_MAX_CHARS) return text
+  const next = text.charCodeAt(ADDRESSED_TEXT_MAX_CHARS)
+  const halvesAPair = next >= 0xdc00 && next <= 0xdfff
+  return text.slice(0, halvesAPair ? ADDRESSED_TEXT_MAX_CHARS - 1 : ADDRESSED_TEXT_MAX_CHARS)
+}
 
 /** The app macOS holds responsible for the grants: a kind and a display name.
  * `kind` is one of `unknown`, `self`, `this_app`, `program`, `terminal` and
@@ -120,11 +142,16 @@ export interface DesktopAgentState {
   reason: string
   screenshots: boolean
   speak_replies: boolean
+  /** The gateway's answer for the Ask Kiro Crew feature preview. */
+  preview: boolean
   /** The current desktop chat, empty when there is none yet. */
   slot: string
   session_key: string
   run: DesktopAgentRun
 }
+
+/** The answer to `POST /api/computer-use/desktop-agent/addressed`. */
+export type DesktopAgentAddressee = 'act' | 'reply' | 'none'
 
 /** The answer to `POST /api/computer-use/desktop-agent/ask`: the slot the panel
  *  sends to, or the 409 `error` code (`desktop_agent_busy`, `computer_use_off`,
@@ -236,7 +263,7 @@ export interface ComputerUseSetupDoc {
   private_desktop?: ComputerUsePrivateDesktop
 }
 
-export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: ClientTransport) {
+export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch: fetch, sessionKeyHeader: _sk }: ClientTransport) {
   const hostAutomation = {
     // Computer use (desktop automation). The PUT returns the refreshed snapshot so
     // the panel re-renders from server truth rather than its optimistic guess.
@@ -248,12 +275,12 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: Clie
     getComputerUseSetup: () => get('/api/computer-use/setup').then(j) as Promise<ComputerUseSetupDoc>,
     runComputerUseSetupAction: (action: ComputerUseSetupAction) =>
       post('/api/computer-use/setup', { action }).then(j) as Promise<ComputerUseSetupDoc>,
-    // The owner's live view, posted under this tab's own id so one tab closing leaves
-    // another watching. A refusal (403: the view or Computer Use is off, or the caller
+    // The owner's live view, posted under the card's own client id (this tab's id by
+    // default) so one card or tab that stops watching leaves another watching. A refusal (403: the view or Computer Use is off, or the caller
     // is not the owner; 404: no such session) comes back with its code, not as an
-    // error, because the panel keeps showing the relayed screenshots then.
-    computerUseLiveVisibility: async (sessionKey: string, visible: boolean): Promise<ComputerUseLiveVisibility | ComputerUseLiveRefusal> => {
-      const r = await post('/api/computer-use/live/visibility', { session_key: sessionKey, visible, client: TAB_ID })
+    // error, because the card keeps showing the relayed screenshots then.
+    computerUseLiveVisibility: async (sessionKey: string, visible: boolean, client: string = TAB_ID): Promise<ComputerUseLiveVisibility | ComputerUseLiveRefusal> => {
+      const r = await post('/api/computer-use/live/visibility', { session_key: sessionKey, visible, client })
       if (r.status === 403 || r.status === 404) {
         const body: unknown = await r.json().catch(() => null)
         const code = body && typeof body === 'object' ? (body as { code?: unknown }).code : undefined
@@ -261,7 +288,7 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: Clie
       }
       return await j(r) as ComputerUseLiveVisibility
     },
-    /** The panel painted frame `seq` of `stream`; the gateway sends the next one after this. */
+    /** The card painted frame `seq` of `stream`; the gateway sends the next one after this. */
     computerUseLiveAck: (sessionKey: string, stream: string, seq: number) =>
       post('/api/computer-use/live/ack', { session_key: sessionKey, stream, seq }).then(j) as Promise<{ ok: boolean; acked: boolean }>,
     // The desktop agent (owner only, macOS only). `ask` readies the desktop chat
@@ -287,6 +314,31 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: Clie
     /** Tell the gateway the person just pressed a key or the pointer in the panel, so
      *  the run does not read that input as a takeover of the app it drives. */
     noteDesktopAgentPanelInput: () => post('/api/computer-use/desktop-agent/panel-input', {}).then(j) as Promise<{ ok: true }>,
+    /** Whether an utterance the voice session heard was meant for the agent. Every
+     *  failure reads as `none`, a check past `ADDRESSED_DEADLINE_MS` included: an
+     *  utterance nobody judged is not taken. */
+    desktopAgentAddressed: async (text: string, lastLine: string, spokeRecently: boolean): Promise<DesktopAgentAddressee> => {
+      try {
+        return await withDeadline(ADDRESSED_DEADLINE_MS, undefined, async (signal): Promise<DesktopAgentAddressee> => {
+          const r = await fetch('/api/computer-use/desktop-agent/addressed', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ..._sk },
+            body: JSON.stringify({
+              text: clipForAddressee(text),
+              last_line: clipForAddressee(lastLine),
+              spoke_recently: spokeRecently,
+            }),
+            signal,
+          })
+          if (!r.ok) return 'none'
+          const body: unknown = await r.json().catch(() => null)
+          const answer = body && typeof body === 'object' ? (body as { answer?: unknown }).answer : undefined
+          return answer === 'act' || answer === 'reply' ? answer : 'none'
+        })
+      } catch {
+        return 'none'
+      }
+    },
   }
 
   return { hostAutomation }

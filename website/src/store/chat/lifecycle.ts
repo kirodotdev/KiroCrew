@@ -698,6 +698,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       if (opened && opened.requestId !== action.meta.requestId && opened.seq === (state.activatedRequestSeq ?? 0)
         && opened.burst !== undefined && opened.burst === origin.burst) return
       if (!forkMayOpen({ chat: state }, origin)) return
+      const fromSlot = state.activeSlot
       if (state.activeSlot) {
         state.slotActivity[state.activeSlot] = { toolLog: state.toolLog, subagents: state.subagents, activityTab: state.activityTab, activityOpen: state.activityOpen }
         state.slotHistory = pushHistory(state.slotHistory, state.activeSlot)
@@ -713,7 +714,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
         // failure notice is about a click they moved past.
         state.switchSlotGone = null
       }
-      state.lastCreatedActivation = { slot: action.payload.key, requestId: action.meta.requestId, seq: origin.seq, burst: origin.burst }
+      state.lastCreatedActivation = { slot: action.payload.key, requestId: action.meta.requestId, seq: origin.seq, burst: origin.burst, fromSlot }
       // A default-folder create learns its folder only from this response, so
       // no caller can open a collapsed default folder (or a collapsed
       // ancestor) before the create, the way a folder "+" create does. The

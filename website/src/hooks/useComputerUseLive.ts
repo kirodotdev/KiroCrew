@@ -1,48 +1,55 @@
 /**
  * The owner's live view of the window the agent drives (live-stream RFC, "Card").
  *
- * The gateway streams that window to the owner's sockets only while a panel says it
- * watches: this hook posts `visible: true` when the desktop view is open in a visible
- * tab, again every `heartbeat_s` the answer names, and `visible: false` when the panel
- * closes or collapses or the tab is hidden. It paints each frame through the shared
- * decode-and-paint module (`live/livePaint.ts`): one bitmap, the newest frame wins,
- * no replay ring and no buffer of past frames. It acks a frame after it painted it,
- * which is what lets the gateway send the next one.
+ * The gateway streams that window to the owner's sockets only while a card says it
+ * watches: this hook posts `visible: true` while the chat's live card watches (its turn
+ * runs and the card is on screen or expanded) in a visible tab, again every
+ * `heartbeat_s` the answer names, and `visible: false` when the card stops watching or
+ * the tab is hidden. It paints each frame through the shared decode-and-paint module
+ * (`live/livePaint.ts`): one bitmap, the newest frame wins, no replay ring and no buffer
+ * of past frames. It acks a frame after it painted it, which is what lets the gateway
+ * send the next one.
  *
  * The gateway may send a frame as soon as a `visible: true` post reaches it, and it
- * sends a frame of an unchanged window only once to the panels already watching, while
+ * sends a frame of an unchanged window only once to the cards already watching, while
  * the hook listens only once the answer names the key the frames carry. So from the
- * post to the moment it listens (opening, the chip, a tab shown again, another session,
- * the join after another socket opened) the store keeps the newest frame of each
- * session for it, and hands that one frame over when it listens. It keeps none while no
- * panel of the page watches, and drops it when its stream ends or another stream is
- * named, and when the socket closes or another opens. The last frame it painted stays
- * on the canvas, with the time it was painted, when the stream pauses or ends and while
- * the tab is hidden; that frame belongs to its session. A panel that collapses or closes
- * drops it with its canvas, and keeps no copy: opened again, it shows the relayed
- * screenshot until the next live frame paints. A frame still decoding when the panel
- * stops watching or follows another session is dropped unpainted and unacked.
+ * post to the moment it listens (the card scrolls in, a tab shown again, another
+ * session, the join after another socket opened) the store keeps the newest frame of
+ * each session for it, and hands that one frame over when it listens. It keeps none
+ * while no card of the page watches, and drops it when its stream ends or another
+ * stream is named, and when the socket closes or another opens. The last frame it
+ * painted stays on the canvas, with the time it was painted, when the stream pauses or
+ * ends, when the card stops watching and while the tab is hidden; that frame belongs to
+ * its session. A card that unmounts drops it with its canvas, and keeps no copy: mounted
+ * again, it shows the relayed screenshot until the next live frame paints. A frame
+ * still decoding when the card stops watching or follows another session is dropped
+ * unpainted and unacked.
  *
  * Wire, owner sockets only:
  *   - binary `computer_use_live_frame` frames (`live/liveFrame.ts`), routed here by
  *     `useWebSocket` before the browser card's store sees them. Each names the app it
- *     shows, which the panel's header names while the canvas holds that frame;
+ *     shows, which the card names while the canvas holds that frame;
  *   - the `computer_use_live` event `{session_key, stream, state, reason}`.
  *
  * A refused visibility post (the view or Computer Use is off, or this is not the
- * owner) is not an error: the panel keeps showing the relayed screenshots. It keeps
- * beating while the view is only off, so turning it on needs no reload, and stops
- * once the gateway says this page is not the owner's, which no beat can change.
+ * owner) is not an error: the card keeps showing the relayed screenshots and reads the
+ * refusal's code (`refusal`), so a still card can say the view is off. It keeps beating
+ * while the view is only off, so turning it on needs no reload: the first answered post
+ * drops the refusal and a stream's end that named the switch. It stops once the
+ * gateway says this page is not the owner's, which no beat can change.
  *
- * A session's posts go one at a time, in the order they were made, so a `false`
- * never reaches the gateway before a `true` sent earlier. A socket that opens after
- * the first counts as the panel coming back: it posts `false` and then `true`, so the
+ * Each card posts under a client id of its own (this tab's id and a number of its own),
+ * so one card that stops watching a session never ends another card's watch of it, in
+ * this tab or another. A session's posts go one at a time, in the order they were
+ * made, so a `false` never reaches the gateway before a `true` sent earlier. A socket that opens after
+ * the first counts as the card coming back: it posts `false` and then `true`, so the
  * gateway tells it the state again.
  */
 import { useEffect, useState, useSyncExternalStore, type RefObject } from 'react'
 import { useMutation } from '@tanstack/react-query'
 
 import { api } from '../api/client'
+import { TAB_ID } from '../api/tabId'
 import type { ComputerUseLiveRefusal, ComputerUseLiveVisibility } from '../api/client/browserAndComputerUse'
 import { decodeLiveFrame, type DecodedLiveFrame } from '../live/liveFrame'
 import { decodeJpeg, newestWinsPump } from '../live/livePaint'
@@ -71,8 +78,10 @@ export const COMPUTER_USE_LIVE_REASONS = [
   'stalled',
   'busy',
   'disabled',
+  'not_allowed',
   'live_off',
   'unsupported',
+  'another_window',
 ] as const
 
 export type ComputerUseLiveReason = (typeof COMPUTER_USE_LIVE_REASONS)[number]
@@ -87,6 +96,8 @@ export interface ComputerUseLiveStatus {
 
 const STATES: readonly string[] = ['live', 'paused', 'ended']
 const REASONS: readonly string[] = COMPUTER_USE_LIVE_REASONS
+/** The ends an answered post disproves: a switch, or what is over it, kept the view off. */
+const OFF_REASONS: readonly ComputerUseLiveStatus['reason'][] = ['disabled', 'not_allowed', 'live_off']
 /** The gateway's stream ids are short tokens; anything longer is not one. */
 const MAX_STREAM_CHARS = 16
 /** The gateway's heartbeat when an answer names none, and the bounds on what it may name. */
@@ -121,8 +132,11 @@ const FINAL_REFUSALS: readonly string[] = ['owner_only', 'internal_secret_requir
 const visibilityTails = new Map<string, Promise<unknown>>()
 registerModuleStateReset(() => visibilityTails.clear())
 
-function postVisibility(sessionKey: string, visible: boolean): Promise<ComputerUseLiveVisibility | ComputerUseLiveRefusal> {
-  const send = () => api.computerUseLiveVisibility(sessionKey, visible)
+/** The number the next card's client id takes. */
+let cardIds = 0
+
+function postVisibility(sessionKey: string, visible: boolean, client: string): Promise<ComputerUseLiveVisibility | ComputerUseLiveRefusal> {
+  const send = () => api.computerUseLiveVisibility(sessionKey, visible, client)
   const prev = visibilityTails.get(sessionKey)
   const next = prev ? prev.then(send, send) : send()
   visibilityTails.set(sessionKey, next)
@@ -135,9 +149,9 @@ function postVisibility(sessionKey: string, visible: boolean): Promise<ComputerU
 export class ComputerUseLiveStore {
   private statuses = new Map<string, ComputerUseLiveStatus>()
   private frameListeners = new Map<string, Set<FrameListener>>()
-  /** The newest frame of each session no listener took, kept while a panel joins. */
+  /** The newest frame of each session no listener took, kept while a card joins. */
   private waiting = new Map<string, ComputerUseLiveFrame>()
-  /** One token per panel of this page that watches, or is about to. */
+  /** One token per card of this page that watches, or is about to. */
   private joins = new Set<object>()
   private listeners = new Set<() => void>()
   private opens = 0
@@ -161,8 +175,8 @@ export class ComputerUseLiveStore {
     return true
   }
 
-  /** A panel of this page watches, or is about to: until it listens, the newest frame of
-   *  each session waits for it. The returned call ends that; once the last panel's ends,
+  /** A card of this page watches, or is about to: until it listens, the newest frame of
+   *  each session waits for it. The returned call ends that; once the last card's ends,
    *  nothing waits. */
   join(): () => void {
     const token = {}
@@ -188,7 +202,24 @@ export class ComputerUseLiveStore {
     this.notify()
   }
 
-  /** The socket closed: what it said may be stale, so the panel stops calling a stream live. */
+  /** What every session was last told, for `switchesOn` to tell older from newer. */
+  told(): ReadonlyMap<string, ComputerUseLiveStatus> {
+    return new Map(this.statuses)
+  }
+
+  /** The gateway answered a visible post of *sessionKey*, which it does only while the live
+   *  view and Computer Use are both on: an end that names either as off is over, unless it
+   *  came after the post was sent (*before* is what `told` said then). The gateway says
+   *  nothing itself until the agent acts again. */
+  switchesOn(sessionKey: string, before: ReadonlyMap<string, ComputerUseLiveStatus>): void {
+    const status = this.statuses.get(sessionKey)
+    if (!status || !OFF_REASONS.includes(status.reason)) return
+    if (before.get(sessionKey) !== status) return
+    this.statuses.delete(sessionKey)
+    this.notify()
+  }
+
+  /** The socket closed: what it said may be stale, so the card stops calling a stream live. */
   reset(): void {
     this.waiting.clear()
     if (this.statuses.size === 0) return
@@ -197,7 +228,7 @@ export class ComputerUseLiveStore {
   }
 
   /** A socket opened. One after the first may replace a socket whose close this page
-   *  never saw, so what the earlier one said is dropped, and every watching panel joins
+   *  never saw, so what the earlier one said is dropped, and every watching card joins
    *  again (`reopens`). */
   opened(): void {
     this.opens += 1
@@ -282,29 +313,38 @@ function paintOn(
 }
 
 export interface ComputerUseLiveView {
-  /** The stream's state, or null while no stream has run for this panel. */
+  /** The stream's state, or null while no stream has run for this card. */
   status: ComputerUseLiveStatus | null
   /** Wall-clock ms the canvas painted the live frame it holds for this session, or null. */
   paintedAt: number | null
   /** The app that frame names, or null when it names none or there is no such frame. */
   app: string | null
+  /** That frame's size in pixels, or null when there is no such frame. */
+  size: { w: number; h: number } | null
   /** True while the stream whose frame is on the canvas is live. */
   live: boolean
+  /** The code of the last refused visibility post (`live_off`, `owner_only` ...), null once one is answered or the card does not watch. */
+  refusal: string | null
 }
 
 /**
- * Watch `sessionKey`'s live stream while `open` and the tab is visible, painting
- * its frames into `canvasRef`. `sessionKey` is the session the relayed frames name.
+ * Watch `sessionKey`'s live stream while `watch` and the tab is visible, painting its
+ * frames into the canvas `canvasRef` holds when each frame is drawn. `sessionKey` is
+ * the chat's own session.
  */
 export function useComputerUseLive(
   sessionKey: string | null,
-  open: boolean,
+  watch: boolean,
   canvasRef: RefObject<HTMLCanvasElement | null>,
 ): ComputerUseLiveView {
   const [docVisible, setDocVisible] = useState(documentVisible)
   // The gateway's own spelling of the session, from the visibility answer.
   const [answered, setAnswered] = useState<{ session: string; key: string } | null>(null)
-  const [painted, setPainted] = useState<{ session: string; stream: string; app: string; at: number } | null>(null)
+  const [painted, setPainted] = useState<{ session: string; stream: string; app: string; at: number; w: number; h: number } | null>(null)
+  const [refusal, setRefusal] = useState<{ session: string; code: string } | null>(null)
+  // This card's own visibility client: another card watching the same session keeps
+  // its watch when this one stops.
+  const [client] = useState(() => `${TAB_ID}:${(cardIds += 1)}`)
   const reopens = useSyncExternalStore(computerUseLiveStore.subscribe, computerUseLiveStore.reopens)
   // The ack after each paint is a server write. 'always', not the default 'online': an
   // offline browser would pause it and send it late, for a frame long replaced. gcTime 0
@@ -322,24 +362,28 @@ export function useComputerUseLive(
     return () => document.removeEventListener('visibilitychange', onChange)
   }, [])
 
-  const watching = open && docVisible && !!sessionKey
+  const watching = watch && docVisible && !!sessionKey
   useEffect(() => {
     if (!watching || !sessionKey) return
-    // From here the gateway may send this panel a frame; it waits until the panel listens.
+    // From here the gateway may send this card a frame; it waits until the card listens.
     const leave = computerUseLiveStore.join()
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | null = null
     const beat = () => {
-      quiet(postVisibility(sessionKey, true).then(
+      const before = computerUseLiveStore.told()
+      quiet(postVisibility(sessionKey, true, client).then(
         answer => {
           if (stopped) return
           if (!answer?.ok) {
             setAnswered(null)
+            setRefusal(answer?.code ? { session: sessionKey, code: answer.code } : null)
             if (answer && FINAL_REFUSALS.includes(answer.code)) return
             timer = setTimeout(beat, heartbeatMs(DEFAULT_HEARTBEAT_S))
             return
           }
+          if (answer.session_key) computerUseLiveStore.switchesOn(answer.session_key, before)
           setAnswered(answer.session_key ? { session: sessionKey, key: answer.session_key } : null)
+          setRefusal(null)
           timer = setTimeout(beat, heartbeatMs(answer.heartbeat_s))
         },
         () => {
@@ -355,11 +399,11 @@ export function useComputerUseLive(
       leave()
       // Also after a refused beat: the gateway accepts a leave with the view off, and
       // drops the watch an earlier beat left, so turning the view on starts nothing.
-      quiet(postVisibility(sessionKey, false))
+      quiet(postVisibility(sessionKey, false, client))
     }
-  }, [watching, sessionKey, reopens])
+  }, [watching, sessionKey, reopens, client])
 
-  // Null as soon as the panel stops watching or follows another session.
+  // Null as soon as the card stops watching or follows another session.
   const liveKey = watching && answered !== null && answered.session === sessionKey ? answered.key : null
   useEffect(() => {
     if (!liveKey || !sessionKey) return
@@ -367,12 +411,12 @@ export function useComputerUseLive(
     const draw = async (frame: ComputerUseLiveFrame) => {
       let img: ImageBitmap | HTMLImageElement
       try { img = await decodeJpeg(frame.jpeg) } catch { return }
-      // The panel may have stopped watching, or followed another session, meanwhile.
+      // The card may have stopped watching, or followed another session, meanwhile.
       const canvas = cancelled ? null : canvasRef.current
       const drawn = paintOn(canvas, img, frame.header)
       if (!canvas || !drawn) return
-      const { stream, seq } = frame.header
-      setPainted({ session: sessionKey, stream, app: frame.app, at: Date.now() })
+      const { stream, seq, w, h } = frame.header
+      setPainted({ session: sessionKey, stream, app: frame.app, at: Date.now(), w, h })
       ack({ key: liveKey, stream, seq })
     }
     const pump = newestWinsPump<ComputerUseLiveFrame>(draw)
@@ -383,17 +427,14 @@ export function useComputerUseLive(
     }
   }, [liveKey, sessionKey, canvasRef, ack])
 
-  // A collapsed or closed panel unmounts its canvas, and the one mounted when it opens
-  // again starts blank: the frame painted on the old one is no longer shown.
-  useEffect(() => {
-    if (!open) setPainted(null)
-  }, [open])
-
   const status = useSyncExternalStore(
     computerUseLiveStore.subscribe,
     () => computerUseLiveStore.status(liveKey),
   )
   const shown = painted !== null && painted.session === sessionKey ? painted : null
   const live = status?.state === 'live' && shown !== null && shown.stream === status.stream
-  return { status, paintedAt: shown?.at ?? null, app: shown?.app || null, live }
+  // A card that no longer watches does not ask again, so it does not know if this still holds.
+  const refused = watching && refusal !== null && refusal.session === sessionKey ? refusal.code : null
+  const size = shown ? { w: shown.w, h: shown.h } : null
+  return { status, paintedAt: shown?.at ?? null, app: shown?.app || null, size, live, refusal: refused }
 }

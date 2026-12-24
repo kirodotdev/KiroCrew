@@ -1366,3 +1366,45 @@ async def test_changed_binary_with_head_over_the_cap_keeps_the_summary(
     assert body["diff"] == (
         "diff --git a/masked.bin b/masked.bin\n" "Binary files a/masked.bin and b/masked.bin differ"
     )
+
+
+@pytest.mark.asyncio
+@requires_git
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        pytest.param(b"caf\xe9\n", b"caf\xe8\n", id="both-sides-latin1"),
+        pytest.param(b"caf\xe9\n", b"cafe\n", id="head-latin1"),
+    ],
+)
+async def test_a_pair_that_is_not_utf8_is_marked_lossy(tmp_path, git_seed, old, new):
+    # Two bytes that are not UTF-8 decode to one replacement character, so the
+    # pair cannot show the change: the answer says so and the panel pages it.
+    _git_repo(tmp_path, git_seed)
+    f = tmp_path / "latin.txt"
+    f.write_bytes(old)
+    _git(tmp_path, "add", "latin.txt")
+    _git(tmp_path, "commit", "-m", "init")
+    f.write_bytes(new)
+
+    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
+        body = json.loads((await api_file_diff(_req(str(f)))).body)
+
+    assert (body["status"], body.get("lossy")) == ("modified", True)
+    assert "_lossy" not in body
+
+
+@pytest.mark.asyncio
+@requires_git
+async def test_a_utf8_pair_is_not_marked_lossy(tmp_path, git_seed):
+    _git_repo(tmp_path, git_seed)
+    f = tmp_path / "a.txt"
+    f.write_bytes("café\n".encode())
+    _git(tmp_path, "add", "a.txt")
+    _git(tmp_path, "commit", "-m", "init")
+    f.write_bytes("cafè\n".encode())
+
+    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
+        body = json.loads((await api_file_diff(_req(str(f)))).body)
+
+    assert body["status"] == "modified" and "lossy" not in body
