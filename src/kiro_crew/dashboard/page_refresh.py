@@ -276,14 +276,9 @@ def recording_off() -> str:
     return ""
 
 
-#: The cron sessions (``cron:<job id>``) whose record the door refused for a recording
-#: outage during their current run. The door and the run's settlement both run in the
-#: gateway, so this is the run's own note, taken once when it settles. Only a page
-#: refresh job's settlement reads it: an ordinary script cron's failure is unchanged.
-_UNRECORDED: set[str] = set()
-#: The door's refusals that are an outage of the recording side, never the script's
-#: doing: a switch off, no crew-log unit yet, the Bot's identity unresolvable, an
-#: append that failed.
+#: The record door's refusals that are an outage of the recording side, never the
+#: script's doing: a switch off, no crew-log unit for the thread yet, the Bot's identity
+#: unresolvable, an append that failed.
 UNRECORDED_CODES: Final[frozenset[str]] = frozenset(
     {
         "crew_panel_disabled",
@@ -293,41 +288,30 @@ UNRECORDED_CODES: Final[frozenset[str]] = frozenset(
         "append_failed",
     }
 )
-#: How a run whose record could not land settles: a skip, not a failure.
+#: How a run that ended on such a refusal settles: a skip, not a failure.
 UNRECORDED_SKIP: Final[str] = (
-    "Skipped: this Dashboard refresh ran but its record could not be stored ({why}). "
+    "Skipped: this Dashboard refresh ran but its record could not be stored ({code}). "
     "It runs again on its schedule"
+)
+#: The terminal error of a script that ended on ``ctx.crew_log_append``'s refusal, as
+#: the script runner reports it (``<type>: <message>``, ``cron_script_context``).
+_REFUSED_APPEND = re.compile(
+    r"RuntimeError: crew_log_append\(\) failed \((?P<code>[a-z_]+)\): .*", re.S
 )
 
 
-def note_unrecorded(writer: str) -> None:
-    """Note that cron *writer*'s record (``cron:<job id>``, the door's attested writer)
-    was refused for a recording outage. The record door's."""
-    if writer.startswith("cron:"):
-        _UNRECORDED.add(writer)
-
-
-def take_unrecorded(writer: str) -> bool:
-    """Whether cron *writer*'s run had a record refused for an outage; clears the note."""
-    if writer in _UNRECORDED:
-        _UNRECORDED.discard(writer)
-        return True
-    return False
-
-
-def unrecorded_reason(job: Any) -> str:
-    """How a failed run of *job* settles when its record could not be stored: the skip
-    text, or ``""`` to count it as the failure it is. Only a page refresh job's run is
-    ever a skip; an ordinary script cron keeps its failure. Clears the run's note."""
+def unrecorded_reason(job: Any, error: str) -> str:
+    """How a failed run of *job* that ended with *error* settles: the skip text when it
+    is a page refresh job that ended on the record door's recording-side refusal, else
+    ``""`` to count it as the failure it is. Read from the run's own terminal error, so
+    a script that caught the refusal and then failed some other way still counts, and
+    an ordinary script cron keeps every failure."""
     if job_owner(job) is None:
         return ""
-    noted = take_unrecorded(f"cron:{getattr(job, 'id', '')}")
-    off = recording_off()
-    if off:
-        return UNRECORDED_SKIP.format(why=f"{off} is off")
-    if noted:
-        return UNRECORDED_SKIP.format(why="the crew log could not take it")
-    return ""
+    found = _REFUSED_APPEND.fullmatch(str(error or ""))
+    if found is None or found["code"] not in UNRECORDED_CODES:
+        return ""
+    return UNRECORDED_SKIP.format(code=found["code"])
 
 
 RETIRED_ERROR: Final[str] = (

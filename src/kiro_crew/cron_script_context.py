@@ -415,7 +415,12 @@ class ScriptContext:
             safe["max_age_s"] = max_age_s
         result = self._post("/api/agent-panel/dashboard/record", safe)
         if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"crew_log_append() failed: {self._reason(result)}")
+            code = result.get("code") if isinstance(result, dict) else None
+            # The door's code rides in the message, so the run's settlement can tell a
+            # refusal of the recording side (``page_refresh.unrecorded_reason``) from
+            # the script's own failure.
+            tag = f" ({code})" if isinstance(code, str) and code.isidentifier() else ""
+            raise RuntimeError(f"crew_log_append() failed{tag}: {self._reason(result)}")
         return result
 
     @staticmethod

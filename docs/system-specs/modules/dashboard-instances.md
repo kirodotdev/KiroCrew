@@ -161,11 +161,12 @@ itself, so no switch or page change pauses a healthy job for good: the Crew Dash
 the crew log switched off (`page_refresh.recording_off`, checked in `run_refusal` before
 launch; Schedule shows the skip and the bar says refreshes are paused), a job of a page no
 longer in force or of a Bot that is gone (`RETIRED_ERROR`), a job that is off, a changed
-file, a policy refusal at fire time, and a run whose record the door refused for the
-recording side (a switch turned off during the run, no crew-log unit for the thread yet,
-the Bot's identity unresolvable, a crew-log append failing: the door notes the attested
-writer, `page_refresh.note_unrecorded`, and the run's settlement, `unrecorded_reason`,
-reads it). None of these feeds the auto-pause counter or resets it. A real script error
+file, a policy refusal at fire time, and a run that ended on the record door's refusal
+for the recording side (a switch turned off during the run, no crew-log unit for the
+thread yet, the Bot's identity unresolvable, a crew-log append failing). The door's code
+rides in `ctx.crew_log_append`'s error, and the run's settlement
+(`page_refresh.unrecorded_reason`) reads the run's own terminal error, so a script that
+caught the refusal and then failed some other way still counts. None of these feeds the auto-pause counter or resets it. A real script error
 and a record the door refuses for its content still count, and an ordinary script cron
 keeps its failures.
 

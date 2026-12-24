@@ -89,43 +89,83 @@ async def test_a_refresh_skipped_while_a_switch_is_off_never_pauses_the_job(
     assert launched == [job.id] and job.last_status == "ok" and job.enabled is True
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("outage", ["unrecorded", "switched_off_mid_run"])
-async def test_a_refresh_whose_record_could_not_land_is_not_counted(monkeypatch, outage) -> None:
-    """A write the door refused for a recording outage (no crew-log unit yet, the Bot's
-    identity unresolvable, an append failing), or a switch turned off during the run,
-    settles as a skip: seven such runs leave the job on with no failure counted."""
-    script = f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh"
-    job = _job(script=script, managed_by=page_refresh.managed_key("ada", "ci"), enabled=True)
-    off = {"now": ""}
-    monkeypatch.setattr(page_refresh, "recording_off", lambda: off["now"])
-
-    def runner(*_args: Any, **_kwargs: Any) -> dict[str, str]:
-        if outage == "unrecorded":
-            page_refresh.note_unrecorded(f"cron:{job.id}")  # what the door does
-        else:
-            off["now"] = "the crew log"  # switched off after the pre-launch check
-        return {"status": "error", "error": "crew_log_append() failed: not recorded"}
-
-    async with _cron_cb(_make_orchestrator()) as cb:
-        with patch.object(gw, "run_script_sandboxed", runner):
-            for _ in range(7):
-                off["now"] = ""
-                await cb(job)
-    assert job.enabled is True and job.consecutive_failures == 0
-    assert job.last_error.startswith("Skipped:")
+_REFUSED = "RuntimeError: crew_log_append() failed ({code}): the door said no"
 
 
 @pytest.mark.asyncio
-async def test_a_refresh_scripts_own_error_still_counts(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "code",
+    [
+        "crew_log_off",
+        "crew_panel_disabled",
+        "crew_log_unavailable",
+        "member_identity_unavailable",
+        "append_failed",
+    ],
+)
+async def test_a_refresh_that_ended_on_a_recording_refusal_is_not_counted(
+    monkeypatch, code
+) -> None:
+    """A run that ended on the record door's refusal for the recording side (a switch
+    turned off mid-run, no crew-log unit yet, the Bot's identity unresolvable, an append
+    failing) settles as a skip: seven of them leave the job on with no failure."""
     monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
     script = f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh"
     job = _job(script=script, managed_by=page_refresh.managed_key("ada", "ci"), enabled=True)
 
     def runner(*_args: Any, **_kwargs: Any) -> dict[str, str]:
-        return {"status": "error", "error": "ZeroDivisionError: division by zero"}
+        return {"status": "error", "error": _REFUSED.format(code=code)}
+
+    async with _cron_cb(_make_orchestrator()) as cb:
+        with patch.object(gw, "run_script_sandboxed", runner):
+            for _ in range(7):
+                await cb(job)
+    assert job.enabled is True and job.consecutive_failures == 0
+    assert job.last_error.startswith("Skipped:") and code in job.last_error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("managed_by", "error"),
+    [
+        # A refresh that caught the refusal and then failed some other way.
+        ("page", "ZeroDivisionError: division by zero"),
+        # A refusal for the record's content is the script's doing.
+        ("page", "RuntimeError: crew_log_append() failed (record_too_large): too big"),
+        # An ordinary script cron keeps its failure for the same refusal.
+        ("", "RuntimeError: crew_log_append() failed (crew_log_off): off"),
+    ],
+    ids=["own-error", "content-refusal", "ordinary-cron"],
+)
+async def test_any_other_failed_run_still_counts(monkeypatch, managed_by, error) -> None:
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
+    script = f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh"
+    key = page_refresh.managed_key("ada", "ci") if managed_by else ""
+    job = _job(script=script, managed_by=key, enabled=True)
+
+    def runner(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        return {"status": "error", "error": error}
 
     async with _cron_cb(_make_orchestrator()) as cb:
         with patch.object(gw, "run_script_sandboxed", runner):
             await cb(job)
     assert job.consecutive_failures == 1
+
+
+@pytest.mark.parametrize(
+    ("reply", "message"),
+    [
+        ({"error": "off", "code": "crew_log_off"}, "crew_log_append() failed (crew_log_off): off"),
+        ({"error": "no code"}, "crew_log_append() failed: no code"),
+        ({"error": "odd", "code": "not an id"}, "crew_log_append() failed: odd"),
+    ],
+)
+def test_crew_log_append_carries_the_doors_code_in_its_error(monkeypatch, reply, message) -> None:
+    """What ``unrecorded_reason`` reads: the refusal's code, from the door's own reply."""
+    from kiro_crew.cron_script_context import ScriptContext
+
+    ctx = ScriptContext(_job(id="j1"))
+    monkeypatch.setattr(ctx, "_post", lambda _path, _body: reply)
+    with pytest.raises(RuntimeError) as raised:
+        ctx.crew_log_append("ci", {"ok": True})
+    assert str(raised.value) == message

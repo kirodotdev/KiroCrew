@@ -782,9 +782,6 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
         from kiro_crew.dashboard import page_refresh
 
         expected = page_refresh.expected_digest(job)
-        # This run's own outage note starts clean: one an earlier run left (a refused
-        # record the script then caught) must not excuse this run's own failure.
-        page_refresh.take_unrecorded(f"cron:{job.id}")
         # What the script starts (a sub-agent, a message) is the job's own.
         with cron_turn_agent(f"cron:{job.id}", ""):
             result = await run_in_cron_pool(
@@ -940,12 +937,12 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             return script_msg or "report"
         else:
             err = result.get("error", "unknown error")
-            unrecorded = await asyncio.to_thread(page_refresh.unrecorded_reason, job)
+            unrecorded = page_refresh.unrecorded_reason(job, err)
             if unrecorded:
-                # A page refresh whose record could not be stored (a switch off, a
-                # crew-log outage): the recording side's state, not the script's
-                # fault. Settled like an overlap skip -- result-less, no failure
-                # counted and none reset -- so it never pauses a healthy job.
+                # A page refresh that ended on the record door's recording-side
+                # refusal (a switch off, a crew-log outage): not the script's fault.
+                # Settled like an overlap skip -- result-less, no failure counted and
+                # none reset -- so it never pauses a healthy job.
                 job.clear_carried_result()
                 job.last_status = "error"
                 job.last_error = unrecorded

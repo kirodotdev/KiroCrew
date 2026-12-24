@@ -387,16 +387,12 @@ def _forget_background_compaction():
 def _forget_dashboard_run_notes():
     """No note one test left for the next: ``page_upgrade._UNREADABLE_LOGGED`` logs a
     broken book once a process, so a path one test logged would keep a later test's
-    warning from being said, and ``page_refresh._UNRECORDED`` would excuse a later
-    test's failed run. Read from ``sys.modules``, so it never loads either module."""
+    warning from being said. Read from ``sys.modules``, so it never loads the module."""
 
     def clear():
         module = sys.modules.get("kiro_crew.dashboard.page_upgrade")
         if module is not None:
             module._UNREADABLE_LOGGED.clear()
-        module = sys.modules.get("kiro_crew.dashboard.page_refresh")
-        if module is not None:
-            module._UNRECORDED.clear()
 
     clear()
     try:
