@@ -262,9 +262,11 @@ Q2).
   no model turn, so the page is current even when the wake skips as busy or ends
   quietly. It does so also when the wake itself cannot run because the host waits
   for a sign-in. A job that is off stays off: only the owner turns one on.
-- **Summaries.** The same heartbeat schedules the page's declared summaries, which
-  call the `background` model only when their input data changed, at most once per
-  summary every 10 minutes.
+- **Summaries.** The same heartbeat, and each refresh record the page takes in,
+  schedules the page's declared summaries, which call the `background` model only
+  when their input data changed, at most once per summary every 10 minutes
+  (decision: Bolin Chen,
+  https://github.com/kirodotdev/KiroCrew/pull/54907#issuecomment-7971516361).
 - **One stale-page hint per page version.** When the page in force has hand-written
   fields whose names say a fold or a refresh script should feed them, the wake's
   prompt carries one hint naming each field and its fix, and asks the crewmate to
