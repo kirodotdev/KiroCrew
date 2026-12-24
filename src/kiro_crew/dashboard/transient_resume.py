@@ -216,6 +216,22 @@ def stopping(state: Any) -> bool:
     return process_shutdown_requested(getattr(state, "sessions", None))
 
 
+def hold_inserted(rec: Any, slot: Any, stand_in: Any, delay: float) -> bool:
+    """A worker's continue raised. Whether its resume is queued all the same: it is then held
+    for *delay* and its drain tried again, since another resume would be refused over it. A
+    Stop until then drops it, as it drops any held retry; *stand_in* is the handler the
+    continue left."""
+    from kiro_crew.dashboard import worker_recovery as wr
+
+    if cu.SYNTHETIC_RECOVERY_KIND not in [entry.get("kind") for entry in slot._queue]:
+        return False
+    if rec.held_stops.get(slot.key) in (None, stand_in):
+        before = wr.session_stops(rec.state, slot)
+        rec.held_stops[slot.key] = lambda came: came or (wr.session_stops(rec.state, slot) > before)
+    rec.hold(slot.key, wr.time.monotonic() + delay)
+    return True
+
+
 def _schedule(
     rec: Any, slot: Any, tries: int, throttled: bool, person: bool, session_stops: Any = None
 ) -> None:

@@ -857,7 +857,8 @@ class _Recovery:
             return
         except Exception:
             logger.warning("worker recovery: resume of %s failed", name, exc_info=True)
-            self.schedule(name, reason, detail, backoff_secs(attempt))
+            if not transient_resume.hold_inserted(self, slot, stand_in, backoff_secs(attempt)):
+                self.schedule(name, reason, detail, backoff_secs(attempt))
             return
         finally:
             if self.held_stops.get(name) is stand_in:

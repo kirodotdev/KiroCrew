@@ -1,5 +1,5 @@
-"""A worker's resume that is itself cut short: by the gateway's stop, by a cancel, or by
-another path that resumes the same worker.
+"""A worker's resume that is itself cut short: by the gateway's stop, by a drain that
+raises past the insert, by a cancel, or by another path that resumes the same worker.
 
 The real ``continue_slot_turn``, the real work ledger and a real slot; only the turn's
 dispatch is a stand-in. However it is cut short, the worker is resumed once, a try is spent
@@ -23,6 +23,7 @@ from work_ledger_helpers import CONDUCTOR, WORKER
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import chat_handlers as ch
 from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.dashboard.chat_utils_injected_rows import SYNTHETIC_RECOVERY_KIND
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import finished
@@ -112,6 +113,43 @@ def test_a_stopping_gateway_spends_no_try_and_the_next_start_resumes(
     asyncio.run(_send(world))
     assert world.started == [] and world.tries() == 0 and world.slot._queue == []
     assert ch._is_interrupted(world.slot), "what the next start reads"
+
+
+def test_a_drain_that_raised_past_the_insert_is_tried_again(world) -> None:
+    """The next try found its own queued resume, took it for a chat that moves, and left:
+    nobody started it and nobody was told."""
+    world.answers.append(RuntimeError("the drain failed"))
+
+    async def main() -> None:
+        await _send(world)
+        assert [e["kind"] for e in world.slot._queue] == [SYNTHETIC_RECOVERY_KIND]
+        assert world.started == []
+        world.clock.advance(2 * wr.MAX_DELAY_SECS)
+        for name, (_when, reason, detail) in list(world.rec.due.items()):
+            picked = world.rec.due[name] = (math.inf, reason, detail)
+            await world.rec._send_due(name, picked)
+        for name in list(world.rec.holds):
+            del world.rec.holds[name]
+            await world.rec._release_hold(name)
+        _end_loop(world.rec)
+
+    asyncio.run(main())
+    assert len(world.started) == 1 and world.slot._queue == []
+    assert world.tries() == 1, "one turn, one try"
+    assert _NAME not in world.rec.held_stops
+
+
+def test_a_stop_while_a_raised_drain_is_held_drops_its_resume(world) -> None:
+    world.answers.append(RuntimeError("the drain failed"))
+
+    async def main() -> None:
+        await _send(world)
+        await finished(wr.stop_held(world.state, world.slot), "the Stop's answer")
+        _end_loop(world.rec)
+
+    asyncio.run(main())
+    assert world.slot._queue == [] and world.started == []
+    assert not world.rec.holds and not world.rec.due and not world.rec.held_stops
 
 
 def test_a_person_and_the_recovery_resume_the_same_worker_once(world) -> None:

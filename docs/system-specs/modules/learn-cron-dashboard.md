@@ -662,7 +662,9 @@ after it, so a Stop in that await is found too:
   starts nothing of it (a person's own card behind it still runs);
 - after `continue_slot_turn`'s claim and insert, a stand-in handler sits in `held_stops`
   until it returns (a handler already there is kept, and left alone), so the Stop drops the
-  inserted resume the same way;
+  inserted resume the same way. A drain that raises past the insert leaves that resume
+  queued, and another would be refused over it, so it becomes a held retry
+  (`transient_resume.hold_inserted`): drained again after the backoff, dropped by a Stop;
 - the signed-out queue start passes the drain a `before_dispatch` callback, which the drain
   calls once, after its await and its sweeps, with no await before the dequeue: it claims the
   pick and only then clears `_last_turn_auth_required`; a False answer starts nothing. A Stop
