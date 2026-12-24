@@ -25,7 +25,6 @@ from conftest import requires_symlinks
 from kiro_crew import agent as agent_mod
 from kiro_crew import skill_trust
 from kiro_crew import skills as skills_mod
-from kiro_crew import skills_body_reads
 from kiro_crew.acp import kas_skill_scope
 from kiro_crew.acp.kas_user_only_skills import user_only_names
 from kiro_crew.agent_discovery import session_skill_globs
@@ -515,7 +514,7 @@ def test_deciding_walks_a_mapping_once_and_counts_no_load(monkeypatch, tmp_path)
         return real(base, **kwargs)
 
     monkeypatch.setattr(skills_mod, "_iter_skill_files", walk)
-    monkeypatch.setattr(skills_body_reads, "get_recorder", lambda: loads.append(1))
+    monkeypatch.setattr(skills_mod, "get_recorder", lambda: loads.append(1))
 
     files = readable_user_only_files(None, [str(tmp_path / "own" / "*" / "SKILL.md")])
 
