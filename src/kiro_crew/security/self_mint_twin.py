@@ -1507,12 +1507,8 @@ def twinned(predicate: "Callable[..., bool]") -> "Callable[..., bool]":
                 from .argv_floor_self import _self_frames
 
                 candidate: "list[str]" = []
-                seen: "set[str]" = set()
                 try:
-                    for source, _tokens in _self_frames(raw_text):
-                        if source not in seen:
-                            seen.add(source)
-                            candidate.append(source)
+                    candidate = list(dict.fromkeys(source for source, _ in _self_frames(raw_text)))
                 except Exception:
                     # The raw-source alignment is an optimisation. A reader that
                     # raises leaves the frame view's fail-closed verdict in force.
