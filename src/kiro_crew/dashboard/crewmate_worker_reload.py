@@ -13,7 +13,8 @@ opened.
 
 Only an idle session is reloaded. A worker that reported a gap has ended its
 turn, so it is idle by then. A busy one (a turn in flight, a queued message,
-attached sub-agents) is marked, and reloaded the next time one of its turns
+attached sub-agents, a running KAS background job, which a reset would stop)
+is marked, and reloaded the next time one of its turns
 ends (:func:`note_turn_end`, from ``chat_turn.queue_cycle._end_turn_tail``): a
 few short tries, each re-checking that it is idle, since the turn end itself
 runs while the turn still holds the slot, and that the reload is still owed, so
@@ -83,10 +84,11 @@ def _mark(
 
 
 def _is_busy(state: Any, slot: Any, session_key: str) -> bool:
+    from kiro_crew.agent_sdk.background_tasks import provider_running_jobs
     from kiro_crew.dashboard.chat_handlers import _switch_target_busy
 
     provider = state.sessions.get_provider(session_key)
-    if provider is not None and provider.has_active_turn():
+    if provider is not None and (provider.has_active_turn() or provider_running_jobs(provider) > 0):
         return True
     return bool(getattr(slot, "_queue", None)) or bool(
         _switch_target_busy(state, slot, session_key, provider)
@@ -109,6 +111,7 @@ async def reload_if_idle(
     :data:`NOT_RUNNING`, or later, when the reload a :data:`BUSY` answer left owed
     succeeds at a turn end. A reload that ends :data:`GONE` never runs it.
     """
+    from kiro_crew.agent_sdk.background_tasks import provider_running_jobs
     from kiro_crew.dashboard.chat_handlers import reload_slot_session
     from kiro_crew.dashboard.chat_utils import effective_session_key
 
@@ -120,6 +123,9 @@ async def reload_if_idle(
         # Busy first: a worker still cold-starting has no provider yet, but its
         # turn is in flight (``slot.running``) and spawns on the kit it already
         # projected, so it keeps the reload owed for its turn end.
+        # shortcut: a job that ends with no turn after it (its end starts a wake turn
+        # otherwise) leaves the reload owed until the chat's next turn end, add a
+        # retry at the job's end if a chat is seen waiting that long.
         if _is_busy(state, slot, session_key):
             _mark(state, slot, True, notice, on_reloaded)
             return BUSY
@@ -127,13 +133,22 @@ async def reload_if_idle(
             _mark(state, slot, False)
             _run_on_reloaded(on_reloaded, key)
             return NOT_RUNNING
+
+        def busy(reset_key: str) -> bool:
+            # The session the reload resets is resolved in its lock hold, and a
+            # rebind may have changed it: the job count is read for that one.
+            nonlocal session_key
+            session_key = reset_key
+            return _is_busy(state, slot, reset_key)
+
         response = await reload_slot_session(
             state,
             slot,
             key,
             still_ours=lambda _after: state._slots.get(key) is slot,
             denied=lambda _session_key: None,
-            busy=lambda sk: _is_busy(state, slot, sk),
+            busy=busy,
+            refuse_if=lambda: provider_running_jobs(state.sessions.get_provider(session_key)) > 0,
             notice=notice,
         )
     except Exception:  # noqa: BLE001 - a missed reload leaves the next spawn to read it

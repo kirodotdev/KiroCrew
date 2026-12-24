@@ -102,6 +102,27 @@ def test_a_created_idle_session_is_reset_and_respawned(tmp_path, eager, audits):
     assert audits[-1]["slot_key"] == "chat-2"
 
 
+def test_reload_reset_refusal_retries_then_answers_busy(tmp_path, eager):
+    state, _, target = _world(tmp_path)
+    guard = MagicMock(return_value=True)
+    state.sessions.reset.side_effect = lambda key, **kw: not kw["refuse_if"]()
+    response = asyncio.run(
+        chat_handlers.reload_slot_session(
+            state,
+            target,
+            target.key,
+            still_ours=lambda _: True,
+            denied=lambda _: None,
+            busy=lambda _: False,
+            notice="reload",
+            refuse_if=guard,
+        )
+    )
+    assert response.status == 409 and json.loads(response.body)["code"] == "turn_in_flight"
+    assert guard.call_count == 2
+    eager.assert_not_called()
+
+
 def test_a_reload_whose_reset_dropped_an_unused_start_respawns_fresh(tmp_path, eager, audits):
     """A start no turn prompted loses its resume pointer in the reset, so the
     respawn is a fresh eager start: a resume prefetch would find no pointer and

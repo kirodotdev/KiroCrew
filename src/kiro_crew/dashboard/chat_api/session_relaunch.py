@@ -134,6 +134,7 @@ async def reload_slot_session(
     denied: Callable[[str], web.Response | None],
     busy: Callable[[str], bool],
     notice: str,
+    refuse_if: Callable[[], bool] | None = None,
     after_reset_in_lock: Callable[[str], Awaitable[None]] | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
 ) -> web.Response:
@@ -172,7 +173,8 @@ async def reload_slot_session(
     check is a best-effort fast path; the authoritative guard is the reset's
     skip_if_busy, which evaluates busyness atomically with the session pop
     (see _reset_slot_session for why the unblock half of the chokepoint is
-    safe even when the guard declines).
+    safe even when the guard declines). An optional ``refuse_if`` predicate can
+    also decline the reset under the same lock.
     """
     # Two locks, in the order documented at _slot_switch_session_lock:
     # slot._lock, then the session lock. The four commit-before-reset switch
@@ -273,7 +275,9 @@ async def reload_slot_session(
             nonlocal teardown_incomplete
             prior_provider = state.sessions.get_provider(session_key)
             try:
-                return await _reset_slot_session(state, slot, session_key, skip_if_busy=True)
+                return await _reset_slot_session(
+                    state, slot, session_key, skip_if_busy=True, refuse_if=refuse_if
+                )
             except Exception:
                 if (
                     prior_provider is not None
