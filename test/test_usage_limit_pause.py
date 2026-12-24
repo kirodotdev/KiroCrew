@@ -428,12 +428,12 @@ class TestWorkflowCall:
         store = TaskStore(tmp_path / "tasks.db", network_fs=False).open()
         try:
             admission = RunnerAdmission(store, lane=RunnerLane(1))
-            fn = agent_pool.admitted_agent_fn(agent_fn, admission, run_id="wf", run_secs=3 * 3600)
+            ceiling = 3 * 3600  # never reached: the clock is the test's
+            fn = agent_pool.admitted_agent_fn(agent_fn, admission, run_id="wf", run_secs=ceiling)
             source = (
                 "META = {'name': 'one', 'description': 'one step'}\n"
                 "async def workflow(ctx):\n    return await ctx.agent('p')\n"
             )
-            ceiling = 3 * 3600  # never reached: the clock is the test's
             runner = WorkflowRunner(agent_fn=fn, timeout_secs=ceiling)
             run = asyncio.ensure_future(runner.run(source, run_id="wf", now="n"))
             row = workflow_task_id("wf", 1)
