@@ -8667,6 +8667,55 @@ session, and nine owner-only routes. There is no Realtime path and no structured
 dispatch. Its one decision point is `voice.addressed`, on the strict `desktop_text`
 scope ([The hands-free voice session](#the-hands-free-voice-session)).
 
+**A feature preview, off by default.** The switch is
+`dashboard.feature_previews.ask_kiro_crew` (Settings > Developer > Feature Previews >
+Ask Kiro Crew). The gateway answers for it
+(`computer_use_desktop_agent.preview_on`, over `edition_locks.preview_on`): a value that
+is not `true` is off, and an LTS build reads it off. While `config.json`,
+`config.local.json` or its dashboard section cannot be read it is off too, whatever was
+read before, since what cannot be read may hold the owner's `false`
+(`FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG`, `edition_locks.effective_previews`), and it returns
+when the file is repaired. Settings draws the same answer from its next read of the config.
+Neither moves the stored switch, so nothing that follows the previews in the config runs
+(`dashboard/server_runtime/config_watch.py` stops the turns of installed Apps on such a change), and the
+desktop app hears it at its own next read. Its one check is in `_gate`: while it is off, summon, ask and addressed answer 409 `desktop_agent_off`, so
+no run starts. The other routes still answer, so a run that was going when the switch
+went off keeps Pause, Resume and Stop until it ends. The `State` carries the switch as
+`preview`, and the shell's `readOffered` (`runtime/desktop-agent/index.js`) counts the
+agent as offered only while this app runs the gateway and that read says `preview` is
+`true`; a read that fails is off. Not offered, the shell registers no chord,
+shows no Ask in the tray and never shows the panel, whatever `desktopAgent.*` the
+electron-store holds; those stored settings are kept, a stored chord stays reserved
+from apps as on any gateway this app does not offer the agent on, and all of it applies
+again with the switch. The tray's Stop asks only that this app runs the gateway, so a live run keeps
+it. The page's one test is `useDesktopAgentOffered`: the shell's `offered` and the
+page's copy of the switch. It hides the setup section in Settings > Computer Use and
+the row in Settings > Shortcuts, and it draws the link to Settings > Computer Use under
+the switch, where setup is. The switch itself works only in the Mac desktop app on its own
+gateway (the config's `owned`, not an adopted one) and, until the app has answered, cannot
+be turned on; anywhere else it says **Mac desktop app only**, or **On in the Mac desktop
+app** while it is on, and can be turned off, not on. The panel's page goes by the `State`'s `preview`, as the shell does, so the
+two never leave an empty window: with it off and no run going it mounts nothing
+(`DesktopAgentRoute.tsx`), and only the first read of a `State` and one that failed leave it
+to the page's copy. A panel that goes so parks its words, with New when they were for a new chat
+(`UNSENT_NEW_CHAT_STORAGE_KEY`), stops a reply being read, and no microphone answer that
+comes later starts a recording. `usePreviewFlagServerSync` has the shell read the
+switch again whenever the value the gateway answers is first seen or changes, and each config
+`refresh` frame, sent once the gateway acts on a new value, has the page read the `State` and the
+shell's config, so a flip applies with no restart. The page reads the `State` each time the panel's window
+takes the keys as the shell shows it, or the shell hides it (`onPanelHidden`), too, and has a panel shown with nothing to
+draw hidden again, so no empty window keeps the keys. The shell also reads the switch by itself,
+every `PREVIEW_READ_MS` (30 s) after an answer and from `PREVIEW_RETRY_MS` (2 s) on, doubled
+each time, after a read that got none, while this app runs the gateway and the agent is turned
+on or a run is live, whose lost panel's stop is tried again then: what nobody told it of (a config file the dashboard saw before the gateway did, a reload
+that failed, a slow answer) is heard then, and nothing is touched while the answer
+stays, but for a stored chord another program held, which is asked for again. That read signs
+in once and keeps the session cookie in memory, until the gateway refuses it, this app no
+longer runs the gateway or its gateway no longer holds every listener the address can reach
+(the check a mint makes), since each token exchange writes to the gateway's files.
+Without the app's bridge, as in a browser, the page never mounts the panel. Computer Use
+itself, its live view and its defaults do not read the switch.
+
 **The chat.** `POST /api/computer-use/desktop-agent/ask` makes or reuses a slot of
 origin `SlotOrigin.DESKTOP_AGENT` (`"desktop_agent"`), the newest one unless the body
 says `{"new": true}`. The generic slot create cannot set that origin: it derives the
@@ -8875,7 +8924,7 @@ so no capture reaches a live view. A failed read withholds.
 
 **The state and its frame.** Every route answers the `State`
 (`available`, `reason` of `""`, `not_macos` or `computer_use_off`, `screenshots`,
-`speak_replies`, `slot`, `session_key`, `run`), with its disk reads off the
+`speak_replies`, `preview`, `slot`, `session_key`, `run`), with its disk reads off the
 loop. Each change of the run or its session pushes
 `{"type": "desktop_agent_state", "data": State}` to the host owner's sockets only
 (`deliver_ws_host_owners`, the envelope every owner frame uses); a teammate's socket
@@ -9355,7 +9404,10 @@ summon and focusing its field, in voice and typing mode alike: it never opens th
 microphone, sends or stops. While the panel listens or a run is live a click only
 shows it. The shortcut and the tray's Ask still listen in voice mode; main sends them
 on `desktop-agent:shortcut`, a channel the link never reaches. Otherwise the link
-opens Settings > Computer Use in the dashboard window. A launch the link started
+has the gateway asked again and opens Settings > Computer Use in the dashboard window, or,
+while this app runs the gateway and the feature preview is off, the Ask Kiro Crew switch under Settings >
+Developer > Feature Previews (`DESKTOP_AGENT_PREVIEW_ROUTE`; an LTS build has no such
+switch and keeps Settings > Computer Use). A launch the link started
 (macOS hands it to `open-url` before `ready`; on Windows and Linux it is in the launch
 arguments) builds the dashboard window hidden (`createWindow({ show: false })`; a
 saved maximized or fullscreen frame waits for its first show), connects without
@@ -9372,7 +9424,7 @@ A bare `kirocrew://` asks for that window too: after one the launch is no longer
 Ask launch (`askLaunch()` is false), so a window not built yet is built shown, and a
 later ask does not hide it again. A link after `ready` never hides a window. The link is held until
 the gateway serves and the owner has read whether it is offered (`desktopAgentReady`),
-so the panel shows rather than the setup page. A later ordinary link drops a held
+so the panel shows rather than the setup page or the preview's switch. A later ordinary link drops a held
 one.
 
 Settings > Computer Use shows **Open** at the right end of the Ask Kiro Crew
@@ -9403,7 +9455,9 @@ each `unstable`. Every refusal body is `{"error": code, "code": code}` with a
 lower_snake `code`. The order: 403
 `internal_secret_required` for the internal secret, 403 `dashboard_user_required`
 for an app token, then `require_owner_for_dashboard_caller` (a Shared Crew teammate
-is refused by path, `COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`), then 404 off macOS.
+is refused by path, `COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`), then 404 off macOS,
+then, for summon, ask and addressed, 409 `desktop_agent_off` while the feature preview
+is off.
 Summon reads, off the loop, the frontmost app in window order that is not Kiro Crew,
 else the first other app, and answers `{"front_app": {"name", "bundle_id"}}` or
 `null` while Computer Use is off, the session cannot be driven, or the target policy
@@ -9832,7 +9886,7 @@ and the button can try again. Every notice on the card and the guide gives its
 only), so the link does not read as part of the error.
 The card renders only where the bridge has both `ask` and `state` and its host shows
 it: the setup card and the panel exist only while the desktop agent is offered, which
-is only while this app runs the gateway it spawned. A plain browser tab, a remote
+is only while its feature preview is on and this app runs the gateway it spawned. A plain browser tab, a remote
 window and a gateway this app did not start keep the Settings card's own step that
 names the holder, with **Open System Settings**. Where the bridge is there, a read
 that fails (a refused call, an answer with no readings: `readGrantState` rejects)
@@ -10097,6 +10151,7 @@ never reopens by itself. Pinned by `website/electron/test/permission-guide.test.
 | `dashboard/handlers/computer_use.py` | `/api/computer-use/{config,invoke,frame}` |
 | `dashboard/handlers/computer_use_setup.py` | `/api/computer-use/setup` (GET, POST): gate, deadline (`verify` on the dispatch pool), document shaping |
 | `website/src/pages/settings/ComputerUsePanel.tsx` | Settings → Computer Use |
+| `website/src/pages/desktop-agent/DesktopAgentRoute.tsx` | `/desktop-agent`: mounts the panel once the feature preview is on or a run is going |
 | `website/src/pages/desktop-agent/DesktopAgentAskAppOpen.tsx` | Open in the Ask Kiro Crew section's heading, and its failure line |
 | `website/electron/native/ask-app/` | the Ask app: `main.m`, its decisions in plain C (`handoff.h`), its `Info.plist` and the symbols it may import (`allowed-symbols.txt`) |
 | `website/electron/scripts/ask-app-stage.js` | the `beforePack` hook that stages the Ask app for every macOS pack with the id, name, icon and version the build uses |

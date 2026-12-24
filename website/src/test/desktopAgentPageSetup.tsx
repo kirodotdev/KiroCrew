@@ -158,13 +158,14 @@ import { createTestStore, renderWithProviders } from './helpers'
 import { appendSlotMessage, selectSlotMessages } from '../store/chatSlice'
 import { i18nT } from '../i18n/t'
 import DesktopAgentPage from '../pages/desktop-agent/DesktopAgentPage'
-import { INPUT_MODE_STORAGE_KEY, UNSENT_WORDS_STORAGE_KEY } from '../pages/desktop-agent/useDesktopAgentPanel'
+import { INPUT_MODE_STORAGE_KEY, UNSENT_NEW_CHAT_STORAGE_KEY, UNSENT_WORDS_STORAGE_KEY } from '../pages/desktop-agent/useDesktopAgentPanel'
 
 export const state = (run: DesktopAgentState['run']['state'], extra: Partial<DesktopAgentState> = {}): DesktopAgentState => ({
   available: true,
   reason: '',
   screenshots: false,
   speak_replies: false,
+  preview: true,
   slot: 'desktop-1',
   session_key: 'session-1',
   run: { state: run, reason: '', target_app: run === 'running' ? 'Calculator' : '' },
@@ -188,6 +189,7 @@ export type Report = { live: boolean; listening: boolean }
 
 /** The shell's answer to each state report: by default it takes every one. */
 export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerReport: (state: Report) => Promise<boolean> = async () => true) {
+  panelHidden = () => {}
   bridge = {
     getConfig: vi.fn(async () => ({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true })),
     setConfig: vi.fn(async () => ({ ok: true, error: '' })),
@@ -199,7 +201,8 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
     getMicStatus: vi.fn(async () => mic),
     askMic: vi.fn(async () => ({ granted: true, error: '' })),
     onShellStop: vi.fn((cb: () => void) => { shellStop = cb; return () => {} }),
-    onPanelHidden: vi.fn((cb: () => void) => { panelHidden = cb; return () => {} }),
+    // The route and its panel hook each listen.
+    onPanelHidden: vi.fn((cb: () => void) => { const before = panelHidden; panelHidden = () => { before(); cb() }; return () => { panelHidden = before } }),
     onStopOtherVoice: vi.fn(() => () => {}),
     claimMic: vi.fn(() => { calls.push('claimMic') }),
     setPanelSize: vi.fn(),
@@ -287,5 +290,6 @@ export function endDesktopAgentPageCase() {
   delete window.desktopAgentAPI
   localStorage.removeItem(INPUT_MODE_STORAGE_KEY)
   localStorage.removeItem(UNSENT_WORDS_STORAGE_KEY)
+  localStorage.removeItem(UNSENT_NEW_CHAT_STORAGE_KEY)
   vi.restoreAllMocks()
 }

@@ -35,6 +35,12 @@ shim's internal credential is refused, then an app token, then anyone the owner 
 refuses (a Shared Crew teammate is refused by path in
 ``shared_crew.teammate_access``). Off macOS each answers 404.
 
+Ask Kiro Crew is a feature preview (:data:`PREVIEW_NAME`), off by default. While it is
+off or cannot be read, summon, ask and addressed answer 409 ``desktop_agent_off``, so
+no run starts. The other routes still answer: a run that was going keeps its Pause,
+Resume and Stop until it ends, and the State carries ``preview``, which the desktop app
+reads to decide whether it offers the panel at all.
+
 :func:`bind_desktop_agent` runs at gateway start. It installs the two lookups the
 Computer Use identity check reads (a slot's origin, a sub-agent's parent), so
 ``computer_use`` imports nothing from the dashboard, and it pushes a
@@ -70,10 +76,16 @@ OP_RESUME = "desktop_agent.resume"
 OP_PANEL_INPUT = "desktop_agent.panel_input"
 OP_ADDRESSED = "desktop_agent.addressed"
 
+#: The feature preview's name under ``dashboard.feature_previews``.
+PREVIEW_NAME = "ask_kiro_crew"
+#: What starts or feeds a new request: refused while the preview is off.
+NEW_ASK_OPS = frozenset({OP_SUMMON, OP_ASK, OP_ADDRESSED})
+
 STATE_EVENT = "desktop_agent_state"
 REASON_NOT_MACOS = "not_macos"
 REASON_COMPUTER_USE_OFF = "computer_use_off"
 ERR_BUSY = "desktop_agent_busy"
+ERR_OFF = "desktop_agent_off"
 ERR_COMPUTER_USE_OFF = "computer_use_off"
 #: A stop landed while the ask was being answered: the run is not set going over it.
 ERR_STOPPED = "desktop_agent_stopped"
@@ -123,11 +135,34 @@ class FrontApp:
 
 @dataclass(frozen=True)
 class Facts:
-    """What the ``State`` reads from disk: the keystone and ``computer_use.desktop_agent``."""
+    """What the ``State`` reads: the keystone, ``computer_use.desktop_agent``, the preview."""
 
     computer_use_on: bool = False
     screenshots: bool = False
     speak_replies: bool = False
+    preview: bool = False
+
+
+def preview_on() -> bool:
+    """Whether the feature preview is on. Never raises.
+
+    Off while a config layer or its dashboard section cannot be read, since that may hold
+    the owner's ``false`` (``FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG``).
+    """
+    from kiro_crew import edition_locks
+
+    cfg = _live_config()
+    return cfg is not None and edition_locks.preview_on(PREVIEW_NAME, cfg)
+
+
+async def _preview_admits() -> bool:
+    """:func:`preview_on` for a request. The live snapshot answers with no wait, so two
+    summons keep their order; only before the first snapshot does a thread read the file."""
+    from kiro_crew.config import live as config_live
+
+    if config_live.snapshot() is not None:
+        return preview_on()
+    return await asyncio.to_thread(preview_on)
 
 
 def read_facts() -> Facts:
@@ -145,7 +180,12 @@ def read_facts() -> Facts:
         shots = enable_state.desktop_agent_screenshots(state)
     except Exception:
         logger.debug("desktop agent keystone read failed", exc_info=True)
-    return Facts(computer_use_on=on, screenshots=shots, speak_replies=_speak_replies())
+    return Facts(
+        computer_use_on=on,
+        screenshots=shots,
+        speak_replies=_speak_replies(),
+        preview=preview_on(),
+    )
 
 
 def _on_macos() -> bool:
@@ -210,6 +250,7 @@ class DesktopAgent:
             "reason": reason,
             "screenshots": facts.screenshots,
             "speak_replies": facts.speak_replies,
+            "preview": facts.preview,
             "slot": str(getattr(slot, "key", "") or "") if slot is not None else "",
             "session_key": _session_key(slot) if slot is not None else "",
             "run": self.hold.snapshot().as_payload(),
@@ -427,7 +468,10 @@ def _audit(request: web.Request, operation: str, outcome: str, error: str = "") 
 async def _gate(
     request: web.Request, operation: str
 ) -> "tuple[DesktopAgent | None, web.Response | None]":
-    """The owner's own dashboard session on macOS, or the refusal."""
+    """The owner's own dashboard session on macOS, or the refusal.
+
+    A new ask (:data:`NEW_ASK_OPS`) is also refused while the feature preview is off.
+    """
     if request.get("internal_auth") is True:
         _audit(request, operation, "denied", "internal secret refused")
         return None, _error("internal_secret_required", 403)
@@ -440,6 +484,9 @@ async def _gate(
     agent = request.app.get(_AGENT_KEY)
     if agent is None or not agent.is_macos():
         return None, _error("not_found", 404)
+    if operation in NEW_ASK_OPS and not await _preview_admits():
+        _audit(request, operation, "denied", "feature preview off")
+        return None, _error(ERR_OFF, 409)
     return agent, None
 
 

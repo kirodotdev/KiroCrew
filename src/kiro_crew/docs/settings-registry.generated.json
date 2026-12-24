@@ -1940,6 +1940,14 @@
       "guidable": true
     },
     {
+      "id": "developer.ask-kiro-crew",
+      "label": "Ask Kiro Crew",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.ask-kiro-crew",
+      "hint": "Opens a small panel over the app you are using, where you tell Kiro Crew what to do in it.",
+      "guidable": true
+    },
+    {
       "id": "developer.automatic-cards-for-all-sessions",
       "label": "Automatic cards for all sessions",
       "tab": "developer",

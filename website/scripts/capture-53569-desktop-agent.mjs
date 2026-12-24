@@ -87,7 +87,7 @@ const chatRow = {
 
 /** `GET /api/computer-use/desktop-agent`, as `readDesktopAgentState` reads it. */
 const agentState = (run = {}, more = {}) => ({
-  available: true, reason: '', screenshots: false, speak_replies: false,
+  available: true, reason: '', screenshots: false, speak_replies: false, preview: true,
   slot: SLOT, session_key: 'session-1',
   run: { state: 'idle', reason: '', target_app: '', ...run },
   ...more,
@@ -261,7 +261,7 @@ async function openPanel(context, base, theme, scene) {
       stt.push(ws)
       ws.send(JSON.stringify({ type: 'ready' }))
     },
-    localStorageEntries: { 'mc-privacy-notice-v1': '1', 'mc-desktop-agent-input': scene.input || 'voice' },
+    localStorageEntries: { 'mc-privacy-notice-v1': '1', 'mc-preview-ask-kiro-crew': '1', 'mc-desktop-agent-input': scene.input || 'voice' },
     extra: async (path, route) => {
       const method = route.request().method()
       if (scene.routes && (await scene.routes(path, route, method))) return true
@@ -861,7 +861,7 @@ async function settingsFrame(context, base, theme, frame) {
   const config = cuConfig(frame.config)
   await stubDashboardApi(page, {
     theme,
-    localStorageEntries: { 'mc-privacy-notice-v1': '1' },
+    localStorageEntries: { 'mc-privacy-notice-v1': '1', 'mc-preview-ask-kiro-crew': '1' },
     extra: async (path, route) => {
       const method = route.request().method()
       if (frame.routes && (await frame.routes(path, route, method))) return true
