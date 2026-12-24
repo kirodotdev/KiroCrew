@@ -2572,6 +2572,15 @@
       "guidable": true
     },
     {
+      "id": "general.start-in-focus-mode",
+      "label": "Start in Focus Mode",
+      "tab": "general",
+      "route": "/settings/general?highlight=key%3Adashboard.focus_mode_default",
+      "hint": "Hides the top bar and nav rail until the pointer reaches the window edge. The top bar's Focus mode button brings them back until the next reload. Applies from the next load. Not on a phone or touch screen.",
+      "configKey": "dashboard.focus_mode_default",
+      "guidable": true
+    },
+    {
       "id": "general.touch-screen-layout",
       "label": "Touch screen layout",
       "tab": "general",
