@@ -117,7 +117,7 @@ class _MemoryDocumentRedacted(Exception):
 
 
 class _MemoryDocumentChanged(Exception):
-    """The document no longer holds the text the editor started from."""
+    """The document does not hold the text the editor started from."""
 
 
 def _memory_document_response(content: str) -> web.Response:

@@ -69,6 +69,9 @@ export default function MemoryDocCard({ docKey, store, title, info, rows, mono, 
   useEffect(() => { if (!doc.isFetching) setSettling(false) }, [doc.isFetching])
 
   const save = useMutation({
+    // The gateway is usually on loopback: a browser that reports itself offline must
+    // not park the Save, or the box would stay read-only with nothing in flight.
+    networkMode: 'always',
     mutationFn: ({ content, base }: { content: string; base: string | undefined }) => write(content, store || undefined, base),
     onSuccess: (_result, { content: saved }) => {
       setSettling(true)

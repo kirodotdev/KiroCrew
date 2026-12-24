@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { screen, waitFor, act, fireEvent } from '@testing-library/react'
+import { onlineManager } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
 import MemoryDocCard from '../pages/overview/MemoryDocCard'
@@ -66,5 +67,18 @@ describe('MemoryDocCard sends the loaded text as the base of its Save', () => {
     card.type('second edit')
     await card.save()
     await waitFor(() => expect(card.write).toHaveBeenLastCalledWith('second edit', undefined, 'first edit\n- their line\n'))
+  })
+
+  it('sends its Save while the browser reports itself offline', async () => {
+    const card = mount('loaded text')
+    await card.ready()
+    onlineManager.setOnline(false)
+    try {
+      card.type('offline edit')
+      await card.save()
+      await waitFor(() => expect(card.write).toHaveBeenCalledWith('offline edit', undefined, 'loaded text'))
+    } finally {
+      onlineManager.setOnline(true)
+    }
   })
 })
