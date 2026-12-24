@@ -341,6 +341,9 @@ export default function SessionAutomationPopover({
   }, [editorKey, monitor, open])
 
   const mutation = useMutation({
+    // Run (and refuse) at once: the default 'online' mode holds a write while
+    // the browser reads offline and sends it on reconnect, unpressed.
+    networkMode: 'always',
     mutationFn: (request: Mutation) => {
       // Every monitor write goes through here; one left open as the pane went
       // offline is refused before its request, and its dialog stays as it is.

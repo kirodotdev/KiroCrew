@@ -1060,7 +1060,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
               {i18nT('components.autoNudgePopover.clear_goal_question')}
             </span>
             <div className="flex items-center gap-2 shrink-0" data-testid="auto-nudge-controls">
-              <Btn type="button" danger className="bg-danger text-danger-fg border-danger hover:bg-danger hover:border-danger hover:opacity-90" onClick={clear} disabled={saving}>
+              <Btn type="button" danger className="bg-danger text-danger-fg border-danger hover:bg-danger hover:border-danger hover:opacity-90" onClick={clear} disabled={saving || !paneOnline}>
                 {i18nT('components.autoNudgePopover.clear_goal_for_good')}
               </Btn>
               <Btn type="button" onClick={() => setConfirmClear(false)} disabled={saving}>
@@ -1075,7 +1075,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
                 type="button"
                 data-testid="auto-nudge-clear"
                 onClick={() => setConfirmClear(true)}
-                disabled={saving}
+                disabled={saving || !paneOnline}
                 className="border-none bg-transparent p-0 text-[11px] text-danger underline cursor-pointer hover:text-danger disabled:opacity-30 disabled:cursor-not-allowed"
               >
                 {i18nT(finished ? 'components.autoNudgePopover.clear_finished_goal' : 'components.autoNudgePopover.clear_stopped_goal')}

@@ -105,9 +105,19 @@ describe('surfaces open when the pane goes offline', () => {
   it('dims only the controls of a held card, so its text keeps full contrast', () => {
     const { store } = renderWithProviders(<OfflineInert><p>Which order?</p><button>Ship it</button></OfflineInert>)
     act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
-    const held = screen.getByText('Which order?').closest('[aria-disabled="true"]') as HTMLElement
+    const held = screen.getByText('Which order?').parentElement as HTMLElement
     expect(held.className).not.toMatch(/(^|\s)opacity-\d/)
-    expect(held.className).toContain('[&_:is(button,input,textarea,select)]:opacity-60')
+    expect(held.className).toContain('[&_:is(button,input,textarea,select):not([data-offline-local])]:opacity-60')
+  })
+
+  it('marks the refused controls of a held card and leaves its local ones available', () => {
+    const { store } = renderWithProviders(<OfflineInert><p>Which order?</p><button>Ship it</button><button data-offline-local="">Next</button></OfflineInert>)
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    expect(screen.getByText('Which order?').closest('[aria-disabled]')).toBeNull()
+    expect(screen.getByText('Ship it').getAttribute('aria-disabled')).toBe('true')
+    expect(screen.getByText('Next').hasAttribute('aria-disabled')).toBe(false)
+    act(() => { store.dispatch(sseConnected()) })
+    expect(screen.getByText('Ship it').hasAttribute('aria-disabled')).toBe(false)
   })
 
   it('refuses a double-click inside a held card', () => {

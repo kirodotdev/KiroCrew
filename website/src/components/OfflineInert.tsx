@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { CloudOff } from 'lucide-react'
 import { readsOffline, useOfflineNow } from '../lib/offlineReading'
 import { i18nT } from '../i18n/t'
@@ -30,10 +30,38 @@ export function OfflineHold({ on, children }: { on: boolean; children: ReactNode
   ) : <span className="contents">{children}</span>
 }
 
+/** The controls a held card refuses; a `data-offline-local` one (paging,
+ *  Show full command) keeps working, so it is neither dimmed nor marked. */
+const HELD = 'button, input, textarea, select, [role="button"], [role="radio"], [role="checkbox"], [role="option"]'
+
+/** Marks each refused control `aria-disabled` while offline, including ones
+ *  that mount meanwhile, and leaves a control's own value alone. */
+function useHeldControls(offline: boolean) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const root = ref.current
+    if (!offline || !root) return
+    const mark = () => root.querySelectorAll(HELD).forEach(el => {
+      if (el.hasAttribute('data-offline-local') || el.hasAttribute('aria-disabled')) return
+      el.setAttribute('aria-disabled', 'true')
+      el.setAttribute('data-offline-held', '')
+    })
+    mark()
+    const watch = new MutationObserver(mark)
+    watch.observe(root, { subtree: true, childList: true })
+    return () => {
+      watch.disconnect()
+      root.querySelectorAll('[data-offline-held]').forEach(el => { el.removeAttribute('aria-disabled'); el.removeAttribute('data-offline-held') })
+    }
+  }, [offline])
+  return ref
+}
+
 // One wrapper for both states, so going offline never remounts the card and
 // loses what was typed into it; online it is `display: contents`.
 function Lockable({ children, hint }: { children: ReactNode; hint: boolean }) {
   const offline = useOfflineNow()
+  const ref = useHeldControls(offline)
   return (
     <div data-offline-inert={offline ? '' : undefined} className={offline ? undefined : 'contents'}>
       {/* Not `inert`: that would take the card's text out of the accessibility
@@ -41,10 +69,7 @@ function Lockable({ children, hint }: { children: ReactNode; hint: boolean }) {
           Only the controls dim: the question and the card's text keep full
           contrast. No filter on this wrapper either: a filter here changes
           what a Glass card's backdrop blur samples, and greys the card. */}
-      <div
-        aria-disabled={offline ? 'true' : undefined}
-        className={offline ? '[&_:is(button,input,textarea,select)]:opacity-60 [&_:is(button,input,textarea,select)]:saturate-50 [&_:is(button,input,textarea,select)]:cursor-not-allowed' : 'contents'}
-      >
+      <div ref={ref} className={offline ? '[&_:is(button,input,textarea,select):not([data-offline-local])]:opacity-60 [&_:is(button,input,textarea,select):not([data-offline-local])]:saturate-50 [&_:is(button,input,textarea,select):not([data-offline-local])]:cursor-not-allowed' : 'contents'}>
         {children}
       </div>
       {offline && hint && (
