@@ -164,13 +164,14 @@ def _rows_a_search_may_return(query: str, rows: list[dict]) -> list[dict]:
     *query* names a skill when it is its name or key and nothing else (``$`` and the word
     "skill" aside). A full key names that one skill, as in :func:`resolve_dollar_skills`.
     """
-    typed = query.strip()
-    named = dollar_lookup(rows)(typed.lstrip("$"))
-    # ``$name`` means the skill it starts in chat, and so does a key typed in full: another
-    # key can differ only by case.
-    if named is not None and (typed.startswith("$") or typed == named):
+    words = query.split()
+    tokens = [word for word in words if word.casefold() != "skill"]
+    named = dollar_lookup(rows)(tokens[0].lstrip("$")) if len(tokens) == 1 else None
+    # ``$name`` means the one skill it starts in chat, or none. A key typed in full names
+    # its own skill: another key can differ only by case.
+    if any(word.startswith("$") for word in words) or (named and tokens == [named]):
         return [r for r in rows if not r.get("user_only") or r["key"] == named]
-    asked = [word.lstrip("$").casefold() for word in query.split()]
+    asked = [word.casefold() for word in words]
     # As typed first: a skill's own name may hold the word.
     for spelled in (" ".join(asked), " ".join(word for word in asked if word != "skill")):
         for names in (_full_key, _own_names):

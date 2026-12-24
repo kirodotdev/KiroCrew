@@ -708,6 +708,18 @@ def test_a_dollar_search_names_the_skill_chat_would_start(tmp_path):
     assert both.search_skills_report("handoff").matches[0]["name"] == "handoff"
 
 
+@pytest.mark.parametrize("query", ["$handoff", "$handoff skill", "$handoff now"])
+def test_a_dollar_search_that_starts_nothing_in_chat_finds_no_user_only_skill(tmp_path, query):
+    root = tmp_path / "skills"
+    for team in ("one", "two"):
+        _create_skill(root, f"{team}/handoff", HELD.format("handoff", FLAG + f"license: {team}\n"))
+    twins = _settled(SkillsLoader(root, install_builtins=False))
+
+    assert twins.resolve_dollar_skills(query) == []
+    assert twins.search_skills_report(query).matches == []
+    assert len(twins.search_skills_report("handoff").matches) == 2
+
+
 def test_an_amount_does_not_start_a_skill_named_so(tmp_path):
     _create_skill(tmp_path / "skills", "skillsh/404-0123456789ab", HELD.format("404", FLAG))
     held = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
