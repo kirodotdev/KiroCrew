@@ -35,7 +35,7 @@ def _kernel(monkeypatch: pytest.MonkeyPatch, attached: int) -> list[str]:
 
     kernel32 = SimpleNamespace(GetConsoleProcessList=count, FreeConsole=free)
     monkeypatch.setattr(ctypes, "WinDLL", lambda *_a, **_k: kernel32, raising=False)
-    monkeypatch.setattr(platform_compat_winproc, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
     return freed
 
 
@@ -52,7 +52,7 @@ def test_only_a_console_of_its_own_is_left(monkeypatch, attached: int, freed: bo
 
 def test_off_windows_nothing_is_asked(monkeypatch) -> None:
     calls = _kernel(monkeypatch, 1)
-    monkeypatch.setattr(platform_compat_winproc, "IS_WINDOWS", False)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     assert platform_compat.leave_own_console() is False
     assert calls == []
 
