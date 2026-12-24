@@ -60,6 +60,7 @@ from kiro_crew import step_progress  # noqa: F401 - re-export
 from kiro_crew import extras as _extras
 from kiro_crew.config.paths import data_home  # noqa: F401 - re-export
 from kiro_crew.extras import dist_name as _dist_name
+from kiro_crew.platform import wheel_engine_bundle as _bundle
 from kiro_crew.platform import wheel_engine_extras as _wheel_engine_extras
 from kiro_crew.platform.tree_liveness import LIVENESS_LOCK, TREE_MARKER
 from kiro_crew.platform_compat import (  # noqa: F401 - re-export
@@ -372,6 +373,7 @@ def parse_and_validate_manifest(
     channel: str,
     artifact_base: str,
     platform_tag: str = "any",
+    bundle: bool = False,
 ) -> tuple[dict[str, str], bytes, bytes]:
     """Structural validation + canonicalization, PURE (no I/O).
 
@@ -384,6 +386,7 @@ def parse_and_validate_manifest(
     bytes verifies. *platform_tag* names the wheel a platform manifest
     (``latest-cli-<tag>.json``) must point at; ``any`` is ``latest-cli.json``'s.
     """
+    expected = _MANIFEST_EXPECTED_FIELDS | (_bundle.BUNDLE_FIELDS if bundle else frozenset())
     if len(raw) > _MANIFEST_MAX_BYTES:
         raise WheelUpdateError("manifest exceeds the size ceiling")
     try:
@@ -392,15 +395,15 @@ def parse_and_validate_manifest(
         raise WheelUpdateError(f"manifest is not valid JSON: {exc}") from exc
     if (
         not isinstance(manifest, dict)
-        or not _MANIFEST_EXPECTED_FIELDS <= set(manifest)
-        or set(manifest) - _MANIFEST_EXPECTED_FIELDS - _MANIFEST_OPTIONAL_FIELDS
+        or not expected <= set(manifest)
+        or set(manifest) - expected - _MANIFEST_OPTIONAL_FIELDS
     ):
         raise WheelUpdateError("manifest carries unexpected fields")
     if not all(isinstance(v, str) and v for v in manifest.values()):
         raise WheelUpdateError("manifest carries an invalid field type")
     if "min_version" in manifest and not _MIN_VERSION_RE.match(manifest["min_version"]):
         raise WheelUpdateError("manifest min_version fails validation")
-    if manifest["schema"] != _CLI_MANIFEST_SCHEMA:
+    if manifest["schema"] != (_bundle.BUNDLE_SCHEMA if bundle else _CLI_MANIFEST_SCHEMA):
         raise WheelUpdateError("unsupported manifest schema")
     if manifest["algorithm"] != "RSASSA_PKCS1_V1_5_SHA_256":
         raise WheelUpdateError("unsupported signature algorithm")
@@ -423,6 +426,8 @@ def parse_and_validate_manifest(
     expected_url = f"{artifact_base}/cli/{channel}/{version}/{wheel_name}"
     if manifest["wheel_url"] != expected_url:
         raise WheelUpdateError("manifest wheel_url is not the canonical artifact URL")
+    if bundle:
+        _bundle.check_fields(manifest, artifact_base=artifact_base, tag=platform_tag)
 
     try:
         signature = base64.b64decode(manifest["signature"], validate=True)
@@ -457,14 +462,16 @@ def fetch_verified_manifest(
     wheel that carries the pinned KAS engine with the code. A platform manifest
     that is absent (403 or 404) or names another version (a promoted stable or
     a mirrored insider that published no platform wheels) leaves the pure
-    wheel's payload; one that fails validation or its signature is refused.
+    wheel's payload; one that fails validation or its signature is refused. A
+    bundle install reads only the bundle's manifest, which names the wheel too.
     """
+    from kiro_crew.platform import update_layout
     from kiro_crew.platform import wheel_engine_platform as plat
 
-    def _verified(url: str, tag: str) -> dict[str, str]:
+    def _verified(url: str, tag: str, bundle: bool = False) -> dict[str, str]:
         raw = _fetch_bytes(url, _MANIFEST_MAX_BYTES, _FETCH_TIMEOUT_SECS, cancel=ctx.cancel)
         payload, canonical, signature = parse_and_validate_manifest(
-            raw, channel=channel, artifact_base=artifact_base, platform_tag=tag
+            raw, channel=channel, artifact_base=artifact_base, platform_tag=tag, bundle=bundle
         )
         _raise_if_cancelled(ctx.cancel)
         # One scratch directory per verification: the no-/dev/fd fallback creates
@@ -473,8 +480,10 @@ def fetch_verified_manifest(
         _verify_signature(canonical, signature, scratch, ctx=ctx)
         return payload
 
-    pure = _verified(f"{feed_base}/feed/{channel}/latest-cli.json", "any")
     tag = plat.host_wheel_tag()
+    if update_layout.bundle_install():
+        return _verified(update_layout.cli_feed(feed_base, channel)[0], str(tag), bundle=True)
+    pure = _verified(f"{feed_base}/feed/{channel}/latest-cli.json", "any")
     if tag is None:
         return pure
     try:
@@ -656,8 +665,12 @@ def build_shadow_venv(
     *,
     ctx: _BuildContext = _NO_CONTEXT,
     extras: tuple[str, ...] = (),
+    offline: list[str] | None = None,
 ) -> None:
     """Build a FRESH venv at *shadow_dir* and install *wheel_path* into it.
+
+    *offline* is a bundle install's whole pip command (``wheel_engine_bundle``): it
+    replaces the resolution from an index, and no other pip command runs.
 
     *extras* are installed with the wheel, in the same pip command (see
     :func:`_carried_extras`), so a carried extra with no wheel for this host
@@ -759,6 +772,10 @@ def build_shadow_venv(
         ctx=ctx,
     )
     shadow_pip = [str(shadow_dir / "bin" / "python3"), "-I", "-m", "pip"]
+    if offline is not None:
+        argv = [*_bundle.pip_env_prefix(), *shadow_pip, *offline]
+        _run(argv, _PIP_INSTALL_TIMEOUT_SECS, "pip install from the bundle", ctx=ctx)
+        return
     try:
         # Best-effort pip refresh, exactly as cli.sh does; a failure here is
         # not a failed update (a cancel is, and propagates).
@@ -788,17 +805,13 @@ def build_shadow_venv(
     except WheelUpdateCancelled:
         raise
     except WheelUpdateError as exc:
-        # Same classification cli.sh's _report_pip_failure applies: under the
-        # binary-only policy, pip's "No matching distribution found" means no
-        # release it may install has a wheel for this host, OR the index could
-        # not be reached, so the refusal names both, the platform and the way
-        # out rather than leaving the operator with pip's raw text alone.
+        # As cli.sh's _report_pip_failure: no wheel for this host, OR no index.
         missing = _no_wheel_packages(str(exc)) if policy else []
         if not missing:
             raise
         raise WheelUpdateError(
             _no_wheel_message(missing)
-            + _carried_extra_hint(missing, extras)
+            + _wheel_engine_extras.carried_extra_hint(missing, extras)
             + f" (pip said: {exc})"
         ) from exc
     _wheel_engine_extras.add_memory_index_extra(shadow_pip, policy, wheel_path, extras, ctx)
@@ -819,28 +832,6 @@ def _carried_extras() -> tuple[str, ...]:
             continue
         carried.append(extra)
     return tuple(sorted(carried))
-
-
-def _carried_extra_hint(missing: list[str], extras: tuple[str, ...]) -> str:
-    """The way out when a package pip could not find belongs to a carried extra
-    and is not one the release requires without any extra, which no uninstall drops."""
-    try:
-        requires = _metadata.requires(distribution_name()) or []
-    except _metadata.PackageNotFoundError:
-        requires = []
-    base = {_dist_name(r) for r in requires if "extra" not in r.partition(";")[2]}
-    names = {_dist_name(m) for m in missing} - base
-    owned = {e: {_dist_name(r) for r in _extras.requirements_for_extra(e)} for e in extras}
-    owners = sorted(e for e, packages in owned.items() if names & packages)
-    if not owners:
-        return ""
-    # Only what pip could not find: an extra's other packages may back another extra.
-    packages = ", ".join(sorted(names & set().union(*(owned[e] for e in owners))))
-    return (
-        f". The update carries the optional extra {', '.join(owners)} because the running "
-        f"install has it; to update without compiling, uninstall {packages} from the "
-        "running install and the update stops carrying it"
-    )
 
 
 _NO_WHEEL_RE = re.compile(r"No matching distribution found for ([^\s]+)")
@@ -1434,6 +1425,15 @@ def _apply_locked(
         wheel_path = download_verified_wheel(payload, workdir, cancel=ctx.cancel)
         progress("Wheel SHA-256 verified against the signed digest.")
 
+        offline = None
+        if "bundle_url" in payload:
+            progress("Downloading the signed dependency bundle…")
+            offline = _bundle.pip_arguments(
+                *(payload, wheel_path, workdir, distribution_name(), _carried_extras()),
+                venv_parent=layout.legacy.parent,
+                cancel=ctx.cancel,
+            )
+
         shadow_dir = layout.versioned_tree(version)
         # Which directory, if any, sat at the tree's name before this attempt.
         # A rebuild that replaces it creates a new one; a rebuild that refuses
@@ -1447,6 +1447,7 @@ def _apply_locked(
                 stable_link=layout.stable_link,
                 ctx=ctx,
                 extras=_carried_extras(),
+                offline=offline,
             )
             progress("Verifying the new environment…")
             verify_shadow_venv(shadow_dir, version, ctx=ctx)

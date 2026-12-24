@@ -502,7 +502,8 @@ every wheel apply checks the pin again under the update lock before downloading
     on quit and only until the person sets it with "Install when I quit".
     After that the dialog can be closed and the build installs on quit. The
     app restarts only when the person presses the restart button.
-    The release feed's own floor (`min_version` in `latest-cli.json`, see
+    The release feed's own floor (`min_version` in `latest-cli.json`, or in
+    `latest-cli-bundle-<tag>.json` for an install made with `cli.sh --bundle`, see
     [release.md](../../build/release.md#breaking-releases-the-forced-update-floor))
     reaches both installs the same way, with one difference in the app: while
     the build the app offers is still below the feed floor, and this policy

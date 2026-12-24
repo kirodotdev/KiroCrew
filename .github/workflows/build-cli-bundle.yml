@@ -22,6 +22,10 @@ on:
       - "packaging/python-licenses/**"
       - "packaging/signing/cli-bundle-manifest.py"
       - "packaging/signing/cli-manifest.py"
+      - "cli.sh"
+      - "scripts/cli_bundle_e2e/**"
+      - "src/kiro_crew/platform/wheel_engine*.py"
+      - "src/kiro_crew/platform/update_layout.py"
   workflow_call:
     inputs:
       version:
@@ -76,6 +80,12 @@ jobs:
 
       - name: Gate - install from the bundle with the network off
         run: bash packaging/verify-cli-bundle.sh bundle-dist
+
+      # This checkout's installer and update engine, not the published ones, so
+      # it says nothing about the bundle being published: pull requests only.
+      - name: Install and update with cli.sh --bundle, only the download host reachable
+        if: github.event_name == 'pull_request'
+        run: bash scripts/cli_bundle_e2e/run.sh bundle-dist
 
       - name: Record the sha256 of the gated bundle
         id: sum

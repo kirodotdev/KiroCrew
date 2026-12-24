@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -194,6 +195,36 @@ def test_a_signature_by_another_key_is_never_written(tmp_path: Path, key) -> Non
 
 
 @posix_tools
+@pytest.mark.parametrize("change", ["wheel schema", "not canonical"])
+def test_only_a_bundle_manifest_is_ever_sent_to_the_key(
+    tmp_path: Path, key, monkeypatch, change: str
+) -> None:
+    good = _payload(_release(tmp_path, key), key[1])
+    assert b'"schema":"' + mod.SCHEMA.encode() in good
+    bad = good + b"\n" if change == "not canonical" else None
+    asked: list[bytes] = []
+
+    def kms(_arn: str, _der: bytes, digest: bytes) -> bytes:
+        asked.append(digest)
+        return _sign(key[0], (tmp_path / "p.json").read_bytes(), tmp_path)
+
+    monkeypatch.setattr(mod._signer, "kms_sign_digest", kms)
+    args = ["kms-sign", "--payload", str(tmp_path / "p.json"), "--key-arn", "arn"]
+    args += ["--public-key", str(key[1]), "--output", str(tmp_path / "signed.json")]
+    monkeypatch.setattr(sys, "argv", ["cli-bundle-manifest", *args])
+
+    (tmp_path / "p.json").write_bytes(
+        bad or good.replace(mod.SCHEMA.encode(), mod._signer.SCHEMA.encode())
+    )
+    assert mod.main() == 1
+    assert asked == [] and not (tmp_path / "signed.json").exists()
+
+    (tmp_path / "p.json").write_bytes(good)
+    assert mod.main() == 0
+    assert asked == [hashlib.sha256(good).digest()]
+
+
+@posix_tools
 def test_the_two_manifest_kinds_are_never_accepted_as_each_other(tmp_path: Path, key) -> None:
     from kiro_crew.platform import wheel_engine
 
@@ -294,7 +325,7 @@ def test_only_the_publish_job_can_sign_or_upload() -> None:
         "id-token": "write",
         "attestations": "write",
     }
-    assert publish["needs"] == ["resolve", "build"]
+    assert set(publish["needs"]) == {"resolve", "build"}
     names = [step.get("name") for step in publish["steps"]]
     check = names.index("Check every bundle and write the payloads to sign")
     assert (

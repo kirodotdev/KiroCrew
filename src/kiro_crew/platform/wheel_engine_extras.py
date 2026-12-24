@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Final
 
 from kiro_crew import extras as _extras
+from kiro_crew.extras import dist_name as _dist_name
 from kiro_crew.platform import wheel_engine_build_child as _build_child
 from kiro_crew.platform.wheel_engine_contract import (
     _PIP_INSTALL_TIMEOUT_SECS,
@@ -101,3 +102,25 @@ def _satisfies(dist: _metadata.Distribution | None, req: Requirement) -> bool:
         return req.specifier.contains(dist.version, prereleases=True)
     except InvalidVersion:
         return False
+
+
+def carried_extra_hint(missing: list[str], extras: tuple[str, ...]) -> str:
+    """The way out when a package pip could not find belongs to a carried extra
+    and is not one the release requires without any extra, which no uninstall drops."""
+    try:
+        requires = _metadata.requires(distribution_name()) or []
+    except _metadata.PackageNotFoundError:
+        requires = []
+    base = {_dist_name(r) for r in requires if "extra" not in r.partition(";")[2]}
+    names = {_dist_name(m) for m in missing} - base
+    owned = {e: {_dist_name(r) for r in _extras.requirements_for_extra(e)} for e in extras}
+    owners = sorted(e for e, packages in owned.items() if names & packages)
+    if not owners:
+        return ""
+    # Only what pip could not find: an extra's other packages may back another extra.
+    packages = ", ".join(sorted(names & set().union(*(owned[e] for e in owners))))
+    return (
+        f". The update carries the optional extra {', '.join(owners)} because the running "
+        f"install has it; to update without compiling, uninstall {packages} from the "
+        "running install and the update stops carrying it"
+    )

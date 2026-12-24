@@ -587,7 +587,8 @@ def _run_installer(
     if os.name == "nt":
         pytest.skip("cli.sh is supported on macOS and Linux only")
     tools, curl_marker, install_marker = _write_fake_tools(root)
-    env = os.environ.copy()
+    # The installer reads its options from KIROCREW_*: the host's own never reach a run.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("KIROCREW_")}
     env.update(
         {
             "PATH": f"{tools}{os.pathsep}{env['PATH']}",
@@ -1533,8 +1534,9 @@ def test_installer_fetches_authenticated_urls_without_redirects() -> None:
         if line.strip().removeprefix("if ").startswith("curl ") and '"$' in line
     ]
 
-    # The channel manifest, the platform manifest and the wheel.
-    assert len(fetches) == 3
+    # The channel manifest, the platform manifest and the wheel; with --bundle, the
+    # bundle's manifest and the bundle.
+    assert len(fetches) == 5
     assert all("--proto '=https'" in line for line in fetches)
     assert all(re.search(r"(?:^|\s)-[^\s]*L", line) is None for line in fetches)
     manifest_fetch = next(line for line in fetches if '"$MANIFEST_URL"' in line)

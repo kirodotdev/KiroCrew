@@ -814,7 +814,8 @@ wheel and `kirocrew kas install`, which stays the fallback and migration path.
 
 A machine that can reach only the download host cannot fetch Python or the
 dependency wheels (#56946). For the newest nightly, `publish-cli-bundle.yml`
-publishes one bundle per Linux CPU type that holds both. Nothing reads it yet.
+publishes one bundle per Linux CPU type that holds both. `cli.sh --bundle` and the
+updates of an install it made read them (docs/guides/install.md).
 
 ```
 cli/nightly/<version>/kirocrew-bundle-<version>-<tag>.tar.gz   immutable
@@ -847,7 +848,8 @@ feed/nightly/latest-cli-bundle-<tag>.json                      pointer, no-cache
   bundle is built, among files uploaded by the wheel's signed `pub_date` (so
   newer releases do not change a rebuild), and hashed as downloaded:
   those hashes prove the bundle did not change afterwards, not that PyPI served a
-  good file.
+  good file. A file PyPI withdraws after an upload that stopped half way changes
+  the rebuilt archive, and that nightly then gets no bundle.
 
 ## The macOS trust chain
 

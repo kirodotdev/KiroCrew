@@ -84,9 +84,9 @@ done
 # ── Dependency wheels ────────────────────────────────────────────────────────
 # pip runs inside the glibc 2.28 image, so it picks the wheels a host at the
 # platform wheel's floor can run. Wheels only: nothing is built or executed.
-# Only files on PyPI by the release's signed publication date are taken, so newer
-# releases do not change a rebuild, and a lane that stopped half way through its
-# uploads can finish. shortcut: a file PyPI yanks in between still changes the
+# Only files on PyPI by the wheel manifest's signed pub_date (the source commit's
+# time, not the hour the release went out) are taken, so newer releases do not
+# change a rebuild, and a lane that stopped half way through its uploads can finish. shortcut: a file PyPI yanks in between still changes the
 # archive, and that version then gets no bundle; keep the first archive for the
 # retry if that ever happens.
 PUB_DATE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pub_date"])' "$WORK/wheel-manifest.json")"

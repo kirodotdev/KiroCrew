@@ -17,6 +17,7 @@ from typing import NamedTuple
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.beacon import distribution
+from kiro_crew.bounded_read import bounded_read_regular_file
 from kiro_crew.config.paths import data_home
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
 from kiro_crew.platform.update_capability import (
@@ -373,14 +374,48 @@ def set_release_channel(channel: str) -> str:
     return normalized
 
 
+def bundle_install() -> bool:
+    """Did ``cli.sh --bundle`` build this install (its ``python-mode`` marker)?
+
+    Read as ``cli.sh`` reads it: a plain regular file, its first bytes only, since
+    the data home is agent-writable. The marker only chooses between two signed
+    sources; it never relaxes a check.
+    """
+    marker = data_home() / "python-mode"
+    try:
+        if marker.is_symlink():
+            return False
+        return bounded_read_regular_file(str(marker), 16).strip() == b"bundle"
+    except OSError:
+        return False
+
+
+def cli_feed(feed_base: str, channel: str) -> tuple[str, str]:
+    """``(URL, schema)`` of the signed manifest that names *channel*'s version here.
+
+    A bundle install follows the bundle's own pointer, so a release without a bundle
+    is not offered to it.
+    """
+    from kiro_crew.platform import wheel_engine_bundle, wheel_engine_platform
+
+    if bundle_install():
+        tag = wheel_engine_platform.host_wheel_tag()
+        url = f"{feed_base}/feed/{channel}/latest-cli-bundle-{tag}.json"
+        return url, wheel_engine_bundle.BUNDLE_SCHEMA
+    return f"{feed_base}/feed/{channel}/latest-cli.json", "kirocrew-cli-artifact-manifest-v1"
+
+
 def cdn_bases() -> tuple[str, str]:
     """``(feed base, artifact base)`` — mirrors ``cli.sh``'s two URL classes.
 
-    Respects ``KIROCREW_CDN_BASE`` override for alternate CDNs / testing.
+    Respects ``KIROCREW_CDN_BASE`` override for alternate CDNs / testing. A bundle
+    install reads both from the download host, the only one it may count on.
     """
     override = (os.environ.get("KIROCREW_CDN_BASE") or "").strip().rstrip("/")
     if override:
         return override, override
+    if bundle_install():
+        return "https://download.crew.kiro.dev", "https://download.crew.kiro.dev"
     return "https://updates.crew.kiro.dev", "https://download.crew.kiro.dev"
 
 
@@ -450,6 +485,8 @@ __all__ = [
     "detect_install_layout",
     "release_channel",
     "set_release_channel",
+    "bundle_install",
+    "cli_feed",
     "cdn_bases",
     "cdn_bases_are_safe",
     "wheel_update_command",
