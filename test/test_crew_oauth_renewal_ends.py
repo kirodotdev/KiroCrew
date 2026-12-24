@@ -423,6 +423,8 @@ async def test_only_an_absent_or_refused_grant_asks_an_app_for_a_sign_in(monkeyp
         raise CrewOAuthError(code)
 
     monkeypatch.setattr(crew_oauth, "usable_grant", _fails)
+    # Connect serves the slug here: test_app_connection_connect_block covers where it does not.
+    monkeypatch.setattr(calls, "connect_block", lambda _slug: None)
     with pytest.raises(calls.ConnectionCallError) as err:
         await calls._access_token(SLUG, None)
     assert (err.value.status, err.value.code) == told
