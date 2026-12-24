@@ -2727,6 +2727,18 @@ measures, never above.
   leader's exit, so a leader that really lives on fails there, not at the signal.
   `platform_compat_kill._killpg` reads the same EPERM for `src/`.
 
+- **A stand-in that signals itself waits for the signal; it never falls through to an
+  exit.** `os.kill(os.getpid(), SIGKILL)` from a thread can return before the kill
+  lands: macOS may hand a signal sent to the process to another thread (the one the
+  event loop blocks in), and the caller runs on. A next line of `os._exit(1)` then
+  races the kill, and the process ends with 1, not -9. MEASURED:
+  `test_script_hooks_gateway_death.py::test_a_running_hook_is_killed_when_its_gateway_dies[sigkill]`
+  (#57704) asserted -9 and got `(1, '')` on macOS backend shards of four pull
+  requests (run 51430066434), while Linux and `main`'s push runs (which skip the
+  macOS backend shards) stayed green. After a self-signal, block (`while True:
+  time.sleep(1)`) and let the run's own bound fail a signal that never comes, or send
+  the signal with `signal.raise_signal`, which aims it at the calling thread.
+
 - **A walker rooted at the REPO ROOT must prune `.worktrees/`.** It is gitignored and
   holds other branches' entire checkouts, so a corpus or ratchet gate that descends it
   audits code that is not on this branch and reports offenders nobody on this branch can

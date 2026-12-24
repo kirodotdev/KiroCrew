@@ -642,6 +642,16 @@ custom-rules:
           seven PRs). Build the path under `tmp_path` and point the module
           constants the check reads at `tmp_path` too (testing-conventions §
           A faked host condition changes with the check that reads it).
+      25. A stand-in process (a `-c` script, a helper child) that sends itself a
+          fatal signal with `os.kill(os.getpid(), SIG...)` and then reaches an
+          exit on the next lines (`os._exit(1)`, `sys.exit`, the end of the
+          script), while the test asserts the signal's return code (`-9`).
+          `kill()` can return before the kill lands: macOS may hand the signal
+          to another thread, so the exit races it and the process ends with 1
+          on macOS alone (#57704's `[sigkill]` case, `(1, '') == (-9, '')`,
+          run 51430066434, four PRs). Block after the self-signal (`while
+          True: time.sleep(1)`) or use `signal.raise_signal`
+          (testing-conventions § Rules, a stand-in that signals itself).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
