@@ -65,13 +65,16 @@ class _Start:
     at: float
     #: Its session's ``McpSessionReport``, once the session is up.
     report: Any = None
+    #: The servers it connects beside those its report declares.
+    also: tuple[str, ...] = ()
     #: Waits for the report to say that none is connecting.
     watch: asyncio.Task[None] | None = None
 
     def connecting(self) -> int:
         if self.report is None:
             return self.servers
-        return len(self.report.still_starting(self.report.declared))
+        names = dict.fromkeys((*self.report.declared, *self.also))
+        return len(self.report.still_starting(tuple(names)))
 
 
 @dataclass
@@ -85,13 +88,20 @@ class StartLoad:
         if servers := arriving_servers():
             self.starts[lease] = _Start(servers, now)
 
-    def session_up(self, lease: str, report: Any, settled: Callable[[], None]) -> None:
+    def session_up(
+        self,
+        lease: str,
+        report: Any,
+        settled: Callable[[], None],
+        also: tuple[str, ...] = (),
+    ) -> None:
         """*lease*'s session is up. Its servers still connecting keep counting by *report*,
-        and *settled* is called once none is; with no report they stop counting now."""
+        those it declares and *also*, and *settled* is called once none is; with no report they stop counting now.
+        """
         start = self.starts.get(lease)
         if start is None:
             return
-        start.report = report
+        start.report, start.also = report, also
         if report is None or not start.connecting():
             self.drop(lease)
             return

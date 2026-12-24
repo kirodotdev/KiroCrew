@@ -14,6 +14,7 @@ import json
 import logging
 import sys
 import uuid
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -149,6 +150,20 @@ def test_a_pooled_server_stays_the_sessions_stub(settings, work):
     after = _declared(work, before, stubs=stubs)
     assert "plain" not in after["mcpServers"]
     assert _tools_of(after, FILES, stubs) == _tools_of(before, FILES, stubs)
+
+
+def test_the_servers_it_connects_count_as_connecting_on_the_engine(settings, work):
+    """The session's report declares only what the agent's file does."""
+    _write(settings / "mcp.json", FILES)
+    stubs = frozenset({"plain", "elsewhere"})
+    spec = {"tools": ["@plain", "@envy", "@trimmed", "@mine"], "includeMcpJson": True}
+    spec["mcpServers"] = {"mine": {"command": "x"}}
+    entry = _declared(work, _entry(work, spec, stubs=stubs), stubs=stubs)
+    handle = SimpleNamespace(kas_projected_agent="a", kas_registered_agents=[{"id": "b"}, entry])
+    assert ours.connected_from_files(handle) == ("envy", "plain", "trimmed")
+    del entry["mcpServers"]["trimmed"]  # a later step withheld it
+    assert ours.connected_from_files(handle) == ("envy", "plain")
+    assert ours.connected_from_files(None) == ()
 
 
 def test_each_launch_is_the_files_own_and_each_chat_has_its_copy(settings, work):

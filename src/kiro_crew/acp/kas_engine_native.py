@@ -27,6 +27,7 @@ the opt-in off the engine does not start it, and with it on the session already 
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -135,13 +136,20 @@ def _loads_settings_files(
     """The ``optedIn`` or ``legacy`` field of the entry *agent* is sent with: off when Kiro
     Crew declares the servers the engine would start (``acp.kas_file_servers_fabric``)."""
     from kiro_crew.acp.kas_file_servers_fabric import crew_can_declare
+
+    return has_engine_start_files(agent, spec, folder) and not crew_can_declare(spec, work_dir)
+
+
+def has_engine_start_files(agent: str, spec: Mapping[str, Any], folder: Path) -> bool:
+    """Whether *agent*'s file asks for the ``mcp.json`` servers, stated or as a file from
+    before that rule: what its settings stamp starts as (``optedIn``, ``legacy``)."""
     from kiro_crew.acp.kas_mcp_json_legacy import legacy_mcp_json
     from kiro_crew.acp.kas_settings_mcp import include_mcp_json
     from kiro_crew.config.paths import kiro_agents_dir
 
     agents_dir = kiro_agents_dir()
-    legacy = legacy_mcp_json(agent, agents_dir, spec) and folder == agents_dir
-    return (legacy or include_mcp_json(spec) is True) and not crew_can_declare(spec, work_dir)
+    legacy = legacy_mcp_json(agent, agents_dir, dict(spec)) and folder == agents_dir
+    return legacy or include_mcp_json(spec) is True
 
 
 def _a_target_does(

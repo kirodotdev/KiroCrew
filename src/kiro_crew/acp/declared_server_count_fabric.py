@@ -17,19 +17,19 @@ logger = logging.getLogger("kiro_crew.runtime_ownership")
 def count_declared_servers(agent: str, work_dir: str | Path | None) -> int:
     """How many MCP servers a KAS session of *agent* in *work_dir* connects. Blocking.
 
-    The names its projected spec and the user's own ``mcp.json`` launch, each once. 0 when
-    they cannot be read: such a start is bounded by the start burst alone.
+    The ones its projected spec declares, and the ``mcp.json`` ones it gets beside them
+    (``kas_file_servers_fabric``), whoever starts them. 0 when they cannot be read: such a
+    start is bounded by the start burst alone.
     """
-    from kiro_crew.config.paths import kiro_agents_dir, kiro_home
+    from kiro_crew.acp.kas_file_servers_fabric import count_reached
+    from kiro_crew.config.paths import kiro_agents_dir
     from kiro_crew.mcp_cleanup import mcp_entry_is_muted
-    from kiro_crew.user_json import load_mcp_servers
 
     try:
-        spec, _ = resolve_projected_spec(kiro_agents_dir(), agent, work_dir)
-        entries = dict(spec.get("mcpServers") or {})
-        if spec.get("includeMcpJson") is not False:
-            entries = {**load_mcp_servers(kiro_home() / "settings" / "mcp.json"), **entries}
+        spec, folder = resolve_projected_spec(kiro_agents_dir(), agent, work_dir)
+        declared = dict(spec.get("mcpServers") or {})
+        from_files = count_reached(agent, spec, folder, work_dir)
     except Exception:  # noqa: BLE001 - an uncounted start is placed as before
         logger.debug("MCP servers of %s not counted", agent, exc_info=True)
         return 0
-    return sum(1 for entry in entries.values() if not mcp_entry_is_muted(entry))
+    return from_files + sum(1 for entry in declared.values() if not mcp_entry_is_muted(entry))

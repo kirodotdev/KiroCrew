@@ -33,6 +33,9 @@ from kiro_crew.acp import kas_settings_mcp_env as shadows_mod
 
 logger = logging.getLogger(__name__)
 
+#: The stamp key naming the reached servers the session gets as the gateway's own stub.
+_POOLED_KEY = "pooledFileServers"
+
 
 def crew_can_declare(spec: Mapping[str, Any], work_dir: str | Path | None) -> bool:
     """Whether the engine need start no ``mcp.json`` server for an agent of *spec* that has
@@ -106,10 +109,48 @@ def declared_by_crew(
                 # Declared, so nothing excludes it; a shadow, so its file still owns it.
                 "declared": sorted({*stamp.get("declared", ()), *reached}),
                 files_mod.ENV_SHADOWS_KEY: sorted({*shadowed, *made}),
+                _POOLED_KEY: sorted(stub_server_names & reached.keys()),
             },
         }
 
     return [one(entry) for entry in batch]
+
+
+def connected_from_files(handle: Any) -> tuple[str, ...]:
+    """The ``mcp.json`` servers session *handle* connects by its own agent's entry. The
+    session's MCP report declares only what the agent's file does, so the count of servers
+    still connecting on an engine (``engine_start_load_fabric``) adds these."""
+    agent = getattr(handle, "kas_projected_agent", "")
+    names: set[str] = set()
+    for entry in getattr(handle, "kas_registered_agents", None) or ():
+        if isinstance(entry, dict) and entry.get("id") == agent:
+            stamp = entry.get(files_mod.CREW_SETTINGS_MCP_KEY)
+            pooled = stamp.get(_POOLED_KEY, ()) if isinstance(stamp, dict) else ()
+            block = entry.get("mcpServers")
+            made = files_mod.env_shadows(entry) & set(block if isinstance(block, dict) else ())
+            names |= made.union(pooled)
+    return tuple(sorted(names))
+
+
+def count_reached(
+    agent: str, spec: Mapping[str, Any], folder: Path, work_dir: str | Path | None
+) -> int:
+    """How many ``mcp.json`` servers a session of *agent* connects beside those its file
+    declares: the reached ones Kiro Crew declares, every one the engine starts itself, or
+    none for an agent that has neither. Blocking."""
+    from kiro_crew.acp.kas_engine_loader import kas_exclusions
+    from kiro_crew.acp.kas_engine_native import has_engine_start_files
+
+    if not has_engine_start_files(agent, spec, folder):
+        return 0
+    declared = set(files_mod.declared_servers(spec))
+    reached = _entries(spec.get("tools"), kas_exclusions(spec), declared, work_dir)
+    if reached is not None:
+        return len(reached)
+    files = files_mod._file_servers(work_dir, [])
+    return sum(
+        1 for n, e in files.items() if n not in declared and not mcp_cleanup.mcp_entry_is_muted(e)
+    )
 
 
 def _entries(
@@ -188,4 +229,4 @@ def _adds_powers(work_dir: str | Path | None) -> bool:
         return True
 
 
-__all__ = ["crew_can_declare", "declared_by_crew"]
+__all__ = ["connected_from_files", "count_reached", "crew_can_declare", "declared_by_crew"]

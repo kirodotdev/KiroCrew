@@ -180,7 +180,29 @@ def test_an_engine_that_connects_nothing_takes_a_chat_of_any_size():
     assert large.runtime is first.runtime
 
 
-def test_the_count_is_the_specs_servers_and_the_users_own(tmp_path, monkeypatch):
+def test_servers_the_agents_file_does_not_declare_count_too():
+    """Kiro Crew declares an opted-in agent's ``mcp.json`` servers: the report names none."""
+
+    async def run():
+        spawn = runtime_spawner()
+        placed = [await _start(str(i), MANY, spawn) for i in range(4)]
+        names = tuple(f"file-{n}" for n in range(MANY))
+        report = _report(*names)
+        report.declared = ()
+        ro.table().mark_started(placed[0].lease, report, names)
+        waiting = asyncio.ensure_future(_start("late", MANY, spawn))
+        await async_wait_until(lambda: ro.table()._place_waiters)
+        assert ro.table().keys_with_room() == []
+        report.settle(*names)
+        late = await finished(waiting, "the waiting start")
+        return placed, late
+
+    placed, late = asyncio.run(run())
+    assert late.runtime is placed[0].runtime
+
+
+def test_the_count_is_the_specs_servers_and_the_reached_ones_of_mcp_json(tmp_path, monkeypatch):
+    from kiro_crew import agent as agent_mod
     from kiro_crew.config import paths
 
     home = tmp_path / "kiro"
@@ -188,14 +210,23 @@ def test_the_count_is_the_specs_servers_and_the_users_own(tmp_path, monkeypatch)
     (home / "settings").mkdir()
     monkeypatch.setattr(paths, "kiro_agents_dir", lambda: home / "agents")
     monkeypatch.setattr(paths, "kiro_home", lambda: home)
+    monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", home / "settings" / "mcp.json")
+    monkeypatch.delenv("KIRO_HOME", raising=False)
     run = {"command": "x"}
-    spec = {"name": "mine", "prompt": "p", "mcpServers": {"a": run, "b": run}}
-    (home / "agents" / "mine.json").write_text(json.dumps(spec), encoding="utf-8")
-    own = {"b": run, "c": run, "off": {**run, "disabled": True}}
+    declared = {"mcpServers": {"a": run, "b": run}}
+    own = {"b": run, "c": run, "d": {**run, "cwd": "/"}, "off": {**run, "disabled": True}}
     mcp_json = home / "settings" / "mcp.json"
     mcp_json.write_text(json.dumps({"mcpServers": own}), encoding="utf-8")
-    assert count_declared_servers("mine", None) == 3
-    spec["includeMcpJson"] = False
-    (home / "agents" / "mine.json").write_text(json.dumps(spec), encoding="utf-8")
-    assert count_declared_servers("mine", None) == 2
+
+    def count(**fields) -> int:
+        spec = {"name": "mine", "prompt": "p", **declared, "includeMcpJson": True, **fields}
+        (home / "agents" / "mine.json").write_text(json.dumps(spec), encoding="utf-8")
+        return count_declared_servers("mine", None)
+
+    crew = 2  # Kiro Crew's own two, which it adds to a custom agent
+    assert count(tools=["@a", "@c"]) == crew + 3
+    assert count(tools=["@a"]) == crew + 2
+    # One reached server Kiro Crew cannot declare: the engine starts the whole file.
+    assert count(tools=["*"]) == crew + 4
+    assert count(tools=["*"], includeMcpJson=False) == crew + 2
     assert count_declared_servers("nobody", None) == 0

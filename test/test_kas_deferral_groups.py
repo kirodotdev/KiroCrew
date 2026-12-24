@@ -24,6 +24,7 @@ from test_kas_deferral_share import _CHAT, _ON, _Admitted, _Specs
 from kiro_crew import fabric_session_verdict, runtime_ownership
 from kiro_crew.acp import kas_deferral_share_fabric as share
 from kiro_crew.acp import kas_secret_storage, runtime_spawn_launch
+from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.fabric_session_verdict import SessionFacts, Tri
@@ -228,6 +229,72 @@ class TestTheInstalledAgents(_Admitted):
         assert asyncio.run(placed.place(spawner(first, second))) is second
         assert len(reads) == 1 and threading.main_thread().name not in reads
 
+    def _burst(self, monkeypatch, tmp_path, agents, engines, first=1):
+        """*agents*' chats placed one behind the other, their 20 servers each connecting."""
+        monkeypatch.setattr(chat_share_fabric, "count_declared_servers", lambda *a: 20)
+        spawn = spawner(*engines)
+        shares = [
+            self._resolved(monkeypatch, tmp_path, agent, n) for n, agent in enumerate(agents, first)
+        ]
+        return shares, [share.place(spawn) for share in shares]
+
+    def _connected(self, shares, up: bool = True) -> None:
+        for placed in shares:
+            report = McpSessionReport()
+            report.declared = tuple(f"s{n}" for n in range(20))
+            report.still_starting = lambda names: () if up else names
+            chat_share_fabric.mark_started(placed, SimpleNamespace(_mcp_report=report))
+
+    def test_a_burst_of_one_group_spreads_and_a_later_chat_returns_to_the_first(
+        self, monkeypatch, tmp_path
+    ):
+        engines = [self.engine("one", 7001 + n) for n in range(3)]
+        agents = ["one", "two"] * 3
+        shares, starts = self._burst(monkeypatch, tmp_path, agents, engines)
+        assert len({s.key for s in shares}) == 1  # one list: any of these engines would do
+
+        async def go():
+            placed = [await start for start in starts]
+            # Up, their servers still connecting: every engine is passed over.
+            self._connected(shares, up=False)
+            assert chat_share_fabric._live_surfaces() == ()
+            self._connected(shares)
+            assert chat_share_fabric._live_surfaces() == (shares[0].key.spec_generation,)
+            return placed, await runtime_ownership.table().acquire(
+                shares[0].key, _CHAT.format(9), spawner(), cap=16
+            )
+
+        placed, late = asyncio.run(go())
+        first, second, third = engines
+        assert placed == [first, first, second, second, third, third]
+        assert late.runtime is first and late.joined
+
+    def test_a_list_whose_engines_are_still_connecting_gives_way_to_another_that_fits(
+        self, monkeypatch, tmp_path
+    ):
+        """An engine of an earlier list is idle, the current list's is loaded."""
+        monkeypatch.setattr(chat_share_fabric, "count_declared_servers", lambda *a: 40)
+        old = self.engine("one", 7001)
+        [early], [start] = self._burst(monkeypatch, tmp_path, ["one"], [old])
+        self.specs["two"] = self.spec(tools=["read", "@srv/new"])
+        new = self.engine("two", 7002)
+        loaded = self._resolved(monkeypatch, tmp_path, "two", 2)
+        loaded._servers = 40
+
+        async def go():
+            await start
+            self._connected([early])
+            assert await loaded.place(spawner(new)) is new
+            return chat_share_fabric._live_surfaces()
+
+        live = asyncio.run(go())
+        assert live == (early.key.spec_generation,) != (loaded.key.spec_generation,)
+        ask = share.deferral_surface(_ON, "one", "/work", _CHAT.format(3), live)
+        assert ask == early.key.spec_generation
+        # The edited agent does not fit the idle one: its own list, on a new engine.
+        ask = share.deferral_surface(_ON, "two", "/work", _CHAT.format(4), live)
+        assert ask == loaded.key.spec_generation
+
     def _handshaken(self, monkeypatch, agent: str, placed: str) -> AcpRuntime:
         monkeypatch.setattr(kas_secret_storage, "persistence_enabled", lambda: False)
         rt = AcpRuntime(acp_backend=ACP_BACKEND_KAS, founder_session_key=_CHAT.format(1))
@@ -326,5 +393,5 @@ class TestAChildOnItsChatsEngine(_Specs):
         assert asyncio.run(go()) is not outgrows
 
 
-def test_no_engine_no_live_list(fresh_table):
+def test_no_engine_no_live_list(runtime_fabric_on, fresh_table):
     assert runtime_ownership.table().live_keys() == [] == list(chat_share_fabric._live_surfaces())

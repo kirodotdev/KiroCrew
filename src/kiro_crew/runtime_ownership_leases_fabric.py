@@ -611,13 +611,16 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             lease=lease,
         )
 
-    def mark_started(self, lease: str | None, report: Any = None) -> None:
+    def mark_started(
+        self, lease: str | None, report: Any = None, also: tuple[str, ...] = ()
+    ) -> None:
         """*lease*'s session is up: its process may take the next start, once the servers
-        *report* (the session's MCP report) still names as starting leave it room."""
+        *report* (the session's MCP report) still names as starting leave it room. *also*
+        names the ones it connects that its agent's file does not declare."""
         entry = self._by_lease.get(lease) if lease else None
         if entry is not None and lease:
             entry.minted_at.pop(lease, None)
-            entry.load.session_up(lease, report, self._wake_place_waiters)
+            entry.load.session_up(lease, report, self._wake_place_waiters, also)
         self._wake_place_waiters()
 
     def close_to_joins(self, pid: int) -> int:
@@ -849,17 +852,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             return True
 
         for entry in self._entries:
-            if (
-                entry.cap > 1
-                and fits(entry.key)
-                and entry.person == person
-                and entry.key is not entry.runtime
-                and entry.has_room(entry.cap)
-                and self.heap.admits(entry)
-                and self._alive(entry)
-                and not self._drained_for_age(entry)
-                and entry.takes_start(now)
-            ):
+            if fits(entry.key) and self._open_to(entry, person, now):
                 if person and entry.running_turns() >= BUSY_TURNS:
                     busy.append(entry)
                     continue
@@ -870,6 +863,33 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             f.cap > 1 and fits(f.key) and f.person == person and f.takes_start(f.cap)
             for f in self._foundings
         )
+
+    def _open_to(self, entry: _Entry, person: bool, now: float) -> bool:
+        """Whether shared *entry* has room for a start of this class now, turns aside."""
+        return (
+            entry.cap > 1
+            and entry.person == person
+            and entry.key is not entry.runtime
+            and entry.has_room(entry.cap)
+            and self.heap.admits(entry)
+            and self._alive(entry)
+            and not self._drained_for_age(entry)
+            and entry.takes_start(now)
+        )
+
+    def keys_with_room(self) -> list[Hashable]:
+        """The keys of the shared engines that take a start now, oldest first: for a start
+        that could be placed under more than one key (``acp.kas_deferral_share_fabric``).
+        One still connecting its chats' MCP servers past the bound is not among them, nor
+        one too busy for a person's chat."""
+        now, person = _now(), _person_start()
+        with engine_start_load_fabric.arriving(engine_start_load_fabric.arriving_servers() or 1):
+            return [
+                entry.key
+                for entry in self._entries
+                if self._open_to(entry, person, now)
+                and not (person and entry.running_turns() >= BUSY_TURNS)
+            ]
 
     def join_holder_runtime(
         self,

@@ -481,8 +481,12 @@ agent file that cannot be read, or a `*`, reaches everything, so only its own li
   group: an engine that defers hosts no sub-agent. The groups are made again when a
   starting agent's own list or reach is not the one they were made from.
 - **The key.** Its agent field is empty and its spec field holds the settings the engine is
-  sent. A start takes its group's list when an engine has it, then a running engine's list
-  that fits, then its group's list for a new engine. An agent that is installed, edited or
+  sent. A start takes its group's list when an engine with room has it, then the list of
+  another running engine with room that fits, then its group's list again, under which the
+  lease table founds an engine or has the start wait. Room is the table's own rule
+  (`FabricRuntimeOwnership.keys_with_room`), the bound on servers still connecting
+  included, so chats of one group opened together spread over engines, and once those have
+  connected a later chat goes back to the first. An agent that is installed, edited or
   removed makes another joined list, and engines on the earlier one serve on.
 - **Checked where it is used.** The fit is asked on the spec as it stands before the
   placement, after it, and at the handshake. A founder whose spec moved in between sends its
@@ -670,10 +674,12 @@ thread each time one of its servers connects, and nothing merges those rebuilds:
 chat with 28 servers of 15 tools kept the thread busy 4 to 5 s, so seven such chats
 opened together waited for each other. At about 0.14 s a server, 36 are about 5 s.
 So chats with up to 12 servers are placed by the start burst alone, as before, and two
-chats with about 30 start on one engine. The count is the session's: its projected
-spec and the user's `mcp.json`, read before the placement. A start's servers count
+chats with about 30 start on one engine. The count is the session's: the servers of its
+projected spec and the `mcp.json` ones its agent gets beside them
+(`kas_file_servers_fabric.count_reached`), read before the placement. A start's servers count
 from its lease until its session's MCP report (`McpSessionReport.still_starting`)
-names none of them as starting, which for a person's chat is after its session is up
+names none of them as starting (the `mcp.json` ones, which that report does not declare,
+are named to it), which for a person's chat is after its session is up
 (`mark_started`); its last one wakes the starts waiting for a place, and a release
 drops them. A server that hangs counts as the one it is, for at most 120 s from its start. An engine
 that connects none takes a chat with any number of servers. Starts of other harnesses,

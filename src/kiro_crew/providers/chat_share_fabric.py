@@ -60,6 +60,7 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import (
     trust_scope_for,
 )
 from kiro_crew.acp.declared_server_count_fabric import count_declared_servers
+from kiro_crew.acp.kas_file_servers_fabric import connected_from_files
 from kiro_crew.acp.mcp_session_report import McpSessionReport, sanitize_sink_text
 from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
@@ -930,11 +931,14 @@ def _deferral_key(
 
 
 def _live_surfaces() -> tuple[str, ...]:
-    """The Tool Search settings the running engines were founded under."""
+    """The Tool Search settings of the running engines that take a start now. One whose chats
+    still connect many MCP servers is passed over (``engine_start_load_fabric``): the start
+    goes to another list's engine that fits, or the table founds one of its own."""
+    table = cast(FabricRuntimeOwnership, runtime_ownership.table())
     return tuple(
         {
             key.spec_generation
-            for key in runtime_ownership.table().live_keys()
+            for key in table.keys_with_room()
             if isinstance(key, ChatRuntimeKey)
             and key.spec_generation.startswith(kas_deferral_share_fabric.SURFACE_PREFIX)
         }
@@ -1012,7 +1016,11 @@ def mark_started(share: Any, handle: Any = None) -> None:
     MCP servers *handle*'s session still connects leave room (``engine_start_load_fabric``)."""
     report = getattr(handle, "_mcp_report", None)
     table = cast(FabricRuntimeOwnership, runtime_ownership.table())
-    table.mark_started(share.lease, report if isinstance(report, McpSessionReport) else None)
+    table.mark_started(
+        share.lease,
+        report if isinstance(report, McpSessionReport) else None,
+        connected_from_files(handle),
+    )
 
 
 def carry_refusal(provider: AcpProvider, runtime: AcpRuntime) -> None:
