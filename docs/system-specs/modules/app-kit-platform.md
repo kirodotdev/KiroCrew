@@ -19524,11 +19524,9 @@ the same way, `_sign_in_lost`); what the call hands the app, its answer and the 
 code, passes the app credential pass: the answer is only checked
 (`app_redaction.checked_answer_for_app`, by each string and as JSON text, so a rule that needs
 a field's name sees it), never rewritten, and an answer the pass would change is refused whole
-(502 `credential_in_answer`), one it cannot check 502 `redaction_unavailable`; the signature of
-a signed download link (S3, GCS, Azure: on the service's own host, with all its required
-parameters, and only values of the shape the service writes, `app_redaction._SIGNED_LINKS`)
-is left out of the check, so such a link reaches the app, which can use it until it expires;
-a link signed another way (CloudFront, a custom domain) is checked as written; error text is masked (`app_redaction.error_text_for_app`,
+(502 `credential_in_answer`), one it cannot check 502 `redaction_unavailable`; a signed download
+link counts as a credential, since its URL does not show what it allows, so a tool that
+returns one does not work for apps; error text is masked (`app_redaction.error_text_for_app`,
 Kiro calls' errors too); the
 governance ceiling this process composed at boot, with the profile bound to the app, admits
 `@<slug>/<tool>` in the `mcp` scope (403 `connection_governance_denied`; an evaluation error
