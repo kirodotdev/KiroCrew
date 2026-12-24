@@ -4341,6 +4341,11 @@ outside it first, does not say that retrying cannot fix it, and keeps
 `agent.sandbox off` as the fallback only: a container's own seccomp profile reads the
 same value, and there a restart does not help. For the same reason nothing warns about
 it at start-up, which would flag every such container install.
+The launcher's own line names that cause too, but only when it is proven. The launcher stats
+`/` just before it turns non-dumpable, and again when a mask pin is denied. If the first
+call worked and the second fails, the `sandbox: BLOCKED` line says to start Kiro Crew from
+a plain terminal outside the other tool. In every other case the pin's own line stands.
+Neither call adds a refusal.
 
 Classification deliberately stops there. **There is no automatic fallback to an
 unconfined spawn** — that would turn a broken host into a silently unsandboxed agent,
@@ -7876,7 +7881,11 @@ traversable. The policy is every file under the data home `0600` and every direc
   component below the home, so a symlinked directory planted there is left alone instead
   of redirecting a create or a `chmod` elsewhere.
 - **The root.** `ensure_data_home()` makes the data home itself `0700` in every CLI
-  prologue, and `config_dir()` creates it `0700`. On Windows the owner-only DACL it
+  prologue, and `config_dir()` creates it `0700`. On POSIX it reads the mode back after
+  the `chmod`: a mount that takes its modes from its mount options (FAT, exFAT) accepts
+  the call and keeps the mode it had, so a home that still has a group or other bit gets
+  the `Cannot restrict the data home` warning, and the process starts. `.env` is read
+  back the same way (`enforce_env_permissions`). On Windows the owner-only DACL it
   applies reaches only what is created inside from then on, so once that write holds
   it runs `data_home_owner.repair_trust_root_acls`: each regular file named in
   `sandbox_leaves._CREW_READONLY_LEAVES` that sits directly in the home, plus
@@ -7917,7 +7926,9 @@ traversable. The policy is every file under the data home `0600` and every direc
   `O_NOFOLLOW` at every level, so a store reached through a link is skipped. It skips
   hard-linked files, other owners and other filesystems, stops on `EROFS` or repeated
   refusals, reads directories incrementally, is bounded by time and entry count (30 s,
-  1,000,000 entries), and logs one summary line rather than one per entry. Low-value
+  1,000,000 entries), and logs one summary line rather than one per entry. It reads each
+  mode back, so an entry whose mode the mount kept is counted as not tightened and the
+  summary is the `could not tighten` warning, which a sweep that stopped early logs too. Low-value
   leftovers an older version wrote outside the list (pid files, locks, migration
   markers) keep their modes inside the `0700` home, and a database a converted store
   opens is narrowed again on every open. There is no switch to keep wider modes on the
@@ -7936,7 +7947,8 @@ file that is already owner-only is only `lstat`-ed.
 The process umask is deliberately not changed: children inherit it, so files agents
 write into users' own repositories would become `0600` too. Windows is unchanged; the
 data home's inheritable owner-only DACL is what new files there receive.
-`test/test_owner_only_files.py` pins each layer and
+`test/test_owner_only_files.py` pins each layer,
+`test/test_owner_only_mode_readback.py` pins the read-back, and
 `test/integration/test_owner_only_boot.py` boots a fresh gateway and asserts no file or
 directory it creates (outside `skills/`) carries a group/other bit.
 
@@ -7978,7 +7990,7 @@ Centralized validation for the registered MCP tool handlers (`MCP_CORE_SCHEMAS` 
 | `input_bounds.py` | string-length tiers, fan-out and roster caps, and the shared identifier grammars (agent, template, model, workspace, Slack, Jira, cron) |
 | `text_sanitizer.py` | hidden-character stripping, `sanitize_string`, `sanitize_json_values`, `sanitize_response` |
 | `field_engine.py` | `ValidationError`, `FieldSpec`, `ToolSchema`, `validate_field`, `validate_tool_args` and the MCP argument repairs (int to string for every entry; with `scalar_strings`, which only `mcp_computer` passes, a bool or a number sent as its exact text) |
-| `json_schema_args.py` | `validate_mcp_tool_arguments`: untrusted arguments against a declared MCP `inputSchema` |
+| `json_schema_args.py` | `validate_mcp_tool_arguments`: untrusted arguments against a declared MCP `inputSchema`. It enforces a subset (a `$ref` to a schema inside it, `anyOf` and `oneOf` included), ignores `x-` keys, and refuses a schema with any other rule as `SchemaUnusable`, a `ValidationError`. So is a schema that declares Draft 7 and has a rule beside a `$ref`: that draft ignores the rule and this check would apply it. So is a schema that uses `$ref`, `anyOf`, `oneOf`, `$defs`, `definitions` or an `x-` key and names, anywhere in it, a `$schema` other than Draft 7, 2019-09 or 2020-12: another draft may ignore a rule this check applies. A key counts as declared when the object's own schema, its `$ref` or an alternative that accepts the object lists it. An alternative loses only when the schema itself forbids the value (`_Mismatch`). One the check cannot decide (a pattern on too long a string, or one whose child fails, a key nobody lists, inside a `oneOf` a pattern that does not match, since the schema means ECMAScript's reading and this check has Python's, or a number that only a double's rounding may tell from the schema's) refuses the value, unless it is in an `anyOf` that another alternative accepts; a cap, the budget, an unusable schema or a `oneOf` beside a number past every double (`1e400`) refuses the call. The depth and string caps are checked over the whole argument first |
 | `wire_envelopes.py` | JSON-RPC request and response envelopes, `build_tool_response`, dashboard API request bodies |
 | `core_agent_schemas.py` | `kirocrew-core` schemas for spawn, lessons, the session ledger and monitor loops (with the wake-judge brief) |
 | `ask_question_card.py` | the `ask_question` bounds, its schema, `format_ask_answers` and `validate_ask_user_question` |
