@@ -7,11 +7,12 @@ import re
 
 import pytest
 
+from kiro_crew.messaging.display_safety import settled_display_form
 from kiro_crew.telegram.renderer import (
     _default_redactor,
     _md_to_telegram_html,
-    _screen_shown_form,
     _strip_md,
+    _telegram_shown_reading,
 )
 from kiro_crew.telegram.renderer_display import _display_safe
 from kiro_crew.testing.synthetic_credentials import github_classic, synth
@@ -35,7 +36,10 @@ def test_multi_line_fence_is_still_a_pre_block() -> None:
 
 def _on_screen(source: str) -> str:
     """What Telegram shows for *source* after display redaction and the HTML pass."""
-    shown = _md_to_telegram_html(_screen_shown_form(_display_safe(source)))
+    safe = settled_display_form(
+        _display_safe(source), _default_redactor, reading=_telegram_shown_reading
+    )
+    shown = _md_to_telegram_html(safe)
     return html.unescape(re.sub(r"<[^>]+>", "", shown))
 
 
@@ -161,9 +165,9 @@ def test_both_seal_paths_redact_a_key_the_html_would_show_whole() -> None:
 
 
 def test_the_settling_bound_redacts_again_after_it_strips_markup(monkeypatch) -> None:
-    from kiro_crew.telegram import renderer
+    from kiro_crew.messaging import display_safety
 
-    monkeypatch.setattr(renderer, "DISPLAY_SETTLING_PASSES", 1)
+    monkeypatch.setattr(display_safety, "DISPLAY_SETTLING_PASSES", 1)
     a = github_classic()
     key = f"M{synth(24)}.{synth(6)}.{synth(27)}"
     fires = f"```\nx`y``` `{a[:12]}```{a[12:16]}```{a[16:20]}`{a[20:]}"

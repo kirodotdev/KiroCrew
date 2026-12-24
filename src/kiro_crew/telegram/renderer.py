@@ -60,7 +60,6 @@ from kiro_crew.constants import (
 )
 from kiro_crew.messaging.approval import APPROVAL_TIMEOUT_S, adoptable_reservation
 from kiro_crew.messaging.display_safety import (
-    DISPLAY_SETTLING_PASSES,
     TELEGRAM_FALLBACK_BOLD_STAR,
     TELEGRAM_FALLBACK_BOLD_USCORE,
     TELEGRAM_FALLBACK_FENCE,
@@ -69,8 +68,8 @@ from kiro_crew.messaging.display_safety import (
     TELEGRAM_FALLBACK_LINK,
     TELEGRAM_FALLBACK_LINK_TEXT,
     redact_for_display,
-    redacted_without_markup,
     safe_split_offset,
+    settled_display_form,
     severs_a_credential,
     telegram_fallback_fence_text,
     telegram_fallback_heading_text,
@@ -160,29 +159,21 @@ _GENERIC_ERROR_TEXT = "⚠️ Error — please try again"
 _LOST_PART_NOTICE = "Part of this reply may not have been delivered."
 
 
-def _screen_shown_form(safe: str) -> str:
-    """*safe*, or its redacted shown form when the HTML would show what no screen reading scans.
+def _telegram_shown_reading(text: str) -> str:
+    """The text Telegram shows for *text* when that is not safe, else *text* itself.
 
     The screen reads the text in several forms, and the HTML pass pairs backticks in a
     way none of them has to match (a multi-line fence is stashed before an inline span
-    is paired). So the text the reader will see is scanned here: the HTML's own output
-    with its tags removed. When the redactor changes it, the redacted text goes back
-    through the screen and this scan, because rendering it again can pair its markup
-    differently. That repeats until neither changes it, as far as
-    ``DISPLAY_SETTLING_PASSES``; at that bound the markup outside the redaction tags is
-    removed and the text is redacted once more (``redacted_without_markup``), so a
-    further render has nothing left to pair and stripping cannot join a key.
+    is paired). So the text the reader will see (the HTML's own output with its tags
+    removed) is scanned here. It is the reading :func:`settled_display_form` uses for
+    Telegram: text whose shown form the redactor leaves alone keeps its markup, and
+    text whose shown form it changes is answered with that shown form, redacted and
+    settled as the shared helper settles every sink.
     """
-    if "`" not in safe:
-        return safe
-    current = safe
-    for _ in range(DISPLAY_SETTLING_PASSES):
-        shown = html.unescape(re.sub(r"<[^>]+>", "", _md_to_telegram_html(current)))
-        redacted = _default_redactor(shown)
-        if redacted == shown:
-            return current
-        current = _display_safe(redacted)
-    return redacted_without_markup(current, _default_redactor)
+    if "`" not in text:
+        return text
+    shown = html.unescape(re.sub(r"<[^>]+>", "", _md_to_telegram_html(text)))
+    return text if _default_redactor(shown) == shown else shown
 
 
 def md_to_telegram_html_safe(text: str) -> str:
@@ -204,7 +195,10 @@ def md_to_telegram_html_safe(text: str) -> str:
     the render, and redacting there would size a segment against text that is not
     the text being sent.
     """
-    return _md_to_telegram_html(_screen_shown_form(_display_safe(text.replace("\x00", ""))))
+    safe = _display_safe(text.replace("\x00", ""))
+    return _md_to_telegram_html(
+        settled_display_form(safe, _default_redactor, reading=_telegram_shown_reading)
+    )
 
 
 # Widest label that still shows whole on a half-width inline button on a
@@ -384,7 +378,7 @@ def _md_to_telegram_html(text: str) -> str:
             # An inline span around it shows the trimmed text, which the plain reading
             # scans. A body with a backtick has no one form every reading scans, so that
             # span is shown as typed (see ``_keep_inline``); the seal path also scans
-            # the shown text (``_screen_shown_form``).
+            # the shown text (``_telegram_shown_reading``).
             if "`" not in inner:
                 span_sources[marker] = inner
             fence_sources[marker] = m.group(0)
@@ -1066,7 +1060,11 @@ class TelegramRenderer(Renderer):
         """
         # NUL is dropped before redaction: the plain fallback and the HTML pass both
         # drop it later, and a key split by one would join after the screen.
-        safe = _screen_shown_form(_display_safe(text.replace("\x00", "")))
+        safe = settled_display_form(
+            _display_safe(text.replace("\x00", "")),
+            _default_redactor,
+            reading=_telegram_shown_reading,
+        )
         repaired = repaired_after_a_sent_tail(self._sent_tail, safe, _default_redactor)
         return repaired if repaired is not None else safe
 
