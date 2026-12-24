@@ -843,6 +843,8 @@ class _Pidfds:
         self.unpinned_reads: list[int] = []
         self.on_signal: Callable[[int, int], None] = lambda _pid, _sig: None
         self.raw_error: OSError | None = None
+        #: Whether ``/proc`` belongs to the PID namespace the opens resolve in.
+        self.own_proc = True
         self._wrappers = wrappers
         self._monkeypatch = monkeypatch
         self._real_close = os.close
@@ -852,6 +854,12 @@ class _Pidfds:
         monkeypatch.setattr(platform_compat, "get_process_start_id", self.start_ids.get)
         monkeypatch.setattr(platform_compat, "kill_pid", self._numeric_signal)
         monkeypatch.setattr(_process_group_supervisor, "_syscall", self._raw_syscall)
+        monkeypatch.setattr(
+            _process_group_supervisor,
+            "_proc_numbers_own_namespace",
+            lambda: self.own_proc,
+            raising=False,
+        )
         if wrappers:
             monkeypatch.setattr(os, "pidfd_open", self._open, raising=False)
             monkeypatch.setattr(signal, "pidfd_send_signal", self._send, raising=False)
@@ -1135,6 +1143,41 @@ def test_terminate_pids_pinned_never_signals_a_recycled_or_protected_pid(
         == 0
     )
     assert host.events == [("open", _SHELL_PID), ("close", _SHELL_PID)]
+
+
+def test_terminate_pids_pinned_refuses_a_matching_target_of_another_namespaces_proc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A target with the same number in both namespaces matches its start id, but the
+    root it was walked from in that ``/proc`` need not be the caller's."""
+    host = _Pidfds(monkeypatch)
+    host.start_ids[_CHILD_PID] = "start-child"
+    host.own_proc = False
+
+    assert platform_compat.terminate_pids_pinned([(_CHILD_PID, "start-child")], grace_secs=0.0) == 0
+    # The by-number fallback refuses too: the host fails the test on any numeric signal.
+    platform_compat._signal_pinned_pid(_CHILD_PID, "start-child", platform_compat.SIGKILL)
+    assert host.events == []
+
+
+def test_a_pid_recycled_during_the_namespace_read_is_not_signalled_by_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = _Pidfds(monkeypatch)
+    host.start_ids[_CHILD_PID] = "start-child"
+
+    def recycled_meanwhile() -> bool:
+        host.start_ids[_CHILD_PID] = "start-stranger"
+        return True
+
+    monkeypatch.setattr(
+        _process_group_supervisor, "_proc_numbers_own_namespace", recycled_meanwhile
+    )
+    sent: list[int] = []
+    monkeypatch.setattr(platform_compat, "kill_pid", lambda pid, _sig: sent.append(pid))
+
+    platform_compat._signal_pinned_pid(_CHILD_PID, "start-child", platform_compat.SIGKILL)
+    assert sent == []
 
 
 def test_terminate_pids_pinned_does_not_count_a_survivor(

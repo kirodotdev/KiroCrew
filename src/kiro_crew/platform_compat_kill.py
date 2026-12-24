@@ -596,13 +596,17 @@ def _pidfd_signal_pinned(pid: int, start_id: str, sig: int) -> bool | None:
     """Send *sig* to *pid* through a pidfd held across the check that it is *start_id*.
 
     True when *sig* was delivered, None when the target is gone, False when refused or
-    when the host has no pidfd (every host but Linux).
+    when the host has no pidfd (every host but Linux). Refused too when ``/proc``, where
+    the caller's walk and the start id are read, belongs to another PID namespace: the
+    process checked, or the root it was walked from, would be another one here.
     """
     if not IS_LINUX:
         return False
     # Imported here: a module-level binding would become a name the facade serves.
     from kiro_crew import _process_group_supervisor
 
+    if not _process_group_supervisor._proc_numbers_own_namespace():
+        return False
     try:
         fd = _process_group_supervisor._pidfd_open(pid)
     except ProcessLookupError:
@@ -649,7 +653,8 @@ def terminate_pids_pinned(
     the process object before re-identifying it: Linux uses pidfds, through the
     raw ``pidfd_open`` and ``pidfd_send_signal`` syscalls when the interpreter
     lacks the ``os`` and ``signal`` wrappers; every other host signals nothing.
-    A target that cannot be pinned is never signalled by PID. ``protected_pids``
+    A target that cannot be pinned is never signalled by PID, and nothing is
+    signalled where ``/proc`` belongs to another PID namespace. ``protected_pids``
     is defense in depth for a shared runtime or another process the caller must
     never end. A call that delivered no SIGTERM returns 0 at once, with no grace
     wait and no SIGKILL. Otherwise it returns the number of distinct identities
@@ -809,7 +814,15 @@ def _signal_pinned_pid(pid: int, start_id: str, sig: int) -> None:
     window :func:`kill_pid_pinned` carries on POSIX too. It is the route for macOS,
     which has no pidfd, and for a Linux host where :func:`terminate_pids_pinned`
     could deliver nothing; a macOS equivalent of the held pidfd would retire it.
+    Nothing is signalled where ``/proc`` belongs to another PID namespace: the number
+    the start id was read under names another process here.
     """
+    # Imported here: a module-level binding would become a name the facade serves.
+    from kiro_crew import _process_group_supervisor
+
+    if not _process_group_supervisor._proc_numbers_own_namespace():
+        return
+    # Read last: anything between this and the signal widens the pid-reuse window.
     if get_process_start_id(pid) != start_id:
         return
     # Gone between the read and the signal, or not ours to signal: either way done.

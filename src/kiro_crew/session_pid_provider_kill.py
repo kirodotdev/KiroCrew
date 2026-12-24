@@ -566,7 +566,15 @@ def _signal_pid_by_identity(pid: int, sig: int, start: str) -> bool:
     ``pidfd_open`` needs Linux 5.3 and this whole path is Linux-only, but a
     kernel without it must still be reachable, so there the re-verified
     ``os.kill`` stands: the same narrow window as before, never a wider one.
+
+    The start id comes from ``/proc``, so nothing is signalled when ``/proc``
+    belongs to another PID namespace, where *pid* can name a different process.
     """
+    # Imported here: a module-level binding would become a name the facade serves.
+    from kiro_crew import _process_group_supervisor
+
+    if not _process_group_supervisor._proc_numbers_own_namespace():
+        return False
 
     def _by_number() -> bool:
         """The identity-verified numeric signal, for a host with no pidfd."""

@@ -4533,7 +4533,8 @@ It raises `SandboxedChildRefused` (a `PermissionError`, from `kiro_crew.apps.bac
 when the manifest does not declare the grant (`reason` `"not_declared"`), the owner has
 not enabled your app (`"not_enabled"`), the grant cannot be read (`"grant_unreadable"`),
 or the host cannot stop a program's tree safely (`"unsupported_host"`: macOS, a Linux
-host that refuses `pidfd_open`, or a Windows host where no Job could hold it); each
+host that refuses `pidfd_open` or whose `/proc` belongs to another PID namespace, or a
+Windows host where no Job could hold it); each
 refusal is in the Security Event Log, and so is each start, by your app's name and
 never by the program, its arguments or its input. A host that cannot sandbox the program raises
 `SandboxUnavailableError`, and a refused argument `ValueError` or `TypeError`, before

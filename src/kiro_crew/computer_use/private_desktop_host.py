@@ -122,8 +122,8 @@ ERR_ROOT = (
     "Start the gateway as a regular user to use it."
 )
 ERR_NO_PIDFD = (
-    "The private desktop needs a Linux kernel with pidfd support (5.3 or later), so that "
-    "every program it starts can be stopped."
+    "The private desktop needs a Linux kernel with pidfd support (5.3 or later) "
+    "and a /proc of its own PID namespace, so that every program it starts can be stopped."
 )
 ERR_NO_SANDBOX = (
     "The private desktop needs the agent sandbox in effect: set agent.sandbox to a "

@@ -144,11 +144,15 @@ def _must_not_run(*_args: object, **_kwargs: object) -> object:
 
 @linux_only
 class TestRefusals:
-    def test_no_pidfd_refuses_naming_the_kernel(
-        self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("pidfd", [False, True])
+    def test_no_pidfd_or_another_namespaces_proc_refuses_naming_both(
+        self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, pidfd: bool
     ) -> None:
-        monkeypatch.setattr(_process_group_supervisor, "can_reap", lambda: False)
-        with pytest.raises(rt.PodBackendAbsent, match="pidfd"):
+        monkeypatch.setattr(_process_group_supervisor, "can_reap", lambda: pidfd)
+        monkeypatch.setattr(
+            _process_group_supervisor, "_proc_numbers_own_namespace", lambda: not pidfd
+        )
+        with pytest.raises(rt.PodBackendAbsent, match="pidfd.*own PID namespace"):
             rt.require_backend()
 
     @needs_pidfd

@@ -160,17 +160,18 @@ def test_pidfd_helpers_use_the_interpreter_else_libc_and_can_reap_needs_a_pidfd(
 
 
 @pytest.mark.parametrize(
-    ("open_error", "stat", "send_error", "attempted", "delivered"),
+    ("open_error", "stat", "own", "send_error", "attempted", "delivered"),
     [
-        (OSError(errno.ESRCH, "gone"), b"", None, False, False),  # exited before the pin
-        (None, OSError(errno.ENOENT, "gone"), None, False, False),  # exited after it
-        (None, b"77 (x) S 1 999 0", None, False, False),  # a stranger now holds the pid
-        (None, b"77 (x) S 1 42 0", OSError(errno.ESRCH, "gone"), True, False),
-        (None, b"77 (x) S 1 42 0", None, True, True),
+        (OSError(errno.ESRCH, "gone"), b"", True, None, False, False),  # exited before the pin
+        (None, OSError(errno.ENOENT, "gone"), True, None, False, False),  # exited after it
+        (None, b"77 (x) S 1 999 0", True, None, False, False),  # a stranger now holds the pid
+        (None, b"77 (x) S 1 42 0", False, None, False, False),  # /proc's group 42 is another one
+        (None, b"77 (x) S 1 42 0", True, OSError(errno.ESRCH, "gone"), True, False),
+        (None, b"77 (x) S 1 42 0", True, None, True, True),
     ],
 )
 def test_signal_member_signals_only_a_pinned_process_still_in_the_group(
-    monkeypatch, open_error, stat, send_error, attempted, delivered
+    monkeypatch, open_error, stat, own, send_error, attempted, delivered
 ):
     closed: list[int] = []
     sent: list[tuple[int, int]] = []
@@ -179,10 +180,44 @@ def test_signal_member_signals_only_a_pinned_process_still_in_the_group(
         supervisor, "_pidfd_send_signal", lambda *a: sent.append(a) or _raise_or(send_error)
     )
     monkeypatch.setattr(supervisor, "Path", _proc({"/proc/77/stat": stat}))
+    monkeypatch.setattr(supervisor, "_proc_numbers_own_namespace", lambda: own)
     _fake(monkeypatch, "os", close=closed.append)
     assert supervisor._signal_member(77, 42, 15) is delivered
     assert sent == ([(31, 15)] if attempted else [])
     assert closed == ([] if open_error else [31])  # a pinned process is always released
+
+
+_NO_FILE = FileNotFoundError(errno.ENOENT, "not there")
+_SELF, _INIT, _MNT = "/proc/self/ns/pid", "/proc/1/ns/pid", "/proc/self/ns/mnt"
+_FIRST, _CHILD = "pid:[4026531836]", "pid:[4026532200]"
+
+
+@pytest.mark.parametrize(
+    ("platform", "status", "links", "own"),
+    [
+        ("linux", b"Name:\tpy\nPid:\t77\nNSpid:\t77\n", {}, True),
+        ("linux", b"Pid:\t4077\nNSpid:\t4077\t77\n", {}, False),  # an ancestor's /proc
+        ("linux", b"Pid:\t77\nNSpid:\t77\t77\n", {}, False),  # the same number in both
+        # No NSpid line: equal numbers prove nothing, the namespace links do.
+        ("linux", b"Pid:\t77\n", {_SELF: _FIRST, _INIT: _ERR}, True),
+        ("linux", b"Pid:\t77\n", {_SELF: _CHILD, _INIT: _CHILD}, True),  # a container's own /proc
+        ("linux", b"Pid:\t77\n", {_SELF: _CHILD, _INIT: _FIRST}, False),  # an ancestor's
+        ("linux", b"Pid:\t77\n", {_SELF: _CHILD, _INIT: _ERR}, False),
+        ("linux", b"Pid:\t77\n", {_SELF: _CHILD, _INIT: _NO_FILE, _MNT: ""}, False),  # hidepid
+        ("linux", b"Pid:\t77\n", {_MNT: ""}, True),  # a kernel without PID namespaces
+        ("linux", b"Pid:\t77\n", {}, False),  # a kernel before 3.8 may have them
+        ("linux", _NO_FILE, {}, False),  # this process is not visible in /proc
+        ("darwin", _NO_FILE, {}, True),
+    ],
+)
+def test_proc_numbers_this_namespace_only_when_the_kernel_shows_they_are_one(
+    monkeypatch, platform, status, links, own
+):
+    _fake(monkeypatch, "sys", platform=platform)
+    lexists = SimpleNamespace(lexists=links.__contains__)
+    _fake(monkeypatch, "os", path=lexists, readlink=lambda path: _raise_or(links[path]))
+    monkeypatch.setattr(supervisor, "Path", _proc({"/proc/self/status": status}))
+    assert supervisor._proc_numbers_own_namespace() is own
 
 
 def test_signal_members_signals_each_member_but_this_process_and_returns_them(monkeypatch) -> None:
@@ -343,6 +378,17 @@ def test_main_refuses_a_bad_command_line_with_127_before_it_forks(monkeypatch, a
     host._bias_oom_score.assert_called_once_with()  # the OOM bias comes first, whatever the flags
     host.fork.assert_not_called()
     host.signal.assert_not_called()
+
+
+@pytest.mark.parametrize(("own", "code", "forks"), [(True, 3, 1), (False, 127, 0)])
+def test_main_starts_a_controlled_command_only_where_proc_numbers_this_namespace(
+    monkeypatch, own, code, forks
+):
+    monkeypatch.setattr(supervisor, "_proc_numbers_own_namespace", lambda: own)
+    monkeypatch.setattr(supervisor, "_parse_control_fd", int)
+    monkeypatch.setattr(supervisor, "_wait_under_control", lambda *_args: (3 << 8, False))
+    host, _, done = _run_main(monkeypatch, ["--control-fd=5", _COMMAND])
+    assert (done.code, host.fork.call_count) == (code, forks)
 
 
 @pytest.mark.parametrize("platform", ["darwin", "freebsd14", "win32"])

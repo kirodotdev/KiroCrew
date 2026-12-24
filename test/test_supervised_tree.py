@@ -584,11 +584,19 @@ def test_spawn_supervised_refuses_a_command_it_cannot_run_as_given(argv, exec_pa
         )
 
 
-@pytest.mark.parametrize("captured", ["", "source"], ids=["no-source", "source"])
-def test_a_supervisor_that_was_never_captured_cannot_stop_a_tree(monkeypatch, captured) -> None:
-    monkeypatch.setattr(_process_group_supervisor, "can_reap", lambda: True)
+@pytest.mark.parametrize(
+    ("captured", "own_proc", "can"),
+    [("", True, False), ("source", True, True), ("source", False, False)],
+    ids=["no-source", "source", "another-namespaces-proc"],
+)
+def test_a_tree_can_be_stopped_only_with_the_supervisors_source_and_its_own_proc(
+    monkeypatch, captured, own_proc, can
+) -> None:
+    supervisor = _process_group_supervisor
+    monkeypatch.setattr(supervisor, "can_reap", lambda: True)
+    monkeypatch.setattr(supervisor, "_proc_numbers_own_namespace", lambda: own_proc)
     monkeypatch.setattr(supervised_tree, "SUPERVISOR_CODE", captured)
-    assert supervised_tree.can_stop_a_tree() is bool(captured)
+    assert supervised_tree.can_stop_a_tree() is can
 
 
 @posix_only

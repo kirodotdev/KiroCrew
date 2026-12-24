@@ -38,7 +38,8 @@ ruling allows):
   in the group. On Windows the child starts suspended in a Job with
   ``KILL_ON_JOB_CLOSE`` that only this handle holds: a stop terminates the Job, and
   this process exiting closes it. Where neither holds (macOS, or a Linux host that
-  refuses ``pidfd_open``), the start is refused with ``unsupported_host``.
+  refuses ``pidfd_open`` or whose ``/proc`` belongs to another PID namespace), the
+  start is refused with ``unsupported_host``.
 * **No pid and no port.** The handle exposes no process id, no signal, no listening
   port and no port forward; nothing here reads or kills a process by number.
 
@@ -631,7 +632,12 @@ def _checked_resolvable(program: str, cwd: str | None) -> None:
 
 def _can_stop_a_tree() -> bool:
     """Whether the supervisor is here and can pin a member before it signals one (POSIX)."""
-    return bool(_SUPERVISOR_CODE) and _process_group_supervisor.can_reap()
+    supervisor = _process_group_supervisor
+    return (
+        bool(_SUPERVISOR_CODE)
+        and supervisor.can_reap()
+        and supervisor._proc_numbers_own_namespace()
+    )
 
 
 def _rlimit_profile(app_name: str) -> str:

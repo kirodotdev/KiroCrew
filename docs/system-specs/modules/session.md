@@ -3462,8 +3462,8 @@ against sweep completeness, and are torn down at `close_all`.
   which no shutdown follows for the process it stopped. A job whose shell is still running at that
   read is in the live tree, so this step does not read or end it. Ending is
   Linux only, as the pinned terminator is, and needs `pidfd_open`: on macOS, or
-  on a Linux host that refuses it (a kernel before 5.3, a seccomp filter),
-  `can_end_leftovers` is False, so the turn's notice says they cannot be ended
+  on a Linux host that refuses it (a kernel before 5.3, a seccomp filter) or
+  whose `/proc` belongs to another PID namespace, `can_end_leftovers` is False, so the turn's notice says they cannot be ended
   and promises neither the recycle nor the opt-in, and teardown leaves them running.
   Windows reads the leftovers as the Job object's members outside the
   lineage-validated tree (pid, working set, image name) and logs them and posts the

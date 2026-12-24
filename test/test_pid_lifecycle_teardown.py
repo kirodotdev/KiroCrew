@@ -30,6 +30,26 @@ class TestSignalOrphanedRuntimeGroup:
     it to a fresh session leader at any moment.
     """
 
+    @pytest.fixture(autouse=True)
+    def _proc_of_this_namespace(self, _floor_monkeypatch) -> None:
+        """The answer must not come from the host's own ``/proc``."""
+        from kiro_crew import _process_group_supervisor as supervisor
+
+        _floor_monkeypatch.setattr(supervisor, "_proc_numbers_own_namespace", lambda: True)
+
+    @pytest.mark.parametrize("seam", ["kill", "pidfd"])
+    def test_a_member_proc_numbers_in_another_namespace_is_skipped(self, monkeypatch, seam) -> None:
+        from kiro_crew import _process_group_supervisor as supervisor
+        from kiro_crew import session_pid as sp
+
+        monkeypatch.setattr(sp, "_marked_group_members", lambda pgid, inst, **_k: {101: "a"})
+        self._identity(monkeypatch, {101: "a"})
+        sent = self._delivery(monkeypatch, seam)
+        monkeypatch.setattr(supervisor, "_proc_numbers_own_namespace", lambda: False)
+
+        assert sp._signal_orphaned_runtime_group(100, 15, "inst") == {}
+        assert sent == []
+
     @staticmethod
     def _identity(monkeypatch, live: dict[int, str | None]) -> None:
         """What each pid's start id reads as at the instant of the signal."""

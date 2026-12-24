@@ -114,7 +114,11 @@ def _granted(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
         children,
         "_process_group_supervisor",
-        _Rebound(_process_group_supervisor, can_reap=lambda: True),
+        _Rebound(
+            _process_group_supervisor,
+            can_reap=lambda: True,
+            _proc_numbers_own_namespace=lambda: True,
+        ),
     )
     # The POSIX side of the handle, whatever this host is; the Windows cases rebind it.
     _floor_monkeypatch.setattr(

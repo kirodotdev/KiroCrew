@@ -64,7 +64,12 @@ def _host_can_reap() -> bool:
     Probed here, in the gateway, with the supervisor's own check: the child runs
     on the same host and kernel, so the answer is the same there.
     """
-    return platform_compat.IS_POSIX and _process_group_supervisor.can_reap()
+    supervisor = _process_group_supervisor
+    return (
+        platform_compat.IS_POSIX
+        and supervisor.can_reap()
+        and supervisor._proc_numbers_own_namespace()
+    )
 
 
 async def spawn_supervised_oneshot(argv: list[str], **kwargs: Any) -> asyncio.subprocess.Process:
@@ -88,8 +93,8 @@ async def spawn_supervised_oneshot(argv: list[str], **kwargs: Any) -> asyncio.su
     loop since a miss walks all of PATH. Where the supervisor is unavailable
     (Windows, or its source could not be captured) or the wrapper cannot be
     resolved, the call runs unsupervised, still in its own session on POSIX
-    (Windows ignores ``start_new_session``). So does a
-    host that cannot reap (no pidfd, e.g. macOS): there the supervisor would only
+    (Windows ignores ``start_new_session``). So does a host that cannot reap (no pidfd,
+    e.g. macOS, or another PID namespace's ``/proc``): there the supervisor would only
     wait for the leftovers instead of ending them, which would hold the call open.
 
     Every call is spawned with ``CREATE_NO_WINDOW`` (``0`` off Windows) unless
@@ -137,8 +142,8 @@ def _note_unsupervised_once() -> None:
     _unsupervised_noted = True
     logger.info(
         "One-shot kiro-cli calls run without the reaping supervisor on this host "
-        "(no pidfd support, supervisor source unavailable, or wrapper not a trusted "
-        "system binary); helpers they leave behind are not cleaned up"
+        "(no pidfd support, /proc of another PID namespace, supervisor source unavailable, "
+        "or wrapper not a trusted system binary); helpers they leave behind are not cleaned up"
     )
 
 

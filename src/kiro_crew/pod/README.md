@@ -1055,7 +1055,8 @@ stays down until `kirocrew pod up` or `kirocrew pod restart`.` on stderr, and
 `"not_enforced": ["memory", "cpu", "tasks", "restart"]`, beside `sign_in`; the other
 backends' documents carry neither key.
 
-**Refused.** A kernel without pidfd (before 5.3) refuses with `PodBackendAbsent`: a pod
+**Refused.** A kernel without pidfd (before 5.3), or a host whose `/proc` belongs to
+another PID namespace, refuses with `PodBackendAbsent`: a pod
 that cannot be stopped by identity is not started. Inside Kiro Crew's sandbox, `pod up`
 and `pod restart` refuse, because the pod would inherit the sandbox and no service
 manager can start it outside. Every identity read refuses there too (`is_active`,

@@ -5954,7 +5954,7 @@ message, and shows a failed fetch's own error text under its lead
   (`supervised_tree.supervisor_interpreter`), the program the gateway runs, never a
   virtual environment's `bin/python`, which the sandbox leaves writable; so is the one
   `_run_process` starts around a probe. Where the supervisor is unavailable (Windows), the wrapper is
-  not a trusted system binary, or the host cannot reap (no pidfd, e.g. macOS), the
+  not a trusted system binary, or the host cannot reap (no pidfd, e.g. macOS, or another PID namespace's `/proc`), the
   call runs unsupervised, noted once at INFO. The helper also defaults `creationflags` to
   `CREATE_NO_WINDOW` (`platform_compat._SUBPROCESS_NO_WINDOW`, `0` off Windows) and keeps a
   caller's own flags, so a console-subsystem child of the console-less gateway opens no

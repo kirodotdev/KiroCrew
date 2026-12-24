@@ -236,6 +236,41 @@ def _pidfd_send_signal(fd: int, sig: int) -> None:
     _syscall(_SYS_PIDFD_SEND_SIGNAL, fd, sig, None, 0)
 
 
+#: The link text of the initial PID namespace, whose inode number every kernel fixes.
+_INITIAL_PID_NAMESPACE = "pid:[4026531836]"
+
+
+def _proc_numbers_own_namespace() -> bool:
+    """Whether ``/proc`` and this process's own syscalls give a pid the same meaning.
+
+    False on Linux when ``/proc`` belongs to another PID namespace: a pid, parent or
+    group read there then says nothing about the process a syscall reaches under that
+    number, even where one process happens to have the same number in both. ``NSpid:``
+    lists this process's number in each namespace from ``/proc``'s down to its own, so
+    one entry means they are the same one. A kernel before 4.1 has no ``NSpid:``; there
+    this process must be in the initial namespace, which has no ancestor, or in that of
+    ``/proc``'s own pid 1. Linux 3.8 added the ``ns/pid`` and ``ns/mnt`` links together,
+    so ``ns/mnt`` alone means a kernel built without PID namespaces, and neither link
+    means an older kernel that cannot tell. A host with no Linux ``/proc`` has no such split.
+    """
+    if not sys.platform.startswith("linux"):
+        return True
+    try:
+        status = Path("/proc/self/status").read_bytes()
+    except OSError:
+        return False
+    for line in status.splitlines():
+        if line.startswith(b"NSpid:"):
+            return len(line.split()) == 2
+    if not os.path.lexists("/proc/self/ns/pid"):
+        return os.path.lexists("/proc/self/ns/mnt")
+    try:
+        own = os.readlink("/proc/self/ns/pid")
+        return own == _INITIAL_PID_NAMESPACE or own == os.readlink("/proc/1/ns/pid")
+    except OSError:
+        return False
+
+
 def can_reap() -> bool:
     """Whether a group member can be pinned before it is signalled (Linux pidfd)."""
     if not sys.platform.startswith("linux") or not Path("/proc").is_dir():
@@ -285,7 +320,7 @@ def _signal_member(pid: int, pgid: int, sig: int) -> bool:
             raw = Path(f"/proc/{pid}/stat").read_bytes()
         except OSError:
             return False
-        if not _proc_stat_group_member(raw, pgid):
+        if not _proc_stat_group_member(raw, pgid) or not _proc_numbers_own_namespace():
             return False
         try:
             _pidfd_send_signal(fd, sig)
@@ -444,8 +479,8 @@ def main() -> None:
     #
     # Optional leading --control-fd=<n> (with --stop-grace=<seconds>): the owner's
     # stop channel, see :func:`_wait_under_control`. It runs only where this process
-    # leads its own group and can pin a member before signalling it, so a refused
-    # host exits 127 before the command is started.
+    # leads its own group and can pin a member before signalling it, under this PID
+    # namespace's own /proc, so a refused host exits 127 before the command is started.
     #
     # Optional leading --exec-path=<absolute path>: exec that program while the
     # command keeps its own argv[0], which may then be a bare name. That name can be
@@ -490,7 +525,9 @@ def main() -> None:
         raise SystemExit(127)
     if exec_path is not None and not (options_ended and argv[0]):
         raise SystemExit(127)
-    if control_fd is not None and (os.getpgrp() != os.getpid() or not can_reap()):
+    if control_fd is not None and not (
+        os.getpgrp() == os.getpid() and can_reap() and _proc_numbers_own_namespace()
+    ):
         raise SystemExit(127)
     if parent_death and not sys.platform.startswith("linux"):
         raise SystemExit(127)

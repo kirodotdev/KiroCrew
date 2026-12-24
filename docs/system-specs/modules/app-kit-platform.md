@@ -14083,7 +14083,8 @@ a program that keeps running while the app reads its output, and hands back a
   refuses. So does a host that cannot stop a tree safely: on POSIX the supervisor must be
   able to pin a member with a pidfd (`_process_group_supervisor.can_reap`, false on macOS
   and on a Linux host whose seccomp profile refuses `pidfd_open`, the CodeBuild case of
-  #45138), and on Windows the child must join its Job. Each refusal raises
+  #45138) and `/proc` must belong to the gateway's own PID namespace
+  (`_proc_numbers_own_namespace`), and on Windows the child must join its Job. Each refusal raises
   `SandboxedChildRefused` with its `reason` (`not_declared`, `not_enabled`,
   `grant_unreadable`, `unsupported_host`) after one `app_execution_admission` denial row
   with the app as the caller, source `app_context` or `app_backend` and resources

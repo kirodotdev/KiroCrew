@@ -7102,7 +7102,8 @@ the refusal each one gives:
 - Linux at all (`not_linux`), then a gateway that is not root and whose uid can be
   read (`root`; the text says to start the gateway as a regular user), then a
   process-group supervisor that can pin a member before it signals one, which is
-  `supervised_tree.can_stop_a_tree()` (`no_pidfd`, kernel 5.3 or later).
+  `supervised_tree.can_stop_a_tree()` (`no_pidfd`: kernel 5.3 or later, and
+  a `/proc` of the gateway's own PID namespace).
 - The agent sandbox in effect (`no_sandbox`): Kiro Crew's own hidden-directory mask
   applies to the next spawn (`sandbox_spawn.credential_mask_applies` of the
   configured `agent.sandbox` tier), masking is not delegated to the harness, and

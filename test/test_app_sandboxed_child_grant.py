@@ -96,7 +96,11 @@ def granted(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         children,
         "_process_group_supervisor",
-        _Rebound(_process_group_supervisor, can_reap=lambda: True),
+        _Rebound(
+            _process_group_supervisor,
+            can_reap=lambda: True,
+            _proc_numbers_own_namespace=lambda: True,
+        ),
     )
 
 
@@ -166,8 +170,9 @@ def test_each_grant_refusal_leaves_one_row_and_starts_nothing(
 
 
 @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="the POSIX reap check")
+@pytest.mark.parametrize("pidfd", [False, True], ids=["no-pidfd", "another-namespaces-proc"])
 def test_a_host_that_cannot_pin_a_signal_is_refused_with_one_row(
-    monkeypatch, admissions, prepared
+    monkeypatch, admissions, prepared, pidfd
 ) -> None:
     monkeypatch.setattr(
         children, "host", _Rebound(sandboxed_child_host, denial_cause=lambda _name: None)
@@ -175,7 +180,11 @@ def test_a_host_that_cannot_pin_a_signal_is_refused_with_one_row(
     monkeypatch.setattr(
         children,
         "_process_group_supervisor",
-        _Rebound(_process_group_supervisor, can_reap=lambda: False),
+        _Rebound(
+            _process_group_supervisor,
+            can_reap=lambda: pidfd,
+            _proc_numbers_own_namespace=lambda: not pidfd,
+        ),
     )
     with pytest.raises(children.SandboxedChildRefused) as refused:
         _run(children.start_child(APP, ["tool"], source="app_backend"))
@@ -502,7 +511,11 @@ def can_reap(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         children,
         "_process_group_supervisor",
-        _Rebound(_process_group_supervisor, can_reap=lambda: True),
+        _Rebound(
+            _process_group_supervisor,
+            can_reap=lambda: True,
+            _proc_numbers_own_namespace=lambda: True,
+        ),
     )
 
 

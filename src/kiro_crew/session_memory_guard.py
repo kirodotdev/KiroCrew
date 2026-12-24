@@ -422,8 +422,13 @@ def scan_host(
 
 def can_stop_trees() -> bool:
     """Whether this host can stop a tree: the pinned terminator signals only through a
-    Linux pidfd, which a kernel before 5.3 or a seccomp filter refuses."""
-    return platform_compat.IS_LINUX is True and _process_group_supervisor.can_reap()
+    Linux pidfd, which a kernel before 5.3 or a seccomp filter refuses, and never where
+    ``/proc`` belongs to another PID namespace."""
+    return (
+        platform_compat.IS_LINUX is True
+        and _process_group_supervisor.can_reap()
+        and _process_group_supervisor._proc_numbers_own_namespace()
+    )
 
 
 #: The Node test runners tier 1 knows, by the name of their bin.

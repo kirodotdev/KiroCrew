@@ -614,15 +614,20 @@ def test_the_leftover_gate_says_yes_only_where_the_pinned_terminator_ends_a_proc
     """``can_end_leftovers`` decides what the notice promises, and
     ``terminate_pids_pinned`` is what keeps the promise: on every host, a real process
     handed to the terminator ends exactly when the gate says leftovers can be ended,
-    with ``pidfd_open`` refused first (the child must survive) and then as the host has it."""
+    with ``pidfd_open`` refused, then another namespace's ``/proc`` (the child must
+    survive both), and then as the host has it."""
     proc = subprocess.Popen(spawn_test_helpers.plain_sleeper_argv(60), cwd=tmp_path)
     try:
         start = platform_compat.get_process_start_id(proc.pid)
         assert start
-        with pytest.MonkeyPatch.context() as refused:
-            refused.setattr(_process_group_supervisor, "_pidfd_open", _refuse_pidfd_open)
-            ended = platform_compat.terminate_pids_pinned([(proc.pid, start)], grace_secs=0.0)
-            assert leftovers_mod.can_end_leftovers() is (ended == 1)
+        for name, refusal in (
+            ("_pidfd_open", _refuse_pidfd_open),
+            ("_proc_numbers_own_namespace", lambda: False),
+        ):
+            with pytest.MonkeyPatch.context() as refused:
+                refused.setattr(_process_group_supervisor, name, refusal)
+                ended = platform_compat.terminate_pids_pinned([(proc.pid, start)], grace_secs=0.0)
+                assert (leftovers_mod.can_end_leftovers(), ended) == (False, 0)
         ended = platform_compat.terminate_pids_pinned([(proc.pid, start)], grace_secs=0.0)
         assert leftovers_mod.can_end_leftovers() is (ended == 1)
     finally:

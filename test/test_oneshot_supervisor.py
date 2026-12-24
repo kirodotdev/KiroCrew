@@ -444,6 +444,14 @@ def reap_capable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(kiro_prerequisite, "_host_can_reap", lambda: True)
 
 
+@posix_only
+@pytest.mark.parametrize("own_proc", [True, False])
+def test_the_host_can_reap_only_under_its_own_namespaces_proc(monkeypatch, own_proc) -> None:
+    monkeypatch.setattr(supervisor, "can_reap", lambda: True)
+    monkeypatch.setattr(supervisor, "_proc_numbers_own_namespace", lambda: own_proc)
+    assert kiro_prerequisite._host_can_reap.__wrapped__() is own_proc
+
+
 def test_spawn_supervised_oneshot_skips_the_supervisor_where_it_cannot_reap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -492,6 +500,7 @@ def test_unsupervised_spawns_are_noted_once_at_info(
     notes = [r for r in caplog.records if "without the reaping supervisor" in r.getMessage()]
     assert len(notes) == 1
     assert notes[0].levelno == logging.INFO
+    assert "/proc of another PID namespace" in notes[0].getMessage()
 
 
 @pytest.mark.usefixtures("reap_capable")

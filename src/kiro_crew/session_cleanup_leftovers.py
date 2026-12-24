@@ -60,8 +60,13 @@ def describe(leftovers: SessionLeftovers, limit: int | None = None) -> str:
 
 def can_end_leftovers() -> bool:
     """Whether this host can end a leftover: the pinned terminator signals only through a
-    Linux pidfd, which a kernel before 5.3 or a seccomp filter refuses."""
-    return session_pid.platform_compat.IS_LINUX is True and _process_group_supervisor.can_reap()
+    Linux pidfd, which a kernel before 5.3 or a seccomp filter refuses, and never where
+    ``/proc`` belongs to another PID namespace."""
+    return (
+        session_pid.platform_compat.IS_LINUX is True
+        and _process_group_supervisor.can_reap()
+        and _process_group_supervisor._proc_numbers_own_namespace()
+    )
 
 
 def leftover_notice(

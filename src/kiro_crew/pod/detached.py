@@ -159,11 +159,15 @@ def require_backend() -> None:
     """Refuse unless a pod started here could be stopped by identity."""
     if not runtime.IS_LINUX:
         raise runtime.PodError(f"detached pods need Linux; this host is {sys.platform}.")
-    if not _process_group_supervisor.can_reap():
+    if not (
+        _process_group_supervisor.can_reap()
+        and _process_group_supervisor._proc_numbers_own_namespace()
+    ):
         raise runtime.PodBackendAbsent(
-            "detached pods need a Linux kernel with pidfd (5.3 or later) so `pod down` "
-            "can stop a pod by identity, never by a pid that may have been reused; this "
-            "kernel has none, so no pod is started here."
+            "detached pods need a Linux kernel with pidfd (5.3 or later) and a `/proc` of "
+            "this process's own PID namespace so `pod down` can stop a pod by identity, "
+            "never by a pid that may name another process; this host lacks one of them, "
+            "so no pod is started here."
         )
     if not _can_signal_by_pidfd():
         raise runtime.PodBackendAbsent(

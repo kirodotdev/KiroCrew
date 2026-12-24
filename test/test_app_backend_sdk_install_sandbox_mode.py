@@ -433,7 +433,11 @@ def granted(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         children,
         "_process_group_supervisor",
-        _Rebound(_process_group_supervisor, can_reap=lambda: True),
+        _Rebound(
+            _process_group_supervisor,
+            can_reap=lambda: True,
+            _proc_numbers_own_namespace=lambda: True,
+        ),
     )
 
 

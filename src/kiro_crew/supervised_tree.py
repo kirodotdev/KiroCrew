@@ -123,7 +123,10 @@ def _runs_under_a_loader() -> bool:
 
 def can_stop_a_tree() -> bool:
     """Whether the supervisor is here and can pin a member before it signals one (POSIX)."""
-    return bool(SUPERVISOR_CODE) and _process_group_supervisor.can_reap()
+    supervisor = _process_group_supervisor
+    return (
+        bool(SUPERVISOR_CODE) and supervisor.can_reap() and supervisor._proc_numbers_own_namespace()
+    )
 
 
 #: ``sys.executable`` and its resolved path, read once when this module is imported,
