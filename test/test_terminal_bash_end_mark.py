@@ -161,6 +161,7 @@ TABLE = [
         (False, None, None),
     ),
     ("> >()", "make > >(tee l)", "make\n{off}a\n{2}{on}" + P, (False, None, None)),
+    ("<() in a pipe", "cat <(x) | cat", "cat\n{off}a\n{2}{on}" + P, (False, None, None)),
     ("| tee >()", "make | tee >(cat)", "make\n{off}a\n{2}{on}" + P, (False, None, None)),
     # The search reads no quotes: a plain command then ends as with no mark.
     ("& in quotes", "curl 'x?a=1&b=2'", "x\n{off}a\n{0}{on}" + P, (True, None, "a")),
@@ -506,20 +507,34 @@ async def test_the_mark_changes_nothing_the_user_has(real_tab, profile):
 @real_bash
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "kept,code", [("STARSHIP_CMD_STATUS", 5), ("__bp_last_ret_value", 5), ("x", None)]
+    "wrap,code",
+    [
+        # starship 1.27: it keeps the status, then runs ours after a `[[`.
+        (
+            'starship_precmd() { STARSHIP_CMD_STATUS=$?; if [[ -n x ]]; then eval "$OURS"; fi; }\n'
+            "PROMPT_COMMAND=starship_precmd",
+            1,
+        ),
+        ("PROMPT_COMMAND='__bp_last_ret_value=$?; :'$'\\n'\"$OURS\"", 1),
+        ("PROMPT_COMMAND=': ;'\"$OURS\"", None),
+        ('tool() { :; eval "$OURS"; }\nPROMPT_COMMAND=tool', None),
+    ],
+    ids=["starship", "bash-preexec", "a hook before ours", "another wrapper"],
 )
 async def test_a_tool_that_wraps_the_prompt_line_never_makes_a_failure_a_success(
-    real_tab, kept, code
+    real_tab, wrap, code
 ):
-    """As starship 1.27 does: it keeps the status, then runs ours after a ``[[``."""
-    wrap = (
-        'OURS="$PROMPT_COMMAND"\n'
-        f'tool() {{ {kept}=$?; if [[ -n "$OURS" ]]; then eval "$OURS"; fi; }}\n'
-        "PROMPT_COMMAND=tool"
-    )
-    async with real_tab(wrap) as tab:
-        out = await tab.run("(exit 5)")
+    async with real_tab('OURS="$PROMPT_COMMAND"\n' + wrap) as tab:
+        out = await tab.run("false")
         assert (out.done, out.exit_code) == (True, code)
+
+
+@real_bash
+@pytest.mark.asyncio
+async def test_a_function_that_runs_the_prompt_command_ends_nothing(real_tab):
+    async with real_tab('cd() { builtin cd "$@" && eval "$PROMPT_COMMAND"; }') as tab:
+        out = await tab.run("cd / && sleep 0.7 && echo late && (exit 3)")
+        assert (out.done, out.exit_code) == (True, 3) and out.text.endswith("late")
 
 
 @real_bash
@@ -681,8 +696,16 @@ async def test_a_gateway_started_from_a_dock_tab_gets_one_mark_a_line(real_tab, 
         ("later() { sleep 30 & }", "for i in 1; do later; done"),
         ("", "for i in 1; do echo x > >(cat); done"),
         ("exec > >(cat)", "for i in 1; do echo x; done"),
+        ("exec 2> >(cat)", "for i in 1; do echo x >&2; done"),
     ],
-    ids=["job", "pipeline in a block", "job in a function", "reader", "shell through a reader"],
+    ids=[
+        "job",
+        "pipeline in a block",
+        "job in a function",
+        "reader",
+        "shell through a reader",
+        "errors through a reader",
+    ],
 )
 async def test_no_mark_once_work_may_be_left_behind(real_tab, profile, command):
     async with real_tab(profile) as tab:
@@ -702,6 +725,16 @@ async def test_a_profiles_array_hook_still_runs(real_tab):
         out = await tab.run("false")
         assert out.done and out.exit_code in (1, None)
         await async_wait_until(lambda: b"SAW=1" in tab.seen)
+
+
+@real_bash
+@pytest.mark.asyncio
+async def test_an_array_hook_leaves_the_inherited_command_running(real_tab, monkeypatch):
+    monkeypatch.setenv("PROMPT_COMMAND", "echo INHER''ITED")
+    async with real_tab("PROMPT_COMMAND+=(:)") as tab:
+        for n in range(1, 4):
+            await async_wait_until(lambda n=n: tab.seen.count(b"INHERITED") >= n)
+            await tab.ws.send_bytes(b":\n")
 
 
 @real_bash

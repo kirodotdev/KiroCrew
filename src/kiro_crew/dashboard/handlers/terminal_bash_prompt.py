@@ -28,29 +28,32 @@ if TYPE_CHECKING:
 _PROMPT_CODE_VAR = "_KIROCREW_PROMPT"
 #: Our line in ``PROMPT_COMMAND``. It stays there. A nested shell that inherits it finds
 #: the variable unset and only hands ``$?`` on. The redirection keeps it silent under
-#: ``set -x``. Before ``&&``, inside the ``eval`` and after it, a status that is not 0
-#: fires no ``ERR`` trap and ends no ``set -e`` shell, and it is still what the line
-#: leaves for whatever follows it.
+#: ``set -x``; 3 is the shell's own error output, for the check below. Before ``&&``,
+#: inside the ``eval`` and after it, a status that is not 0 fires no ``ERR`` trap and ends
+#: no ``set -e`` shell, and it is still what the line leaves for whatever follows it.
 _PROMPT_LINE = (
     f'{{ builtin eval "${{{_PROMPT_CODE_VAR}-(exit \\$?)}} && builtin :" && builtin :; }}'
-    " 2>/dev/null"
+    " 3>&2 2>/dev/null"
 )
 
 #: Bash 3.2 (macOS) must parse this. ``%(line)s`` holds no single quote. The marks go to
-#: the terminal itself: ``exec >file`` may have moved the shell's output. None is written
+#: the terminal itself. None is written from inside a function, which may run
+#: ``$PROMPT_COMMAND`` half way through a command; starship's own runs it at the prompt.
+#: None is written
 #: while something the shell started may still run or print: since the tab was ready
-#: ``$!`` changed, or the shell's output does not go to the terminal (``exec > >(tee
-#: log)``). Nor where the user would notice how: a ``RETURN`` trap that functions inherit
-#: (``set -T``), and a trace sent to a file of its own (``BASH_XTRACEFD``). Before Bash
+#: ``$!`` changed, or the shell's output or errors do not go to the terminal
+#: (``exec > >(tee log)``). Nor where the user would notice how: a ``RETURN`` trap that
+#: functions inherit (``set -T``), and a trace sent to a file of its own (``BASH_XTRACEFD``). Before Bash
 #: 5.1 only element zero of ``PROMPT_COMMAND`` runs, so there our line leaves an array to
-#: the profile that made it.
+#: the profile that made it, and what was inherited with it in place.
 _PROMPT_SETUP = r"""_kirocrew_end() {
+case "${#FUNCNAME[@]}${FUNCNAME[1]-}" in 1|2starship_precmd) ;; *) builtin return "$1";; esac
 builtin local _kirocrew_s="$1" _kirocrew_r="$1" _kirocrew_j || builtin return "$1"
 if [[ "${PROMPT_COMMAND-}" != '%(line)s'* ]]; then
 _kirocrew_r=${STARSHIP_CMD_STATUS-${__bp_last_ret_value-}}
 fi
 case $- in *u*) builtin set +u; _kirocrew_j=$!; builtin set -u;; *) _kirocrew_j=$!;; esac
-if [[ "$_kirocrew_j" != "$_kirocrew_job" || ! -t 1 ]]; then builtin return "$1"; fi
+if [[ "$_kirocrew_j" != "$_kirocrew_job" || ! -t 1 || ! -t 3 ]]; then builtin return "$1"; fi
 builtin printf '\033]133;D;%%s;aid=%%s\007' "$_kirocrew_r" "$_kirocrew_id" >/dev/tty
 builtin return "$_kirocrew_s"
 }
@@ -66,7 +69,10 @@ builtin export -n %(var)s _kirocrew_job _kirocrew_id
 builtin export -fn _kirocrew_end
 if [[ -z "${PROMPT_COMMAND[1]+x}" ]]; then
 if [[ "${PROMPT_COMMAND-}" == '%(line)s' ]]; then builtin export -n PROMPT_COMMAND; fi
-elif (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 501 )); then PROMPT_COMMAND=("${PROMPT_COMMAND[@]:1}"); fi
+elif (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 501 )); then
+if [[ "${PROMPT_COMMAND-}" == '%(line)s' ]]; then PROMPT_COMMAND=("${PROMPT_COMMAND[@]:1}")
+else PROMPT_COMMAND=${PROMPT_COMMAND#'%(line)s'?}; fi
+fi
 builtin printf '\033]697;KiroCrewReady;%(token)s\007'"""
 
 

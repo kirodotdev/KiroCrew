@@ -6956,7 +6956,9 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   own variables hold it (`set` shows it). `exec bash` loses it with the hook, a nested
   Bash has neither, and a reconnect keeps the tab's shell, id and count. A recording holds none: another tab's
   has another id, and this tab's own output never has its marks. The marks go to the
-  terminal, not to the shell's output, which `exec >file` may have moved. Bash writes
+  terminal itself, and none is written while the shell's own output goes elsewhere
+  (`exec >file`) or from inside a function (a `cd` that runs `$PROMPT_COMMAND`; starship's
+  own is let through). Bash writes
   one mark for each complete command, a blank or comment line included, so a run of N
   lines writes at most N. The run is over (`run_marked_end`) once there is a mark for
   each line sent, or, with fewer, once the line editor reads a new line after the last
@@ -6977,8 +6979,8 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | A loop, here-document or `read` over several lines | fewer than N | yes | the editor reads again | the last one's |
   | The same | fewer than N | no (Bash before 5.1, macOS 3.2) | no: a missed turn | - |
   | A block whose last line asks | fewer than N | either | no | - |
-  | Any that may leave work behind: a lone `&` or `>(` in its text, quotes included (`cmd &`, `(cmd &)`, `make > >(tee log)`) | not counted | either | by what the terminal shows, so no; a plain command with a quoted `&` does | not known |
-  | Any that changed `$!` (a function that starts a job), or in a shell whose own output goes through a reader (`exec > >(tee log)`) | no | either | by what the terminal shows | not known |
+  | Any that may leave work behind: a lone `&`, `>(` or `<(` in its text, quotes included (`cmd &`, `(cmd &)`, `make > >(tee log)`) | not counted | either | by what the terminal shows, so no; a plain command with a quoted `&` does | not known |
+  | Any that changed `$!` (a function that starts a job), or in a shell whose own output or errors go through a reader (`exec > >(tee log)`) | no | either | by what the terminal shows | not known |
   | Ctrl-Z was typed into it | any | either | no | - |
   | It exits its shell | no | either | with the shell; a Bot's own thread hears that the tab closed | the shell's |
   | Any, the hook lost before the shell was ready | - | - | it is never typed (#7657) | - |

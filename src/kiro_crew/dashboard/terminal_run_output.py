@@ -426,8 +426,9 @@ def _prompt_again(raw: bytes, prompt: list[str]) -> bool:
 
 
 #: What may leave something running or printing after the command: a lone ``&``, or a
-#: reader (``> >(tee log)``). Searched for in the whole text, quotes included.
-_LEAVES_WORK = re.compile(r">\(|(?<![&<>|])&(?![&>])")
+#: process substitution (``> >(tee log)``, ``<(x)``). Searched for in the whole
+#: text, quotes included.
+_LEAVES_WORK = re.compile(r"[<>]\(|(?<![&<>|])&(?![&>])")
 #: One piece of a plain word: a character, a closed quote, or a variable.
 _PIECE = (
     r"(?:[^\s;&|<>()`'\"\\$!]|\\[^\n]|'[^'\n]*'|\$(?:\w+|\{\w+\}|[?#@*])"
