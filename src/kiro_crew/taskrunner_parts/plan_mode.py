@@ -16,8 +16,9 @@ from __future__ import annotations
 import asyncio
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from kiro_crew.context_assembly import inclusion
 from kiro_crew.execution_context import ExecutionContext, read_session_execution
 from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.start_priority import StartPriority
@@ -95,6 +96,7 @@ async def plan(
     session_key: str = "",
     execution_context: ExecutionContext | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    include_memory: bool = True,
 ) -> Project:
     execution = await capture_admission_execution(
         self._ctx,
@@ -103,6 +105,10 @@ async def plan(
         capture_fn=self._capture_execution,
     )
     self._require_workflow_ready()
+    # The planning turn gets the run's memory scope, like its steps. Named only when it
+    # is not the default, as in ``decompose_recording_refusal``.
+    groups, _shadow = inclusion.run_scope(include_memory, False)
+    scope: dict[str, Any] = {} if groups is None else {"context_groups": groups}
     if source == "file":
         p = Path(spec_path)
         if not await asyncio.to_thread(p.exists):
@@ -169,6 +175,7 @@ async def plan(
             workflow_slug=workflow_slug,
             workflow_revision=workflow_revision,
             agent=agent,
+            include_memory=include_memory,
             execution_context=execution,
             origin_project=origin_project,
         )
@@ -194,6 +201,7 @@ async def plan(
                         task_id,
                         start_priority=start_priority,
                         agent=run.agent,
+                        **scope,
                     ),
                     timeout=180,
                 )
