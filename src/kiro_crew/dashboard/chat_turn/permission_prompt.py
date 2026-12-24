@@ -513,9 +513,7 @@ async def _on_permission_prompt(
     # A job's wake turn in a Bot's chat asks nobody: its card is born declined, so it
     # is not mirrored, relayed or waited on, and the decline is named below.
     _wake_unasked = _bg_tasks.wake_asks_nobody(turn, slot)
-    # Fabric on: declined while a Stop is on its way; an open card would hold its cancel.
-    _fabric_on = runtime_fabric_on()
-    _stop_overtook = _fabric_on and slot._stopping
+    _stop_overtook = runtime_fabric_on() and slot._stopping  # an open card would hold its cancel
     if tool_approval_timeout_secs() <= 0 or _desktop_declined or _wake_unasked or _stop_overtook:
         perm_meta["resolved"] = "rejected"
     else:
@@ -590,11 +588,9 @@ async def _on_permission_prompt(
 
             _host_deny_cause = DENY_CAUSE_DESKTOP_RUN_ENDED
             _host_deny_reason = "the desktop request had already ended"
-    elif _stop_overtook or (_fabric_on and slot._stopping):
-        # Read again: the Stop may have landed on an await above, before this future.
-        perm_meta.setdefault("resolved", "rejected")
+    elif _stop_overtook or (runtime_fabric_on() and slot._stopping):  # landed on an await above
         slot._approval_stopped.add(str(event.request_id))
-        fut.set_result("rejected")
+        fut.set_result(perm_meta.setdefault("resolved", "rejected"))
     from kiro_crew.tracing import steps as trace_steps
 
     # Answerable from here: its trace span starts now, though it opens below beside
