@@ -286,3 +286,26 @@ async def test_a_hook_added_after_preparing_takes_the_full_reset(delay, monkeypa
     again = await _prepared_worker(_Sessions())
     await again.reset()
     assert again._sessions.provider.conversations == 1
+
+
+@pytest.mark.asyncio
+async def test_a_config_change_while_preparing_takes_the_full_reset(delay, monkeypatch):
+    """The conversation being made read the config from before the change."""
+    from kiro_crew.config import live
+
+    adopted = [object()]
+    monkeypatch.setattr(live, "snapshot", lambda: adopted[0])
+    sessions = _Sessions()
+    worker = _WorkflowSessionWorker(sessions, key="wf-pool:r:0", agent=None, model=None, cwd=None)
+    await worker.start()
+    made = sessions.provider.new_conversation
+
+    async def changed_meanwhile() -> None:
+        await made()
+        adopted[0] = object()
+
+    monkeypatch.setattr(sessions.provider, "new_conversation", changed_meanwhile)
+    assert await worker.prepare_reuse()
+    monkeypatch.setattr(sessions.provider, "new_conversation", made)
+    await worker.reset()
+    assert sessions.provider.conversations == 2

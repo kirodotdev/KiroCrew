@@ -1951,8 +1951,8 @@ never spawns `kiro-cli` in tests. Two production adapters:
   the sandbox-tier check and the delete-delay read at the moment it starts, so a
   change made after the conversation was prepared reaches that step: a flagged
   account takes the hard reset, a tightened sandbox a fresh process.
-  A prepared conversation older than `PREPARED_MAX_AGE_SECS` (30 s), or made
-  under an adopted config the watcher has since replaced, or whose KAS batch
+  A prepared conversation older than `PREPARED_MAX_AGE_SECS` (30 s), or begun
+  under an adopted config the watcher has since replaced (while it was made included), or whose KAS batch
   auto-approves something a PreToolUse hook now covers (`hook_projection_stale`),
   is not used: the step
   takes the full reset, so its session-start projection (agent spec, steering, MCP

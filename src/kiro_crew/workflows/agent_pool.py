@@ -520,6 +520,7 @@ class _WorkflowSessionWorker:
                 self._key,
                 exc_info=True,
             )
+        made_under = _config_generation()  # a change while it is made is not in it
         try:
             prov.set_delete_delay(await self._configured_delete_delay())
             if _takes_background_end(new_conv):
@@ -538,7 +539,7 @@ class _WorkflowSessionWorker:
         self._resumed = False
         self._prepared = True
         self._prepared_at = time.monotonic()
-        self._prepared_config = _config_generation()
+        self._prepared_config = made_under
         return True
 
     async def _prepared_still_holds(self) -> bool:
