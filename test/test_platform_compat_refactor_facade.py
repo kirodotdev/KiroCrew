@@ -317,6 +317,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         attributed_descendants created_after _windows_process_parent_map
         _WINDOWS_CLEANUP_ROOT_LIMIT _WINDOWS_CLEANUP_IDENTITY_LIMIT
         _WINDOWS_CLEANUP_SNAPSHOT_LIMIT WindowsCleanupCapacityError _WindowsTreeOverflow
+        _WindowsDescendantsUnavailable
         """.split()),
     "kiro_crew.platform_compat_winproc": tuple("""
         _open_process_termination_handle open_process_termination_handle
@@ -834,6 +835,7 @@ _FACADE_NAMED_CLASSES: dict[str, tuple[str, ...]] = {
         "_ProcessStartOrder",
         "WindowsCleanupCapacityError",
         "_WindowsTreeOverflow",
+        "_WindowsDescendantsUnavailable",
     ),
     "kiro_crew.platform_compat_wintree": ("WindowsTreeDrainPending",),
 }

@@ -953,7 +953,15 @@ Caller cancellation is delivered after its current cleanup attempt settles.
 Unknown identity/ancestry, denied access or a non-draining tree is a failure, not
 an empty tree; ACP retains the original process and PID tracking when the owning
 call does not complete, while the transferred exact handles remain independently
-retryable after provider/client references are dropped.
+retryable after provider/client references are dropped. When a member's
+descendant scan fails because a live child cannot be opened
+(`_WindowsDescendantsUnavailable`), the pass first attempts to terminate every
+live member whose exact handle it already holds, then ends the tree's Job when
+it keeps one (below), ignoring a refused end, then raises, so that refusal
+alone does not keep the tree running. The tree stays pending and its result
+stays a failure. In a tree with no Job, openable children found by the failing
+scan are not pinned or ended by that pass, and if one of them exits before the
+refusal clears, its own children drop out of reach.
 
 A pass that runs out of its bounded budget (`_WINDOWS_TREE_REAP_TIMEOUT_SECS`)
 before every member is confirmed raises `WindowsTreeDrainPending`. Members
@@ -1038,7 +1046,13 @@ at retirement. A refused terminate raises like an unconfirmed drain, so the tree
 keeps its Job and pins for the sweep's next pass.
 That ends every member the parent-PID walk could not reach, such as an MCP server
 whose `cmd.exe` wrapper exited first: the Windows counterpart of the POSIX group
-kill. The Job adds to the drain and does not replace it. Completion is still
+kill. A pass whose scan meets a
+child it cannot open (`_WindowsDescendantsUnavailable`) also ends the Job, after
+it signals the members it holds and before it raises, as `kill_process_tree_pinned`
+ends a `start_in_tree_job` Job after a drain that raised; the tree still keeps its
+Job handle and pins, and a member that broke away from a `BREAKAWAY_OK` Job through a
+parent the pass did not hold drops out of reach.
+The Job adds to the drain and does not replace it. Completion is still
 certified from exact handles, a pending tree keeps its Job with its pins until it
 retires, and a spawn whose fail-soft ceiling failed has no Job and tears down by
 the drain alone, so reclamation never depends on the ceiling. `KILL_ON_JOB_CLOSE`
