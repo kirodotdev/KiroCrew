@@ -176,6 +176,10 @@ jobs:
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
           echo "::remove-matcher owner=python::"
+          # From 3.14 the C stack, not a level count, decides how deep a JSON document
+          # may nest. The fleet's container allows far more than the 8 MiB an ordinary
+          # Linux process gets: json.loads took 2**18 levels there. Run on 8 MiB.
+          ulimit -s 8192
           python -m pytest -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 --no-cov \
             -m "not ipv6_required and not real_venv" \
             --file-shards 8 --file-shard ${{ matrix.group }}
