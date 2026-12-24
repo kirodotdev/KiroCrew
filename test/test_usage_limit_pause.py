@@ -433,9 +433,9 @@ class TestWorkflowCall:
                 "META = {'name': 'one', 'description': 'one step'}\n"
                 "async def workflow(ctx):\n    return await ctx.agent('p')\n"
             )
-            run = asyncio.ensure_future(
-                WorkflowRunner(agent_fn=fn, timeout_secs=3 * 3600).run(source, run_id="wf", now="n")
-            )
+            ceiling = 3 * 3600  # never reached: the clock is the test's
+            runner = WorkflowRunner(agent_fn=fn, timeout_secs=ceiling)
+            run = asyncio.ensure_future(runner.run(source, run_id="wf", now="n"))
             row = workflow_task_id("wf", 1)
             await async_wait_until(
                 lambda: run.done() or store.state_of(row) == m.WAITING_DEPENDENCY
