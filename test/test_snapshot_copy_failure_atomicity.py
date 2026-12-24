@@ -68,6 +68,24 @@ class TestAFailedDatabaseCopyIsNotSilentlyDowngraded:
         assert "not a readable SQLite database" in capsys.readouterr().out
         assert (dst / "notes.db").read_text(encoding="utf-8") == "this is not a database"
 
+    @pytest.mark.parametrize("name", ["UPPER.DB", "B.SQLITE3"])
+    def test_an_uppercase_suffix_keeps_wal_only_rows(self, tmp_path, name):
+        import shutil
+
+        src, dst = tmp_path / "s", tmp_path / "d"
+        src.mkdir()
+        dst.mkdir()
+        with closing(sqlite3.connect(str(src / name))) as live:
+            live.execute("PRAGMA journal_mode=WAL")
+            live.execute("PRAGMA wal_autocheckpoint=0")
+            live.execute("CREATE TABLE t (v TEXT)")
+            live.execute("INSERT INTO t VALUES ('wal-only')")
+            live.commit()
+            shutil.copy2(src / name, dst / name)
+            snap._restage_databases(src, dst, bundle_root=dst)
+        with closing(sqlite3.connect(str(dst / name))) as staged:
+            assert staged.execute("SELECT v FROM t").fetchone()[0] == "wal-only"
+
     def test_a_real_database_is_copied_consistently(self, tmp_path):
         src, dst = self._staged_pair(tmp_path)
         snap._restage_databases(src, dst, bundle_root=dst)

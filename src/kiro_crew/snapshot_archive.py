@@ -735,7 +735,8 @@ def _restage_databases(
     that was not copied consistently.
     """
     for src in sorted(src_dir.rglob("*")):
-        if src.suffix not in _DB_SUFFIXES:
+        # Case-folded: Windows drops `X.DB-wal` with the sidecar globs, so `X.DB` needs this.
+        if src.suffix.lower() not in _DB_SUFFIXES:
             continue
         dst = dst_dir / src.relative_to(src_dir)
         # The DESTINATION first, before the source is stat-ed: an entry the walk declined
