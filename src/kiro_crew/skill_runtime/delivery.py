@@ -529,9 +529,6 @@ def get_context(
             if len(wrap([pointer + line])) <= optional_budget:
                 pointer += line
                 named.add(str(skill["key"]))
-        # After the names, so it never takes the room of a skill the model may start.
-        if user_only_hint and len(wrap([f"{pointer}{user_only_hint}\n"])) <= optional_budget:
-            pointer += f"{user_only_hint}\n"
         # The count, after the names: the eight-name entry otherwise reads as
         # complete, and the model has no way to know how much of the catalog it
         # hides. Charged like every other line, and ahead of the family hint:
@@ -554,6 +551,9 @@ def get_context(
             line = f"More families: {groups}\n"
             if len(wrap([pointer + line])) <= optional_budget:
                 pointer += line
+        # Last, so it never takes the room of a line about a skill the model may start.
+        if user_only_hint and len(wrap([f"{pointer}{user_only_hint}\n"])) <= optional_budget:
+            pointer += f"{user_only_hint}\n"
         if len(wrap([pointer])) <= optional_budget:
             optional.append(pointer)
         if index_counts_out is not None:

@@ -31,6 +31,7 @@ from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
 from kiro_crew.dashboard.handlers import prompts
 from kiro_crew.frontmatter import user_only
+from kiro_crew.skill_runtime import search
 from kiro_crew.skill_runtime.served import readable_user_only_files
 from kiro_crew.skills import AutoSkillProvenance, SkillsLoader
 from kiro_crew.worker_trigger_skills import scope_keys
@@ -102,6 +103,26 @@ def test_the_sentence_never_costs_a_listed_skill_its_row(tmp_path, discovery_onl
         if "Only the user starts" in now:
             named += 1
     assert named
+
+
+def test_the_sentence_never_costs_the_discovery_index_a_line(tmp_path):
+    for root in ("skills-0", "skills-1"):
+        for key in [f"open-{i:02d}" for i in range(8)] + [f"zoo/{i}" for i in range(4)]:
+            _create_skill(tmp_path / root, key, HELD.format(key, ""))
+            os.utime(tmp_path / root / key / "SKILL.md", (1_700_000_000, 1_700_000_000))
+    _create_skill(tmp_path / "skills-1", "held", HELD.format("held", FLAG))
+    before = _settled(SkillsLoader(tmp_path / "skills-0", install_builtins=False))
+    after = _settled(SkillsLoader(tmp_path / "skills-1", install_builtins=False))
+    seen = set()
+
+    for budget in range(300, 2_400, 10):
+        now = after.get_context(budget=budget, discovery_only=True)
+        rest = [li for li in now.splitlines() if not li.startswith("Only the user starts")]
+        assert rest == before.get_context(budget=budget, discovery_only=True).splitlines(), budget
+        seen.add(
+            (" of 12 skills" in now, "More families" in now, len(rest) < len(now.splitlines()))
+        )
+    assert {(True, True, False), (True, True, True)} <= seen
 
 
 def test_the_index_names_a_bounded_number_of_held_skills(tmp_path):
@@ -661,6 +682,17 @@ def test_a_skill_of_another_project_does_not_take_the_token(tmp_path):
     assert readable_user_only_files(str(project), globs) == {os.path.realpath(held)}
     (project / "marker").mkdir()
     assert readable_user_only_files(str(project), globs) == set()
+
+
+def test_a_full_key_is_not_answered_with_one_that_differs_by_case():
+    rows = [{"key": "team/handoff", "name": "a"}]
+    rows.append({"key": "Team/handoff", "name": "b", "user_only": True})
+
+    def found(query):
+        return [row["key"] for row in search._rows_a_search_may_return(query, rows)]
+
+    assert found("team/handoff") == found("$team/handoff") == ["team/handoff"]
+    assert "Team/handoff" in found("Team/handoff")
 
 
 def test_a_full_key_is_not_answered_with_a_skill_that_only_ends_in_it(tmp_path):

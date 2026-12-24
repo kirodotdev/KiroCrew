@@ -164,6 +164,9 @@ def _rows_a_search_may_return(query: str, rows: list[dict]) -> list[dict]:
     *query* names a skill when it is its name or key and nothing else (``$`` and the word
     "skill" aside). A full key names that one skill, as in :func:`resolve_dollar_skills`.
     """
+    typed = query.strip().lstrip("$")
+    if any(row["key"] == typed for row in rows):  # another key can differ only by case
+        return [r for r in rows if not r.get("user_only") or r["key"] == typed]
     asked = [word.lstrip("$").casefold() for word in query.split()]
     # As typed first: a skill's own name may hold the word.
     for spelled in (" ".join(asked), " ".join(word for word in asked if word != "skill")):
