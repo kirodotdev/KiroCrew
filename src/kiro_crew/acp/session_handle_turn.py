@@ -107,15 +107,13 @@ from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_STEER_CONSUMED,
     EVENT_SUBAGENT_ACTIVITY,
-    EVENT_SUBAGENT_LIST,
-    EVENT_TEXT_CHUNK,
-    EVENT_TOOL_CALL,
     METHOD_CANCEL,
     METHOD_COMMANDS_EXECUTE,
     METHOD_KAS_SESSION_COMPACT,
     METHOD_MCP_OAUTH_REQUEST,
     METHOD_PROMPT,
     METHOD_REQUEST_PERMISSION,
+    PROMPT_ANSWER_EVENTS,
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_CONTENT_FILTERED_WIRE,
@@ -174,19 +172,6 @@ _DRAIN_STATE_UPDATES = frozenset((UPDATE_AVAILABLE_COMMANDS, UPDATE_CONFIG_OPTIO
 # KAS ``session_info_update`` kinds (``_meta.kiro.kind``) that only report state.
 # ``display_error`` has no constant: nothing in Crew reads it.
 _DRAIN_STATE_KAS_KINDS = frozenset((kas_wire.KIND_CONTEXT_USAGE, "display_error"))
-
-# The events that answer a prompt: text, a tool call, a sub-agent's dispatch or
-# activity, or the turn's end. A prompt that got one is answered, so its KAS row
-# is not a failed prompt to rewind.
-_PROMPT_ANSWER_EVENTS = frozenset(
-    (
-        EVENT_TEXT_CHUNK,
-        EVENT_TOOL_CALL,
-        EVENT_SUBAGENT_LIST,
-        EVENT_SUBAGENT_ACTIVITY,
-        EVENT_COMPLETE,
-    )
-)
 
 
 def _is_between_turn_state(msg: JsonRpcMessage | None) -> bool:
@@ -407,7 +392,7 @@ async def prompt(
     turn = self._run_turn(_build, timeout, sign_in_ask=sign_in_ask, prompt_gate=prompt_gate)
     try:
         async for event in turn:
-            if event.kind in _PROMPT_ANSWER_EVENTS:
+            if event.kind in PROMPT_ANSWER_EVENTS:
                 # Forgotten once answered: a retry whose own prompt never went
                 # out (a control-plane timeout) must not rewind this turn.
                 self._kas_prompt_row = None

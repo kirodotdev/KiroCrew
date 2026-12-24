@@ -730,8 +730,8 @@ async def test_the_native_turn_ends_the_grant_when_the_harness_switches_agent(mo
     from kiro_crew.slack.handler_runtime import turn as turn_module
 
     source = inspect.getsource(turn_module)
-    loop = source.index("async for event in continue_timed_out_calls(")
-    body = source[loop : loop + 700]
+    loop = source.index("async for event in retry_refused_model(")
+    body = source[loop : loop + 1100]
     # Every event of the turn passes the hook before the kind dispatch below it.
     assert body.index("end_grants_on_turn_event(session_key, event)") < body.index(
         "if event.kind == EVENT_TEXT_CHUNK"

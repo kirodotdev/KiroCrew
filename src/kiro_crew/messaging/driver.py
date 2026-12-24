@@ -100,6 +100,7 @@ from kiro_crew.messaging.script_hooks import ScriptHookTurn, with_hook_context
 from kiro_crew.messaging.steer_ack import STEER_MARKER_RE as _STEER_MARKER_RE
 from kiro_crew.messaging.steer_ack import STEER_PREFIX as _STEER_PREFIX
 from kiro_crew.messaging.steer_ack import balanced_close, strip_steering_acks
+from kiro_crew.messaging.switch_notice import SwitchNotice
 from kiro_crew.messaging.tool_hooks import ChannelTurnHooks
 from kiro_crew.monitoring.completion import (
     MonitorCompletionHook,
@@ -661,6 +662,7 @@ class TurnDriver:
         hook_agent: str = "",
         is_new_session: bool = False,
         soft_confirm_yolo: Callable[[], bool] | None = None,
+        stopped: Callable[[], bool] | None = None,
     ) -> None:
         self.provider = provider
         # A surface a person drives passes its own YOLO check: a cloud command
@@ -749,8 +751,8 @@ class TurnDriver:
         # and `run()` owns that line. Raising from it aborts the turn before any
         # prompt is registered. A driver built without one keeps the old ungated
         # behaviour, so a stand-in predating the parameter still works.
-        self.closing_gate = closing_gate
-        self.prompt_gate = prompt_gate
+        self.closing_gate, self.prompt_gate = closing_gate, prompt_gate
+        self.stopped = stopped  # a user Stop since the claim, read by ``retry_refused_model``
 
     async def run(self, message: str) -> str:
         """Drive one turn; return the accumulated channel-safe assistant text."""
@@ -782,6 +784,7 @@ class TurnDriver:
         # while it initialises (``acp.prompt_blocks`` reads ``messaging.raster``).
         from kiro_crew.agent_sdk.capabilities import capabilities_of
         from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls
+        from kiro_crew.llm_helpers import retry_refused_model
 
         accumulated = ""
         self.empty_turn_notice = ""
@@ -808,6 +811,7 @@ class TurnDriver:
         quoted_marker_filter = QuotedDirectiveFilter()
         steering_filter = _SteeringMarkerFilter()
         stream_redactor = StreamRedactor(_redact)
+        switched = SwitchNotice()
         # Last character fed to the redactor this turn, and whether a tool call
         # ran since. Text either side of a tool call is one run to every
         # renderer that joins its chunks -- Slack lays a message's markdown
@@ -922,8 +926,10 @@ class TurnDriver:
             break_after = None
             return safe
 
-        async def emit_text(text: str) -> None:
+        async def emit_text(text: str, *, joined: bool = False) -> None:
             nonlocal accumulated, fed_raw, tool_gap, break_after
+            if not joined and not notices_only:
+                text = switched.join(text)
             if not text:
                 return
             if tool_gap:
@@ -1010,6 +1016,7 @@ class TurnDriver:
                 # start is the text.
                 cut = echo_prefix_len(held)
                 await emit_text(held[cut:].lstrip() if cut else held)
+            await emit_text(switched.release(), joined=True)
 
         def steer_entered_turn() -> bool:
             try:
@@ -1062,6 +1069,7 @@ class TurnDriver:
             cut = refused_start + len(run) - len(run.lstrip())
             refused = accumulated[cut:]
             refusal_kept = refused
+            switched.taken_back(refused)
             accumulated = accumulated[:cut]
             self.partial_text = accumulated
             await self.renderer.dispatch(OutputEvent(kind=REFUSAL_HOP, text=refused))
@@ -1138,11 +1146,7 @@ class TurnDriver:
                 return accumulated
         # The closing gate remains yield-free with stream registration. Monitor
         # acceptance below is synchronous, so it cannot reopen that race.
-        if (
-            self.script_hooks is not None
-            and self.script_hooks.cancelled is not None
-            and self.script_hooks.cancelled()
-        ):
+        if (cancelled := getattr(self.script_hooks, "cancelled", None)) is not None and cancelled():
             # A Stop during the hook has no provider turn to cancel yet. Settle
             # it like a user-cancelled terminal, without registering a prompt.
             self.last_stop_reason = STOP_REASON_CANCELLED
@@ -1164,7 +1168,15 @@ class TurnDriver:
             stream = self.provider.stream(prompt, **gated)
             return stream if opened == 1 else drop_echo(stream)
 
-        async for event in continue_timed_out_calls(open_prompt, message):
+        async for event in retry_refused_model(
+            lambda prompt: continue_timed_out_calls(open_prompt, prompt),
+            self.provider,
+            message,
+            session_key=self.audit_session_key,
+            switched=switched,
+            stopped=self.stopped,
+            gate=getattr(self.closing_gate, "again", self.closing_gate),
+        ):
             if self.event_tap is not None:
                 try:
                     self.event_tap(event)
@@ -1771,11 +1783,7 @@ class TurnDriver:
             # files the same wrong story. No DONE is dispatched: the dispatcher's
             # ``finally`` (or its own synthetic DONE) closes the renderer; the
             # verdict is still owed to the transcript.
-            pending = quoted_marker_filter.feed(compaction_filter.flush())
-            pending += quoted_marker_filter.flush()
-            if pending:
-                await dispatch_frames(steering_filter.feed(pending))
-            await dispatch_frames(steering_filter.flush())
+            await drain_filters()
             await settle_echo_hold()
             await flush_redactor()
             self.empty_turn_notice = empty_turn_notice(
