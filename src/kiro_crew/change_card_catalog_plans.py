@@ -357,8 +357,8 @@ def _launched_servers(draft: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]
 #: the record's own ids, times and status fields. A prompt or model row is shown
 #: in what is left of the record (``change_cards_records.CARD_RECORD_MAX``).
 _RECORD_RESERVE = 8 * 1024
-#: ``field`` of a row that shows prompt text: the card draws it with its line
-#: breaks kept. A model name is one line and carries none.
+#: ``field`` of a row whose prompt or model text has line breaks or runs of
+#: spaces: the card draws it with them kept.
 CAPABILITY_TEXT_FIELD = "capability_text"
 
 
@@ -398,9 +398,13 @@ def _fitting_value_row(
     sentence per text, so a row never reads as the whole text when it is not.
     ``None`` when not even that fits.
     """
-    text = {"field": CAPABILITY_TEXT_FIELD} if section == "prompt" else {}
+
+    def text(*shown_text: str) -> dict[str, str]:
+        plain = all(t == " ".join(t.split()) for t in shown_text)
+        return {} if plain else {"field": CAPABILITY_TEXT_FIELD}
+
     if old and show_old:
-        row: dict[str, Any] = {"label": section, **text, "before": old, "after": new}
+        row: dict[str, Any] = {"label": section, **text(old, new), "before": old, "after": new}
         if _row_cost(row) <= allowed:
             return row
     size = f" ({len(old)} characters)" if show_old else ""
@@ -412,7 +416,7 @@ def _fitting_value_row(
             cut = f"New {section} cut after {count} of {len(new)} characters"
             said.append(f"{cut}; the rest is not shown.")
         label = f"{section}. {' '.join(said)}" if said else section
-        return {"label": label, **text, "after": new[:count]}
+        return {"label": label, **text(new[:count]), "after": new[:count]}
 
     if _row_cost(shown(len(new))) <= allowed:
         return shown(len(new))
@@ -427,15 +431,13 @@ def _fitting_value_row(
         # Between words where a gap is near, so the text does not stop mid-word.
         near = max(0, low - 80)
         gap = max(new.rfind(" ", near, low), new.rfind("\n", near, low))
-        row = shown(gap if gap > 0 else low)
-        # A cut can end on text the redactors read as a credential: show none of it.
-        if not guide_catalog.needs_redaction(row["after"]):
-            return row
+        # Never inside an ASCII word: half a token can read as a credential.
+        if gap > 0 or not new[low - 1 : low + 1].isascii():
+            return shown(gap if gap > 0 else low)
     # No room for a sentence: the whole new text beside the old one's length when
     # it is that short (marked as text if it has line breaks), else no text.
     was = f" (was {len(old)} characters)" if old and show_old else ""
-    plain = {} if new == " ".join(new.split()) else text
-    row = {"label": f"{section}{was}", **plain, "after": new}
+    row = {"label": f"{section}{was}", **text(new), "after": new}
     if _row_cost(row) > allowed and new:
         row = {"label": f"new {section} not shown: {len(new)} characters"}
     return row if _row_cost(row) <= allowed else None
@@ -450,8 +452,8 @@ def _scalar_value_rows(
     not fit shows less (:func:`_fitting_value_row`), down to the row every such
     card already carried, so no card is refused for showing its text. The
     shorter text is fitted first: a long prompt does not push a model name off.
-    A current value the redactors would change, or the capability view already
-    masked, is left off and said to be: the proposal did not write it.
+    A current value the capability view masked is left off and said to be. The
+    rows come from the stored snapshot alone, so a reload rebuilds the same rows.
     """
     current = {
         r.get("section"): r.get("value")
@@ -471,8 +473,8 @@ def _scalar_value_rows(
         row = _fitting_value_row(
             section,
             old,
-            # The capability view hands over a value it masked as this marker.
-            old != "[REDACTED]" and not guide_catalog.needs_redaction(old),
+            # The capability view masks a value the redactors would change.
+            old != "[REDACTED]",
             _display(sets[section]),
             floor + spare,
         )

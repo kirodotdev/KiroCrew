@@ -18,7 +18,6 @@ from change_cards_helpers import SK, SLOT, Clock, _reload
 from redaction_structured_cases import github_classic
 
 from kiro_crew import change_card_catalog as catalog
-from kiro_crew import guide_catalog
 from kiro_crew.dashboard import change_cards as cards
 from kiro_crew.dashboard.change_cards import CardError, CardStore
 
@@ -119,16 +118,17 @@ def test_a_capabilities_card_shows_the_prompt_text_and_the_model_it_writes():
     assert (preview["risk"], preview["widen"]) == ("normal", False)
 
 
-def test_a_replaced_model_shows_the_one_it_replaces():
+@pytest.mark.parametrize(("new", "mark"), [("model-z", {}), ("team\nmodel", _TEXT)])
+def test_a_replaced_model_shows_the_one_it_replaces_with_its_line_breaks(new, mark):
     rows = _changes(
-        [_op("model", value="model-z")], [("model", "model", "changed")], _before(model="model-a")
+        [_op("model", value=new)], [("model", "model", "changed")], _before(model="model-a")
     )
-    assert rows == [{"label": "model", "before": "model-a", "after": "model-z"}]
+    assert rows == [{"label": "model", **mark, "before": "model-a", "after": new}]
 
 
 def test_a_prompt_set_to_nothing_shows_the_text_it_clears():
     rows = _changes([_op("prompt", value="")], [("prompt", "prompt", "changed")])
-    assert rows == [{"label": "prompt", **_TEXT, "before": _OLD_PROMPT, "after": ""}]
+    assert rows == [{"label": "prompt", "before": _OLD_PROMPT, "after": ""}]
 
 
 def test_the_prompt_text_stays_out_of_details_on_a_card_of_named_additions():
@@ -221,10 +221,8 @@ def test_a_card_built_over_a_bots_own_file_quotes_the_prompt_it_replaces(tmp_pat
 # ── text an output redactor would change ──
 
 
-@pytest.mark.parametrize("old", [f"use {_FAKE_TOKEN}", "[REDACTED]"], ids=["raw", "masked"])
-def test_a_current_prompt_that_cannot_be_shown_is_left_off_and_said_to_be(old):
-    """As the redactors would change it, or as the capability view masks it: no text, no length."""
-    card = _prompt_card(_NEW_PROMPT, old)
+def test_a_current_prompt_the_capability_view_masked_is_left_off_and_said_to_be():
+    card = _prompt_card(_NEW_PROMPT, "[REDACTED]")
     assert card[3]["changes"] == [
         {"label": "prompt. Current prompt not shown.", **_TEXT, "after": _NEW_PROMPT}
     ]
@@ -306,18 +304,16 @@ def test_a_prompt_too_long_to_show_whole_is_cut_and_the_row_says_how_much_is_sho
     assert _fits(card)
 
 
-def test_a_cut_that_reads_as_a_credential_shows_none_of_the_text(monkeypatch):
-    new = "".join(f"line {n}\n" for n in range(1_600))
-    monkeypatch.setattr(guide_catalog, "needs_redaction", lambda text: text not in (new, ""))
-    label = f"new prompt not shown: {len(new)} characters"
-    assert _prompt_card(new)[3]["changes"] == [{"label": label}]
+def test_a_cut_never_lands_inside_a_word():
+    rows = _prompt_card("x" * 15_000)[3]["changes"]
+    assert rows == [{"label": "new prompt not shown: 15000 characters"}]
 
 
 def test_the_old_text_gives_way_before_the_new_text_is_cut():
     old, new = "o" * 12_000, "n" * 10_000
     card = _prompt_card(new, old)
     assert card[3]["changes"] == [
-        {"label": "prompt. Current prompt (12000 characters) not shown.", **_TEXT, "after": new}
+        {"label": "prompt. Current prompt (12000 characters) not shown.", "after": new}
     ]
     assert _fits(card)
 
