@@ -414,14 +414,10 @@ class DashboardBinding(NamedTuple):
 
 
 def _doctor_bind_override() -> str:
-    """The address ``KIROCREW_BIND`` makes the gateway bind in place of ``127.0.0.1``,
-    or ``""`` when it is unset, not an IP address, ``127.0.0.1`` itself or refused by
-    the ``bind_address`` policy.
-
-    ``urls.bind_address_for``'s own answer for this environment, without the log lines
-    and the ``gateway_bind`` audit row of a real bind: ``bind_permitted`` with no
-    ``audit_tool`` is a pure read. Read from this shell's environment, as the
-    ``dashboard:`` row reads ``KIROCREW_PORT``.
+    """The address a valid, permitted ``KIROCREW_BIND`` makes the gateway bind in place
+    of ``127.0.0.1``, or ``""``: ``urls.bind_address_for``'s answer without the log
+    lines and the ``gateway_bind`` audit row of a real bind. Read from this shell's
+    environment, as the ``dashboard:`` row reads ``KIROCREW_PORT``.
     """
     # In-function: a family binds no project module at module scope (the facade rule).
     from kiro_crew.dashboard.urls import _BIND_LOCAL, _ENV_BIND, bind_permitted
@@ -436,9 +432,16 @@ def _doctor_bind_override() -> str:
     return override
 
 
-def _doctor_configuration(cfg: KiroCrewConfig, issues: list[str]) -> DashboardBinding:
+def _doctor_configuration(
+    cfg: KiroCrewConfig, issues: list[str], *, platform_composed: bool = False
+) -> DashboardBinding:
     """Render the ``Configuration`` section: the config dir, the agent defaults, and
-    the dashboard's URL, bind and auth mode."""
+    the dashboard's URL, bind and auth mode.
+
+    Only a caller that holds a composed platform (*platform_composed*) has the bind
+    row ask the ``bind_address`` policy, so this section never composes the platform
+    itself; any other caller gets the loopback row.
+    """
     print("\nConfiguration")
     cfg_dir = cli_doctor.config_dir()
     if cfg_dir.exists():
@@ -494,7 +497,7 @@ def _doctor_configuration(cfg: KiroCrewConfig, issues: list[str]) -> DashboardBi
     _has_slack = bool(creds.get("SLACK_APP_TOKEN") and creds.get("SLACK_BOT_TOKEN"))
     _local = cli_doctor.is_local_only(_host, _has_slack)
     if _local:
-        if _bind := _doctor_bind_override():
+        if platform_composed and (_bind := _doctor_bind_override()):
             print(f"  bind:        {_bind} (set by KIROCREW_BIND)")
         else:
             print("  bind:        127.0.0.1 (local-only, SSH tunnel for remote)")

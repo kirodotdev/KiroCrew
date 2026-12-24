@@ -89,8 +89,14 @@ def _set_bind(monkeypatch, value: str | None) -> None:
         monkeypatch.setenv("KIROCREW_BIND", value)
 
 
-def _doctor(capsys) -> tuple[list[str], list[str], services.DashboardBinding]:
-    """The Configuration section's bind and auth rows, its issues and what it returns."""
+def _doctor(capsys, **composed: bool) -> tuple[list[str], list[str], services.DashboardBinding]:
+    """The Configuration section's bind and auth rows, its issues and what it returns.
+
+    With no keyword the caller holds a composed platform, as the doctor does after a
+    boot that worked; ``platform_composed=False`` and ``say_nothing=True`` are the two
+    ways a caller does not.
+    """
+    kwargs = {} if composed.get("say_nothing") else {"platform_composed": True, **composed}
     cfg = SimpleNamespace(
         agent=SimpleNamespace(provider="kiro", model="auto", approval_mode="auto"),
         dashboard=SimpleNamespace(url="http://localhost:8080"),
@@ -98,7 +104,7 @@ def _doctor(capsys) -> tuple[list[str], list[str], services.DashboardBinding]:
     )
     issues: list[str] = []
     capsys.readouterr()
-    binding = services._doctor_configuration(cfg, issues)
+    binding = services._doctor_configuration(cfg, issues, **kwargs)
     rows = [
         line
         for line in capsys.readouterr().out.splitlines()
@@ -173,3 +179,22 @@ def test_a_doctor_run_asks_without_an_audit_row_or_a_bind_log_line(
     assert [(r["tool_name"], r["item"], r["outcome"]) for r in audit_rows] == [
         ("gateway_bind", "0.0.0.0", outcome)
     ]
+
+
+@pytest.mark.parametrize("caller", [{"platform_composed": False}, {"say_nothing": True}])
+def test_a_caller_without_a_composed_platform_asks_no_policy(
+    monkeypatch, capsys, audit_rows, caller
+):
+    # The section never composes the platform itself: with no composed platform the
+    # read is left out and the row is the loopback one.
+    monkeypatch.setattr(urls, "bind_permitted", lambda *a, **k: pytest.fail("policy asked"))
+    monkeypatch.setattr(
+        "kiro_crew.platform.context.current_context", lambda: pytest.fail("context composed")
+    )
+    _set_bind(monkeypatch, "0.0.0.0")
+
+    rows, issues, _binding = _doctor(capsys, **caller)
+
+    assert rows == [LOOPBACK_ROW, AUTH_ROW]
+    assert issues == []
+    assert audit_rows == []
