@@ -3488,7 +3488,8 @@ view: a stage opened for another of its sessions closes the older one.
   the turn's slot bound for its task by `turn_requester.bind_turn_slot`) and the
   repeat-loop warning clear it through `slack.turn_requester.end_goal_checkin`,
   which leaves who asked unchanged; so does a linked Slack thread's parent
-  message added to the prompt (`chat_turn/prompt_assembly.py`). Crew's own fixed wording, and lessons or
+  message added to the prompt (`chat_turn/prompt_assembly.py`), and a PreToolUse
+  hook note steered once its call is approved (`chat_turn/pre_tool_gate.py`). Crew's own fixed wording, and lessons or
   pinned memory steered back in (content the turn's own prompt carried), do not:
   a tool's result already reaches a check-in, so they add nothing it lacks. The exception is a
   `set_goal` that adds a goal (no `goal_id`), which stays a card because its Undo
@@ -6033,7 +6034,8 @@ parts:
 conductors) and `kirocrew-mate-conductor` both conduct work through a work ledger, from
 different installers and different prompt files. A conductor change lands on
 both, or it lands on the parity allowlist with a reason. The rules both need
-(dispatch and bind before the seed, the `watch="work-ledger"` patrol, the
+(dispatch and bind before the seed, a seed that names its deliverable instead of
+writing it, the `watch="work-ledger"` patrol, the
 interval band, the final report before the stop, acceptance by `accept_eval.py`, close,
 reading the `goal-conductor` skill before acting on a goal and again after a
 compaction, and the long-task and

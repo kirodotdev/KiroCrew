@@ -392,8 +392,17 @@ def read_config_text(path: Path) -> str:
     pins it); readers of COPIES of them -- the pod seed and export bundles -- and
     ``agent._load_json`` strip the same mark with
     :func:`~kiro_crew.user_json.strip_utf8_bom` directly.
+
+    A file that is not UTF-8 raises :class:`~kiro_crew.config.resolution.ConfigNotUtf8Error`,
+    a ``UnicodeDecodeError`` whose text names the line and the fix.
     """
-    return strip_utf8_bom(path.read_text(encoding="utf-8"))
+    try:
+        return strip_utf8_bom(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        # Deferred: test_owner_modules_import_only_downward pins this module's imports.
+        from kiro_crew.config.resolution import ConfigNotUtf8Error
+
+        raise ConfigNotUtf8Error(path, exc) from None
 
 
 def read_endorsed_config_text(path: Path) -> str:

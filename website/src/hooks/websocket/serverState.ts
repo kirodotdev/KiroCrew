@@ -147,7 +147,7 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   { queryKey: ['safety-switches'] },
   // The Security panel's Process Sandbox row is the posture answer's `sandbox`
   // field, which follows `agent.sandbox`: without this a saved change leaves the
-  // row on the previous state until its five-minute stale window ends.
+  // row on the previous state until its next poll.
   { queryKey: ['security-posture'] },
   { queryKey: ['mcp-tool-grants'] },
   // Worded in `dashboard.language`, which the gateway announces with a config frame

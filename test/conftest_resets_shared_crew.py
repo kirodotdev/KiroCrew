@@ -32,3 +32,18 @@ def _reset_ssm_invite_store():
         yield
     finally:
         reset()
+
+
+@per_test_guard
+def _forget_unadmitted_turns():
+    """End each test with no turn left in ``turn_gate._UNADMITTED_RUNNING``.
+
+    A turn running outside admitted work registers its task there and removes it in a
+    ``finally``. A test whose event loop closes with that task still pending never runs the
+    ``finally``, so without this the entry, its task and the task's context (the chat slot
+    and its mocks) would stay alive for the rest of the worker.
+    """
+    yield
+    module = sys.modules.get("kiro_crew.shared_crew.turn_gate")
+    if module is not None:
+        module._UNADMITTED_RUNNING.clear()

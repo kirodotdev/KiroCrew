@@ -377,9 +377,11 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "<crew>/workspace/md-notebook/vaults.json",
             # The default home's ``run`` under the suite's relocated ``$HOME``.
             "<isolated>/kiro-home/.kiro/crew/run",
-            # The Bot-move ledger: ``mates/`` keeps the Bots' agent files, owner record
-            # and the ledger's lock beside it, all of which stay writable.
+            # The Bot records that gate an approval: ``mates/`` keeps the Bots' agent
+            # files, owner record and the locks beside them, all of which stay writable.
             "<isolated>/kiro-mates/migrated.json",
+            "<isolated>/kiro-mates/revoked-approvals.json",
+            "<isolated>/kiro-mates/revoked-approvals.next.json",
             # ``~/.config`` and ``~/.kiro`` hold the user's other tools' state.
             "~/.config/gcloud",
             "~/.config/gh",
@@ -565,6 +567,8 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<isolated>/kiro-agents": "standard",
         "<isolated>/kiro-home/.kiro/crew/run": "standard",
         "<isolated>/kiro-mates/migrated.json": "standard",
+        "<isolated>/kiro-mates/revoked-approvals.json": "standard",
+        "<isolated>/kiro-mates/revoked-approvals.next.json": "standard",
         "~/.aws": "cc",
         "~/.azure": "standard",
         "~/.config/gcloud": "standard",

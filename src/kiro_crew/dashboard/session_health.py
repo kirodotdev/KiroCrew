@@ -53,6 +53,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Tuple
 
 from kiro_crew.config.paths import config_dir
+from kiro_crew.dashboard.gateway_notice import (
+    GATEWAY_NOTICE_FIRST_EVENT_WAIT,
+    GATEWAY_NOTICE_META_KEY,
+)
 from kiro_crew.dashboard.slot_projection import summary_rows
 from kiro_crew.metrics.events import (
     TASKQ_DEPTH,
@@ -288,6 +292,8 @@ class SlotSnapshot:
     children_running: int = 0
     deliveries_inflight: bool = False
     recovery_kinds: list[str] = field(default_factory=list)
+    #: ``time.monotonic()`` when the latest scheduled retry wait ends, or 0.
+    retry_wait_until: float = 0.0
     # ACP handle liveness
     handle_present: bool = False
     turn_active: bool = False
@@ -374,6 +380,21 @@ def _summary_rows_soft(slot: Any) -> Any:
         return []
 
 
+#: Rows the gateway writes to say a turn is silent. Counting one as progress
+#: would restart the stall window on the very silence it reports.
+_SILENCE_NOTICES = (GATEWAY_NOTICE_FIRST_EVENT_WAIT, "stuck_turn")
+
+
+def _progress_rows(messages: Any) -> tuple[int, str]:
+    """Row count and last timestamp, skipping trailing silence notices."""
+    n = len(messages)
+    while (
+        n and (messages[n - 1].get("meta") or {}).get(GATEWAY_NOTICE_META_KEY) in _SILENCE_NOTICES
+    ):
+        n -= 1
+    return n, str(messages[n - 1].get("ts") or "") if n else ""
+
+
 def snapshot_slot(
     slot: Any, *, children_running: int = 0, mono_now: float | None = None
 ) -> SlotSnapshot:
@@ -397,13 +418,14 @@ def snapshot_slot(
         val = _getattr_soft(slot, attr, 0)
         if isinstance(val, int) and not isinstance(val, bool) and val > 0:
             snap.recovery_kinds.append(f"{label}x{val}")
+    until = _getattr_soft(slot, "_retry_wait_until", 0.0)
+    snap.retry_wait_until = until if isinstance(until, float) else 0.0
     # The summary rows: a restored sidebar row answers from its bounded tail,
     # stable across polls while it stays unopened, instead of loading its whole
     # transcript on the loop for one count and one timestamp.
     messages = _summary_rows_soft(slot)
     try:
-        n_messages = len(messages)
-        snap.last_message_ts = str(messages[-1].get("ts") or "") if n_messages else ""
+        n_messages, snap.last_message_ts = _progress_rows(messages)
     except Exception:
         n_messages = 0
     client = _getattr_soft(slot, "_acp_client", None)
@@ -632,6 +654,9 @@ class SessionHealthMonitor:
             self._progress.pop(snap.key, None)
             return None
         age = self._progress_age(snap, mono_now)
+        if snap.retry_wait_until:
+            # A scheduled wait is not silence: the stall window starts when it ends.
+            age = min(age, max(0.0, mono_now - snap.retry_wait_until))
         evidence: list[str] = []
         if snap.pending_approval or snap.awaiting_permission:
             evidence.append(
@@ -649,7 +674,7 @@ class SessionHealthMonitor:
             return SlotHealth(snap.key, HEALTH_WAITING_CHILDREN, evidence, age)
         if snap.wait_state:
             return SlotHealth(snap.key, HEALTH_WAITING_DEPENDENCY, ["wait tool parked"], age)
-        if snap.recovery_kinds:
+        if snap.recovery_kinds and age < self.stall_after_secs:
             return SlotHealth(
                 snap.key,
                 HEALTH_RECOVERING,
