@@ -75,6 +75,9 @@ async def run_lifecycle_script(
 
     if not await asyncio.to_thread(app_root.is_dir):
         return {"output": f"app directory not found: {app_root}", "failed": True}
+    # A linked app folder would hand this script the write carve-out for its target.
+    if platform_compat.is_link_or_junction(app_root):
+        return {"output": f"app directory is a link: {app_root}", "failed": True}
 
     # Native-Windows policy: these lifecycle hooks are a POSIX-only capability.
     # ``run_lifecycle_script`` runs ``onEnable`` / ``onDisable`` / ``onUninstall``

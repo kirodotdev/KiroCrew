@@ -166,6 +166,19 @@ def test_split_own_app_dirs_takes_only_installed_app_folders(crew: Path) -> None
     assert rest == (str(a / "data"), str(other), str(crew / "apps"), "")
 
 
+@BOTH
+def test_a_linked_app_folder_does_not_unseal_the_app_it_points_at(crew: Path, backend: str) -> None:
+    from kiro_crew.sandbox_app_seal import split_own_app_dirs
+
+    target = _app(crew, "beta")
+    link = crew / "apps" / "alpha"
+    link.symlink_to(target, target_is_directory=True)
+    own, rest = split_own_app_dirs((str(link),))
+    assert own == () and rest == (str(link),)
+    plan = sandbox._spawn_plan(backend, "standard", extra_writable_dirs=(str(link),))
+    assert target.as_posix() in plan.operator_readonly
+
+
 def test_guarded_app_names_reads_the_apps_leaves_only() -> None:
     from kiro_crew.sandbox_app_seal import guarded_app_names
 

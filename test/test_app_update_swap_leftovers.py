@@ -224,6 +224,22 @@ def test_a_pre_upgrade_tree_beside_a_live_record_is_swept(app_home, tmp_path, de
     assert manager._read_installed(NAME).version == "0.9.0"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_linked_staging_folder_is_not_listed_or_swept(app_home, tmp_path, dead):
+    """Another installation's tree behind a link at the staging name is left alone."""
+    _install(tmp_path)
+    dead.add(PID)
+    staged, _token = _leftovers(PID)
+    elsewhere = tmp_path / "other-install-staging"
+    staging = staged.parent
+    staging.rename(elsewhere)
+    staging.symlink_to(elsewhere, target_is_directory=True)
+    outside = elsewhere / staged.name
+    assert manager_adopt._retired_trees(NAME) == []
+    manager.sweep_completed_swap_leftovers(NAME)
+    assert (outside / "installed.json").is_file(), "a tree behind a link is not ours"
+
+
 @pytest.mark.parametrize("aside", ["data-tmp", "secret-tmp"])
 def test_without_a_record_the_marker_stays_while_anything_is_set_aside(
     app_home, tmp_path, dead, aside

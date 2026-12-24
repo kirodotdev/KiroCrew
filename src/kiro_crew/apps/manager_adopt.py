@@ -112,6 +112,8 @@ def _retired_trees(
     parent = app_dir(name).parent
     if not legacy:
         parent = parent / UPDATE_STAGING_DIRNAME
+        if is_link_or_junction(parent):
+            return []  # a link at the gateway's name is not ours to list or sweep
     prefixes = [_update_tree_prefix(name, phase) for phase in phases]
     try:
         return sorted(
@@ -245,8 +247,10 @@ def swap_leftover_names() -> list[str]:
         entries = [entry.name for entry in apps_dir().iterdir()]
     except OSError:
         return []
+    staging = apps_dir() / UPDATE_STAGING_DIRNAME
     try:
-        entries += [entry.name for entry in (apps_dir() / UPDATE_STAGING_DIRNAME).iterdir()]
+        if not is_link_or_junction(staging):
+            entries += [entry.name for entry in staging.iterdir()]
     except OSError:
         pass
     names = {match.group(1) for match in map(_SWAP_LEFTOVER_RE.fullmatch, entries) if match}
@@ -316,6 +320,11 @@ def _sweep_dead_leftovers(name: str) -> bool:
             return removed  # a live update still holds a token: it owns the rest
         removed = True
     for tree in retired:
+        # Re-checked at deletion: the folder a tree was listed from must still be ours.
+        # shortcut: a path check, not a pinned dir fd; the staging name is sealed from
+        # sandboxed spawns, so only an unsandboxed local process could swap it in between.
+        if is_link_or_junction(tree.parent):
+            continue
         if _leftover_owner_dead(_tree_stem(tree)):
             _remove_any_shape(tree)
             removed = True

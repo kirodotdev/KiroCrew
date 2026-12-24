@@ -145,13 +145,16 @@ def split_own_app_dirs(dirs: Iterable[str]) -> tuple[tuple[str, ...], tuple[str,
     own: list[str] = []
     rest: list[str] = []
     for raw in dirs:
-        real = os.path.realpath(raw) if raw and os.path.isabs(raw) else ""
-        name = os.path.basename(real)
+        # The entry itself, never its link target: a link named for one app must not
+        # exempt the app it points at. Only the parent (``apps/``) is resolved.
+        path = os.path.normpath(raw) if raw and os.path.isabs(raw) else ""
+        name = os.path.basename(path)
         if (
-            real
-            and os.path.dirname(real) == root
+            path
+            and os.path.realpath(os.path.dirname(path)) == root
             and not name.startswith(".")
-            and os.path.isdir(real)
+            and not os.path.islink(path)
+            and os.path.isdir(path)
         ):
             own.append(raw)
         else:
@@ -180,7 +183,7 @@ def app_tree_layer(
     # Every update's trees live here, so it is sealed whether or not an update is running:
     # a session started before an update cannot edit what the update moves in.
     readonly: list[str] = [str(ensure_update_staging_dir())]
-    skip = {os.path.basename(os.path.realpath(p)) for p in own}
+    skip = {os.path.basename(os.path.normpath(p)) for p in own}
     ceilings = [os.path.realpath(p) for p in operator_readonly if os.path.isabs(p)]
     held = [os.path.normpath(r) for r in protected_roots]
     # The plan refuses these entries (``operator_readonly_layer``): they govern nothing.
