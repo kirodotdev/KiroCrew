@@ -5,7 +5,7 @@ one's handler, whose client is gone, still waits (aiohttp does not cancel it). W
 both on the session's one event queue, the old handler can take the next event: a
 server request it then fails to write is refused, a notification is lost.
 A newer GET cancels the older stream's pending queue wait, so the older one takes
-nothing more; an event it had already taken it writes itself (``_handle_get``).
+nothing more; an event it had taken and not written yet it gives back (``_handle_get``).
 """
 
 from __future__ import annotations
@@ -148,6 +148,36 @@ async def test_of_three_live_gets_the_newest_gets_every_event_and_the_others_end
     assert not [m for m in daemon.got if m.get("id") == "srv-1"]  # no refusal answered
 
 
+@pytest.mark.asyncio
+async def test_an_event_the_older_get_took_goes_to_the_newer_one(daemon, monkeypatch):
+    """The older GET holds the server's question, on its way to the socket, when the newer
+    one takes over: written on the old socket, which still accepts it, it is never read and
+    the tool call waits for an answer nobody was asked for."""
+    from kiro_crew.mcp_gateway import http_rule
+
+    headers = await _open(daemon)
+    judge, took, go_on = http_rule.held_back, asyncio.Event(), asyncio.Event()
+
+    async def held_back(grant, server):
+        if daemon.send.is_set() and not took.is_set():  # the older stream's first event
+            took.set()
+            await go_on.wait()
+        return await judge(grant, server)
+
+    async with aiohttp.ClientSession() as http:
+        old = await http.get(daemon.url, headers=headers)  # type: ignore[attr-defined]
+        monkeypatch.setattr(http_rule, "held_back", held_back)
+        daemon.send.set()
+        await finished(took.wait(), "the older stream's take")
+        async with http.get(daemon.url, headers=headers) as resp:  # type: ignore[attr-defined]
+            go_on.set()
+            got = await finished(_events(resp, 2), "both events on the newer stream")
+            assert await finished(old.content.read(), "the older stream's end") == b""
+            old.close()
+    assert sorted(m["method"] for m in got) == sorted([_ELICIT["method"], _NOTE["method"]])
+    assert not [m for m in daemon.got if m.get("id") == "srv-1"]  # no refusal answered
+
+
 # -- the retire at the queue, on a stand-in session -----------------------------
 def _session() -> Any:
     refused: list[dict[str, Any]] = []
@@ -202,7 +232,7 @@ async def test_an_event_taken_before_the_retire_stays_with_the_older_stream_once
     await async_wait_until(lambda: stale.done())  # dequeued: no wait is pending now
     assert session.getter is None  # the finished get, and its frame, are not kept
     _retire(session)  # no pending get: nothing to cancel
-    assert stale.result() == _note(1)  # the older stream writes it, on its own response
+    assert stale.result() == _note(1)  # ``_handle_get`` gives it back when a newer GET took over
     session.events.put_nowait(_note(2))
     assert await finished(http_front._next_event(session), "the live read") == _note(2)
     assert session.events.empty() and session.refused == []

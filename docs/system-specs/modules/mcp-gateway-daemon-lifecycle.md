@@ -534,8 +534,8 @@ dropped, as before. A session has one GET stream: a newer GET for the same sessi
 (`http_front_stream._handle_get`). It cancels the older stream's pending queue wait
 before it attaches, so the older handler (often one whose client is gone, which
 aiohttp does not cancel) takes no further event and a queued event stays queued for
-the newer stream. An event the older stream had already taken stays with it: it is
-written on the older response, and refused to its server if that write fails. A client
+the newer stream. An event the older stream had taken and not yet written goes back to
+the front of the queue, for the newer one. A client
 that keeps two GET streams open on one session gets events on the newest only
 (`test_mcp_http_get_replaced.py`). A listener that
 cannot start is logged and the daemon serves stubs as before: the gateway's grant

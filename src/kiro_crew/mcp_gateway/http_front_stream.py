@@ -162,6 +162,9 @@ async def _handle_get(request: Any) -> Any:
         try:
             # Judged again for each event: the verdict can change under an open stream.
             refusal = await http_rule.held_back(grant, server)
+            if session.stream is not me:  # a newer GET took over since: *msg* is its
+                _give_back(session, msg)
+                break
             if refusal is not None:
                 session.events.written(msg)
                 session._refuse_dropped(msg, refusal)
