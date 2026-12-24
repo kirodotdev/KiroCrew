@@ -1477,9 +1477,11 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
     except BaseException:
         await run_admission.abandon()
         raise
-    await run_admission.attach_child(run_id, session_key=f"taskrunner:{run_id}")
-    if named:
-        await asyncio.to_thread(_agent_row, request["app"], "taskrunner.execute", agent)
+    try:
+        await run_admission.attach_child(run_id, session_key=f"taskrunner:{run_id}")
+    finally:  # the run started on the app's agent, whatever the attach did
+        if named:
+            await asyncio.to_thread(_agent_row, request["app"], "taskrunner.execute", agent)
     return web.json_response({"ok": True, "task_id": task_id})
 
 

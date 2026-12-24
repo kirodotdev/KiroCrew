@@ -283,27 +283,15 @@ def allows():
 
 
 @pytest.fixture
-def spec_pins(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """``agent.spec_pins`` as the resolvers read it: none until a test sets one."""
-    from kiro_crew import agent_spec_pins
-
-    pins: dict[str, str] = {}
-    monkeypatch.setattr(agent_spec_pins, "spec_pins", lambda: dict(pins))
-    return pins
-
-
-@pytest.fixture
-def app_agents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denials, spec_pins) -> Path:
-    """A temporary user agents folder: the host default, ``exampleapp``'s agent, another app's.
-
-    Named as the app bridge writes them (``<app>--<agent>.json`` declaring
-    ``<agent>``) and read back through the real session resolver.
-    """
+def app_agents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denials) -> Path:
+    """A temp user agents folder, named as the app bridge writes (``<app>--<agent>.json``)."""
     from kiro_crew import agent as agent_mod
+    from kiro_crew import agent_spec_pins
     from kiro_crew.config import paths
 
     agents = tmp_path / "agents"
     agents.mkdir()
+    monkeypatch.setattr(agent_spec_pins, "spec_pins", dict)  # no pins, unless a test sets one
     for hook, value in ((paths, lambda: agents), (agent_mod, lambda: agents)):
         monkeypatch.setattr(hook, "kiro_agents_dir", value)
     monkeypatch.setattr(agent_mod, "KIRO_AGENTS_DIR", None)
@@ -383,11 +371,11 @@ async def test_an_app_that_names_its_own_agent_is_served(
     ids=["host-pinned", "own-pinned", "unpinned", "pin-broken", "other-app-pinned", "own-over-app"],
 )
 async def test_the_own_agent_is_judged_by_the_file_a_step_session_loads(
-    tmp_path, app_agents, spec_pins, denials, handler, match_info, body, method, twin, pin, status
+    tmp_path, app_agents, monkeypatch, denials, handler, match_info, body, method, twin, pin, status
 ):
     (app_agents / twin).write_text(json.dumps({"name": "helper", "x": 1}), "utf-8")
-    if pin:
-        spec_pins[_OWN_AGENT] = pin
+    pins = {_OWN_AGENT: pin} if pin else {}
+    monkeypatch.setattr("kiro_crew.agent_spec_pins.spec_pins", lambda: dict(pins))
     req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": _OWN_AGENT})
     resp = await handler(req)
     assert resp.status == status
@@ -440,6 +428,18 @@ async def test_a_planned_run_cancelled_while_an_app_execute_waits_is_not_resumed
     assert (run.status, run.agent) == ("cancelled", "x")
     assert not runner._start_ids_in_flight and not runner._tasks
     assert (allows.call_count, denials.call_count) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_an_execute_allow_row_is_filed_when_the_attach_fails(tmp_path, app_agents, allows):
+    slot = MagicMock(rejected=False, replayed=False, work=None)
+    slot.attach_child = AsyncMock(side_effect=OSError("store down"))
+    admit, link = AsyncMock(return_value=slot), AsyncMock(return_value=None)
+    route = "kiro_crew.dashboard.handlers.taskrunner"
+    with patch(f"{route}._admit_existing_run", admit), patch(f"{route}._link_existing_run", link):
+        with pytest.raises(OSError):
+            await api_taskrunner_execute_plan(_execute_on(_runner(tmp_path), "planned", "x"))
+    allows.assert_called_once()
 
 
 @pytest.mark.asyncio
