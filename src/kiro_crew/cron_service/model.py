@@ -387,6 +387,9 @@ class CronJob:
     memory_store: str = ""
     execution_context: dict[str, Any] | None = None
     approval_mode: str = ""  # "" (default/hook-based) | "auto" (auto-approve all tools)
+    # Fresh each time an update turns a grant on (``fields.apply_job_update``), so the signed
+    # record differs from any earlier one (``auto_vouch._stale_grants``). No caller sets it.
+    grant_revision: str = ""
     acked_items: list[str] = field(default_factory=list)
     # One id per ``acked_items`` entry, aligned by position ("" for an entry
     # added without one), so an unack can take back exactly the entry its ack

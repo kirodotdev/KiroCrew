@@ -399,6 +399,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         memory_store=_selector_str("memory_store"),
         execution_context=j.get("execution_context"),
         approval_mode=_guard_str("approval_mode"),
+        grant_revision=_guard_str("grant_revision"),
         # A non-list (null from an imported archive, a hand edit) loads as no
         # items: ``ack_job`` and ``unack_job`` build on it as a list, so a null
         # or a number there made every later ack of the job answer 500.
@@ -680,6 +681,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["usage_hold_account"] = j.usage_hold_account
     if j.user_pause_requested:
         record["user_pause_requested"] = True
+    if j.grant_revision:
+        record["grant_revision"] = j.grant_revision
     # The optional ownership keys follow the same compatibility rule. An older
     # build reads a newer store's extra key and writes it back.
     if j.managed_by:
@@ -745,7 +748,7 @@ def job_record(j: CronJob) -> dict[str, Any]:
 
 #: Every key :func:`job_record` can write, read off the encoder itself so the two
 #: cannot drift: a job that sets each conditionally written key
-#: (``user_pause_generation``, ``user_pause_requested``, ``managed_by``, ``app_manifest_digest``,
+#: (``user_pause_generation``, ``user_pause_requested``, ``grant_revision``, ``managed_by``, ``app_manifest_digest``,
 #: ``crew_api_conversation``, ``crew_api_response``, ``crew_api_run_at``, ``crew_api_status``, ``person_owner_key``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
 #: ``acked_item_ids`` with ``acked_item_ids_digest``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
@@ -769,6 +772,7 @@ _KNOWN_JOB_KEYS = frozenset(
             limit_hold_until=1.0,
             usage_hold_until=1.0,
             usage_hold_account="-",
+            grant_revision="-",
             managed_by="-",
             app_manifest_digest="-",
             crew_api_conversation="-",

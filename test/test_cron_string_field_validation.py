@@ -375,6 +375,8 @@ class TestAntiDrift:
             "last_posted_hash",
             "last_failure_hash",
             "approval_mode",
+            # Set only by apply_job_update, when an update turns a grant on.
+            "grant_revision",
             "on_tab_close",
             "memory_store",
             # Computed by ack_job / unack_job from acked_items; no caller sets it.

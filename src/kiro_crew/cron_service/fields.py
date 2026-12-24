@@ -825,7 +825,11 @@ def apply_job_update(
         # In the grant's delivery fingerprint too, like ``thread_ts``.
         job.target_id = kwargs["target_id"] or ""
     if "approval_mode" in kwargs:
-        job.approval_mode = kwargs["approval_mode"] or ""
+        mode = kwargs["approval_mode"] or ""
+        if mode != job.approval_mode:
+            # So a grant turned on again never has the signature of the one it lost.
+            job.grant_revision = uuid.uuid4().hex if job_modes.is_grant(mode) else ""
+        job.approval_mode = mode
         from kiro_crew.cron_service.auto_vouch import LEGACY_STRIPPED_NOTE, STRIPPED_NOTE
 
         # The owner turned a grant back on: the "auto was turned off" note is answered.

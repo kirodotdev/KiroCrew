@@ -365,8 +365,9 @@ def _sync(self: CronService) -> None:
         self._reset_fingerprint()
         self._load_failed = True
         return
-    if _fingerprint(self._dir, seams.store_digest(raw)) != self._last_digest:
-        logger.info("Cron file changed externally, reloading")
+    changed = _fingerprint(self._dir, seams.store_digest(raw)) != self._last_digest
+    if changed or self._vouch_recheck_owed:
+        logger.info("Cron file changed externally or its approvals are unchecked, reloading")
         self._load(_preread=raw)
         # Another process wrote the store (`kirocrew cron add`, pause, update,
         # remove, adopt): no writer in this process announced it, so an open
@@ -377,9 +378,10 @@ def _sync(self: CronService) -> None:
         # ``_arm_timer`` hands its arm; a loop-less process calls it inline.
         # A load that could not read the store announces nothing: it forgets the
         # digest, so every later sync is a reload, and the page answers each
-        # refresh with a read that syncs again.
+        # refresh with a read that syncs again. Nor does a recheck that still could not check.
         push = self._push_refresh
-        if push is not None and not self._load_failed:
+        news = changed or not self._vouch_recheck_owed
+        if push is not None and news and not self._load_failed:
             bound = self._loop
             if bound is None:
                 push("crons")
@@ -477,7 +479,6 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         self._last_mtime_ns = st.st_mtime_ns
         self._last_size = st.st_size
         self._last_digest = _fingerprint(self._dir, seams.store_digest(raw))
-        self._vouch_recheck_owed = False  # this load checked the approval record again
         # The disk copies never received a run whose merge the lock refused.
         # They become the job list only once they carry it: a reader of the
         # list while this reload runs (the timer's due check on the loop,
@@ -492,6 +493,8 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         disk_pauses = {job.id: job.auto_paused for job in document.jobs}
         # A grant only a sandboxed writer could have put there is not honoured.
         stripped = strip_unvouched_jobs(self._dir, raw, document.jobs)
+        # Owed until a load can check them.
+        self._vouch_recheck_owed = bool(unchecked_job_ids(self._dir, document.jobs))
         vouch_loaded_jobs(
             self._dir, raw, document.jobs, stripped, document.unknown_fields, deferred=not settled
         )
@@ -638,8 +641,8 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     # Deferred import to avoid a circular dependency.
     from kiro_crew.atomic_write import fsync_dir
 
-    record_before = vouch_digest(self._dir) if unchecked else b""
-    if not publish_store(self._dir, self._path, document, unchecked=unchecked):
+    checked = publish_store(self._dir, self._path, document, unchecked=unchecked)
+    if not checked:
         # The record could not be checked, so this save signed none of its grants: they
         # wait, with the list it saves, for a load that checks the record (auto_vouch).
         hold_unchecked(self._dir, [*written, *self._jobs])
@@ -650,14 +653,12 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     # Refresh the (mtime_ns, size) fingerprint so _sync recognizes this as
     # our own write and does not reload it back over the in-memory state.
     self._record_fingerprint()
-    if unchecked and vouch_digest(self._dir) != record_before:
-        # This save changed the approval record its load could not check, so it may
-        # have dropped what stopped the check (a stale pending mark): the next sync
-        # reloads and checks every record again, as a restart would (auto_vouch). A
-        # later save before that load keeps the reload owed.
+    if unchecked or not checked:
+        # The list holds jobs a load or this save could not check: the next sync reloads
+        # and checks every record again, as a restart would (auto_vouch), before a writer
+        # edits one, whose edited record would match no signature. It stays owed until a
+        # load can check them.
         self._vouch_recheck_owed = True
-    if self._vouch_recheck_owed:
-        self._reset_fingerprint()
     self._announce_saved_pause_edges(written, document)
 
 
