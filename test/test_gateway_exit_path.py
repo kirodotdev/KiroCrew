@@ -1002,6 +1002,29 @@ def _graceful_exit_seams(monkeypatch: pytest.MonkeyPatch) -> _NoExitOs:
 
 
 @pytest.mark.asyncio
+async def test_the_graceful_exit_saves_who_wrote_in_each_chat_with_nothing_after_it(
+    monkeypatch, seams
+) -> None:
+    """A turn that opened after the save would come back as if nobody had written it."""
+    from kiro_crew.dashboard import kept_wake_marks
+
+    order: list[str] = []
+    no_exit = _graceful_exit_seams(monkeypatch)
+    no_exit._exit.side_effect = lambda _code: order.append("exit")
+    orch = _bare_orchestrator()
+    orch.dashboard_state = SimpleNamespace(_bind_refused_stop=False)
+
+    def _save(state: object) -> None:
+        assert state is orch.dashboard_state
+        order.append("marks saved")
+        asyncio.get_running_loop().call_soon(order.append, "the loop ran")
+
+    monkeypatch.setattr(kept_wake_marks, "save_at_exit", _save)
+    await orch._shutdown_and_exit()
+    assert order[:2] == ["marks saved", "exit"]
+
+
+@pytest.mark.asyncio
 async def test_a_claimed_force_exit_parks_the_graceful_exit_before_its_drains(
     monkeypatch, seams
 ) -> None:

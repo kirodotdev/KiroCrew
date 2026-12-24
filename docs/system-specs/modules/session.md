@@ -840,17 +840,25 @@ that Trust may be offered) and, for a coordinator request such as a spawn,
 `request_instance` (names THIS record, since the id can recur), so a card that
 relays the decision can pin it.
 
+**Who wrote in a chat is kept across a planned restart, whoever its mode comes from**
+(`dashboard/kept_wake_marks.py`). A background job's wake takes its chat's grants unless
+someone other than the owner and the chat's verified creator wrote there
+([acp-client](acp-client.md)), and a restored chat reads as if someone had. The last
+step of each planned exit (the graceful shutdown, the dashboard's re-exec, Slack's
+`/kirocrew restart`) writes the open chats nobody else wrote in to the signed
+`kept_grants.WAKE_MARKS_RECORD`, holding the loop so no turn opens after it. The next
+boot deletes that record before it restores a chat and then clears the mark of each chat
+it named that still addresses the same session. A running gateway keeps nothing of it on
+disk, so a crash, a stop the user chose or a disk that refuses either step leaves the
+chats marked.
+
 **A chat's Trust or Read mode is kept across an exit the user did not choose, and
 a chat that lost it says so** (`dashboard/chat_trust_restart.py`; the store and the user-stop
 mark are [security](security.md), "Grants kept across an exit the user did not
 choose"). The periodic flush, the shutdown save every restart runs
 (`save_all_slots_to_history`) and a write the gateway loop schedules right after any
 slot's mode changes write the open persistent chats holding a mode to the signed
-chats record (`kept_grants.CHATS_RECORD`), and each open chat only its owner and its
-verified creator wrote in (`wake_clean`, given back at the restore whether or not a mode
-comes back, for its job wakes: [acp-client](acp-client.md)). A mode turned off, or a
-clean mark someone else's text ended, removes a record that still holds it before the
-change returns, so a crash before the next write never brings it back. A mode pick (one chat's, Approve for me's,
+chats record (`kept_grants.CHATS_RECORD`). A mode pick (one chat's, Approve for me's,
 All chats') also writes it before it is answered (`record_acknowledged`, which
 samples again when another change fenced its write out), so a crash right after
 the answer keeps the mode it acknowledged. A card's Trust whose press

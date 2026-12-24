@@ -430,21 +430,20 @@ def mark_wake_foreign(slot: Any) -> None:
     """Mark *slot* as one someone else wrote in, for its job wakes (``_wake_foreign_wrote``).
 
     Also ends a restored chat's wait for its kept clean mark (``_wake_mark_restored``,
-    read by ``chat_trust_restart``). A change removes a kept-grant record that says the
-    chat is clean before it returns, so no boot reads that after a crash. Never raises.
+    read by ``chat_trust_restart``). A change schedules a kept-grant record write, so
+    the next boot reads the chat marked. Never raises.
     """
-    kept_clean = getattr(slot, "_wake_mark_restored", False) is True
     slot._wake_mark_restored = False
     # Counted even when the chat is marked already, so a clear that began before
     # this write never erases it (:func:`clear_wake_foreign`'s *since*).
     slot._wake_foreign_writes = wake_foreign_writes(slot) + 1
-    if getattr(slot, "_wake_foreign_wrote", False) is True and not kept_clean:
+    if getattr(slot, "_wake_foreign_wrote", False) is True:
         return
     slot._wake_foreign_wrote = True
     try:
         from kiro_crew.dashboard import chat_trust_restart
 
-        chat_trust_restart.note_trust_changed()
+        chat_trust_restart.note_wake_mark_changed()
     except Exception:  # noqa: BLE001 -- the next record write catches up
         logger.debug("Could not tell the kept-grant record about a wake mark", exc_info=True)
 
@@ -474,7 +473,7 @@ def clear_wake_foreign(slot: Any, *, since: int | None = None) -> None:
     try:
         from kiro_crew.dashboard import chat_trust_restart
 
-        chat_trust_restart.note_trust_changed()
+        chat_trust_restart.note_wake_mark_changed()
     except Exception:  # noqa: BLE001 -- the next record write catches up
         logger.debug("Could not tell the kept-grant record about a wake mark", exc_info=True)
 

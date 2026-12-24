@@ -13,7 +13,8 @@ ends them. This module is the store both kinds share:
   one it answers ``"kept"`` and the owners restore what their records hold.
 * **The records.** One signed JSON file per kind (:data:`YOLO_RECORD`,
   :data:`CHATS_RECORD`), written by the owner that derives it from live state
-  (``kept_yolo``, ``dashboard.chat_trust_restart``).
+  (``kept_yolo``, ``dashboard.chat_trust_restart``). :data:`WAKE_MARKS_RECORD` grants
+  nothing: it says in which chats nobody else wrote.
 
 Everything lives in :data:`KEPT_GRANTS_LEAF` under the data home, a directory the
 agent sandbox masks in every mode (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and the
@@ -68,6 +69,8 @@ CHATS_RECORD = "chats.json"
 CHAT_YOLO_RECORD = "chat_yolo.json"
 #: An old YOLO's move to Trust on all chats (``dashboard.yolo_migration``).
 MIGRATION_RECORD = "yolo_migration.json"
+#: The chats nobody but their owner and creator wrote in (``dashboard.kept_wake_marks``).
+WAKE_MARKS_RECORD = "wake_marks.json"
 
 #: Boot verdicts.
 VERDICT_USER_STOP = "user_stop"
@@ -556,6 +559,7 @@ def boot_verdict() -> str:
                     (CHATS_RECORD, "chats"),
                     (CHAT_YOLO_RECORD, "chat_yolo"),
                     (MIGRATION_RECORD, "yolo_migration"),
+                    (WAKE_MARKS_RECORD, "wake_marks"),
                 ):
                     _cleared[name] = read_record(name, kind)
                     if not remove_record(name):
