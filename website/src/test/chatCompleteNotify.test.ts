@@ -27,6 +27,7 @@ import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { store as globalStore } from '../store'
 import { sseSlots } from '../store/dashboardSlice'
+import { addNotification, clearAllNotifications } from '../store/notificationsSlice'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { MC_NOTIFICATION_EVENT, type McNotificationDetail } from '../hooks/notificationEvent'
 import {
@@ -458,6 +459,42 @@ describe('useWebSocket chat_done native toast', () => {
       send('chat_message', { role: 'error', content: 'x' })
       send('chat_done', { run_seconds: 2 })
       expect(CONSTRUCTED.map(c => c.options?.body)).toEqual(['This turn failed. Open the session to see why.'])
+    })
+
+    // The stop's `system.turn` bell note reaches the OS through
+    // useNativeNotification, so a toast here on top of it shows the stop twice.
+    // The gateway stamps the note after the turn's error row; an unread note
+    // stamped before that row is an earlier stop's and leaves this one's toast.
+    it.each([
+      { noteSlot: 'slot-a', noteTs: '2026-12-23T06:00:01.000000+00:00', toasts: 0 },
+      { noteSlot: 'slot-b', noteTs: '2026-12-23T06:00:01.000000+00:00', toasts: 1 },
+      { noteSlot: 'slot-a', noteTs: '2026-12-23T05:00:00.000000+00:00', toasts: 1 },
+    ])('leaves an errored stop to its bell note when one names the slot: %j', ({ noteSlot, noteTs, toasts }) => {
+      onTestFinished(() => { globalStore.dispatch(clearAllNotifications()) })
+      const send = openSlot(60)
+      send('chat_message', { role: 'error', content: 'x', ts: '2026-12-23T06:00:00.500000+00:00' })
+      act(() => {
+        globalStore.dispatch(addNotification({
+          kind: 'system', ts: noteTs, title: 'A chat stopped', body: 'x',
+          acked: false, channel: 'system.turn', slot: noteSlot,
+        }))
+      })
+      send('chat_done', { run_seconds: 2 })
+      expect(CONSTRUCTED).toHaveLength(toasts)
+    })
+
+    it("toasts an errored stop whose row has no ts to tie a note to", () => {
+      onTestFinished(() => { globalStore.dispatch(clearAllNotifications()) })
+      const send = openSlot(60)
+      act(() => {
+        globalStore.dispatch(addNotification({
+          kind: 'system', ts: '2026-12-23T06:00:01.000000+00:00', title: 'A chat stopped', body: 'x',
+          acked: false, channel: 'system.turn', slot: 'slot-a',
+        }))
+      })
+      send('chat_message', { role: 'error', content: 'x' })
+      send('chat_done', { run_seconds: 2 })
+      expect(CONSTRUCTED).toHaveLength(1)
     })
 
     it('measures a run from the gateway in a window that reloaded mid-run', () => {

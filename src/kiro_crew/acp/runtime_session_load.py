@@ -1406,17 +1406,15 @@ async def _wait_managed_mcp(
         # KAS 0.66.117 and later send the ``model`` select after ``session/new``;
         # read it and run the served-default check on it before any prompt.
         await handle.settle_kas_model_select()
-    except BaseException as failure:
+    except BaseException:
         # No handle escapes on failure. A fresh session/new has no history
         # to preserve, so evict it from the host and reap its MCP children.
-        # KAS has no evict-only verb: session/load is therefore unregistered
-        # locally so its existing native history survives for a later resume.
-        if "sessionId" in params and isinstance(failure, SandboxRuleRefusal):
-            # The load is sent again for the same id, and the engine takes a new
-            # array only for a session it does not hold: close it, keep its record.
+        # A loaded one is closed instead, which frees the same but keeps its
+        # record for a later resume. A SandboxRuleRefusal needs that too: the load
+        # is sent again, and the engine takes a new array only for a session it
+        # does not hold. Shielded, so a second cancel cannot cut the close.
+        if "sessionId" in params:
             await asyncio.shield(self.evict_session(handle.session_id))
-        elif "sessionId" in params:
-            self.unregister_session(handle.session_id)
         else:
             await self.terminate_session(handle.session_id)
         raise

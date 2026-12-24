@@ -1945,7 +1945,7 @@ class FakeHandle:
     async def destroy(self) -> None:
         self.destroyed += 1
 
-    async def cancel(self) -> None:
+    async def cancel(self, *, recovery: bool = False) -> None:
         self.cancelled += 1
 
 

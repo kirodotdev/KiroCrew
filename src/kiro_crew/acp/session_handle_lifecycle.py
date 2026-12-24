@@ -28,7 +28,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mediated_request_capability, released_sessions, sandbox_launch_mark
-from kiro_crew.acp import workflow_steer
+from kiro_crew.acp import raw_sdk_tasks, workflow_steer
 from kiro_crew.acp.client import (
     AcpProcessDied,
     AcpTimeoutError,
@@ -111,7 +111,11 @@ def _died(self: AcpSessionHandle, base: str) -> AcpProcessDied:
 
 
 async def cancel(
-    self: AcpSessionHandle, grace_secs: float = 0.0, _stale_probe: bool = False
+    self: AcpSessionHandle,
+    grace_secs: float = 0.0,
+    _stale_probe: bool = False,
+    *,
+    recovery: bool = False,
 ) -> None:
     """Send session/cancel notification.
 
@@ -125,6 +129,9 @@ async def cancel(
     (non-probe) cancel SUPERSEDES any pending probe: the flag is cleared so
     the eventual ack is attributed to the user, not reclassified to
     auto-recovery.
+
+    ``recovery`` marks a cancel no person asked for (a stalled tool, a session being
+    closed), as in ``AcpClient.cancel_session``: it stops no background Agent.
     """
     self._stale_probe = _stale_probe
     # A cancelled turn's approved mediated-secret calls must not run later on
@@ -134,7 +141,8 @@ async def cancel(
     self._cancel_hook_tasks()
     self._cancel_ts = time.monotonic()
     self._cancel_grace_secs = max(_CANCEL_GRACE_SECS, grace_secs)
-    if not _stale_probe:
+    by_person = not (_stale_probe or recovery)
+    if by_person:
         workflow_steer.note_stop(self)
     # cancel is a JSON-RPC notification (no id, no response) — use
     # send_notification so we don't register an unanswerable routing entry.
@@ -142,6 +150,8 @@ async def cancel(
         METHOD_CANCEL,
         {"sessionId": self._session_id},
     )
+    if by_person:
+        await workflow_steer.stop_children(self)
     # An MCP elicitation still waiting on a person is answered ``cancel`` on the
     # same path: the engine holds its tool call open until the ask is answered,
     # and a session/cancel alone would leave that request unanswered on the
@@ -297,6 +307,8 @@ async def destroy(self: AcpSessionHandle) -> None:
     # of these files, and every survivor is permanent: nothing else deletes
     # an ephemeral session's transcript.
     self._cancel_hook_tasks()
+    # The harness state ends with ``end_session``; the child rows are this handle's.
+    raw_sdk_tasks.end_running_agents(self)
     # A start's early pin can still wait for a late answer (``kas_start_pin``).
     _start_pin = getattr(self, "start_pin_task", None)
     if _start_pin is not None:

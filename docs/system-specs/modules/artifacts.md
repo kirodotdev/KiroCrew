@@ -278,7 +278,10 @@ named assets, comments, Word export, events, upstream status, versions and
 app preview. A Shared Crew teammate passes as
 it does on the other owner routes. The share panel's provider list names no
 artifact and stays open. Pinned by
-`test/test_owner_or_teammate_route_gates.py`.
+`test/test_owner_or_teammate_route_gates.py`. The remote-artifact browse,
+detail and comment reads take the gate of the remote writes (`_non_owner_refusal`),
+before the registry, the comment cache or the provider is asked
+(`test/test_artifacts_owner_gate.py`).
 
 ### Downloading a Bot's Dashboard
 
@@ -548,7 +551,7 @@ doc stored as `widget` renders as raw inner HTML).
 | Tool | Purpose |
 |---|---|
 | `artifact_save` | Create a new artifact, returns slug; optional `folder` (id or `/`-separated human path, mkdir -p) files it in one call |
-| `artifact_get` | Read content + metadata (optionally a specific version). A widget's content is followed by its re-emit hint; any other kind carries its reference link as a `link:` metadata line and its content closes with a `--- end content ---` line, so nothing after the content reads as its last line. A reply that would pass the tool-reply cut (`MAX_RESPONSE_LEN`) carries only the first part of the content, says so in a `content:` line among the metadata, and keeps that closing hint or end line |
+| `artifact_get` | Read content + metadata (optionally a specific version). A widget's content is followed by its re-emit hint; any other kind carries its reference link as a `link:` metadata line and its content closes with a `--- end content ---` line, so nothing after the content reads as its last line. A reply that would pass the tool-reply cut (`MAX_RESPONSE_LEN`) carries only the first part of the content, says so in a `content:` line among the metadata, and keeps that closing hint or end line. A read that masked part of the content (the route set `content_redacted`, or the tool's own redaction pass changed the text) adds a `content: masked` metadata line: `artifact_update` stores the content it is sent, so saving that copy would put placeholders over the hidden values. A read that masked nothing has no such line |
 | `artifact_update` | Modify content/name/description/tags; bumps version on content change. `clear_tags: true` removes every tag (the tool sends `tags: []`), because a client that drops empty lists never delivers `tags: []` itself; it is refused beside a non-empty `tags` |
 | `artifact_list` | List artifacts (filter by `tag`, `kind`, name `q`) |
 | `artifact_versions` | List version numbers for a slug |
@@ -2842,6 +2845,13 @@ and `artifact_get_comments`, which both handle `from_app`). Without it they are 
 out, so a tab still running a script from before the stamp existed never shows one
 as a person's nor submits one. A reply in a thread whose root is an app's is left
 out with it, so it never reads as an open thread of its own.
+
+`POST /api/artifacts/{slug}/comments` and its reply route store a comment an installed
+app's own app token sends the same way (`_comment_identity`): the fixed author `app`
+and the grant `app:<name>`, from the app claim token auth verified.
+It is stored `private` and `local_only` and never pushed to a provider, whatever
+scope the request names. The list rules and the comment cap above hold for it, and
+both routes answer 403 `comment_limit_reached`.
 
 **The library, the version list and the comments on the Crew API.**
 `dashboard/crew_api_owner_artifacts.py` serves three Owner reads, each the handler of

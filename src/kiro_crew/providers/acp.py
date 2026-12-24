@@ -799,6 +799,12 @@ class AcpProvider(LLMProvider):
         return value if isinstance(value, list) else None
 
     @property
+    def kas_auto_judged_ids(self) -> list[str]:
+        """The ids a KAS session judges ``auto`` by; ``[]`` with none known or another client."""
+        value = getattr(self._client, "kas_auto_judged_ids", None)
+        return value if isinstance(value, list) else []
+
+    @property
     def kas_active_mode_id(self) -> str:
         """The last mode id KAS reported for this session, or ``""``."""
         value = getattr(self._client, "kas_active_mode_id", "")
