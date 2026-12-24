@@ -9,14 +9,18 @@ stay the engine's.
 
 from __future__ import annotations
 
+import errno
 import json
+import logging
 import sys
+import uuid
 from typing import Any
 
 import pytest
 import test_kas_settings_mcp_env as shadow_tests
 from test_kas_settings_mcp_env import SESSION, URL, _snapshot, _stdio, _write
 
+from kiro_crew.acp import kas_deferral_share_fabric as sharing
 from kiro_crew.acp import kas_file_servers_fabric as ours
 from kiro_crew.acp import kas_mcp_json_legacy
 from kiro_crew.acp.kas_engine_native import engine_native
@@ -28,7 +32,7 @@ from kiro_crew.acp.kas_settings_mcp import (
     finish_settings_mcp,
 )
 from kiro_crew.acp.kas_settings_mcp_env import stamp_with_env_shadows
-from kiro_crew.agent_sdk.tool_search import _kas_pattern_matches
+from kiro_crew.agent_sdk.tool_search import ToolSearchSettings, _kas_pattern_matches
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.fabric_session_verdict import Tri
 
@@ -38,6 +42,7 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 crew_home = shadow_tests.crew_home
 settings = shadow_tests.settings
 work = shadow_tests.work
+
 
 _TOOLS = ("read", "write", "drop")
 
@@ -239,3 +244,37 @@ def test_the_verdict_asks_the_same_rule(settings, work, files, tools, expected, 
     (folder / "mine.json").write_text(json.dumps(spec), encoding="utf-8")
     kas_mcp_json_legacy.list_path().unlink(missing_ok=True)
     assert engine_native("kas", "mine", work, "dashboard:chat-1-1790000001") is expected
+
+
+@pytest.mark.parametrize("disk_full", [False, True])
+def test_no_env_or_header_value_reaches_a_log_the_wire_or_an_engines_key(
+    settings, work, monkeypatch, caplog, disk_full
+):
+    """They stay in the private launch file: never in a log line, the declared entry, a
+    launcher's argument, or what a chat's engine is keyed by."""
+    env, header, dropped = (f"planted-{n}-{uuid.uuid4().hex}" for n in ("env", "header", "object"))
+    monkeypatch.setenv("SHADOW_A", header)
+    _write(
+        settings / "mcp.json",
+        {
+            "plain": _stdio(TOKEN=env, NESTED={"k": dropped}),
+            "bridged": {"url": URL, "headers": {"A": "Bearer ${env:SHADOW_A}", "B": env}},
+        },
+    )
+
+    def full(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device", "launch.json")
+
+    if disk_full:
+        monkeypatch.setattr("kiro_crew.acp.kas_env_launch._write_snapshot", full)
+    caplog.set_level(logging.DEBUG)
+    spec = {"tools": ["read", "@plain", "@bridged"], "includeMcpJson": True, "mcpServers": {}}
+    after = _declared(work, _entry(work, spec))
+    assert {"plain", "bridged"} <= after["mcpServers"].keys()
+    [wire], _ = scope_stdio_servers([finish_settings_mcp(after)], [], "dashboard:chat-1-1")
+    assert ours.crew_can_declare(spec, work) is True
+    monkeypatch.setattr(sharing, "_spec", lambda *a: (spec, ()))
+    key = sharing.deferral_surface(ToolSearchSettings(True), "a", work, "cron:job")
+    assert key.startswith(sharing.SURFACE_PREFIX)
+    seen = "\n".join([caplog.text, json.dumps(after), json.dumps(wire), key])
+    assert not [value for value in (env, header, dropped) if value in seen]
