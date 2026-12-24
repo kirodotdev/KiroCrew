@@ -20,9 +20,14 @@ function useEnter() {
 }
 
 /** A key that would change a held text field. Moving, selecting and copying
- *  (Ctrl/Cmd+C or A) stay native; cut, paste, undo and typing are refused. */
+ *  (Ctrl/Cmd+C or A) stay native; cut, paste, undo and typing are refused.
+ *  A number or range field steps its value on the arrow and page keys, so
+ *  there those keys are refused too. */
 const FIELD_NAV_KEY = /^(?:Tab|Escape|Arrow(?:Left|Right|Up|Down)|Home|End|Page(?:Up|Down)|Shift|Control|Meta|Alt)$/
-function editsField(e: KeyboardEvent): boolean {
+const STEP_KEY = /^(?:Arrow(?:Left|Right|Up|Down)|Home|End|Page(?:Up|Down))$/
+function editsField(e: KeyboardEvent, el: Element): boolean {
+  const steps = el instanceof HTMLInputElement && (el.type === 'number' || el.type === 'range')
+  if (steps && STEP_KEY.test(e.key)) return el.type === 'range' || !/^Arrow(?:Left|Right)$|^(?:Home|End)$/.test(e.key)
   if (FIELD_NAV_KEY.test(e.key)) return false
   if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.toLowerCase() === 'c' || e.key.toLowerCase() === 'a')) return false
   return true
@@ -61,7 +66,7 @@ export function OfflineWatcher() {
         const typing = el.tagName === 'INPUT'
         // A menu trigger also opens on the arrow keys.
         const opens = e.key === 'Enter' || e.key === ' ' || (el.hasAttribute('aria-haspopup') && (e.key === 'ArrowDown' || e.key === 'ArrowUp'))
-        if (typing ? !editsField(e) : !opens) return
+        if (typing ? !editsField(e, el) : !opens) return
       }
       e.preventDefault()
       e.stopPropagation()

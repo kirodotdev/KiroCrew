@@ -63,6 +63,17 @@ describe('surfaces open when the pane goes offline', () => {
     expect(type.defaultPrevented).toBe(true)
   })
 
+  it('refuses ArrowUp in a held number field and keeps the caret keys', () => {
+    const { store } = renderWithProviders(<><OfflineWatcher /><OfflineInert><input aria-label="count" type="number" defaultValue="3" /></OfflineInert></>)
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    const field = screen.getByLabelText('count')
+    const up = new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })
+    const left = new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })
+    field.dispatchEvent(up); field.dispatchEvent(left)
+    expect(up.defaultPrevented).toBe(true)
+    expect(left.defaultPrevented).toBe(false)
+  })
+
   it('keeps the hold-to-talk switch back to typing local and marks the hold bar offline', () => {
     const touchPtt = { bar: 'idle', phase: 'idle' } as never
     const { store } = renderWithProviders(<>
