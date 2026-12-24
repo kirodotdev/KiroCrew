@@ -90,11 +90,23 @@ def test_a_masked_read_says_so_above_the_content(isolated_store, routes, text, v
         f"and no metadata line says so: {meta}"
     )
     note = _notes(meta)[0]
-    assert "artifact_update with this content would save the placeholders" in note
-    assert "do not send it" in note
+    assert "Do not send this copy to artifact_update" in note
+    assert "it would save placeholders over the hidden values" in note
     # The reply still carries everything an unmasked read carries.
     assert meta[0] == "slug: dev-setup"
     assert f"link: {_artifact_ref_link('dev-setup', 'Dev setup')}" in meta
+
+
+def test_masked_note_allows_for_a_stored_placeholder(isolated_store, routes) -> None:
+    text = f"# Runbook\n\n{_TAG}\nAlerts bot: {SAMPLE_SLACK_BOT_TOKEN}\n"
+    isolated_store.create(name="Runbook", content=text, kind="markdown", slug="runbook")
+    reply = _call_tool_inner("artifact_get", {"slug": "runbook"})
+    meta, content = _parts(reply)
+    (note,) = _notes(meta)
+    assert content.count(_TAG) == 2
+    assert SAMPLE_SLACK_BOT_TOKEN not in reply
+    assert "each" not in note.lower() and "every" not in note.lower()
+    assert "This read hid part of the stored content behind a [REDACTED: ...] placeholder" in note
 
 
 def test_a_masked_past_version_says_so(isolated_store, routes) -> None:

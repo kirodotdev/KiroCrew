@@ -232,7 +232,7 @@ The user says "iterate on artifact <slug> — change X". Flow:
 4. Re-emit the same widget body in chat (so the user sees the result inline)
 
 A `content: masked` line in the reply means stop after step 1: saving that copy
-writes its placeholders over the stored values. Tell the user.
+writes placeholders over the hidden values. Tell the user.
 
 ### Companion chat sessions
 

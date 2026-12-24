@@ -327,13 +327,12 @@ def artifact_get(name: str, args: dict[str, Any]) -> str:
 _CONTENT_END = "--- end content ---"
 
 #: Metadata line for a read that hid part of the stored text. ``artifact_update``
-#: stores the content it is sent, so an edit of this copy would put each
-#: placeholder over the value it hides, in the record and in a linked file.
+#: stores the content it is sent, so saving this copy would overwrite the hidden values.
 _CONTENT_MASKED = (
-    "content: masked. Each [REDACTED: ...] placeholder below stands for a stored value this "
-    "read hides (a credential, on its own or inside a link); artifact_update with this "
-    "content would save the placeholders over those values, so do not send it. Tell the "
-    "user this artifact holds masked text that cannot be edited through this copy"
+    "content: masked. This read hid part of the stored content behind a [REDACTED: ...] "
+    "placeholder (for example, a credential on its own or inside a link). Do not send this "
+    "copy to artifact_update: it would save placeholders over the hidden values. Tell the "
+    "user this artifact cannot be edited safely through this copy."
 )
 
 
