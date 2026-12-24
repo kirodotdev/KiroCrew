@@ -133,7 +133,7 @@ as above; the list adds to it.
 | `headers_env` | no | Header name -> environment variable name. The value is read from the gateway's environment when the exporter is built, so a secret is never in `config.json`. If the variable is unset or blank, that entry sends nothing and a warning names the variable. There is no key for a literal header value: an entry with a `headers` key is skipped with a warning that points here. |
 | `temporality` | no | `""` (the default described in [Temporality](#temporality-the-setting-that-decides-whether-your-backend-accepts-the-data)), `"cumulative"` or `"delta"`. A value here pins every instrument kind for this entry only, and `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` does not move it. `"delta"` is the OpenTelemetry delta preset: counters and histograms delta, up-down counters cumulative. |
 | `allow` | no | A list of full metric names, or the preset name `"PRODUCT_METRICS"` (the reviewed list in `src/kiro_crew/metrics/product_metrics.py`). Without it the entry gets every metric except a held one: a name in `HELD_FROM_EXPORT` (`src/kiro_crew/metrics/product_metrics.py`) reaches no destination, whatever its `allow` says. An unknown preset name refuses the entry rather than sending everything. |
-| `point_attributes` | no | Fixed labels added to every data point of this entry. Keys come from a reviewed set (`ClientType` and `machineId` today); values are short constants (letters, digits, `.`, `_`, `-`). |
+| `point_attributes` | no | Fixed labels added to every data point of this entry. Keys come from a reviewed set (`ClientType`, `machineId` and `isContentCollectionOptIn` today); values are short constants (letters, digits, `.`, `_`, `-`). |
 | `resource_allow` | no | Keep only these resource keys on this entry's batches. |
 
 An entry sends only the headers it names in `headers_env`. The process-wide
@@ -215,7 +215,17 @@ again; turn recording on in Settings -> Privacy or with `kirocrew telemetry enab
 Each data point carries `ClientType=kiro-crew` and `machineId`, the same
 SHA-256 of the install id that every request carries as `x-kiro-machineid`
 (the endpoint does not copy the header onto the points it stores, and a point
-with no identity is dropped before product analytics). The batch's resource keeps
+with no identity is dropped before product analytics). While you are signed in to
+Kiro through your organization (IAM Identity Center on a start URL other than
+Amazon's own, or your company's identity provider), each point also carries
+`isContentCollectionOptIn=false`: Kiro telemetry keeps it and does not forward it
+to product analytics. A Builder ID, Google or GitHub sign-in, Amazon's own start
+URL, an Identity Center sign-in that recorded no start URL, and no sign-in add
+nothing. When Kiro Crew holds no sign-in of its own it uses kiro-cli's: a sign-in
+through your company's identity provider or your company's IAM Identity Center made
+with `kiro-cli login` is marked too; a kiro-cli Builder ID sign-in, or one on Amazon's
+own start URL, is not. Your own collectors and the local files never receive it. It is read at each export, so signing in, out
+or to another account applies from the next one. The batch's resource keeps
 only service name and version, Python runtime, `kirocrew.harness` and
 `kirocrew.process.role`: no install id, no pid, no OS type, nothing under `host.*`.
 No sign-in token or other credential is sent. The process-wide `OTEL_EXPORTER_OTLP_*` header,
@@ -462,7 +472,10 @@ too (a build can also set a fourth, `named_entity_namespaces`, below):
 - `allow` -- only metrics whose name is in this set are sent. Unset means
   everything, which is what your endpoint gets.
 - `point_attributes` -- fixed key/value pairs added to every data point of that
-  destination. The reviewed keys today are `ClientType` and `machineId`.
+  destination. The reviewed keys today are `ClientType`, `machineId` and
+  `isContentCollectionOptIn`. A build that assembles its own destination can also
+  set `point_attributes_now`, a function called at each export whose pairs are
+  added to that export's points the same way.
 - `resource_allow` -- that destination's batches carry a resource reduced to these
   keys, so a destination that may see only `service.name` and `service.version`
   does not receive `service.instance.id`.

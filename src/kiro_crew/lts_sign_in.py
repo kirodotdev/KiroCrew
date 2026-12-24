@@ -427,6 +427,8 @@ class _CliEntry:
     expires_at: Optional[datetime]
     #: Which kind of sign-in the row's key holds (a ``KIND_*`` value).
     kind: str = ""
+    #: The ``start_url`` an SSO-OIDC row records (Builder ID or Identity Center), or "".
+    start_url: str = ""
 
     def live(self, now: datetime) -> bool:
         if not self.token or self.expires_at is None:
@@ -494,6 +496,7 @@ def _kiro_cli_rows(con: Any) -> list[_CliEntry]:
         if not isinstance(blob, dict):
             raise ValueError("a token row is not an object")
         token = blob.get("access_token") or blob.get("accessToken") or ""
+        start_url = blob.get("start_url")
         entries.append(
             _CliEntry(
                 profile_arn=arn,
@@ -505,6 +508,7 @@ def _kiro_cli_rows(con: Any) -> list[_CliEntry]:
                 ),
                 expires_at=_expiry(blob.get("expires_at") or blob.get("expiresAt")),
                 kind=_CLI_KIND_BY_KEY_SUFFIX.get(key.rsplit(":", 2)[-2], KIND_AWS),
+                start_url=start_url if isinstance(start_url, str) else "",
             )
         )
     return entries

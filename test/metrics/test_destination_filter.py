@@ -408,7 +408,7 @@ class TestNearbyInputs:
         unaffected, and nothing propagates out of force_flush.
         """
 
-        def _boom(self, metric):
+        def _boom(self, metric, labels):
             raise RuntimeError("narrowing blew up")
 
         monkeypatch.setattr(df.FilteredMetricExporter, "_narrow_metric", _boom)
@@ -460,7 +460,9 @@ class TestRefusedPointAttributes:
     def test_the_reviewed_key_is_accepted(self):
         wrapper = df.FilteredMetricExporter(_RecordingExporter(), point_attributes=CLIENT_ATTRS)
         assert wrapper._point_attributes == CLIENT_ATTRS
-        assert df.ALLOWED_POINT_ATTRIBUTE_KEYS == frozenset({"ClientType", "machineId"})
+        assert df.ALLOWED_POINT_ATTRIBUTE_KEYS == frozenset(
+            {"ClientType", "machineId", "isContentCollectionOptIn"}
+        )
 
     def test_the_hashed_install_id_key_is_accepted(self):
         attrs = {"ClientType": "kiro-crew", "machineId": "ab" * 32}
@@ -496,6 +498,71 @@ class TestRefusedPointAttributes:
     def test_no_mapping_at_all_is_valid_and_adds_nothing(self):
         assert df.validate_point_attributes(None) == {}
         assert df.validate_point_attributes({}) == {}
+
+
+class TestPointAttributesNow:
+    """``point_attributes_now`` is read at each export, under the fixed pairs."""
+
+    def test_each_export_carries_what_it_returns_then(self, harness):
+        now = {"isContentCollectionOptIn": "false"}
+        h = harness([_product(point_attributes_now=lambda: dict(now))])
+        h.record()
+        h.flush()
+        now.clear()
+        h.record()
+        h.flush()
+        first, second = (
+            [
+                dict(p.attributes)
+                for m in batch.resource_metrics[0].scope_metrics[0].metrics
+                for p in m.data.data_points
+            ]
+            for batch in h.exporters["product"].batches
+        )
+        assert first and all(a.get("isContentCollectionOptIn") == "false" for a in first)
+        assert second and all("isContentCollectionOptIn" not in a for a in second)
+        assert all(a.get("ClientType") == "kiro-crew" for a in first + second)
+
+    def test_the_fixed_pairs_win_on_a_shared_key(self, harness):
+        h = harness([_product(point_attributes_now=lambda: {"ClientType": "other"})])
+        h.record()
+        h.flush()
+        assert {a["ClientType"] for a in h.exporters["product"].attrs(ALLOWED)} == {"kiro-crew"}
+
+    def test_a_refused_key_drops_that_batch(self, harness):
+        h = harness([_operator(), _product(point_attributes_now=lambda: {"UserId": "u-1"})])
+        h.record()
+        h.flush()
+        assert h.exporters["product"].batches == []
+        assert ALLOWED in h.exporters["operator"].metric_names()
+
+    def test_it_reaches_no_other_destination_and_not_the_local_sink(self, harness):
+        h = harness(
+            [
+                _operator(),
+                _product(point_attributes_now=lambda: {"isContentCollectionOptIn": "false"}),
+            ]
+        )
+        h.record()
+        h.flush()
+        assert h.exporters["product"].attrs(ALLOWED)
+        operator = [
+            a for name in (ALLOWED, NOT_ALLOWED) for a in h.exporters["operator"].attrs(name)
+        ]
+        assert operator and all("isContentCollectionOptIn" not in a for a in operator)
+        _, points, _ = h.local_records()
+        assert points and "isContentCollectionOptIn" not in json.dumps(points)
+
+    def test_it_alone_is_enough_to_wrap(self):
+        dest = OtlpDestination(
+            "now",
+            "https://now.example/v1/metrics",
+            frozenset({"metrics"}),
+            point_attributes_now=dict,
+        )
+        assert isinstance(
+            df.wrap_if_narrowed(dest, _RecordingExporter()), df.FilteredMetricExporter
+        )
 
 
 class TestTheWrapperKeepsTheCoresDecisions:

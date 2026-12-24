@@ -965,6 +965,7 @@ def _no_kiro_telemetry_destination(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(kiro_export, "_suppressed_for_tests", True)
     _floor_monkeypatch.setattr(kiro_export, "_last_build_kept", False)
+    _floor_monkeypatch.setattr(kiro_export, "_sign_in_read", None)
 
 
 #: Test modules that cover the user-manager and linger helpers themselves; each stubs

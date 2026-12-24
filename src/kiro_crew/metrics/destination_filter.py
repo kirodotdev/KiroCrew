@@ -8,7 +8,8 @@ collects needs its own exporter-level filter. That is this module.
 Four narrowings, all declared on ``OtlpDestination`` and all one-directional:
 
 * ``allow`` -- a metric whose name is not in the set never reaches the encoder.
-* ``point_attributes`` -- fixed pairs added to every exported data point.
+* ``point_attributes`` -- fixed pairs added to every exported data point, plus the
+  pairs ``point_attributes_now`` returns at each export.
 * ``resource_allow`` -- the exported Resource reduced to the named keys.
 * ``named_entity_namespaces`` -- the namespaces whose ``<namespace>.<app>`` names this
   destination may see. Any other namespaced ``Entity`` is sent as ``private``, with
@@ -53,7 +54,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import time
-from typing import TYPE_CHECKING, Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
 
 if TYPE_CHECKING:
     from kiro_crew.platform.interfaces import OtlpDestination
@@ -61,13 +62,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: Point-attribute keys a destination may ask for: the client label a receiving
-#: side routes on, and ``machineId``, the hashed install id the built-in Kiro
-#: telemetry destination already sends in its request header (``kiro_export``).
+#: side routes on, ``machineId``, the hashed install id the built-in Kiro
+#: telemetry destination already sends in its request header (``kiro_export``),
+#: and ``isContentCollectionOptIn``, which that destination sets to ``false``
+#: while an organization's sign-in is active.
 #: Deliberately a short reviewed list rather than a shape check -- an attribute
 #: that lands on every exported point of a destination is a privacy and
 #: cardinality decision, so it is made here, once, and not at the destination
 #: that wants it.
-ALLOWED_POINT_ATTRIBUTE_KEYS = frozenset({"ClientType", "machineId"})
+ALLOWED_POINT_ATTRIBUTE_KEYS = frozenset({"ClientType", "machineId", "isContentCollectionOptIn"})
 
 #: What a hidden ``Entity`` and its ``entity_version`` are sent as:
 #: ``feature_usage.APP_PRIVATE``, spelled here so this module stays import-light.
@@ -107,6 +110,7 @@ def narrows_export(
     return (
         getattr(dest, "allow", None) is not None
         or bool(getattr(dest, "point_attributes", None))
+        or getattr(dest, "point_attributes_now", None) is not None
         or getattr(dest, "resource_allow", None) is not None
         or hides_entity_names(dest, operator_owned, personal_ids)
     )
@@ -156,6 +160,7 @@ class FilteredMetricExporter:
         name: str = "",
         allow: "Optional[frozenset[str]]" = None,
         point_attributes: Optional[Mapping[str, str]] = None,
+        point_attributes_now: "Optional[Callable[[], Mapping[str, str]]]" = None,
         resource_allow: "Optional[frozenset[str]]" = None,
         named_entity_namespaces: "Optional[frozenset[str]]" = None,
         hide_entity_names: bool = False,
@@ -168,6 +173,7 @@ class FilteredMetricExporter:
         # Dropped before ``allow`` is read, so no allowlist can let one through.
         self._held = frozenset(held)
         self._point_attributes = validate_point_attributes(point_attributes)
+        self._point_attributes_now = point_attributes_now
         self._resource_allow = None if resource_allow is None else frozenset(resource_allow)
         # An app name holds no ``.``, so on an app metric an ``Entity`` with one is
         # ``<namespace>.<app>``, and the namespace is all before the LAST ``.``: a
@@ -243,11 +249,14 @@ class FilteredMetricExporter:
         Rebuilt top-down with ``dataclasses.replace`` at every level that
         changes, so no object a sibling exporter may hold is written to.
         """
+        labels = self._labels_now()
         resource_metrics = []
         for rm in metrics_data.resource_metrics or ():
             scope_metrics = []
             for sm in rm.scope_metrics or ():
-                metrics = [m for m in (self._narrow_metric(m) for m in sm.metrics or ()) if m]
+                metrics = [
+                    m for m in (self._narrow_metric(m, labels) for m in sm.metrics or ()) if m
+                ]
                 if metrics:
                     scope_metrics.append(dataclasses.replace(sm, metrics=metrics))
             if not scope_metrics:
@@ -281,21 +290,34 @@ class FilteredMetricExporter:
         }
         return Resource(kept, getattr(resource, "schema_url", None))
 
-    def _narrow_metric(self, metric: Any) -> Any:
+    def _labels_now(self) -> "dict[str, str]":
+        """This export's point attributes: ``point_attributes_now()`` under the fixed ones.
+
+        Called once per export, so every point of one batch carries the same
+        labels. A refused key raises, and ``export`` drops the batch.
+        """
+        if self._point_attributes_now is None:
+            return self._point_attributes
+        return {
+            **validate_point_attributes(self._point_attributes_now()),
+            **self._point_attributes,
+        }
+
+    def _narrow_metric(self, metric: Any, labels: "Mapping[str, str]") -> Any:
         """Drop *metric* when held or not allowed, else hide and label its points."""
         if metric.name in self._held:
             return None
         if self._allow is not None and metric.name not in self._allow:
             return None
         metric = self._hide_entities(metric)
-        if not self._point_attributes:
+        if not labels:
             return metric
         data = getattr(metric, "data", None)
         points = getattr(data, "data_points", None)
         if data is None or not points:
             return metric
         labelled = [
-            dataclasses.replace(point, attributes=self._merged_attributes(point))
+            dataclasses.replace(point, attributes=self._merged_attributes(point, labels))
             for point in points
         ]
         return dataclasses.replace(metric, data=dataclasses.replace(data, data_points=labelled))
@@ -382,16 +404,15 @@ class FilteredMetricExporter:
         self._personal_sent.add(entity)
         return entity
 
-    def _merged_attributes(self, point: Any) -> "dict[str, str]":
-        """Point attributes with this destination's fixed pairs laid over them.
+    def _merged_attributes(self, point: Any, labels: "Mapping[str, str]") -> "dict[str, str]":
+        """Point attributes with this destination's *labels* laid over them.
 
-        The destination's pairs WIN on a key collision. The value is a constant
-        fixed at construction and the receiving side routes on it, so a call site
-        that managed to emit the same key must not be able to change where this
-        destination's data lands.
+        The destination's pairs WIN on a key collision. The receiving side routes
+        on them, so a call site that managed to emit the same key must not be able
+        to change where this destination's data lands.
         """
         existing = dict(getattr(point, "attributes", None) or {})
-        existing.update(self._point_attributes)
+        existing.update(labels)
         return existing
 
 
@@ -442,6 +463,7 @@ def wrap_if_narrowed(
         name=dest.name,
         allow=getattr(dest, "allow", None),
         point_attributes=getattr(dest, "point_attributes", None),
+        point_attributes_now=getattr(dest, "point_attributes_now", None),
         resource_allow=getattr(dest, "resource_allow", None),
         named_entity_namespaces=getattr(dest, "named_entity_namespaces", None),
         hide_entity_names=hides_entity_names(dest, operator_owned, personal_ids),
