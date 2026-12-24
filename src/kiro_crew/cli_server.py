@@ -629,6 +629,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _terminal_safe_name,
         _verified_loopback_gateway_pids,
         _wait_for_pids_exit,
+        _wait_for_stopping_gateway,
         desktop_app_supervisor,
     )
     from kiro_crew.cli_server_update import (  # noqa: F401
