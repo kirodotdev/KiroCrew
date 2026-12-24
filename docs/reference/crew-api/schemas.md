@@ -85,6 +85,7 @@ Type: `pending`, `allowed`, `denied`, `expired`.
 | `tags` | array of string | no |  |
 | `version` | integer | yes |  |
 | `content` | string | no | Returned only when reading a single artifact. |
+| `content_token` | string | no | Names the current content. Returned with a read of the current content, a create and a change of content; never for an artifact linked to a file. Send it back as expected_token. |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 | `updated_at` | [Timestamp](schemas.md#timestamp) | no | Unix seconds. |
 
@@ -1928,6 +1929,7 @@ Changing content creates a new version.
 | `content` | string | no |  |
 | `description` | string | no |  |
 | `tags` | array of string | no |  |
+| `expected_token` | string | no | The content_token of the read this content was made from. When the content changed since, the answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the content is replaced whatever it is now. |
 
 ## UpdateBundleRequest
 

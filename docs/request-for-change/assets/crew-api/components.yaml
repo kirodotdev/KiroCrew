@@ -2313,6 +2313,10 @@ components:
         content:
           type: string
           description: Returned only when reading a single artifact.
+        content_token:
+          type: string
+          description: Names the current content. Returned with a read of the current content, a create and a change of content; never
+            for an artifact linked to a file. Send it back as expected_token.
         created_at:
           $ref: '#/components/schemas/Timestamp'
         updated_at:
@@ -2360,6 +2364,11 @@ components:
           type: array
           items:
             type: string
+        expected_token:
+          type: string
+          description: The content_token of the read this content was made from. When the content changed since, the
+            answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the
+            content is replaced whatever it is now.
       description: Changing content creates a new version.
     ArtifactVersion:
       type: object
