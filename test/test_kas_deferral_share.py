@@ -251,7 +251,10 @@ class TestTheAdmission(_Specs):
 
     def test_the_confirmation_reads_the_same_value(self, monkeypatch, tmp_path):
         placed = self._resolved(monkeypatch, tmp_path, "gpu-a", 1)
-        assert asyncio.run(placed._read_confirmation())[0] == placed.key.spec_generation
+        assert placed._deferral_key() == placed.key.spec_generation
+        first, second = self.engine("gpu-a"), self.engine("gpu-other", 7002)
+        self.specs["gpu-a"] = self.specs["gpu-other"]
+        assert asyncio.run(placed.place(spawner(first, second))) is second
 
     @pytest.mark.parametrize("opts_in", [{"includeMcpJson": True}, {"useLegacyMcpJson": True}])
     def test_an_engine_that_starts_servers_itself_is_shared_with_nobody(

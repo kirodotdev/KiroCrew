@@ -292,8 +292,7 @@ class ChatSharePlacement:
         from kiro_crew.sandbox import _forward_ssh_auth_sock, effective_sandbox_mode
 
         generation = (
-            await asyncio.to_thread(self._deferral_key)
-            or await asyncio.to_thread(agent_spec_generation, self._work_dir, self._agent)
+            await asyncio.to_thread(agent_spec_generation, self._work_dir, self._agent)
             if self._keys_spec
             else ""
         )
@@ -393,6 +392,8 @@ class ChatSharePlacement:
                     telemetry,
                     codex_sandbox,
                 ) = await self._read_confirmation()
+                if self._tool_surface_pinned:
+                    generation = await asyncio.to_thread(self._deferral_key) or generation
                 turn_timing.lap("place", "_read_confirmation")
                 # A KAS key carries no spec, so the spec-decided admission (native
                 # subagents, tool surface) is read again here, inside the same
