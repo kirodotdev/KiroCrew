@@ -1571,7 +1571,7 @@ class TestTheRuntimeArmsCodexPermissionRouting:
 
     @pytest.mark.asyncio
     async def test_an_offer_alone_keeps_read_only_while_the_setting_is_off(self, monkeypatch):
-        """agent.codex_external_sandbox defaults off, so an offer alone changes nothing."""
+        """An offer alone changes nothing."""
         from kiro_crew.agent_sdk import backends_routing
 
         monkeypatch.setattr(backends_routing, "codex_external_sandbox_enabled", lambda: False)

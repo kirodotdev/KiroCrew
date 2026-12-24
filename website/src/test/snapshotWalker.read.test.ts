@@ -362,8 +362,14 @@ describe('read, inline and block text', () => {
     expect(shadowText(html)).toBe(expected)
   })
 
-  it.each(['pre', 'pre-wrap', 'pre-line', 'break-spaces'])('keeps preformatted whitespace for %s', (whiteSpace) => {
-    expect(shadowText('<pre>  first\n\n\n    second</pre>', whiteSpace)).toBe('  first\n\n\n    second')
+  it.each([
+    ['pre', '  first\n\n\n    second'],
+    ['pre-wrap', '  first\n\n\n    second'],
+    ['break-spaces', '  first\n\n\n    second'],
+    // Its lines are kept and its spaces are not, as a browser draws it.
+    ['pre-line', 'first\n\n\nsecond'],
+  ])('keeps preformatted whitespace for %s', (whiteSpace, text) => {
+    expect(shadowText('<pre>  first\n\n\n    second</pre>', whiteSpace)).toBe(text)
   })
 
   it.each(['block', 'list-item', 'table', 'table-row', 'table-caption', 'flow-root', 'flex', 'grid'])('separates %s blocks', (display) => {
@@ -494,7 +500,8 @@ describe('read, protected custom fields', () => {
     setHtml(document.getElementById('host')!.attachShadow({ mode: 'open' }), '<span>SHADOW-SECRET</span>')
     withBoxes()
     const api = walker()
-    const ref = api.snapshot().nodes.find((n) => n.name === 'child')!.ref!
+    // A part of the field has no name of its own.
+    const ref = api.snapshot().nodes.find((n) => n.role === 'link' && n.name === '')!.ref!
     expect(api.read(null).content).toBe('kept prose')
     expect(api.read(ref).content).not.toContain('OTP-123456')
   })

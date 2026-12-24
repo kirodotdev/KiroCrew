@@ -42,7 +42,6 @@
       "/opt/lib/codex-acp/index.js"
     ],
     "env_added": {
-      "CODEX_ACP_EXTERNAL_SANDBOX": "true",
       "CODEX_CONFIG": "{\"tools\":{\"update_plan\":{\"enabled\":true}}}",
       "CODEX_SQLITE_HOME": "<scratch>",
       "DISABLE_MCP_CONFIG_FILTERING": "true",

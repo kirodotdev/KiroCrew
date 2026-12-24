@@ -902,7 +902,7 @@ def refuse_withheld_pin(info: SubagentInfo, client: Any) -> None:
             f"model_unavailable: model {_sa._redact(refused_pin)!r} is not served to this "
             "account on this backend, so the run stopped before its prompt instead of "
             "running on the backend default. Spawn again with a model from the "
-            "backend's list, or without model."
+            "backend's list, on the backend that serves this model, or without model."
         )
 
 

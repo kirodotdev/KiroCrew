@@ -83,6 +83,7 @@ from typing import Any, Mapping, Sequence
 from kiro_crew import decisions as core
 from kiro_crew.credential_cut import cut_tail
 from kiro_crew.decisions import log as _log
+from kiro_crew.decisions.points import clip_message
 from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.types import Answer, Choice, Question
 
@@ -308,7 +309,7 @@ def build_state(
     every consented owner. At the shipped ceiling of 0 the request is therefore the
     new message alone.
     """
-    state: dict[str, Any] = {"message": (text or "")[:MAX_MESSAGE_CHARS]}
+    state: dict[str, Any] = {"message": clip_message(text, MAX_MESSAGE_CHARS)}
     running: dict[str, Any] = {}
     if running_message:
         running["message"] = running_message

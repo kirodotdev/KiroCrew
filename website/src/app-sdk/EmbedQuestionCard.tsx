@@ -35,7 +35,7 @@ import ErrorNotice from '../components/ErrorNotice'
 import StatusNotice from '../components/StatusNotice'
 import { i18nT } from '../i18n/t'
 import { AcceptedBodyUnreadable, ApiError } from '../api/apiError'
-import { answerFailureKey, answerRestoredNotice, answersAsText } from '../utils/questionAnswers'
+import { answerFailureKey, answerRestoredNotice, answersAsText, type DraftAnswers } from '../utils/questionAnswers'
 import { answeredByIntermediary } from '../utils/sendDelivery'
 import type { ChatQuestionSource } from '../chat-core/transport/chatTransport'
 
@@ -156,7 +156,7 @@ export default function EmbedQuestionCard({ questions, slot, pending, loadFailed
   const [restored, setRestored] = useState<{ message: string; failed: boolean } | null>(null)
   // The answers typed into each card, kept outside QuestionCard so they survive
   // a remount and can be handed back when the card retires unsubmitted.
-  const drafts = useRef(new Map<string, Record<string, string>>())
+  const drafts = useRef(new Map<string, DraftAnswers>())
   // Asks whose answer POST is out. Their outcome, not a poll, decides what
   // happens to the typed answer: a poll can retire the card first (the server
   // resolves the ask before it replies), and every poll hands QuestionCard a
@@ -222,7 +222,7 @@ export default function EmbedQuestionCard({ questions, slot, pending, loadFailed
   )
   if (!pending || settled.has(identity)) return sideNotices
 
-  const answer = (answers: Record<string, string> | undefined) => {
+  const answer = (answers: DraftAnswers | undefined) => {
     // A native mid-turn card steers its answer into the running turn; a blocking
     // ask resolves its wait through /answer. The branch is the only difference —
     // drafts, in-flight tracking and settling are keyed by the same identity.
@@ -282,7 +282,7 @@ export default function EmbedQuestionCard({ questions, slot, pending, loadFailed
   // A native mid-turn card: its answer must reach the RUNNING turn waiting on it.
   // `answers` undefined is a Dismiss, which retires the card's status
   // (`/dismiss`); otherwise the answer text steers into the turn (`/steer`).
-  const steerNative = (answers: Record<string, string> | undefined) => {
+  const steerNative = (answers: DraftAnswers | undefined) => {
     const cardId = cardIdentity(pending)
     if (busy) return
     const text = answers ? answersAsText(answers) : ''

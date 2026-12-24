@@ -528,7 +528,7 @@ describe('PendingQuestionCard — ask_id round-trip', () => {
 
     pick('Public only')
 
-    expect(pendingOf(store)?.draftAnswers).toEqual({ 'Pick a trust model': 'Public only' })
+    expect(pendingOf(store)?.draftAnswers).toEqual({ 'Pick a trust model': ['Public only'] })
   })
 
   it('remounts a pending card with its stored draft', async () => {

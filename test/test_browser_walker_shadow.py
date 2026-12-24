@@ -16,9 +16,11 @@ runs on every CI host in ``website/src/test/snapshotWalker.shadowDom.test.ts``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 import tempfile
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +63,9 @@ customElements.define('x-label', XLabel);
 _LISTENING = re.compile(rb"DevTools listening on (ws://\S+)")
 
 
-async def _snapshot(binary: str, profile: Path) -> list[dict[str, Any]]:
+@contextlib.asynccontextmanager
+async def chromium_relay(binary: str, profile: Path) -> AsyncIterator[CdpRelay]:
+    """A relay to a headless Chromium of its own, which ends with the block."""
     with unblocked_signals():
         proc = await asyncio.create_subprocess_exec(
             binary,
@@ -102,6 +106,22 @@ async def _snapshot(binary: str, profile: Path) -> list[dict[str, Any]]:
         # Keep reading so a chatty Chromium never blocks on a full pipe.
         drain = asyncio.ensure_future(proc.stderr.read())
         await relay.start(url)
+        yield relay
+    finally:
+        await relay.close()
+        if proc.returncode is None:
+            proc.terminate()
+        await asyncio.wait_for(proc.wait(), 30)
+        if drain is not None:
+            await drain
+
+
+async def evaluate_in_chromium(
+    binary: str, profile: Path, page: str, expression: str, *, isolated: bool = False
+) -> Any:
+    """The value of *expression* in *page*, loaded in a headless Chromium of its own.
+    With *isolated* it runs in an isolated world, as the walker does in the product."""
+    async with chromium_relay(binary, profile) as relay:
         target = (await relay.send("Target.createTarget", {"url": "about:blank"}))["targetId"]
 
         async def ignore(_msg: dict[str, Any]) -> None:
@@ -112,20 +132,24 @@ async def _snapshot(binary: str, profile: Path) -> list[dict[str, Any]]:
         frame = tree["frameTree"]["frame"]["id"]
         # Parses and runs the page's scripts before it answers, so the custom
         # elements are defined and upgraded by the time the walker runs.
-        await relay.send("Page.setDocumentContent", {"frameId": frame, "html": PAGE}, sid)
+        await relay.send("Page.setDocumentContent", {"frameId": frame, "html": page}, sid)
+        params: dict[str, Any] = {
+            "expression": expression,
+            "returnByValue": True,
+            "awaitPromise": True,
+        }
+        if isolated:
+            world = await relay.send(
+                "Page.createIsolatedWorld", {"frameId": frame, "worldName": "kirocrew_test"}, sid
+            )
+            params["contextId"] = world["executionContextId"]
         out = await relay.send(
             "Runtime.evaluate",
-            {"expression": f"{ops.WALKER_SOURCE}.snapshot()", "returnByValue": True},
+            params,
             sid,
         )
-        return out["result"]["value"]["nodes"]
-    finally:
-        await relay.close()
-        if proc.returncode is None:
-            proc.terminate()
-        await asyncio.wait_for(proc.wait(), 30)
-        if drain is not None:
-            await drain
+        assert "exceptionDetails" not in out, out["exceptionDetails"]
+        return out["result"]["value"]
 
 
 def test_a_slotted_web_component_dialog_and_its_buttons_are_in_the_snapshot(
@@ -134,7 +158,8 @@ def test_a_slotted_web_component_dialog_and_its_buttons_are_in_the_snapshot(
     binary = os.environ.get(CHROMIUM_ENV, "")
     if not binary:
         pytest.skip(f"{CHROMIUM_ENV} is not set")
-    nodes = asyncio.run(_snapshot(binary, tmp_path / "profile"))
+    outline = f"{ops.WALKER_SOURCE}.snapshot()"
+    nodes = asyncio.run(evaluate_in_chromium(binary, tmp_path / "profile", PAGE, outline))["nodes"]
     buttons = [n["name"] for n in nodes if n["role"] == "button"]
     # A shadow <button> is named by the text slotted into it.
     assert "Add to cart" in buttons
