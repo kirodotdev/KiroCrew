@@ -11698,7 +11698,11 @@
         "conductor_worker_guidance_desc": "A conductor chat follows conductor.md from {{rulesGlobal}} (by default) or the workspace's {{rulesProject}}, and can hand a worker notes from {{global}} (by default) or the workspace's {{project}}, picked per task by description. Files only add notes, never tools or access.",
         "conductor_worker_guidance_doc": "How conductor.md and the workers/ folder work",
         "automations": "Automations tab",
-        "automations_desc": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled."
+        "automations_desc": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled.",
+        "ask_kiro_crew_desc": "Opens a small panel over the app you are using, where you tell {{productName}} what to do in it.",
+        "ask_kiro_crew_mac_app": "Mac desktop app only",
+        "ask_kiro_crew_mac_app_on": "On in the Mac desktop app",
+        "ask_kiro_crew_setup": "Open Computer Use"
       },
       "kasBundleCard": {
         "installed": "Built-in engine {{version}}",

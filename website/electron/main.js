@@ -568,6 +568,9 @@ if (!app.requestSingleInstanceLock()) {
     desktopAgent: {
       ask: (request) => desktopAgent?.ask(request) === true,
       askAppQuit: () => desktopAgent?.askAppQuit(),
+      // An LTS build shows no Feature Previews switch to open.
+      previewOff: () => !IS_LTS_BUILD && desktopAgent?.previewOff() === true,
+      reread: async () => desktopAgent?.refresh(),
     },
     frontApp: () => readFrontApp(),
     log: glog,
@@ -1112,6 +1115,7 @@ app.whenReady().then(async () => {
     backendUrl: BACKEND_URL,
     preloadPath: path.join(__dirname, "preload.js"),
     mintLocalToken: (url) => gateway.mintLocalToken(url),
+    holdsListener: (url) => readInternalSecret(url) !== "",
     assertLocalDashboard: ipcRegistrar.assertLocalDashboard,
     admitLocalSurface: ipcRegistrar.admitLocalSurface,
     isLocalSurface: (win) => windows.security.isGatewayLocalForWindow(win),
@@ -1255,7 +1259,7 @@ app.whenReady().then(async () => {
   });
   // Whether the desktop agent is offered is known once this app's gateway
   // serves: only then does a held `kirocrew://ask` show the panel, or open
-  // the agent's setup page.
+  // the agent's setup page or its preview's switch.
   await desktopAgent.refresh();
   deepLinks?.desktopAgentReady();
   // After the window's crew answers, so the host's first SSH use never races

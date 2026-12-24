@@ -375,6 +375,15 @@ export const PREVIEW_CREW_API_DATA = `${PREVIEW_FLAG_PREFIX}crew-api-data`
 export const PREVIEW_AUTOMATIONS = `${PREVIEW_FLAG_PREFIX}automations`
 
 /**
+ * Ask Kiro Crew, the desktop agent on macOS: its panel, shortcut, menu bar item
+ * and setup. Has SERVER behavior: off, the gateway refuses a new ask
+ * (`dashboard/handlers/computer_use_desktop_agent.py`), and the desktop app, which
+ * reads the switch from the gateway, offers none of it. The page's one reader is
+ * `useDesktopAgentOffered`. Default OFF, and OFF keeps what the person stored.
+ */
+export const PREVIEW_ASK_KIRO_CREW = `${PREVIEW_FLAG_PREFIX}ask-kiro-crew`
+
+/**
  * Every live preview-flag key, the ones the gateway keeps. Each one's name (see
  * {@link previewFlagName}) is a writable `dashboard.feature_previews.<name>` path
  * in the gateway config; `test_feature_previews_config.py` pins this list equal
@@ -410,6 +419,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_CREW_API_DATA,
   PREVIEW_BACKGROUND_COMPACTION,
   PREVIEW_AUTOMATIONS,
+  PREVIEW_ASK_KIRO_CREW,
 ]
 
 /**

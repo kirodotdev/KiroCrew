@@ -952,7 +952,10 @@ transport protocol. MCP Tool Search discovers tool schemas, not skill bodies.
    the omitted tail. Ordinary trusted project skills also activate on demand,
    through the descriptor-confined reader rather than a mutable checkout path.
 2. **`skills.lazy_load`** (default true) selects the ranked `## Available Skills`
-   index. False selects the shorter search pointer and up to eight names. Both
+   index. Each row shows the skill's key, the value `skill_search` reads, and its
+   file path, or a `skill_search` call for a trusted project's skill. A package's
+   skill an agent maps shows its name instead of its key.
+   False selects the shorter search pointer and up to eight names. Both
    order rows the same way (the user's own skills take up to six of the first
    eight places, the highest-ranked remaining skills fill the rest) and use the
    same allowance; mapping never expands it.

@@ -13167,7 +13167,11 @@
         "bot_messaging": "Bot メッセージ",
         "bot_messaging_desc": "Bot と人が話すチャンネルとダイレクトメッセージ。オン・オフのあとは {{productName}} を再起動してください。",
         "automations": "オートメーションタブ",
-        "automations_desc": "カスタマイズに「オートメーション」タブを追加します: 自動で作業を始めるものすべてを読み取り専用で表示し、それぞれを管理する場所へのリンクを付けます。"
+        "automations_desc": "カスタマイズに「オートメーション」タブを追加します: 自動で作業を始めるものすべてを読み取り専用で表示し、それぞれを管理する場所へのリンクを付けます。",
+        "ask_kiro_crew_desc": "使用中のアプリの上に小さなパネルを開き、そのアプリで何をするかを {{productName}} に伝えます。",
+        "ask_kiro_crew_mac_app": "Mac デスクトップアプリのみ",
+        "ask_kiro_crew_mac_app_on": "Mac デスクトップアプリでオン",
+        "ask_kiro_crew_setup": "コンピューター使用を開く"
       },
       "kasBundleCard": {
         "installed": "内蔵エンジン {{version}}",

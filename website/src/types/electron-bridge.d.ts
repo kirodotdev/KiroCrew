@@ -245,12 +245,15 @@ declare global {
 
   /** The desktop agent's shortcut and setup, as the app holds them
    *  (electron-store `desktopAgent.*`). `offered` is false when this app did
-   *  not spawn the gateway the window loads. */
+   *  not spawn the gateway the window loads, or its feature preview is off. */
   interface DesktopAgentConfig {
     enabled: boolean
     hotkey: string
     suggested: string
     offered: boolean
+    /** This app spawned the gateway the window loads, whatever the preview says.
+     *  Absent in an app that predates it, whose `offered` says just that. */
+    owned?: boolean
     /** Whether this build carries the Ask app. Absent in an app that predates it. */
     askApp?: boolean
   }

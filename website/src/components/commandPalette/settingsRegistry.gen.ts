@@ -2900,6 +2900,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.ask-kiro-crew",
+    "label": "Ask Kiro Crew",
+    "labelKey": "desktopAgent.ask",
+    "hint": "Opens a small panel over the app you are using, where you tell Kiro Crew what to do in it.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "settingId": "developer.ask-kiro-crew"
+  },
+  {
     "id": "developer.automatic-cards-for-all-sessions",
     "label": "Automatic cards for all sessions",
     "labelKey": "commandCenter.automatic_cards",

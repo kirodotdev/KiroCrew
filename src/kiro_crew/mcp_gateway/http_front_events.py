@@ -151,7 +151,7 @@ class CallNames:
             del self._owed[next(iter(self._owed))]
 
     def came(self, answer: dict[str, Any]) -> str:
-        """The key of the id the server gave *answer* to, owed no longer."""
+        """The key of the id the server gave *answer* to; that answer is not owed now."""
         self._owed.pop(key := id_key(answer.get("id")), None)
         return key
 
