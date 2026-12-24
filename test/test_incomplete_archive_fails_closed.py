@@ -801,3 +801,46 @@ def test_an_archive_folder_that_cannot_be_listed_writes_no_segment(tmp_path, mon
         with pytest.raises(PermissionError):
             _archived(tmp_path, "1")
     assert _order(tmp_path) == ["0"]
+
+
+# -- a log built for one read -------------------------------------------------
+
+
+@pytest.mark.parametrize("reader", ["search", "session", "loop"])
+def test_a_log_built_for_one_read_keeps_no_parsed_rows(tmp_path, monkeypatch, reader):
+    """A dropped log is freed late, so it lets its rows go, the archived ones too."""
+    from kiro_crew import history_archive_tail, mcp_core
+    from kiro_crew.autonudge_service import subject
+    from kiro_crew.history import ConversationLog
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setenv("KIROCREW_SESSION_KEY", "dashboard:global-v1")
+    monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 1000)
+    monkeypatch.setattr("kiro_crew.history._SESSION_KEEP_LINES", 1)
+    # The session tool reads the whole archive only when its live file keeps moving.
+    monkeypatch.setattr(history_archive_tail, "_ATTEMPTS", 0)
+    rows = [recent._row(0, "user", "plan the zebra launch")]
+    rows += [recent._row(n, "user", f"launch {n}") for n in range(1, 60)]
+    recent._write_rows(ConversationLog(base_dir=tmp_path / "sessions"), rows, drop=40)
+
+    readers = []
+    read = TranscriptReadProjection.read_rotated_messages
+
+    def recorded(self, key):
+        readers.append(self)
+        return read(self, key)
+
+    monkeypatch.setattr(TranscriptReadProjection, "read_rotated_messages", recorded)
+    if reader == "search":
+        out = mcp_core._call_tool_inner("search_chat_history", {"query": "zebra launch"})
+        assert "<<<zebra launch>>>" in out
+    elif reader == "session":
+        out = mcp_core._call_tool_inner("get_chat_session", {"session_key": recent._KEY})
+        assert "launch 15" in out
+    else:
+        assert "plan the zebra launch" in subject._session_texts("chat-1")
+
+    assert readers
+    for projection in readers:
+        assert len(projection._rotated_cache._data) == 0
+        assert len(projection._log._msg_cache._data) == 0

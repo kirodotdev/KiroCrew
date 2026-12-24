@@ -160,8 +160,13 @@ def _session_texts(slot_key: str) -> list[str]:
     """
     try:
         from kiro_crew.history import ConversationLog
+        from kiro_crew.history_archive_tail import forget_parsed_rows
 
-        rows = ConversationLog().derive_messages_full(_transcript_key(slot_key))
+        log = ConversationLog()
+        try:
+            rows = log.derive_messages_full(_transcript_key(slot_key))
+        finally:
+            forget_parsed_rows(log)
     except Exception:
         logger.debug("AutoNudge: could not read the session log for %s", slot_key, exc_info=True)
         return []

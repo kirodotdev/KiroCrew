@@ -367,6 +367,18 @@ def newest_first(
     return consume(settled()), whole
 
 
+def forget_parsed_rows(log: ConversationLog) -> None:
+    """Drop the parsed rows *log* keeps, live and archived, for a caller done with it.
+
+    A log is a reference cycle, so dropping it frees them only at a generation-2
+    collection. A log built for one read calls this once it has its answer.
+    """
+    log._msg_cache.clear()
+    archived = getattr(log._read_projection, "_rotated_cache", None)
+    if archived is not None:
+        archived.clear()
+
+
 def _archive_owners(adir: Path) -> frozenset[str]:
     """The case-normalized stems that own a segment in *adir*, listed again when it changed.
 

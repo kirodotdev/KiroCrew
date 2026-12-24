@@ -27,7 +27,11 @@ from urllib.parse import urlencode
 from kiro_crew import mcp_core
 from kiro_crew.context_assembly.replay import REPLAY_ROLES
 from kiro_crew.history import ConversationLog, TranscriptBusy, TranscriptWithheld
-from kiro_crew.history_archive_tail import ArchivedRowsUnreadable, has_archive
+from kiro_crew.history_archive_tail import (
+    ArchivedRowsUnreadable,
+    forget_parsed_rows,
+    has_archive,
+)
 from kiro_crew.history_files import _sessions_dir
 from kiro_crew.history_search import (
     _searchable,
@@ -337,7 +341,7 @@ def _release_search_log(cl: ConversationLog) -> None:
     """
     cl._folded_cache.clear()
     cl._snippet_cache.clear()
-    cl._msg_cache.clear()
+    forget_parsed_rows(cl)
     projection = cl._catalog_projection
     for store in (projection._index, projection._vectors):
         if store is not None:
@@ -643,6 +647,8 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
             outcome="refused_incognito",
         )
         return "That conversation is private (incognito/temporary) and cannot be read."
+    finally:
+        forget_parsed_rows(cl)
     if not messages and whole:
         mcp_core.sel().log_tool_invocation(
             session_key=session_key,
