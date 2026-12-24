@@ -10,9 +10,9 @@ refused. :func:`clear_half_removed` removes what is left, and only in that state
 The folder sits in the agent-writable workspace, so :func:`clear_half_removed`
 never walks it by name: on a platform that cannot pin a tree walk (Windows) only
 the folder itself is removed, by ``os.rmdir`` once git has emptied it, and a
-folder that still holds anything is reported as partly removed. A Bot's such
-folder is recorded as it stood before its removal was checked
-(:func:`record_half_removed`), and the Bot made again at that
+folder that still holds anything is reported as partly removed. A Bot's or an
+isolated run's such folder is recorded as it stood before its removal was checked
+(:func:`record_half_removed`), and the Bot or run id made again at that
 path empties it by name only through the worktree route's receipt check, each
 entry matched against the record before it goes (:func:`reclaim`).
 """
@@ -37,7 +37,8 @@ FOREIGN = "partly removed by git, and another folder now stands at its path"
 _MAX_GIT_FILE_BYTES = 64 * 1024
 
 #: The ``branch`` of a receipt :func:`record_half_removed` writes. A Bot's worktree
-#: path comes from the Bot's name, not from a branch, and no branch name holds a
+#: path comes from the Bot's name and a run's from its run id, not from a branch, and
+#: no branch name holds a
 #: space, so the worktree route never takes such a receipt for one of its own.
 _RECEIPT_BRANCH = "bot worktree"
 
@@ -163,7 +164,7 @@ def record_half_removed(repo: str, dest: str, identity: Any, entries: list | Non
 
     if entries is None:
         logger.warning(
-            "Bot worktree %s unrecorded: its contents could not be listed, or it holds "
+            "Worktree %s unrecorded: its contents could not be listed, or it holds "
             "more than %d entries",
             dest,
             leftovers.SNAPSHOT_MAX_ENTRIES,
