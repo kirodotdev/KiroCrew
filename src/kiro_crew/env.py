@@ -1451,6 +1451,41 @@ def _appended_dirs(path: str, dirs: Sequence[str]) -> str:
     return os.pathsep.join([p for p in (path, *added) if p]) if added else path
 
 
+#: The longest PATH a Windows child can be given: one environment variable holds
+#: 32,767 UTF-16 units with its terminating NUL inside a 65,535-byte string. A child
+#: given a longer PATH dies at start with ``0xC0000017`` and no output.
+_WINDOWS_ENV_VALUE_MAX = 32_766
+
+
+def fit_child_path(path: str, inherited: str) -> str:
+    """*path* for a child's ``PATH``, or the *inherited* one it was built from when, on
+    Windows, *path* is longer than an environment variable may be: the added folders
+    are left out, logged, so the child starts. Only for a value given to a child, not
+    for a binary lookup, which may search the longer one."""
+    if not platform_compat.IS_WINDOWS:
+        return path
+    # surrogatepass: a Windows PATH may hold a lone surrogate, which CreateProcessW takes.
+    units = len(path.encode("utf-16-le", "surrogatepass")) // 2
+    kept = len(inherited.encode("utf-16-le", "surrogatepass")) // 2
+    if units <= _WINDOWS_ENV_VALUE_MAX or kept >= units:
+        return path
+    if kept > _WINDOWS_ENV_VALUE_MAX:
+        logger.warning(
+            "The inherited PATH is %d characters, over Windows's %d; a child given it "
+            "may not start",
+            kept,
+            _WINDOWS_ENV_VALUE_MAX,
+        )
+    else:
+        logger.warning(
+            "A child PATH would be %d characters, over Windows's %d; starting it with "
+            "the inherited PATH, without the folders Kiro Crew adds",
+            units,
+            _WINDOWS_ENV_VALUE_MAX,
+        )
+    return inherited
+
+
 def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
     """Merge mise's resolved environment into *env* (defaults to ``os.environ``).
 
