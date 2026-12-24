@@ -783,10 +783,10 @@ class TestFailedSwapsDeepJsonAndRecordFiles:
                 raise _Injected("clean-up of the displaced pack failed")
             real_rmtree(path, *args, **kw)
 
-        monkeypatch.setattr(shutil, "rmtree", _rmtree)
-        with pytest.raises(_Injected):
-            th._do_install("local", {"path": str(_pack(tmp_path / "b", accent="#bbbbbb"))})
-        monkeypatch.undo()
+        b = _pack(tmp_path / "b", accent="#bbbbbb")
+        with monkeypatch.context() as m, pytest.raises(_Injected):
+            m.setattr(shutil, "rmtree", _rmtree)
+            th._do_install("local", {"path": str(b)})
         assert _accent(themes_dir) == "#bbbbbb"
         assert not _record_file(themes_dir).exists()
         assert theme_sources.read_record("lcars") is None
