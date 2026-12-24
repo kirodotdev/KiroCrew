@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import test_recent_rows_after_rotation as recent
+from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew import history as history_mod
 from kiro_crew.history_projection import TranscriptReadProjection
@@ -660,3 +662,131 @@ def test_a_segment_is_retained_only_once_its_new_header_is_on_disk(tmp_path, mon
                 archive.retain_segments(tmp_path, "chat-1", [segment])
             assert _retained(segment)
     archive.retain_segments(tmp_path, "chat-1", [segment])
+
+
+# -- segments keep the order they were written in ------------------------------
+
+
+def _clock(monkeypatch, *times: str) -> None:
+    """Each archive write from here on reads the next of *times*, ``HH:MM:SS`` of one day."""
+    from datetime import datetime
+
+    from kiro_crew import history_files
+
+    left = iter(times)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromisoformat(f"2026-11-01T{next(left)}")
+
+    monkeypatch.setattr(history_files, "datetime", Clock)
+
+
+def _archived(base: Path, content: str, reason: str = "rotate") -> Path:
+    from kiro_crew.history_files import _archive_lines
+
+    row = json.dumps({"role": "user", "content": content}) + "\n"
+    return _archive_lines("chat-1", [row], reason, base)
+
+
+def _rotated_after_the_clock_went_back(log, monkeypatch, sender: str) -> list[dict]:
+    """The chat ``dashboard:chat-1``: two archived rows, then the request of *sender*."""
+    monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 1000)
+    monkeypatch.setattr("kiro_crew.history._SESSION_KEEP_LINES", 1)
+    rows = [recent._request(0, "owner"), recent._row(1, "assistant", "done")]
+    rows += [recent._request(2, sender), *recent._tools(3, 100)]
+    rows.append(recent._row(103, "assistant", "so far"))
+    _clock(monkeypatch, "01:55:00", "01:05:00")
+    recent._write_rows(log, rows, drop=2)
+    recent._rotate(log, 1)
+    return rows
+
+
+@pytest.mark.asyncio
+async def test_a_continue_finds_its_request_when_the_clock_went_back(tmp_path, monkeypatch):
+    from chat_test_helpers import _make_state
+
+    state = _make_state(tmp_path)
+    _rotated_after_the_clock_went_back(state.conversation_log, monkeypatch, "another person")
+
+    limits = recent._limits(await recent._continue(state, monkeypatch))
+    assert limits == recent._LIMITS["another person"]
+
+
+@pytest.mark.asyncio
+async def test_load_earlier_keeps_its_order_when_the_clock_went_back(tmp_path, monkeypatch):
+    from chat_test_helpers import _make_app, _make_state
+
+    state = _make_state(tmp_path)
+    rows = _rotated_after_the_clock_went_back(state.conversation_log, monkeypatch, "owner")
+    state.get_or_create_slot("chat-1")
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.get("/api/chat/slots/chat-1?limit=2&before=3")
+        page = await resp.json()
+
+    assert [m["ts"] for m in page["messages"]] == [r["ts"] for r in rows[1:3]]
+
+
+def _order(base: Path) -> list[str]:
+    from kiro_crew.history_archive_text import rotated_segment_paths
+
+    texts = [p.read_text(encoding="utf-8") for p in rotated_segment_paths(base, "chat-1")]
+    return [json.loads(text.splitlines()[1])["content"] for text in texts]
+
+
+@pytest.mark.parametrize("reason", ["rotate", "compact"])
+def test_a_segment_sorts_after_those_before_it_whatever_the_clock_says(
+    tmp_path, monkeypatch, reason
+):
+    _clock(monkeypatch, "01:55:00", "01:05:00", "01:05:01", "01:55:00", "01:55:01", "01:55:01")
+    names = [_archived(tmp_path, str(n), reason if n == 1 else "rotate").stem for n in range(6)]
+
+    assert _order(tmp_path) == list("012345")
+    assert [name.partition("__20261101-")[2] for name in names] == [
+        *("015500", "015500-1", "015500-2", "015500-3"),
+        *("015501", "015501-1"),
+    ]
+
+
+def test_a_long_run_of_suffixes_is_no_failure_and_a_foreign_name_is_not_followed(
+    tmp_path, monkeypatch
+):
+    _clock(monkeypatch, "01:55:00", "01:05:00", "01:05:00")
+    first = _archived(tmp_path, "0")
+    first.rename(first.with_name("chat-1__20261101-015500-5000.jsonl"))
+    (first.parent / "chat-1__saved by hand.jsonl").write_text("", encoding="utf-8")
+
+    assert _archived(tmp_path, "1").name == "chat-1__20261101-015500-5001.jsonl"
+    assert _archived(tmp_path, "2").name == "chat-1__20261101-015500-5002.jsonl"
+
+
+def test_a_segment_that_is_gone_keeps_its_name(tmp_path, monkeypatch):
+    """A new file of that name would hide that its rows are missing."""
+    from kiro_crew.history_archive_text import lost_segment_paths
+
+    log = history_mod.ConversationLog(base_dir=tmp_path)
+    log.append("chat-1", "user", "newer")
+    _clock(monkeypatch, "01:55:00", "01:55:00", "01:05:00")
+    _archived(tmp_path, "0")
+    gone = _archived(tmp_path, "1")
+    log.read_messages_chained_full("chat-1")
+    gone.unlink()
+
+    assert _archived(tmp_path, "2").name == "chat-1__20261101-015500-2.jsonl"
+    assert lost_segment_paths(tmp_path, "chat-1") == [gone]
+
+
+def test_an_archive_folder_that_cannot_be_listed_writes_no_segment(tmp_path, monkeypatch):
+    from kiro_crew import history_files
+
+    _archived(tmp_path, "0")
+
+    def refused(*_args):
+        raise PermissionError("not listed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(history_files, "archive_segments_listed", refused)
+        with pytest.raises(PermissionError):
+            _archived(tmp_path, "1")
+    assert _order(tmp_path) == ["0"]

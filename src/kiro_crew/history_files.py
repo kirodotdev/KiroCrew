@@ -99,6 +99,28 @@ def _archive_dir(base: Path | None = None) -> Path:
     return (base or _sessions_dir()) / ARCHIVE_DIR_NAME
 
 
+#: A segment's stamp, as :func:`_archive_lines` writes it.
+_SEGMENT_STAMP = re.compile(r"\d{8}-\d{6}")
+
+
+def _next_segment(adir: Path, stem: str, stamp: str) -> tuple[str, int]:
+    """The stamp and first ``-N`` for a segment of *stem* written now, at *stamp*.
+
+    Readers order a chat's segments by name, so the name sorts after every segment the
+    chat has, also when the local clock went back. A segment its record still counts
+    though the file is gone keeps its name too: a new file there would hide the gap.
+    Raises ``OSError`` when *adir* cannot be listed. The caller holds the chat's lock.
+    """
+    from kiro_crew.history_archive_text import recorded_rows, segment_stamp_order
+
+    names = [path.name for path in archive_segments_listed(adir, stem)]
+    names += recorded_rows(adir.parent, stem)
+    start = len(stem + ARCHIVE_SEGMENT_DELIMITER)
+    orders = [segment_stamp_order(name[start : -len(".jsonl")]) for name in names]
+    last, n = max((o for o in orders if _SEGMENT_STAMP.fullmatch(o[0])), default=("", 0))
+    return (last, n + 1) if last >= stamp else (stamp, 0)
+
+
 def _archive_lines(
     key: str, lines: list[str], reason: str, base: Path | None = None, *, retain: bool = False
 ) -> Path | None:
@@ -126,6 +148,7 @@ def _archive_lines(
     now = datetime.now()
     stamp = now.strftime("%Y%m%d-%H%M%S")
     safekey = _safe_key(key)
+    stamp, first = _next_segment(adir, safekey, stamp)
     fields: dict[str, object] = {
         "_type": "archive",
         "reason": reason,
@@ -137,9 +160,9 @@ def _archive_lines(
     header = json.dumps(fields) + "\n"
     payload = header + "".join(lines)
     # Atomic exclusive-create to avoid TOCTOU clobber when two archives land in the same second.
-    for n in itertools.count():
-        if n > 1000:
-            raise RuntimeError(f"Failed to create archive file after {n} attempts")
+    for n in itertools.count(first):
+        if n - first > 1000:
+            raise RuntimeError(f"Failed to create archive file after {n - first} attempts")
         suffix = f"-{n}" if n else ""
         candidate = adir / f"{safekey}{ARCHIVE_SEGMENT_DELIMITER}{stamp}{suffix}.jsonl"
         try:
