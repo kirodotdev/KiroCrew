@@ -213,6 +213,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _parse_llm,
         parse_llm_json,
         parse_llm_json_list,
+        read_llm_flag,
         save_conversation_turn,
         save_conversation_turn_off_loop,
     )

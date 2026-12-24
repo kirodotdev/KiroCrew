@@ -136,7 +136,12 @@ class _Runtime:
         return None
 
     async def send_request(
-        self, method: str, params: dict, *, on_reserved: Callable[[int], None] | None = None
+        self,
+        method: str,
+        params: dict,
+        *,
+        on_reserved: Callable[[int], None] | None = None,
+        **_kwargs: object,
     ) -> int:
         self._next_id += 1
         req_id = self._next_id

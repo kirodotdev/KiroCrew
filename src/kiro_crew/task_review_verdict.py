@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from kiro_crew.llm_helpers import _extract_json_of_type, parse_llm_json
+from kiro_crew.llm_helpers import _extract_json_of_type, parse_llm_json, read_llm_flag
 
 
 def _is_answer(value: Any) -> bool:
@@ -29,12 +29,29 @@ def _is_rejection(value: Any) -> bool:
     return isinstance(value, dict) and "issue" in value and "ok" in value and not value["ok"]
 
 
+def _is_unreadable(value: Any) -> bool:
+    """A truthy ``ok`` that is no boolean, whatever else it carries: never a pass."""
+    return isinstance(value, dict) and bool(value.get("ok")) and not isinstance(value["ok"], bool)
+
+
+_KINDS = (_is_rejection, _is_answer, _is_unreadable)
+
+
+def _read_ok(value: Any) -> Any:
+    """*value* with an ``ok`` sent as the text ``true`` or ``false`` made that boolean."""
+    flag = read_llm_flag(value.get("ok")) if isinstance(value, dict) else None
+    return value if flag is None else {**value, "ok": flag}
+
+
 def _first_of(wanted: Callable[[Any], bool]) -> Callable[[Any], bool]:
-    """*wanted*, holding only for the first value it holds for (never ambiguous)."""
+    """*wanted*, holding only for the first value it holds for (never ambiguous).
+
+    Each value is judged with its ``ok`` read by ``_read_ok``.
+    """
     seen: list[Any] = []
 
     def first(value: Any) -> bool:
-        if seen or not wanted(value):
+        if seen or not wanted(_read_ok(value)):
             return False
         seen.append(value)
         return True
@@ -48,10 +65,14 @@ def read_review_verdict(text: str) -> dict | None:
     The first rejection that names its issue wins wherever it stands, so no quote
     before or after it passes a step the reviewer rejected. With none, the first
     object in the answer's own shape decides. A reply with neither reads as
-    ``parse_llm_json`` reads it, and so does a pure-JSON reply.
+    ``parse_llm_json`` reads it, and so does a pure-JSON reply, except that an object
+    whose ``ok`` cannot be read comes before a first object with no boolean ``ok``. An ``ok`` sent as the text ``true`` or ``false``
+    is that boolean throughout, and in the object returned.
     """
-    for wanted in (_is_rejection, _is_answer):
-        found = _extract_json_of_type(text, dict, _first_of(wanted))
+    first = _read_ok(parse_llm_json(text))
+    readable = isinstance(first, dict) and isinstance(first.get("ok"), bool)
+    for wanted in (_is_rejection, _is_answer) if readable else _KINDS:
+        found = _read_ok(_extract_json_of_type(text, dict, _first_of(wanted)))
         if wanted(found):
-            return found  # type: ignore[return-value]
-    return parse_llm_json(text)
+            return found
+    return first

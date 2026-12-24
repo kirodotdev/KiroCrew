@@ -71,7 +71,7 @@ async def _handshake_then_prompt(
     """
     sent: list[tuple[str, dict]] = []
 
-    async def fake_send(method: str, params: dict) -> int:
+    async def fake_send(method: str, params: dict, **_kwargs: object) -> int:
         sent.append((method, params))
         return len(sent)
 
@@ -159,7 +159,7 @@ def test_a_client_that_never_handshook_sends_no_image(tmp_path) -> None:
     client = _client(tmp_path)
     sent: list[dict] = []
 
-    async def fake_send(method: str, params: dict) -> int:
+    async def fake_send(method: str, params: dict, **_kwargs: object) -> int:
         sent.append(params)
         return 1
 

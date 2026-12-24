@@ -132,6 +132,7 @@ from kiro_crew.acp.types import (
     claude_steer_runs,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR
+from kiro_crew.computer_use.live_source import PromptStart
 from kiro_crew.context_assembly.mcp_servers import sign_in_started_block
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.chat_runtime_share import (
@@ -1168,13 +1169,11 @@ async def _run_turn(
             if _mark is not None:
                 _mark(self._session_id, True)
             if observe_idle is None:
-                if prompt_gate is None:
-                    req_id = await self._runtime.send_request(_method, _params)
-                else:
-                    # Asked under the write lock, right before the frame goes out.
-                    req_id = await self._runtime.send_request(
-                        _method, _params, before_write=prompt_gate
-                    )
+                # Its gate is asked under the write lock, right before the frame goes out.
+                start = PromptStart(self, prompt_gate)
+                req_id = await self._runtime.send_request(
+                    _method, _params, on_reserved=start.reserved, before_write=start.under_lock
+                )
                 self._prompt_written = True
                 self._first_event_due_since = platform_compat.awake_now()
                 # getattr: a handle built with ``__new__`` has no count of its own yet.
@@ -1460,6 +1459,8 @@ async def _run_turn(
         workflow_steer.end_turn(self)
         if not self._turn_done.is_set():
             self._turn_done.set()
+        if self._live_wire is not None and self._abandoned_prompt_id is None:
+            self._live_wire.reader_left(prompt=req_id)
         # A cycle the agent began while this turn read is handed off now: a second
         # Claude cycle, or a second KAS job's wake queued behind the first. A no-op
         # on a queue that reads no agent-started turn (``_rearm_agent_turn``).

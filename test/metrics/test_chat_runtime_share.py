@@ -538,7 +538,7 @@ class _Backend:
     def mark_turn_active(self, session_id: str, active: bool) -> None:
         pass
 
-    async def send_request(self, method: str, params: dict) -> int:
+    async def send_request(self, method: str, params: dict, **_kwargs: object) -> int:
         from kiro_crew.acp.types import METHOD_SESSION_UPDATE, JsonRpcMessage
 
         async def answer():

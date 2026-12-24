@@ -17,7 +17,7 @@ Instance fields written: ``_awaiting_permission``, ``_cancel_unacked``,
 Instance fields read: ``_awaited_responses``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``chat_shared``, ``_engine_fallback``, ``_ingress_seq``, ``_kas_compact_turn``,
 ``_keepalive_parked``, ``_keepalive_ts``, ``_own_ingress_seq``, ``_parked_total``, ``_queue``,
-``_runtime``, ``_session_id``, ``_skill_reads``, ``_steers_proven``,
+``_runtime``, ``_session_id``, ``_session_key``, ``_skill_reads``, ``_steers_proven``,
 ``_tool_call_diff_path``, ``_tool_call_harness_tool_name``, ``_tool_call_input_redacted``,
 ``_tool_call_inputs``, ``_tool_call_is_shell``, ``_tool_call_mcp_server``,
 ``_tool_call_raw_params``, ``_tool_call_tool_name``, ``_turn_done``, ``_watchdog``,
@@ -106,6 +106,7 @@ from kiro_crew.acp.types import (
     claude_steer_runs,
 )
 from kiro_crew.acp.types_stop import engine_stop_reason
+from kiro_crew.computer_use.live_source import own_turn
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -417,6 +418,8 @@ async def _dispatch_events(
                     none_is_silence=False,
                     agent_turn_id=req_id if req_id == AGENT_STARTED_REQUEST_ID else None,
                 )
+                if req_id == AGENT_STARTED_REQUEST_ID or observe_idle is not None:
+                    own_turn(getattr(self, "_session_key", ""), msg)
             except asyncio.TimeoutError:
                 if fabric and (quiet_end := fabric.quiet_end(req_id, observe_idle)):
                     yield quiet_end

@@ -545,6 +545,37 @@ def neutralize_memory_frame(text: str) -> str:
     return _apply_marker_spans(text, _marker_spans(text, _MEMORY_FRAME_RES, drop_controls=True))
 
 
+# The frames ``vector_memory_runtime`` mints around stored facts and episodes:
+# ``[Semantic Memory — ...]`` ... ``[End of semantic memory]``, ``[Task facts — ...]``
+# ... ``[End of task facts]`` and ``[Episodic Memory — ...]`` ... ``[End of episodic
+# memory]``. Not in ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the
+# session-context tail holds the genuine frames. Each stored line is scrubbed of these
+# before its frame is minted, so a stored value cannot close its block early and speak
+# from outside it. Closers match only their exact bracketed form. An opener matches
+# from its bracket through its name, with or without the dash its header uses:
+# ``context_blocks`` opens a block at the bare ``[Semantic Memory``, ``[Task facts``
+# or ``[Episodic Memory``, so every text it reads as one of these openers is matched
+# here. A markdown link titled with one of these names is therefore neutralized too.
+# shortcut: a closer with extra words inside its bracket (``[End of task facts, really]``)
+# is left, as in ``_MEMORY_FRAME_RES``; widen only if one is seen.
+_SEMANTIC_FRAME_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\[\s*END\s*OF\s*(?:(?:SEMANTIC|EPISODIC)\s*MEMORY|TASK\s*FACTS)\s*\]", re.IGNORECASE
+    ),
+    re.compile(r"\[\s*(?:(?:SEMANTIC|EPISODIC)\s*MEMORY|TASK\s*FACTS)", re.IGNORECASE),
+)
+# The stored lines sit inside Crew's own memory block (``memory.py``), so they are
+# scrubbed of that block's frames in the same pass.
+_STORED_MEMORY_FRAME_RES: tuple[re.Pattern[str], ...] = (*_MEMORY_FRAME_RES, *_SEMANTIC_FRAME_RES)
+
+
+def neutralize_semantic_frame(text: str) -> str:
+    """*text* with every look-alike semantic, task-facts, episodic or memory frame neutralized."""
+    return _apply_marker_spans(
+        text, _marker_spans(text, _STORED_MEMORY_FRAME_RES, drop_controls=True)
+    )
+
+
 # The frame ``pinned_memory.render`` mints around a session's pinned memory:
 # ``[Kiro Crew pinned memory]`` ... ``[End of pinned memory]``. Not in
 # ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the post-compaction block
