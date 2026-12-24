@@ -1633,6 +1633,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _enabled_cache,
         _policy_refuses_terminal,
         _read_terminal_config,
+        line_editor_reading,
+        run_editor_open,
+        shell_in_front,
     )
     from kiro_crew.dashboard.handlers.terminal_shell import (  # noqa: F401
         _CMD_UNC_NOTICE,

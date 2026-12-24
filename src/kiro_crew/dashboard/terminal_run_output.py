@@ -854,7 +854,7 @@ async def _watch(
         logger.info(
             "terminal run output for %s %s: done=%s exit=%s, %d chars",
             slot.key,
-            f"not queued ({refused})" if refused else "queued as next-turn context",
+            "not queued" if refused else "queued as next-turn context",
             out.done,
             out.exit_code,
             len(out.text),

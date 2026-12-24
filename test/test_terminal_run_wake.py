@@ -359,6 +359,21 @@ def test_linked_stop_holds_only_runs_started_before_it(tmp_path, monkeypatch, ne
         assert chat.turns == [] and chat.notices() == ["terminal_output_waiting"]
 
 
+def test_a_note_the_user_holds_waits_for_their_own_next_turn(tmp_path, monkeypatch):
+    # A `/note` posted during a turn is owed to the next turn a person starts. One
+    # still held when the run's turn starts (a restart restored it) is not its context.
+    note = {"id": "n1", "content": "use the staging key", "context": {"content": "staging"}}
+
+    async def scenario(chat):
+        chat.slot._deferred_notes = [note]
+        chat.ended("built in 3s")
+
+    chat = _run(tmp_path, monkeypatch, scenario)
+    [(_, context, _)] = chat.turns
+    assert "built in 3s" in context and "staging" not in context
+    assert chat.slot._deferred_notes == [note]
+
+
 def test_a_limit_whose_reset_has_passed_holds_nothing(tmp_path, monkeypatch):
     async def scenario(chat):
         meta = {"kind": USAGE_LIMIT_KIND, "reset_at": "2020-01-01T00:00:00+00:00"}

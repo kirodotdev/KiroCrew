@@ -1108,7 +1108,6 @@ def test_a_suspended_command_starts_no_turn(instant, monkeypatch, woken, key, tu
     sess.run_output_accepted = True
     sess.write_lock, sess.ws = asyncio.Lock(), None
     monkeypatch.setattr(tt, "_write_all", lambda fd, data: None)
-    monkeypatch.setattr(tt, "run_editor_open", lambda _sess: False)
     asyncio.run(tt._write_terminal_input(sess, None, key))
     out = b"^Z\r\n[1]+  Stopped   make\r\n" + PROMPT
     sess.scrollback.extend(out)
