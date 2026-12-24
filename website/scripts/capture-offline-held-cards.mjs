@@ -17,6 +17,7 @@
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { chromiumExecutable } from './lib/chromium-executable.mjs'
 
@@ -45,7 +46,7 @@ const PAGES = {
 }
 
 const vite = await createServer({
-  configFile: new URL('../vite.config.ts', import.meta.url).pathname,
+  configFile: fileURLToPath(new URL('../vite.config.ts', import.meta.url)),
   server: { port: 0, host: '127.0.0.1' },
   logLevel: 'error',
 })

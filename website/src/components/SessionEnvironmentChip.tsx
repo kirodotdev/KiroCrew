@@ -10,6 +10,8 @@ import { ApiError, apiErrorCode } from '../api/apiError'
 import ErrorNotice from './ErrorNotice'
 import { SLOT_ENVIRONMENT_RETRY, START_POLL_MS, slotEnvironmentQueryKey, useEnvironmentStartLabel } from './sessionEnvironmentHooks'
 import { agentSwitchFailureMessage } from '../utils/agentSwitchFeedback'
+import { usePaneOnline } from '../lib/offlineReading'
+import { offlineProps } from '../utils/offline'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -138,7 +140,11 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
   }, [disabled, refetch])
   // The turn indicator's start (one query), including the pre-stage gap.
   const start = useEnvironmentStartLabel(slot, !!disabled)
+  const paneOnline = usePaneOnline()
   const choose = useMutation({
+    // Run (and fail) at once: the default 'online' mode holds a switch picked
+    // while the browser reads offline and applies it on reconnect, unpressed.
+    networkMode: 'always',
     mutationFn: (profile: string | null) => api.setChatSlotEnvironment(slot, profile),
     onSuccess: async (result) => {
       // A placement read started before this switch (opening the menu refetches)
@@ -276,6 +282,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
             disabled={disabled || choose.isPending}
             title={title}
             aria-label={title}
+            {...(paneOnline ? {} : offlineProps(false, t('utils.offline.use_session_menus')))}
             className={`inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] px-2.5 rounded-md bg-transparent hover:bg-[color-mix(in_srgb,var(--bg-elevated)_84%,var(--text))] transition-colors border-none cursor-pointer disabled:cursor-not-allowed disabled:hover:bg-transparent ${remote ? 'text-accent' : 'text-muted hover:text-text disabled:hover:text-muted'}`}
           >
             {content}
@@ -290,7 +297,8 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
           <DropdownMenuRadioGroup
             value={selected ?? LOCAL_VALUE}
             onValueChange={(value: string) => {
-              if (choose.isPending) return
+              // A menu left open as the pane went offline: refuse the pick.
+              if (choose.isPending || !paneOnline) return
               const next = value === LOCAL_VALUE ? null : value
               if (next !== data.profile) choose.mutate(next)
             }}

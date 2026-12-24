@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, onlineManager, useQuery } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 import React from 'react'
@@ -99,6 +99,22 @@ describe('SessionEnvironmentChip', () => {
     await u.click(await radio(/Coder MicroVM/))
     expect(put).toHaveBeenCalledWith('chat-1', 'dev')
     expect(await button('Runs on Coder MicroVM')).toBeInTheDocument()
+  })
+
+  it('sends a switch picked while the browser reads offline at once, so it is never applied on reconnect', async () => {
+    vi.spyOn(api, 'chatSlotEnvironment').mockImplementation(async () => envResponse(null))
+    const put = vi.spyOn(api, 'setChatSlotEnvironment').mockRejectedValue(new TypeError('Failed to fetch'))
+    const u = userEvent.setup()
+    const { qc } = chip()
+    await u.click(await button('Runs on This machine'))
+    onlineManager.setOnline(false)
+    try {
+      await u.click(await radio(/Coder MicroVM/))
+      await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+      expect(qc.getMutationCache().getAll().some(m => m.state.isPaused)).toBe(false)
+    } finally {
+      onlineManager.setOnline(true)
+    }
   })
 
   it('keeps a successful switch when an older placement read lands after it', async () => {
