@@ -932,7 +932,10 @@ An app caller (a non-empty `app` claim) that names an `agent` on `POST /api/task
 its own agents: `_foreign_agent_refusal` runs the proof `ctx.turns` holds a turn to
 (`agent_turn_sdk._not_own_denial`, off the event loop): the file the session resolver
 picks for the name, `agent.spec_pins` applied, must be the `<app>--<agent>.json` the app
-bridge wrote. Any other name, a name pinned to another file, a name two specs declare
+bridge wrote. On execute, a run that has begun keeps its agent (`execute_plan` sets it
+only on a `planned` run), so there the name must also be the agent the run keeps
+(`_kept_agent`, read again right before the runner call: a run that changed answers 400).
+Any other name, a name pinned to another file, a name two specs declare
 with no pin, a value that
 is not a string, or a proof that cannot run answers `403 not_own_agent` before fair
 admission, the inline spec write and the runner. Either answer files one `app_isolation`

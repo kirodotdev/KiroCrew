@@ -252,9 +252,17 @@ async def _gate_auto_approve(
     return granted
 
 
-def _foreign_agent_reason(agent: object, app: str, operation: str) -> str:
+def _kept_agent(runner: Any, task_id: str) -> str | None:
+    """The agent execute leaves on a run that has begun, by the runner's own test; else ``None``."""
+    run = runner._runs.get(task_id)
+    return None if run is None or run.status == "planned" else str(run.agent or "")
+
+
+def _foreign_agent_reason(agent: object, app: str, operation: str, kept: str | None = None) -> str:
     """Why *app* may not name *agent*, or ``""`` for one of its own. Blocking; fails closed.
 
+    *kept* is :func:`_kept_agent`'s answer on execute: a run that has begun keeps its
+    agent, so a name it would not run is refused too.
     The proof is the one ``ctx.turns`` holds a turn to (``_not_own_denial``): the
     resolver a step session starts from (``agent.spec_pins`` applied) must pick the
     file the app bridge wrote for this app and this name. The agents roster is not
@@ -266,6 +274,8 @@ def _foreign_agent_reason(agent: object, app: str, operation: str) -> str:
 
     if isinstance(agent, str):
         reason = _not_own_denial(app, agent) or ""
+        if not reason and kept not in (None, agent):
+            reason = f"app {app!r} named {agent!r} on a run that keeps agent {kept!r}"
     else:
         reason = f"app {app!r} named an agent that is not a string"
     if reason:
@@ -285,7 +295,7 @@ def _foreign_agent_reason(agent: object, app: str, operation: str) -> str:
 
 
 async def _foreign_agent_refusal(
-    request: web.Request, agent: object, endpoint: str
+    request: web.Request, agent: object, endpoint: str, kept: str | None = None
 ) -> web.Response | None:
     """403 for an app caller that names an agent that is not one of its own.
 
@@ -299,11 +309,12 @@ async def _foreign_agent_refusal(
     if not app or agent is None or agent == "":
         return None
     operation = f"taskrunner.{endpoint}"
-    if not await asyncio.to_thread(_foreign_agent_reason, agent, app, operation):
+    if not await asyncio.to_thread(_foreign_agent_reason, agent, app, operation, kept):
         return None
     return web.json_response(
         {
-            "error": "an app may name only its own agents, by the name the agent's spec declares",
+            "error": "an app may name only its own agents, by the name the agent's spec declares, "
+            "and on a run that has begun only the agent that run keeps",
             "code": "not_own_agent",
         },
         status=403,
@@ -1394,7 +1405,8 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
     agent = body.get("agent", "")
-    if (foreign := await _foreign_agent_refusal(request, agent, "execute")) is not None:
+    kept = _kept_agent(state.task_runner, task_id)
+    if (foreign := await _foreign_agent_refusal(request, agent, "execute", kept)) is not None:
         return foreign
     # bool("false") is True: the shared reader maps the usual spellings, and any
     # other value keeps the plain ``bool()`` truth test.
@@ -1432,6 +1444,9 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
         return refused
     try:
         with principal_scope(run_principal):
+            # Read again with no await before the runner reserves the start and tests the status.
+            if request.get("app") and agent and _kept_agent(state.task_runner, task_id) != kept:
+                raise ValueError("the run changed while this request waited; send it again")
             await state.task_runner.execute_plan(
                 task_id,
                 agent=agent,

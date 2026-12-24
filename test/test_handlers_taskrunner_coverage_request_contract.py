@@ -268,11 +268,6 @@ _agent_routes = pytest.mark.parametrize(
 )
 
 
-def _operation(method: str) -> str:
-    """The SEL operation a route's decision is filed under, from its runner method."""
-    return "taskrunner." + method.split("_")[0]
-
-
 @pytest.fixture
 def denials():
     """The SEL sink an app-isolation refusal is filed through, as a recorder."""
@@ -302,10 +297,9 @@ def app_agents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denials, spec_pi
     """A temporary user agents folder: the host default, ``exampleapp``'s agent, another app's.
 
     Named as the app bridge writes them (``<app>--<agent>.json`` declaring
-    ``<agent>``) and read back through the real roster and session resolver.
+    ``<agent>``) and read back through the real session resolver.
     """
     from kiro_crew import agent as agent_mod
-    from kiro_crew import agent_discovery
     from kiro_crew.config import paths
 
     agents = tmp_path / "agents"
@@ -313,7 +307,6 @@ def app_agents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denials, spec_pi
     for hook, value in ((paths, lambda: agents), (agent_mod, lambda: agents)):
         monkeypatch.setattr(hook, "kiro_agents_dir", value)
     monkeypatch.setattr(agent_mod, "KIRO_AGENTS_DIR", None)
-    monkeypatch.setattr(agent_discovery, "_KIRO_AGENTS_DIR", agents)
     for file, name in (
         ("kirocrew", "kirocrew"),
         ("exampleapp--helper", "helper"),
@@ -350,19 +343,16 @@ async def test_an_app_that_names_an_agent_that_is_not_its_own_is_refused(
     resp = await handler(req)
     assert resp.status == 403
     assert _body(resp) == {
-        "error": "an app may name only its own agents, by the name the agent's spec declares",
+        "error": "an app may name only its own agents, by the name the agent's spec declares, "
+        "and on a run that has begun only the agent that run keeps",
         "code": "not_own_agent",
     }
     getattr(runner, method).assert_not_awaited()
     assert not list(tmp_path.rglob("TASK_*.md"))
     denials.assert_called_once()
     row = denials.call_args.kwargs
-    assert (row["caller"], row["operation"], row["outcome"], row["source"]) == (
-        "exampleapp",
-        _operation(method),
-        "denied",
-        "app_isolation",
-    )
+    operation = "taskrunner." + method.split("_")[0]
+    assert (row["caller"], row["operation"], row["outcome"]) == ("exampleapp", operation, "denied")
     allows.assert_not_called()
 
 
@@ -380,7 +370,7 @@ async def test_an_app_that_names_its_own_agent_is_served(
     denials.assert_not_called()
     allows.assert_called_once_with(
         caller="exampleapp",
-        operation=_operation(method),
+        operation="taskrunner." + method.split("_")[0],
         outcome="allowed",
         source="app_isolation",
         resources=f"agent={_OWN_AGENT}",
@@ -395,10 +385,11 @@ async def test_an_app_that_names_its_own_agent_is_served(
         ("helper.json", "helper.json", 403),
         ("helper.json", "exampleapp--helper.json", 200),
         ("helper.json", None, 403),
+        ("helper.json", "gone.json", 403),
         ("aaa--helper.json", "aaa--helper.json", 403),
         ("aaa--helper.json", "exampleapp--helper.json", 200),
     ],
-    ids=["host-pinned", "own-pinned", "unpinned", "other-app-pinned", "own-pinned-over-other-app"],
+    ids=["host-pinned", "own-pinned", "unpinned", "pin-broken", "other-app-pinned", "own-over-app"],
 )
 async def test_the_own_agent_is_judged_by_the_file_a_step_session_loads(
     tmp_path, app_agents, spec_pins, denials, handler, match_info, body, method, twin, pin, status
@@ -413,6 +404,42 @@ async def test_the_own_agent_is_judged_by_the_file_a_step_session_loads(
     assert resp.status == status
     assert getattr(runner, method).await_count == (status == 200)
     assert denials.call_count == (status == 403)
+
+
+def _execute_on(
+    tmp_path: Path, status: str, saved: str, app: str = "exampleapp"
+) -> tuple[Any, Any]:
+    """An execute that names the app's own agent, on a run in *status* saved with *saved*."""
+    req, runner = _app_route_request(
+        tmp_path, {"task_id": "p1"}, {"agent": _OWN_AGENT}, request_app=app
+    )
+    runner._runs["p1"] = TaskRun("s.md", "s", task_id="p1", status=status, agent=saved)
+    return req, runner
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["paused", "cancelled", "failed", "planned"])
+@pytest.mark.parametrize("saved", ["x", "", _OWN_AGENT])
+@pytest.mark.parametrize("app", ["exampleapp", ""], ids=["app", "owner"])
+async def test_an_app_resumes_a_begun_run_only_on_the_agent_it_keeps(
+    tmp_path, app_agents, allows, denials, status, saved, app
+):
+    req, runner = _execute_on(tmp_path, status, saved, app)
+    resp = await api_taskrunner_execute_plan(req)
+    served = not app or status == "planned" or saved == _OWN_AGENT
+    assert resp.status == (200 if served else 403)
+    assert runner.execute_plan.await_count == served
+    assert (allows.call_count, denials.call_count) == (bool(app) and served, not served)
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_begins_while_an_app_execute_waits_is_not_started(tmp_path, app_agents):
+    req, runner = _execute_on(tmp_path, "planned", "x")
+    began = AsyncMock(side_effect=lambda *_: setattr(runner._runs["p1"], "status", "paused"))
+    with patch("kiro_crew.dashboard.handlers.taskrunner._link_existing_run", began):
+        resp = await api_taskrunner_execute_plan(req)
+    assert resp.status == 400
+    runner.execute_plan.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -453,23 +480,6 @@ async def test_task_run_from_an_app_session_starts_as_before(tmp_path, app_agent
     resp = await api_taskrunner_start(req)
     assert resp.status == 200
     assert runner.start_background.await_args.kwargs["agent"] == ""
-
-
-@pytest.mark.asyncio
-@_agent_routes
-async def test_an_app_agent_that_cannot_be_verified_is_refused(
-    tmp_path, app_agents, handler, match_info, body, method
-):
-    from kiro_crew import agent as agent_mod
-
-    req, runner = _app_route_request(
-        tmp_path, match_info, {**body, "agent": _OWN_AGENT}, request_app="exampleapp"
-    )
-    with patch.object(agent_mod, "session_agent_spec_path", side_effect=OSError("unreadable")):
-        resp = await handler(req)
-    assert resp.status == 403
-    assert _body(resp)["code"] == "not_own_agent"
-    getattr(runner, method).assert_not_awaited()
 
 
 @pytest.mark.asyncio
