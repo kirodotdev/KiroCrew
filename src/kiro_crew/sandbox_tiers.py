@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import stat
+import threading
 from pathlib import Path
 from types import ModuleType
 
@@ -1450,6 +1451,14 @@ def _sandbox_policy():
 # must not be a way to obtain a LOOSER sandbox than the operator configured.
 _SANDBOX_MODE_FALLBACK = "auto"
 
+# The last ``agent.sandbox`` configured_sandbox_mode() read from config files that
+# all parsed, under "mode". Empty until this process has read one. The lock is held
+# over the config read and this write together, so the kept tier is the one read
+# last, whichever caller's thread finishes first. Reentrant: a load that came back
+# into the reader on the same thread would otherwise wait on itself.
+_SANDBOX_MODE_KEPT: dict[str, str] = {}
+_SANDBOX_MODE_KEPT_LOCK = threading.RLock()
+
 
 def configured_sandbox_mode() -> str:
     """The operator's ``agent.sandbox`` tier, for one-shot kiro-cli spawns.
@@ -1478,7 +1487,11 @@ def configured_sandbox_mode() -> str:
 
     Read lazily, like the two opt-in predicates above, to avoid an import cycle
     with the config loader. Falls back to :data:`_SANDBOX_MODE_FALLBACK` so an
-    unreadable config cannot silently loosen isolation. Governance still clamps
+    unreadable config cannot silently loosen isolation. While a config file is
+    present but does not parse, the load answers the defaults for it
+    (``config.unparsed.read_as_defaults``); that answer is then raised to the tier
+    this process last read from files that all parsed
+    (:func:`_raised_to_kept_sandbox_mode`). Governance still clamps
     the result UP inside ``wrap_argv`` (:func:`_clamp_sandbox_mode`), so an
     enterprise ``sandbox.min_level`` floor overrides this value as it does any
     other caller-supplied mode.
@@ -1487,13 +1500,44 @@ def configured_sandbox_mode() -> str:
         from kiro_crew.config.loader import (
             KiroCrewConfig,  # circular import: sandbox is a low-level dep of config.loader
         )
+        from kiro_crew.config.unparsed import read_as_defaults
 
-        return str(getattr(KiroCrewConfig.load().agent, "sandbox", _SANDBOX_MODE_FALLBACK))
+        with _SANDBOX_MODE_KEPT_LOCK:
+            cfg = KiroCrewConfig.load()
+            mode = str(getattr(cfg.agent, "sandbox", _SANDBOX_MODE_FALLBACK))
+            if read_as_defaults(cfg):
+                return _raised_to_kept_sandbox_mode(mode)
+            _SANDBOX_MODE_KEPT["mode"] = mode
+            return mode
     except Exception:
         logger.warning(
             "Could not read agent.sandbox; using %r for this spawn", _SANDBOX_MODE_FALLBACK
         )
         return _SANDBOX_MODE_FALLBACK
+
+
+def _raised_to_kept_sandbox_mode(mode: str) -> str:
+    """*mode*, or the kept tier when that is stricter and *mode* is not the loosest tier.
+
+    For a *mode* read while a config file did not parse. Ranked on the governance
+    ``sandbox`` scale with ``auto`` read as ``standard``, as
+    :func:`_clamp_sandbox_mode_to_floor` ranks them. The loosest tier (``off``) is
+    answered as read: a file that still parses states it, and the kept tier can be
+    older than that file, so it must not turn "no sandbox" into "sandboxed" for a
+    caller that asks which of the two holds. A value off the scale, and a process
+    that has kept no tier, also answer *mode*.
+    """
+    kept = _SANDBOX_MODE_KEPT.get("mode")
+    if kept is None:
+        return mode
+    from kiro_crew.platform.governance import _ORDINAL_SCALES
+
+    scale = _ORDINAL_SCALES["sandbox"]
+    was = _SANDBOX_MODE_ALIASES.get(kept, kept)
+    now = _SANDBOX_MODE_ALIASES.get(mode, mode)
+    if was not in scale or now not in scale:
+        return mode
+    return kept if 0 < scale.index(now) < scale.index(was) else mode
 
 
 _READONLY_LAYER_CACHE: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}

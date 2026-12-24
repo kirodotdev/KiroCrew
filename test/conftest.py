@@ -665,6 +665,7 @@ from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound fo
 from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_aws_key_drop_log,
 )
+from conftest_resets_sandbox_tier import _forget_kept_sandbox_tier  # noqa: E402,F401
 from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_unpersisted_scratch_refusals,
     _fresh_released_sessions_warning,

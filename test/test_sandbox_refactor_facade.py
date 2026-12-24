@@ -186,6 +186,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _POD_HOST_CREW_SECRET_LEAVES _pod_host_crew_secret_targets
         _CC_EXPOSE_FILES _UNLINK_EXEMPT_DIRS _CC_FILES _SENSITIVE_ENV_PREFIXES _PYTHON_ENV_PREFIXES
         _AGENT_DENIED_ENV_KEYS _sandbox_policy _SANDBOX_MODE_FALLBACK configured_sandbox_mode
+        _SANDBOX_MODE_KEPT _SANDBOX_MODE_KEPT_LOCK _raised_to_kept_sandbox_mode
         _IN_SANDBOX_MARKER _IN_SANDBOX_LEVEL_VAR _TIER_ORDINALS _mode_to_level _SANDBOX_MODE_ALIASES
         _CGROUP_AGENTS_SLICE
         effective_sandbox_mode _governance_sandbox_floor _clamp_sandbox_mode _floor_mandates_sandbox
