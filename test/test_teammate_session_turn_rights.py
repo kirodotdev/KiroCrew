@@ -842,9 +842,10 @@ async def _press_plan(state, *, teammate: bool, monkeypatch) -> list[str]:
 async def test_a_teammates_all_chats_press_reaches_exactly_the_owners_chats(
     tmp_path, monkeypatch
 ) -> None:
-    """The maintainer's ruling: a teammate's press in a session changes every
-    chat the owner's press does, a session a Bot opened on another template included.
-    Bots' own chats, app, scheduled, channel and Slack chats stay out for both."""
+    """The maintainer's ruling: a teammate's press in a session changes exactly the
+    chats the owner's press does. A Bot's own chat, a session a Bot opened (it follows
+    its creator), app, scheduled, channel and Slack chats stay out for both. A chat a Bot
+    runs with no inherited-mode mark, which no creation path makes, is reached by both."""
     from types import SimpleNamespace as _NS
 
     from kiro_crew.dashboard.chat_utils_slots import slot_history_key
@@ -860,6 +861,8 @@ async def test_a_teammates_all_chats_press_reaches_exactly_the_owners_chats(
     state.get_or_create_slot("cron-chat")._origin = "cron"
     state.get_or_create_slot("slack-chat")._slack_linked = True
     state.get_or_create_slot("app-chat")._app = "some-app"
+    # What session_create gives a session a Bot opens: its creator's mode, inherited.
+    state.get_or_create_slot("bot-opened")._posture_inherited = True
     key = slot_history_key(child)
     bot_worker_cap.note_new_worker(key, _NS(selection_kind="", member_id="bot-a", template_id=""))
     try:

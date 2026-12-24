@@ -889,11 +889,12 @@ job wake. A teammate's Trust or YOLO pick in a session is owner-set
 (`slot_approval._teammate_outside_session`), the All chats route admits a teammate
 from a session (while their access is live) and reaches exactly the chats the owner's
 press does (`mode_scope.all_chats_plan`, one plan whoever pressed: the maintainer's
-ruling that a teammate's press is the owner's,
-`2026-12-23-a-teammates-all-chats-press-reaches-every-chat-the-owners-press-does.md`):
-every open chat the owner drives, a session a Bot opened on another template included,
-never a Bot's own Profile-set chat or an app, scheduled, channel or Slack chat
-(`test_all_chats_press_reach_kinds`, `test_a_teammates_all_chats_press_reaches_exactly_the_owners_chats`). `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
+ruling that a teammate's press is the owner's): every open chat the owner drives, never
+a Bot's own chat (its Profile sets it), a session a Bot opened (it follows its creator,
+`_posture_inherited`), or an app, scheduled, channel or Slack chat
+(`test_all_chats_press_reach_kinds`, `test_a_teammates_all_chats_press_reaches_exactly_the_owners_chats`).
+A chat a Bot runs that carries no inherited-mode mark would be reached by both presses;
+no creation path makes one. `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
 gate (`useCanSetApprovalModes`) to pass a teammate in a session: the chat menu offers
 them the chat's own YOLO row and the "Change default mode" link, which opens Settings'
 Default Approval Mode row with that session named (`?session=`). That row works as the
