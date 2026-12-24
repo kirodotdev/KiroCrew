@@ -2659,6 +2659,7 @@
         "pods_heading": "Diese App greift außerdem auf deine Pods zu",
         "pods_desc": "Die App liest die API eines Pods und schreibt in deinem Namen in seine Chats, sodass ein Agent sie ohne Klick von dir steuert: YOLO einschalten, Chats öffnen, Nachrichten senden. Die API-Aufrufe der App sehen nie die Anmeldedaten des Pods; öffnest du einen Pod, bekommst du einen Anmeldelink. Jeder Aufruf wird protokolliert. Nur für einen Pod auf diesem Computer, der den von ihr genannten Checkout ausführt.",
         "pods_lifecycle_desc": "Auf einem Linux-Host ohne systemd kann sie außerdem Pods auflisten, Status und Logs jedes Pods lesen, einen Pod für einen von ihr genannten Checkout starten und einen Pod, der den von ihr genannten Checkout ausführt, neu starten und löschen.",
+        "pods_lifecycle_files": "Der Pod führt den Code in diesem Checkout außerhalb der Sandbox aus, daher kann dieser Code deine Dateien lesen und ändern.",
         "pull_requests_heading": "Diese App liest außerdem deine Pull Requests",
         "pull_requests_desc": "Sie kann jeden Pull Request lesen, den deine Anmeldung bei GitHub, GitLab oder einer anderen Code-Plattform sehen kann, mit seinen Prüfungen und Review-Kommentaren. Sie kann keinen Pull Request ändern, sieht deine Anmeldung nie, und jeder Lesezugriff wird protokolliert.",
         "hosts_heading": "Diese App startet auch Rechner in deinem AWS-Konto",
