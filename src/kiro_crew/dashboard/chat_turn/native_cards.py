@@ -234,9 +234,7 @@ def _native_card_feed(card_output, card_id: str) -> str:
     return feed
 
 
-def _native_subagent_sync(
-    state, slot, subagents, tracker, card_output=None, card_output_len=None
-) -> None:
+def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> None:
     """Reconcile per-subagent Activity cards from a kiro-cli
     ``_kiro.dev/subagent/list_update`` notification.
 
@@ -278,9 +276,8 @@ def _native_subagent_sync(
                 # Claude gave an Agent that had ended new work: its card opens again,
                 # without the text of the work before.
                 del tracker[sid]
-                for shown in (card_output, card_output_len):
-                    if shown is not None:
-                        shown.pop(card_id, None)
+                if card_output is not None:
+                    card_output.pop(card_id, None)
             elif sid not in tracker and stype not in _running:
                 # It ended in an earlier turn, which closed its card. What it left
                 # running can still report, and that draws no second card.
@@ -756,9 +753,10 @@ async def _on_subagent_list(turn: _ChatTurn, event) -> None:
     remember_dispatch_tasks(turn._engine_dispatch_tasks, _rows)
     if turn_runs_engine_children(turn):
         _rows = engine_rows(_rows, _native_tracker, engine_turn_key(turn))
-    _native_subagent_sync(
-        state, slot, _rows, _native_tracker, _native_card_output, turn._native_card_output_len
-    )
+    _native_subagent_sync(state, slot, _rows, _native_tracker, _native_card_output)
+    # A card opened again starts with no text, so its count goes too.
+    for card in turn._native_card_output_len.keys() - _native_card_output.keys():
+        del turn._native_card_output_len[card]
 
 
 async def _on_subagent_activity(turn: _ChatTurn, event) -> None:
@@ -878,7 +876,9 @@ def _native_flush_cut_short(turn: _ChatTurn) -> None:
     next turn, where its redactor still needs it. So does a turn that never opened
     a card. A turn whose session goes with it keeps none, whatever ended it. Claude's
     ``AcpClient`` and the runtime's ``AcpSessionProvider`` (for an announced codex child)
-    hold child text; another client either lacks the method or holds nothing. It never suspends, as the release phase that calls it must not.
+    hold child text; another client either lacks the method or holds nothing. A card the
+    landing closed gets no text after its end. It never suspends, as the release phase
+    that calls it must not.
     """
     if not _session_lost(turn) and getattr(turn, "_stop_reason", "") not in (
         "",
@@ -899,5 +899,6 @@ def _native_flush_cut_short(turn: _ChatTurn) -> None:
         logger.debug("native child text flush failed", exc_info=True)
         return
     for event in held:
-        if event.sub_session_id in turn._native_tracker and event.text:
+        info = turn._native_tracker.get(event.sub_session_id)
+        if info is not None and not info.get("done") and event.text:
             _native_card_text(turn, event.sub_session_id, event.text)

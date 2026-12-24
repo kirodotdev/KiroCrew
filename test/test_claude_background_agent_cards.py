@@ -23,6 +23,7 @@ from test_claude_background_agent_stop import (
     STOPPED,
     _agent,
     _agents_turn,
+    _collect,
     _shared_agents_turn,
     _short_quiet,
     _works_again,
@@ -35,6 +36,7 @@ from test_claude_shared_surfaces import _run
 from kiro_crew.acp import raw_sdk_tasks
 from kiro_crew.acp import workflow_steer as ws
 from kiro_crew.acp.client_native_children import roster_row
+from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_SUBAGENT_ACTIVITY,
@@ -531,8 +533,7 @@ async def test_an_agent_that_goes_with_its_turns_session_shows_its_last_words(
 
 @pytest.mark.asyncio
 async def test_a_process_that_ends_in_a_later_turn_shows_the_last_words() -> None:
-    """An earlier turn's watch closes the cards then, in the running turn's own tracker, and
-    text held for a card that turn drew itself is kept for its close."""
+    """An earlier turn's watch closes the cards then, in the running turn's own tracker."""
     client, _reader, dashboard, events = await _last_words_held()
     turn = _whole_turn(dashboard, client)
     await _draw_whole(turn, events)
@@ -542,7 +543,6 @@ async def test_a_process_that_ends_in_a_later_turn_shows_the_last_words() -> Non
     )
     later = _whole_turn(dashboard, client, _stop_reason="", _saw_terminal_event=False)
     later.needs_session_reset = True
-    later._native_tracker[A]["background"] = False
     client._reset_state()
     _release(later)
     assert _open(dashboard) == set()
@@ -550,7 +550,49 @@ async def test_a_process_that_ends_in_a_later_turn_shows_the_last_words() -> Non
     await _stop_restarted_reader(client)
 
 
-@pytest.mark.parametrize("ended", ["its process, between turns", "its session"])
+@pytest.mark.asyncio
+async def test_text_that_comes_between_turns_is_read_before_the_end_after_it() -> None:
+    """Such text starts a turn, so the end behind it closes no card ahead of that turn."""
+    client, reader, _sent = _steering_client()
+    stream = await _agents_turn(client, reader)
+    _feed(reader, _says(A, LAST_PIECES[0]))
+    await async_wait_until(lambda: A in client._native_child_redactors)
+    assert await client.steer("change course") is False
+    events = await await_until(stream, what="the agent-started turn")
+    dashboard = _Dashboard(client)
+    turn = _whole_turn(dashboard, client)
+    await _draw_whole(turn, events)
+    _release(turn)
+    _feed(reader, _says(A, LAST_PIECES[1]), _agent(A, FINISHED))
+    await async_wait_until(client.has_pending_agent_turn)
+    assert dashboard.frames("subagent_done") == []
+
+    stream = asyncio.ensure_future(_collect(client.stream_unsolicited(), []))
+    await async_wait_until(lambda: ws.running_children(client) == {B})
+    assert await client.steer("change course") is False
+    events = await await_until(stream, what="the next agent-started turn")
+    await _draw_whole(_whole_turn(dashboard, client), events)
+    _shows_the_last_words_and_no_secret(dashboard)
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_a_card_that_closed_at_the_landing_gets_no_text_at_the_release() -> None:
+    """An Agent with no cancel grant still works, so its text stays held for its next card."""
+    client, _reader, dashboard, events = await _last_words_held()
+    client._native_child_cancellable.discard(A)
+    turn = _whole_turn(dashboard, client, needs_session_reset=True)
+    await _draw_whole(turn, events)
+    turn._native_tracker[A]["done"] = True
+    dashboard.state.broadcast_ws.reset_mock()
+    _release(turn)
+    assert dashboard.frames("subagent_chunk") == []
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.parametrize(
+    "ended", ["its process, between turns", "its session", "its session, replaced by a new one"]
+)
 def test_a_shared_sessions_agent_shows_its_last_words(
     ended: str, tmp_path, harness  # noqa: F811
 ) -> None:
@@ -560,18 +602,49 @@ def test_a_shared_sessions_agent_shows_its_last_words(
         events = await await_until(stream, what="the agent-started turn")
         for piece in LAST_PIECES:
             events += chat._child_text_activity(A, piece)
-        dashboard = _Dashboard(chat)
-        turn = _whole_turn(dashboard, chat)
+        # What the dashboard holds: a provider, which can move on to another session.
+        provider = AcpSessionProvider(chat, rt, session_key="a")
+        dashboard = _Dashboard(provider)
+        turn = _whole_turn(dashboard, provider)
         await _draw_whole(turn, events)
         chat.watch_agent_turns(lambda: None)
         _release(turn)
         assert _open(dashboard) == CARDS
-        if ended == "its session":
+        if ended.startswith("its session"):
+            if ended != "its session":
+                provider._handle = other
             rt._send_and_await = AsyncMock(return_value={})
             await chat.destroy()
         else:
             rt._mark_dead("process exited")
         assert _open(dashboard) == set()
+        _shows_the_last_words_and_no_secret(dashboard)
+
+    _run(tmp_path, scenario)
+
+
+def test_a_shared_sessions_text_between_turns_is_read_before_the_end_after_it(
+    tmp_path, harness  # noqa: F811
+) -> None:
+    async def scenario(rt, chat, other, stdout) -> None:
+        stream = await _shared_agents_turn(chat, stdout)
+        ws.note_unrun(chat)
+        events = await await_until(stream, what="the agent-started turn")
+        events += chat._child_text_activity(A, LAST_PIECES[0])
+        dashboard = _Dashboard(chat)
+        turn = _whole_turn(dashboard, chat)
+        await _draw_whole(turn, events)
+        chat.watch_agent_turns(lambda: None)
+        _release(turn)
+        _feed(stdout, _says(A, LAST_PIECES[1]), _agent(A, FINISHED, "s-a"))
+        await async_wait_until(chat.agent_turn_pending)
+        assert dashboard.frames("subagent_done") == []
+
+        stream = asyncio.ensure_future(_collect(chat.stream_unsolicited(), []))
+        await async_wait_until(lambda: ws.running_children(chat) == {B})
+        ws.note_unrun(chat)
+        events = await await_until(stream, what="the next agent-started turn")
+        await _draw_whole(_whole_turn(dashboard, chat), events)
         _shows_the_last_words_and_no_secret(dashboard)
 
     _run(tmp_path, scenario)
