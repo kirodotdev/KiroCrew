@@ -9,6 +9,7 @@ lazy launcher for a person's stdio servers.
 from __future__ import annotations
 
 import os
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -378,7 +379,7 @@ def test_the_daemon_is_handed_no_listener_with_the_fabric_off(fabric, monkeypatc
     try:
         argv, fds = http_listener.spawn_args(sock)
         assert (argv[:1] == [http_listener.FD_FLAG]) is fabric
-        assert bool(fds) is fabric
+        assert bool(fds) is (fabric and sys.platform != "win32")  # there it goes to stdin
         assert (sock in http_listener._HELD) is fabric
     finally:
         held = http_listener._HELD.pop(sock, None)
@@ -1200,6 +1201,7 @@ def test_every_off_read_ignores_a_record_carrying_all_three(monkeypatch) -> None
 
 _RECAPTURE_PROBE = """
 import json
+import sys
 from types import SimpleNamespace
 from kiro_crew.cron_service.identity import cron_capture_execution, recapture_cron_template
 from kiro_crew import execution_context
