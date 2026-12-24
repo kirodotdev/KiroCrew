@@ -98,6 +98,7 @@ from kiro_crew.config.resolution import (
     _deep_merge,
     _fail_closed_project_skills_config,
     _mark_file_degraded,
+    log_unread_config,
 )
 from kiro_crew.config.section_builders import (
     _build_computer_use_config,
@@ -551,7 +552,7 @@ def read_config_document() -> ConfigDocument:
         config_source_unreadable = True
         base_unreadable = True
         digestible = False
-        logger.warning("Failed to load config from %s: %s", path, e)
+        log_unread_config(logger, f"Failed to load config from {path}", e)
         _mark_file_degraded(path)
     if base_doc is None and not base_unreadable and os.path.lexists(path):
         # Present as a name that reads as absent (a link whose target is gone): every
@@ -638,7 +639,7 @@ def read_config_document() -> ConfigDocument:
         config_source_unreadable = True
         overlay_unreadable = True
         digestible = False
-        logger.warning("Failed to load config.local.json: %s", e)
+        log_unread_config(logger, "Failed to load config.local.json", e)
         _mark_file_degraded(local_path)
     if local_doc is None and not overlay_unreadable and os.path.lexists(local_path):
         # As for the base file.

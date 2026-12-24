@@ -7,8 +7,8 @@ Contract under test:
   trailing comma the line it must leave, and on a line that goes on, the column;
 - no text of the file reaches the report, so no credential on the broken line does;
 - a broken overlay says ``config.json`` still applies;
-- a file that parses, is absent, is not a regular file, or cannot be decoded
-  reports nothing;
+- a file that parses, is absent or is not a regular file reports nothing
+  (``test_config_not_utf8_report.py`` covers one that cannot be decoded);
 - the report leaves the broken file byte-identical;
 - ``config_syntax_note.publish`` prints each error to stderr, keeps one critical
   ``system.agent`` bell note naming the file and the line, publishes nothing new
@@ -296,7 +296,6 @@ def test_a_fifo_in_place_of_the_file_is_refused_not_read(files: tuple[Path, Path
         pytest.param(None, id="absent"),
         pytest.param(b'{"dashboard": {"theme": "dark"}}', id="valid"),
         pytest.param(b"\xef\xbb\xbf{}", id="valid-with-bom"),
-        pytest.param(b"\xff\xfe{", id="not-utf8"),
     ],
 )
 def test_reports_nothing(files: tuple[Path, Path], content: bytes | None) -> None:

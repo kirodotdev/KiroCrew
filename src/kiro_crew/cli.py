@@ -1597,6 +1597,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.cli_logging import (  # noqa: F401
         _CONSOLE_DRAIN_TIMEOUT,
+        _CONSOLE_FORMAT,
         _CONSOLE_OFF_LOOP_COMMANDS,
         _CONSOLE_QUEUE_LISTENER,
         _CONSOLE_QUEUE_MAX,
@@ -1619,6 +1620,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FileLogQueueListener,
         _flush_file_log_queue,
         _forget_at_shutdown,
+        _GatewayConsoleFormatter,
         _held_back_by,
         _kept_on_console,
         _move_console_echo_off_loop,
@@ -1637,6 +1639,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.config.migration import GATEWAY_LOG_ONLY  # noqa: F401
     from kiro_crew.config.paths import peek_data_home  # noqa: F401
+    from kiro_crew.config.resolution import NOT_UTF8_AT, NOT_UTF8_NOTICE  # noqa: F401
     from kiro_crew.history import ConversationLog, HistoryConsolidator  # noqa: F401
     from kiro_crew.history_consolidation import _lease_holder_is_live  # noqa: F401
     from kiro_crew.knowledge import store as knowledge_store  # noqa: F401
