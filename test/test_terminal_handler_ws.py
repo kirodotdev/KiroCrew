@@ -531,7 +531,7 @@ class TestApiTerminalWs:
         assert "--init-file" not in args
         assert "pass_fds" not in spawn.call_args.kwargs
         child_env = spawn.call_args.kwargs["env"]
-        assert child_env["PROMPT_COMMAND"].startswith(terminal._PROMPT_LINE)
+        assert child_env["PROMPT_COMMAND"].startswith(terminal._PROMPT_HEAD)
         assert "KiroCrewReady" in child_env[terminal._PROMPT_CODE_VAR]
 
     @pytest.mark.asyncio

@@ -60,7 +60,8 @@ def instant(monkeypatch):
 
 async def _tab(sent: str = "") -> _TerminalSession:
     sess = _TerminalSession("t", 7, proc=SimpleNamespace(pid=UNALLOCATABLE_PID, returncode=None))
-    sess.shell, sess.end_mark_id, sess.shell_ready = "/bin/bash", ID, True
+    sess.shell, sess.end_mark_token, sess.end_mark_id = "/bin/bash", "t0k", ID
+    sess.shell_ready = True
     await terminal._record_and_forward_terminal_output(sess, b"me@host:~$ ")
     if sent:
         await _send(sess, sent)
@@ -154,10 +155,29 @@ TABLE = [
     (
         "cmd & in a block",
         "s &\nls",
-        "s &\n{off}{0bg}{on}$ ls\n{off}a\n{0}{on}" + P,
+        "s &\n{off}{0bg}{on}$ ls\n{off}a\n{0bg}{on}" + P,
         (True, 0, True, "a"),
     ),
     ("(cmd &)", "(sleep 9 &)", "(sleep 9 &)\n{off}{0}{on}" + P, (True, 0, True, "")),
+    (
+        "cmd &, then wait",
+        "s &\nwait",
+        "s &\n{off}{0bg}{on}$ wait\n{off}{1}{on}" + P,
+        (True, 1, False, ""),
+    ),
+    (
+        "(&) in quotes",
+        "sed 's/x/(&)/' \"(a &)\" # (b &)",
+        "x\n{off}{1}{on}" + P,
+        (True, 1, False, ""),
+    ),
+    # Bash takes a line at CR and at LF: the first command's mark is not the block's.
+    (
+        "CRLF block, mid way",
+        "a\r\nb $(c)",
+        "a\n{off}1\n{0}{on}$ \n{off}{0}{on}$ b\n{off}",
+        (False, None, False, None),
+    ),
     ("cmd & wait", "sleep 1 & wait", "x\n{off}[1] 7\n{0}{on}" + P, (True, 0, False, "[1] 7")),
     # No mark of ours, the hook was lost: today's rule, by the prompt.
     ("lost hook, plain", "ls", "ls\n{off}a\n{on}" + P, (True, None, False, "a")),
@@ -204,7 +224,7 @@ async def test_a_mark_split_over_two_reads_is_still_taken_out(cut):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "printed",
-    [_mark(0, id_="decaf0"), b"\x1b]133;D;0\x07", b"\x1b[31mred\x1b", b"\x1b]133;D;" + b"9" * 90],
+    [_mark(0, id_="decaf0"), b"\x1b]133;D;0\x07", b"\x1b[31mred\x1b", b"\x1b]133;D;" + b"9" * 120],
 )
 async def test_what_is_not_our_mark_stays_and_ends_nothing(instant, monkeypatch, printed):
     """A recording, another tool's mark, any other escape: the bytes reach the client."""
@@ -245,7 +265,7 @@ async def test_an_answer_typed_into_the_run_keeps_what_followed_private(instant,
     await _send(sess, "me\n")
     await terminal._record_and_forward_terminal_output(sess, _shown("me\nhi me\n{0}" + P))
     out = await _run(sess, "./setup $(x)", monkeypatch)
-    assert (out.done, out.interrupted, out.exit_code) == (True, True, None)
+    assert (out.done, out.interrupted, out.exit_code) == (True, True, 0)
     assert "hi me" not in out.text and "Name?" in out.text
 
 
@@ -262,6 +282,36 @@ async def test_ctrl_z_ends_nothing_unless_the_program_ignored_it(
     # A later command's mark is not the suspended one's end either.
     await terminal._record_and_forward_terminal_output(sess, _shown("ls\n{0}" + P))
     assert (await _run(sess, "vi $(x)", monkeypatch)).done is done
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marks,done", [("{0}", False), ("{0}{on}", True)])
+async def test_later_commands_never_finish_an_older_run(instant, monkeypatch, marks, done):
+    """A loop over lines whose end an old Bash cannot show: the user goes on in the tab."""
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.terminal_transport.run_editor_open", bool)
+    sess = await _tab(LOOP3 + "\n")
+    await terminal._record_and_forward_terminal_output(sess, _shown("x\n{off}1\n" + marks + P))
+    for _ in range(4):
+        await _send(sess, "ls\n")
+        await terminal._record_and_forward_terminal_output(sess, _shown("ls\n{off}b\n{5}" + P))
+    out = await _run(sess, LOOP3, monkeypatch)
+    assert out.done is done
+    if done:
+        assert (out.exit_code, out.text) == (0, "1")
+
+
+@pytest.mark.asyncio
+async def test_the_shell_says_its_id_once_and_only_before_it_is_ready():
+    sess = _TerminalSession("t", 7)
+    sess.end_mark_token, sess.ready_marker = "t0k", b"<ready>"
+    said = b"\x1b]697;KiroCrewEnd;t0k;%s\x07"
+    whole = b"hi" + said % (b"a" * 32) + b"<ready>P$ "
+    for at in range(0, len(whole), 5):
+        await terminal._record_and_forward_terminal_output(sess, whole[at : at + 5])
+    assert sess.shell_ready and sess.end_mark_id == "a" * 32
+    assert bytes(sess.scrollback) == b"hi<ready>P$ "
+    await terminal._record_and_forward_terminal_output(sess, said % (b"b" * 32))
+    assert sess.end_mark_id == "a" * 32
 
 
 def test_a_background_job_never_reads_as_finished():
@@ -366,6 +416,7 @@ async def test_real_bash_marks_the_end_with_its_status(real_tab, command, code, 
             assert out.text.splitlines()[-1].endswith(text.splitlines()[-1]) or code == 7
         # The id is in no byte a client or a chat gets.
         assert tab.sess.end_mark_id and tab.sess.end_mark_id.encode() not in tab.seen
+        assert len(tab.sess.end_mark_id) == 32 and b"KiroCrewEnd" not in tab.seen
 
 
 @real_bash
@@ -373,7 +424,7 @@ async def test_real_bash_marks_the_end_with_its_status(real_tab, command, code, 
 async def test_real_bash_read_ends_once_it_is_answered(real_tab):
     async with real_tab() as tab:
         out = await tab.run("read -r x; echo got", then="yes\n")
-        assert out.done and out.interrupted and "got" not in out.text
+        assert out.done and out.interrupted and out.exit_code == 0 and "got" not in out.text
 
 
 @real_bash
@@ -385,7 +436,7 @@ async def test_real_bash_read_ends_once_it_is_answered(real_tab):
         "set -u",
         "set -a",
         "IFS=0",
-        'PROMPT_COMMAND="$PROMPT_COMMAND; echo SAW=$?"',
+        'PROMPT_COMMAND="$PROMPT_COMMAND; echo SAW=\\$?"',
         'PROMPT_COMMAND="$PROMPT_COMMAND; :"',
         "PROMPT_COMMAND+=(:)",
         "set -x",
@@ -402,16 +453,20 @@ async def test_the_mark_changes_nothing_the_user_has(real_tab, profile):
         'echo "PIPE=${PIPESTATUS[@]}"\n'
         "echo word >/dev/null\n"
         'echo "LAST=$_"\n'
-        'echo "ENV=$(env | grep -c "aid=")"\n'
+        'echo "ENV=$(env | grep -cE "^(BASH_FUNC_)?_(kirocrew|KIROCREW)")"\n'
+        'echo "PROC=$(tr "\\0" "\\n" 2>/dev/null </proc/$$/environ | grep -c "$_kirocrew_id")"\n'
         "bash --norc -ic 'echo \"IN=[${_KIROCREW_PROMPT-}]\"' 2>/dev/null\n"
-        'echo "HIST=$(history | grep -c "[_]kirocrew")"\n'
+        'echo "HIST=$(history | grep -c "[_]kirocrew_end \\"")"\n'
         "(exit 6)"
     )
     async with real_tab(profile) as tab:
         out = await tab.run(probe)
         assert (out.done, out.exit_code) == (True, 6)
-        for want in ("S=5", "PIPE=1 0", "LAST=word", "ENV=0", "IN=[]", "HIST=0"):
+        # Bash 3.2 lets any DEBUG trap change PIPESTATUS, with or without our line.
+        pipe = "S=5" if "DEBUG" in profile else "PIPE=1 0"
+        for want in ("S=5", pipe, "LAST=word", "ENV=0", "PROC=0", "IN=[]", "HIST=0"):
             assert want in out.text.splitlines(), (want, out.text)
+        assert ("SAW=" not in profile) or "SAW=5" in out.text
         assert "_kirocrew_end" not in out.text
 
 
@@ -432,6 +487,35 @@ async def test_a_tool_that_wraps_the_prompt_line_never_makes_a_failure_a_success
     async with real_tab(wrap) as tab:
         out = await tab.run("(exit 5)")
         assert (out.done, out.exit_code) == (True, code)
+
+
+@real_bash
+@pytest.mark.asyncio
+async def test_the_marks_never_reach_a_file_the_shell_writes_to(real_tab, tmp_path):
+    async with real_tab() as tab:
+        out = await tab.run(f"exec 3>&1 >{tmp_path}/out\nprintf hello\nexec >&3\n(exit 4)")
+        assert (out.done, out.exit_code) == (True, 4)
+        assert (tmp_path / "out").read_bytes() == b"hello"
+
+
+@real_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tail", ["", '; echo "SAW=$?"'])
+async def test_an_err_trap_fires_only_for_the_users_own_failures(real_tab, tail):
+    profile = f"PROMPT_COMMAND=\"$PROMPT_COMMAND\"'{tail}'\ntrap 'echo TRAPPED' ERR"
+    async with real_tab(profile) as tab:
+        out = await tab.run("! true\nfalse")
+        assert out.exit_code == 1 and out.text.count("TRAPPED") == 1, out.text
+
+
+@real_bash
+@pytest.mark.asyncio
+async def test_a_nested_bash_hands_the_status_to_an_inherited_hook(real_tab, monkeypatch):
+    monkeypatch.setenv("PROMPT_COMMAND", 'echo "SAW=$?"')
+    async with real_tab() as tab:
+        out = await tab.run("printf '(exit 5)\\nexit 6\\n' | bash --norc -i 2>&1")
+        assert "SAW=5" in out.text and out.exit_code == 6
+        assert "aid=" not in out.text
 
 
 @real_bash

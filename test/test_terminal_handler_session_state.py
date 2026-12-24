@@ -181,18 +181,18 @@ class TestBashShellReadiness:
         assert terminal._is_bash_shell("C:\\tools\\bash.exe") is True
         assert terminal._is_bash_shell("/bin/zsh") is False
 
-    def test_the_prompt_line_is_short_and_holds_no_id(self, monkeypatch):
+    def test_the_prompt_line_is_short_and_holds_no_token(self, monkeypatch):
         monkeypatch.delenv("PROMPT_COMMAND", raising=False)
-        env = terminal._bash_ready_env("abc123", "id456")
+        env = terminal._bash_ready_env("abc123")
 
         # It rides PROMPT_COMMAND because Bash reads an --init-file only for a
         # NON-login shell, whose login-guarded profile stanzas never run.
         assert env["PROMPT_COMMAND"] == terminal._PROMPT_LINE
-        assert "abc123" not in terminal._PROMPT_LINE and "id456" not in terminal._PROMPT_LINE
+        assert "abc123" not in terminal._PROMPT_LINE
         setup = env[terminal._PROMPT_CODE_VAR]
-        assert "]697;KiroCrewReady;abc123" in setup and "aid=id456" in setup
+        assert "]697;KiroCrewReady;abc123" in setup
         # The line is compared inside single quotes there.
-        assert "'" not in terminal._PROMPT_LINE
+        assert "'" not in terminal._PROMPT_LINE + terminal._PROMPT_LINE_BEFORE
         # No Bash 5.1-only syntax: /bin/bash on macOS is 3.2 and must parse this.
         assert "@a}" not in setup and "@A}" not in setup
 
@@ -202,12 +202,12 @@ class TestBashShellReadiness:
         loss: `history -a` is what makes concurrent shells APPEND to HISTFILE. Its
         trailing whitespace can be escaped, so it is not stripped either."""
         monkeypatch.setenv("PROMPT_COMMAND", inherited)
-        env = terminal._bash_ready_env("abc123", "id456")
-        assert env["PROMPT_COMMAND"] == f"{terminal._PROMPT_LINE}\n{inherited}"
+        env = terminal._bash_ready_env("abc123")
+        assert env["PROMPT_COMMAND"] == f"{terminal._PROMPT_LINE_BEFORE}\n{inherited}"
 
     def test_a_blank_inherited_prompt_command_is_ignored(self, monkeypatch):
         monkeypatch.setenv("PROMPT_COMMAND", "   ")
-        assert terminal._bash_ready_env("a", "b")["PROMPT_COMMAND"] == terminal._PROMPT_LINE
+        assert terminal._bash_ready_env("a")["PROMPT_COMMAND"] == terminal._PROMPT_LINE
 
     def test_marker_match_is_split_safe_and_one_shot(self):
         sess = _make_session()

@@ -23,7 +23,11 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.dashboard.handlers.terminal_bash_prompt import _note_end_mark, _take_end_marks
+from kiro_crew.dashboard.handlers.terminal_bash_prompt import (
+    _note_end_mark,
+    _settle_run_end,
+    _take_end_marks,
+)
 from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF, PASTE_ON, run_editor_open
 
 if platform_compat.IS_POSIX:
@@ -503,11 +507,11 @@ async def _record_and_forward_terminal_output(
     send_task: asyncio.Task[None] | None = None
     cancel_event: asyncio.Event | None = None
     async with sess.output_lock:
+        data, marks = _take_end_marks(sess, data)
         became_ready = _consume_ready_marker(sess, data)
         if sess.winpty is not None and not sess.shell_ready:
             sess.shell_ready = True
             became_ready = True
-        data, marks = _take_end_marks(sess, data)
         if sess.run_output_from is not None:
             at = 0
             for upto, status, background in marks:
@@ -586,7 +590,8 @@ async def _write_terminal_input(
             if b"\r" in data or b"\n" in data:
                 # The first submitted line: in a Run in terminal tab, the command.
                 sess.run_output_from = sess.output_bytes
-                sess.run_lines = len(re.findall(rb"\r\n|\r|\n", data))
+                # Bash takes a line at each of them, so CRLF is two, the second blank.
+                sess.run_lines = data.count(b"\r") + data.count(b"\n")
                 if sess.run is not None:
                     sess.run.send()
         elif sess.run_output_next is None and not _is_terminal_reply(data):
@@ -598,6 +603,8 @@ async def _write_terminal_input(
             printed = sess.output_bytes - sess.run_output_from
             sess.run_output_typed_at = bytes(sess.scrollback[-printed:]) if printed else b""
             sess.run_editor_reading_at_next = run_editor_open(sess)
+        if sess.run_marks and not _is_terminal_reply(data) and run_editor_open(sess):
+            _settle_run_end(sess)
         if sess.run_output_next is not None and b"\x1a" in data:
             sess.run_suspended = True
         if sess.winpty is not None:

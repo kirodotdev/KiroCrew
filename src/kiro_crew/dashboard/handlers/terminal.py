@@ -23,7 +23,6 @@ import importlib as _importlib
 import json
 import logging
 import os
-import secrets
 import stat
 import struct
 import subprocess
@@ -39,7 +38,7 @@ from kiro_crew import _facade_mirror, platform_compat
 from kiro_crew.dashboard import terminal_commands, terminal_run_wake, ws_heartbeat
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.files import _PathProbeBusy, _run_path_probe
-from kiro_crew.dashboard.handlers.terminal_bash_prompt import _bash_ready_env
+from kiro_crew.dashboard.handlers.terminal_bash_prompt import _bash_ready_env, _give_back_held
 from kiro_crew.dashboard.handlers.terminal_complete import (
     _COMPLETE_MAX_ENTRIES,
     _COMPLETE_TOKEN_MAX,
@@ -748,7 +747,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             if chat is not None:
                 sess.run = terminal_run_wake.open_run(request.app["state"], chat)
             ready_marker: bytes | None = None
-            end_id = ""
+            token = ""
             close_cancelled: asyncio.CancelledError | None = None
             spawn_error: BaseException | None = None
             try:
@@ -800,9 +799,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                         ready_marker = (
                             f"\x1b]697;KiroCrewReady;{token}\x07".encode("ascii")
                         )
-                        # Not the token: the readiness marker stays in the output.
-                        end_id = secrets.token_hex(16)
-                        env.update(_bash_ready_env(token, end_id))
+                        env.update(_bash_ready_env(token))
 
                     # RLIMIT_PROFILE_NONE: the user's own interactive shell carries no
                     # rlimits and no OOM bias, and never did. The controlling terminal is
@@ -833,7 +830,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                     # descriptor: cancellation at that await must reap it too.
                     sess.proc = proc
                     sess.ready_marker = ready_marker
-                    sess.end_mark_id = end_id
+                    sess.end_mark_token = token
                 except asyncio.CancelledError as cancellation:
                     close_cancelled = cancellation
                     raise
@@ -988,6 +985,8 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             # A read still parked frees its thread when the shell ends.
             pool.shutdown(wait=False)
         if reader_ended:
+            if held := _give_back_held(sess):
+                await _record_and_forward_terminal_output(sess, held)
             await _handle_pty_reader_end(registry, sess, bus=notification_bus)
 
     if sess.reader_task is None or sess.reader_task.done():
@@ -1486,12 +1485,16 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.terminal_bash_prompt import (  # noqa: F401
-        _END_MARK_HEAD,
         _END_MARK_MAX,
         _PROMPT_CODE_VAR,
+        _PROMPT_HEAD,
         _PROMPT_LINE,
+        _PROMPT_LINE_BEFORE,
         _PROMPT_SETUP,
+        _PROMPT_TAIL,
+        _hold_back,
         _note_end_mark,
+        _settle_run_end,
         _take_end_marks,
         run_marked_end,
     )

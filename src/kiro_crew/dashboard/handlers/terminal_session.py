@@ -135,8 +135,10 @@ class _TerminalSession:
     # forwarded.
     ready_marker: bytes | None = None
     ready_probe: bytearray = field(default_factory=bytearray)
-    #: The id in the end marks this tab's own Bash writes ("" for another shell), and
-    #: the start of one held back until its next read (``terminal_bash_prompt``).
+    #: This tab's own Bash marks each command's end (``terminal_bash_prompt``): the token
+    #: it says its id with ("" for another shell), the id, once said, and the start of a
+    #: mark held back until the next read.
+    end_mark_token: str = ""
     end_mark_id: str = ""
     end_mark_held: bytes = b""
     # True for a shell in a remote Session Environment workspace (the provider
@@ -180,7 +182,7 @@ class _TerminalSession:
     run_marks: int = 0
     #: The last of those: the output offset it came at and the exit status, if known.
     run_end: tuple[int, int | None] | None = None
-    #: Whether one of them said that a job was left running in the background.
+    #: Whether that one said that a job still runs in the background.
     run_background: bool = False
     #: Whether the line editor has taken a line since the last end mark.
     run_took_line: bool = False

@@ -430,7 +430,9 @@ def _prompt_again(raw: bytes, prompt: list[str]) -> bool:
 
 
 #: A job a subshell leaves behind, which the shell itself does not count: ``(x &)``.
-_SUBSHELL_JOB = re.compile(r"[^&>|\\]&\s*\)")
+#: Looked for outside quotes and comments.
+_SUBSHELL_JOB = re.compile(r"(?<!\$)\([^()]*[^()&>|\\]&\s*\)")
+_QUOTED = re.compile(r"\\.|'[^']*'|\"(?:[^\"\\]|\\.)*\"|(?<!\S)#[^\n]*", re.DOTALL)
 #: One piece of a plain word: a character, a closed quote, or a variable.
 _PIECE = (
     r"(?:[^\s;&|<>()`'\"\\$!]|\\[^\n]|'[^'\n]*'|\$(?:\w+|\{\w+\}|[?#@*])"
@@ -595,7 +597,10 @@ async def collect(
            output it reads it after. Also when the marks stop, as a lost hook leaves it.
            *child*: whether a child was seen before, None where the look is not live.
         """
+        nonlocal end, status, interrupted
         if run_marked_end(sess, quiet=quiet):
+            end, status = sess.run_end
+            interrupted = sess.run_output_next is not None and sess.run_output_next < end
             return True
         if shown is None:
             return False
@@ -621,8 +626,7 @@ async def collect(
             last_bytes, last_change = sess.output_bytes, now
         quiet = now - last_change >= _QUIET_SECONDS
         if ended(None, quiet=quiet):
-            done, (end, status) = True, sess.run_end
-            interrupted = sess.run_output_next is not None and sess.run_output_next < end
+            done = True
             break
         if not interrupted and getattr(sess, "run_output_next", None) is not None:
             # A line was typed into the tab. If what came before it already shows
@@ -631,7 +635,7 @@ async def collect(
             # The read still stops at the typing, so it stays private.
             # The editor's state when the key was typed, not the live one.
             done = ended((sess.run_editor_reading_at_next, sess.run_output_typed_at))
-            interrupted = not done
+            interrupted = interrupted or not done
             maybe_over = maybe_over or sess.run_editor_reading_at_next
             if done or not to_end:
                 break
@@ -744,12 +748,11 @@ def _read(
         wrapped=wrapped,
         accepted=taken,
     )
-    # After more was typed, a mark may be another command's, so no code is claimed.
-    code = None
-    if done and not interrupted:
-        if marked_end:
-            code = status
-        elif status is None:
+    # After more was typed, another tool's mark may be another command's, so no code is
+    # claimed from it. This tab's own marks are counted.
+    code = status if done and marked_end else None
+    if done and not interrupted and not marked_end:
+        if status is None:
             code = exit_code(raw, run_prompt(raw, prompt))
         else:  # a signal reads as shells report it
             code = status if status >= 0 else 128 - status
@@ -763,7 +766,7 @@ def _read(
         closed=closed,
         confirmed=closed or done or bool(getattr(sess, "run_output_accepted", False)) or seen_child,
         background=marked_end
-        and (sess.run_background or _SUBSHELL_JOB.search(command) is not None),
+        and (sess.run_background or _SUBSHELL_JOB.search(_QUOTED.sub("_", command)) is not None),
     )
 
 
