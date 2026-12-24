@@ -1456,13 +1456,14 @@ UPDATE_STAGING_DIRNAME = ".kirocrew-update"
 
 
 def ensure_update_staging_dir() -> Path:
-    """The update staging folder, made (``0700``) when missing. A link or file at its
-    gateway-owned name is removed first, so the folder is always a real directory."""
+    """The update staging folder, made (``0700``) when missing. A link at its
+    gateway-owned name is removed first (its target is untouched). Any other
+    non-directory there is left intact and refused with ``NotADirectoryError``."""
     path = apps_dir() / UPDATE_STAGING_DIRNAME
     if platform_compat.is_link_or_junction(path):
         platform_compat.unlink_link_or_junction(path)
     elif os.path.lexists(path) and not path.is_dir():
-        path.unlink()
+        raise NotADirectoryError(errno.ENOTDIR, "update staging path is not a directory", str(path))
     ensure_directory(path)
     return path
 
@@ -1496,6 +1497,10 @@ _tree_swaps_active: dict[str, int] = {}
 
 _tree_swap_last: OrderedDict[str, int] = OrderedDict()
 
+# The staging trees each open swap made, per app: the only update trees whose
+# manifest the seal trusts (``sandbox_app_seal.declared_app_guards``).
+_tree_swap_trees: dict[str, list[tuple[Path, ...]]] = {}
+
 
 def _tree_swap_mark(name: str, delta: int) -> None:
     """Record a swap start (+1) or end (-1) for *name*; caller holds the guard."""
@@ -1513,14 +1518,25 @@ def _tree_swap_mark(name: str, delta: int) -> None:
 
 
 @contextmanager
-def _tree_swap(name: str) -> Iterator[None]:
+def _tree_swap(name: str, trees: tuple[Path, ...] = ()) -> Iterator[None]:
     with _tree_swap_guard:
         _tree_swap_mark(name, 1)
+        _tree_swap_trees.setdefault(name, []).append(trees)
     try:
         yield
     finally:
         with _tree_swap_guard:
             _tree_swap_mark(name, -1)
+            held = _tree_swap_trees.get(name, [])
+            held.remove(trees)
+            if not held:
+                _tree_swap_trees.pop(name, None)
+
+
+def _tree_swap_paths(name: str) -> tuple[Path, ...]:
+    """The staging trees this process's open swaps of *name* made, never one found on disk."""
+    with _tree_swap_guard:
+        return tuple(p for trees in _tree_swap_trees.get(name, ()) for p in trees)
 
 
 def _tree_swap_state(name: str) -> _SwapState:

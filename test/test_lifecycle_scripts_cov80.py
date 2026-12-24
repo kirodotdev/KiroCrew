@@ -126,6 +126,34 @@ async def test_app_directory_check_runs_off_the_event_loop(monkeypatch, tmp_path
 
 
 @pytest.mark.asyncio
+async def test_a_linked_app_directory_is_refused_by_an_off_loop_check(
+    monkeypatch, tmp_path
+) -> None:
+    target = tmp_path / "real-app"
+    target.mkdir()
+    (tmp_path / "linked-app").symlink_to(target, target_is_directory=True)
+    monkeypatch.setattr(lifecycle_scripts, "apps_dir", lambda: tmp_path)
+    monkeypatch.setattr(lifecycle_scripts, "app_execution_denied", lambda *a, **k: None)
+    loop_thread = threading.current_thread()
+    seen: list[threading.Thread] = []
+    real_check = platform_compat.is_link_or_junction
+
+    def _recording_check(path) -> bool:
+        seen.append(threading.current_thread())
+        return real_check(path)
+
+    monkeypatch.setattr(lifecycle_scripts.platform_compat, "is_link_or_junction", _recording_check)
+
+    async def _unexpected(*a, **k):
+        pytest.fail("spawned a lifecycle script in a linked app dir")
+
+    monkeypatch.setattr(lifecycle_scripts, "create_subprocess_limited", _unexpected)
+    result = await lifecycle_scripts.run_lifecycle_script("linked-app", "echo hi")
+    assert result["failed"] is True and "is a link" in result["output"]
+    assert seen and loop_thread not in seen, "the link check ran on the event loop thread"
+
+
+@pytest.mark.asyncio
 async def test_extra_env_is_merged_into_the_minimal_env(admit, tmp_path) -> None:
     (tmp_path / "demo-app").mkdir()
     calls = admit(_Process(output=b"ok\n"))

@@ -73,10 +73,14 @@ async def run_lifecycle_script(
         logger.warning("Refusing app %s lifecycle action %s: %s", app_name, action, denied)
         return {"output": denied, "failed": True, "denied": True}
 
-    if not await asyncio.to_thread(app_root.is_dir):
+    # Both checks in one worker call: a stalled app filesystem must not stall the loop.
+    is_dir, is_link = await asyncio.to_thread(
+        lambda: (app_root.is_dir(), platform_compat.is_link_or_junction(app_root))
+    )
+    if not is_dir:
         return {"output": f"app directory not found: {app_root}", "failed": True}
     # A linked app folder would hand this script the write carve-out for its target.
-    if platform_compat.is_link_or_junction(app_root):
+    if is_link:
         return {"output": f"app directory is a link: {app_root}", "failed": True}
 
     # Native-Windows policy: these lifecycle hooks are a POSIX-only capability.

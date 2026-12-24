@@ -259,9 +259,31 @@ def test_mid_update_a_guard_counts_only_from_a_manifest_in_the_staging_folder(
     staged.mkdir(parents=True)
     assert a.as_posix() in sandbox._spawn_plan(backend, "standard").operator_readonly
     (staged / "app.json").write_text(declared, encoding="utf-8")
-    plan = sandbox._spawn_plan(backend, "standard")
+    # Found on disk only (it may predate the seal, planted by an older version's shell).
+    assert a.as_posix() in sandbox._spawn_plan(backend, "standard").operator_readonly
+    from kiro_crew.apps.manager_records import _tree_swap
+
+    with _tree_swap("alpha", (staged,)):  # this process's own open update swap made it
+        plan = sandbox._spawn_plan(backend, "standard")
     assert a.as_posix() not in plan.operator_readonly, "kept as it is outside an update"
     assert plan.refusals == (), "no data/ exception over the guard was refused"
+    assert a.as_posix() in sandbox._spawn_plan(backend, "standard").operator_readonly
+
+
+@BOTH
+def test_a_file_at_the_staging_name_is_kept_not_deleted(crew: Path, backend: str) -> None:
+    """Spawns still plan and seal the apps; an update refuses instead of deleting it."""
+    a = _app(crew, "alpha")
+    blocker = _stage(crew)
+    blocker.write_text("keep me", encoding="utf-8")
+    plan = sandbox._spawn_plan(backend, "standard")
+    assert blocker.read_text(encoding="utf-8") == "keep me"
+    assert a.as_posix() in plan.operator_readonly
+    from kiro_crew.apps.manager_records import ensure_update_staging_dir
+
+    with pytest.raises(NotADirectoryError):
+        ensure_update_staging_dir()
+    assert blocker.read_text(encoding="utf-8") == "keep me"
 
 
 @BOTH

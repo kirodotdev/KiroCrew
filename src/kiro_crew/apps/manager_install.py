@@ -1131,7 +1131,7 @@ def update_app(
     out_pin: _PinnedDir | None = None
     pins = contextlib.ExitStack()
     pins.callback(dest_pin.close)
-    with pins, _tree_swap(name), update_marker:
+    with pins, _tree_swap(name, trees), update_marker:
         previous_ui: Path | None = None
         ui_recorded = False
         try:

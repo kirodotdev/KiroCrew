@@ -110,14 +110,15 @@ def declared_app_guards(names: Iterable[str]) -> frozenset[str]:
 
     An app-declared leaf can come from a retained ``apps/.<name>-*.json`` record, which
     sits beside the app folders, outside the seal. So a guard counts only when the app's
-    own installed ``app.json`` (sealed), the ``app.json`` of one of its update trees (in
-    the sealed staging folder, where the manifest is while an update swaps it) or a
+    own installed ``app.json`` (sealed), the ``app.json`` of a tree this process's open
+    update swap made (where the manifest is while the swap moves it; a tree merely
+    found in the staging folder may predate its seal and is never read) or a
     shipped built-in (or its frozen pin) declares it; for an installed app the record
     matches its ``app.json`` anyway. A manifest that cannot be read declares nothing,
     which leaves the app sealed.
     """
     from kiro_crew.apps import agent_readonly_dirs, credential_masks
-    from kiro_crew.apps.manager_adopt import _retired_trees
+    from kiro_crew.apps.manager_records import _tree_swap_paths
 
     root = _apps_dir()
     kinds = (credential_masks.CREDENTIAL_MASKS, agent_readonly_dirs.KIND)
@@ -128,7 +129,7 @@ def declared_app_guards(names: Iterable[str]) -> frozenset[str]:
         if n in shipped
         or any(
             credential_masks._read_entries(folder / "app.json", n, k)
-            for folder in (root / n, *_retired_trees(n))
+            for folder in (root / n, *_tree_swap_paths(n))
             for k in kinds
         )
     )
@@ -177,12 +178,17 @@ def app_tree_layer(
     entry, so a rule the plan refuses leaves the code sealed. An entry the plan refuses
     (``/``, or one holding a *protected_roots* stand-in root) withholds no exception.
     """
-    from kiro_crew.apps.manager_records import ensure_update_staging_dir
+    from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME, ensure_update_staging_dir
 
     root = _apps_dir()
     # Every update's trees live here, so it is sealed whether or not an update is running:
     # a session started before an update cannot edit what the update moves in.
-    readonly: list[str] = [str(ensure_update_staging_dir())]
+    try:
+        staging = ensure_update_staging_dir()
+    except NotADirectoryError:
+        # A file someone left at the name stays intact (never deleted); spawns still plan.
+        staging = root / UPDATE_STAGING_DIRNAME
+    readonly: list[str] = [str(staging)]
     skip = {os.path.basename(os.path.normpath(p)) for p in own}
     ceilings = [os.path.realpath(p) for p in operator_readonly if os.path.isabs(p)]
     held = [os.path.normpath(r) for r in protected_roots]
