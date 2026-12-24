@@ -5809,6 +5809,12 @@ self-contained file with no WAL to pair.
   `.partial` itself.
 - **Retention**: `memory.backup_keep` (default 7), clamped to at least 1. A retention
   policy that can empty the directory is a scheduled deletion, not retention.
+  While `config.json` or `config.local.json` does not read or parse (a link whose
+  target is gone included; or, for the CLI, the
+  load raises), `configured_keep` answers None, and the heartbeat pass and
+  `kirocrew memory backup` without `--keep` take their copy and delete no backup
+  (stale staging files are still reclaimed): the defaults' 7 may stand in for an
+  owner's larger count. A `--keep` given on the CLI still prunes to that count.
   Before counting published backups, `prune_backups` on a V1 store also removes
   staging leftovers: a `.partial-wal`/`-shm`/`-journal` whose `.partial` is gone, and a
   `.partial` older than `STALE_STAGE_SECONDS` (6 hours) with its siblings, which is what
