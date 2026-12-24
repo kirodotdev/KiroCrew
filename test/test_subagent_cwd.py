@@ -31,6 +31,7 @@ from kiro_crew.config.sections_agent_fields import DEFAULT_CWD_ALLOWED_ROOTS
 from kiro_crew.spawn_warm import warm_project_agents_for_spawn
 from kiro_crew.subagent import SubagentManager, validate_cwd
 from kiro_crew.subagent_worktree import prepare_run_worktree
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.workflows.agent_exec import WorkflowSpawnRefused, vet_step_spawn
 
 # ``SubagentManager.spawn`` refuses -- registering no task -- while the host
@@ -519,10 +520,11 @@ def test_a_missing_config_file_answers_the_shipped_roots_and_a_dangling_one_none
     """No file at all is not a tear; a file name whose target is gone is unknown, so off."""
     config_path().unlink(missing_ok=True)
     assert backend_guards.allowed_cwd_roots(_reload()) == DEFAULT_CWD_ALLOWED_ROOTS
-    try:
-        config_local_path().symlink_to(tmp_path / "gone.json")
-    except (OSError, NotImplementedError):
-        pytest.skip("this host cannot make a symbolic link")
+    # A junction on Windows, which needs no privilege, so no host skips this.
+    target = tmp_path / "gone"
+    target.mkdir()
+    make_dir_link(config_local_path(), target)
+    target.rmdir()
     assert backend_guards.allowed_cwd_roots(_reload()) == []
 
 
