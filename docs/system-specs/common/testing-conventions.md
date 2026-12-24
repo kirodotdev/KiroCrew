@@ -450,8 +450,13 @@ the ceiling moves with `ulimit -s`: about 16,000 levels in a 2 MiB thread and
 65,000 on an 8 MiB main thread, and a fixed 10,000 or 20,000 parses there and tests
 nothing. `too_deep_to_decode()` and `too_deep_to_encode(**dumps_kwargs)` probe the
 running thread. An `indent=2` dump grows with the square of the depth and takes
-close to 4 GiB at the 8 MiB ceiling, so a test that reaches it carries
-`@on_a_small_stack`, which runs it in a 2 MiB thread on 3.14.
+4 GiB or more at the 8 MiB ceiling, so a test that reaches it carries
+`@on_a_small_stack`, which runs it in a 1.5 MiB thread on 3.14. Do not ask for
+2 MiB: glibc hands a new thread the stack of a finished one when that is at most four
+times the size asked for, and an ordinary thread's is 8 MiB. Check a depth on the
+build CI installs (`actions/python-versions`), not on another one of the same version:
+there the parser takes 1.2 times as many nested objects as the encoder, on a Clang
+build 1.9 times.
 
 ### Mocking kiro-cli
 Never spawn real `kiro-cli` in tests. Mock the subprocess:
