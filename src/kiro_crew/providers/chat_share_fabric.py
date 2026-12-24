@@ -674,8 +674,11 @@ class ChatSharePlacement:
                     if getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS:
                         gone = await runtime.evict_session(session_id) is not False
                     else:
+                        from kiro_crew.acp.session_provider_shared import teardown_confirmed
+
+                        # It returns answered or not, so the runtime is asked which.
                         await runtime.terminate_session(session_id)
-                        gone = True
+                        gone = teardown_confirmed(runtime, session_id, killed=False)
                 except Exception:
                     logger.debug(
                         "chat runtime sharing: failed-start eviction failed", exc_info=True

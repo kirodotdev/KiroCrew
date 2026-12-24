@@ -16,7 +16,7 @@ import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import cpu_lane
 from kiro_crew.acp.session_provider_shared import close_after_unconfirmed_close
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 from kiro_crew.providers.chat_share_fabric import ChatSharePlacement
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
@@ -188,6 +188,28 @@ def test_a_failed_start_whose_close_went_unanswered_goes_back_to_its_engine(tabl
         return table.goes_back("k", _key("a"), 64)
 
     assert asyncio.run(scenario()) is (answer != "confirmed")
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_failed_start_reads_the_answer_of_a_teardown_that_never_raises(table, spawn, answered):
+    """``terminate_session`` returns whether or not the host answered: what it left on the
+    runtime says which."""
+
+    async def scenario():
+        _other, mine = await _settled(table, spawn, [_key("other"), _key("a")])
+
+        async def terminate(session_id: str) -> None:
+            if not answered:
+                mine.runtime._unconfirmed_teardowns.add(session_id)
+
+        mine.runtime.acp_backend = ACP_BACKEND_CLAUDE
+        mine.runtime.terminate_session = terminate
+        share = object.__new__(ChatSharePlacement)
+        share.session_key, share.joined, share.lease = _key("a"), True, mine.lease
+        await share.abandon(mine.runtime, "sid-a")
+        return table.goes_back("k", _key("a"), 64), table._entries[0].closed
+
+    assert asyncio.run(scenario()) == (not answered, not answered)
 
 
 def test_the_last_engine_of_a_departed_session_is_kept_for_a_bounded_number(

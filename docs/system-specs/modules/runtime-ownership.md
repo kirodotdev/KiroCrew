@@ -152,7 +152,9 @@ key's next start back there first, whatever closed the engine to joins, its star
 age or its class, a new conversation included. The cap and the pool key still hold, a second
 start of the session never shares its process, and the record lapses with the engine's end or
 a later close the host answers (`_unconfirmed_teardowns`); then the chat is placed as any
-other. No other chat joins that engine.
+other. No other chat joins that engine. A start that failed after its placement
+(`ChatSharePlacement.abandon`) is judged the same way on every harness: a teardown returns
+whether or not it was answered, so `teardown_confirmed` decides.
 
 **A returning session's last engine is kept for 4,096 keys** (`MAX_LAST_ENGINES`). An engine
 serves chats, steps and sub-agents for hours, each under a key of its own. Past the bound the
