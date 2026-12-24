@@ -291,6 +291,7 @@ async def test_a_cut_turn_with_nothing_to_compact_is_not_checked(tmp_path, why):
 @pytest.mark.asyncio
 async def test_a_check_that_raises_still_lets_the_permit_go(tmp_path):
     state, slot, _client = _ending(tmp_path, RuntimeError("boom"))
-    state.sessions.get_provider = MagicMock(side_effect=RuntimeError("registry"))
+    state.sessions.check_context_usage = MagicMock(side_effect=RuntimeError("gate"))
     await _run_chat(state, slot, "do the long task")
+    state.sessions.check_context_usage.assert_called_once()
     state.sessions.release.assert_called_once()
