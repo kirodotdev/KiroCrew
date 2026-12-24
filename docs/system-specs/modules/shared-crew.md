@@ -909,9 +909,14 @@ revoke ends its flag and re-derives each session's stored approval policy
 words it ran (`turn_ledgers`), the owner's turn included, but a person-sent turn that
 lost the teammate mark retries with none.
 
-Where a teammate's rights are kept, and what ends them (an in-Crew revoke or an SSM
-removal ends each at its holder's next read; `test_teammate_rights_end_table` pins
-every row):
+Where a teammate's rights are kept, and what ends them. The rights are the owner's turn
+rights: YOLO, the deny-rule override card, "Always allow", Approve for me, the calls only
+a person may answer, and a run's or sub-agent's following of the chat's mode. An
+in-Crew revoke or an SSM removal ends each at its holder's next read
+(`test_teammate_rights_end_table` pins each row's reader). The chat's own Trust and a
+channel's Trust answer ordinary calls of any turn in the chat, whoever sent it, as on
+main; a revoke does not change that, and nor does a restart, after which a workflow run
+with no record counts as a channel's.
 
 | Kept in | Reader | Owner lowers the mode | Restart |
 |---|---|---|---|
