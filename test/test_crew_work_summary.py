@@ -244,14 +244,28 @@ def test_a_remote_worker_on_an_approval_or_not_running_or_down_never_reads_runni
     assert heard == ["chat-7", "chat-7"]
 
 
-def test_a_remote_record_written_before_its_board_folds_is_kept_with_no_push():
+def test_a_remote_record_written_before_its_board_folds_is_kept_with_no_push(monkeypatch):
+    from kiro_crew.crew_log import slot_prime
+
+    monkeypatch.setattr(slot_prime, "schedule", lambda *a, **k: True)
     heard: list[str] = []
     crew_work.set_listener(heard.append)
+    crew_work.follow("chat-9", ("chat-9", "dashboard:chat-9"))
     crew_work.remote_moved("chat-9", "r", _record())
     assert heard == []
     crew_work.remember("chat-9", {"items": [_item("r", worker_instance_id="peer-1")]})
     (only,) = crew_work.summary_for_state("chat-9", SimpleNamespace(_slots={}), NOW)["items"]
     assert only["remote_running_until_ms"] > 0
+
+
+def test_a_remote_record_for_a_board_not_followed_keeps_nothing(monkeypatch):
+    _remote_board(monkeypatch)
+    crew_work.remote_moved("chat-9", "r", _record())
+    crew_work.remote_moved("dashboard:chat-9", "n", _record())
+    assert crew_work._remote_running == {}
+    crew_work.follow("chat-9", ("chat-9", "dashboard:chat-9"))
+    crew_work.remote_moved("chat-9", "r", _record())
+    assert list(crew_work._remote_running) == [("chat-9", "r")]
 
 
 def test_a_fold_that_predates_a_new_remote_item_keeps_its_running_answer(monkeypatch):

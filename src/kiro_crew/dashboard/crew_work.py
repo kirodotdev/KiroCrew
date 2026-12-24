@@ -402,7 +402,7 @@ def remote_moved(board: str, item_id: str, record: Any) -> None:
         slot = (
             _slot_of_board.get(board) or _slot_of_board.get(ledger_key(board)) or ledger_key(board)
         )
-        if _remote_running.get((slot, item_id), 0) == until:
+        if slot not in _followed or _remote_running.get((slot, item_id), 0) == until:
             return
         if until:
             _remote_running[(slot, item_id)] = until
