@@ -26,8 +26,7 @@ Two layers decide a request on the port:
   so no Crew token, cookie or internal secret is read, honored or issued on the
   port. In ``header`` mode it admits the request when the front named exactly the
   configured owner subject, as the owner's own dashboard subject, the way token
-  auth admits the relayed owner of a personal Crew. ``signed`` mode admits no
-  caller. Every other request is refused.
+  auth admits the relayed owner of a personal Crew. Every other request is refused.
 
 ``header`` mode trusts the front for who the person is, and the port for who the
 front is. Any program that can connect to the port can send the header, so the mode
@@ -71,7 +70,9 @@ from kiro_crew.dashboard.kiro_relay.limits import (
     remote_route_limit,
 )
 from kiro_crew.dashboard.origin import (
+    TRUSTED_FRONT_APP_KEY,
     TRUSTED_FRONT_AUDIT_LABEL,
+    TRUSTED_FRONT_MODE_ENV,
     TRUSTED_FRONT_REQUEST_KEY,
     mark_audit_claimed,
     trusted_front_host_allowed,
@@ -79,10 +80,7 @@ from kiro_crew.dashboard.origin import (
 
 logger = logging.getLogger(__name__)
 
-#: aiohttp app key holding the app's :class:`GateRef`.
-TRUSTED_FRONT_APP_KEY = "trusted_front"
-
-ENV_MODE = "KIROCREW_TRUSTED_FRONT_MODE"
+ENV_MODE = TRUSTED_FRONT_MODE_ENV
 ENV_PORT = "KIROCREW_TRUSTED_FRONT_PORT"
 ENV_BIND = "KIROCREW_TRUSTED_FRONT_BIND"
 ENV_OWNER_SUBJECT = "KIROCREW_TRUSTED_FRONT_OWNER_SUBJECT"
@@ -96,8 +94,7 @@ _HEADER_NAME_RE = re.compile(r"\A[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}\Z")
 
 MODE_OFF = "off"
 MODE_HEADER = "header"
-MODE_SIGNED = "signed"
-_MODES = frozenset({MODE_HEADER, MODE_SIGNED})
+_MODES = frozenset({MODE_HEADER})
 
 PORT_MIN, PORT_MAX = 1024, 65535
 
@@ -208,11 +205,10 @@ def _port(value: str) -> int:
     )
 
 
-def _bind(mode: str, value: str) -> str:
-    """The address *value* asks for, ``""`` for both loopback addresses.
+def _bind(value: str) -> str:
+    """The loopback address *value* asks for, ``""`` for both loopback addresses.
 
-    Only ``signed`` mode may bind an address that is not loopback, and only one the
-    ``bind_address`` policy permits; a refused address binds loopback.
+    The port binds loopback only: any other address stops the start.
     """
     text = value.strip()
     if not text:
@@ -221,29 +217,15 @@ def _bind(mode: str, value: str) -> str:
         address = ipaddress.ip_address(text)
     except ValueError:
         raise TrustedFrontError(f"{ENV_BIND} must be an IP address") from None
-    if address.is_loopback:
-        return str(address)
-    if mode != MODE_SIGNED:
-        raise TrustedFrontError(
-            f"{ENV_MODE}={mode} binds loopback only; {ENV_BIND} may name another address "
-            f"only with {ENV_MODE}={MODE_SIGNED}"
-        )
-    from kiro_crew.dashboard.urls import bind_permitted
-
-    if not bind_permitted(str(address), audit_tool="trusted_front_bind"):
-        logger.warning(
-            "%s=%s is not permitted by governance (bind_address); binding loopback",
-            ENV_BIND,
-            address,
-        )
-        return ""
+    if not address.is_loopback:
+        raise TrustedFrontError(f"the trusted front binds loopback only; {ENV_BIND} names {text}")
     return str(address)
 
 
 def load_settings(environ: Mapping[str, str]) -> Settings:
     """The settings *environ* asks for; off when no mode is named.
 
-    A wrong value narrows: the mode is one of the three values exactly as written,
+    A wrong value narrows: the mode is ``off`` or ``header`` exactly as written,
     any other value leaves the port off, and an LTS build ignores the mode. Raises
     :class:`TrustedFrontError` when a mode is named and the port or the bind address
     cannot be served.
@@ -252,9 +234,7 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
     if mode in ("", MODE_OFF):
         return Settings()
     if mode not in _MODES:
-        logger.warning(
-            "Ignoring %s: not one of off, header, signed; the trusted front stays off", ENV_MODE
-        )
+        logger.warning("Ignoring %s: not one of off, header; the trusted front stays off", ENV_MODE)
         return Settings()
     from kiro_crew.edition_locks import local_enable_locked
 
@@ -263,7 +243,7 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
     settings = Settings(
         mode=mode,
         port=_port(environ.get(ENV_PORT, "")),
-        bind=_bind(mode, environ.get(ENV_BIND, "")),
+        bind=_bind(environ.get(ENV_BIND, "")),
         owner_subject=environ.get(ENV_OWNER_SUBJECT, ""),
         origins=_origins(environ.get(ENV_ORIGINS, "")),
         subject_header=_subject_header(environ.get(ENV_SUBJECT_HEADER, "")),
@@ -399,17 +379,10 @@ async def start(
             "trusted front header mode: any process that can connect to port %d is "
             "believed about who the person is. Use it only on a host where the gateway "
             "is the only tenant and the front is the only other process that can reach "
-            "loopback; on any other host use signed mode",
+            "loopback",
             settings.port,
         )
     return sites
-
-
-def bound_port(app: object) -> int:
-    """The trusted-front port bound for *app*, ``0`` when none is."""
-    ref = app.get(TRUSTED_FRONT_APP_KEY) if isinstance(app, web.Application) else None
-    gate = ref.gate if isinstance(ref, GateRef) else None
-    return gate.port if isinstance(gate, TrustedFrontGate) else 0
 
 
 def _refuse(request: web.Request, limit: RemoteLimit, *, status: int = 403) -> web.Response:

@@ -93,7 +93,7 @@ async def barriered(rows):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("mode", "stated"), [("header", True), ("signed", False)])
+@pytest.mark.parametrize(("mode", "stated"), [("header", True)])
 async def test_the_start_states_the_single_tenant_rule_of_header_mode(
     mode, stated, monkeypatch, caplog
 ) -> None:
@@ -287,9 +287,9 @@ async def test_with_no_owner_subject_configured_nobody_is_admitted(rows) -> None
 
 
 @pytest.mark.asyncio
-async def test_signed_mode_does_not_fall_back_to_the_header(rows) -> None:
-    signed = Settings(**{**HEADER.__dict__, "mode": "signed"})
-    async for served in serve(signed):
+async def test_a_mode_that_is_not_header_never_reads_the_subject_header(rows) -> None:
+    other = Settings(**{**HEADER.__dict__, "mode": "not-header"})
+    async for served in serve(other):
         assert await refusal(await served.send(PROBE, front=True, headers=NAMED)) == REFUSED
 
 
