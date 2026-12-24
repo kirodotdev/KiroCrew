@@ -16,7 +16,7 @@ from typing import Any, Final
 
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 
-#: How long a server that used to connect may fail and still be taken for one short of
+#: How long a server that connected before may fail and still be taken for one short of
 #: resources. The tries a shortage gets spread over about as long
 #: (``mcp_reattempt.SHORTAGE_TRIES``); past it the server itself changed, as an expired
 #: sign-in does.
