@@ -294,6 +294,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.also-send-snippets-of-recalled-memories-so-jev-can-drop-the-ones-that-do-not-help': ['jev memory snippets', 'memory recall snippets', 'decision model memories'],
   'developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction': ['jev compaction scoring', 'score compaction', 'decision model compaction'],
   'developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls': ['jev sub-agent model', 'route sub-agents', 'sub-agent task to decision model'],
+  'developer.also-send-what-a-watching-loop-has-found': ['what a watching loop has found', 'watching loop to decision model', 'small model skip a turn', 'wake judge evidence', 'quiet check-ins consent'],
   'developer.bot-messaging': ['bot messaging', 'channels for bots', 'bot channels', 'group chat with bots', 'direct messages with bots'],
   'developer.app-browser-access': ['apps use the browser', 'app browser tabs', 'let apps read the browser'],
   'developer.artifacts-via-crew-api': ['crew api data', 'read pages through the crew api', 'artifact versions via api', 'artifact comments via api', 'owner api reads'],

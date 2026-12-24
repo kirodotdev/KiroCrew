@@ -75,12 +75,14 @@ def request_state(
     text_limit: int,
 ) -> dict[str, Any]:
     """What the question is asked about, each text clipped to *text_limit*."""
+    from kiro_crew.decisions.scan_text import clip
+
     limit = max(1, int(text_limit))
     return {
-        "utterance": utterance[:limit],
-        "assistant_last_line": last_line[:limit],
+        "utterance": clip(utterance, limit),
+        "assistant_last_line": clip(last_line, limit),
         "assistant_spoke_in_last_8_seconds": spoke_recently is True,
-        "front_app": front_app[:limit],
+        "front_app": clip(front_app, limit),
     }
 
 

@@ -196,6 +196,8 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "(`credential_cut`); a scanner that "
         "fails yields the empty string rather than the input, and the gate's own "
         "scan still refuses the whole request for a spelling this pass missed. "
+        "Text that quotes JSON is scanned again at every level of escaping, and a run "
+        "escaped deeper than the bound is left out. "
         "Nothing else about the "
         "turn is sent -- private reasoning is excluded at the read.",
     ),
@@ -218,6 +220,8 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "(`credential_cut`); a scanner that "
         "fails yields the empty string rather than the input, and the gate's own "
         "scan still refuses the whole request for a spelling this pass missed. "
+        "A tool input is JSON text, so each field is scanned again at every level of escaping, and "
+        "a run escaped deeper than the bound is left out. "
         "Routed through `platform.context.redact_via_context` rather than the bare "
         "baseline pass, so a loaded companion's own credential and cookie spellings "
         "apply: this state is a whole transcript, and a baseline-only scrub would "
@@ -245,7 +249,8 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "for the gate's scan (`credential_cut`); "
         "a scanner that fails yields the empty string rather than the input, "
         "and the gate's own scan still refuses the whole request for a spelling this "
-        "pass missed.",
+        "pass missed. Text that quotes JSON is scanned again at every level of escaping, "
+        "and a run escaped deeper than the bound is left out.",
     ),
     (
         "Member capability editor responses",

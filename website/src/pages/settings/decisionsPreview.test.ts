@@ -29,6 +29,8 @@ const OFF = {
   supported: false,
   enabled: false,
   configuredEndpoint: '',
+  loopback: null,
+  serving: null,
   endpointMoved: false,
   withdrawn: false,
   // The tool-argument egress scope reads FALSE for an unreadable body, on the same
@@ -44,6 +46,10 @@ const OFF = {
   desktopText: false,
   browser: false,
   browserImages: false,
+  // Not reported: the card says it cannot tell, and names no lapsed grant.
+  olderGateway: false,
+  browserSends: null,
+  lapsedScopes: [],
   // And the prior-conversation ceiling reads 0, which is the least that can leave.
   historyBudget: 0,
 }
@@ -61,6 +67,8 @@ describe('readConsent', () => {
         supported: true,
         enabled: true,
         configuredEndpoint: ENDPOINT,
+        loopback: null,
+        serving: null,
         endpointMoved: false,
         withdrawn: false,
         // Consent to SEND is not consent to send tool arguments: a body that does
@@ -77,6 +85,9 @@ describe('readConsent', () => {
         desktopText: false,
         browser: false,
         browserImages: false,
+        olderGateway: true,
+        browserSends: null,
+        lapsedScopes: [],
         // Nor does it consent to prior turns: an unmentioned ceiling is 0.
         historyBudget: 0,
       })
@@ -158,6 +169,34 @@ describe('readBucket', () => {
   })
 })
 
+describe('what the browser sends and which grants lapsed', () => {
+  const base = { enabled: true, configured_endpoint: ENDPOINT, permits: true }
+  it('reads exact trues and names, and nothing sloppier', () => {
+    expect(readConsent({ ...base, browser_sends: { outlines: true, screenshots: 'true' } }).browserSends)
+      .toEqual({ outlines: true, screenshots: false })
+    expect(readConsent({ ...base, browser_sends: 'yes' }).browserSends).toBeNull()
+    expect(readConsent({ ...base, browser: true, browser_images: true }).browserSends).toEqual({ outlines: true, screenshots: true })
+    expect(readConsent({ ...base, browser: false, browser_images: true }).browserSends).toEqual({ outlines: false, screenshots: false })
+  })
+  // Its screenshot answer is about the address the consent stands for, and no other.
+  it.each([
+    ['consent stands for this address', { enabled: true, permits: true }, true, true],
+    ['consent stands for this address', { enabled: true, permits: true }, false, false],
+    ['consent stands for another address', { enabled: true, permits: false }, true, true],
+    ['consent stands for another address', { enabled: true, permits: false }, false, true],
+    ['no consent yet', { enabled: false, permits: false }, true, true],
+    ['no consent yet', { enabled: false, permits: false }, false, true],
+  ])('reads an older gateway: %s %j, browser_images %s', (_name, consent, browser_images, screenshots) => {
+    expect(readConsent({ ...base, ...consent, browser: true, browser_images }).browserSends).toEqual({ outlines: true, screenshots })
+  })
+  it('knows an older gateway by the field it does not send', () => {
+    expect(readConsent(base).olderGateway).toBe(true)
+    expect(readConsent({ ...base, browser_sends: { outlines: false, screenshots: false } }).olderGateway).toBe(false)
+    expect(readConsent({ ...base, lapsed_scopes: ['memory_text', 3] }).lapsedScopes).toEqual(['memory_text'])
+    expect(readConsent({ ...base, lapsed_scopes: 'memory_text' }).lapsedScopes).toEqual([])
+  })
+})
+
 describe('readDecisions', () => {
   it('is unsupported whenever consent is, whatever the config says', () => {
     // A shadow-era `preview: true`, or a hand-edited `enabled: true` in
@@ -179,6 +218,8 @@ describe('readDecisions', () => {
         supported: true,
         enabled: true,
         configuredEndpoint: ENDPOINT,
+        loopback: null,
+        serving: null,
         endpointMoved: false,
         withdrawn: false,
         bucket: 25,
@@ -189,6 +230,9 @@ describe('readDecisions', () => {
         desktopText: false,
         browser: false,
         browserImages: false,
+        olderGateway: true,
+        browserSends: null,
+        lapsedScopes: [],
         // Absent from this payload, so the ceiling reads as 0 — the shipped
         // default, and the least that can leave the machine.
         historyBudget: 0,
