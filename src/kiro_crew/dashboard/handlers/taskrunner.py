@@ -1434,7 +1434,7 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
     agent = body.get("agent", "")
-    kept = _kept_agent(state.task_runner, task_id)
+    kept = _kept_agent(state.task_runner, task_id) if request.get("app") and agent else None
     if (foreign := await _foreign_agent_refusal(request, agent, "execute", kept)) is not None:
         return foreign
     from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
