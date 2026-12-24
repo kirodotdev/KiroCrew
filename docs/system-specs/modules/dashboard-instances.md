@@ -116,7 +116,7 @@ A new or changed script's job is added OFF: a Bot-written script runs on the gat
 host, so it runs only once the owner turns it on (the Schedule page, an owner-only
 write), as a `cron_add` script waits for its approval card; an unchanged script keeps
 its job and with it the owner's earlier yes. That yes is to the bytes the file name
-hashes: `crons/` stays writable by agents, so `page_refresh.tamper_reason` refuses a
+hashes: `crons/` stays writable by agents, so `page_refresh.tamper_reason` refuses (ahead of any recording or pause skip, so the owner is told) a
 run whose file no longer matches its name (or is gone, including gone between that check and the path's resolution), inside `mcp_cron_vet.vet_job_at_fire_time` before the script path is resolved,
 (fire time and claim time, so a scheduled run, a Heartbeat and a Run now alike), and the
 run fails with that reason; a refresh job that is off is refused there too, so a
@@ -146,7 +146,7 @@ under `refresh`.
 Apply, rollback and Keep tell an open tab (`dashboard_instance_changed`) only after the
 sync, so a tab that refetches finds the new scripts written. Syncs of one Bot run one at a time, each reading the version in force inside its lock,
 so the later of two transitions installs the newer version. Types that differ only in
-case are refused, since their files would collide on a case-insensitive disk. A type the
+case are refused, so a page never declares two sources a person cannot tell apart. A type the
 credential redactor would rewrite is refused too, since types are served to the page's
 readers and name its jobs. A page that names no Bot (a root session's own page, keyed `session:<digest>`) has no refresh scripts, so `sync` reconciles nothing for it. The sync is
 idempotent; the scheduler's start runs it for every Bot (`sync_all`) and removes the
@@ -155,7 +155,7 @@ jobs and scripts folder of a Bot that is gone. The ROSTER decides which Bots exi
 never a DM binding, so a Bot whose DM was never opened keeps its jobs and is synced. A
 roster that cannot be read whole, may miss a crew (an identity that does not resolve, a
 repaired `agents` section, a config layer unreadable or read as absent), or reads empty
-removes nothing, the delete path's check answers claimed for it too, and each removal is decided again under the Bot's sync lock. A
+removes nothing (the delete path's check answers claimed for an unreadable or incomplete roster; an empty one costs at most the one Bot being deleted, as main's check documents), and each removal is decided again under the Bot's sync lock. A
 pinned page that cannot be read, or a record whose `package` pin is not well formed
 (`Instance.package_malformed`), or one behind a link (which the store reads as no
 record), changes no job; one Bot's failure is logged and the rest go on. A gone Bot's

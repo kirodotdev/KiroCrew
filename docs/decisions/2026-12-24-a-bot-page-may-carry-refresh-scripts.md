@@ -5,7 +5,7 @@ Date: 2026-12-24
 
 ## Decision
 
-A Bot's v3 Dashboard package may carry up to four `refresh` scripts of its own, which the gateway runs on a schedule and on each Heartbeat (and, once the Dashboard tab has it, from its Refresh data button), where a new or changed script stays off until the owner turns it on in Schedule and a script runs only the bytes whose hash names its file.
+A Bot's v3 Dashboard package may carry up to four `refresh` scripts of its own, which the gateway runs on a schedule and on each Heartbeat, where a new or changed script stays off until the owner turns it on in Schedule and a script runs only the bytes whose hash names its file.
 
 ## Why
 

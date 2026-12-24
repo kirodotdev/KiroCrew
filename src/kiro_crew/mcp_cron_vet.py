@@ -828,15 +828,22 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
         # confined to crons/ because they pass neither keyword.
         try:
             script_path, _ = resolve_script_path(job.script, allow_bundle_roots=True)
+            reason = _vet_script_file(script_path)
         except FileNotFoundError:
             if page_refresh.job_owner(job) is None:
                 raise
-            # Gone since `run_refusal` read it: the same refusal as gone before it.
+            reason = page_refresh.TAMPERED_ERROR
+        if (
+            reason
+            and page_refresh.job_owner(job) is not None
+            and not page_refresh.script_intact(str(job.script))
+        ):
+            # The file went or changed after `run_refusal` read it: the same refusal
+            # (and the owner's alert) as one changed before, whichever step saw it.
             _audit_fire_time_decision(
                 job.id, "dashboard_refresh_script", "denied", page_refresh.TAMPERED_ERROR
             )
             return page_refresh.TAMPERED_ERROR
-        reason = _vet_script_file(script_path)
         if reason:
             _audit_fire_time_decision(job.id, "cron_script_body", "denied", reason)
             return reason

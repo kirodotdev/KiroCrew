@@ -243,7 +243,7 @@ def script_intact(spec: str) -> bool:
 #: The deny reason a run of a changed refresh script fails with.
 TAMPERED_ERROR: Final[str] = (
     "Error: this Dashboard refresh script changed on disk after it was written, so it "
-    "will not run. Apply the page again to restore it."
+    "will not run. Apply the page again to restore it, then turn it on again in Schedule."
 )
 
 
@@ -253,7 +253,6 @@ OFF_ERROR: Final[str] = (
 )
 
 
-#: The deny reason a run of a refresh job the page in force does not declare fails with.
 class RefreshSkip(str):
     """A fire-time answer that is a SKIP, not a refusal: the run had nowhere to record.
 
@@ -363,6 +362,7 @@ UNREADABLE_PAGE_ERROR: Final[str] = (
 )
 
 
+#: The deny reason a run of a refresh job the page in force does not declare fails with.
 RETIRED_ERROR: Final[str] = (
     "Error: the Dashboard page in force does not run this refresh script; the next "
     "sync removes the job"
@@ -381,16 +381,7 @@ def run_refusal(job: Any) -> str | None:
         return None
     if getattr(job, "enabled", False) is not True:
         return OFF_ERROR
-    off = recording_off()
-    if off:
-        return RefreshSkip(NOT_RECORDING_SKIP.format(what=off))
     slug, type_name = owner
-    if _bot_paused_now(slug):
-        # Paused after the gateway's own pause check (a run that waited for a
-        # worker): the claim-time re-vet skips it, as the schedule would have.
-        from kiro_crew import bot_pause
-
-        return RefreshSkip(bot_pause.PAUSED_SKIP)
     try:
         _version, entries = applied_refresh(slug)
     except PageUnreadable:
@@ -400,7 +391,21 @@ def run_refusal(job: Any) -> str | None:
         for e in entries
     ):
         return RETIRED_ERROR
-    return tamper_reason(job)
+    # Refusals before skips: a file changed after the owner's yes is refused and told
+    # whatever else holds the run back.
+    tampered = tamper_reason(job)
+    if tampered:
+        return tampered
+    off = recording_off()
+    if off:
+        return RefreshSkip(NOT_RECORDING_SKIP.format(what=off))
+    if _bot_paused_now(slug):
+        # Paused after the gateway's own pause check (a run that waited for a
+        # worker): the claim-time re-vet skips it, as the schedule would have.
+        from kiro_crew import bot_pause
+
+        return RefreshSkip(bot_pause.PAUSED_SKIP)
+    return None
 
 
 def expected_digest(job: Any) -> str:
@@ -558,8 +563,9 @@ def applied_package(slug: str) -> tuple[int, dict[str, Any] | None]:
 def applied_refresh(slug: str) -> tuple[int, list[dict[str, Any]]]:
     """``(instance version, refresh entries)`` of the page in force for Bot *slug*.
 
-    ``(version, [])`` for a template page, a page with no ``refresh`` and a pin that
-    cannot be read: none of them runs a script. Blocking file IO.
+    ``(version, [])`` for a template page and a page with no ``refresh``: neither runs
+    a script. A pin that cannot be read raises :class:`PageUnreadable`, so no caller
+    reads it as "no scripts" and removes jobs. Blocking file IO.
     """
     version, package = applied_package(slug)
     if package is None:
@@ -570,12 +576,12 @@ def applied_refresh(slug: str) -> tuple[int, list[dict[str, Any]]]:
 
 
 def _swapped_specs(slug: str, entries: list[dict[str, Any]]) -> set[str]:
-    """The specs of the entries whose file exists but holds other bytes than its name
+    """The specs of the entries whose file is gone or holds other bytes than its name
     hashes: the ones a write-back would restore. Blocking IO, read only."""
     out: set[str] = set()
     for entry in entries:
         path = script_path(slug, entry["script"])
-        if path.exists() and not script_intact(f"{path}:refresh"):
+        if not script_intact(f"{path}:refresh"):
             out.add(script_spec(slug, entry["script"]))
     return out
 
