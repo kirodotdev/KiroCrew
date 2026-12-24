@@ -343,14 +343,14 @@ class TestTheApplyAndRollbackRoutesOverHttp:
         """A root session's page key (``session:<digest>``) names no Bot, so it has no
         refresh scripts to reconcile: the reply says nothing about them."""
         from kiro_crew import mcp_panel
-        from kiro_crew.dashboard.handlers import agent_panel_dashboard
 
         _page_store(monkeypatch, is_session_key=lambda slug: slug.startswith("session:"))
 
         async def root(_request, _tool):
             return ("session:" + "a" * 32, "", "dashboard:chat-1"), None
 
-        monkeypatch.setattr(agent_panel_dashboard, "_resolve_dashboard_caller", root)
+        # Through the facade, which re-binds every holder of the name.
+        monkeypatch.setattr(routes, "_resolve_dashboard_caller", root)
 
         class _Crons:
             async def list_jobs_async(self, include_disabled: bool = False) -> list:
