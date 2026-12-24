@@ -64,6 +64,16 @@ interpreter, keeping site-packages, so the pip step finds every pin already
 installed and needs no package index. Any other missing interpreter (no marker,
 another version, another minor version, a venv filled from a runtime copy, below) is
 still a `--clear` rebuild.
+On 64-bit Linux `venv` also links `lib64` to `lib`, with no fallback, which a FAT
+or exFAT data home refuses. `venv_links.py` tries one symlink beside the venv first;
+where the filesystem refuses it, the venv child empties the venv directory itself,
+makes a plain `lib64` directory and runs `venv` without `--clear`, so the venv stays
+at its sealed path with its interpreter copied instead of linked. A copy does not
+dangle when its base Python is removed, so for a copied `bin/python` the install
+state also asks whether the `home` that `pyvenv.cfg` names still holds a `python3*`;
+the in-place repair then unlinks the old copies before `venv --upgrade`. The
+Strands environment (`agent_sdk/strands_python_env.py`) is created, and its missing
+base read, the same way.
 On Linux with a glibc older than 2.27 (Amazon Linux 2: 2.26) the locked
 `pillow==13.0.0`, which `browser-harness` itself pins, has no wheel and pip has to
 build its sdist. `build_deps.py` checks first, from the filesystem alone, for the C

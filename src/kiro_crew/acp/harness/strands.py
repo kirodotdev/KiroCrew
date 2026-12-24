@@ -325,8 +325,9 @@ def strands_python_env_issue(project_dir: str) -> str:
     if strands_venv_base_missing(project_dir):
         return (
             f"the Python environment at {venv} was made with a Python that is no longer "
-            f"installed. Delete {venv} and create it again, in a terminal on the gateway "
-            f"host. {HOST_TERMINAL_NOTE} Run: {strands_python_setup_command(project_dir)}"
+            "installed. Press Set up to make it again, or delete it and create it again "
+            f"in a terminal on the gateway host. {HOST_TERMINAL_NOTE} Run: "
+            f"{strands_python_setup_command(project_dir)}"
         )
     sites = [site for site in _site_packages(project_dir) if (site / "strands_harness").is_dir()]
     releases = strands_dist_releases(sites)
@@ -354,15 +355,19 @@ def strands_venv_too_old(project_dir: str) -> tuple[int, int] | None:
 
 
 def strands_venv_base_missing(project_dir: str) -> bool:
-    """Whether the project ``.venv``'s base Python is gone: Windows only, where the
-    venv's ``python.exe`` is a launcher for the interpreter ``pyvenv.cfg`` names as
-    ``home``. The rule is the browser-harness installer's own
+    """Whether the project ``.venv``'s base Python is gone while its interpreter file
+    remains: on Windows, where ``python.exe`` is a launcher for the interpreter
+    ``pyvenv.cfg`` names as ``home``, and on POSIX when the interpreter is a copy (a
+    data home without symlinks). The rule is the browser-harness installer's own
     (``venv_home_python_present``). A file read."""
+    venv = Path(project_dir, ".venv")
     if not platform_compat.IS_WINDOWS:
-        return False
+        from kiro_crew.browser_harness.venv_links import copied_base_missing
+
+        return copied_base_missing(venv)
     from kiro_crew.browser_harness.install import venv_home_python_present
 
-    return not venv_home_python_present(Path(project_dir, ".venv"))
+    return not venv_home_python_present(venv)
 
 
 def _venv_python_version(venv: str) -> tuple[int, int] | None:
