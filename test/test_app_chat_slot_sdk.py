@@ -103,6 +103,9 @@ class _State:
         slot = self._slots.setdefault(name, _Slot(name, app or None))
         return slot
 
+    def suspend_slots_push(self) -> Any:
+        return contextlib.nullcontext()
+
     def push_slots_update(self) -> None:
         self.pushes += 1
 

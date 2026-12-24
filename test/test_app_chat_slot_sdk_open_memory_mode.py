@@ -9,6 +9,7 @@ mode leaves the call as it was, and that an existing slot keeps the mode it has.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import Any
 
 import pytest
@@ -39,6 +40,9 @@ class _State:
     def get_or_create_slot(self, *, name: str, app: str = "", **fields: Any) -> _Slot:
         self.created.append({"name": name, "app": app, **fields})
         return self._slots.setdefault(name, _Slot(name, app, fields))
+
+    def suspend_slots_push(self) -> Any:
+        return contextlib.nullcontext()
 
 
 def _open(state: _State, **kwargs: Any) -> tuple[Any, bool]:

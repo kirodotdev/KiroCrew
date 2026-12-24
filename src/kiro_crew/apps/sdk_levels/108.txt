@@ -1,0 +1,2 @@
+#47840
+The chat slots' open takes agent_kind="template": the agent named is the template, never a Bot that shares its name, stamped on a new slot only.

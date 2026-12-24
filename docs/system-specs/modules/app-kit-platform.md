@@ -15465,7 +15465,15 @@ opens on any config. An agent that resolves to none is stamped as named, as the
 route stores it. With no `workspace` the agent's bound workspace
 (`_workspace_name_for_dir`) is stamped, the one the route derives; a named `workspace` is
 stamped as named, as `POST /api/chat/slots/{slot}/workspace` lets an app set on its own
-slot. Neither reaches past the app's own slot: governance still resolves the app's
+slot. `open(..., agent_kind="template")` (level 108) states the namespace as the route's
+`agent_kind` does: the resolution and the judgment run with `agent_kind="template"`, so a
+`config.agents` row (a Bot) sharing the template's name is not the agent judged, and the
+new slot is stamped `agent_kind="template"`, which turn admission
+(`app_agent_binding.app_session_selects_bot`) resolves the same way. A template that
+resolves to none raises `ChatSlotRefused` and creates nothing, as the route answers
+`agent_choice_unavailable`; any other kind raises `ValueError`. The create and its stamps
+run inside `suspend_slots_push`, so the first slot list pushed carries them. Neither
+reaches past the app's own slot: governance still resolves the app's
 profile (`slot._app`), whatever the agent. `open` and `restore` read a
 restored sidebar row's window in with `load_window_off_loop`, and `send` raises
 `RuntimeError` on a slot whose window is still pending. Every call that acts on a slot

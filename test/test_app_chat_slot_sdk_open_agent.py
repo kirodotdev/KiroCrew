@@ -14,6 +14,7 @@ SDK reads it from; no real config or agent file is read.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -37,6 +38,7 @@ class _Slot:
         self.agent = fields.get("agent", "")
         self.workspace = fields.get("workspace", "default")
         self.model = fields.get("model", "")
+        self.agent_kind = ""
 
 
 class _State:
@@ -51,6 +53,9 @@ class _State:
     def get_or_create_slot(self, *, name: str, app: str = "", **fields: Any) -> _Slot:
         self.created.append({"name": name, "app": app, **fields})
         return self._slots.setdefault(name, _Slot(name, app, fields))
+
+    def suspend_slots_push(self) -> Any:
+        return contextlib.nullcontext()
 
 
 def _run(coro: Any) -> Any:
@@ -160,6 +165,92 @@ def test_an_existing_slot_keeps_its_agent_and_is_not_resolved(resolution):
     slot, created = _run(ChatSlotSDK(APP).open(state, KEY, agent="second", workspace="w2"))
     assert not created
     assert (slot.agent, slot.workspace) == ("first", "w1")
+    assert resolution["calls"] == []
+
+
+def test_a_template_kind_resolves_and_judges_the_template_over_a_bot_of_its_name(
+    monkeypatch, resolution
+):
+    """A Bot row named like the app's template does not refuse the template's slot."""
+    template = SimpleNamespace(requested_resolved=True, workspace_dir="/ws/team", bot=False)
+    bot_row = SimpleNamespace(requested_resolved=True, workspace_dir="", bot=True)
+
+    async def _resolve(config, agent, *, project_dir=None, agent_kind=""):
+        resolution["calls"].append((config, agent, project_dir, agent_kind))
+        return template if agent_kind == "template" else bot_row
+
+    monkeypatch.setattr(chat_handlers, "_resolved_birth_bindings", _resolve)
+    state = _State()
+    with pytest.raises(ChatSlotRefused, match="Bot"):
+        _run(ChatSlotSDK(APP).open(state, KEY, agent="kirocrew-research"))
+    resolution["denials"].clear()
+    slot, created = _run(
+        ChatSlotSDK(APP).open(state, KEY, agent="kirocrew-research", agent_kind="template")
+    )
+    assert created
+    assert (slot.agent, slot.agent_kind, slot.workspace) == (
+        "kirocrew-research",
+        "template",
+        "team",
+    )
+    assert resolution["calls"][-1] == (resolution["cfg"], "kirocrew-research", None, "template")
+    assert resolution["denials"] == []
+
+
+def test_the_first_slot_list_pushed_carries_the_kind_and_the_project(
+    tmp_path, monkeypatch, resolution
+):
+    """Against the real slot store: no sidebar frame shows the slot before its stamps."""
+    from chat_test_helpers import _make_state
+
+    async def _judge(raw, *, caller):
+        return "/work/repo", None
+
+    monkeypatch.setattr(chat_handlers, "_resolved_birth_project", _judge)
+    state = _make_state(tmp_path)
+    state._slots_broadcast_last = float("-inf")  # idle, so the first push goes out at once
+    frames: list[list[tuple[str, str]]] = []
+    monkeypatch.setattr(
+        state,
+        "_do_slots_broadcast",
+        lambda: frames.append([(s.agent_kind, s.project) for s in state._slots.values()]),
+    )
+    _run(
+        ChatSlotSDK(APP).open(
+            state, KEY, project="repo", agent="kirocrew-research", agent_kind="template"
+        )
+    )
+    assert frames == [[("template", "/work/repo")]]
+
+
+def test_a_template_kind_that_resolves_to_none_is_refused_and_creates_nothing(resolution):
+    resolution["bindings"].requested_resolved = False
+    state = _State()
+    with pytest.raises(ChatSlotRefused, match="no template"):
+        _run(ChatSlotSDK(APP).open(state, KEY, agent="missing", agent_kind="template"))
+    assert state.created == []
+    assert resolution["denials"] == [(APP, "chat_slot_create", KEY, "agent_choice_unavailable")]
+
+
+def test_no_kind_stamps_none_on_the_slot(resolution):
+    state = _State()
+    slot, _ = _run(ChatSlotSDK(APP).open(state, KEY, agent="reviewer", agent_kind=""))
+    assert slot.agent_kind == ""
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"agent": "reviewer", "agent_kind": "member"}, "template"),
+        ({"agent": "reviewer", "agent_kind": 1}, "agent_kind"),
+        ({"agent_kind": "template"}, "needs an agent"),
+    ],
+)
+def test_a_kind_other_than_template_or_without_an_agent_is_refused(fields, message, resolution):
+    state = _State()
+    with pytest.raises(ValueError, match=message):
+        _run(ChatSlotSDK(APP).open(state, KEY, **fields))
+    assert state.created == []
     assert resolution["calls"] == []
 
 

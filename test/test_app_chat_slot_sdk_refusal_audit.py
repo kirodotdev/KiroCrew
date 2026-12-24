@@ -13,6 +13,7 @@ so a refusal that records nothing, or records twice, fails here.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -68,6 +69,9 @@ class _State:
     def get_or_create_slot(self, *, name: str, app: str = "", **_fields: Any) -> _Slot:
         self.created.append(name)
         return self._slots.setdefault(name, _Slot(name, app))
+
+    def suspend_slots_push(self) -> Any:
+        return contextlib.nullcontext()
 
     def push_slots_update(self) -> None:
         pass
