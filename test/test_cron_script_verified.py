@@ -126,6 +126,28 @@ def test_a_pinned_file_gone_before_launch_is_a_refusal_not_a_failure(spawned) ->
     assert spawned == []
 
 
+def test_a_pinned_file_the_resolver_refuses_is_a_refusal_not_a_failure(
+    spawned, monkeypatch
+) -> None:
+    """Swapped for a link outside the script roots after the claim-time check: the
+    resolver's refusal ran nothing, so it settles as the uncounted integrity refusal."""
+    path = _script(_GOOD)
+
+    def refuse(_spec: str, **_kw: object) -> tuple[str, str]:
+        raise PermissionError("Script path blocked by security policy")
+
+    monkeypatch.setattr(cron_script, "resolve_script_path", refuse)
+    result = run_script_sandboxed(
+        f"{path}:run", "job6", timeout=FALLBACK_TIMEOUT_SECS, expected_sha256=_digest(_GOOD)
+    )
+    assert result == {
+        "status": "error",
+        "error": cron_script.CHANGED_ERROR,
+        "integrity_refused": True,
+    }
+    assert spawned == []
+
+
 def test_an_unpinned_missing_file_still_raises(spawned) -> None:
     path = _script(_GOOD)
     path.unlink()

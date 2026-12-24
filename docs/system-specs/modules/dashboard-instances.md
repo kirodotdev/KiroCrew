@@ -186,7 +186,9 @@ is a sign someone else wrote it, so the owner gets the cron failure alert (bell 
 "Blocked: its script changed after you approved it") whatever `silent` says: one sounding alert and DM per
 reminder window (a repeat adds only main's quiet bell row) (`_alert_cron_failure(changed_script=True)`), told in the gates' words
 (`TAMPERED_ERROR`) whichever stage caught it, so one change is one alert. An apply that turns a swapped job off says so in its
-reply (`turned_off`), as it says a new script waits for the owner. While a Bot is paused its schedule runs nothing, a changed file included; the first tick
+reply (`turned_off`), as it says a new script waits for the owner. A refresh file swapped for
+a link the resolver refuses (`PermissionError`) is the same changed-script refusal at
+fire, claim and launch, never a counted failure. While a Bot is paused its schedule runs nothing, a changed file included; the first tick
 after Resume refuses and alerts. A Heartbeat starts only
 jobs it can run: one it would
 refuse or skip is left for its scheduled tick, which writes the row. A real script error and a

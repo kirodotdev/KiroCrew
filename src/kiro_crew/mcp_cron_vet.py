@@ -829,8 +829,13 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
         try:
             script_path, _ = resolve_script_path(job.script, allow_bundle_roots=True)
             reason = _vet_script_file(script_path)
-        except FileNotFoundError:
-            if page_refresh.job_owner(job) is None:
+        except (FileNotFoundError, PermissionError) as exc:
+            # Gone, or swapped for a link the resolver refuses after `run_refusal` read
+            # it: the integrity refusal below, not a failure. A refusal of a file that
+            # still passes its check is the resolver's own error.
+            if page_refresh.job_owner(job) is None or (
+                isinstance(exc, PermissionError) and page_refresh.script_intact(str(job.script))
+            ):
                 raise
             reason = page_refresh.TAMPERED_ERROR
         if (
