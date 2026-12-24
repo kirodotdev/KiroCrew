@@ -260,10 +260,9 @@ def _workspace_copy_function(source, is_sensitive, refused: list[str]):
     the entry by walking the resolved *source* folder without following a link at any
     component, judges the path it walked with *is_sensitive*, and copies the bytes and
     ``copy2``'s metadata from that descriptor. A hardlinked file is copied as before:
-    its other names cannot be read from the descriptor.
-
-    A refused entry raises ``OSError`` naming its path relative to *source*, which
-    fails the whole copy, and that path is appended to *refused*.
+    its other names cannot be read from the descriptor. A refused entry raises
+    ``OSError`` naming its path relative to *source*, which fails the whole copy, and
+    that path is appended to *refused*.
     """
     # Read here, not at module level: the facade's import inventory is frozen.
     import errno
