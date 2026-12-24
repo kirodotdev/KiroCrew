@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import threading
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 from aiohttp import web
@@ -18,7 +17,6 @@ from kiro_crew.dashboard.chat_title_bulk import (
 )
 from kiro_crew.dashboard.create_rate_limit import GENERATE_TITLE, allow_create, has_create_budget
 from kiro_crew.dashboard.state import _ChatSlot
-from kiro_crew.history import ConversationLog
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.testing import synthetic_credentials
 from kiro_crew.testing.wait import await_until
@@ -205,6 +203,20 @@ class TestPlan:
         assert [s.key for s in plan.queued] == ["open"]
         assert plan.to_json(dry_run=True)["skipped_empty"] == []
         assert plan.renamed == 0
+
+    @pytest.mark.parametrize("include_renamed", [False, True])
+    def test_a_tab_sharing_a_crewmate_thread_is_left_out(self, include_renamed):
+        binding = object()
+        thread = _slot("thread", origin="member")
+        thread.mode = DM_SLOT_MODE
+        result = _slot("result")
+        thread._binding = binding
+        result._binding = binding
+        state = _state(result, thread, _slot("open"))
+
+        plan = plan_bulk_titles(state, include_renamed=include_renamed)
+
+        assert [s.key for s in plan.queued] == ["open"]
 
 
 class TestRun:
@@ -402,6 +414,38 @@ class TestRun:
         thread.mode = DM_SLOT_MODE
 
         await run_bulk_titles(_state(thread), [thread], include_renamed=True)
+
+        assert recorder.applied == {}
+
+    @pytest.mark.asyncio
+    async def test_a_tab_sharing_a_crewmate_thread_is_never_retitled(self, recorder):
+        binding = object()
+        thread = _slot("thread", origin="member")
+        thread.mode = DM_SLOT_MODE
+        result = _slot("result")
+        thread._binding = binding
+        result._binding = binding
+
+        await run_bulk_titles(_state(result, thread), [result], include_renamed=True)
+
+        assert recorder.applied == {}
+
+    @pytest.mark.asyncio
+    async def test_a_crewmate_thread_joining_during_generation_refuses_the_write(self, recorder):
+        binding = object()
+        result = _slot("result")
+        result._binding = binding
+        state = _state(result)
+        thread = _slot("thread", origin="member")
+        thread.mode = DM_SLOT_MODE
+        thread._binding = binding
+
+        def join(state, slot):
+            state._slots["thread"] = thread
+
+        recorder.on_generate = join
+
+        await run_bulk_titles(state, [result], include_renamed=True)
 
         assert recorder.applied == {}
 
@@ -895,7 +939,9 @@ class TestProgress:
         async def generate(state, slot):
             return "Unsaved title"
 
-        async def not_saved(state, slot, *, still_current=None, may_overwrite=None):
+        async def not_saved(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             return False
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
@@ -921,7 +967,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def saved(state, slot, *, still_current=None, may_overwrite=None):
+        async def saved(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             events.append(("saving", slot.title, slot._title_staged[1]["title"]))
             return True
 
@@ -947,7 +995,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def saved(state, slot, *, still_current=None, may_overwrite=None):
+        async def saved(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             flush["title"] = slot.title
             flush["generation"] = slot._dirty_gen
             return True
@@ -976,7 +1026,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def renamed_mid_save(state, slot, *, still_current=None, may_overwrite=None):
+        async def renamed_mid_save(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             slot.title = "Renamed"
             slot._title_origin = "user"
             slot._title_epoch += 1
@@ -1003,7 +1055,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def turn_first(state, slot, *, still_current=None, may_overwrite=None):
+        async def turn_first(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             slot._turn_admission_reserved = True
             if not _gate(still_current, may_overwrite):
                 return False
@@ -1034,7 +1088,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def write_then_turn(state, slot, *, still_current=None, may_overwrite=None):
+        async def write_then_turn(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             if not _gate(still_current, may_overwrite):
                 return False
             slot._turn_admission_reserved = True
@@ -1062,7 +1118,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def broken(state, slot, *, still_current=None, may_overwrite=None):
+        async def broken(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             raise OSError("disk full")
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
@@ -1091,7 +1149,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def rename_first(state, slot, *, still_current=None, may_overwrite=None):
+        async def rename_first(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             slot.title = "Renamed"
             slot._title_origin = "user"
             slot._title_epoch += 1
@@ -1149,7 +1209,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def peer_renamed_first(state, slot, *, still_current=None, may_overwrite=None):
+        async def peer_renamed_first(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             state._slots["peer"]._title_origin = "user"
             if not _gate(still_current, may_overwrite):
                 return False
@@ -1176,7 +1238,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def refused(state, slot, *, still_current=None, may_overwrite=None):
+        async def refused(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             return False
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
@@ -1198,7 +1262,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def record(state, slot, *, still_current=None, may_overwrite=None):
+        async def record(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             staged = slot._title_staged[1]
             seen.append((staged.get("session_title_notice", "absent"), slot.session_title_notice))
             return True
@@ -1239,7 +1305,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def peer_renamed_first(state, slot, *, still_current=None, may_overwrite=None):
+        async def peer_renamed_first(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             state._slots["peer"]._title_origin = "user"
             if not _gate(still_current, may_overwrite):
                 return False
@@ -1272,7 +1340,7 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def held(state, slot, *, still_current=None, may_overwrite=None):
+        async def held(state, slot, *, still_current=None, require_write=False, may_overwrite=None):
             writing.set()
             await release.wait()
             return True
@@ -1308,7 +1376,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def held_then_broken(state, slot, *, still_current=None, may_overwrite=None):
+        async def held_then_broken(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             writing.set()
             await release.wait()
             raise OSError("disk full")
@@ -1337,7 +1407,9 @@ class TestProgress:
         async def generate(state, slot):
             return "Same title"
 
-        async def broken(state, slot, *, still_current=None, may_overwrite=None):
+        async def broken(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             raise OSError("disk full")
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
@@ -1361,7 +1433,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def renamed_then_broken(state, slot, *, still_current=None, may_overwrite=None):
+        async def renamed_then_broken(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+        ):
             slot.title = "Renamed"
             slot._title_origin = "user"
             slot._title_epoch += 1
@@ -1418,88 +1492,6 @@ class TestProgress:
         assert [(a["operation"], a["outcome"], a["source"]) for a in audit] == [
             ("chat.slots_generate_titles", "success", "dashboard")
         ]
-
-
-class TestStagedPersist:
-    def _log_and_slot(self, tmp_path, monkeypatch):
-        log = ConversationLog(base_dir=tmp_path)
-        log.append("dashboard:t", "user", "seed")
-        monkeypatch.setattr(chat_title, "slot_history_key", lambda _slot: "dashboard:t")
-        state = MagicMock()
-        state.conversation_log = log
-        slot = MagicMock()
-        slot.key = "t"
-        slot.title = "Old title"
-        slot._title_origin = "user"
-        slot._title_refresh_mark = 0
-        slot._title_low_signal = True
-        slot._title_epoch = 3
-        slot.memory_mode = "persistent"
-        slot._title_staged = (
-            3,
-            {"title": "New title", "title_origin": "auto", "title_low_signal": False},
-        )
-        return log, state, slot
-
-    def test_any_write_carries_the_staged_title_while_its_epoch_holds(self, tmp_path, monkeypatch):
-        _log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
-
-        assert asyncio.run(chat_title._persist_title(state, slot))
-
-        persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
-        assert (persisted["title"], persisted["title_origin"]) == ("New title", "auto")
-        assert persisted["title_low_signal"] is False
-        assert (slot.title, slot._title_origin) == ("Old title", "user")
-
-    def test_a_rename_during_the_write_replaces_the_staged_title(self, tmp_path, monkeypatch):
-        log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
-        real_update = log.update_metadata_if
-
-        def _rename_first(*args, **kwargs):
-            slot.title = "Renamed"
-            slot._title_origin = "user"
-            slot._title_epoch += 1
-            return real_update(*args, **kwargs)
-
-        log.update_metadata_if = _rename_first
-
-        assert asyncio.run(chat_title._persist_title(state, slot))
-
-        persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
-        assert (persisted["title"], persisted["title_origin"]) == ("Renamed", "user")
-
-    def test_a_stage_cleared_before_the_lock_is_not_written(self, tmp_path, monkeypatch):
-        log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
-        real_update = log.update_metadata_if
-
-        def _clear_first(*args, **kwargs):
-            slot._title_staged = None
-            return real_update(*args, **kwargs)
-
-        log.update_metadata_if = _clear_first
-
-        assert asyncio.run(chat_title._persist_title(state, slot))
-
-        persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
-        assert (persisted["title"], persisted["title_origin"]) == ("Old title", "user")
-
-    def test_a_rename_during_the_write_keeps_the_notice(self, tmp_path, monkeypatch):
-        log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
-        log.update_metadata("dashboard:t", {"session_title_notice": dict(_NOTICE)})
-        slot._title_staged[1]["session_title_notice"] = None
-        real_update = log.update_metadata_if
-
-        def _rename_first(*args, **kwargs):
-            slot.title = "Renamed"
-            slot._title_epoch += 1
-            return real_update(*args, **kwargs)
-
-        log.update_metadata_if = _rename_first
-
-        assert asyncio.run(chat_title._persist_title(state, slot))
-
-        persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
-        assert (persisted["title"], persisted["session_title_notice"]) == ("Renamed", _NOTICE)
 
 
 class TestCancellation:

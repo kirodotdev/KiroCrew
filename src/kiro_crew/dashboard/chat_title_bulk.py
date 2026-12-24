@@ -112,6 +112,10 @@ def _binding_busy(state: DashboardState, slot: Any) -> bool:
     return any(_is_busy(tab) for tab in binding_tabs(state, slot))
 
 
+def _binding_member_thread(state: DashboardState, slot: Any) -> bool:
+    return any(_is_member_thread(tab) for tab in binding_tabs(state, slot))
+
+
 def _renamed(state: DashboardState, slot: Any) -> bool:
     return any(tab._title_origin == _TITLE_ORIGIN_USER for tab in binding_tabs(state, slot))
 
@@ -144,7 +148,7 @@ def plan_bulk_titles(state: DashboardState, *, include_renamed: bool) -> _BulkTi
     under_construction = _under_construction(state)
     planned: list[Any] = []
     for key, slot in list(state._slots.items()):
-        if slot.is_closing or key in under_construction or _is_member_thread(slot):
+        if slot.is_closing or key in under_construction or _binding_member_thread(state, slot):
             continue
         binding = getattr(slot, "_binding", None)
         if binding is not None and any(binding is seen for seen in planned):
@@ -201,7 +205,7 @@ async def _retitle_one(
             or _binding_busy(state, slot)
         ):
             return _UNCHANGED
-        if _is_member_thread(slot):
+        if _binding_member_thread(state, slot):
             return _UNCHANGED
         if not include_renamed and _renamed(state, slot):
             return _UNCHANGED
@@ -218,6 +222,7 @@ async def _retitle_one(
             or _binding_moved(state, slot, epochs)
             or not _still_current(state, slot)
             or _binding_busy(state, slot)
+            or _binding_member_thread(state, slot)
         ):
             return _UNCHANGED
         applied_epoch = slot._title_epoch + 1
@@ -227,6 +232,7 @@ async def _retitle_one(
             nonlocal refused
             refused = (
                 _binding_busy(state, slot)
+                or _binding_member_thread(state, slot)
                 or _binding_moved(state, slot, epochs, skip=slot)
                 or (not include_renamed and _renamed(state, slot))
             )
