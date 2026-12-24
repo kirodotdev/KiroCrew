@@ -189,17 +189,45 @@ async def commit_step(run: Project, step: Task) -> str:
 async def _commit_in_turn(run: Project, step: Task) -> str:
     """Stage, commit and settle the marks, with the run's commit lock held."""
     step.commit_sha = ""
+    add_error: RuntimeError | None = None
     try:
-        await _git_effect(run.work_dir, "add", "-A")
+        try:
+            # core.ignorecase=false stages a case-only rename on a case-insensitive
+            # filesystem (NTFS/APFS) instead of dropping it as unchanged.
+            # --ignore-errors lets one unindexable name (a reserved or trailing-dot
+            # name on NTFS) cost only that file, not every later step of the run.
+            await _git_effect(
+                run.work_dir,
+                "-c",
+                "core.ignorecase=false",
+                "add",
+                "-A",
+                "--ignore-errors",
+            )
+        except RuntimeError as exc:
+            add_error = exc
         head_tree = (await _git(run.work_dir, "rev-parse", "HEAD^{tree}")).strip()
         idx_tree = (await _git(run.work_dir, "write-tree")).strip()
         if head_tree != idx_tree:
+            if add_error is not None:
+                logger.warning(
+                    "git add -A in %s failed but staged changes were committed; "
+                    "the unindexable file stays in the worktree: %s",
+                    run.work_dir,
+                    add_error,
+                )
             await _git_effect(run.work_dir, "commit", "-m", f"step {step.index}: {step.title}")
+        elif add_error is not None:
+            raise add_error
     except Exception:
         step.uncommitted_work = await _worktree_has_changes(run)
         raise
     for task in run.tasks:
         task.uncommitted_work = False
+    if add_error is not None:
+        # The bad name is still in the worktree after the commit, so a passed step
+        # must keep its worktree rather than let finalize remove it.
+        step.uncommitted_work = await _worktree_has_changes(run)
     if head_tree == idx_tree:
         return ""
     sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
