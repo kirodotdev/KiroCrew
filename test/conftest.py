@@ -632,6 +632,7 @@ from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_pod_host_lend_cache,
 )
 from conftest_resets_proxy import _reset_proxy_environment  # noqa: E402,F401
+from conftest_resets_reasoning_effort import _reset_reasoning_effort_globals  # noqa: E402,F401
 from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_buffered_recall_uses,
 )
@@ -1410,25 +1411,6 @@ def pytest_internalerror(excrepr, excinfo) -> None:
         file=sys.stderr,
         flush=True,
     )
-
-
-@per_test_guard
-def _reset_reasoning_effort_globals():
-    """Snapshot + restore the process-global reasoning-effort allowlist around
-    each test. The allowlist is union-only/monotonic by design (persistence
-    safety), and several AcpSessionHandle tests drive synthetic effort levels
-    through ``_sync_effort_levels`` -> ``update_reasoning_effort_values``;
-    without this, a level like ``"extreme"`` leaks into the global and poisons
-    validation tests sharing the xdist worker (e.g. test_chat_slot_reasoning_effort)."""
-    import kiro_crew.dashboard.chat_persistence as _cp
-
-    saved_values = set(_cp._reasoning_effort_values)
-    saved_ordered = list(_cp._reasoning_effort_ordered)
-    try:
-        yield
-    finally:
-        _cp._reasoning_effort_values = saved_values
-        _cp._reasoning_effort_ordered = saved_ordered
 
 
 @per_test_guard
