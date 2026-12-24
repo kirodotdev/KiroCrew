@@ -1421,16 +1421,18 @@ def test_a_switch_off_start_loads_only_what_mains_start_loads(
     assert not found, _red(found)
 
 
+@pytest.mark.parametrize("part", range(4))
 def test_each_switch_off_process_loads_only_what_mains_loads(
-    held_main: tuple[Path, Path],
+    held_main: tuple[Path, Path], part: int
 ) -> None:
     """Guard 2 ii per process: each of ``OFF_PROCESS_ENTRIES``, alone in a switch-off
     interpreter, loads what it loads on the main this tree holds plus ``OFF_LOAD_ALLOWED``.
     The start entries load most of the package on main, so a module-scope import that a
-    small process (the MCP stub, the STT decoder) gains shows only here."""
+    small process (the MCP stub, the STT decoder) gains shows only here. In parts, because
+    each interpreter compiles what it imports and one test's children share one bound."""
     main_src, home = held_main
     found = []
-    for entry in DATA.OFF_PROCESS_ENTRIES:
+    for entry in DATA.OFF_PROCESS_ENTRIES[part::4]:
         loaded = g.off_start_modules(g.SRC, [entry], home)
         main = g.off_start_modules(main_src, [entry], home)
         judged = g.judge_off_start(loaded, g.fabric_predicate(DATA), main, DATA.OFF_LOAD_ALLOWED)
