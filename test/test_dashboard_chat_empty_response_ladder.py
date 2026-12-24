@@ -325,8 +325,8 @@ class TestEmptyResponseRetryLadder:
     async def test_discarded_episode_cannot_speak_for_a_later_turn(self, tmp_path: Path) -> None:
         """A discarded continuation's episode does not lend its wording to the next turn.
 
-        Stop, plan Cancel and rewind discard the entry without resetting the counter, so
-        the flag is read only on the ladder's OWN continuation.
+        The flag is read only on the ladder's OWN continuation, however the counter
+        came to be spent.
         """
         state, slot, client, _run_chat = self._make_state_and_slot(tmp_path)
         # What a productive CONTINUE rung leaves behind when its continuation
@@ -381,8 +381,8 @@ class TestEmptyResponseRetryLadder:
     ) -> None:
         """Any runner-authored continuation inside a productive episode keeps the wording.
 
-        A Stop hook's `decision: block` dispatches ahead of the ladder's continuation in
-        the same episode, which is why the episode is keyed on user origin, not bodies.
+        Other recoveries and a Stop hook's instruction run in the same episode, which is
+        why the episode is keyed on user origin, not bodies.
         """
         from kiro_crew.dashboard.chat_utils import _PROMISE_ONLY_CONTINUE_MSG
 
