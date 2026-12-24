@@ -69,7 +69,8 @@ comes right after a line ending with `:`, `=` or `=>` (blank lines aside), the l
 cut fell in included, or right after a cut line whose end cannot be told, such as one that
 holds only blanks, since a value may start there. When the cut falls inside a private key,
 the rest of that key goes too, if its last line comes within 64,000 characters after the
-cut; otherwise lines of the key can remain, so look for them before you share. A file with no line that starts an
+cut; otherwise lines of the key can remain, so look for them before you share. Lines before
+and between keys that close to the cut go with them. A file with no line that starts an
 entry, such as a crash dump, keeps only the line that says it was cut. The logs on disk are
 unchanged. A secret written in prose, a value with
 no name in front of it, or one written after its name and a comma, such as

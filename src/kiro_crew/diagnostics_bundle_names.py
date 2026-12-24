@@ -386,9 +386,9 @@ def _markers(rows: tuple[ArmourRow, ...]) -> tuple[re.Pattern[str], int]:
 
 def _key_markers() -> tuple[re.Pattern[str], int]:
     """The BEGIN (group ``begin``) and END lines of a private key, PEM or PGP, from the
-    shared rule's own rows, and the characters after a cut in which a key it fell in must
-    end: the longest block that rule reads, four times over, since each key line can be a
-    record of its own."""
+    shared rule's own rows, and how many characters after a cut or an END line another END
+    line may still be a cut key's: the longest block that rule reads, four times over,
+    since each key line can be a record of its own."""
     # Deferred, as in `_identifiers`: importing the table builds it.
     from kiro_crew.security.redaction_structured.charsets import cached
     from kiro_crew.security.redaction_structured.table import TABLE
@@ -396,42 +396,42 @@ def _key_markers() -> tuple[re.Pattern[str], int]:
     return cached(TABLE.armour, _markers)
 
 
-def key_opens_at(line: str) -> int:
-    """Where the first private key begins in *line* that does not end on it, else ``-1``."""
-    opened: list[int] = []
-    for m in _key_markers()[0].finditer(line):
-        if m["begin"]:
-            opened.append(m.start())
-        elif opened:
-            opened.pop()
-    return opened[0] if opened else -1
+def holds_key_begin(line: str) -> bool:
+    """Whether a private key's BEGIN line is on *line*."""
+    return any(m["begin"] for m in _key_markers()[0].finditer(line))
 
 
-def lines_of_a_cut_key(lines: Iterable[str]) -> int:
-    """How many of the first *lines* after a cut belong to a private key the cut fell in.
+def dropped_with_a_key(lines: Iterable[str]) -> tuple[int, tuple[int, int] | None]:
+    """What goes with the first of *lines*, which the trim drops: ``(count, begin)``.
 
     The shared rule finds a key by its BEGIN line, so the rest of a key whose BEGIN line is
-    gone would stay. Such a rest shows as one END line more than BEGIN lines before it:
-    every line up to and with that END counts. So a BEGIN on that same line is gone too, and
-    its own END is then one more. Only the characters :func:`_key_markers` bounds this by are
-    read, and a log that only mentions an END line loses at most those and the rest of
-    that line.
+    dropped would stay. Which END line is that key's cannot be told, since keys can be logged
+    into each other, so the first *count* lines go, up to and with the last END line of any
+    kind in reach (:func:`_key_markers`) of the start or of the END line before it. When a
+    BEGIN among them has no later END of its own kind there, the first such one is *begin*,
+    its line and column: the window starts at it, and the shared rule replaces what follows
+    up to that key's END, or to the end of the text. The cost is the ordinary lines before
+    and between keys. Each line is read once.
     """
-    markers, most = _key_markers()
-    cut = opened = size = 0
-    for i, line in enumerate(lines, start=1):
-        for m in markers.finditer(line[: most - size]):
-            if not m["begin"]:
-                if opened:
-                    opened -= 1
-                else:
-                    cut = i
-            elif cut != i:
-                opened += 1
-        size += len(line)
-        if size >= most:
+    markers, reach = _key_markers()
+    count = 1
+    since = 0
+    opened: dict[str, tuple[int, int]] = {}  # each kind's first BEGIN with no END after it
+    for i, line in enumerate(lines):
+        ended = False
+        for m in markers.finditer(line[: reach - since]):
+            kind = m[0].split(" ", 1)[1]
+            if m["begin"]:
+                opened.setdefault(kind, (i, m.start()))
+            else:
+                ended = True
+                opened.pop(kind, None)
+        if ended:
+            count = i + 1
+        since = 0 if ended else since + len(line)
+        if since >= reach:
             break
-    return cut
+    return count, min((at for at in opened.values() if at[0] < count), default=None)
 
 
 def _ends_item(text: str, at: int) -> bool:

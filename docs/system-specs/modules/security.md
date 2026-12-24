@@ -7684,13 +7684,14 @@ the cut notice. The line the cut fell in is read too, then dropped: when it, or 
 line dropped after it that is not blank, ends with a separator, or the cut line's end cannot
 be told (it holds only blanks, or what may be the rest of an escape, a `=>` or a character
 the cut split), a value may start on the next record (`diagnostics_bundle_names.opens_value`),
-so that record is dropped as well. A private key is found by its BEGIN line, so when the cut
-fell inside a key, or the trim drops its BEGIN line, every line up to its END line is dropped
-(`diagnostics_bundle_names.lines_of_a_cut_key`, with the shared rule's PEM and PGP rows, within
-64,000 characters; BEGIN lines and END lines are counted, so two keys logged into each other go
-both). A key whose BEGIN line the trim drops, on the cut line too, and that has no END line
-there is kept from its BEGIN line on, and the scrub replaces what follows; the rest of one
-whose BEGIN line the cut took stays (not covered). Each of these tests reads the line as the scrub will,
+so that record is dropped as well. A private key is found by its BEGIN line, so when the trim
+drops the cut line or a line with a BEGIN, every line up to the last END line of any kind within
+64,000 characters goes too, and again from there (`diagnostics_bundle_names.dropped_with_a_key`,
+with the shared rule's PEM and PGP rows). It does not ask which END is whose, since keys can be
+logged into each other. When a BEGIN among those lines has no later END of its own kind there,
+the window starts at that BEGIN, and the scrub replaces what follows. Not covered: a key whose
+BEGIN line the cut took and with no END line in reach. The cost is the ordinary lines before and
+between keys that close to a cut. Each of these tests reads the line as the scrub will,
 after `validation.strip_hidden_unicode`; the kept lines are the original text.
 
 So a new channel arrives with four things stated: its source list, the content property

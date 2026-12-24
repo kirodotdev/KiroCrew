@@ -11,6 +11,8 @@ such as an AWS access key ID stay readable.
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 import json
 import string
 import zipfile
@@ -884,19 +886,49 @@ def test_bundle_cut_log_drops_a_key_whose_end_line_goes_on():
     assert not left and clean.endswith(_NEXT)
 
 
-@pytest.mark.parametrize("order", ["1B1E2E", "1BE1E", "1B12E2E"])
-def test_bundle_cut_log_drops_a_key_that_another_one_runs_into(order):
-    """Two keys logged line by line at once: a BEGIN line of the second does not end the
-    search for the END line of the first."""
-    chars = string.ascii_letters + string.digits
-    body = [synth(64, chars, seed=220 + i) for i in range(8)]
-    lines = iter(body)
-    marker = {key: "-----%s PRIVATE KEY-----" % word for key, word in _MARKER_WORDS}
-    log = "cut\n" + "".join(
-        "02:09:51 INFO x: %s\n" % (marker.get(step) or next(lines)) for step in order
-    )
-    left, clean = _kept_key_lines(log + _NEXT, body)
-    assert not left and clean.endswith(_NEXT)
+_KEY_KINDS = ("PRIVATE KEY", "RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK")
+
+
+@pytest.mark.parametrize("ends", list(itertools.product((True, False), repeat=2)))
+@pytest.mark.parametrize(
+    "kinds", [*((k, k) for k in _KEY_KINDS), *itertools.permutations(_KEY_KINDS, 2)]
+)
+def test_bundle_cut_log_with_two_keys_in_every_order_keeps_only_what_no_line_marks(kinds, ends):
+    """Two keys logged into each other line by line, in every order and cut at every line.
+
+    Two things may stay, and nothing else: a key whose BEGIN line the cut took and that has
+    no END line, and what the scrub leaves of the same log without a cut (of two keys of
+    one kind, the first END line ends the first BEGIN line's key)."""
+    names = [[hashlib.sha256(b"%d-%d" % (k, i)).hexdigest() for i in range(2)] for k in range(2)]
+    body = names[0] + names[1]
+    keys = [
+        ["-----BEGIN %s-----" % kind, *lines] + ["-----END %s-----" % kind] * end
+        for kind, lines, end in zip(kinds, names, ends)
+    ]
+    total = len(keys[0]) + len(keys[1])
+    for first in itertools.combinations(range(total), len(keys[0])):
+        turns = [iter(keys[0]), iter(keys[1])]
+        owner = [0 if at in first else 1 for at in range(total)]
+        log = ["02:09:51 INFO x: %s\n" % next(turns[k]) for k in owner]
+        whole = diagnostics._scrub_bundle("".join(log) + _NEXT)[0]
+        for cut in range(total):
+            left, clean = _kept_key_lines("x\n" + "".join(log[cut:]) + _NEXT, body)
+            unmarked = {b for k in (0, 1) if k in owner[:cut] and not ends[k] for b in names[k]}
+            assert not [b for b in left if b not in unmarked and b not in whole], (owner, cut)
+
+
+def test_bundle_cut_log_full_of_keys_is_trimmed_in_linear_time():
+    """Each line is read once, however many keys, open or ended, follow the cut."""
+    lines = ["-----BEGIN %s-----" % kind for kind in _KEY_KINDS]
+    unit = "\n".join([*lines, "-----END PRIVATE KEY-----"]) + "\n"
+    note = "...[truncated: showing last 9 bytes]...\n"
+
+    def trim(size: int) -> None:
+        diagnostics._begin_at_event_boundary(note + "x\n" + unit * size, True)
+
+    trim(1)  # the first call builds the shared rule table
+    work = [_interpreter_work(lambda: trim(size)) for size in (200, 400, 600)]
+    assert _linear_work(work), work
 
 
 def test_bundle_cut_log_with_an_end_line_alone_loses_at_most_a_key_s_length():
