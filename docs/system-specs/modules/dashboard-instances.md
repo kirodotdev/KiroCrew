@@ -152,9 +152,16 @@ case are refused, since their files would collide on a case-insensitive disk. A 
 credential redactor would rewrite is refused too, since types are served to the page's
 readers and name its jobs; the state read scrubs each type as it does the label. A page that names no Bot (a root session's own page, keyed `session:<digest>`) has no refresh scripts, so `sync` reconciles nothing for it. The sync is
 idempotent; the scheduler's start runs it for every Bot (`sync_all`) and removes the
-jobs of a Bot that is gone (its binding file absent; a binding that does not resolve
-right now keeps its jobs, and a pinned page that cannot be read, or a record whose `package` pin is not well formed (`Instance.package_malformed`), or one behind a link (which the store reads as no record), changes no job; one Bot's failure is logged and the rest go on; a gone Bot's scripts folder with no job left is removed too), and deleting a Bot removes its jobs with its goal
-check-ins. A failed sync does not undo the apply: the reply's `refresh` names it.
+jobs and scripts folder of a Bot that is gone. The ROSTER decides which Bots exist
+(`member_roster.roster_slugs`, the base of the delete path's `_member_slug_is_claimed`),
+never a DM binding, so a Bot whose DM was never opened keeps its jobs and is synced. A
+roster that cannot be read whole, holds a crew whose identity does not resolve, or reads
+empty removes nothing, and each removal is decided again under the Bot's sync lock. A
+pinned page that cannot be read, or a record whose `package` pin is not well formed
+(`Instance.package_malformed`), or one behind a link (which the store reads as no
+record), changes no job; one Bot's failure is logged and the rest go on. A gone Bot's
+scripts folder left with no job is not swept: no job runs its files. Deleting a Bot removes its jobs with its goal
+check-ins, and `kirocrew agent delete` reports each as a `page refresh job`. A failed sync does not undo the apply: the reply's `refresh` names it.
 
 A run that cannot record is SKIPPED when the cause is the recording side, so no switch or
 outage pauses a healthy job or raises an error: the previous outcome stands (`run_skipped`),

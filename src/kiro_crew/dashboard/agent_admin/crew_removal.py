@@ -74,37 +74,17 @@ def _member_slug_is_claimed(slug: str) -> bool:
     member whose record the delete already committed -- because the predicate
     answers about that slug alone and never about the tree.
     """
-    from kiro_crew import members as members_mod
-    from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+    from kiro_crew.member_roster import roster_slugs
 
-    try:
-        cfg = KiroCrewConfig.load()
-    except Exception:
+    roster = roster_slugs()
+    if roster is None:
         logger.warning(
-            "crew delete: cannot read the roster to decide whether %r is still claimed; "
+            "crew delete: the roster cannot be read, so %r cannot be shown unclaimed; "
             "keeping its crew log",
             slug,
-            exc_info=True,
         )
         return True
-    if DEGRADED_WHOLE_CONFIG in cfg.degraded_sections:
-        logger.warning(
-            "crew delete: the roster was not readable as a whole, so %r cannot be shown "
-            "unclaimed; keeping its crew log",
-            slug,
-        )
-        return True
-    for candidate in cfg.agents:
-        try:
-            if members_mod.member_slug(candidate, cfg) == slug:
-                return True
-        except Exception:
-            # A crew whose persisted identity will not resolve derives no valid
-            # slug, so it cannot be the owner of this one. Skipped rather than
-            # treated as a claim, the same stance the sibling enumeration takes.
-            continue
-    return False
+    return slug in roster[0]
 
 
 def _reclaim_deleted_member_crew_log(name: str, cfg: KiroCrewConfig) -> None:
@@ -156,7 +136,7 @@ def _reclaim_deleted_member_crew_log(name: str, cfg: KiroCrewConfig) -> None:
 
 async def _remove_goal_check_ins(
     crons: Any, name: str, cfg: KiroCrewConfig, actor: str
-) -> list[str] | None:
+) -> list[tuple[str, str]] | None:
     """Remove a deleted crewmate's goal check-ins and page refresh jobs. Never raises.
 
     Each check-in is a gateway-owned job keyed ``goal-<cadence>:<slug>``
@@ -166,9 +146,10 @@ async def _remove_goal_check_ins(
     a slug another live crew still derives keeps its schedules. The goal record
     itself stays, like the rules file beside it.
 
-    Returns the names of the jobs removed, or ``None`` when the removal failed.
+    Returns ``(kind, name)`` per job removed, *kind* being ``"goal check-in"`` or
+    ``"page refresh job"``, or ``None`` when the removal failed.
     """
-    removed: list[str] = []
+    removed: list[tuple[str, str]] = []
     removed_ids: list[str] = []
     try:
         from kiro_crew.dashboard import goal_reminder
@@ -179,15 +160,15 @@ async def _remove_goal_check_ins(
             return removed
         from kiro_crew.dashboard import page_refresh
 
-        jobs = await goal_reminder.reminder_jobs(crons, slug)
+        jobs = [("goal check-in", j) for j in await goal_reminder.reminder_jobs(crons, slug)]
         # The page's refresh scripts go with it: nothing else would remove them.
-        jobs += await page_refresh.refresh_jobs(crons, slug)
+        jobs += [("page refresh job", j) for j in await page_refresh.refresh_jobs(crons, slug)]
         # An unreadable store lists as empty; that is a failure, not "none".
         crons.raise_if_store_unreadable()
         from kiro_crew.cron_service.removed_runs import end_removed_runs
 
         try:
-            for job in jobs:
+            for kind, job in jobs:
                 # The sync removal in a worker thread, not ``remove_job_async``: on a
                 # service no gateway started (the CLI's), the async form would arm a
                 # scheduler timer on this short-lived loop. In the gateway the worker
@@ -195,7 +176,7 @@ async def _remove_goal_check_ins(
                 if await asyncio.to_thread(
                     crons.remove_job, job.id, actor=actor, source="agent.delete"
                 ):
-                    removed.append(job.name or job.id)
+                    removed.append((kind, job.name or job.id))
                     removed_ids.append(job.id)
         finally:
             # A run still going is stopped, as a Schedule delete stops it, before its
@@ -207,7 +188,9 @@ async def _remove_goal_check_ins(
         return removed
     except Exception:
         logger.warning(
-            "crew delete: could not remove the goal check-ins of %r", name, exc_info=True
+            "crew delete: could not remove the goal check-ins and page refresh jobs of %r",
+            name,
+            exc_info=True,
         )
         return None
 
@@ -398,7 +381,8 @@ async def _remove_member_leftovers(
     Every step runs whatever the one before it did. Returns one
     ``(outcome, kind, detail)`` per thing touched: *outcome* is ``"removed"``,
     ``"kept"`` (a worktree :func:`remove_crewmate_worktrees` keeps on purpose) or
-    ``"failed"``; *kind* is ``"avatar"``, ``"goal check-in"``, ``"thread session"``,
+    ``"failed"``; *kind* is ``"avatar"``, ``"goal check-in"``, ``"page refresh job"``,
+    ``"thread session"``,
     ``"pause"``, ``"worktree"`` or ``"private template copy"``; *detail* names the item,
     empty for a failure.
     """
@@ -421,8 +405,8 @@ async def _remove_member_leftovers(
     if crons is not None:
         jobs = await _remove_goal_check_ins(crons, name, cfg, actor)
         if jobs is None:
-            report.append(("failed", "goal check-in", ""))
-        report.extend(("removed", "goal check-in", job) for job in jobs or ())
+            report += [("failed", "goal check-in", ""), ("failed", "page refresh job", "")]
+        report.extend(("removed", kind, job) for kind, job in jobs or ())
     # Its page summaries' rows, apart from the cron store: a store that cannot be
     # read must not leave them behind. Unless another live crew still derives its
     # slug; a failure is logged and the delete goes on.

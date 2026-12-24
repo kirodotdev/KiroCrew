@@ -23,7 +23,7 @@ from kiro_crew.config import config_dir
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service.store import _CRONS_FILE
-from kiro_crew.dashboard import goal_reminder, page_summaries, page_upgrade
+from kiro_crew.dashboard import goal_reminder, page_refresh, page_summaries, page_upgrade
 from kiro_crew.dashboard.agent_admin import avatars
 from kiro_crew.dashboard.handlers import agents as agents_facade
 from kiro_crew.member_goals import CADENCES
@@ -62,6 +62,13 @@ def _seed(agents_dir: Path) -> CronService:
                 message="x",
                 cron_expr="0 9 * * *",
             )
+        svc.add_managed_job(
+            page_refresh.managed_key(slug, "ci"),
+            name=f"Dashboard refresh: {slug} ci",
+            message="x",
+            every_secs=600,
+            enabled=False,
+        )
     return svc
 
 
@@ -91,13 +98,23 @@ def test_cli_delete_removes_what_the_dashboard_delete_removes(
     assert (agents_dir / "kirocrew.json").exists()
     assert avatars._pending_avatar_path(CREW) is None
     # Only the deleted crew's check-ins go; another crew's and a plain job stay.
-    assert _job_names() == sorted(["unrelated", *(f"{kept_slug} {c}" for c in CADENCES)])
+    assert _job_names() == sorted(
+        [
+            "unrelated",
+            f"Dashboard refresh: {kept_slug} ci",
+            *(f"{kept_slug} {c}" for c in CADENCES),
+        ]
+    )
     out = capsys.readouterr()
     lines = out.out.splitlines()
     assert lines[0] == f"Deleted agent: {CREW}"
     assert "Removed avatar" in lines
     assert f"Removed private template copy: {CREW}" in lines
     assert sum(line.startswith("Removed goal check-in: ") for line in lines) == len(CADENCES)
+    # A page refresh job is reported as one, never as a goal check-in.
+    slug = member_slug(CREW, KiroCrewConfig())
+    assert f"Removed page refresh job: Dashboard refresh: {slug} ci" in lines
+    assert not any("goal check-in: Dashboard refresh" in line for line in lines)
     assert out.err == ""
 
 
@@ -178,7 +195,10 @@ def test_an_unreadable_cron_store_is_a_failed_step_not_none_to_remove(
     assert page_upgrade._read_book() == {"other": 2}
     out = capsys.readouterr()
     assert f"Removed private template copy: {CREW}" in out.out
-    assert out.err.strip() == f"Error: could not remove the goal check-ins of '{CREW}'"
+    assert out.err.splitlines() == [
+        f"Error: could not remove the goal check-ins of '{CREW}'",
+        f"Error: could not remove the page refresh jobs of '{CREW}'",
+    ]
 
 
 def test_a_sandboxed_delete_refuses_before_anything_is_removed(

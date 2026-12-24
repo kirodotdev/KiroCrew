@@ -580,6 +580,7 @@ def _handle_agent(args: argparse.Namespace) -> None:
 _LEFTOVER_FAILED = {
     "avatar": "the avatar",
     "goal check-in": "the goal check-ins",
+    "page refresh job": "the page refresh jobs",
     "worktree": "the worktrees",
     "private template copy": "the private template copy",
 }
@@ -605,7 +606,7 @@ def _remove_deleted_agent_leftovers(name: str, cfg: KiroCrewConfig, bound_templa
     try:
         crons = CronService(base_dir=config_dir())
     except Exception:  # noqa: BLE001 - the other steps still run
-        report.append(("failed", "goal check-in", ""))
+        report += [("failed", "goal check-in", ""), ("failed", "page refresh job", "")]
     report += asyncio.run(_remove_member_leftovers(name, cfg, bound_template, crons, "cli"))
     ok = True
     for outcome, kind, detail in report:

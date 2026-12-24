@@ -786,80 +786,66 @@ class PageUnreadable(RuntimeError):
     """The page in force pins a package that cannot be read: nothing is decided."""
 
 
-def _bot_slugs() -> tuple[dict[str, str], set[str]]:
-    """``({slug: member}, present)``: the Bots whose binding resolved, and every slug
-    with a binding file at all. Blocking file IO.
+def _roster() -> tuple[dict[str, str], bool]:
+    """``({slug: crew name}, sure)``: the Bots the roster holds, and whether it can
+    show a Bot gone. Blocking IO.
 
-    A slug in *present* but not in the map has a binding that did not resolve now (an
-    unreadable file, a config in a degraded state): it is neither synced nor pruned.
-    Only a missing folder reads as no Bots. A folder that cannot be listed raises
-    ``OSError``, so nothing is pruned on a listing that saw nothing (``Path.glob`` and
-    ``is_dir`` would read it as empty).
+    The ROSTER decides which Bots exist (``member_roster.roster_slugs``, the base of
+    the delete path's own check), not a DM binding: a Bot whose DM was never opened
+    has no binding and still owns its page and jobs. *sure* is ``False`` when the
+    roster cannot be read as a whole, when a crew's identity did not resolve, and
+    when it reads empty (the loader reads an ``agents`` value that is not an object
+    as no crews): then nothing is pruned.
     """
-    from kiro_crew import member_records
-    from kiro_crew import members as members_mod
+    from kiro_crew.member_roster import roster_slugs
 
-    out: dict[str, str] = {}
-    present: set[str] = set()
-    root = member_records.records_dir(members_mod.DM_BINDINGS_DIR_NAME)
-    try:
-        with os.scandir(root) as listing:
-            names = sorted(e.name for e in listing if e.name.endswith(".json"))
-    except FileNotFoundError:
-        return out, present
-    for slug in (name[: -len(".json")] for name in names):
-        present.add(slug)
-        try:
-            binding = members_mod.read_dm_binding(slug)
-        except Exception:
-            continue
-        member = binding.get("member") if isinstance(binding, dict) else None
-        if isinstance(member, str) and member:
-            out[slug] = member
-    return out, present
-
-
-def _script_folders() -> list[str]:
-    """The Bot folders under the scripts root; ``[]`` when there is none. Blocking IO."""
-    try:
-        with os.scandir(_scripts_root()) as listing:
-            return sorted(e.name for e in listing if e.is_dir(follow_symlinks=False))
-    except FileNotFoundError:
-        return []
-    except OSError:
-        logger.warning("page refresh: the scripts folder could not be listed", exc_info=True)
-        return []
+    roster = roster_slugs()
+    if roster is None:
+        return {}, False
+    bots, complete = roster
+    return bots, complete and bool(bots)
 
 
 async def sync_all(crons: Any) -> None:
     """:func:`sync` for every Bot, and removal of refresh jobs whose Bot is gone.
 
     Run once when the scheduler starts, so the store matches the pages in force
-    whatever happened while the gateway was down. A Bot is gone only when its binding
-    FILE is gone: one whose binding does not resolve right now keeps its jobs (with
-    the owner's yes and their history) untouched. Each Bot's failure is logged and
-    the rest go on.
+    whatever happened while the gateway was down. A Bot is gone only when a roster
+    that was read whole holds no crew deriving its slug (:func:`_roster`); a roster
+    that is unsure removes nothing. Each Bot's failure is logged and the rest go on.
     """
     if crons is None:
         return
-    bots, present = await asyncio.to_thread(_bot_slugs)
-    jobs = await crons.list_jobs_async(include_disabled=True)
-    # An unreadable store lists as empty; going on would decide from nothing.
-    crons.raise_if_store_unreadable()
-    stray: dict[str, list[Any]] = {}
-    for job in jobs:
-        parsed = parse_managed_key(getattr(job, "managed_by", ""))
-        if parsed is None:
-            continue  # not a page's job: a malformed key is left alone
-        slug = parsed[0]
-        if slug not in present:
-            stray.setdefault(slug, []).append(job)
+    bots, sure = await asyncio.to_thread(_roster)
+    if sure:
+        jobs = await crons.list_jobs_async(include_disabled=True)
+        # An unreadable store lists as empty; going on would decide from nothing.
+        crons.raise_if_store_unreadable()
+        stray: dict[str, list[Any]] = {}
+        for job in jobs:
+            parsed = parse_managed_key(getattr(job, "managed_by", ""))
+            if parsed is None:
+                continue  # not a page's job: a malformed key is left alone
+            if parsed[0] not in bots:
+                stray.setdefault(parsed[0], []).append(job)
+        await _remove_stray(crons, stray)
+    else:
+        logger.warning("page refresh: the roster is unsure, so no Bot's jobs are removed")
+    for slug, member in bots.items():
+        try:
+            await sync(crons, slug, member, member)
+        except Exception:
+            logger.warning("page refresh: syncing %s's refresh jobs failed", slug, exc_info=True)
+
+
+async def _remove_stray(crons: Any, stray: dict[str, list[Any]]) -> None:
+    """Remove the jobs and files of the Bots in *stray*, each under the lock `sync`
+    takes and decided again there: a Bot made since the snapshot keeps its jobs."""
     locks = _SYNC_LOCKS.setdefault(asyncio.get_running_loop(), {})
     for slug, slug_jobs in stray.items():
-        # Under the lock `sync` takes, and decided again there: a Bot bound and applied
-        # since the snapshot above has a binding now, and its new jobs and files stay.
         async with locks.setdefault(slug, asyncio.Lock()):
-            if slug in (await asyncio.to_thread(_bot_slugs))[1]:
+            bots, sure = await asyncio.to_thread(_roster)
+            if not sure or slug in bots:
                 continue
             removed: list[str] = []
             try:
@@ -879,20 +865,6 @@ async def sync_all(crons: Any) -> None:
                 )
                 continue
             await asyncio.to_thread(remove_scripts, slug)
-    # A gone Bot's folder with no job left (a `kirocrew agent delete` that raced an
-    # apply in the gateway) is found from the folder itself, under the same lock and
-    # decided again there.
-    for slug in await asyncio.to_thread(_script_folders):
-        if slug in present or slug in stray:
-            continue
-        async with locks.setdefault(slug, asyncio.Lock()):
-            if slug not in (await asyncio.to_thread(_bot_slugs))[1]:
-                await asyncio.to_thread(remove_scripts, slug)
-    for slug, member in bots.items():
-        try:
-            await sync(crons, slug, member, member)
-        except Exception:
-            logger.warning("page refresh: syncing %s's refresh jobs failed", slug, exc_info=True)
 
 
 #: The start-up syncs in flight, held so a task is not collected before it runs.

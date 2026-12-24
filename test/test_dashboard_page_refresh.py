@@ -152,6 +152,16 @@ def _applied(monkeypatch, tmp_path, version: int, entries: list[dict[str, Any]])
     )
 
 
+def _only_zed(monkeypatch) -> None:
+    """A roster that holds one other Bot, whose own sync does nothing here."""
+
+    async def no_sync(*_a: Any, **_k: Any) -> dict:
+        return {}
+
+    monkeypatch.setattr(page_refresh, "_roster", lambda: ({"zed-bot": "zed"}, True))
+    monkeypatch.setattr(page_refresh, "sync", no_sync)
+
+
 def test_sync_adds_one_job_per_entry_and_a_second_sync_adds_nothing(monkeypatch, tmp_path) -> None:
     store = _Store()
     _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
@@ -274,7 +284,7 @@ def test_the_start_up_sync_removes_jobs_of_a_bot_that_is_gone(monkeypatch, tmp_p
             _Schedule(every_secs=600),
         )
     )
-    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: ({"ada-bot": "ada"}, {"ada-bot"}))
+    monkeypatch.setattr(page_refresh, "_roster", lambda: ({"ada-bot": "ada"}, True))
     _applied(monkeypatch, tmp_path, 1, [{"type": "ci", "every_min": 10, "script": _SRC}])
     asyncio.run(page_refresh.sync_all(store))
     assert store.removed == ["old"]
@@ -311,7 +321,7 @@ def test_the_start_up_sweep_leaves_a_malformed_key_alone(monkeypatch, tmp_path, 
     store = _Store()
     managed = page_refresh.MANAGED_PREFIX + slug_of(outside) + ":ci"
     store.jobs.append(_StoredJob("bad", managed, "x:refresh", "gone", _Schedule(every_secs=600)))
-    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: ({}, set()))
+    _only_zed(monkeypatch)
     asyncio.run(page_refresh.sync_all(store))
     assert store.removed == [] and [j.id for j in store.jobs] == ["bad"]
     assert (outside / _DIGEST_NAME).is_file()
@@ -347,6 +357,36 @@ def test_a_well_formed_key_parses_and_a_malformed_one_does_not() -> None:
         assert page_refresh.parse_managed_key(bad) is None
 
 
+def test_a_roster_bot_whose_dm_was_never_opened_keeps_its_jobs_across_a_restart(
+    monkeypatch, tmp_path
+) -> None:
+    """The roster, not a DM binding, says a Bot exists: a Bot whose page was applied
+    before anyone opened its DM keeps its approved job, its on state, its history and
+    its file when the gateway starts again."""
+    from types import SimpleNamespace
+
+    from kiro_crew import member_records
+    from kiro_crew import members as members_mod
+    from kiro_crew.config import loader
+
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = True  # the owner's yes
+    job.last_status = "ok"  # type: ignore[attr-defined]  # its history
+    path = page_refresh._spec_file(job.script)
+    (tmp_path / "bindings").mkdir()
+    monkeypatch.setattr(member_records, "records_dir", lambda _name: tmp_path / "bindings")
+    cfg = SimpleNamespace(agents={"ada": object()}, degraded_sections=set())
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda _cls: cfg))
+    monkeypatch.setattr(members_mod, "member_slug", lambda name, _cfg: f"{name}-bot")
+    asyncio.run(page_refresh.sync_all(store))  # the restart
+    assert store.removed == [] and store.jobs == [job]
+    assert job.enabled is True and job.last_status == "ok"  # type: ignore[attr-defined]
+    assert path.read_text() == _SRC
+
+
 def test_the_start_up_sweep_keeps_a_bot_bound_since_its_snapshot(monkeypatch, tmp_path) -> None:
     store = _Store()
     store.jobs.append(
@@ -358,9 +398,10 @@ def test_the_start_up_sweep_keeps_a_bot_bound_since_its_snapshot(monkeypatch, tm
             _Schedule(every_secs=600),
         )
     )
-    # The first look sees no binding; by the time the sweep acts, the Bot is bound.
-    views = iter([({}, set()), ({"new-bot": "new"}, {"new-bot"})])
-    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: next(views, ({}, {"new-bot"})))
+    # The first look sees no such crew; by the time the sweep acts, it is made.
+    later = ({"zed-bot": "zed", "new-bot": "new"}, True)
+    views = iter([({"zed-bot": "zed"}, True), later])
+    monkeypatch.setattr(page_refresh, "_roster", lambda: next(views, later))
     removed_files: list[str] = []
     monkeypatch.setattr(page_refresh, "remove_scripts", removed_files.append)
     asyncio.run(page_refresh.sync_all(store))
@@ -398,7 +439,7 @@ def test_the_start_up_sweep_stops_the_runs_it_removed_when_a_later_removal_fails
 
     monkeypatch.setattr(store, "remove_job_async", remove)
     monkeypatch.setattr(removed_runs, "end_removed_runs", end)
-    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: ({}, set()))
+    _only_zed(monkeypatch)
     asyncio.run(page_refresh.sync_all(store))  # logged, and the sweep goes on
     assert stopped == [["old1"]]
     assert [j.id for j in store.jobs] == ["old2"]
@@ -461,7 +502,7 @@ def test_an_unreadable_store_stops_the_sync_before_any_file_goes(monkeypatch, tm
     assert len(store.jobs) == 1
 
 
-def test_a_bot_whose_binding_does_not_resolve_now_keeps_its_jobs(monkeypatch, tmp_path) -> None:
+def test_a_roster_with_a_crew_that_does_not_resolve_removes_no_job(monkeypatch, tmp_path) -> None:
     store = _Store()
     store.jobs.append(
         _StoredJob(
@@ -472,8 +513,8 @@ def test_a_bot_whose_binding_does_not_resolve_now_keeps_its_jobs(monkeypatch, tm
             _Schedule(every_secs=600),
         )
     )
-    # bea-bot's binding file exists but does not resolve (a degraded config).
-    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: ({}, {"bea-bot"}))
+    # bea-bot's crew is in the roster but its identity does not resolve right now.
+    monkeypatch.setattr(page_refresh, "_roster", lambda: ({"ada-bot": "ada"}, False))
     asyncio.run(page_refresh.sync_all(store))
     assert [j.id for j in store.jobs] == ["kept"] and store.removed == []
 
@@ -500,15 +541,18 @@ def test_a_gone_bots_failed_removal_still_lets_the_live_bots_sync(monkeypatch, t
         synced.append(slug)
         return {}
 
-    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: ({"ada-bot": "ada"}, {"ada-bot"}))
+    monkeypatch.setattr(page_refresh, "_roster", lambda: ({"ada-bot": "ada"}, True))
     monkeypatch.setattr(page_refresh, "sync", fake_sync)
     asyncio.run(page_refresh.sync_all(store))
     assert synced == ["ada-bot"]
     assert [j.id for j in store.jobs] == ["stray"]
 
 
-def test_a_bindings_folder_that_cannot_be_listed_removes_no_job(monkeypatch, tmp_path) -> None:
-    from kiro_crew import member_records
+@pytest.mark.parametrize("roster", [None, ({}, True)], ids=["unreadable", "empty"])
+def test_a_roster_that_cannot_show_a_bot_gone_removes_no_job(monkeypatch, roster) -> None:
+    """A config that cannot be read whole, or reads with no crews at all (the loader
+    reads an ``agents`` value that is not an object so), proves no Bot gone."""
+    from kiro_crew import member_roster
 
     store = _Store()
     store.jobs.append(
@@ -520,22 +564,28 @@ def test_a_bindings_folder_that_cannot_be_listed_removes_no_job(monkeypatch, tmp
             _Schedule(every_secs=600),
         )
     )
-    monkeypatch.setattr(member_records, "records_dir", lambda _name: tmp_path)
-
-    def unlistable(_path: Any) -> Any:
-        raise PermissionError(13, "Permission denied")
-
-    monkeypatch.setattr(page_refresh.os, "scandir", unlistable)
-    with pytest.raises(PermissionError):
-        asyncio.run(page_refresh.sync_all(store))
+    monkeypatch.setattr(member_roster, "roster_slugs", lambda: roster)
+    asyncio.run(page_refresh.sync_all(store))
     assert [j.id for j in store.jobs] == ["kept"] and store.removed == []
 
 
-def test_a_missing_bindings_folder_reads_as_no_bots(monkeypatch, tmp_path) -> None:
-    from kiro_crew import member_records
+def test_a_crew_whose_identity_does_not_resolve_makes_the_roster_unsure(monkeypatch) -> None:
+    from types import SimpleNamespace
 
-    monkeypatch.setattr(member_records, "records_dir", lambda _name: tmp_path / "absent")
-    assert page_refresh._bot_slugs() == ({}, set())
+    from kiro_crew import member_roster
+    from kiro_crew import members as members_mod
+    from kiro_crew.config import loader
+
+    def slug_of(name: str, _cfg: Any) -> str:
+        if name == "bea":
+            raise ValueError("member_id does not resolve")
+        return f"{name}-bot"
+
+    cfg = SimpleNamespace(agents={"ada": object(), "bea": object()}, degraded_sections=set())
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda _cls: cfg))
+    monkeypatch.setattr(members_mod, "member_slug", slug_of)
+    assert member_roster.roster_slugs() == ({"ada-bot": "ada"}, False)
+    assert page_refresh._roster() == ({"ada-bot": "ada"}, False)
 
 
 def test_an_unreadable_pinned_page_changes_no_job(monkeypatch, tmp_path) -> None:
@@ -909,26 +959,6 @@ def test_an_explicit_release_still_reads_as_no_package(monkeypatch) -> None:
     assert page_refresh.applied_package("ada-bot") == (3, None)
 
 
-def test_the_start_up_sync_removes_a_gone_bots_folder_with_no_job(monkeypatch, tmp_path) -> None:
-    """A delete that raced an apply can leave a gone Bot's scripts with no job; the
-    start-up sync finds the folder itself, and a live or unresolved Bot's stays."""
-    home, _outside = _home(monkeypatch, tmp_path)
-    root = home / "crons" / "dashboard-refresh"
-    for slug in ("gone-bot", "ada-bot", "bea-bot"):
-        (root / slug).mkdir()
-        (root / slug / _DIGEST_NAME).write_text("x")
-    monkeypatch.setattr(
-        page_refresh, "_bot_slugs", lambda: ({"ada-bot": "ada"}, {"ada-bot", "bea-bot"})
-    )
-
-    async def fake_sync(*_a: Any, **_k: Any) -> dict:
-        return {}
-
-    monkeypatch.setattr(page_refresh, "sync", fake_sync)
-    asyncio.run(page_refresh.sync_all(_Store()))
-    assert sorted(p.name for p in root.iterdir()) == ["ada-bot", "bea-bot"]
-
-
 # ── A key under the prefix that does not parse is another installer's job ──
 
 _FOREIGN = "dashboard-refresh:ada-bot:ci:nightly"
@@ -954,7 +984,7 @@ def test_a_foreign_key_under_the_prefix_survives_an_apply_and_a_start_up_sync(
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     _applied(monkeypatch, tmp_path, 4, [])  # a template adopted: every page job goes
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
-    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: ({}, set()))  # the Bot is gone
+    _only_zed(monkeypatch)  # the Bot is gone
     asyncio.run(page_refresh.sync_all(store))
     assert [j.id for j in store.jobs] == ["theirs"] and "theirs" not in store.removed
 
