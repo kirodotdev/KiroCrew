@@ -284,9 +284,7 @@ async def test_a_flood_after_the_run_does_not_push_its_output_out(instant, monke
 async def test_a_mark_that_may_be_a_later_commands_ends_nothing(
     instant, monkeypatch, command, before, reading, after
 ):
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.handlers.terminal_bash_prompt.run_editor_open", lambda _: reading
-    )
+    monkeypatch.setattr(terminal, "run_editor_open", lambda _: reading)
     sess = await _tab(command + "\n")
     await terminal._record_and_forward_terminal_output(sess, _shown(before))
     await _send(sess, "true\n")
@@ -333,7 +331,7 @@ async def test_ctrl_z_ends_nothing_unless_the_program_ignored_it(
 @pytest.mark.parametrize("marks,done", [("{0}", False), ("{0}{on}", True)])
 async def test_later_commands_never_finish_an_older_run(instant, monkeypatch, marks, done):
     """A loop over lines whose end an old Bash cannot show: the user goes on in the tab."""
-    monkeypatch.setattr("kiro_crew.dashboard.handlers.terminal_bash_prompt.run_editor_open", bool)
+    monkeypatch.setattr(terminal, "run_editor_open", bool)
     sess = await _tab(LOOP3 + "\n")
     await terminal._record_and_forward_terminal_output(sess, _shown("x\n{off}1\n" + marks + P))
     for _ in range(4):
