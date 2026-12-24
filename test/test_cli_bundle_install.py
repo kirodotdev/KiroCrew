@@ -15,6 +15,7 @@ import os
 import platform
 import tarfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import test_cli_manifest_signature as signing
@@ -79,6 +80,17 @@ def test_a_run_without_the_option_downloads_what_it_always_did(
         f"/feed/{channel}/latest-cli.json",
         f"/cli/{channel}/{version}/{signing.WHEEL_NAME}",
     ]
+
+
+@posix
+def test_a_bundle_install_stays_in_its_venv_after_a_switch(
+    tmp_path: Path, test_key  # noqa: F811
+) -> None:
+    """pipx would add a second install, and a service would keep running the first."""
+    (tmp_path / "run" / "data-home-python" / "bundle-1.x").mkdir(parents=True)
+    result, _urls, with_pipx = _run(tmp_path, test_key, "--system-python", marker="bundle")
+    assert "Installing into managed venv" in result.stdout, result.stderr
+    assert not with_pipx
 
 
 @linux_glibc
@@ -252,7 +264,11 @@ def test_a_link_in_place_of_a_wheel_or_a_missing_lock_is_refused(tmp_path: Path,
 
 
 def _pip_arguments(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extras: tuple[str, ...] = (), **over: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extras: tuple[str, ...] = (),
+    short: str | None = None,
+    **over: str,
 ) -> list[str]:
     archive = _archive(tmp_path / "served", LOCK, ("wheels/a-1-py3-none-any.whl", b"wheel"))
 
@@ -261,7 +277,10 @@ def _pip_arguments(
         dest.write_bytes(archive.read_bytes())
 
     monkeypatch.setattr(bundle, "_download_to_file", download)
-    monkeypatch.setattr(bundle, "_MIN_FREE_BYTES", 0)
+    room = {tmp_path: 1300 << 20, tmp_path / "work": 2 * archive.stat().st_size}
+    if short is not None:
+        room[tmp_path / short] -= 1
+    monkeypatch.setattr(bundle.shutil, "disk_usage", lambda p: SimpleNamespace(free=room[Path(p)]))
     payload = {
         "version": "9.9.9",
         "sha256": "c" * 64,
@@ -272,7 +291,9 @@ def _pip_arguments(
     }
     work = tmp_path / "work"
     work.mkdir()
-    return bundle.pip_arguments(payload, work / "k.whl", work, "kirocrew", extras)
+    return bundle.pip_arguments(
+        payload, work / "k.whl", work, "kirocrew", extras, venv_parent=tmp_path
+    )
 
 
 def test_pip_gets_no_index_and_a_hash_for_every_package(tmp_path: Path, monkeypatch) -> None:
@@ -282,6 +303,15 @@ def test_pip_gets_no_index_and_a_hash_for_every_package(tmp_path: Path, monkeypa
     lock = Path(args[args.index("-r") + 1]).read_text(encoding="utf-8").splitlines()
     assert lock[-1] == f"kirocrew[memory-index]==9.9.9 --hash=sha256:{'c' * 64}"
     assert all("--hash=sha256:" in line for line in lock)
+
+
+@pytest.mark.parametrize("short", ["", "work"])
+def test_each_disk_is_asked_only_for_what_it_will_hold(
+    tmp_path: Path, monkeypatch, short: str
+) -> None:
+    with pytest.raises(wheel_engine.WheelUpdateError, match="disk space") as refused:
+        _pip_arguments(tmp_path, monkeypatch, short=short)
+    assert f"in {tmp_path / short} " in str(refused.value)
 
 
 def test_a_bundle_of_another_size_is_refused(tmp_path: Path, monkeypatch) -> None:

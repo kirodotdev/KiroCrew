@@ -1430,6 +1430,7 @@ def _apply_locked(
             progress("Downloading the signed dependency bundle…")
             offline = _bundle.pip_arguments(
                 *(payload, wheel_path, workdir, distribution_name(), _carried_extras()),
+                venv_parent=layout.legacy.parent,
                 cancel=ctx.cancel,
             )
 

@@ -36,7 +36,7 @@ BUNDLE_SCHEMA = "kirocrew-cli-bundle-manifest-v1"
 BUNDLE_FIELDS = frozenset({"bundle_sha256", "bundle_size", "bundle_url", "wheel_size"})
 _SIZE_RE = re.compile(r"[1-9][0-9]{0,8}\Z")
 _WHEEL_NAME_RE = re.compile(r"wheels/([A-Za-z0-9][A-Za-z0-9_.+-]*\.whl)\Z")
-#: What a bundle update writes beside the running tree: the new venv, with the engine.
+#: What a bundle update needs beside the running tree: the new venv, with the engine.
 _MIN_FREE_BYTES = 1300 * 1024 * 1024
 
 
@@ -106,6 +106,7 @@ def pip_arguments(
     distribution: str,
     extras: tuple[str, ...],
     *,
+    venv_parent: Path,
     cancel: ApplyCancel | None = None,
 ) -> list[str]:
     """Download and unpack the signed bundle; return what ``pip install`` takes.
@@ -113,14 +114,16 @@ def pip_arguments(
     ``--isolated`` ignores user settings. The caller also sets ``PIP_CONFIG_FILE``
     to the null device so system and venv configuration cannot add remote links.
     """
-    free = shutil.disk_usage(workdir).free
-    if free < _MIN_FREE_BYTES:
-        raise WheelUpdateError(
-            f"not enough free disk space for a bundle update ({free >> 20} MiB free, "
-            f"{_MIN_FREE_BYTES >> 20} MiB required)"
-        )
     archive = workdir / "bundle.tar.gz"
     size = int(payload["bundle_size"])
+    # The staging directory holds the archive and, beside it, the wheels it carries.
+    for where, needed in ((venv_parent, _MIN_FREE_BYTES), (workdir, 2 * size)):
+        free = shutil.disk_usage(where).free
+        if free < needed:
+            raise WheelUpdateError(
+                f"not enough free disk space in {where} for a bundle update "
+                f"({free >> 20} MiB free, {needed >> 20} MiB required)"
+            )
     _download_to_file(
         payload["bundle_url"],
         archive,

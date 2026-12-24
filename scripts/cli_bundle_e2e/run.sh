@@ -22,7 +22,9 @@ fi
 cp -r /t/cdn /cdn
 echo "127.0.0.1 download.crew.kiro.dev" >> /etc/hosts
 export CURL_CA_BUNDLE=/t/tls.pem SSL_CERT_FILE=/t/tls.pem
-python3 /e2e/serve.py 2>/dev/null & until [ -e /tmp/ready ]; do sleep 0.2; done
+python3 /e2e/serve.py 2>/tmp/serve.log &
+for _ in $(seq 100); do [ -e /tmp/ready ] && break; sleep 0.2; done
+[ -e /tmp/ready ] || { echo "the download host did not start"; cat /tmp/serve.log; exit 1; }
 TAG=$(ls /cdn/cli/nightly/9.0.0.dev1 | sed -n 's/^cli-bundle-manifest-\(.*\)\.json$/\1/p')
 FEED=/cdn/feed/nightly/latest-cli-bundle-$TAG.json; mkdir -p "$(dirname "$FEED")"
 V1=/cdn/cli/nightly/9.0.0.dev1; V2=/cdn/cli/nightly/9.0.0.dev2
@@ -33,19 +35,21 @@ ok() { echo "PASS $1"; }
 no() { echo "FAIL $1"; bad=1; tail -n 25 /tmp/log; }
 install() { sh /cdn/cli.sh --channel nightly "$@" > /tmp/log 2>&1; }
 nothing() { [ ! -e "$HOME/.kiro/crew-venv" ] && [ -z "$(ls "$HOME/.kiro/crew-python" 2>/dev/null)" ]; }
+tamper() { python3 -c 'import sys; f = open(sys.argv[1], "r+b"); f.seek(5000); b = f.read(1)[0]; f.seek(5000); f.write(bytes([b ^ 1]))' "$1"; }
 refuse() {  # <name> <expected words>
   if install --bundle; then no "$1: installed"; elif ! grep -q "$2" /tmp/log; then no "$1: other reason"; elif nothing; then ok "$1"; else no "$1: left files"; fi
 }
 
 serve $V1
 B=$V1/kirocrew-bundle-9.0.0.dev1-$TAG.tar.gz; cp "$B" /tmp/good
-printf x | dd of="$B" bs=1 seek=5000 conv=notrunc 2>/dev/null; refuse "tampered bundle" "mismatch"
+tamper "$B"; refuse "tampered bundle" "mismatch"
 head -c 1000000 /tmp/good > "$B"; refuse "truncated bundle" "mismatch"
 cp /tmp/good "$B"
 grep -v '"signature"' $V1/cli-bundle-manifest-$TAG.json > "$FEED"; refuse "unsigned manifest" "signature verification failed"
 sed 's/2026-12-24T00/2026-12-25T00/' $V1/cli-bundle-manifest-$TAG.json > "$FEED"; refuse "edited manifest" "signature verification failed"
 cp $V1/cli-manifest-$TAG.json "$FEED"; refuse "wheel manifest in its place" "does not match"
 cp $V1/wrong-cpu.json "$FEED"; refuse "bundle for another CPU" "does not match"
+serve /cdn/cli/nightly/8.0.0.dev1; refuse "release older than --bundle" "never updated"
 rm "$FEED"; refuse "release with no bundle" "no signed bundle"
 serve $V1
 
@@ -75,7 +79,7 @@ PY1=$(ls -d ~/.kiro/crew-python/*)
 
 serve $V2
 cp $V2/kirocrew-bundle-9.0.0.dev2-$TAG.tar.gz /tmp/good2
-printf x | dd of=$V2/kirocrew-bundle-9.0.0.dev2-$TAG.tar.gz bs=1 seek=5000 conv=notrunc 2>/dev/null
+tamper $V2/kirocrew-bundle-9.0.0.dev2-$TAG.tar.gz
 if $KC update > /tmp/log 2>&1; then no "update with a tampered bundle succeeded"; elif grep -q 'SHA-256 mismatch' /tmp/log && $KC --version | grep -qx 'kirocrew 9.0.0.dev1'; then ok "failed update keeps the old version"; else no "failed update"; fi
 cp /tmp/good2 $V2/kirocrew-bundle-9.0.0.dev2-$TAG.tar.gz
 : > "$PIP_LOG" || exit 1
@@ -88,7 +92,7 @@ serve $V1
 if install && $KC --version | grep -qx 'kirocrew 9.0.0.dev1' && grep -q 'recorded bundle choice' /tmp/log; then ok "re-run without the flag stays on the bundle"; else no "re-run without the flag"; fi
 [ -x "$PY1/python/bin/python3.12" ] && ok "earlier Python kept" || no "earlier Python kept"
 BEFORE=$(ls ~/.kiro/crew-python | wc -l)
-printf x | dd of="$B" bs=1 seek=5000 conv=notrunc 2>/dev/null
+tamper "$B"
 if install; then no "tampered re-run succeeded"; elif grep -q mismatch /tmp/log && $KC --version | grep -qx 'kirocrew 9.0.0.dev1' && [ "$(ls ~/.kiro/crew-python | wc -l)" = "$BEFORE" ]; then ok "failed re-run keeps the old version"; else no "failed re-run"; fi
 cp /tmp/good "$B"
 

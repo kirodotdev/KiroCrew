@@ -1,9 +1,10 @@
-"""Stage a download host for run.sh: two test-signed releases of this checkout.
+"""Stage a download host for run.sh: test-signed releases of this checkout.
 
     make.py <checkout> <build-cli-bundle.sh output directory> <out>
 
 Each release is the published wheel in that directory with this checkout's Python
-files and a throwaway key in place of the pinned one, beside the real bundle.
+files and a throwaway key in place of the pinned one, beside the real bundle. OLD is
+a release from before --bundle.
 """
 
 import base64
@@ -22,7 +23,9 @@ tree, real, out = (Path(a).resolve() for a in sys.argv[1:4])
 out.mkdir(parents=True)
 (out / "cdn").mkdir()
 BASE = "https://download.crew.kiro.dev"
-VERSIONS = ("9.0.0.dev1", "9.0.0.dev2")
+OLD = "8.0.0.dev1"
+VERSIONS = (OLD, "9.0.0.dev1", "9.0.0.dev2")
+UPDATER = "kiro_crew/platform/wheel_engine_bundle.py"
 
 
 def run(*argv):
@@ -96,6 +99,8 @@ for version in VERSIONS:
     ):
         for info in src.infolist():
             data, name = src.read(info), info.filename
+            if version == OLD and name == UPDATER:
+                continue
             ours = tree / "src" / name
             if name.endswith(".py") and "_build_info" not in name and ours.is_file():
                 data = ours.read_bytes()
@@ -123,7 +128,7 @@ for version in VERSIONS:
                     len(data),
                 )
             )
-        have = {r[0] for r in rows}
+        have = {r[0] for r in rows} | ({UPDATER} if version == OLD else set())
         for path in (tree / "src/kiro_crew").rglob("*.py"):
             name = path.relative_to(tree / "src").as_posix()
             if name not in have:

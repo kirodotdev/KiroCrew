@@ -315,8 +315,8 @@ On a Linux machine that can reach only `download.crew.kiro.dev`, pass `--bundle`
 signed bundle on that host, and the installer contacts no other host and never falls
 back to one. It needs x86_64 or aarch64, glibc 2.28 or newer, about 1.3 GB free where
 Crew installs and 600 MB in the temp directory. Only the nightly channel has bundles
-today, so add `--channel nightly`; a release with none is refused and nothing is
-installed. The choice is saved in `python-mode` like the ones above: later runs and
+today, so add `--channel nightly`; a release with none, or one from before this
+option, is refused and nothing is installed. The choice is saved in `python-mode` like the ones above: later runs and
 updates stay on the bundle, and an update is offered only once its bundle is out.
 The bundle holds no optional extra but the memory index, so an install that has
 another one is refused by name. Each re-run unpacks a new Python (about 90 MB) and

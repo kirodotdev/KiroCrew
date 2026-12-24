@@ -587,7 +587,8 @@ def _run_installer(
     if os.name == "nt":
         pytest.skip("cli.sh is supported on macOS and Linux only")
     tools, curl_marker, install_marker = _write_fake_tools(root)
-    env = os.environ.copy()
+    # The installer reads its options from KIROCREW_*: the host's own never reach a run.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("KIROCREW_")}
     env.update(
         {
             "PATH": f"{tools}{os.pathsep}{env['PATH']}",

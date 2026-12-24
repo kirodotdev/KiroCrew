@@ -26,8 +26,7 @@
 #
 # Options / env: `cli.sh --help` prints them (the text is in the argument loop).
 #
-# --bundle: a host that can reach only the download host installs from one signed
-# bundle (a Python and every dependency wheel) instead of uv, GitHub and PyPI.
+# --bundle: Python and every dependency from one signed bundle on the download host.
 #
 # KAS engine: after the wheel is installed, the new `kirocrew kas install` runs
 # (the step near the end says how it can fail). --no-kas skips it, for this run only.
@@ -827,11 +826,9 @@ _provision_bundle() {
       else if (NF != 6) ok = 0
       if (!ok) bad = 1 }
     END { exit bad || NR == 0 }' "$TMP/bundle.list"; } || err "the bundle holds an entry that is not safe to unpack — refusing to install"
-  # Beside the data home, like the uv interpreters, and always a new directory: an
-  # existing one may be in use, or changed by an agent. shortcut: a re-run leaves
-  # the Python before it (about 90 MB), which another venv tree may still run on.
-  _b_store="${KIROCREW_HOME:-$HOME/.kiro/crew}"
-  _b_store="${KIROCREW_PYTHON_DIR:-${_b_store%/}-python}"
+  # Always a new directory: an existing one may be in use, or changed by an agent.
+  # shortcut: a re-run leaves the Python before it (90 MB); another venv may run on it.
+  _b_store="${KIROCREW_PYTHON_DIR:-${_DATA_HOME%/}-python}"
   mkdir -p "$_b_store" && _b_dir="$(mktemp -d "$_b_store/bundle-$_b_ver.XXXXXX")" \
     || err "could not create a directory for Python in $_b_store. Nothing was changed."
   _BUNDLE_PY="$_b_dir"
@@ -1198,6 +1195,8 @@ echo "Downloaded $WHEEL_NAME (${_whl_kb} KB); verifying SHA-256 ..."
 GOT="$($SHA_CMD "$WHL" | awk '{print $1}')"
 [ "$GOT" = "$SHA" ] || err "SHA-256 mismatch (expected $SHA, got $GOT) — refusing to install"
 echo "Verified SHA-256."
+[ "$BUNDLE" != 1 ] || "$PY" -m zipfile -l "$WHL" | grep '^kiro_crew/platform/wheel_engine_bundle\.py ' >/dev/null \
+  || err "kirocrew $VER is older than --bundle: it could be installed but never updated. Use a newer release. Nothing was changed."
 
 # The umask was tightened before the interpreter block (see there); each
 # branch below restores it once its tree is built.
@@ -1223,7 +1222,9 @@ _add_memory_index_extra() {
     echo "Note: no memory-index wheel for this host; recall keeps reading every memory." >&2
   fi
 }
-if [ "$BUNDLE" != 1 ] && command -v pipx >/dev/null 2>&1; then
+# A --bundle install keeps its venv after a switch: a pipx copy would leave a service on the old one.
+_bundle_made() { for _b_dir in "${KIROCREW_PYTHON_DIR:-${_DATA_HOME%/}-python}"/bundle-*; do [ -d "$_b_dir" ]; return; done; }
+if [ "$BUNDLE" != 1 ] && ! _bundle_made && command -v pipx >/dev/null 2>&1; then
   echo "Installing with pipx ..."
   # `pipx install --force` over an existing venv removes the whole venv when pip
   # fails, which would take a WORKING `kirocrew` down with it. So the venv is copied
