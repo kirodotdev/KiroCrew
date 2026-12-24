@@ -200,7 +200,8 @@ once (`PROBE_METHOD`), and has two verdicts:
   Windows the tree is suspended and the runtime's own drain ends it. An ordinary shutdown
   keeps its grace and its order.
 - **The retried turn is told.** Its prompt adds that a command without a result was stopped
-  partway (`runtime_recovery_fabric.recovery_text`). The model may run the command again.
+  partway (`runtime_recovery_fabric.recovery_text`), to check which steps took effect before a rerun,
+  and to ask first where the person wanted one run or a second could do harm.
 - **Every way back to an engine is covered by the ask it makes**: a return after an
   unconfirmed close, the sticky placement, a new chat, a warm spare, a wake from
   hibernation, a watchdog's reset, and an MCP change that reloads the session each send it a

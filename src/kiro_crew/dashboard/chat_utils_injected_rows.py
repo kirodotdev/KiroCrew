@@ -148,7 +148,11 @@ _CONN_RECOVER_MSG = (
 _ENGINE_ENDED_RECOVER_MSG = (
     f"{_CONN_RECOVER_MSG} Every command still running was ended with that "
     "process: one without a result above was stopped partway and its later "
-    "steps never ran, so do not report it as finished."
+    "steps never ran, so do not report it as finished. "
+    "Before you run it again, find out which of its steps took effect. If the "
+    "user asked for it to run only once, or a second run could do harm (a "
+    "deploy, a message, a payment), do not run it again: say what happened and "
+    "ask."
 )
 _BUSY_RECOVER_MSG = (
     f"{BUSY_RECOVERY_PREFIX}\n"
