@@ -97,7 +97,7 @@ def _git(repo: Path, *args: str) -> str:
         "commit.gpgsign=false",
     ]
     return subprocess.run(
-        ["git", *identity, *args], cwd=repo, check=True, capture_output=True, text=True, timeout=60
+        ["git", *identity, *args], cwd=repo, check=True, capture_output=True, text=True
     ).stdout.strip()
 
 
@@ -121,7 +121,6 @@ def _resolved_base(repo: Path, tmp_path: Path, head_sha: str) -> str:
         cwd=repo,
         check=True,
         capture_output=True,
-        timeout=60,
         env={**os.environ, "HEAD_SHA": head_sha, "GITHUB_OUTPUT": str(output)},
     )
     (line,) = output.read_text(encoding="utf-8").splitlines()
@@ -131,6 +130,9 @@ def _resolved_base(repo: Path, tmp_path: Path, head_sha: str) -> str:
 def test_changes_job_diffs_from_the_resolved_base():
     steps, index = _changes_steps()
     assert steps[index]["with"].get("base") == "${{ steps.diff-base.outputs.sha }}"
+    (step,) = [s for s in steps[:index] if s.get("id") == "diff-base"]
+    assert step["if"] == "github.event_name == 'pull_request'"
+    assert step["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the step runs in bash on a Linux runner")
@@ -163,3 +165,19 @@ def test_changes_job_keeps_the_event_base_off_the_merge_commit(tmp_path):
     _commit(repo, "website/frontend.ts")
     head = _commit(repo, "src/backend.py")
     assert _resolved_base(repo, tmp_path, head) == ""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs in bash on a Linux runner")
+def test_changes_job_keeps_the_event_base_on_another_merge_commit(tmp_path):
+    """A PR head that merged main in is a merge commit, but not the PR's own."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _commit(repo, "README.md")
+    _git(repo, "switch", "-q", "-c", "pr")
+    _commit(repo, "website/frontend.ts")
+    _git(repo, "switch", "-q", "main")
+    _commit(repo, "src/backend.py")
+    _git(repo, "switch", "-q", "pr")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    assert _resolved_base(repo, tmp_path, _git(repo, "rev-parse", "HEAD")) == ""
