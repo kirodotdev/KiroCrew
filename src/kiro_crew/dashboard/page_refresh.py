@@ -64,6 +64,29 @@ def managed_key(slug: str, type_name: str) -> str:
     return f"{MANAGED_PREFIX}{slug}:{type_name}"
 
 
+def parse_managed_key(managed: Any) -> tuple[str, str] | None:
+    """``(slug, type)`` of a page refresh job's installer key, or ``None``.
+
+    The cron store is agent-writable, so a key is checked whole before a job counts as
+    a page's: the prefix, then exactly one ``:``, a slug ``members.validate_slug``
+    accepts and a ``custom`` type name. Anything else is not a page job and is left
+    alone, so no part of a malformed key ever names a folder.
+    """
+    from kiro_crew.crew_log.projection_dashboard import custom_type_name_ok
+    from kiro_crew.members import validate_slug
+
+    if not isinstance(managed, str) or not managed.startswith(MANAGED_PREFIX):
+        return None
+    slug, sep, type_name = managed[len(MANAGED_PREFIX) :].partition(":")
+    if not sep or not custom_type_name_ok(type_name):
+        return None
+    try:
+        validate_slug(slug)
+    except ValueError:
+        return None
+    return slug, type_name
+
+
 def is_refresh_job(job: Any, slug: str, member: str = "") -> bool:
     """Whether *job* is an enabled refresh job of Bot *slug*.
 
@@ -117,11 +140,30 @@ async def run_page_refresh(crons: Any, slug: str, member: str) -> int:
     return started
 
 
-def scripts_dir(slug: str) -> Path:
-    """The folder of Bot *slug*'s applied refresh scripts."""
+def _scripts_root() -> Path:
+    """``<data home>/crons/dashboard-refresh``, the folder every Bot's scripts sit in."""
     from kiro_crew.config.paths import config_dir
 
-    return config_dir() / "crons" / SCRIPTS_DIR / slug
+    return config_dir() / "crons" / SCRIPTS_DIR
+
+
+#: A slug ``validate_slug`` accepts, for reading the root back through :func:`scripts_dir`.
+_ANY_SLUG: Final[str] = "any"
+
+
+def scripts_dir(slug: str) -> Path:
+    """The folder of Bot *slug*'s applied refresh scripts, directly under the root.
+
+    Raises ``ValueError`` for a slug ``members.validate_slug`` refuses (an absolute
+    path, ``..``, a separator): no caller can name a folder outside the root with it.
+    """
+    from kiro_crew.members import validate_slug
+
+    validate_slug(slug)
+    folder = _scripts_root() / slug
+    if folder.parent != _scripts_root() or folder.name != slug:
+        raise ValueError(f"refresh scripts folder {slug!r} is not directly under the root")
+    return folder
 
 
 def script_path(slug: str, script: str) -> Path:
@@ -155,7 +197,7 @@ def _spec_file(spec: str) -> Path:
     """The file a job's script spec names, with the data home's spelling resolved."""
     module = spec.rsplit(":", 1)[0]
     if module.startswith(_HOME_SPELLING + "/"):
-        return scripts_dir("_").parent.parent / module[len(_HOME_SPELLING) + 1 :]
+        return scripts_dir(_ANY_SLUG).parent.parent / module[len(_HOME_SPELLING) + 1 :]
     return Path(module)
 
 
@@ -176,7 +218,7 @@ def script_intact(spec: str) -> bool:
         # The guarded reader: no link at the name, a regular file, bounded, and the
         # opened file must be inside crons/ (a stored spec can name anything).
         body = safe_read_file_bytes_nolink(
-            str(path), str(scripts_dir("_").parent.parent), max_bytes=MAX_SCRIPT_BYTES
+            str(path), str(scripts_dir(_ANY_SLUG).parent.parent), max_bytes=MAX_SCRIPT_BYTES
         )
     except Exception:
         return False
@@ -307,7 +349,15 @@ def _drop(pin: Any, keep: set[str]) -> None:
 
 
 def remove_scripts(slug: str) -> None:
-    """Delete Bot *slug*'s applied-script files, the gateway's own copies. Blocking IO."""
+    """Delete Bot *slug*'s applied-script files, the gateway's own copies. Blocking IO.
+
+    A slug that does not name a folder directly under the root removes nothing.
+    """
+    try:
+        scripts_dir(slug)
+    except ValueError:
+        logger.warning("page refresh: not removing scripts for invalid slug %r", slug)
+        return
     try:
         with _pinned_scripts_dir(slug) as pin:
             if pin is None:
@@ -609,10 +659,10 @@ async def sync_all(crons: Any) -> None:
     crons.raise_if_store_unreadable()
     stray: dict[str, list[Any]] = {}
     for job in jobs:
-        managed = getattr(job, "managed_by", "")
-        if not isinstance(managed, str) or not managed.startswith(MANAGED_PREFIX):
-            continue
-        slug = managed[len(MANAGED_PREFIX) :].split(":", 1)[0]
+        parsed = parse_managed_key(getattr(job, "managed_by", ""))
+        if parsed is None:
+            continue  # not a page's job: a malformed key is left alone
+        slug = parsed[0]
         if slug not in present:
             stray.setdefault(slug, []).append(job)
     locks = _SYNC_LOCKS.setdefault(asyncio.get_running_loop(), {})

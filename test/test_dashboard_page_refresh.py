@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -271,6 +272,72 @@ def test_the_start_up_sync_removes_jobs_of_a_bot_that_is_gone(monkeypatch, tmp_p
     asyncio.run(page_refresh.sync_all(store))
     assert store.removed == ["old"]
     assert [j.managed_by for j in store.jobs] == [page_refresh.managed_key("ada-bot", "ci")]
+
+
+_DIGEST_NAME = "a" * 64 + ".py"
+
+
+def _home(monkeypatch, tmp_path):
+    """A data home whose refresh root exists, and a folder outside it with a script."""
+    from kiro_crew.config import paths
+
+    home = tmp_path / "home"
+    (home / "crons" / "dashboard-refresh").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / _DIGEST_NAME).write_text("x")
+    monkeypatch.setattr(paths, "config_dir", lambda: home)
+    return home, outside
+
+
+@pytest.mark.parametrize(
+    "slug_of",
+    [
+        lambda outside: str(outside),  # an absolute path
+        lambda outside: "../../../outside",  # parent steps
+        lambda outside: "..%2F..%2Foutside",  # an encoded separator
+        lambda outside: "a/b",
+    ],
+)
+def test_the_start_up_sweep_leaves_a_malformed_key_alone(monkeypatch, tmp_path, slug_of) -> None:
+    _home_dir, outside = _home(monkeypatch, tmp_path)
+    store = _Store()
+    managed = page_refresh.MANAGED_PREFIX + slug_of(outside) + ":ci"
+    store.jobs.append(_StoredJob("bad", managed, "x:refresh", "gone", _Schedule(every_secs=600)))
+    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: ({}, set()))
+    asyncio.run(page_refresh.sync_all(store))
+    assert store.removed == [] and [j.id for j in store.jobs] == ["bad"]
+    assert (outside / _DIGEST_NAME).is_file()
+
+
+@pytest.mark.parametrize("bad", ["/abs/path", "..", "a/b", "a%2Fb", ""])
+def test_remove_scripts_refuses_a_slug_outside_the_root(monkeypatch, tmp_path, bad) -> None:
+    _home_dir, outside = _home(monkeypatch, tmp_path)
+    page_refresh.remove_scripts(str(outside) if bad == "/abs/path" else bad)
+    assert (outside / _DIGEST_NAME).is_file()
+    with pytest.raises(ValueError):
+        page_refresh.scripts_dir(str(outside) if bad == "/abs/path" else bad)
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX symlinks")
+def test_remove_scripts_does_not_follow_a_linked_bot_folder(monkeypatch, tmp_path) -> None:
+    home, outside = _home(monkeypatch, tmp_path)
+    os.symlink(outside, home / "crons" / "dashboard-refresh" / "ada-bot")
+    page_refresh.remove_scripts("ada-bot")
+    assert (outside / _DIGEST_NAME).is_file()
+
+
+def test_a_well_formed_key_parses_and_a_malformed_one_does_not() -> None:
+    assert page_refresh.parse_managed_key("dashboard-refresh:ada-bot:ci") == ("ada-bot", "ci")
+    for bad in (
+        "dashboard-refresh:ada-bot",
+        "dashboard-refresh:../x:ci",
+        "dashboard-refresh::ci",
+        "dashboard-refresh:ada-bot:c i",
+        "goal-daily:ada-bot",
+        7,
+    ):
+        assert page_refresh.parse_managed_key(bad) is None
 
 
 def test_the_start_up_sweep_keeps_a_bot_bound_since_its_snapshot(monkeypatch, tmp_path) -> None:
