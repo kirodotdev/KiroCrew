@@ -343,6 +343,8 @@ beforeEach(() => {
 // reaches its finally, so the next case would otherwise inherit fake timers (or
 // React Query's microtask scheduler).
 afterEach(realCreateClock)
+// A team inbox click can show a Bot's own chat: the next test starts on none.
+afterEach(() => { act(() => { botMessagingView.endVisit() }) })
 
 describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and edit jump', () => {
 
@@ -447,7 +449,6 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     })
     // With the Bot's home channel on, its page opens on its own chat, where the draft is.
     expect(renderHook(() => useBotMessagingView()).result.current.ownChat).toBe('oncall')
-    act(() => { botMessagingView.endVisit() })
   })
 
   it('two answers render as two chips with no overflow menu', async () => {
@@ -687,6 +688,9 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(within(card).queryByTestId('team-inbox-bubble')).toBeNull()
     expect(within(card).getByTestId('team-inbox-open')).toBeInTheDocument()
     expect(within(view).queryByTestId('team-inbox-empty')).toBeNull()
+    // The question waits in the Bot's own chat: Open chat shows that chat.
+    fireEvent.click(within(card).getByTestId('team-inbox-open'))
+    expect(renderHook(() => useBotMessagingView()).result.current.ownChat).toBeTruthy()
   })
 
   it('the inbox reads a chat only through the thread endpoint, never the roster binding', async () => {

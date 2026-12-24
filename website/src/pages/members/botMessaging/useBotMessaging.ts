@@ -8,6 +8,7 @@
  * /members above the Bots, Slack style; a channel opens over the main chat column.
  */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { registerDraftKey } from '../../../lib/paneDraftMirror'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
@@ -400,7 +401,7 @@ export const botMessagingView = {
   /** Back to *bot*'s home channel; the chat keeps its draft. */
   backToMessages() { if (view.ownChat) setView({ ownChat: null }) },
   /** Open *bot*'s transcript at the card its turn waits on. */
-  answerInTranscript(bot: string) { setView({ transcript: bot, answer: true }) },
+  answerInTranscript(bot: string) { setView({ transcript: bot, answer: true, ...(view.ownChat === bot ? { ownChat: null } : {}) }) },
   answered() { setView({ answer: false }) },
   /** *bot*'s own chat is on screen in place of its home channel. */
   showFallback(bot: string) { if (!view.fallback.includes(bot)) setView({ fallback: [...view.fallback, bot] }) },
@@ -442,6 +443,9 @@ export function useOwnChatEndsOnBotSwitch(slug: string | undefined): void {
 // (chatPaneDrafts): a reload (a gateway restart after an update reloads every
 // tab) hands the text back.
 const DRAFTS_KEY = 'mc-bot-messaging-drafts'
+// A relayed pane's storage is a shim the host mirrors key by key: registered,
+// the home drafts survive a reconnect as the chat's own do.
+registerDraftKey('session', DRAFTS_KEY)
 function readStoredDrafts(): ReadonlyMap<string, string> {
   try {
     const raw: unknown = JSON.parse(sessionStorage.getItem(DRAFTS_KEY) ?? '{}')

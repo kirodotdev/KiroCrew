@@ -521,7 +521,7 @@ longer its parent.
   no press reaches a conversation card's control but its readers, and a browser card
   shows its picture with no control over the browser; the pending question and tool approval
   cards stay and answer the waiting turn with no chat message). The home stream's
-  "Waiting for your answer" opens the transcript at those cards. A
+  "Answer radar" opens the transcript at those cards. A
   `PUT bots/{bot}/home` answered 404 (a gateway without home channels) or 503 because no bot messaging runs until a restart (the
   channels policy, or a preview turned on since the start) keeps the Bot's
   chat; any other failure shows that chat under one plain sentence ("Couldn't open

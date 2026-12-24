@@ -40,8 +40,9 @@ export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, search
   slotKey: string | null | undefined
   inBar: boolean
   /** Opens the chat's history search. While the chip shows, Search is the
-   *  first row of its menu: the header holds the chip and the panel opener,
-   *  two peers (`max-two-buttons-per-row`), and the chip keeps its label. */
+   *  first row of its menu unless a `leadRow` takes that place: the header
+   *  holds the chip and the panel opener, two peers (`max-two-buttons-per-row`),
+   *  and the chip keeps its label. */
   onOpenSearch?: () => void
   /** What the header shows in the chip's place while there is no chip: the
    *  Search button, so Search stays one click away. */

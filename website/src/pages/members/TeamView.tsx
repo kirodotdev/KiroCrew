@@ -412,7 +412,9 @@ export default function TeamView({
                             )}
                             <button
                               type="button"
-                              onClick={() => onOpenMember(item.member.row)}
+                              // The question waits in the Bot's own chat: with the home
+                              // channel on, its page opens there, not on the shared stream.
+                              onClick={() => { botMessagingView.showOwnChat(item.member.row.slug, true); onOpenMember(item.member.row) }}
                               className="ml-auto text-[12px] text-accent hover:underline bg-transparent border-none cursor-pointer p-0 whitespace-nowrap"
                               data-testid="team-inbox-open"
                             >

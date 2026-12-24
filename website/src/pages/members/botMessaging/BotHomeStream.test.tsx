@@ -24,6 +24,7 @@ import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
 import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, transcriptSwitchShown, useBotHomeStream } from './BotHomeStream'
 import { botMessagingView, setBotMessagingDraft, useBotMessagingView, useOwnChatEndsOnBotSwitch } from './useBotMessaging'
 import { __resetPaneDraftsForTests, mergePaneDraft, readPaneDraft, writePaneDraft } from '../../../utils/chatPaneDrafts'
+import { isDraftKey } from '../../../lib/paneDraftMirror'
 
 const HOME: Conversation = {
   id: 'home-momo', kind: 'channel', name: 'home-momo', homeOf: 'momo', members: ['owner', 'p-joe', 'momo'], unread: 0, listen: { momo: 'all' },
@@ -382,6 +383,14 @@ describe('Bot home stream', () => {
     expect(result.current).toMatchObject({ channel: 'home-momo', ownChat: false })
   })
 
+  it('Answer from the own chat opens the transcript at the cards and ends the own chat', async () => {
+    const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.channel).toBe('home-momo'))
+    act(() => { botMessagingView.showOwnChat('momo', true) })
+    act(() => { botMessagingView.answerInTranscript('momo') })
+    expect(result.current).toMatchObject({ channel: 'home-momo', ownChat: false, transcript: true })
+  })
+
   it('own chat, then the Working transcript, then off again: back to the channel, not the own chat', async () => {
     const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
     await waitFor(() => expect(result.current.channel).toBe('home-momo'))
@@ -673,6 +682,10 @@ describe('Bot home stream', () => {
     const box = await homeBox()
     expect(box.value).toBe('')
     expect(readPaneDraft('member-momo').text).toBe('for the Bot alone')
+  })
+
+  it('registers the home drafts with the relay mirror, so a relayed pane\'s reconnect keeps them', () => {
+    expect(isDraftKey('session', 'mc-bot-messaging-drafts')).toBe(true)
   })
 
   it('keeps the home composer\'s draft in the tab\'s storage, so a reload hands it back', () => {
