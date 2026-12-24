@@ -893,9 +893,19 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # slice boundary (set at restore/resume, never drifts with new messages).
     if limit_raw is None and before_raw is None and not cursor_mode:
         mem_msgs = list(slot.messages)
+        # What a rotation moves, noted before the reads below: the older rows it took
+        # off the slot's count, and the file's generation.
+        older_state: tuple[int, int] | None = None
+
+        def rotation_state(of: "_ChatSlot") -> tuple[int, int]:
+            log = state.conversation_log
+            generation = log.rotation_generation(slot_history_key(of)) if log else 0
+            return of._disk_older_rotated_rows, generation
+
         if chained_older(slot) > 0 and state.conversation_log:
             history_key = slot_history_key(slot)
             try:
+                older_state = await asyncio.to_thread(rotation_state, slot)
                 disk_msgs = await asyncio.to_thread(
                     state.conversation_log.read_messages_chained, history_key
                 )
@@ -1031,7 +1041,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         # head count would walk past it forever — those rows would simply be
         # unreachable, and a fork index computed against the true corpus
         # would name a different row than the one rendered. That shape is
-        # served from the true chained corpus below instead.
+        # served from the true chained corpus below instead, and so is a chat
+        # that rotated during the reads above: its rows, their count and the
+        # archive would each describe another state of the file.
         next_before = 0
         if state.conversation_log:
             try:
@@ -1057,6 +1069,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                             state.conversation_log.chain_mid_rotation,
                             slot_history_key(slot),
                         )
+                        if older_state is not None and not mid_rotation:
+                            now_state = await asyncio.to_thread(rotation_state, slot)
+                            mid_rotation = older_state != now_state
                     except Exception:
                         # A failed probe leaves `mid_rotation` False, which sends
                         # the request down the prefix-cursor path -- correct ONLY
@@ -1081,7 +1096,8 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                         messages = full_msgs
                         total = len(messages)
                     except Exception:
-                        # FAIL CLOSED. This branch runs only when
+                        # FAIL CLOSED. This branch runs when the chat rotated
+                        # during the read, so no cursor is known, or when
                         # `chain_mid_rotation` is true, and that predicate means
                         # a chain member AFTER the first has archive segments --
                         # so the archived block is SANDWICHED, not the corpus's

@@ -765,8 +765,8 @@ async def test_a_resume_racing_the_saves_rotation_counts_no_row_twice(tmp_path, 
     assert raced["next_before"] == calm["next_before"]
 
 
-async def _chat_its_save_rotated(tmp_path, monkeypatch):
-    """An open chat of 400 turns whose own save moved the rows ahead of its window."""
+async def _chat_whose_save_will_rotate(tmp_path, monkeypatch):
+    """An open chat of 400 turns whose next save moves the rows ahead of its window."""
     from unittest.mock import MagicMock
 
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
@@ -794,9 +794,86 @@ async def _chat_its_save_rotated(tmp_path, monkeypatch):
     monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
     await asyncio.to_thread(_all_consolidated, log, key)
     slot.append("user", "question new")
-    await asyncio.to_thread(_save_slot_to_history, state, slot)
-    assert slot._disk_older_count == 0 and log.rotation_generation(key) == 1
     return state, slot, key, path
+
+
+async def _chat_its_save_rotated(tmp_path, monkeypatch):
+    """That chat, saved."""
+    from kiro_crew.dashboard.chat import _save_slot_to_history
+
+    state, slot, key, path = await _chat_whose_save_will_rotate(tmp_path, monkeypatch)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    assert slot._disk_older_count == 0 and state.conversation_log.rotation_generation(key) == 1
+    return state, slot, key, path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lands", ["after_the_live_read", "before_the_archive_read"])
+async def test_a_whole_read_the_save_rotates_under_leaves_no_row_out(tmp_path, monkeypatch, lands):
+    """Its rows and the pages "load earlier" gets from its cursor are the whole chat, once."""
+    from kiro_crew.dashboard.chat import _save_slot_to_history
+
+    state, slot, key, _path = await _chat_whose_save_will_rotate(tmp_path, monkeypatch)
+    log, saved = state.conversation_log, []
+    # 50 rows stay ahead of the window.
+    await asyncio.to_thread(log.update_metadata, key, {"last_consolidated": 250})
+    whole = [f"{who} {i}" for i in range(400) for who in ("question", "answer")] + ["question new"]
+
+    def save_once() -> None:
+        if not saved:
+            saved.append(True)
+            _save_slot_to_history(state, slot)
+
+    live, archived = log.read_messages_chained, log.read_rotated_messages_chained
+
+    def read_live(k):
+        rows = live(k)
+        if lands == "after_the_live_read":
+            save_once()
+        return rows
+
+    def read_archived(k):
+        save_once()
+        return archived(k)
+
+    monkeypatch.setattr(log, "read_messages_chained", read_live)
+    monkeypatch.setattr(log, "read_rotated_messages_chained", read_archived)
+    async with TestClient(TestServer(_make_app(state))) as client:
+        body = await (await client.get("/api/chat/slots/s1")).json()
+        rows = [m["content"] for m in body["messages"]]
+        while body["has_more"]:
+            before = body["next_before"]
+            body = await (await client.get(f"/api/chat/slots/s1?limit=200&before={before}")).json()
+            rows = [m["content"] for m in body["messages"]] + rows
+    assert (log.rotation_generation(key), slot._disk_older_count) == (1, 50)
+    assert rows == whole
+
+
+@pytest.mark.asyncio
+async def test_a_whole_read_of_a_chat_rotated_before_keeps_its_cursor(tmp_path, monkeypatch):
+    """Also when the slot never noted the rotation, as a channel's tab, and when a save that
+    rotates nothing lands: only a rotation during the read sends the archive along."""
+    from kiro_crew.dashboard.chat import _save_slot_to_history
+
+    state, slot, key, _path = await _chat_whose_save_will_rotate(tmp_path, monkeypatch)
+    log = state.conversation_log
+    await asyncio.to_thread(log.update_metadata, key, {"last_consolidated": 250})
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    slot._disk_older_generation = 0
+    live = log.read_messages_chained
+
+    def read_live(k):
+        rows = live(k)
+        slot.append("assistant", "answer new")
+        _save_slot_to_history(state, slot)
+        return rows
+
+    monkeypatch.setattr(log, "read_messages_chained", read_live)
+    async with TestClient(TestServer(_make_app(state))) as client:
+        body = await (await client.get("/api/chat/slots/s1")).json()
+    assert (body["has_more"], body["next_before"]) == (True, 250)
+    assert body["messages"][0]["content"] == "question 125"
+    assert log.rotation_generation(key) == 1
 
 
 @pytest.mark.asyncio
