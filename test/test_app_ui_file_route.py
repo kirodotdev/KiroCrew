@@ -992,8 +992,15 @@ async def test_a_file_truncated_mid_stream_closes_an_identity_body(
         )
         assert resp.status == 200
         assert resp.content_length == len(payload)
-        with pytest.raises(ClientPayloadError):
+        # Bounded: a kept-alive connection leaves the read waiting forever.
+        try:
             await asyncio.wait_for(resp.read(), timeout=default_timeout())
+            outcome = "complete body"
+        except ClientPayloadError:
+            outcome = "closed short"
+        except TimeoutError:
+            outcome = "left open"
+        assert outcome == "closed short"
 
 
 @pytest.mark.asyncio
