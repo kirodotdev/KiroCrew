@@ -251,6 +251,31 @@ moving all of a crewmate's work out of its own chat are a separate change. When
 that lands, only the first row's wording changes; the switch, the schedule, the
 quiet end and the cost rules above stay as they are.
 
+### 3.8 The page's refresh scripts and the stale-page hint
+
+Accepted design, shipped by #54907 and not on main before it merges (decision:
+Bolin Chen, https://github.com/kirodotdev/KiroCrew/pull/54907#issuecomment-8013897819, Q1 and
+Q2).
+
+- **Refresh jobs first.** A heartbeat starts the page's refresh jobs (the managed
+  crons `dashboard-refresh:<slug>:<type>` of the page in force) before its wake, with
+  no model turn, so the page is current even when the wake skips as busy or ends
+  quietly. It does so also when the wake itself cannot run because the host waits
+  for a sign-in. A job that is off stays off: only the owner turns one on.
+- **Summaries.** The same heartbeat, and each refresh record the page takes in,
+  schedules the page's declared summaries, which call the `background` model only
+  when their input data changed, at most once per summary every 10 minutes
+  (decision: Bolin Chen,
+  https://github.com/kirodotdev/KiroCrew/pull/54907#issuecomment-7971516361).
+- **One stale-page hint per page version.** When the page in force has hand-written
+  fields whose names say a fold or a refresh script should feed them, the wake's
+  prompt carries one hint naming each field and its fix, and asks the crewmate to
+  apply them as one new page version, so one rollback returns the old page. The
+  hint is given at most once per page version: the noted version is kept on disk,
+  so a restart does not repeat it, and a wake that never started records nothing.
+  It is given only when the crewmate has the page tools. A template page, or a page
+  with nothing to fix, gets none. Nothing rewrites a page on its own.
+
 ## 4. UI
 
 ```
