@@ -382,6 +382,48 @@ async def test_a_mid_turn_agent_switch_fires_the_new_agents_hooks(tmp_path, runs
     assert [command for command, _ in runs] == ["spawn", "prompt", "post-switched", "stop-switched"]
 
 
+class _SwitchThenAskClient(_Client):
+    """A member's KAS session that switches agent, then asks to run a shell call."""
+
+    async def stream(self, message):
+        self.kas_projected_agent = "switched-member"
+        yield LLMEvent(kind=EVENT_AGENT_SWITCHED, text="switched-member")
+        async for event in super().stream(message):
+            yield event
+
+
+@pytest.mark.asyncio
+async def test_a_mid_turn_agent_switch_gates_on_the_new_agents_pre_tool_use(
+    tmp_path, runs, sel_rows
+):
+    """After a switch, the permission gate reads the switched-to agent's preToolUse, as
+    its observers do. Fails with the gate still reading the turn's first spec."""
+    _write_spec("allow")
+    hooks = {"preToolUse": [{"matcher": "execute_bash", "command": "guard"}]}
+    spec = {"name": "switched-member", "prompt": "p", "tools": ["*"], "hooks": hooks}
+    (paths_mod.kiro_agents_dir() / "switched-member.json").write_text(
+        json.dumps(spec), encoding="utf-8"
+    )
+    client = _SwitchThenAskClient(tmp_path, ACP_BACKEND_KAS)
+    agent = SimpleNamespace(
+        id="a1",
+        role="dev",
+        agent_name=_AGENT,
+        session_key="channel:c1:a1",
+        _approval_future=None,
+        _trusted_commands=set(),
+        _trusted_bases=set(),
+        _pending_approval_command="",
+    )
+    channel = SimpleNamespace(id="c1", trusted=True, members={}, _broadcast=MagicMock())
+    channel.post = AsyncMock()
+
+    await _stream_task(agent, channel, client, "run echo hi")
+    assert runs == [("guard", True)]
+    client.reject_tool.assert_awaited_once_with("r1")
+    client.approve_tool.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_a_replayed_message_does_not_fire_user_prompt_submit_again(tmp_path, runs, sel_rows):
     """A busy or lost session's recovery replays the member's message on a replaced

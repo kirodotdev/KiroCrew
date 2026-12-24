@@ -1475,8 +1475,11 @@ async def _stream_task(
                 )
                 _gate_outcome = "rejected_hook_deny"
                 if _gate_reason is None:
-                    # Then the agent spec's own PreToolUse hooks, where Crew runs them.
-                    _gate_reason = await pre_tool_refusal(spec, client, event, agent.session_key)
+                    # Then the agent spec's own PreToolUse hooks, where Crew runs them:
+                    # ``hooks.spec``, which a mid-turn agent switch moves (``observe``).
+                    _gate_reason = await pre_tool_refusal(
+                        hooks.spec, client, event, agent.session_key
+                    )
                     _gate_outcome = "rejected_spec_hook"
                 if _gate_reason is not None:
                     sel().log_tool_invocation(
