@@ -639,6 +639,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.cli_server_update import (  # noqa: F401
         _DETACHED_BRANCH_ORDER,
+        _FEED_TIMEOUT_SECS,
         _build_and_install,
         _detached_upstream_branch,
         _gateway_holds_update_lock,
