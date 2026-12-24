@@ -176,6 +176,10 @@ class UpdatePins:
         exists: an admin's pin must not be satisfied by "we could not tell". So
         does a ``.``/``..`` component — ``*`` spans separators, so
         ``/srv/approved/../evil.git`` would otherwise match ``/srv/approved/*``.
+        A ``scheme://`` URL's components are read after percent-decoding, as git
+        reads it, so ``%2e%2e`` and ``%2f`` count as ``..`` and ``/``. A local or
+        SCP-style path is read as written: git does not decode it, so ``%2e``
+        there is a literal folder name.
 
         ``fnmatchcase``, not ``fnmatch``: the latter normcases via
         ``os.path.normcase``, a no-op on POSIX but lowercasing on Windows — the
@@ -184,12 +188,9 @@ class UpdatePins:
         if not self.source:
             return True
         candidate = url.strip()
-        if not candidate or any(
-            part in (".", "..")
-            for part in candidate.replace("\\", "/").split(
-                "/",
-            )
-        ):
+        as_git_reads = urllib.parse.unquote(candidate) if "://" in candidate else candidate
+        parts = re.split(r"[\\/]", as_git_reads)
+        if not candidate or any(part in (".", "..") for part in parts):
             return False
         return fnmatch.fnmatchcase(candidate, self.source.strip())
 
