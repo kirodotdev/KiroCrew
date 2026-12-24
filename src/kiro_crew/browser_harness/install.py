@@ -447,10 +447,23 @@ def _install_harness(
         # A venv of copies is repaired by the linkless child, which refreshes its
         # ``libpython``; asked before its copies are unlinked.
         upgrade = venv_links.upgrade_venv_args(venv_dir(prefix))
+        copies = upgrade[0] == "-c"
+        if copies:
+            # A copy cut short (a full disk) is still a file beside a valid
+            # ``pyvenv.cfg``, so the marker goes until the copy has started once:
+            # a repair that fails part-way reads as "not installed".
+            (prefix / MARKER_FILE).unlink(missing_ok=True)
         _drop_dangling_interpreter_links(prefix)
         repair_argv = [sys.executable, *_ISOLATED, *upgrade, "--without-pip"]
         repair_argv.append(str(venv_dir(prefix)))
         _step(run, repair_argv, _VENV_TIMEOUT_SECS, STAGE_CREATING_VENV)
+        if copies:
+            _step(
+                run,
+                [str(python), *_ISOLATED, "-c", "import sys"],
+                _VENV_TIMEOUT_SECS,
+                STAGE_CREATING_VENV,
+            )
     elif rebuild:
         if before_clear is not None:
             before_clear()

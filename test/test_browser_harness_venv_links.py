@@ -387,3 +387,67 @@ def test_a_shared_builds_libpython_is_copied_and_refreshed_by_the_repair(tmp_pat
     assert os.stat(copied).st_ino != old_inode
     assert not list((venv / "lib").glob(".*.tmp"))
     assert _starts(venv / "bin" / "python")
+
+
+def _base_home(tmp_path: Path) -> Path:
+    home = tmp_path / "base" / "bin"
+    home.mkdir(parents=True)
+    (home / f"python3.{sys.version_info[1]}").write_bytes(b"")
+    return home
+
+
+def test_a_repair_whose_copy_was_cut_short_leaves_the_harness_not_current(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A full disk can cut the interpreter copy short after ``pyvenv.cfg`` is rewritten:
+    the marker is gone until the repaired interpreter starts, so the next start
+    installs again."""
+    monkeypatch.setattr(install, "_has_module", lambda name, run: name == "pip")
+    prefix = tmp_path / install.PREFIX_LEAF
+    _copied_install(prefix, tmp_path / "pruned-base" / "bin")
+    home = _base_home(tmp_path)
+    _refuse_symlinks_here(monkeypatch)
+    python = install.venv_python(prefix)
+
+    def runner(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        if _is_venv_step(argv):
+            cfg = install.venv_dir(prefix) / "pyvenv.cfg"
+            cfg.write_text(f"home = {home}\nversion = 3.{sys.version_info[1]}.4\n", "utf-8")
+            python.write_bytes(b"\x7fEL")  # the copy, cut short
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[0] == str(python):
+            return subprocess.CompletedProcess(argv, 1, "", "cannot execute binary file")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    with pytest.raises(install.InstallError):
+        install.install_sync(tmp_path, runner=runner, components=(install.COMPONENT_HARNESS,))
+    assert not (prefix / install.MARKER_FILE).exists()
+    assert install.harness_current(tmp_path) is False
+    assert install.install_state(tmp_path).installed is False
+
+
+def test_a_strands_copy_that_does_not_start_is_made_again(tmp_path: Path, monkeypatch) -> None:
+    """A copied interpreter beside a valid ``pyvenv.cfg`` that cannot start (a copy cut
+    short) is not trusted: **Set up** makes the environment again."""
+    monkeypatch.setattr(env_mod, "strands_project_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(env_mod, "_gateway_has_pip", lambda cwd: True)
+    venv = tmp_path / ".venv"
+    python = Path(strands_mod.strands_python(str(tmp_path)))
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b"\x7fEL")
+    minor = f"3.{sys.version_info[1]}"
+    (venv / "lib" / f"python{minor}" / "site-packages" / "pip").mkdir(parents=True)
+    home = _base_home(tmp_path)
+    (venv / "pyvenv.cfg").write_text(f"home = {home}\nversion = {minor}.4\n", "utf-8")
+    _refuse_symlinks_here(monkeypatch)
+    calls: list[list[str]] = []
+
+    def fake_run(argv, timeout=None, *, cwd=None, **kwargs):
+        calls.append(list(argv))
+        if list(argv)[:4] == [str(python), "-I", "-c", "import sys"]:
+            return subprocess.CompletedProcess(argv, 1, stdout="")
+        return subprocess.CompletedProcess(argv, 0, stdout="")
+
+    monkeypatch.setattr(env_mod.harness_install, "_run", fake_run)
+    env_mod.install_strands_python_env()
+    assert any(_is_venv_step(argv) and argv[-1] == str(venv) for argv in calls)
