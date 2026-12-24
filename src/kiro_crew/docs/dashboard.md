@@ -182,9 +182,9 @@ The scan runs where the output actually leaves your machine's screen: the select
 
 ## Focus Mode
 
-Focus mode hides the top bar and the nav rail; they come back while the pointer is at the window edge. Turn it on or off with **⌥⇧M** (**Alt+Shift+M**; Settings → Shortcuts → **Toggle focus mode** changes the key) or the **Focus mode** button in the top bar. The button is not drawn on a phone or a touch screen, and focus mode is not offered there, since nothing could bring the hidden bars back.
+Focus mode hides the top bar and the nav rail; they come back while the pointer is at the window edge. Turn it on or off with **⌥⇧M** (**Alt+Shift+M**; Settings → Shortcuts → **Toggle focus mode** changes the key) or the **Focus mode** button in the top bar. The button is not drawn, and focus mode is not offered, in the phone layout (a window under 768 px wide) or when the main pointer is coarse or cannot hover (a phone or tablet used by touch), since nothing could bring the hidden bars back. A touchscreen laptop driven by its trackpad or mouse still gets it.
 
-**Start in Focus Mode** (Settings → General → Controls, `dashboard.focus_mode_default`, off by default) turns focus mode on once when a dashboard window loads; a change applies from the next load. The shortcut and the button still turn it off until the next reload. It does nothing on a phone or a touch screen, in a pop-out window, or in a pane embedded in another window, and it does not override a toggle you made before the setting was read.
+**Start in Focus Mode** (Settings → General → Controls, `dashboard.focus_mode_default`, off by default) turns focus mode on once when a dashboard window loads; a change applies from the next load. The shortcut and the button still turn it off until the next reload. It does nothing where focus mode is not offered (above), in a pop-out window, or in a pane embedded in another window, and it does not override a toggle you made before the setting was read.
 
 ## Dark/Light Theme
 

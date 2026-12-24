@@ -651,8 +651,10 @@ setting does not change that. If compaction fires often:
   threshold, it then first tries a fresh session that carries only its recent
   turns, with no summary call. Older turns leave the agent's memory; the
   transcript on screen stays whole. It does not change a Claude Code chat,
-  which always compacts in place, or an idle compaction, which always runs
-  native. When the fresh session would not free enough context, or is not
+  which always compacts in place, an idle compaction, which always runs
+  native, or a KAS chat that follows the global threshold or that the background
+  compaction preview covers, where KAS summarizes on its own (see above) and
+  Crew does not compact at all. When the fresh session would not free enough context, or is not
   allowed (another chat type, held background work), native compaction runs
   instead; if the fresh session fails to start, the chat keeps its old session
   and context and tries again later
