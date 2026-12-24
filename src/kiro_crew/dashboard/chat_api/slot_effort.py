@@ -1030,6 +1030,11 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "enabled must be true or false", "code": "invalid_value"}, status=400
         )
+    from kiro_crew.dashboard.mode_scope import refuse_while_restoring
+
+    loading = refuse_while_restoring(state)
+    if loading is not None:
+        return loading
     mode = APPROVE_FOR_ME_MODE
     async with contextlib.AsyncExitStack() as _stack:
         await _stack.enter_async_context(slot._lock)
@@ -1077,27 +1082,17 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 resource=slot.key,
             )
         from kiro_crew.dashboard import mode_scope
-        from kiro_crew.dashboard.chat_trust_restart import (
-            end_kept_approve_for_me,
-        )
 
         # Before this pick's first write: an All chats press in flight yields to it.
         undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
-        if not enabled:
-            # Off holds for a kept Approve for me the boot restore has yet to give back.
-            end_kept_approve_for_me(state, session_key)
         keys = approve_for_me_keys(state)
         was_on = session_key in keys
         if was_on == enabled:
             # Already so: nothing changes, so a running turn is no reason to refuse.
             # A pick of it is still this chat's own (All chats then leaves it alone).
             if enabled:
-                saved = await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
+                await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
                 state.push_slots_update()
-            else:
-                saved = await mode_scope.record_or_notify(state)
-            if not saved:
-                return mode_scope.kept_record_response()
             return web.json_response({"ok": True, "approve_for_me": enabled})
         if _switch_target_busy(state, slot, session_key, provider):
             undo_pick()
@@ -1165,11 +1160,9 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
     from kiro_crew.dashboard import mode_scope
 
     # A pick in this chat: its own, recorded for a restart, and it ends its own YOLO.
-    saved = await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
+    await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
     state.push_slots_update()
     logger.info("Slot %s approve_for_me switched to %s", name, enabled)
-    if not saved:
-        return mode_scope.kept_record_response()
     return web.json_response({"ok": True, "approve_for_me": enabled})
 
 

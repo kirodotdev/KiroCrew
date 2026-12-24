@@ -20,13 +20,12 @@ they did before the exit, so there is nothing to act on.
   just before a crash does not come back.
 * :func:`arm` runs at boot before the restore: it takes the previous process's record
   and only then lets this process write.
-* :func:`give_back` runs in the loop step that puts a restored chat in the list, so
-  nobody sees or reaches the chat before it has its mode. A kept chat gets its mode back
+* :func:`restore_or_report` runs after the restore. A kept chat gets its mode back
   (Approve for me goes back into the keys and its idle session is started again, so
   the engine switch is set when it next starts)
   through the picker's own writes, audited as ``mode_change:<mode>``, and its workers
-  follow it the way a picker pick makes them. No note and no row says so.
-* :func:`restore_or_report` runs after the restore. The chats that came back without their mode are reported off the boot path, in a task
+  follow it the way a picker pick makes them. No note and no row says so. The chats
+  that came back without their mode are reported off the boot path, in a task
   (:func:`_report_lost`): each gets the turned-off row with its button, and the bell
   gets one note per mode, which names the chat when only one lost it and the count
   when more did. The session list therefore never waits on a chat's window read.
@@ -54,7 +53,6 @@ next turn (``crewmate_approval.seed_for_turn``).
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import json
 import logging
 import os
@@ -90,22 +88,8 @@ _EXPECTED_ATTR = "_chat_trust_expected"
 #: The sessions an explicit pick touched since boot (:func:`note_mode_pick`).
 _PICKS_ATTR = "_chat_trust_picks"
 _ALL_SESSIONS = "*"
-#: Done once :func:`arm` has read the record, or this boot's restore ended without it.
-_READ_ATTR = "_chat_trust_read"
-#: The record this boot took (:func:`arm`), for the picks made before it is restored.
-_HELD_ATTR = "_chat_trust_held"
-#: What this boot gave back so far (:func:`give_back`).
-_BACK_ATTR = "_chat_trust_back"
-#: The All chats mode pressed while the chats come back (:func:`note_all_chats_press`).
-_PRESS_ATTR = "_chat_trust_press"
-#: Stands in the picks for that press: it is no pick in one chat, and no session's name.
-_PRESSED = "all-chats-press"
 #: Set once this boot's restore has run (:func:`restore_or_report`).
 _RESTORED_ATTR = "_chat_trust_restored"
-#: Set once this boot's session restore is through, failed or stopped (:func:`end_restore`).
-_ENDED_ATTR = "_chat_trust_restore_ended"
-#: The record removal a pick before the restore started (:func:`overridden_record_removed`).
-_REMOVAL_ATTR = "_chat_trust_removal"
 #: The report task this boot's restore started (:func:`report_task`).
 _REPORT_ATTR = "_chat_trust_report"
 
@@ -182,24 +166,6 @@ class _Writer:
     # A widening pick's entries, saved before the pick takes effect (:func:`propose`)
     # and held in every write until it took effect or was refused.
     proposed: dict[str, HeldMode] = field(default_factory=dict)
-    # The ``written`` record a pick overrode, while its removal runs off the loop
-    # (:func:`_remove_overridden`).
-    removing: frozenset[HeldMode] | None = None
-
-
-@dataclass
-class _Back:
-    """What the boot restore gave back, by slot key."""
-
-    # Each chat that had its turn, whether or not it got a mode (:func:`give_back`).
-    seen: set[str] = field(default_factory=set)
-    given: dict[str, HeldMode] = field(default_factory=dict)
-    # The Approve for me chats whose session had already started without it.
-    restart: set[str] = field(default_factory=set)
-    # The workers whose creator had nothing to hand them yet.
-    waiting: set[str] = field(default_factory=set)
-    # The chats that came back after an All chats press, until it reached them.
-    late: set[str] = field(default_factory=set)
 
 
 def _held_mode(slot: Any) -> str:
@@ -343,8 +309,6 @@ def _drop_record_if_narrowed(target: _PromptTarget) -> None:
             return
         with writer.commit:
             writer.gen += 1
-            if writer.removing is not None and writer.written is writer.removing:
-                return  # a pick's removal, awaited before that pick is answered, takes it
             held = list(_held_or_pending(state, writer))
             now = {(h.key, h.mode) for h in held}
             # Losing the owner's marker counts as a narrowing too, so the record never
@@ -384,22 +348,6 @@ def _launch_prompt_write(target: _PromptTarget) -> None:
     if state is None or target is not _prompt_target:
         return
     target.loop.run_in_executor(None, record, state)
-
-
-def wider_record_left(state: Any) -> bool:
-    """Whether the record on disk can still bring back a mode no chat holds now."""
-    from kiro_crew.dashboard import chat_yolo
-
-    if chat_yolo.revoked_record_left():
-        return True
-    writer = getattr(state, _WRITER_ATTR, None)
-    if not isinstance(writer, _Writer):
-        # No record was read, so only the removal a pick started can speak for it.
-        removal = getattr(state, _REMOVAL_ATTR, None)
-        return isinstance(removal, asyncio.Future) and removal.done() and removal.result() is False
-    with writer.commit:
-        now = {(h.key, h.mode) for h in _held_or_pending(state, writer)}
-        return any(h.keep and (h.key, h.mode) not in now for h in writer.written)
 
 
 def record_acknowledged(state: Any) -> bool:
@@ -497,38 +445,6 @@ def _chats_body(held: frozenset[HeldMode]) -> dict[str, Any] | None:
 def expect_record(state: Any) -> None:
     """Mark *state* as one whose boot keeps the chats record. Call before it serves."""
     setattr(state, _EXPECTED_ATTR, True)
-    setattr(state, _READ_ATTR, concurrent.futures.Future())
-
-
-def _read_pending(state: Any) -> bool:
-    """Whether this boot has yet to read the record (:func:`arm`), and still may."""
-    return (
-        getattr(state, _EXPECTED_ATTR, False) is True
-        and not hasattr(state, _HELD_ATTR)
-        and not getattr(state, _ENDED_ATTR, False)
-    )
-
-
-def _end_read(state: Any) -> None:
-    """Let the picks that wait on the record's read go on. Any thread, any number of times."""
-    read = getattr(state, _READ_ATTR, None)
-    if isinstance(read, concurrent.futures.Future):
-        try:
-            read.set_result(None)
-        except concurrent.futures.InvalidStateError:
-            pass
-
-
-def end_restore(state: Any) -> None:
-    """Mark this boot's session restore as over, however it ended.
-
-    One that ended before :func:`arm` read the record leaves its removal to this, when a
-    pick waits on it.
-    """
-    setattr(state, _ENDED_ATTR, True)
-    if getattr(state, _WRITER_ATTR, None) is None and getattr(state, _PICKS_ATTR, None):
-        _start_removal(state, _remove_unread, state)
-    _end_read(state)
 
 
 class SavedPick:
@@ -803,109 +719,30 @@ def arm(state: Any) -> tuple[HeldMode, ...]:
                 _audit("mode_change:normal", "disabled", f"{entry.key}, cleared_by_user_stop")
     except Exception:
         logger.debug("Could not take the previous chat approval-mode record", exc_info=True)
-    writer = _Writer(written=frozenset(signed), pending=frozenset(signed))
-    setattr(state, _WRITER_ATTR, writer)
-    if getattr(state, _PICKS_ATTR, None):
-        # A pick came before the writer did, so this record is one it overrode. The
-        # other chats' modes still come back: the restore skips only what was picked.
-        with writer.commit:
-            writer.pending = frozenset()
-            writer.gen += 1
-        _remove_overridden(writer, writer.written)
-    setattr(state, _HELD_ATTR, held)
-    _end_read(state)
+    setattr(state, _WRITER_ATTR, _Writer(written=frozenset(signed), pending=frozenset(signed)))
     return held
 
 
-def _remove_overridden(writer: _Writer, record: frozenset[HeldMode]) -> None:
-    """Remove *record*, which a pick overrode, unless a newer one is in its place.
-
-    MAY BLOCK: call it off the event loop. Holds the lock record writes take turns on,
-    not the one the loop takes. A refused unlink leaves ``written``, so the next write
-    tries again and its answer says not saved.
-    """
-    with writer.lock:
-        gone = writer.written is record and kept_grants.remove_record(kept_grants.CHATS_RECORD)
-        with writer.commit:
-            if gone:
-                writer.written = frozenset()
-            writer.removing = None
-
-
-def _remove_unread(state: Any) -> bool:
-    """Remove the record a pick overrode when no :func:`arm` read it; else it is arm's.
-
-    False when the disk refused: no writer exists to try again or to say so.
-    """
-    if getattr(state, _WRITER_ATTR, None) is None:
-        return kept_grants.remove_record(kept_grants.CHATS_RECORD)
-    return True
-
-
-def _start_removal(state: Any, remove: Callable[..., Any], *args: Any) -> None:
-    """Run *remove* off the loop, for :func:`overridden_record_removed` to wait on."""
-    try:
-        removal = asyncio.get_running_loop().run_in_executor(None, remove, *args)
-    except RuntimeError:  # no loop to hold up, or one that is shutting down
-        remove(*args)
-        return
-    setattr(state, _REMOVAL_ATTR, removal)
-
-
-async def overridden_record_removed(state: Any) -> None:
-    """Wait until the record a pick overrode is off the disk. Await before answering a pick.
-
-    Yields only while a removal runs, or while the boot has yet to read the record a pick
-    overrode: it removes it then. A boot that never gets there holds the answer for as long
-    as it may hold the session list, at most. Never raises for a failed removal
-    (:func:`wider_record_left` says whether one failed).
-    """
-    read = getattr(state, _READ_ATTR, None)
-    waits = _read_pending(state) and bool(getattr(state, _PICKS_ATTR, None))
-    if waits and isinstance(read, concurrent.futures.Future):
-        from kiro_crew.dashboard.state import _SLOT_LIST_PARTIAL_DEADLINE_S
-
-        done = asyncio.wrap_future(read)
-        await asyncio.wait({done}, timeout=_SLOT_LIST_PARTIAL_DEADLINE_S)
-        if getattr(state, _WRITER_ATTR, None) is not None:
-            await asyncio.wait({done})  # read just now: arm is removing it
-        elif _read_pending(state):
-            _start_removal(state, _remove_unread, state)
-    removal = getattr(state, _REMOVAL_ATTR, None)
-    if isinstance(removal, asyncio.Future) and not removal.done():
-        await asyncio.wait({removal})
-
-
-def note_mode_pick(state: Any, slot: Any, *, session: str = "") -> None:
+def note_mode_pick(state: Any, slot: Any) -> None:
     """Record an explicit approval-mode pick on *slot* (every chat when ``None``).
 
     Called by ``apply_approval_mode``, the one path every mode pick takes, before it
     writes anything. A kept mode the boot restore has not applied yet to that session
     is then not applied: the owner's newer choice wins, even a Normal picked on a chat
-    that is still Normal. Does no file I/O: the record it overrides is removed off the
-    loop, and the caller awaits :func:`overridden_record_removed` before it answers.
-    *session* names the session of a chat that is not back yet (*slot* is then
-    ``None``). Never raises.
+    that is still Normal. Never raises.
     """
     try:
         picked = getattr(state, _PICKS_ATTR, None)
         if not isinstance(picked, set):
             picked = set()
             setattr(state, _PICKS_ATTR, picked)
-        picked.add(session or (_session_of(slot) if slot is not None else _ALL_SESSIONS))
-        if slot is None and session in ("", _PRESSED):
-            # The newest choice for every chat is the one a chat not back yet takes.
-            setattr(state, _PRESS_ATTR, "")
-        back = getattr(state, _BACK_ATTR, None)
-        if slot is not None and isinstance(back, _Back):
-            back.late.discard(slot.key)
+        picked.add(_session_of(slot) if slot is not None else _ALL_SESSIONS)
         if not getattr(state, _RESTORED_ATTR, False):
             # Durable before it is acknowledged: the record the boot has not applied
             # yet goes, so a crash cannot bring back what this pick overrode. Fewer
             # kept chats after such a crash, never more.
             writer = getattr(state, _WRITER_ATTR, None)
             if isinstance(writer, _Writer):
-                overridden = None
                 with writer.commit:
                     writer.gen += 1
                     # Once the unapplied entries are gone no later write holds them
@@ -913,113 +750,25 @@ def note_mode_pick(state: Any, slot: Any, *, session: str = "") -> None:
                     # widening pick's save (:func:`propose`), drops the record.
                     if writer.pending:
                         writer.pending = frozenset()
-                        writer.removing = writer.written
-                        overridden = writer.written
-                if overridden is not None:
-                    _start_removal(state, _remove_overridden, writer, overridden)
-            elif not _read_pending(state):
-                _start_removal(state, _remove_unread, state)
+                        if kept_grants.remove_record(kept_grants.CHATS_RECORD):
+                            writer.written = frozenset()
+            else:
+                kept_grants.remove_record(kept_grants.CHATS_RECORD)
         else:
             # A chat still waiting on its turned-off report is in the record only
             # until the report is done; a pick that reaches it now replaces it.
             writer = getattr(state, _WRITER_ATTR, None)
             if isinstance(writer, _Writer) and writer.pending:
+                session = None if slot is None else _session_of(slot)
                 with writer.commit:
-                    left = frozenset(p for p in writer.pending if not _picked_over(state, p))
+                    left = frozenset(
+                        p for p in writer.pending if session is not None and p.session != session
+                    )
                     if left != writer.pending:
                         writer.pending = left
                         writer.gen += 1
     except Exception:
         logger.debug("Could not record an approval-mode pick", exc_info=True)
-
-
-def _restoring(state: Any) -> bool:
-    """Whether this boot is still bringing chats back, or has yet to start."""
-    return (
-        (isinstance(getattr(state, _HELD_ATTR, None), tuple) or _read_pending(state))
-        and getattr(state, _RESTORED_ATTR, False) is not True
-        and getattr(state, _ENDED_ATTR, False) is not True
-    )
-
-
-def note_all_chats_press(state: Any, mode: str, planned: set[str]) -> None:
-    """An All chats press put every open chat on *mode*. Never raises.
-
-    While the restore runs, a chat that comes back later is an open chat too: it does
-    not get its older kept mode, and the press is applied to it (:func:`give_back`).
-    The kept modes leave the record as for a pick, so no crash brings one back.
-    *planned* names the chats open when the press read its targets: one that came back
-    since is late too.
-    """
-    if not _restoring(state):
-        return
-    note_mode_pick(state, None, session=_PRESSED)
-    setattr(state, _PRESS_ATTR, mode)
-    back = getattr(state, _BACK_ATTR, None)
-    if isinstance(back, _Back):
-        back.late |= back.seen - planned
-
-
-def pressed_mode(state: Any) -> str:
-    """The All chats mode a chat that comes back now still has to take, or ``""``."""
-    mode = getattr(state, _PRESS_ATTR, "")
-    return mode if isinstance(mode, str) and _restoring(state) else ""
-
-
-def late_chats(state: Any) -> list[Any]:
-    """The chats that came back after the All chats press and did not take it yet."""
-    back = getattr(state, _BACK_ATTR, None)
-    if not isinstance(back, _Back):
-        return []
-    # One the owner picked a mode in since keeps that pick (:func:`note_mode_pick`, or
-    # an approval card's); a mode this boot gave is its own pick too, and an older one.
-    slots = [state.get_slot(key) for key in sorted(back.late)]
-    return [s for s in slots if s is not None and (s.key in back.given or not s._mode_own_pick)]
-
-
-def late_chat_reached(state: Any, slot: Any) -> None:
-    """The All chats press was applied to *slot*, which came back after it."""
-    getattr(state, _BACK_ATTR).late.discard(slot.key)
-
-
-def _owed_entries(state: Any) -> list[HeldMode]:
-    """The kept modes the boot restore may still give back."""
-    if not _restoring(state) or pressed_mode(state):
-        return []
-    back = getattr(state, _BACK_ATTR, None)
-    seen = back.seen if isinstance(back, _Back) else ()
-    return [
-        e
-        for e in getattr(state, _HELD_ATTR, ())
-        if e.keep and e.key not in seen and not _picked_since_boot(state, e.session)
-    ]
-
-
-def end_kept_approve_for_me(state: Any, session: str = "") -> None:
-    """End the Approve for me of every chat the boot restore has yet to bring back,
-    or only *session*'s when it is named.
-
-    For a change that ends Approve for me and nothing else: a kept Trust or Reads
-    still comes back. Before the boot has read the record, the mode *session* keeps
-    is not known yet, so none comes back for it: fewer kept modes, never more.
-    """
-    if session and _read_pending(state):
-        note_mode_pick(state, None, session=session)
-        return
-    for entry in _owed_entries(state):
-        if entry.mode == "approve_for_me" and session in ("", entry.session):
-            note_mode_pick(state, None, session=entry.session)
-
-
-def kept_trust_owed(state: Any, session: str) -> bool:
-    """Whether the boot restore may still give *session* its kept Trust back."""
-    return any(e.session == session and e.mode == "trust" for e in _owed_entries(state))
-
-
-def _picked_since_boot(state: Any, session: str) -> bool:
-    """Whether a mode was picked for *session*, or for every chat, since the boot."""
-    picked: set[str] = getattr(state, _PICKS_ATTR, set())
-    return _ALL_SESSIONS in picked or session in picked
 
 
 def note_title(mode: str) -> str:
@@ -1097,36 +846,9 @@ def _auto_approved(state: Any, slot: Any) -> bool:
         return False
 
 
-def _picked_over(state: Any, entry: HeldMode) -> bool:
-    """Whether a mode picked since the boot stands in place of *entry*'s.
-
-    Told by the session its live chat addresses: an inherited mode's entry names none
-    (:func:`_parse_chats`). A worker that follows its creator takes a pick made on that
-    creator too, unless the creator holds the mode, which the worker then still lacks.
-    """
-    if entry.session and _picked_since_boot(state, entry.session):
-        return True
-    slot = state.get_slot(entry.key)
-    seen: set[str] = set()
-    while slot is not None and slot.key not in seen:
-        if _picked_since_boot(state, _session_of(slot)):
-            return not seen or not _covers(_held_mode(slot), entry.mode)
-        if not getattr(slot, "_posture_inherited", False):
-            return False
-        seen.add(slot.key)
-        slot = state.get_slot(slot._created_by)
-    return False
-
-
-def _owed(state: Any, slot: Any, entry: HeldMode) -> bool:
-    """Whether *entry*'s chat is still *slot*, asks where its recorded mode did not, and
-    nobody picked another mode for it since the boot."""
-    return (
-        state.get_slot(entry.key) is slot
-        and not _covers(_held_mode(slot), entry.mode)
-        and not _auto_approved(state, slot)
-        and not _picked_over(state, entry)
-    )
+def _owed(state: Any, slot: Any, mode: str) -> bool:
+    """Whether restored *slot* asks for approval where its recorded *mode* did not."""
+    return not _covers(_held_mode(slot), mode) and not _auto_approved(state, slot)
 
 
 def _profile_modes(slots: list[Any]) -> dict[str, str]:
@@ -1138,25 +860,19 @@ def _profile_modes(slots: list[Any]) -> dict[str, str]:
     A chat no crewmate owns is absent. MAY BLOCK (the config, each session's
     record, a policy install): call it off the event loop. Never raises.
     """
-    from kiro_crew.dashboard.chat_utils import slot_history_key
-
-    return profile_modes_of([(slot.key, slot_history_key(slot)) for slot in slots])
-
-
-def profile_modes_of(chats: list[tuple[str, str]]) -> dict[str, str]:
-    """:func:`_profile_modes` for chats named by (slot key, history key), built or not."""
     modes: dict[str, str] = {}
     try:
         from kiro_crew.approval_mode_policy import clamp_session_mode, ensure_resolved
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.config.sections import MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
+        from kiro_crew.dashboard.chat_utils import slot_history_key
         from kiro_crew.dashboard.crewmate_approval import crewmate_name_for
         from kiro_crew.execution_context import read_session_execution
 
         config = KiroCrewConfig.load()
-        for key, history_key in chats:
+        for slot in slots:
             try:
-                execution = read_session_execution(history_key)
+                execution = read_session_execution(slot_history_key(slot))
                 name = crewmate_name_for(config, execution)
             except Exception:  # noqa: BLE001 - an unreadable record is no crewmate's
                 continue
@@ -1166,7 +882,7 @@ def profile_modes_of(chats: list[tuple[str, str]]) -> dict[str, str]:
                 # A final policy answer before the clamp, as the seed waits for one.
                 ensure_resolved()
             mode = getattr(config.agents.get(name), "approval_mode", "") or ""
-            modes[key] = clamp_session_mode(mode or MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE)
+            modes[slot.key] = clamp_session_mode(mode or MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE)
     except Exception:
         logger.debug("Could not read the crewmate Profile modes of restored chats", exc_info=True)
     return modes
@@ -1206,6 +922,7 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     its posture through the same walk a pick runs.
     """
     from kiro_crew.approval_mode_policy import session_mode_permitted
+    from kiro_crew.dashboard.chat_handlers import _apply_inherited_postures
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     if getattr(slot, "_app", "") or effective_session_key(slot) != entry.session:
@@ -1214,7 +931,8 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     if entry.mode != "normal" and not session_mode_permitted(entry.mode):
         _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:policy")
         return False
-    if _picked_since_boot(state, entry.session):
+    picked: set[str] = getattr(state, _PICKS_ATTR, set())
+    if _ALL_SESSIONS in picked or entry.session in picked:
         _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:picked_since_boot")
         return False
     sharing = [s for s in list(state._slots.values()) if effective_session_key(s) == entry.session]
@@ -1253,126 +971,13 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
         _undo_restore(state, slot, sharing, entry, policy_written=True)
         return False
     _audit(f"mode_change:{entry.mode}", "enabled", f"{entry.key}, kept_after_restart")
-    _hand_down(state, slot, entry.key)
-    return True
-
-
-def _hand_down(state: Any, creator: Any, key: str, only: Any = None) -> None:
-    """Hand *creator*'s posture to its workers: the walk a pick on it runs.
-
-    It stops at a worker picked since the boot, and at one whose own kept mode is
-    still to come, as at a worker whose mode a person set. *only* names the one
-    worker of *creator* it may change, with all below that one.
-    """
-    from kiro_crew.dashboard.chat_handlers import _apply_inherited_postures
-
-    owed = {entry.key for entry in _owed_entries(state)}
-    slots = list(state._slots.values())
-    follows = [slot for slot in slots if slot._posture_inherited]
-    for slot in follows:
-        if (
-            slot.key in owed
-            or _picked_since_boot(state, _session_of(slot))
-            or (only is not None and slot._created_by == creator.key and slot is not only)
-        ):
-            slot._posture_inherited = False
     try:
         _apply_inherited_postures(
-            state, creator, may_raise=True, audit_caller=lambda _c: "dashboard:kept_after_restart"
+            state, slot, may_raise=True, audit_caller=lambda _c: "dashboard:kept_after_restart"
         )
     except Exception:
-        logger.warning("Could not hand a kept mode to the workers of %s", key, exc_info=True)
-    finally:
-        # The walk marks *creator* as a person's pick: true of a kept chat, which
-        # :func:`_restore_kept` marked, and not of a worker that follows its own creator.
-        for slot in follows:
-            slot._posture_inherited = True
-            if _held_mode(slot):
-                getattr(state, _BACK_ATTR).waiting.discard(slot.key)
-
-
-def _follow_creator(state: Any, slot: Any) -> None:
-    """Give a worker that came back after its creator what that creator hands it.
-
-    Only a mode this boot gave back, down a line of workers nobody picked a mode for
-    since: any other mode reaches a worker by the next pick on its creator, as ever.
-    """
-    back = getattr(state, _BACK_ATTR)
-    line = [slot]
-    while line[-1]._posture_inherited:
-        creator = state.get_slot(line[-1]._created_by)
-        if creator is None or creator in line:
-            return
-        line.append(creator)
-    if len(line) == 1 or any(_picked_since_boot(state, _session_of(s)) for s in line):
-        return
-    entry = back.given.get(line[-1].key)
-    if entry is not None and _held_mode(line[-1]) == entry.mode:
-        _hand_down(state, line[1], line[1].key, only=slot)
-
-
-def give_back(state: Any, slot: Any, *, unpressed: bool = False) -> None:
-    """Give a chat the boot restore just built its kept mode, once. Never raises.
-
-    Call it in the loop step that put *slot* in the list, with no await between, so
-    the chat is never listed, read or sent to in another mode. A chat with no kept
-    mode, or whose mode is refused, stays on Normal, which asks. After an All chats
-    press the older kept mode is not given: the chat asks until the press reaches it
-    (``mode_scope.reach_late_chats``), which passes *unpressed* for a chat All chats
-    leaves alone. Does nothing outside the restore.
-    """
-    held = getattr(state, _HELD_ATTR, None)
-    if not isinstance(held, tuple) or not _restoring(state):
-        return
-    back = getattr(state, _BACK_ATTR, None)
-    if not isinstance(back, _Back):
-        back = _Back()
-        setattr(state, _BACK_ATTR, back)
-    if unpressed:
-        if slot.key not in back.late:
-            return
-        back.late.discard(slot.key)
-        if slot.key in back.given:
-            return
-    elif slot.key in back.seen:
-        return
-    back.seen.add(slot.key)
-    entry = next((e for e in held if e.key == slot.key and e.keep), None)
-    try:
-        if entry is not None and entry.session == _session_of(slot):
-            for sharing in list(state._slots.values()):
-                # A chat with a mode of its own, Normal too, follows no creator.
-                if _session_of(sharing) == entry.session:
-                    sharing._posture_inherited = False
-        if pressed_mode(state) and not unpressed:
-            back.late.add(slot.key)
-            return
-        started = (
-            entry is not None
-            and entry.mode == "approve_for_me"
-            and state.sessions.get_provider(entry.session) is not None
-        )
-        if entry is not None and _restore_kept(state, slot, entry):
-            back.given[slot.key] = entry
-            if started:
-                back.restart.add(slot.key)
-            _drop_pending(state, slot.key)
-        if slot._posture_inherited:
-            back.waiting.add(slot.key)
-            _follow_creator(state, slot)
-    except Exception:
-        logger.warning("Could not keep the approval mode of chat %s", slot.key, exc_info=True)
-        if entry is not None and slot.key not in back.given:
-            _drop_approve_for_me(state, entry)
-
-
-def _drop_pending(state: Any, key: str) -> None:
-    """Take *key* out of the record's unresolved entries: its live mode is recorded now."""
-    writer = getattr(state, _WRITER_ATTR, None)
-    if isinstance(writer, _Writer) and any(p.key == key for p in writer.pending):
-        with writer.commit:
-            writer.pending = frozenset(p for p in writer.pending if p.key != key)
-            writer.gen += 1
+        logger.warning("Could not hand a kept mode to the workers of %s", entry.key, exc_info=True)
+    return True
 
 
 def _restore_wake_mark(slot: Any, entry: HeldMode) -> None:
@@ -1389,15 +994,15 @@ def _restore_wake_mark(slot: Any, entry: HeldMode) -> None:
 async def _append_row(state: Any, slot: Any, entry: HeldMode) -> bool:
     """The turned-off row in *slot*, whose card carries the button that turns it back on.
 
-    Returns whether the row was written: not when the chat closed, got the mode back
-    or was given another one while its window was read.
+    Returns whether the row was written: not when the chat closed, or got the mode
+    back, while its window was read.
     """
     from kiro_crew.dashboard.state import load_window_off_loop
 
     # A restored chat's window may still be on disk; appending reads it, so the read
     # happens off the loop first.
     await load_window_off_loop(slot)
-    if not _owed(state, slot, entry):
+    if state.get_slot(entry.key) is not slot or not _owed(state, slot, entry.mode):
         return False
     meta = {"kind": ROW_KIND, "approval_mode": entry.mode}
     slot.append("system", row_text(entry.mode), "msg msg-info", meta=meta)
@@ -1511,7 +1116,7 @@ async def _restart_for_approve_for_me(state: Any, slot: Any, entry: HeldMode) ->
 
 
 def _drop_approve_for_me(state: Any, entry: HeldMode) -> None:
-    """Take back the key :func:`_restore_kept` put back when a later step failed."""
+    """Take back the key :func:`_restore_kept` put back when its restart then failed."""
     if entry.mode != "approve_for_me" or not entry.session:
         return
     from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
@@ -1520,42 +1125,27 @@ def _drop_approve_for_me(state: Any, entry: HeldMode) -> None:
 
 
 async def _restore(state: Any, held: tuple[HeldMode, ...]) -> list[tuple[HeldMode, Any]]:
-    """End what :func:`give_back` began. Returns the recorded chats owed a report.
-
-    A chat something else than the restore built gets its mode here, and so does a
-    worker whose creator the crew log confirmed since it came back.
-    """
-    if not isinstance(getattr(state, _HELD_ATTR, None), tuple):
-        setattr(state, _HELD_ATTR, held)
-    if not isinstance(getattr(state, _BACK_ATTR, None), _Back):
-        setattr(state, _BACK_ATTR, _Back())
-    back = getattr(state, _BACK_ATTR)
-    # A History reopen holds its chat out of the list until it publishes; the restore
-    # stays open for it, so it still gets its mode or its report.
-    building = getattr(state, "_slots_under_construction", ())
-    while any(entry.key in building for entry in held):
-        await asyncio.sleep(0.05)
-    for entry in held:
-        slot = state.get_slot(entry.key)
-        if slot is not None:
-            give_back(state, slot)
-    for key in sorted(back.waiting):
-        slot = state.get_slot(key)
-        if slot is not None and slot._posture_inherited:
-            _follow_creator(state, slot)
-    if back.late:
-        from kiro_crew.dashboard.mode_scope import reach_late_chats
-
-        await reach_late_chats(state)
+    """Give each kept chat its mode back. Returns the recorded chats owed a report."""
     lost: list[tuple[HeldMode, Any]] = []
     for entry in held:
         slot = state.get_slot(entry.key)
         if slot is None:
             continue
-        if entry.key in back.given:
-            if entry.key in back.restart:
-                await _restart_for_approve_for_me(state, slot, entry)
-        elif entry.mode not in _QUIET_MODES and _owed(state, slot, entry):
+        kept = False
+        try:
+            kept = entry.keep and _restore_kept(state, slot, entry)
+            if kept:
+                if entry.mode == "approve_for_me":
+                    await _restart_for_approve_for_me(state, slot, entry)
+                continue
+        except Exception:
+            logger.warning("Could not keep the approval mode of chat %s", entry.key, exc_info=True)
+            if kept:
+                # Only the key this restore put back: one a newer pick added stays.
+                _drop_approve_for_me(state, entry)
+        if entry.mode in _QUIET_MODES:
+            continue
+        if _owed(state, slot, entry.mode):
             lost.append((entry, slot))
     return lost
 
@@ -1600,7 +1190,7 @@ async def _write_reports(state: Any, lost: list[tuple[HeldMode, Any]]) -> None:
     owed: dict[str, list[tuple[HeldMode, Any]]] = {}
     for entry, slot in lost:
         try:
-            if not _owed(state, slot, entry):
+            if state.get_slot(entry.key) is not slot or not _owed(state, slot, entry.mode):
                 continue
             # The seed runs once per live slot, so only an unseeded chat gets it back.
             if not getattr(slot, "_member_approval_seeded", True) and _covers(
@@ -1629,7 +1219,11 @@ async def _write_reports(state: Any, lost: list[tuple[HeldMode, Any]]) -> None:
         try:
             # A chat whose row landed can get its mode back while a later window
             # loads, so the note counts and opens only the chats still owed.
-            landed = [(entry, slot) for entry, slot in landed if _owed(state, slot, entry)]
+            landed = [
+                (entry, slot)
+                for entry, slot in landed
+                if state.get_slot(entry.key) is slot and _owed(state, slot, entry.mode)
+            ]
             if not landed:
                 continue
             _notify_lost(state, mode, landed)

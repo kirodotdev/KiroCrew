@@ -259,6 +259,11 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     cron_refused = await cron_mode_refusal(request, cron_creator, mode, body.get("slot"))
     if cron_refused is not None:
         return cron_refused
+    from kiro_crew.dashboard.mode_scope import refuse_while_restoring
+
+    loading = refuse_while_restoring(state)
+    if loading is not None:
+        return loading
     # The grant is per-slot: Normal, Reads and Trust on ONE named user session.
     # YOLO is process-global and stays dashboard-only.
     if request_app and mode == "yolo":
@@ -397,10 +402,10 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     except BaseException:
         undo_pick()
         raise
-    if answer.status != 200:
+    if answer.status == 200:
+        await mode_scope.after_pick(state, slot, owner_set=owner_set, pick=undo_pick)
+    else:
         undo_pick()
-    elif not await mode_scope.after_pick(state, slot, owner_set=owner_set, pick=undo_pick):
-        return mode_scope.kept_record_response()
     return answer
 
 
@@ -454,13 +459,8 @@ async def apply_approval_mode(
             mode=mode,
             resource=slot_key or "",
         )
-    from kiro_crew.dashboard import mode_scope
-
     # An explicit pick wins over a kept mode the boot restore has not applied yet.
-    from kiro_crew.dashboard.chat_trust_restart import (
-        end_kept_approve_for_me,
-        note_mode_pick,
-    )
+    from kiro_crew.dashboard.chat_trust_restart import note_mode_pick
 
     note_mode_pick(state, slot)
     #: Channels this request turned trusted, so a late refusal can undo just those.
@@ -864,14 +864,11 @@ async def apply_approval_mode(
     # Any mode set through here, from every entry point (the dashboard picker, a
     # Slack code channel, a crewmate profile, a workflow), ends approve-for-me on
     # the slots it names, every slot for YOLO or an unnamed request.
-    named = [slot] if slot is not None and mode != "yolo" else None
-    if named is None:
-        # The chats the boot restore has not brought back yet too.
-        end_kept_approve_for_me(state)
-    await end_approve_for_me(state, named or list(state._slots.values()))
+    await end_approve_for_me(
+        state, [slot] if slot is not None and mode != "yolo" else list(state._slots.values())
+    )
 
     await finish_approval_change(state)
-    await mode_scope.record_or_notify(state)
     # A Kiro Workflows step that asked under a chat's previous mode is judged
     # again, and approved only in a chat whose own held calls the sweep above
     # approved.

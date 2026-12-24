@@ -38,16 +38,16 @@ export function slotTrustIsScoped(
 }
 
 /**
- * The notice for a mode pick the gateway answered as not done, or '' for any other
- * answer: `mode_not_saved` (the record holding the pick could not be saved first),
- * `pick_superseded` (a newer pick in the chat won) and `mode_change_not_saved`
- * (the mode changed, and a restart may bring the old one back).
+ * The notice for a mode pick the gateway refused with the chat's mode left as it
+ * was, or '' for any other answer: `mode_not_saved` (the record holding the pick
+ * could not be saved first), `chats_loading` (a restart is still bringing chats
+ * back) and `pick_superseded` (a newer pick in the chat won).
  */
 export function pickRefusalNotice(payload: unknown): string {
   const code = (payload as { code?: unknown } | null | undefined)?.code
   if (code === 'mode_not_saved') return i18nT('components.approvalModePicker.mode_not_saved')
-  // The mode did change here; only the record a restart reads was left behind.
-  if (code === 'mode_change_not_saved') return i18nT('components.approvalModePicker.mode_change_not_saved')
+  // A restart is still bringing chats back; nothing was changed.
+  if (code === 'chats_loading') return i18nT('components.approvalModePicker.chats_loading')
   if (code === 'pick_superseded') return i18nT('components.approvalModePicker.pick_superseded')
   return ''
 }

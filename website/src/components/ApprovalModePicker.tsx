@@ -355,8 +355,8 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
         setPolicyRefused(m)
         onOpenChange(true)
       } else if (r.meta.requestStatus === 'rejected' && pickRefusalNotice(r.payload)) {
-        // Not saved, or replaced by a newer pick in this chat: say which and keep
-        // the menu open.
+        // The mode was not saved, or a newer pick in this chat replaced it: the chat
+        // kept its mode, so say so and keep the menu open to try again.
         setPickFailed(pickRefusalNotice(r.payload))
         onOpenChange(true)
       } else if (r.meta.requestStatus === 'rejected' && m === 'yolo') {

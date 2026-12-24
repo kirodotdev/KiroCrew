@@ -36,7 +36,7 @@ from test_mate_worker_dispatch import _create, _fresh_create_budget, crewmate  #
 
 from kiro_crew import atomic_write, kept_grants
 from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
-from kiro_crew.dashboard import chat_persistence, chat_trust_restart, mode_scope
+from kiro_crew.dashboard import chat_persistence, chat_trust_restart
 from kiro_crew.dashboard import server as srv
 from kiro_crew.dashboard import token_secret
 from kiro_crew.dashboard.chat_handlers import api_chat_mode
@@ -114,10 +114,6 @@ async def _booted_with_mode(home: Path, mode: str):
 
 async def _restore_and_report(state, held) -> None:
     """The boot's restore, and the report it starts, both run to the end."""
-    for name in (chat_trust_restart._RESTORED_ATTR, chat_trust_restart._ENDED_ATTR):
-        setattr(state, name, False)
-    setattr(state, chat_trust_restart._HELD_ATTR, held)
-    setattr(state, chat_trust_restart._BACK_ATTR, None)
     await chat_trust_restart.restore_or_report(state, held)
     report = chat_trust_restart.report_task(state)
     if report is not None:
@@ -409,9 +405,9 @@ class TestARecordItCannotTrustKeepsNothing:
     ) -> None:
         before = await _booted_with_mode(home, "trust")
         await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
-        real_give_back = chat_trust_restart.give_back
+        real_boot_state = chat_trust_restart.restore_or_report
 
-        def _deny_on_the_policy_write(state, slot):
+        async def _deny_on_the_policy_write(state, held):
             def _write(key, policy):
                 if policy == "auto":
                     # The ceiling denies Trust right as the restore publishes it.
@@ -421,9 +417,9 @@ class TestARecordItCannotTrustKeepsNothing:
                     )
 
             state.sessions.set_approval_policy.side_effect = _write
-            real_give_back(state, slot)
+            await real_boot_state(state, held)
 
-        monkeypatch.setattr(chat_trust_restart, "give_back", _deny_on_the_policy_write)
+        monkeypatch.setattr(chat_trust_restart, "restore_or_report", _deny_on_the_policy_write)
         after = await _boot(home)
         try:
             slot = after.get_slot(KEY)
@@ -441,7 +437,7 @@ class TestARecordItCannotTrustKeepsNothing:
         await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
 
         async def _pick_then_crash(state, held):
-            await _pick(state, KEY, "normal")
+            chat_trust_restart.note_mode_pick(state, state.get_slot(KEY))
 
         with monkeypatch.context() as crash:
             crash.setattr(chat_trust_restart, "restore_or_report", _pick_then_crash)
@@ -483,7 +479,7 @@ class TestARecordItCannotTrustKeepsNothing:
         await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
 
         async def _pick_flush_then_crash(state, held):
-            await _pick(state, KEY, "normal")
+            chat_trust_restart.note_mode_pick(state, state.get_slot(KEY))
             state._flush_dirty_slots()
 
         with monkeypatch.context() as crash:
@@ -496,23 +492,20 @@ class TestARecordItCannotTrustKeepsNothing:
     async def test_a_pick_made_while_the_boot_restores_wins(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The owner picks Normal on the chat after it came back but before the restore
-        # ended: the restore must not put Trust back over that pick.
+        # The owner picks Normal on the chat after it came back but before the kept
+        # restore reached it: the restore must not put Trust back over that pick.
         before = await _booted_with_mode(home, "trust")
         await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
         real = chat_trust_restart.restore_or_report
 
         async def _owner_picks_first(state, held):
-            await _pick(state, KEY, "normal")
+            chat_trust_restart.note_mode_pick(state, state.get_slot(KEY))
             await real(state, held)
 
         monkeypatch.setattr(chat_trust_restart, "restore_or_report", _owner_picks_first)
         after = await _boot(home)
         try:
             assert after.get_slot(KEY)._trust is False
-            # The owner's own choice, not a mode the restart lost.
-            assert _turned_off_rows(after) == []
-            assert _notes_for(after) == []
         finally:
             await _settle(after)
 
@@ -697,14 +690,14 @@ async def _owner(request: web.Request, handler):
     return await handler(request)
 
 
-async def _pick(state, slot_key: str, mode: str, *, status: int = 200) -> None:
+async def _pick(state, slot_key: str, mode: str) -> None:
     """The notice's Turn Trust back on button: the picker's own ``POST /api/chat/mode``."""
     app = web.Application(middlewares=[_owner])
     app["state"] = state
     app.router.add_post("/api/chat/mode", api_chat_mode)
     async with TestClient(TestServer(app)) as client:
         resp = await client.post("/api/chat/mode", json={"mode": mode, "slot": slot_key})
-        assert resp.status == status, await resp.text()
+        assert resp.status == 200, await resp.text()
 
 
 def _lead_and_worker(state, monkeypatch: pytest.MonkeyPatch):
@@ -810,299 +803,6 @@ class TestATurnedOffModeIsOnDiskBeforeItIsAnswered:
         # The slots update the picker shows comes after that sync, with the answer.
         assert not any(pushed for _, gone, pushed in calls if gone)
         assert state.push_slots_update.called
-
-
-class TestAPickedWorkerIsOwedNothing:
-    """A worker's inherited mode is recorded without its session, so only its live chat
-    can tell that somebody picked a mode for it, or for the creator it follows."""
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("picked", ["the worker", "its creator"])
-    @pytest.mark.parametrize("when", ["", "before", "after", "report", "row"])
-    async def test_a_mode_picked_since_the_boot_leaves_no_row_and_no_bell(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch, when: str, picked: str
-    ) -> None:
-        """*when*: before or after the boot reads the record, while the report loads the
-        worker's window, or once its row is written. Unpicked, it is told as ever."""
-        from kiro_crew.dashboard import state as dashboard_state
-
-        _new_process()
-        state = _make_state(home / "sessions")
-        state.get_or_create_slot(KEY)
-        lead, worker = _lead_and_worker(state, monkeypatch)
-        other = state.get_or_create_slot("chat-3-other")
-        chats = [
-            {"key": s.key, "mode": "trust", "session": slot_history_key(s), "keep": False}
-            for s in (worker, other)
-        ]
-        kept_grants.write_record(kept_grants.CHATS_RECORD, "chats", {"chats": chats})
-        monkeypatch.setattr(kept_grants, "boot_verdict", lambda: kept_grants.VERDICT_KEPT)
-        chat_trust_restart.expect_record(state)
-        real_load = dashboard_state.load_window_off_loop
-
-        def _pick_now(moment: str) -> None:
-            if when == moment:
-                target = worker if picked == "the worker" else lead
-                chat_trust_restart.note_mode_pick(state, target)
-
-        async def _window(slot):
-            await real_load(slot)
-            _pick_now("report" if slot is worker else "row")
-
-        monkeypatch.setattr(dashboard_state, "load_window_off_loop", _window)
-        _pick_now("before")
-        held = await asyncio.to_thread(chat_trust_restart.arm, state)
-        assert [entry.session for entry in held] == ["", ""]
-        _pick_now("after")
-        await _restore_and_report(state, held)
-        try:
-            told = [
-                slot.key
-                for slot in (worker, other)
-                if any(m.get("meta", {}).get("kind") == "trust_reset_notice" for m in slot.messages)
-            ]
-            assert told == ([worker.key, other.key] if when in ("", "row") else [other.key])
-            [note] = _restart_notes(state)
-            many = {"id": "trust_turned_off_in_chats", "params": {"count": 2}}
-            assert (note["i18n"] == many) is (when == "")
-            assert when == "" or note["slot"] == other.key
-        finally:
-            await _settle(state)
-
-    @pytest.mark.asyncio
-    async def test_a_pick_during_the_report_ends_the_workers_entry_in_the_record(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        state = await _boot(home)
-        _, worker = _lead_and_worker(state, monkeypatch)
-        ours, other = (chat_trust_restart.HeldMode(key, "trust") for key in (worker.key, KEY))
-        chat_trust_restart._set_pending(state, frozenset({ours, other}))
-        chat_trust_restart.note_mode_pick(state, worker)
-        assert getattr(state, chat_trust_restart._WRITER_ATTR).pending == {other}
-        await _settle(state)
-
-
-def _two_trusted() -> dict:
-    """The record of two chats the owner had on Trust."""
-    return {
-        "chats": [
-            {
-                "key": key,
-                "mode": "trust",
-                "session": _history_key_for(key),
-                "keep": True,
-                "owner_set": True,
-                "own_pick": True,
-            }
-            for key in ("chat-1", "chat-2")
-        ]
-    }
-
-
-@pytest.fixture
-def slow_removal(monkeypatch: pytest.MonkeyPatch):
-    """The first removal of the chats record waits for ``go``, as on a stalled disk."""
-    held = SimpleNamespace(
-        begun=threading.Event(), go=threading.Event(), done=threading.Event(), thread=None
-    )
-    real = kept_grants.remove_record
-
-    def _remove(name, *args, **kwargs):
-        if name != kept_grants.CHATS_RECORD or held.thread is not None:
-            return real(name, *args, **kwargs)
-        held.thread = threading.current_thread()
-        held.begun.set()
-        try:
-            if held.thread is not threading.main_thread():
-                assert held.go.wait(30)
-            return real(name, *args, **kwargs)
-        finally:
-            held.done.set()
-
-    monkeypatch.setattr(kept_grants, "remove_record", _remove)
-    yield held
-    held.go.set()
-    # A removal still held when the test failed resolves the data home when it runs: it
-    # must end here, before this home is undone, or it removes the next test's record.
-    if held.begun.is_set():
-        assert held.done.wait(30), "the held removal never ended"
-
-
-class TestARemovalThatIsSlowOrFails:
-    """A pick before the restore removes the old record off the loop, before its answer."""
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("restore_first", [True, False])
-    async def test_the_pick_wins_and_the_loop_goes_on(
-        self, home: Path, monkeypatch, slow_removal, restore_first: bool
-    ) -> None:
-        before = await _booted_with_mode(home, "trust")
-        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
-        slow_removal.thread = None
-        real = chat_trust_restart.restore_or_report
-
-        async def _pick_while_restoring(state, held) -> None:
-            # Another chat's mode is still to come back, so the record holds it.
-            other = chat_trust_restart.HeldMode("chat-9", "trust", "dashboard:chat-9", keep=True)
-            getattr(state, chat_trust_restart._WRITER_ATTR).pending = frozenset({other})
-            pick = asyncio.create_task(_pick(state, KEY, "normal"))
-            # The loop turns here while the removal waits.
-            await async_wait_until(slow_removal.begun.is_set)
-            assert slow_removal.thread is not threading.main_thread()
-            # The removal starts when the pick is noted, before the pick writes Normal:
-            # the write lands next, and the answer then waits on the removal.
-            await async_wait_until(lambda: state.get_slot(KEY)._trust is False)
-            if restore_first:
-                await real(state, held)
-                assert state.get_slot(KEY)._trust is False
-            assert not pick.done(), "answered while the old record was still on disk"
-            slow_removal.go.set()
-            await pick
-            if not restore_first:
-                await real(state, held)
-            assert state.get_slot(KEY)._trust is False
-            body = kept_grants.read_record(kept_grants.CHATS_RECORD, "chats") or {"chats": []}
-            assert (KEY, "trust") not in [(c["key"], c["mode"]) for c in body["chats"]]
-
-        with monkeypatch.context() as boot:
-            boot.setattr(chat_trust_restart, "restore_or_report", _pick_while_restoring)
-            after = await _boot(home)
-        await _settle(after)
-        # A crash right after the answer brings no Trust back.
-        again = await _boot(home)
-        assert again.get_slot(KEY)._trust is False
-        await _settle(again)
-
-    @pytest.mark.asyncio
-    async def test_a_removal_that_fails_says_so_and_gives_no_mode_back(
-        self, home: Path, monkeypatch
-    ) -> None:
-        before = await _booted_with_mode(home, "trust")
-        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
-        real = chat_trust_restart.restore_or_report
-
-        async def _pick_on_a_dead_disk(state, held) -> None:
-            monkeypatch.setattr(kept_grants, "remove_record", lambda *_a, **_k: False)
-            monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: False)
-            await _pick(state, KEY, "normal", status=503)  # says it was not saved
-            await real(state, held)
-
-        monkeypatch.setattr(chat_trust_restart, "restore_or_report", _pick_on_a_dead_disk)
-        after = await _boot(home)
-        assert after.get_slot(KEY)._trust is False
-        assert mode_scope.OLD_MODE_MAY_RETURN in [n.get("body") for n in after._notification_log]
-        assert getattr(after, chat_trust_restart._WRITER_ATTR).removing is None
-        await _settle(after)
-
-    @pytest.mark.asyncio
-    async def test_a_pick_before_the_boot_read_the_record_overrides_it_too(
-        self, home: Path, slow_removal
-    ) -> None:
-        before = await _booted_with_mode(home, "trust")
-        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
-        slow_removal.thread = None
-        _new_process()
-        state = _make_state(home / "sessions")
-        chat_trust_restart.note_mode_pick(state, None)
-        await async_wait_until(slow_removal.begun.is_set)
-        # The boot reads the record while the removal still waits.
-        await asyncio.to_thread(chat_trust_restart.arm, state)
-        assert getattr(state, chat_trust_restart._WRITER_ATTR).pending == frozenset()
-        slow_removal.go.set()
-        await chat_trust_restart.overridden_record_removed(state)
-        assert not _record(home).exists()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "picked, back", [("chat-9", {"chat-1", "chat-2"}), ("chat-1", {"chat-2"}), ("", set())]
-    )
-    @pytest.mark.parametrize("when", ["before", "during", "after"])
-    async def test_a_pick_ends_only_the_kept_modes_it_was_made_for(
-        self, home: Path, monkeypatch, when: str, picked: str, back: set[str]
-    ) -> None:
-        """Also when it comes *when* the boot has not read the kept modes yet."""
-        kept_grants.write_record(kept_grants.CHATS_RECORD, "chats", _two_trusted())
-        _new_process()
-        monkeypatch.setattr(kept_grants, "boot_verdict", lambda: kept_grants.VERDICT_KEPT)
-        state = _make_state(home / "sessions")
-        chat_trust_restart.expect_record(state)
-        loop, marked = asyncio.get_running_loop(), threading.Event()
-
-        async def _answered() -> None:
-            slot = state.get_or_create_slot(picked) if picked else None
-            chat_trust_restart.note_mode_pick(state, slot)
-            marked.set()
-            await chat_trust_restart.overridden_record_removed(state)
-            assert not _record(home).exists(), "answered while the old record was on disk"
-
-        real, picks = kept_grants.read_record, []
-
-        def _read(*args):
-            body = real(*args)
-            if when == "during":
-                picks.append(asyncio.run_coroutine_threadsafe(_answered(), loop))
-                assert marked.wait(30)
-            return body
-
-        monkeypatch.setattr(kept_grants, "read_record", _read)
-        if when == "before":
-            picks.append(asyncio.create_task(_answered()))
-            await async_wait_until(marked.is_set)
-        held = await asyncio.to_thread(chat_trust_restart.arm, state)
-        if when == "after":
-            picks.append(asyncio.create_task(_answered()))
-        for pick in picks:
-            await (pick if isinstance(pick, asyncio.Future) else asyncio.wrap_future(pick))
-        slots = {key: state.get_or_create_slot(key) for key in ("chat-1", "chat-2")}
-        await _restore_and_report(state, held)
-        assert {key for key, slot in slots.items() if slot._trust} == back
-        await _settle(state)
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("ends", ["fails", "never comes"])
-    async def test_a_pick_is_answered_when_the_boot_never_reads_the_record(
-        self, home: Path, monkeypatch, ends: str
-    ) -> None:
-        kept_grants.write_record(kept_grants.CHATS_RECORD, "chats", _two_trusted())
-        _new_process()
-        state = _make_state(home / "sessions")
-        state.begin_slot_list_rebuild()
-        chat_trust_restart.expect_record(state)
-        if ends == "never comes":
-            monkeypatch.setattr("kiro_crew.dashboard.state._SLOT_LIST_PARTIAL_DEADLINE_S", 0)
-        chat_trust_restart.note_mode_pick(state, state.get_or_create_slot("chat-9"))
-        answer = asyncio.create_task(chat_trust_restart.overridden_record_removed(state))
-        if ends == "fails":
-            await asyncio.sleep(0)
-            assert not answer.done() and _record(home).exists()
-            arm = MagicMock(side_effect=RuntimeError("died"))
-            monkeypatch.setattr(chat_trust_restart, "arm", arm)
-            with pytest.raises(RuntimeError):
-                await srv._restore_dashboard_sessions(state, _cfg())
-        await await_until(answer, what="the pick's answer")
-        assert not _record(home).exists()
-
-    @pytest.mark.asyncio
-    async def test_a_mode_that_ends_without_a_pick_is_off_the_disk_at_once(
-        self, home: Path
-    ) -> None:
-        state = await _booted_with_mode(home, "trust")
-        # A pick saved this Trust while the restore still ran.
-        setattr(state, chat_trust_restart._RESTORED_ATTR, False)
-        assert await asyncio.to_thread(chat_trust_restart.record_acknowledged, state)
-        assert _record(home).exists()
-        state.get_slot(KEY)._trust = False  # a policy, not a pick: nobody awaits a removal
-        assert not _record(home).exists()
-        await _settle(state)
-
-    def test_a_pick_with_no_loop_to_run_a_thread_on_still_removes_it(self, home: Path) -> None:
-        state = _make_state(home / "sessions")
-        kept = frozenset({chat_trust_restart.HeldMode(KEY, "trust", "s", keep=True)})
-        writer = chat_trust_restart._Writer(written=kept, pending=kept)
-        setattr(state, chat_trust_restart._WRITER_ATTR, writer)
-        chat_trust_restart.note_mode_pick(state, None)
-        assert writer.removing is None
-        assert writer.written == frozenset()
 
 
 def _times(state) -> tuple[str, str, str]:

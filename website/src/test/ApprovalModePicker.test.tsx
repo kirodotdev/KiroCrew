@@ -236,11 +236,10 @@ describe('ApprovalModePicker — policy-disabled modes are hidden, not greyed', 
   it.each([
     ['mode_not_saved', /could not be saved, so it did not change/i],
     ['pick_superseded', /A newer mode pick in this chat replaced this one/i],
-    ['mode_change_not_saved', /mode changed, but it was not saved/i],
   ])('says so when the gateway refuses a pick with %s', async (code, text) => {
     const { ApiError } = await import('../api/apiError')
     vi.mocked(api.chatMode).mockRejectedValueOnce(
-      new ApiError(code === 'pick_superseded' ? 409 : 503, 'refused', JSON.stringify({ code })),
+      new ApiError(code === 'mode_not_saved' ? 503 : 409, 'refused', JSON.stringify({ code })),
     )
     renderWithDisabled([])
     fireEvent.click(screen.getByLabelText('Approval mode: Normal'))

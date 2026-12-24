@@ -452,17 +452,6 @@ class WorkflowSessionPort:
                 message="the launching session's mode dropped while the change was applied",
                 code="mode_raise_refused",
             )
-        from kiro_crew.dashboard.chat_trust_restart import wider_record_left
-
-        if wider_record_left(self._state):
-            raise self._refuse(
-                verb,
-                caller=caller_session_key,
-                run_id=run_id,
-                slot_key=resolved.key,
-                message="the mode changed, but a restart may bring the old one back",
-                code="mode_change_not_saved",
-            )
         self._audit(
             caller=caller_session_key,
             verb=verb,

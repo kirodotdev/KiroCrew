@@ -3390,14 +3390,12 @@ The owners, lowest layer first:
   after each list up to fifteen, or twenty times what the last list took to build,
   whichever is longer. It
   sends nothing while another block is open, and moves the mint counter past every open
-  and still-owed tab first. Each chat gets its kept approval mode in the
-  loop step that builds it (`chat_trust_restart.give_back`), so a chat it shows is
-  already in that mode; one with no kept mode, or one the record cannot vouch for, asks.
-  A chat reopened by hand before the record is read asks until it is.
-  A mode picked meanwhile is never raised by an older kept one. An All chats press
-  reaches each chat that comes back later too, in place of its kept mode
-  (`mode_scope.reach_late_chats`). A chat whose mode somebody picked since the
-  boot, on it or on the creator it follows, gets no turned-off notice.
+  and still-owed tab first. Kept approval modes still come back in one step when
+  both restores are done (`chat_trust_restart.restore_or_report`), so a chat listed
+  before then asks until then. Until the restore ends (`restore_progress` is set), every
+  dashboard mode pick (a chat's mode, Approve for me, All chats, turning YOLO on) is
+  refused with 409 `chats_loading` and changes nothing
+  (`mode_scope.refuse_while_restoring`); turning YOLO off is never held back.
 - `state_parts/slots_diff.py` — the coalesced slot list as row deltas for
   `slot_diff.1` sockets: the per-view base (`DiffBase`), the delta and its full-frame
   fallbacks, the shared row texts every slots frame of a pass is built from, the

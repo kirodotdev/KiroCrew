@@ -261,18 +261,6 @@ def test_a_launcher_lowered_before_the_change_is_applied_is_honoured(setup, monk
     assert child._trust is True and child._trust_reads is False  # untouched
 
 
-def test_a_lowering_that_may_come_back_at_a_restart_is_not_reported_done(setup, monkeypatch):
-    from kiro_crew.dashboard import chat_trust_restart
-
-    state, launcher, port = setup
-    launcher._trust = True
-    child = _open_child(state, launcher, port)
-    monkeypatch.setattr(chat_trust_restart, "wider_record_left", lambda _state: True)
-    with pytest.raises(WorkflowSessionError) as exc:
-        _set_mode(port, launcher, child, "normal")
-    assert exc.value.code == "mode_change_not_saved"
-
-
 def test_a_launcher_lowered_while_the_change_is_written_puts_it_back(setup, monkeypatch):
     """A drop inside the mode write itself is caught after it and undone."""
     from kiro_crew.dashboard import chat_handlers

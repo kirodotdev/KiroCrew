@@ -36,10 +36,9 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
     in batches instead (``publish_restored_slots``, paced by ``restore_batches``), so
     a slow restore shows its chats as they come back. Each batch moves the mint
     counter first, past the tabs still owed too, so clients never see slots under a
-    counter that could still re-mint a colliding index. Each chat gets its kept
-    approval mode in the step that builds it (``chat_trust_restart.give_back``), so a
-    chat is in it when it is first listed. One reopened by hand before the record is
-    read asks until then.
+    counter that could still re-mint a colliding index. Kept approval modes come back
+    after both restores, as before (``restore_or_report``); until the restore ends, a
+    mode pick in the dashboard is refused (``mode_scope.refuse_while_restoring``).
 
     Slot lists are labelled partial while this runs (see
     ``DashboardState.begin_slot_list_rebuild``). The channel conversations belong
@@ -69,9 +68,6 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # from here on a mode change is recorded as it happens.
         held_modes = await asyncio.to_thread(chat_trust_restart.arm, state)
         chat_trust_restart.start_prompt_writer(state)
-        for slot in list(state._slots.values()):
-            # Reopened before the record was read.
-            chat_trust_restart.give_back(state, slot)
         from kiro_crew.dashboard import chat_yolo
 
         # Each chat's own YOLO comes back before the chats do, so a restored turn
@@ -186,9 +182,6 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # Every pass that can rebuild an owed tab has run (or the restore raised).
         state.restoring_open_slot_keys = frozenset()
         state.owed_slot_keys_known.set()
-        from kiro_crew.dashboard.chat_trust_restart import end_restore
-
-        end_restore(state)
         if not reconciler_started:
             state.replace_channel_slot_holds((), hold_channels=False)
             state.finish_slot_list_rebuild()
