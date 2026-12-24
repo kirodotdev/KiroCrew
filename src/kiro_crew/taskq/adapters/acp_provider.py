@@ -193,9 +193,9 @@ def classify(exc: BaseException, scope: str = "") -> DependencySignal | None:
             source=SOURCE,
             detail=str(exc)[:200],
         )
-    # A spent limit that names its reset, with the usage_limit_pause preview on, is a
-    # wait on the account's one scope until then, not a terminal quota (the rule:
-    # kiro_crew.usage_limit_pause). Anything else keeps the text verdict below.
+    # A spent limit whose reset is known is a wait on the account's one scope until
+    # then, not a terminal quota (the rule: kiro_crew.usage_limit_pause). Anything
+    # else keeps the text verdict below.
     from kiro_crew.usage_limit_pause import SCOPE as USAGE_LIMIT_SCOPE
     from kiro_crew.usage_limit_pause import limit_reset_at, note_hold
 

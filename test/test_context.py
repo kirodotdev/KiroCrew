@@ -11,6 +11,7 @@ session start reads, with the ``build_message`` call-site ratchet, live in
 
 from __future__ import annotations
 
+import json
 from unittest.mock import Mock, patch
 
 import pytest
@@ -25,6 +26,15 @@ from kiro_crew.learn import LessonStore
 from kiro_crew.memory import MemoryStore
 from kiro_crew.memory_stores import memory_store_name_defect
 from kiro_crew.skills import SkillsLoader
+
+
+def _no_reply_style() -> None:
+    """Set ``dashboard.verbosity`` to ``default``: a plain follow-up then carries no
+    reply-style reminder, so the turn is the user's text alone."""
+    p = config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"dashboard": {"verbosity": "default"}}), encoding="utf-8")
+
 
 # Each context-builder file keeps this xdist group; ``test_context_memory_lessons``'s ratchet
 # walks the package through the shared ``source_corpus`` (one memoised file list per
@@ -1139,6 +1149,7 @@ class TestContextBuilder:
             memory=store,
             skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
         )
+        _no_reply_style()
         msg, hook = builder.build_message("hello", is_new_session=False)
         # No memory context on subsequent messages
         assert "lobsters" not in msg
@@ -1166,6 +1177,7 @@ class TestContextBuilder:
             skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
             hooks=HookManager(hooks_cfg),
         )
+        _no_reply_style()
         msg, hook = builder.build_message("deploy app", is_new_session=False)
         assert msg.startswith("[DEPLOY]")
 

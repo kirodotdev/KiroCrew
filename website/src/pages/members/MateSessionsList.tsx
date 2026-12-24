@@ -53,7 +53,7 @@ function listNotServed(error: unknown): boolean {
 
 /** The recap's session left this mate's tree (a 404 that is not the mate's own
  *  thread still restoring): stop asking. */
-function recapGone(error: unknown): boolean {
+export function recapGone(error: unknown): boolean {
   return isNotFoundError(error) && apiErrorCode(error) !== 'not_crew_mode_root'
 }
 

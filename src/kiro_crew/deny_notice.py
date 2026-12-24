@@ -524,9 +524,16 @@ async def steer_notice_into_refused_turn(
     notice, a steer failure, or the bound expiring is False and swallowed at
     debug -- the caller's reject must still run -- while ``CancelledError``
     propagates to the caller, which knows how to answer the wire as it unwinds.
+
+    A refusal notice names the call (its title, the tool's own arguments), so the
+    running turn stops being a Bot's own check-in before it goes
+    (``slack.turn_requester.end_bound_goal_checkin``).
     """
     if not notice or not getattr(provider, "supports_refusal_steer", False):
         return False
+    from kiro_crew.slack.turn_requester import end_bound_goal_checkin
+
+    end_bound_goal_checkin()
     try:
         sent = await asyncio.wait_for(provider.steer(notice, origin=origin), timeout=bound_secs)
     except asyncio.CancelledError:

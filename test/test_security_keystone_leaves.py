@@ -658,3 +658,32 @@ class TestIdentityAuthStoreFence:
             "cat ~/.kiro/crew/memory.db",
         ):
             assert is_sensitive_bash_command(cmd) is None, cmd
+
+
+# A read-only sandbox leaf the file-edit gate may leave open, with the reason.
+# Empty: every leaf the sandbox seals read-only is also refused to the file-edit tool.
+_READONLY_LEAF_NOT_WRITE_GATED: dict[str, str] = {}
+
+
+class TestReadonlyLeavesAreWriteGated:
+    """The OS sandbox seals ``_CREW_READONLY_LEAVES``; the file-edit tool needs its own entry.
+
+    On a host with no OS sandbox the file-edit gate is the only fence, so a leaf sealed
+    in the sandbox but missing from the write gate is writable there.
+    """
+
+    def test_every_readonly_leaf_is_refused_to_the_file_edit_tool(self) -> None:
+        from kiro_crew.sandbox_leaves import _CREW_READONLY_LEAVES
+        from kiro_crew.security.paths import sensitive_write_path_refusal
+
+        open_leaves = [
+            leaf
+            for leaf in _CREW_READONLY_LEAVES
+            if leaf not in _READONLY_LEAF_NOT_WRITE_GATED
+            and sensitive_write_path_refusal(f"~/.kiro/crew/{leaf}/x") is None
+            and sensitive_write_path_refusal(f"~/.kiro/crew/{leaf}") is None
+        ]
+        assert open_leaves == [], (
+            "sandbox read-only leaves the file-edit gate does not refuse; add them to "
+            "_WRITE_PROTECTED_HOME_PATHS in security/paths_lists.py"
+        )

@@ -25,6 +25,7 @@ from kiro_crew.acp._dispatch_parts.surfaced_text import (
 )
 from kiro_crew.acp._dispatch_parts.tool_call_identity import _kiro_tool_name
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import scoped_tool_cache_key
+from kiro_crew.acp.tool_call_facts import read_tool_call_facts
 from kiro_crew.acp.types import (
     EVENT_TOOL_RESULT,
     KIRO_TOOL_TODO_LIST,
@@ -520,6 +521,7 @@ def _build_tool_result_event(
             tool_call_id=tool_use_id,
             tool_final=tool_status == "completed",
             tool_status=tool_status,
+            tool_facts=read_tool_call_facts(update),
             mcp_app=mcp_app,
             mcp_app_input=mcp_app_input,
         )
@@ -553,6 +555,9 @@ def _build_tool_result_event(
         kind=EVENT_TOOL_RESULT,
         tool_call_id=tool_use_id,
         tool_output=final_output,
+        tool_facts=read_tool_call_facts(update).with_output(
+            update, joined, _redacted, session_directive.MAX_TOOL_RESULT_CHARS
+        ),
         tool_output_digest=tool_output_digest,
         tool_output_bytes=tool_output_bytes,
         hook_tool_output=(

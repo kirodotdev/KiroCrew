@@ -34,6 +34,7 @@ from kiro_crew.dashboard.handlers._shared import (
     member_scope_denied_refusal,
 )
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.metrics.http_metrics import mark_session_control_path
 from kiro_crew.metrics.session_control_calls import (
     CALLER_OTHER,
     classify_caller,
@@ -449,6 +450,7 @@ async def api_session_control_create(request: web.Request) -> web.Response:
     A resend of the same ``request_id`` gets the first create's reply rather than a
     second session (``session_control_replay``).
     """
+    mark_session_control_path(request, "unknown")
     refused = await _require_internal(request)
     if refused is not None:
         return refused
@@ -480,7 +482,9 @@ async def _create(request: web.Request) -> web.Response:
         # A `crew` create, or (Wave 5) a work item with no crew, placed on one by
         # the hub; decided once with the replay record (`routed_to_crew`).
         if await session_control_replay.routed_to_crew("create", body):
+            mark_session_control_path(request, "crew" if crew_routes.has_crew(body) else "placed")
             return await crew_routes.handle_crew_call(request, "create", body)
+        mark_session_control_path(request, "local")
         # Strictly typed, never truthiness: the string "false" is truthy, and a
         # caller asking for a real create must never get a silent preview.
         dry_run = body.get("dry_run", False)
@@ -707,6 +711,7 @@ async def _fork(request: web.Request) -> web.Response:
 @_counted("stop")
 async def api_session_control_stop(request: web.Request) -> web.Response:
     """POST /api/session-control/stop — stop another session's in-flight turn."""
+    mark_session_control_path(request, "unknown")
     refused = await _require_internal(request)
     if refused is not None:
         return refused
@@ -717,7 +722,9 @@ async def api_session_control_stop(request: web.Request) -> web.Response:
     try:
         body = await _body(request)
         if crew_routes.has_crew(body):
+            mark_session_control_path(request, "crew")
             return await crew_routes.handle_crew_call(request, "stop", body)
+        mark_session_control_path(request, "local")
         result = await sc.stop_target(
             state,
             caller_session_key=_read_session_key(request),
@@ -1013,6 +1020,7 @@ async def _set_note(request: web.Request) -> web.Response:
 @_counted("close")
 async def api_session_control_close(request: web.Request) -> web.Response:
     """POST /api/session-control/close — archive another session (tab ✕)."""
+    mark_session_control_path(request, "unknown")
     refused = await _require_internal(request)
     if refused is not None:
         return refused
@@ -1023,7 +1031,9 @@ async def api_session_control_close(request: web.Request) -> web.Response:
     try:
         body = await _body(request)
         if crew_routes.has_crew(body):
+            mark_session_control_path(request, "crew")
             return await crew_routes.handle_crew_call(request, "close", body)
+        mark_session_control_path(request, "local")
         result = await sc.close_target(
             state,
             caller_session_key=_read_session_key(request),
@@ -1096,6 +1106,7 @@ async def api_session_control_send(request: web.Request) -> web.Response:
     A resend of the same ``request_id`` gets the first send's reply rather than a
     second delivery (``session_control_replay``).
     """
+    mark_session_control_path(request, "unknown")
     refused = await _require_internal(request)
     if refused is not None:
         return refused
@@ -1109,7 +1120,9 @@ async def _send(request: web.Request) -> web.Response:
     try:
         body = await _body(request)
         if crew_routes.has_crew(body):
+            mark_session_control_path(request, "crew")
             return await crew_routes.handle_crew_call(request, "send", body)
+        mark_session_control_path(request, "local")
         message = body.get("message")
         if not isinstance(message, str) or not message.strip():
             raise sc.SessionControlError("message is required", code="message_required")
@@ -1392,6 +1405,7 @@ def _trace_manager_change(
 @_counted("read_message")
 async def api_session_control_read(request: web.Request) -> web.Response:
     """GET /api/session-control/read — read another session's transcript tail."""
+    mark_session_control_path(request, "unknown")
     refused = await _require_internal(request)
     if refused is not None:
         return refused
@@ -1400,7 +1414,9 @@ async def api_session_control_read(request: web.Request) -> web.Response:
     # `read_messages` does not await), so there is no suspension to invalidate it.
     # The target's window loads ahead of it, off the loop, for the same reason.
     if "crew" in request.query:
+        mark_session_control_path(request, "crew")
         return await crew_routes.handle_crew_call(request, "read", dict(request.query))
+    mark_session_control_path(request, "local")
     state: DashboardState = request.app["state"]
     await sc.load_target_window(state, request.query.get("target") or "")
     await sc.prewarm_app_reach(state)

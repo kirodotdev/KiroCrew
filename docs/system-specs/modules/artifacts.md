@@ -278,7 +278,10 @@ named assets, comments, Word export, events, upstream status, versions and
 app preview. A Shared Crew teammate passes as
 it does on the other owner routes. The share panel's provider list names no
 artifact and stays open. Pinned by
-`test/test_owner_or_teammate_route_gates.py`.
+`test/test_owner_or_teammate_route_gates.py`. The remote-artifact browse,
+detail and comment reads take the gate of the remote writes (`_non_owner_refusal`),
+before the registry, the comment cache or the provider is asked
+(`test/test_artifacts_owner_gate.py`).
 
 ### Downloading a Bot's Dashboard
 
@@ -345,7 +348,7 @@ in-app-browser hand-off below applies.
 | `description` | string | Optional, ≤ 2,000 chars |
 | `tags` | string[] | ≤ 16 labels, each a well-formed tag (see [Validation & Limits](#validation--limits)) stored in its NFC spelling |
 | `version` | int | Latest snapshot version; bumps when a content change is snapshotted |
-| `content_token` | string | Optimistic-concurrency token for the current store-backed content: 256 random bits as 64-char lowercase hex, rotated on every content write (`ArtifactStore._rotate_content_token_locked`). A current store-backed read echoes it back as `expected_token` on a conditional save (see [HTTP](#http)); a malformed value is dropped and reassigned on the next current read. Absent for untokened legacy records and live file-backed artifacts |
+| `content_token` | string | Optimistic-concurrency token for the current store-backed content: 256 random bits as 64-char lowercase hex, rotated on every content write (`ArtifactStore._rotate_content_token_locked`) and on a snapshot that takes the text of a linked file, so a token read before the link stays stale after the link is cleared. A current store-backed read echoes it back as `expected_token` on a conditional save (see [HTTP](#http)); a malformed value is dropped and reassigned on the next current read. Absent for untokened legacy records and live file-backed artifacts |
 | `created_by_app` | string | The installed app whose own app token created the artifact: written only by a genuine create on `POST /api/artifacts`, from the app claim token auth verified (`creating_app`), never from a body field, and kept across every later write. Absent for every other creator (the owner, the dashboard, an agent, the internal-secret transport) and for a `source_path` dedup, which updates an existing artifact. A non-string value loads as no app's. It is what lets that app delete the artifact (`DELETE /api/apps/{name}/artifacts/{slug}`); an artifact saved before the field existed carries none, so no app may delete it that way |
 | `source_mirror_pending` | string | Set when a save of a live `source_path` pointer could not be written to the file because another program held it open (the pinned writer answered `busy`, which happens on Windows): the file's `mtime_ns:size` stamp at that save. The link stays: reads serve `current.html` while it is set, and the next save or `get` retries the mirror, clearing it on success. A retry never writes over a file whose stamp moved (the holder saved its own edit), and replaces only the bytes it hashed at that stamp (compare-and-swap, so a save during the write wins): the artifact demotes to `source_copy_only` instead, as on a refusal, so both edits survive. A refused mirror demotes at once. Absent when empty; `relocate` clears it |
 | `source_mirror_pending_as_given` | bool | `true` beside `source_mirror_pending` when `current.html` holds the held save exactly as given; written only beside a stamp, never in a response. A save held by an earlier store has no mark: that store wrote each `\n` as the platform line separator (`\r\n` on Windows), so reads and the mirror retry undo that, and the file gets the text the user saved. Until that hold ends, every save and Snapshot of the record keeps that form and leaves the mark unset, so a write that fails part-way never leaves bytes the record misnames; a Snapshot's version is written from the text as given. When that hold ends (the file is written, the artifact demotes, or `relocate` clears the stamp), `current.html` is rewritten as given, only after the record without the stamp is written; if that rewrite fails, the copy keeps the earlier form |
@@ -548,7 +551,7 @@ doc stored as `widget` renders as raw inner HTML).
 | Tool | Purpose |
 |---|---|
 | `artifact_save` | Create a new artifact, returns slug; optional `folder` (id or `/`-separated human path, mkdir -p) files it in one call |
-| `artifact_get` | Read content + metadata (optionally a specific version). A widget's content is followed by its re-emit hint; any other kind carries its reference link as a `link:` metadata line and its content closes with a `--- end content ---` line, so nothing after the content reads as its last line. A reply that would pass the tool-reply cut (`MAX_RESPONSE_LEN`) carries only the first part of the content, says so in a `content:` line among the metadata, and keeps that closing hint or end line |
+| `artifact_get` | Read content + metadata (optionally a specific version). A widget's content is followed by its re-emit hint; any other kind carries its reference link as a `link:` metadata line and its content closes with a `--- end content ---` line, so nothing after the content reads as its last line. A reply that would pass the tool-reply cut (`MAX_RESPONSE_LEN`) carries only the first part of the content, says so in a `content:` line among the metadata, and keeps that closing hint or end line. A read that masked part of the content (the route set `content_redacted`, or the tool's own redaction pass changed the text) adds a `content: masked` metadata line: `artifact_update` stores the content it is sent, so saving that copy would put placeholders over the hidden values. A read that masked nothing has no such line |
 | `artifact_update` | Modify content/name/description/tags; bumps version on content change. `clear_tags: true` removes every tag (the tool sends `tags: []`), because a client that drops empty lists never delivers `tags: []` itself; it is refused beside a non-empty `tags` |
 | `artifact_list` | List artifacts (filter by `tag`, `kind`, name `q`) |
 | `artifact_versions` | List version numbers for a slug |
@@ -610,7 +613,7 @@ with a message before any request, and a given N always reads that version.
 | `DELETE` | `/api/apps/{name}/artifacts/{slug}` | An app's delete of an artifact its own token created (`apps/own_artifacts_routes.py`): the same delete, for the app's own token only, and only for an artifact whose `created_by_app` is `{name}`. See [app-kit-platform § 56](app-kit-platform.md#56-an-app-deletes-only-the-artifacts-it-created-no-seam-level) |
 | `PATCH` | `/api/artifacts/{slug}/pin` | Star/unstar — body `{pinned: bool}` (strictly boolean; non-booleans rejected). Metadata-only, no version bump |
 | `PATCH` | `/api/artifacts/{slug}/relocate` | Point a file-backed artifact at a validated `source_path`; dashboard HTTP surface only (the `artifact_move` MCP tool moves folders instead) |
-| `GET` | `/api/artifacts/session-docs` | Virtual, read-only list of non-code documents produced across chat sessions (the "All" firehose). `?session=<slot>` scopes to one session. Creates nothing; each entry carries `saved` (pinned) + `slug`. Registered before the `/{slug}` dynamic route |
+| `GET` | `/api/artifacts/session-docs` | Virtual, read-only list of non-code documents produced across chat sessions (the "All" firehose). `?session=<slot>` scopes to one session. Creates nothing; each entry carries `saved` (pinned) + `slug`, and `updated_at`, its session's last write as ISO 8601 UTC with `+00:00` (empty when unknown). Registered before the `/{slug}` dynamic route |
 | `POST` | `/api/artifacts/materialize` | Turn a recorded chat document into a real, pinned file-backed artifact — body `{path}`. The path MUST be a document recorded in chat `file_changes` (authorization allowlist); the read goes through `hooks.safe_read_file_bytes_with_identity(..., canonical_gate=True)` (the sensitive-path gate + `O_NOFOLLOW` + the opened file's inode in the allowlist + `MAX_FILE_BYTES` cap), on the artifact store's worker, so a resolver stall cannot refuse a healthy document ([security: `is_sensitive_resolved_path`](security.md)). Idempotent by `source_path` |
 | `GET` | `/api/artifacts/{slug}/versions` | `{slug, versions: [int]}` |
 | `GET` | `/api/artifacts/{slug}/docx` | A `markdown` or `text` artifact as a Word file attachment (`artifact_docx.build`), the live text or `?version=N`; the text is the detail route's redacted text. Coded errors: `bad_version` and `bad_slug` and `unsupported_kind` 400, `not_found` 404, `too_large` 413, `read_failed` 500. The redaction and the build run off the event loop. Same headers as `/api/artifact-downloads/{id}` |
@@ -668,7 +671,9 @@ folder list shows: where the name-by-name walk misses before creating anything,
 folder path (compared segment by segment, case-insensitive), and the MCP folder
 tools' `_resolve_artifact_folder_id` takes the folder whose listed `path` has the
 same segments. The walk runs first, so a path that resolves name by name resolves
-the same way. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
+the same way. `resolve_path` cuts each segment as a create cuts a name (100 characters);
+the MCP tools match the path as typed first and, only when that names no folder, again
+with each segment cut that way and only a sole match taken, so the path that created a folder names it. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
 with a `parent` path refuse what their create would refuse before they mkdir -p, so
 a refused field, slug, color or depth leaves no folder behind (a slug that a concurrent
 save claims between the check and the create is refused after it): the save asks
@@ -1380,7 +1385,9 @@ inputs, distinguished by the leading **star** column:
   with it: bytes the backend marks binary render an **undecodable** status (no
   Retry, since a refetch cannot make them text), and a 404 at render time shows a
   missing-file placeholder. In the table view the session documents sit under a
-  "From your chats · N" divider.
+  "From your chats · N" divider, after every artifact; a sort by Name, Kind,
+  Source or Updated orders them among themselves, and any other sort or none
+  keeps the gateway's newest-session-first order.
   A document recorded with a **relative path is refused client-side** (no
   request is sent): `resolve=1` would resolve it against the gateway's
   *current* project directory, not the project it was recorded under, so a
@@ -1948,7 +1955,7 @@ counted from the save: at it the browser's whole process group is killed and the
 limit starts no browser, and the save route waits at most `REPLY_SECONDS` for the check
 whatever it is doing. The page stays saved, and not live, whatever the run finds.
 
-**Save stores the page; apply puts it live, with no preview step** (rfc-crewmate-dynamic-dashboard, amendment 2026-10-15, decision 1). A person cannot judge a page's script by looking at it, so a preview step would add a click and no safety. `dashboard_save` runs the store's own write gate (`canonical_package_content`), then creates the caller's package or updates the one already bound to it (a fenced `update` naming the `content_token` it read); the page in force does not move. `dashboard_apply` with no `template_id` re-gates that package's current bytes and commits an instance version through `instance.apply_package`, which pins a gateway-owned snapshot of them. A root session's save or package apply is refused `session_package_unsupported`, because the hosted-page reader resolves a Bot's binding only.
+**Save stores the page; apply puts it live, with no preview step** (rfc-crewmate-dynamic-dashboard, amendment 2026-10-15, decision 1). A person cannot judge a page's script by looking at it, so a preview step would add a click and no safety. `dashboard_save` takes the page as `view` or, for a page too large for one tool call, as `view_file` (never both: the tool and the route both count a key that is present as sent, a null value included; the route counts a null `widgets` as sent too, but the tool drops it, so a tool save with `widgets: null` keeps the stored widgets): an absolute path the gateway reads through the outbound-file gate (`dashboard/handlers/dashboard_view_file.py`; roots are the vetted session's working directory and its own `$KIROCREW_SCRATCH` allocation, a sensitive path or a leaf link is refused, the operator's `filesystem.read` ceiling (POLICY ∩ PROFILE) must permit the path as given before anything touches the disk (a path that cannot name a file, a NUL in it, is refused as a missing file) and then the real path of the descriptor actually opened, so a link swapped after the first check reads nothing, through `dashboard/handlers/governance_reads.read_permitted`, which the browser's own reads share and which records each `dashboard_save` decision as a SEL governance event, because the PreToolUse gate never judges `view_file`, the read is descriptor-pinned and bounded by `MAX_VIEW_HTML_BYTES`, and every refusal before the read answers as a missing file does). It then runs the store's own write gate (`canonical_package_content`), then creates the caller's package or updates the one already bound to it (a fenced `update` naming the `content_token` it read); the page in force does not move. `dashboard_apply` with no `template_id` re-gates that package's current bytes and commits an instance version through `instance.apply_package`, which pins a gateway-owned snapshot of them. A root session's save or package apply is refused `session_package_unsupported`, because the hosted-page reader resolves a Bot's binding only.
 
 **The page in force is a gateway-owned snapshot, named by the instance record.** `apply_package` writes the saved bytes to `crew-panels/<slug>.dashboard-page.<digest>.json` — outside the `members/<slug>/` tree the Bot's shell can write — and the instance version pins `{slug, version, digest}`. A template version writes `package: null`. `instance.pinned_package(record)` reads the snapshot and checks its digest; `instance.keeps_older_package_rule(record)` is true only for a record written before the `package` key existed. `member_dashboard.package_for_reader` (the one package selection, which `_serve` calls) and `dashboard_package.read_package_model` both ask those two questions, so the page and the write check name one Model: a pinned snapshot is drawn and checked as-is; otherwise a released record uses its template copy; only an older record looks a package up by binding and draws the newest version a person cut (`applied_package_version`), with writes falling to the template when there is none. Because the page is the snapshot, no later `artifact_update`, delete-and-save under the same slug, or artifact version pruning moves or drops it. `dashboard_write` is checked against the snapshot's `model.types` (translated by `member_dashboard_fields.package_manifest`), and `dashboard_fields` lists those fields with the instance version beside them.
 
@@ -1986,7 +1993,8 @@ them); left out, the save carries the stored widgets forward and refuses a new
 model that would break them. All of this sits behind the `widgets` feature
 preview (`dashboard.feature_previews.widgets`, default off, `widgets_preview.py`):
 off, the `dashboard_save` schema has no `widgets`, the tool and the save route
-refuse one (`widgets_preview_off`) and store nothing, and a save that leaves it
+refuse one (`widgets_preview_off`) and store nothing (the route before it reads a
+`view_file`, as it refuses an `unsafe_declared_name`), and a save that leaves it
 out still keeps stored widgets. The guide an agent writes one from
 (`widgets_preview.GUIDE`, its example validated by a test) is not in the
 dashboard skill, which is copied to disk whole; it rides in the `widgets`
@@ -2838,6 +2846,13 @@ out, so a tab still running a script from before the stamp existed never shows o
 as a person's nor submits one. A reply in a thread whose root is an app's is left
 out with it, so it never reads as an open thread of its own.
 
+`POST /api/artifacts/{slug}/comments` and its reply route store a comment an installed
+app's own app token sends the same way (`_comment_identity`): the fixed author `app`
+and the grant `app:<name>`, from the app claim token auth verified.
+It is stored `private` and `local_only` and never pushed to a provider, whatever
+scope the request names. The list rules and the comment cap above hold for it, and
+both routes answer 403 `comment_limit_reached`.
+
 **The library, the version list and the comments on the Crew API.**
 `dashboard/crew_api_owner_artifacts.py` serves three Owner reads, each the handler of
 an `/api/*` twin with the request's own query string:
@@ -3412,7 +3427,11 @@ each before it navigates, and publishes a forwarded `pendingInput` only on that
 navigation's own commit (`takeDeferredPendingInput`). When no main window claims
 an intent within `NAV_CLAIM_MS`, the engine's fallback (`navFallbackUrl` in
 `utils/popoutController.ts`) opens the destination in a new tab under the build
-base, with the session as `?sid=` and the first prompt as `?prefill=`, or as
+base, with the session as `?sid=` and the first prompt in a one-time localStorage
+hand-off the tab's `?prefillFrom=` names (`stagePrefillHandoff` in
+`utils/navIntent.ts`; `?prefill=` when storage refuses it, the pop-out runs in a
+frame, whose new tab may not share its storage (a crew's pop-out in the desktop
+app), or the replayed query already has `?new=1`), or as
 `?new=1&prefill=` when no session is named or the prompt is an error hand-off. An
 artifact pop-out's fallback is built the same way.
 
@@ -3649,6 +3668,14 @@ sidecar beside `meta.json` and are served by a dedicated endpoint; the textual
 `""`. Consumers must therefore never render an image artifact through the text or
 widget paths — `ArtifactBodyImage` handles it, bypassing both Monaco and the
 sandboxed iframe.
+
+Only `create_image` makes one, and its one caller is the
+[auto-registration from chat](#auto-registration-from-chat-kiro_crewimage_artifacts).
+`create` and `check_create` take text, so they refuse `kind="image"`
+(`IMAGE_NEEDS_PICTURE`) with a message that says to show the picture in a chat
+reply: `POST /api/artifacts` and the `artifact_save` tool answer it as a 400, before
+the `source_path` dedup that would update an existing record, and
+`kirocrew artifact save --kind image` exits 2 with it before reading any content.
 
 SVG is deliberately **not** an image artifact: it is markup, stored as
 `kind="svg"` text and rendered through the sanitizing `SvgViewer`. Serving

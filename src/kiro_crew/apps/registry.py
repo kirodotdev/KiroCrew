@@ -93,7 +93,7 @@ logger = logging.getLogger(__name__)
 # The build step
 # ---------------------------------------------------------------------------
 
-_BUILD_TIMEOUT = 600  # 10 minutes — frontend bundlers / packagers can be slow
+_BUILD_TIMEOUT = 10 * 60  # frontend bundlers / packagers can be slow
 
 
 def _gateway_dependency_ranges() -> str:
@@ -928,6 +928,7 @@ if _typing.TYPE_CHECKING:
         _git_output_is_ssh_name_unresolved,
         _git_target_has_ambiguous_scp_prefix,
         _git_target_has_ambiguous_ssh_userinfo,
+        _git_target_has_encoded_authority,
         _git_target_has_query_or_fragment,
         _git_target_is_unsupported,
         _git_transport_env,

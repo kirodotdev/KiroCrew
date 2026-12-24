@@ -786,6 +786,19 @@ class TestADanglingSymlinkRefusesTheSpawn:
         with pytest.raises(sandbox.SandboxCeilingUnsealable):
             sandbox._materialize_sealable_ceilings()
 
+    def test_a_dangling_strict_leaf_is_told_to_remove_the_link(self, crew_home):
+        """Repointing cannot work at this name: it refuses every link, resolving or not."""
+        target = crew_home / "channel-host"
+        target.symlink_to(crew_home / "no-such-dir")
+
+        with pytest.raises(sandbox.SandboxCeilingUnsealable) as err:
+            sandbox._materialize_sealable_ceilings()
+
+        assert str(target) in str(err.value)
+        assert "Remove the link" in str(err.value)
+        assert "repoint" not in str(err.value)
+        assert target.is_symlink()
+
     def test_the_squatter_is_never_removed(self, crew_home):
         """Removing it is the data-loss path this refusal exists to avoid."""
         target = crew_home / "computer_use.json"

@@ -231,6 +231,9 @@ The user says "iterate on artifact <slug> — change X". Flow:
 3. `artifact_update(slug, content=new_html)` → version bumps to vN+1
 4. Re-emit the same widget body in chat (so the user sees the result inline)
 
+A `content: masked` line in the reply means stop after step 1: saving that copy
+writes placeholders over the hidden values. Tell the user.
+
 ### Companion chat sessions
 
 Some sessions are **artifact-bound companions**: the user opened them from an
@@ -384,8 +387,8 @@ There is one more store-level kind, `image`, and you cannot create it with
 these tools: raster artifacts are registered by the backend when your finalized
 message embeds `![alt](/absolute/path.png)`. So to keep a generated diagram,
 chart or screenshot, embed it that way rather than passing `kind="image"` —
-which the tool does not offer and which would store your text under an image
-label.
+which every save (the tool, `POST /api/artifacts`, `kirocrew artifact save`)
+refuses.
 
 ## Theme safety (widget / html kinds)
 

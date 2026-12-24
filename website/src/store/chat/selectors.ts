@@ -14,6 +14,7 @@ import { safeKey } from './wire'
 import { rowSendIds } from '../../utils/rowSendIds'
 import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
 import { isPendingCoordinatorApproval } from './coordinatorApprovals'
+import { unconfirmedSendOf } from './transcript'
 import { selectSlotSubagentsActive } from './subagents'
 import { slotRowByKey } from '../slotIndex'
 import { gatewayStripStart, isGatewaySpace } from '../../app-sdk/protocol/gatewayText'
@@ -92,9 +93,10 @@ export const selectSlotToolLog = (state: RootState, slot: string | null): ToolAc
 export const selectSlotPendingApproval = (state: RootState, slot: string | null): ChatMessage | null => {
   const msgs = slot ? selectSlotMessages(state, slot) : state.chat.messages
   // Find the last NON-steer user message — steered messages don't start a new
-  // turn, so they must not hide a pending approval bar (#1667).
+  // turn, so they must not hide a pending approval bar (#1667). Nor does a send
+  // the gateway never received (`unconfirmedSendOf`).
   let lastUserIdx = -1
-  for (let i = msgs.length - 1; i >= 0; i--) { if (msgs[i].role === 'user' && !msgs[i].meta?.steer && !msgs[i].meta?.responsiveSend) { lastUserIdx = i; break } }
+  for (let i = msgs.length - 1; i >= 0; i--) { if (msgs[i].role === 'user' && !msgs[i].meta?.steer && !msgs[i].meta?.responsiveSend && !unconfirmedSendOf(msgs[i])) { lastUserIdx = i; break } }
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]
     if (i > lastUserIdx

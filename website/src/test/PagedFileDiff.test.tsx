@@ -35,6 +35,11 @@ const state = vi.hoisted(() => ({
   /** Rejections the next hunks / lines reads answer with, in order. */
   hunkFailures: [] as Error[],
   lineFailures: [] as Error[],
+  /** `fetchFileDiffLinePart` calls, and the parts it answers with in order. */
+  partCalls: [] as Array<[string, string, number, number]>,
+  parts: [] as Array<{ text: string; next: number | null }>,
+  /** Rejections the next part reads answer with, in order. */
+  partFailures: [] as Error[],
   /** While set, hunk reads wait on it before they answer. */
   hunksGate: null as Promise<void> | null,
   branding: { remoteEditor: '', remoteEditorHost: '' },
@@ -54,6 +59,13 @@ vi.mock('../api/fileDiff', async importOriginal => ({
     const failure = state.hunkFailures.shift()
     if (failure) throw failure
     return { hunks: state.hunks.slice(start, start + count), total: state.hunks.length }
+  },
+  fetchFileDiffLinePart: (diffId: string, side: string, line: number, offset: number) => {
+    state.partCalls.push([diffId, side, line, offset])
+    const failure = state.partFailures.shift()
+    if (failure) return Promise.reject(failure)
+    const part = state.parts.shift() ?? { text: '', next: null }
+    return Promise.resolve({ start: line, lines: [part.text], total_lines: 10_000, offset, next_offset: part.next })
   },
   fetchFileDiffLines: (diffId: string, side: string, start: number, count: number) => {
     state.lineCalls.push([diffId, side, start, count])
@@ -89,6 +101,7 @@ vi.mock('../utils/fileReadUrl', async importOriginal => ({
 
 const { default: PagedFileDiff } = await import('../components/largeDiff/PagedFileDiff')
 const { default: HunkList } = await import('../components/largeDiff/HunkList')
+const { PAGES_PER_PRESS } = await import('../components/largeDiff/ContextGap')
 
 function hunk(i: number, newStart: number, lines = 1): FileDiffHunk {
   return {
@@ -131,6 +144,7 @@ beforeEach(() => {
   state.cutLine = null
   state.hunkFailures = []
   state.lineFailures = []
+  state.partFailures = []
   state.hunksGate = null
   state.hunks = [hunk(0, 10), hunk(1, 100)]
   state.summary = () => make()
@@ -153,6 +167,12 @@ describe('PagedFileDiff', () => {
     expect(within(hunks[0]).getByTestId('patch').textContent).toContain('+new0')
     expect(screen.getByTestId('large-diff-stats').textContent).toContain('+1,234')
     expect(state.summaries[0].params).toMatchObject({ path: '/repo/big.ts', base: 'head' })
+  })
+
+  it('asks the summary for the view it opens on', async () => {
+    mount({ initialView: 'text' })
+    await screen.findAllByTestId('large-diff-hunk', {}, CHAIN)
+    expect(state.summaries[0].params).toMatchObject({ path: '/repo/big.ts', base: 'head', view: 'text' })
   })
 
   it('leaves the hidden lines to the gap bar: a hunk draws no second count of them', async () => {
@@ -218,31 +238,41 @@ describe('PagedFileDiff', () => {
     expect(within(notice).getByTestId('large-diff-line-cut-download').textContent).toBe('Download current file')
   })
 
-  it('advances a gap by the lines the gateway returned, not by the lines it asked for', async () => {
+  it('reads a gap a press asks for whole, by the lines each page returned', async () => {
     state.linesCap = 30
     mount()
     await screen.findAllByTestId('large-diff-hunk', {}, CHAIN)
     const gap = () => screen.getAllByTestId('large-diff-gap')[1]
     // Lines 11-99: 89 hidden lines, one press asks for all of them.
     fireEvent.click(within(gap()).getByRole('button', { name: 'Show all hidden lines' }))
-    await waitFor(() => expect(within(gap()).getByTestId('patch').textContent).toContain(' ctx40\n'), CHAIN)
-    expect(state.lineCalls).toEqual([['d1', 'new', 11, 89]])
-    // The budget cut the page at 30 lines, so 59 are still hidden and the next press starts after the last one shown.
-    fireEvent.click(within(gap()).getByRole('button', { name: 'Show all hidden lines' }))
-    await waitFor(() => expect(state.lineCalls[1]).toEqual(['d1', 'new', 41, 59]), CHAIN)
+    // The budget cuts each page at 30 lines: the gap asks again after the last
+    // line shown until the press's lines are in, so one press shows them all.
+    await waitFor(() => expect(state.lineCalls).toEqual([['d1', 'new', 11, 89], ['d1', 'new', 41, 59], ['d1', 'new', 71, 29]]), CHAIN)
     const pageText = () => within(gap()).getAllByTestId('patch').map(p => p.textContent ?? '')
-    await waitFor(() => expect(pageText()).toHaveLength(2), CHAIN)
+    await waitFor(() => expect(pageText()).toHaveLength(3), CHAIN)
     // Each page is its own surface at its own lines, so no patch string grows with the pages.
     expect(pageText()[0]).toContain('@@ -11,30 +11,30 @@')
     expect(pageText()[1]).toContain('@@ -41,30 +41,30 @@')
     expect(pageText()[1]).toContain(' ctx70\n')
     expect(pageText()[1]).not.toContain(' ctx40\n')
-    fireEvent.click(within(gap()).getByRole('button', { name: 'Show all hidden lines' }))
-    await waitFor(() => expect(state.lineCalls[2]).toEqual(['d1', 'new', 71, 29]), CHAIN)
-    await waitFor(() => expect(within(gap()).queryByRole('button', { name: 'Show 20 more lines' })).not.toBeInTheDocument(), CHAIN)
-    expect(pageText()).toHaveLength(3)
     expect(pageText()[2]).toContain('@@ -71,29 +71,29 @@')
     expect(pageText()[2]).toContain(' ctx99\n')
+    expect(within(gap()).queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('stops one press after a bounded number of pages, leaving the rest to the next', async () => {
+    state.linesCap = 1
+    mount()
+    await screen.findAllByTestId('large-diff-hunk', {}, CHAIN)
+    const gap = () => screen.getAllByTestId('large-diff-gap')[1]
+    fireEvent.click(within(gap()).getByRole('button', { name: 'Show all hidden lines' }))
+    await waitFor(() => expect(state.lineCalls).toHaveLength(PAGES_PER_PRESS), CHAIN)
+    await waitFor(() => expect(within(gap()).getAllByTestId('patch')).toHaveLength(PAGES_PER_PRESS), CHAIN)
+    expect(state.lineCalls).toHaveLength(PAGES_PER_PRESS)
+    // The bar stays with the lines still hidden, and the next press goes on after them.
+    expect(gap().textContent).toContain(`${89 - PAGES_PER_PRESS}`)
+    fireEvent.click(within(gap()).getByRole('button', { name: 'Show all hidden lines' }))
+    await waitFor(() => expect(state.lineCalls[PAGES_PER_PRESS]).toEqual(['d1', 'new', 11 + PAGES_PER_PRESS, 89 - PAGES_PER_PRESS]), CHAIN)
   })
 
   it('starts a gap of another comparison with nothing expanded', async () => {
@@ -475,6 +505,130 @@ describe('PagedFileDiff', () => {
     expect(state.downloads).toEqual(['/repo/big.ts'])
   })
 
+  it('reads the rest of a cut line part by part, from the side that holds it', async () => {
+    const MiB = 1024 * 1024
+    const removed: FileDiffHunk = { ...hunk(0, 7), new_lines: 0, header: '@@ -7 +6,0 @@', line_cut: true, line_bytes: 9 * MiB, line_next_offset: 4 * MiB }
+    const added: FileDiffHunk = { ...hunk(1, 7), old_lines: 0, header: '@@ -6,0 +7 @@', line_cut: true, line_bytes: 9 * MiB, line_next_offset: 4 * MiB - 1 }
+    state.hunks = [removed, added]
+    state.partCalls = []
+    state.parts = [{ text: 'middle', next: 8 * MiB - 1 }, { text: 'NEW-edit', next: null }]
+    mount()
+    const [, second] = await screen.findAllByTestId('large-diff-hunk', {}, CHAIN)
+    fireEvent.click(within(second).getByTestId('large-diff-line-part-next'))
+    expect(await within(second).findByText('middle', {}, CHAIN)).toBeInTheDocument()
+    fireEvent.click(within(second).getByTestId('large-diff-line-part-next'))
+    expect(await within(second).findByText('NEW-edit', {}, CHAIN)).toBeInTheDocument()
+    // The part replaces the one before it, and at the line's end there is nothing more to read.
+    expect(within(second).queryByText('middle')).not.toBeInTheDocument()
+    expect(within(second).getByTestId('large-diff-line-part')).toHaveAttribute('data-to', String(9 * MiB))
+    expect(within(second).queryByTestId('large-diff-line-part-next')).not.toBeInTheDocument()
+    expect(state.partCalls).toEqual([['d1', 'new', 7, 4 * MiB - 1], ['d1', 'new', 7, 8 * MiB - 1]])
+    const [first] = screen.getAllByTestId('large-diff-hunk')
+    fireEvent.click(within(first).getByTestId('large-diff-line-part-next'))
+    await waitFor(() => expect(state.partCalls[2]).toEqual(['d1', 'old', 7, 4 * MiB]))
+    // The part follows the line's start, and wears its own side's tint: new is green, old red.
+    const body = within(second).getByTestId('large-diff-hunk-cut-body')
+    const part = within(second).getByTestId('large-diff-line-part')
+    expect(body.compareDocumentPosition(part) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(part.querySelector('pre')).toHaveAttribute('data-tint', 'new')
+    expect(part.querySelector('pre')?.className).toContain('bg-ok-subtle')
+    expect(await within(first).findByTestId('large-diff-line-part', {}, CHAIN)).toBeInTheDocument()
+    expect(within(first).getByTestId('large-diff-line-part').querySelector('pre')?.className).toContain('bg-danger-subtle')
+  })
+
+  it('starts the cut line of another comparison with no part of the one before', async () => {
+    // Two cached comparisons, each with a cut line in hunk 0: the card is kept, the notice is not.
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const cut = (offset: number): FileDiffHunk => ({ ...hunk(0, 7), line_cut: true, line_bytes: 200, line_next_offset: offset })
+    const hunksOf = (list: FileDiffHunk[]) => ({ hunks: list, hasNextPage: false, isPending: false, error: null }) as unknown as FileDiffHunksQuery
+    const view = (diffId: string, offset: number) => (
+      <QueryClientProvider client={qc}>
+        <HunkList summary={make({ diff_id: diffId })} hunks={hunksOf([cut(offset)])} fileName="big.ts" path="/repo/big.ts" options={{}} editor={null} />
+      </QueryClientProvider>
+    )
+    state.partCalls = []
+    state.parts = [{ text: 'tail-of-d1', next: null }]
+    const { rerender } = render(view('d1', 64))
+    fireEvent.click(screen.getByTestId('large-diff-line-part-next'))
+    expect(await screen.findByText('tail-of-d1', {}, CHAIN)).toBeInTheDocument()
+    expect(screen.queryByTestId('large-diff-line-part-next')).not.toBeInTheDocument()
+    rerender(view('d2', 64))
+    expect(screen.queryByText('tail-of-d1')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('large-diff-line-part')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('large-diff-line-part-next'))
+    await waitFor(() => expect(state.partCalls).toEqual([['d1', 'new', 7, 64], ['d2', 'new', 7, 64]]), CHAIN)
+  })
+
+  it('opens each next part at its first byte, not where the reader left the box scrolled', async () => {
+    const MiB = 1024 * 1024
+    state.hunks = [{ ...hunk(0, 7), old_lines: 0, line_cut: true, line_bytes: 9 * MiB, line_next_offset: 4 * MiB }]
+    state.partCalls = []
+    state.parts = [{ text: 'first-part', next: 8 * MiB }, { text: 'second-part', next: null }]
+    mount()
+    const [first] = await screen.findAllByTestId('large-diff-hunk', {}, CHAIN)
+    fireEvent.click(within(first).getByTestId('large-diff-line-part-next'))
+    expect(await within(first).findByText('first-part', {}, CHAIN)).toBeInTheDocument()
+    const box = within(first).getByTestId('large-diff-line-part').querySelector('pre') as HTMLElement
+    box.scrollTop = 120
+    expect(box.scrollTop).toBe(120)
+    fireEvent.click(within(first).getByTestId('large-diff-line-part-next'))
+    expect(await within(first).findByText('second-part', {}, CHAIN)).toBeInTheDocument()
+    expect(within(first).getByTestId('large-diff-line-part').querySelector('pre')).toBe(box)
+    expect(box.scrollTop).toBe(0)
+  })
+
+  it('fades the lower edge of a part that scrolls, so more text below the fold is signalled', async () => {
+    state.hunks = [{ ...hunk(0, 7), old_lines: 0, line_cut: true, line_bytes: 200, line_next_offset: 64 }]
+    state.partCalls = []
+    state.parts = [{ text: 'tall-part', next: null }]
+    const proto = HTMLElement.prototype
+    const saved = { sh: Object.getOwnPropertyDescriptor(proto, 'scrollHeight'), ch: Object.getOwnPropertyDescriptor(proto, 'clientHeight') }
+    // A part box 600 px tall of content in a 240 px box: jsdom has no layout of its own.
+    Object.defineProperty(proto, 'scrollHeight', { configurable: true, get: () => 600 })
+    Object.defineProperty(proto, 'clientHeight', { configurable: true, get: () => 240 })
+    try {
+      mount()
+      const [first] = await screen.findAllByTestId('large-diff-hunk', {}, CHAIN)
+      fireEvent.click(within(first).getByTestId('large-diff-line-part-next'))
+      expect(await within(first).findByText('tall-part', {}, CHAIN)).toBeInTheDocument()
+      const box = within(first).getByTestId('large-diff-line-part').querySelector('pre')
+      await waitFor(() => expect(box?.className).toContain('mask-image'))
+    } finally {
+      if (saved.sh) Object.defineProperty(proto, 'scrollHeight', saved.sh); else delete (proto as unknown as Record<string, unknown>).scrollHeight
+      if (saved.ch) Object.defineProperty(proto, 'clientHeight', saved.ch); else delete (proto as unknown as Record<string, unknown>).clientHeight
+    }
+  })
+
+  it('draws the part of an unchanged cut line with no tint, so context is not shown as added', async () => {
+    state.hunks = [{ ...hunk(0, 7), old_lines: 3, new_lines: 3, line_cut: true, line_bytes: 200, line_next_offset: 64 }]
+    state.partCalls = []
+    state.parts = [{ text: 'context-rest', next: null }]
+    mount()
+    const [first] = await screen.findAllByTestId('large-diff-hunk', {}, CHAIN)
+    fireEvent.click(within(first).getByTestId('large-diff-line-part-next'))
+    expect(await within(first).findByText('context-rest', {}, CHAIN)).toBeInTheDocument()
+    const box = within(first).getByTestId('large-diff-line-part').querySelector('pre')
+    expect(box).toHaveAttribute('data-tint', 'none')
+    expect(box?.className).not.toContain('bg-ok-subtle')
+    expect(box?.className).not.toContain('bg-danger-subtle')
+  })
+
+  it('recomputes an expired diff when a part of a cut line finds it gone, and reads the part on the next press', async () => {
+    state.hunks = [{ ...hunk(0, 7), line_cut: true, line_bytes: 200, line_next_offset: 64 }, hunk(1, 100)]
+    state.partCalls = []
+    state.partFailures = [expired()]
+    state.parts = [{ text: 'rest-after-recovery', next: null }]
+    mount()
+    const [first] = await screen.findAllByTestId('large-diff-hunk', {}, CHAIN)
+    fireEvent.click(within(first).getByTestId('large-diff-line-part-next'))
+    // The summary and the pages are read again; the notice of the rebuilt entry starts over.
+    await waitFor(() => expect(state.summaries).toHaveLength(2), CHAIN)
+    const [again] = await screen.findAllByTestId('large-diff-hunk', {}, CHAIN)
+    fireEvent.click(await within(again).findByTestId('large-diff-line-part-next', {}, CHAIN))
+    expect(await screen.findByText('rest-after-recovery', {}, CHAIN)).toBeInTheDocument()
+    expect(state.partCalls).toEqual([['d1', 'new', 7, 64], ['d1', 'new', 7, 64]])
+  })
+
   it('offers no download of a cut line in a recorded chat edit: the file on disk is not the side on screen', async () => {
     state.hunks = [{ ...hunk(0, 10), line_cut: true, line_bytes: 600 * 1024 * 1024 }, hunk(1, 100)]
     mount({ slot: 'chat-1', initialBase: 'snapshot' })
@@ -605,6 +759,17 @@ describe('PagedFileDiff', () => {
     const notice = await screen.findByTestId('large-diff-reason', {}, CHAIN)
     expect(notice).toHaveAttribute('data-reason', reason)
     expect(within(notice).getByTestId(action)).toBeInTheDocument()
+  })
+
+  it('says a refused revision name was refused, not that it names nothing', async () => {
+    // The gateway refuses a name over 255 characters before git reads it, so a
+    // tag of that length may exist: the sentence names the limit instead.
+    const tag = `refs/tags/${'v'.repeat(246)}`
+    state.summary = () => { throw new ApiError(400, 'invalid_base', JSON.stringify({ error: 'unknown base', code: 'invalid_base' })) }
+    mount({ initialBase: `ref:${tag}` })
+    const notice = await screen.findByTestId('large-diff-reason', {}, CHAIN)
+    expect(within(notice).getByTestId('large-diff-reason-notice')).toHaveTextContent('This revision name is not accepted: a name can have at most 255 characters.')
+    expect(notice.textContent).not.toContain('No commit, branch or tag is named')
   })
 
   it('says a clean file has no changes', async () => {

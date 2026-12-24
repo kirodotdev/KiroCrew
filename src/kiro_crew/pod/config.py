@@ -213,6 +213,12 @@ def environment_vars(cfg: PodConfig) -> dict[str, str]:
     # only when the plane asked for it, so a default plane is byte-identical.
     if cfg.kiro_bin is not None:
         out["KIROCREW_KIRO_BIN"] = str(cfg.kiro_bin)
+    # The same for the KAS engine a pod's KAS chats run: the gateway reads an engine
+    # root from BUNDLED_KAS_DIR_ENV, so that is the key pinned.
+    if cfg.kas_engine_dir is not None:
+        from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
+
+        out[BUNDLED_KAS_DIR_ENV] = str(cfg.kas_engine_dir)
     return out
 
 
@@ -260,6 +266,14 @@ class PodConfig:
     # call that omits it still works: this knob adds a capability and every
     # plane that does not ask for it must stay byte-identical.
     kiro_bin: Path | None = None
+    # Optional: a KAS engine root a booted pod's gateway runs its KAS chats from,
+    # pinned into the service definition as BUNDLED_KAS_DIR_ENV. Unset by default,
+    # so an ordinary pod runs the pinned engine its gateway installs. This is how
+    # `pod up` hands a pod the packaged fake engine
+    # (`kiro_crew.testing.fake_kas_engine`), since every KAS chat runs Kiro Crew's
+    # own engine and `kiro_bin` does not reach it. Defaulted for the reason
+    # `kiro_bin` is.
+    kas_engine_dir: Path | None = None
 
     @classmethod
     def load(cls) -> "PodConfig":
@@ -291,6 +305,7 @@ class PodConfig:
             repo_hint=_env_path_opt("KIROCREW_POD_REPO"),
             worktrees_root=_env_path_opt("KIROCREW_POD_WORKTREES_ROOT"),
             kiro_bin=_env_path_opt("KIROCREW_POD_KIRO_BIN"),
+            kas_engine_dir=_env_path_opt("KIROCREW_POD_KAS_ENGINE_DIR"),
         )
 
     # derived locations

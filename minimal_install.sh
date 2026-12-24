@@ -146,18 +146,24 @@ fi
     || die "Install succeeded but aiohttp not importable — dependencies missing"
 echo "✓ Python package installed"
 umask "$_KC_PREV_UMASK"
-# A checkout prefers the built-in KAS engine (acp/kas_build_default.py), so the
+# Every KAS spawn runs the built-in KAS engine (acp/kas_route.py), so the
 # install never ends without it. `--if-in-use` exits 0 on a host that cannot run it.
 # A failure is recorded here and fails the install at the very end, after the
 # remaining steps, so the retry is the only thing left to do.
 _kas_failed=0
 echo "→ Installing the built-in KAS engine (kirocrew kas install)…"
 "$_venv/bin/kirocrew" kas install --if-in-use || _kas_failed=1
+# A host the engine cannot run on (an old glibc, an OS or CPU with no published
+# build) has no Kiro agent, so the next steps name another harness instead.
+_kas_host_unsupported=0
+if [ -n "$("$_venv/bin/python" -c 'from kiro_crew.agent_sdk.kas_bundle import host_unsupported_reason; print(host_unsupported_reason())' 2>/dev/null)" ]; then
+    _kas_host_unsupported=1
+fi
 echo ""
 
 # ── 3. Optional alternate agent backend (claude-agent-acp) ──
-# A fresh configuration defaults to Kiro CLI. This adapter is available only
-# after the user selects it with agent.acp_backend.
+# A fresh configuration defaults to Kiro Crew's own KAS engine. This adapter is
+# available only after the user selects it with agent.acp_backend.
 echo "→ Checking optional agent backend (claude-agent-acp)…"
 if has claude-agent-acp; then
     echo "✓ claude-agent-acp already on PATH"
@@ -174,8 +180,12 @@ else
     echo "⚠ npm not found — install the agent backend later:"
     echo "    npm i -g $(acp_adapter_spec "$REPO_DIR" || printf '%s@<version>' "$ACP_NPM_PKG")"
 fi
-echo "⚠ The default Kiro agent requires Kiro CLI; this installer does not install or sign in to it."
-echo "  Install it separately from https://kiro.dev/cli/ and run: kiro-cli login"
+if [ "$_kas_host_unsupported" -eq 1 ]; then
+    echo "⚠ This host cannot run the built-in KAS engine, so it has no Kiro agent."
+    echo "  Pick another agent harness in Settings > Agent Harness."
+else
+    echo "  The default Kiro agent runs the built-in KAS engine; sign in once with: kirocrew kas login"
+fi
 echo ""
 
 # ── 4. Symlink CLI (no shell rc modification) ──
@@ -188,9 +198,13 @@ echo ""
 echo "👻 KiroCrew installed!"
 echo ""
 echo "  Next steps:"
-echo "    1. Default agent: install Kiro CLI from https://kiro.dev/cli/"
-echo "                      then run: kiro-cli login"
-echo "       (skip this if you selected another ACP backend)"
+if [ "$_kas_host_unsupported" -eq 1 ]; then
+echo "    1. Agent: this host has no Kiro agent; pick another agent harness"
+echo "              in Settings > Agent Harness"
+else
+echo "    1. Default agent: $HOME/.local/bin/kirocrew kas login"
+fi
+echo "       (or sign in from the dashboard; skip this if you selected another ACP backend)"
 echo "    2. Run setup:    $HOME/.local/bin/kirocrew setup"
 echo "    3. Start it:     $HOME/.local/bin/kirocrew gateway"
 echo "       (or add ~/.local/bin to PATH and just run: kirocrew gateway)"

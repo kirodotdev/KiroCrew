@@ -65,7 +65,12 @@ async def test_the_owner_reads_and_replaces_the_ticked_list(tmp_path):
     assert status == 200 and body["bots"] == [SLUG]
     status, body = await _call(_owner_request(tmp_path, "GET"))
     assert status == 200
-    assert body == {"bots": [SLUG], "declaredScopes": [], "scopes": []}
+    assert body == {
+        "bots": [SLUG],
+        "appCreatedBots": [],
+        "declaredScopes": [],
+        "scopes": [],
+    }
     status, body = await _call(_owner_request(tmp_path, "PUT", {"bots": []}))
     assert (status, body["bots"]) == (200, [])
     assert not bot_grant_store.grants_path(APP).exists()

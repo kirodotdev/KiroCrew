@@ -173,8 +173,38 @@ class TestRules:
 
     def test_no_stored_value_keeps_auto_byte_identical(self):
         cfg = _cfg("", "answer_only")
-        assert reply_language_refresh(cfg, "") == ""
+        assert "## Reply language" not in reply_language_refresh(cfg, "")
         assert "## Reply language" not in _build_response_preferences_section(cfg)
+
+    @pytest.mark.parametrize(
+        ("level", "heading"),
+        [
+            ("answer_only", "## Reply style: Answer Only (still on)"),
+            ("ultra", "## Reply style: Answer Only (still on)"),
+            ("concise", "## Reply style: Concise (still on)"),
+        ],
+    )
+    def test_a_follow_up_names_the_style_level(self, level, heading):
+        block = reply_language_refresh(_cfg(verbosity=level))
+        assert block.count(heading) == 1
+        assert block.startswith("[RESPONSE PREFERENCES")
+        # One short line, not the session frame's whole rule set.
+        assert len(block) < 400
+
+    @pytest.mark.parametrize("level", ["answer_only", "ultra"])
+    def test_a_follow_up_allows_depth_when_requested(self, level):
+        block = reply_language_refresh(_cfg(verbosity=level))
+        assert "Turn this mode off for any reply where the user asks for depth." in block
+
+    def test_a_follow_up_under_default_style_names_no_style(self):
+        assert reply_language_refresh(_cfg(verbosity="default")) == ""
+        assert "## Reply style" not in reply_language_refresh(_cfg("ja"))
+
+    def test_a_soul_voice_follow_up_keeps_the_language_and_drops_the_style(self):
+        block = reply_language_refresh(_cfg("ja", "answer_only"), soul_voice=True)
+        assert "## Reply style" not in block
+        assert "## Reply language" in block
+        assert reply_language_refresh(_cfg(verbosity="answer_only"), soul_voice=True) == ""
 
     def test_the_session_frame_names_the_stored_language(self):
         block = _build_response_preferences_section(_cfg(), auto_language="zh")

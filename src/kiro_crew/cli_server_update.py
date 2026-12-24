@@ -215,8 +215,7 @@ def _release_update_tag(
     an older release. Exits 1 when no tag maps onto *release* or origin has none
     of them, before anything is fetched.
     """
-    from kiro_crew.dashboard.handlers.updates_verdict import _is_newer
-    from kiro_crew.release_channel import release_refs
+    from kiro_crew.release_channel import _is_newer, release_refs
 
     candidates = release_refs(release)
     if not candidates:
@@ -861,7 +860,9 @@ def _update(force: bool = False, release: str | None = None) -> None:
         no_kiro_cli_role = not crewmate_harness.kiro_cli_runs_anywhere(KiroCrewConfig.load())
     except Exception:
         no_kiro_cli_role = False
-    if kas_bundle.kas_bundle_route():
+    # The KAS reason is printed only when no configured role names kiro-cli
+    # (``crewmate_harness.kiro_cli_runs_anywhere``); otherwise the step runs.
+    if no_kiro_cli_role and kas_bundle.kas_selected_for_a_role():
         print(
             "  ℹ️  kiro-cli update skipped: KAS runs Kiro Crew's own engine bundle, not kiro-cli."
         )
@@ -869,10 +870,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
     elif no_kiro_cli_role:
         # The self-update has no result this install reads, and a slow link makes
         # it run to its 120 s timeout while the gateway is down.
-        print(
-            "  ℹ️  kiro-cli update skipped: no selected backend runs kiro-cli "
-            "(run `kiro-cli update` by hand if an agent spec pins it)."
-        )
+        print("  ℹ️  kiro-cli update skipped: no selected backend runs kiro-cli.")
         kiro_cli_bin, unpinned_kiro_cli = None, False
     else:
         kiro_cli_bin, unpinned_kiro_cli = pin_kiro_cli()
@@ -1159,7 +1157,7 @@ def _update_wheel(layout) -> None:
     print(f"  📋 Latest:  {remote_version}")
 
     # Compare versions using the same logic as the dashboard
-    from kiro_crew.dashboard.handlers.updates import _is_newer
+    from kiro_crew.release_channel import _is_newer
 
     newer = _is_newer(remote_version, local_version)
     if newer is None:
@@ -1289,8 +1287,8 @@ def _report_already_latest(local_version: str) -> None:
     says so; a gateway that is down, does not name its version, or runs this same
     version gets the plain "already on the latest" line.
     """
-    from kiro_crew.dashboard.handlers.updates import _is_newer
     from kiro_crew.doctor_checks.services import _running_gateway_version
+    from kiro_crew.release_channel import _is_newer
 
     running = _running_gateway_version(resolve_client_port(None))
     if running is not None and _is_newer(local_version, running):

@@ -27,7 +27,7 @@ def test_quick_send_default_false():
 
 
 def test_quick_send_save_load(cfg_file):
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.dashboard.quick_send = True
     cfg.save()
 

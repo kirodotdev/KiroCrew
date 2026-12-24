@@ -83,12 +83,16 @@ from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.owner_only_files import ensure_directory, owner_only_opener_for
+from kiro_crew.owner_only_files import (
+    ensure_directory,
+    open_append_only,
+    owner_only_opener_for,
+)
 from kiro_crew.security import redact
 
 # service.* is import-safe on every platform (it only touches launchctl/systemctl
 # when called) and never imports apps.*, so there is no cycle to dodge here.
-from kiro_crew.service.common import launchd_live_program
+from kiro_crew.service.common import inheritable_path_entry, launchd_live_program
 from kiro_crew.service.macos import (
     PLIST_PATH,
     loaded_restart_contract_current,
@@ -185,11 +189,10 @@ def cutover_path(venv_bin: Path) -> list[str]:
     in the gateway process, which the live service started, so this ``PATH``
     holds the service's own entries (a version manager's ``node``, a toolbox): a
     fixed list would take them away from the restarted gateway. An entry that
-    comes again keeps its first place. An inherited entry that is not absolute is
-    dropped, because it names a directory relative to the working directory of
-    the process that searches it, which for the gateway is the target checkout.
-    An inherited entry with a control character is dropped too: no service
-    definition can carry it, and the renderers would refuse the whole cutover.
+    comes again keeps its first place. An inherited entry that is not absolute,
+    or that has a control character, is dropped (:func:`inheritable_path_entry`):
+    a relative one names a directory relative to the working directory of the
+    process that searches it, which for the gateway is the target checkout.
     The venv bin of the checkout that the cutover replaces (:func:`_running_venv_bin`)
     is dropped as well, so the ``PATH`` does not grow by one entry per cutover.
     """
@@ -198,7 +201,7 @@ def cutover_path(venv_bin: Path) -> list[str]:
     inherited = [
         entry
         for entry in os.environ.get("PATH", "").split(":")
-        if entry.startswith("/") and not _CTRL_RE.search(entry) and entry != replaced
+        if inheritable_path_entry(entry) and entry != replaced
     ]
     kept: list[str] = []
     for entry in [str(venv_bin), *inherited, *tail]:
@@ -770,9 +773,19 @@ def default_detached_spawn(argv: list[str]) -> None:
     try:
         log_path = config_dir() / "gateway.log"
         ensure_directory(log_path.parent)
+        # Windows: an append-only handle that shares delete, as
+        # ``cli_server._spawn_detached_gateway`` gives its child, so the restart
+        # holding it as stdout never blocks the new gateway's rename of this file.
+        append_only: "IO[str] | None" = open_append_only(
+            log_path, "a", encoding="utf-8", share_delete=True
+        )
         # 0600 if this creates it: the same file the gateway's own handler writes.
-        stdout = open(  # noqa: SIM115 — closed below
-            log_path, "a", encoding="utf-8", opener=owner_only_opener_for(log_path)
+        stdout = (
+            append_only
+            if append_only is not None
+            else open(  # noqa: SIM115 — closed below
+                log_path, "a", encoding="utf-8", opener=owner_only_opener_for(log_path)
+            )
         )
     except OSError:
         stdout = subprocess.DEVNULL

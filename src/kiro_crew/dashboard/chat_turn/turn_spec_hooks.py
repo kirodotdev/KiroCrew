@@ -57,9 +57,11 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     MCP_SIGN_IN_UNSUPPORTED_NOTICE_KIND,
     SPEC_HOOKS_RUN_NOWHERE_NOTICE,
+    TOOLS_WITHHELD_NOTICE_KIND,
 )
 from kiro_crew.dashboard.engine_fallback import hook_session_model
 from kiro_crew.dashboard.project_hooks_last_shown import click_lands_on
+from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.session_notice_marks import (
     _session_notice_is_new,
     notice_row_shown,
@@ -87,6 +89,7 @@ from kiro_crew.hooks import (
 )
 from kiro_crew.mcp_oauth_projection import oauth_servers_in
 from kiro_crew.messaging.driver import strip_steering_markers
+from kiro_crew.platform import redact_via_context
 from kiro_crew.slack.outbound import PostedOptions
 from kiro_crew.validation import _PATTERN_MAX_LEN
 
@@ -98,6 +101,7 @@ if TYPE_CHECKING:
         SYNTHETIC_RECOVERY_KIND,
         DashboardState,
         KiroCrewConfig,
+        ReplayFamily,
         _ChatSlot,
         agent_welcome_message,
         append_and_surface,
@@ -113,8 +117,15 @@ if TYPE_CHECKING:
         _credential_tool_hint_for,
         _redact_display_text,
     )
+    from kiro_crew.dashboard.chat_turn.host_refusals import _owed_refusal_reasons
     from kiro_crew.dashboard.chat_turn.mcp_oauth_notice import _notice_dropped_mcp_oauth
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import _stop_mirror_stream_renewal
+    from kiro_crew.dashboard.chat_turn.project_hook_texts import (
+        _project_hooks_blocked_text,
+        _project_hooks_notice_text,
+        _project_hooks_record_text,
+        _project_hooks_saved_text,
+    )
     from kiro_crew.dashboard.chat_turn.recipient import (
         _cross_surface_images,
         _cross_surface_reply_text,
@@ -126,14 +137,15 @@ if TYPE_CHECKING:
         slack_publication_withheld,
     )
     from kiro_crew.dashboard.chat_turn.session_events import _hold_notice_row
-    from kiro_crew.dashboard.chat_turn.tool_approval import (
-        _SPEC_HOOKS_UNREADABLE_BLOCK,
-        _owed_refusal_reasons,
-        _project_hook_files_unreadable_block,
+    from kiro_crew.dashboard.chat_turn.spec_hook_notices import (
         _spec_confirm_hooks_notice,
         _spec_hooks_run_nowhere_notice,
-        _spec_keys_notice,
         _spec_withheld_hooks_notice,
+    )
+    from kiro_crew.dashboard.chat_turn.tool_approval import (
+        _SPEC_HOOKS_UNREADABLE_BLOCK,
+        _project_hook_files_unreadable_block,
+        _spec_keys_notice,
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _queue_recovery
@@ -141,6 +153,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
         _turn_full_reply_text,
         _turn_reply_segments,
+        _turn_transcript_entries,
     )
     from kiro_crew.security.redaction_switch import always_scan
 
@@ -440,69 +453,6 @@ PROJECT_HOOKS_NOTICE_BLOCKED = "blocked"
 #: the .kiro/hooks files), so "Turn on" never enables a hook the owner was not shown.
 _PROJECT_HOOK_COMMAND_CHARS = 500
 _PROJECT_HOOK_ROWS = 2 * _MAX_SPEC_HOOKS
-
-
-def _project_hooks_notice_text(agent: str, state_: str, path: str) -> str:
-    # State first, then who supplies the checks, where they live and what they
-    # do, in one term, "project hooks", so the owner can decide before choosing.
-    # *path* is the agent file, .kiro/hooks, or both joined by " and " (a plural subject).
-    verb = "give" if path.endswith(" and .kiro/hooks") else "gives"
-    source = (
-        f"This repo's {path} {verb} agent {agent} checks that run as "
-        "commands on this computer before and after its tool calls and around your messages."
-    )
-    if state_ == PROJECT_HOOKS_NOTICE_KIRO_CLI:
-        return (
-            f"ℹ Project hooks are running because you trusted this folder in kiro-cli. {source} "
-            "Turn off stops them in Kiro Crew only; kiro-cli's trust is unchanged."
-        )
-    if state_ == PROJECT_HOOKS_NOTICE_ON:
-        return f"ℹ Project hooks are running because you turned them on for this folder. {source}"
-    return (
-        f"ℹ Project hooks are off for this folder. {source} Open Show commands to read them first."
-    )
-
-
-def _project_hooks_blocked_text(path: str, reason: str = "") -> str:
-    """The row for a folder that is on but blocked: *path* (relative to the folder)
-    could not be read, for *reason* (the operating system's own short reason, or
-    ``""``), so its tool calls are refused until the file reads again."""
-    from kiro_crew.project_hooks_consent import CONSENT_RECORD
-
-    if path == CONSENT_RECORD:
-        return _project_hooks_record_text()
-    cause = f": {reason}" if reason else ""
-    return (
-        f"ℹ Kiro Crew can't read {path}{cause}. Tool calls here are blocked until it can. "
-        "kiro-cli is not affected."
-    )
-
-
-def _project_hooks_record_text() -> str:
-    """The row for a block whose cause is Crew's own consent record: no click can
-    save while it does not read (``set_choice`` reads it first), so the row names
-    the file to delete and what a delete does, and offers no Turn on or off.
-
-    After the delete every folder has no Crew choice: one trusted in kiro-cli runs
-    its hooks again (``_decide`` falls back to that trust), every other one is off
-    and asks for a Turn on.
-    """
-    from kiro_crew import project_hooks_consent
-
-    return (
-        "ℹ Blocked: Kiro Crew can't read its record of your hook choices. "
-        f"Delete {project_hooks_consent.project_hooks_consent_path()} to start over. Each folder asks again, "
-        "and a folder you trusted in kiro-cli runs its hooks again."
-    )
-
-
-def _project_hooks_saved_text(agent: str, state_: str, path: str) -> str:
-    """The notice text for the state a successful click on a *state_* row leads to:
-    Turn on from ``off`` leads to ``on``; Turn off from ``on`` or ``kiro_cli`` to ``off``."""
-    after = (
-        PROJECT_HOOKS_NOTICE_ON if state_ == PROJECT_HOOKS_NOTICE_OFF else PROJECT_HOOKS_NOTICE_OFF
-    )
-    return _project_hooks_notice_text(agent, after, path)
 
 
 #: Each hook event in plain words, for the row's command list.
@@ -1104,8 +1054,8 @@ def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: An
         "withheld_credentials_notice",
         "telemetry_unconfirmed_notice",
         "kiro_cli_model_notice",
-        "engine_fallback_notice",
         "mode_pinned_notice",
+        "listed_model_notice",
         "zero_tool_ban_notice",
     ):
         notice = getattr(client, name, "")
@@ -1117,7 +1067,12 @@ def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: An
                 continue
         elif not _session_notice_is_new(slot, text, folder) and notice_row_shown(slot, text):
             continue
-        append_and_surface(state, slot, "notice", text, "msg msg-info")
+        # A refused tool stays in view: the page folds a turn's untagged rows.
+        refused = name == "withheld_credentials_notice" and (
+            getattr(client, "withheld_notice_names_refusal", False) is True
+        )
+        meta = {"kind": TOOLS_WITHHELD_NOTICE_KIND} if refused else None
+        append_and_surface(state, slot, "notice", text, "msg msg-info", meta=meta)
 
 
 async def _notice_seed_declined(state: "DashboardState", slot: "_ChatSlot", client: Any) -> None:
@@ -1205,6 +1160,7 @@ async def _fire(
     mcp_server: str = "",
     replay: bool = False,
     extra_hooks_tool_response: dict | None = None,
+    turn_transcript: list[dict] | None = None,
 ) -> list[str]:
     """Fire script hooks. Returns stdout texts from exit-0 hooks (for context injection).
 
@@ -1217,6 +1173,7 @@ async def _fire(
     canonical name and trusted MCP server, and join both, as on the subagent
     gate (``hooks.pre_tool_match_names``). ``extra_hooks_tool_response`` is the
     uncut ``PostToolUse`` payload the spec's hooks get (``ScriptHookStore.fire``).
+    ``turn_transcript`` is a Stop's list of the turn's text and calls, already redacted.
     """
     session_key = turn.session_key
     slot = turn.slot
@@ -1275,6 +1232,7 @@ async def _fire(
                 session_model=_model,
                 replay=replay,
                 extra_hooks_tool_response=extra_hooks_tool_response,
+                turn_transcript=turn_transcript,
             )
         finally:
             _unevaluated_tool_regexes.reset(unevaluated_token)
@@ -1408,6 +1366,119 @@ async def _fire(
     return injected
 
 
+#: The most finished calls a dashboard turn's ``turn_transcript`` lists. A call past
+#: it is only counted, and the list ends its calls with how many it left out.
+_TRANSCRIPT_MAX_CALLS = 100
+#: The most characters the strings of a ``turn_transcript`` call's ``tool_input`` keep
+#: together, spent in order; each is also cut to ``HOOK_OUTPUT_CHAR_CAP``.
+_TRANSCRIPT_INPUT_CHAR_CAP = 8000
+#: The deepest a ``turn_transcript`` call's ``tool_input`` is walked; a list or
+#: object nested deeper is kept empty.
+_TRANSCRIPT_INPUT_MAX_DEPTH = 32
+
+
+def _bounded_input(value: Any, cap: int, budget: list[int], depth: int = 0) -> tuple[Any, bool]:
+    """*value* redacted and bounded, and whether anything in it was cut.
+
+    Each string, keys included, is redacted in full through the loaded credential
+    policy, then cut to *cap* and to what is left of *budget*, one count of
+    characters the walk spends in order, so the first keys (a path, a command) are
+    kept whole. A field whose key is cut or matches a key already kept is left out
+    and costs one. Every item, a list or object included, costs at least one, and a
+    list or object stops where the budget runs out; one nested deeper than
+    ``_TRANSCRIPT_INPUT_MAX_DEPTH`` is kept empty. Call it inside ``always_scan()``.
+    """
+    if isinstance(value, str):
+        text = redact_via_context(value)
+        keep = max(0, min(cap, budget[0]))
+        budget[0] -= max(1, min(len(text), keep))
+        return text[:keep], len(text) > keep
+    if isinstance(value, (dict, list)):
+        budget[0] -= 1
+        if budget[0] < 0 or depth >= _TRANSCRIPT_INPUT_MAX_DEPTH:
+            return type(value)(), True
+    if isinstance(value, dict):
+        out: dict[Any, Any] = {}
+        cut = False
+        for key, item in value.items():
+            if budget[0] <= 0:
+                return out, True
+            left = budget[0]
+            kept_key, key_cut = _bounded_input(key, cap, budget, depth + 1)
+            if key_cut or kept_key in out:
+                budget[0], cut = left - 1, True
+                continue
+            out[kept_key], item_cut = _bounded_input(item, cap, budget, depth + 1)
+            cut = cut or item_cut
+        return out, cut
+    if isinstance(value, list):
+        items: list[Any] = []
+        cut = False
+        for item in value:
+            if budget[0] <= 0:
+                return items, True
+            kept_item, item_cut = _bounded_input(item, cap, budget, depth + 1)
+            items.append(kept_item)
+            cut = cut or item_cut
+        return items, cut
+    budget[0] -= 1
+    return value, False
+
+
+def _record_stop_hook_call(
+    turn: _ChatTurn, tool_name: str, tool_input: dict | None, output: str
+) -> None:
+    """Keep one finished call for the turn's ``Stop`` ``turn_transcript``, bounded as it is kept.
+
+    A turn a linked channel thread started keeps none: its ``Stop`` gets no list.
+    Past ``_TRANSCRIPT_MAX_CALLS`` calls the turn only counts the rest. A kept call
+    sits after the last reply row saved when it finished. Its title, output and
+    input (masked as its ``PreToolUse`` got it) are redacted in full through the
+    loaded credential policy, whatever the redaction setting; then the output is cut
+    as its ``PostToolUse`` hook's is, the title to the same 2,000 characters, and the
+    input by :func:`_bounded_input`. ``tool_name_truncated`` and
+    ``tool_input_truncated`` say when either was cut.
+    """
+    from kiro_crew.hook_output import HOOK_OUTPUT_CHAR_CAP, bounded_hook_output
+
+    if turn._directive_channel_origin:
+        return
+    if len(turn._stop_hook_calls) >= _TRANSCRIPT_MAX_CALLS:
+        turn._stop_hook_calls_left_out += 1
+        return
+    entry: dict[str, Any] = {"type": "tool"}
+    with always_scan():
+        title = redact_via_context(tool_name)
+        response = bounded_hook_output(redact_via_context(output))
+        if tool_input is not None:
+            entry["tool_input"], input_cut = _bounded_input(
+                tool_input, HOOK_OUTPUT_CHAR_CAP, [_TRANSCRIPT_INPUT_CHAR_CAP]
+            )
+    if title:
+        entry["tool_name"] = title[:HOOK_OUTPUT_CHAR_CAP]
+        if len(title) > HOOK_OUTPUT_CHAR_CAP:
+            entry["tool_name_truncated"] = True
+    if tool_input is not None and input_cut:
+        entry["tool_input_truncated"] = True
+    entry["tool_response"] = response
+    mids = getattr(turn.slot, "_turn_reply_mids", None)
+    turn._stop_hook_calls.append((mids[-1] if mids else None, entry))
+
+
+def _redacted_turn_transcript(entries: list[dict]) -> list[dict]:
+    """*entries* (:func:`_turn_transcript_entries`) as a Stop hook reads them.
+
+    Each text entry is redacted in full through the loaded credential policy, with
+    the owner's redaction off too, as a call entry was when it was kept
+    (:func:`_record_stop_hook_call`).
+    """
+    with always_scan():
+        for entry in entries:
+            if entry["type"] == "text":
+                entry["text"] = redact_via_context(entry["text"])
+    return entries
+
+
 async def _turn_stop_hook(turn: _ChatTurn) -> None:
     """The Stop hook, the continuations it and a tool refusal queue, the reply's Slack and cross-surface legs."""
     _answer_text = turn._answer_text
@@ -1434,6 +1505,13 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # inside the turn's chat seam with the owner's redaction off too.
     with always_scan():
         _final = redact_credentials(redact_exfiltration_urls(turn.assistant_text)[0])[0]
+    # The whole turn for the hook (``turn_transcript``), its text redacted in full
+    # off the loop. A turn a linked channel thread started gets none.
+    _transcript = (
+        None
+        if turn._directive_channel_origin
+        else await asyncio.to_thread(_redacted_turn_transcript, _turn_transcript_entries(turn))
+    )
     # Report how deep this hook-continuation run is so a gate hook can
     # diagnose or apply a stricter limit than the configurable backstop.
     _stop_hook_out = await _fire(
@@ -1441,6 +1519,7 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
         HOOK_EVENT_STOP,
         _final,
         hook_continuation_count=slot._hook_continuation_depth,
+        turn_transcript=_transcript,
     )
 
     # ── Stop-hook continuation ─────────────────────────────────────────
@@ -1480,40 +1559,43 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
         # subtract continuations already sitting in the queue from an earlier
         # multi-reason event: they will run and add depth, and ignoring them
         # lets each event recompute room from depth alone and overshoot.
-        _pending = sum(
-            1
+        _pending = [
+            _it["content"]
             for _it in slot._queue
             if is_synthetic_recovery_item(_it)
             and _it["content"].startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)
-        )
+        ]
+        # A hook that asks again before its instruction ran has asked once.
+        _asked = [f"{HOOK_CONTINUATION_RECOVERY_PREFIX}\n{_r}" for _r in _hook_reasons]
+        _hook_nudges = [_nudge for _nudge in _asked if _nudge not in _pending]
         _room = (
-            len(_hook_reasons)
+            len(_hook_nudges)
             if not _nudge_cap
-            else max(0, _nudge_cap - slot._hook_continuation_depth - _pending)
+            else max(0, _nudge_cap - slot._hook_continuation_depth - len(_pending))
         )
-        # A provider-budget recovery may already be queued at the head. It
-        # finishes the interrupted answer before Stop-hook instructions.
+        # A provider-budget or no-reply recovery may already be queued at the head. It
+        # finishes the interrupted answer before Stop-hook instructions, and an
+        # instruction asked for again keeps its place ahead of the new ones.
         _hook_insert_index = 0
+        _no_reply_id = replays_of(slot).entry_id(ReplayFamily.NO_REPLY)
         for _index, _item in enumerate(slot._queue):
-            if has_recovery_provenance(_item, RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT):
+            if (
+                _item["id"] == _no_reply_id
+                or has_recovery_provenance(_item, RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT)
+                or (is_synthetic_recovery_item(_item) and _item["content"] in _asked)
+            ):
                 _hook_insert_index = _index + 1
-                break
         # queue_insert at one fixed position prepends, so insert in reverse to
         # keep several hooks' instructions in firing order.
-        for _reason in reversed(_hook_reasons[:_room]):
-            _queue_recovery(
-                turn,
-                _hook_insert_index,
-                f"{HOOK_CONTINUATION_RECOVERY_PREFIX}\n{_reason}",
-                kind=SYNTHETIC_RECOVERY_KIND,
-            )
-        if _hook_reasons and _room < len(_hook_reasons):
+        for _nudge in reversed(_hook_nudges[:_room]):
+            _queue_recovery(turn, _hook_insert_index, _nudge, kind=SYNTHETIC_RECOVERY_KIND)
+        if _room < len(_hook_nudges):
             # The run reached the cap: some (or all) reasons were refused.
             # Surface an inject row (renders as a halt card carrying the
             # reached depth) but dispatch nothing for the excess. This is the
             # backstop against a buggy always-block hook looping an
             # unattended session. `0` disables the cap entirely.
-            _dropped = len(_hook_reasons) - _room
+            _dropped = len(_hook_nudges) - _room
             slot.append(
                 "inject",
                 f"{HOOK_HALTED_RECOVERY_PREFIX} #{slot._hook_continuation_depth}\n"

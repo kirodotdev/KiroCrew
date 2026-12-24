@@ -180,7 +180,11 @@ def extract_evidence(
         )
     if kind == KIND_CONNECTION_CONNECT:
         # ``reason`` is a code word: the mint's own, or a provider OAuth code cut to code characters.
-        return pick("state", "reason")
+        # ``not_saved`` marks a sign-in nothing kept (``mint_kas``), so the card did not connect.
+        picked = pick("state", "reason")
+        if data.get("not_saved") is True:
+            picked["not_saved"] = True
+        return picked
     if kind == KIND_SECRET_SAVE:
         return pick("name", "revision")
     if kind == KIND_DENIED_COMMAND and op == OP_APPLY:
@@ -193,7 +197,8 @@ def poll_outcome(kind: str, evidence: dict[str, Any]) -> str | None:
     if kind == KIND_CONNECTION_CONNECT:
         state = evidence.get("state")
         if state == "granted":
-            return "done"
+            # A sign-in that was not saved leaves the account not connected.
+            return "failed" if evidence.get("not_saved") is True else "done"
         if state in ("failed", "expired", "idle"):
             return "failed"
     return None

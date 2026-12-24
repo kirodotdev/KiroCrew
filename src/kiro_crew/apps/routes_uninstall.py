@@ -874,6 +874,10 @@ async def _run_uninstall(
             error=result.error,
         )
         return web.json_response(result.to_dict(), status=400)
+    # What the uninstall left for the owner to do by hand (a kept work folder, a grant
+    # record that could not be withdrawn): the dashboard shows ``warnings``, not
+    # ``message``.
+    backend_warnings.extend(result.warnings)
     invalidate_app_secret_cache(name)
     _unregister_notification_channels(request, name)
     # The App is gone even if its grant's revoke could not be written. Stop the

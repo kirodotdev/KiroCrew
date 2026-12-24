@@ -10,6 +10,7 @@ write is kept, and a folder still inside its window keeps its record.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -95,6 +96,12 @@ async def _run_one_delivered_child(parent_key: str) -> str:
 @pytest.mark.asyncio
 async def test_a_reclaimed_run_folder_takes_its_inherited_session_record(agent_root) -> None:
     agent_id = await _run_one_delivered_child("dashboard:default")
+    # Off the event loop, as the reaper and the janitor run: a transcript lock taken
+    # there releases its sidecar before the call returns, so the janitor finds it free.
+    await asyncio.to_thread(_reclaim_and_sweep, agent_root, agent_id)
+
+
+def _reclaim_and_sweep(agent_root, agent_id: str) -> None:
     log = ConversationLog()
     key = f"subagent:{agent_id}"
     transcript = log._path(key)

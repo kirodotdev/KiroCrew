@@ -427,6 +427,8 @@ class _PumpMixin(ManagerComponent):
         self._unmark_dispatching(params)
         until = _time.monotonic() + self.taskq_admit_wait_secs()
         params[self.MEMORY_WAIT_UNTIL_KEY] = until
+        # A retry pace, not a gate deferral: its queued reads name no deferral.
+        self._manager._admission.memory_wait_detail_cleared(agent_id)
         self._manager._queue.insert(0, params)
         _glue_logger.warning("Queued spawn %s: dispatch failed, re-queued for a retry", agent_id)
         self._manager._emit_queue_depth(
@@ -1271,9 +1273,10 @@ class _PumpMixin(ManagerComponent):
 
         Args:
             info (SubagentInfo): The subagent metadata.
-            held (tuple[str, ...]): The parent Bot's held ``subagent`` limits the
-                gate found (a Bot's held limits, a backend guard hold); only a person
-                answers. An approval of a guard hold is recorded on the run.
+            held (tuple[str, ...]): What the gate found that holds the start. No rule
+                answers it. A Bot's held ``subagent`` limit takes a person, a live YOLO
+                or an earlier yes to that limit in the chat's session; a backend guard
+                hold takes a person each time, and that approval is recorded on the run.
         """
         from kiro_crew import subagent_backend_guards as guards
 

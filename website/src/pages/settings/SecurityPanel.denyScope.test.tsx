@@ -217,6 +217,52 @@ describe('SecurityPanel — deny rule scope', () => {
     await waitFor(() => expect(api.setDeniedCommandScope).toHaveBeenCalledWith('yolo', ['user-2']))
   })
 
+  it('gives a rule held for a person a switch and no slider, and says it asks even in YOLO', async () => {
+    const data = scoped()
+    data.builtins[0] = { ...data.builtins[0], scope: 'yolo', scope_min: 'yolo', scope_max: 'yolo', scope_held: true }
+    data.user_added[1] = { ...data.user_added[1], scope: 'yolo', scope_min: 'yolo', scope_max: 'yolo', scope_held: true }
+    await renderPanel(data)
+    for (const name of [TOGGLE_DESC, NOTED_PATTERN]) {
+      const toggle = screen.getByRole('switch', { name })
+      expect(within(toggle.closest('span.flex') as HTMLElement).getByTestId('deny-scope-chip')).toHaveTextContent('Asks even in YOLO')
+    }
+    fireEvent.click(screen.getAllByRole('button', { name: 'Show pattern' })[0])
+    expect(screen.queryByRole('slider', {
+      name: i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: TOGGLE_DESC }),
+    })).toBeNull()
+    fireEvent.click(screen.getByRole('switch', { name: NOTED_PATTERN }))
+    await waitFor(() => expect(api.toggleUserDeniedCommand).toHaveBeenCalledWith('user-2', false))
+  })
+
+  it('stops an ordinary rule, and Set all rules, at Trust', async () => {
+    const data = scoped()
+    data.builtins = data.builtins.map(r => ({ ...r, scope_max: r.scope_fixed ? 'yolo' as const : 'trust' as const }))
+    data.user_added = data.user_added.map(r => ({ ...r, scope: 'normal' as const, scope_max: 'trust' as const }))
+    await renderPanel(data)
+    const name = i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: NOTED_PATTERN })
+    fireEvent.click(screen.getByRole('button', { name }))
+    const slider = screen.getByRole('slider', { name })
+    fireEvent.keyDown(slider, { key: 'End' })
+    fireEvent.keyUp(slider, { key: 'End' })
+    await waitFor(() => expect(api.setDeniedCommandScope).toHaveBeenCalledWith('trust', ['user-2']))
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.set_all') }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).queryByText(i18nT('pages.settings.securityPanel.denyScope.stop_yolo'))).toBeNull()
+    const all = within(dialog).getByRole('slider')
+    fireEvent.keyDown(all, { key: 'End' })
+    fireEvent.keyUp(all, { key: 'End' })
+    fireEvent.click(within(dialog).getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.apply_all', { stop: 'Trust' }) }))
+    await waitFor(() => expect(api.setDeniedCommandScope).toHaveBeenLastCalledWith('trust', undefined))
+  })
+
+  it('names Trust alone when it is both the policy minimum and the highest stop', async () => {
+    const data = scoped()
+    data.user_added[1] = { ...data.user_added[1], scope: 'trust', scope_min: 'trust', scope_max: 'trust' }
+    await renderPanel(data)
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: NOTED_PATTERN }) }))
+    expect(screen.getByTestId('deny-scope-min-lock').textContent).toBe("Your organization's policy allows Off or Trust for this rule.")
+  })
+
   it('marks each locked stop and drops "or higher" at the YOLO minimum', async () => {
     const data = scoped()
     data.user_added[1] = { ...data.user_added[1], scope: 'yolo', scope_min: 'yolo' }
@@ -373,5 +419,114 @@ describe('SecurityPanel — deny rule scope', () => {
       }),
     )
     expect(count.textContent).toMatch(/^Rules that change: 2 of 6, to “.+” unless noted below\. Rules left as they are: 4\.$/)
+  })
+
+  it('Set all rules counts a rule sharing a pattern by the stop the server shows', async () => {
+    const data = scoped()
+    // A built-in the policy holds at YOLO, and an enabled custom rule with its
+    // pattern: after Set all to Normal the custom rule writes Trust, yet both
+    // rows still show YOLO, the strictest stop for that pattern.
+    data.builtins[2] = {
+      ...data.builtins[2], enabled: true, scope: 'yolo', scope_min: 'yolo',
+      scope_after: { off: 'off', normal: 'yolo', approve_for_me: 'yolo', trust: 'yolo', yolo: 'yolo' },
+    }
+    data.user_added[0] = {
+      ...data.user_added[0], pattern: 'chmod 777.*', scope: 'yolo', scope_min: 'trust',
+      scope_after: { off: 'off', normal: 'yolo', approve_for_me: 'yolo', trust: 'yolo', yolo: 'yolo' },
+    }
+    await renderPanel(data)
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.set_all') }))
+    const dialog = await screen.findByRole('dialog')
+    const slider = within(dialog).getByRole('slider')
+    fireEvent.keyDown(slider, { key: 'Home' })
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    fireEvent.keyUp(slider, { key: 'ArrowRight' })
+    // Only the built-in at Trust moves; the shared pair stays at YOLO.
+    expect(within(dialog).queryByTestId('deny-scope-set-all-held')).not.toBeInTheDocument()
+    expect(within(dialog).getByTestId('deny-scope-set-all-count')).toHaveTextContent(
+      i18nT('pages.settings.securityPanel.denyScope.set_all_count', {
+        phrase: i18nT('pages.settings.securityPanel.denyScope.stop_phrase_normal'), changed: '1', total: '6', kept: '5',
+      }),
+    )
+  })
+
+  it('Set all rules names the policy for a custom rule whose pattern spells a built-in id', async () => {
+    const data = scoped()
+    // The built-in at YOLO with a Trust minimum, and an enabled custom rule whose
+    // pattern is its id: the server reads both rows through the built-in, so a pick
+    // of Normal shows both at Trust, held there by the policy.
+    const after = { off: 'off', normal: 'trust', approve_for_me: 'trust', trust: 'trust', yolo: 'yolo' } as const
+    const held = { off: false, normal: true, approve_for_me: true, trust: true, yolo: false }
+    data.builtins[2] = { ...data.builtins[2], enabled: true, scope: 'yolo', scope_min: 'trust', scope_after: after, scope_after_held: held }
+    data.user_added[0] = {
+      ...data.user_added[0], pattern: 'local-destructive-chmod-777', scope: 'yolo', scope_min: 'normal',
+      scope_after: after, scope_after_held: held,
+    }
+    await renderPanel(data)
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.set_all') }))
+    const dialog = await screen.findByRole('dialog')
+    const slider = within(dialog).getByRole('slider')
+    fireEvent.keyDown(slider, { key: 'Home' })
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    fireEvent.keyUp(slider, { key: 'ArrowRight' })
+    expect(within(dialog).getByTestId('deny-scope-set-all-held')).toHaveTextContent(
+      i18nT('pages.settings.securityPanel.denyScope.set_all_held', {
+        phrase: i18nT('pages.settings.securityPanel.denyScope.stop_phrase_trust'), count: '2',
+      }),
+    )
+    // The built-in at Trust moves to Normal, and the pair moves from YOLO to Trust.
+    expect(within(dialog).getByTestId('deny-scope-set-all-count')).toHaveTextContent(
+      i18nT('pages.settings.securityPanel.denyScope.set_all_count', {
+        phrase: i18nT('pages.settings.securityPanel.denyScope.stop_phrase_normal'), changed: '3', total: '6', kept: '3',
+      }),
+    )
+  })
+
+  it('Set all rules names the policy only for a stop a policy minimum set', async () => {
+    const data = scoped()
+    // No policy minimum anywhere: a row the server reads back at Trust after a pick
+    // of Normal is counted as changing, never as held by the organization's policy.
+    data.user_added[0] = {
+      ...data.user_added[0],
+      scope_after: { off: 'off', normal: 'trust', approve_for_me: 'trust', trust: 'trust', yolo: 'yolo' },
+    }
+    await renderPanel(data)
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.set_all') }))
+    const dialog = await screen.findByRole('dialog')
+    const slider = within(dialog).getByRole('slider')
+    fireEvent.keyDown(slider, { key: 'Home' })
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    fireEvent.keyUp(slider, { key: 'ArrowRight' })
+    expect(within(dialog).queryByTestId('deny-scope-set-all-held')).not.toBeInTheDocument()
+    expect(within(dialog).getByTestId('deny-scope-set-all-count')).toHaveTextContent(
+      i18nT('pages.settings.securityPanel.denyScope.set_all_count', {
+        phrase: i18nT('pages.settings.securityPanel.denyScope.stop_phrase_normal'), changed: '2', total: '6', kept: '4',
+      }),
+    )
+  })
+
+  it('Set all rules still applies a stop a shared pattern hides from the row', async () => {
+    const data = scoped()
+    const held = { off: 'off', normal: 'yolo', approve_for_me: 'yolo', trust: 'yolo', yolo: 'yolo' } as const
+    // Only the shared pair is on: no row's shown stop changes, but the custom
+    // rule's own stop does, so Apply still writes it.
+    data.builtins[0] = { ...data.builtins[0], enabled: false, scope: 'off' }
+    data.builtins[2] = { ...data.builtins[2], enabled: true, scope: 'yolo', scope_min: 'yolo', scope_after: held }
+    data.user_added[0] = { ...data.user_added[0], pattern: 'chmod 777.*', scope: 'yolo', scope_min: 'trust', scope_after: held }
+    data.user_added[1] = { ...data.user_added[1], enabled: false, scope: 'off' }
+    await renderPanel(data)
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.set_all') }))
+    const dialog = await screen.findByRole('dialog')
+    const slider = within(dialog).getByRole('slider')
+    fireEvent.keyDown(slider, { key: 'Home' })
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    fireEvent.keyUp(slider, { key: 'ArrowRight' })
+    expect(within(dialog).getByTestId('deny-scope-set-all-count')).toHaveTextContent(
+      i18nT('pages.settings.securityPanel.denyScope.set_all_count', {
+        phrase: i18nT('pages.settings.securityPanel.denyScope.stop_phrase_normal'), changed: '0', total: '6', kept: '6',
+      }),
+    )
+    fireEvent.click(within(dialog).getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.apply_all', { stop: 'Normal' }) }))
+    await waitFor(() => expect(api.setDeniedCommandScope).toHaveBeenCalledWith('normal', undefined))
   })
 })

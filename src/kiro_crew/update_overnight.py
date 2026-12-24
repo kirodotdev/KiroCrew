@@ -57,11 +57,12 @@ import logging
 import os
 import random
 import time as _time
-from datetime import datetime, time, timezone, tzinfo
+from datetime import datetime, time, timedelta, timezone, tzinfo
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from kiro_crew import quiescence, shutdown_event, update_ownership
+from kiro_crew.log_gate import info_past_default_gate
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +93,26 @@ def look_again_tonight(outcome: str) -> bool:
     the night already spent) stands for the night.
     """
     return outcome.startswith("nothing") or outcome == "changed"
+
+
+#: The night's log line for each word :func:`run_night` returns; a ``nothing (...)``
+#: or ``restarted onto ...`` outcome already reads as one.
+_SENTENCES = {
+    "desktop": "the desktop app hosts this gateway; the night is the app's, so not restarting here",
+    "off": "Update overnight is off; not restarting",
+    "refused": "the restart was refused; not restarting now",
+    "shutdown": "the gateway is shutting down; not restarting now",
+    "window_closed": "the night's window closed before the restart; trying the next night",
+    "changed": "the update changed during the checks; looking again while the window is open",
+    "armed": "another version is armed for the next start; left to a person",
+    "done_tonight": "tonight's overnight update already had its one run; trying the next night",
+    "restarted": "restarting onto the update",
+}
+
+
+def said(outcome: str) -> str:
+    """*outcome* as the sentence the night's log line prints."""
+    return _SENTENCES.get(outcome, outcome)
 
 
 def _wall() -> float:
@@ -216,7 +237,11 @@ def current_trigger(now: float, zone: tzinfo, jitter: float) -> tuple[float, flo
 
 
 async def sleep_until_next(
-    delay: float, anchor: float | None = None, *, handled: float | None = None
+    delay: float,
+    anchor: float | None = None,
+    *,
+    handled: float | None = None,
+    since: float | None = None,
 ) -> float | None:
     """Sleep *delay* seconds, or until the first night's trigger after *anchor* (now).
 
@@ -227,13 +252,36 @@ async def sleep_until_next(
     build that ran past the trigger still gets its night. The target is re-read
     every wake (at most ``_MAX_SLEEP_SECS`` apart, on the wall clock), so a
     suspend, a clock jump or a zone change moves it; a window the host slept
-    through is skipped.
+    through is skipped. While this gateway runs its own night
+    (:func:`_runs_its_night`), the log names the first night a wait skipped, and
+    the first night whose time came after *since* (when the caller's update check
+    began) when its window ended before this call and it is not *handled*, and
+    says at each call when the night follows the local offset because no zone
+    loads.
     """
+    from kiro_crew import host_timezone
+
     jitter = await asyncio.to_thread(jitter_secs)
     if anchor is None:
         anchor = _wall()
-    _name, zone = overnight_zone()
+    # Read the host's zone now: a call at boot would otherwise see the empty zone
+    # published before the first read, and follow the local offset instead.
+    await host_timezone.ensure_host_timezone()
+    name, zone = overnight_zone()
     now = _wall()
+    if name == "local" and await asyncio.to_thread(_runs_its_night):
+        info_past_default_gate(
+            logger,
+            "Overnight update: no usable time zone is configured or detected, so the "
+            "night follows this computer's clock, now at %s",
+            timezone(datetime.fromtimestamp(now, tz=zone).utcoffset() or timedelta(0)),
+        )
+    if since is not None:
+        # The first night whose time came after *since*: one already open then may
+        # have run in an earlier process, which this one cannot tell.
+        _passed, passed_end = next_trigger(since, zone, jitter)
+        if passed_end <= now and passed_end != handled and await asyncio.to_thread(_runs_its_night):
+            _log_missed_night(passed_end, now, zone, jitter)
     tonight, tonight_end = current_trigger(now, zone, jitter)
     if tonight <= now < tonight_end and tonight_end != handled:
         return tonight_end
@@ -243,10 +291,30 @@ async def sleep_until_next(
         trigger, window_end = next_trigger(anchor, zone, jitter)
         now = _wall()
         if trigger <= now:
-            return window_end if now < window_end else None
+            if now < window_end:
+                return window_end
+            if await asyncio.to_thread(_runs_its_night):
+                _log_missed_night(window_end, now, zone, jitter)
+            return None
         if end <= now:
             return None
         await _sleep(min(trigger - now, end - now, _MAX_SLEEP_SECS))
+
+
+def _log_missed_night(window_end: float, now: float, zone: tzinfo, jitter: float) -> None:
+    """One INFO line: the night whose window ended at *window_end* did not run, and the next one."""
+    # The night the next call runs: the one *now* sits in while it is open.
+    upcoming, upcoming_end = current_trigger(now, zone, jitter)
+    if upcoming_end <= now:
+        upcoming, _end = next_trigger(now, zone, jitter)
+    info_past_default_gate(
+        logger,
+        "Overnight update: the night of %s ended before the update could run "
+        "(this computer may have been asleep, or its clock or time zone changed); "
+        "the next night runs from %s",
+        datetime.fromtimestamp(window_end, tz=zone).date().isoformat(),
+        datetime.fromtimestamp(upcoming, tz=zone).isoformat(timespec="minutes"),
+    )
 
 
 async def retry_in_window(delay: float, window_end: float) -> float | None:
@@ -260,16 +328,19 @@ async def retry_in_window(delay: float, window_end: float) -> float | None:
 
 
 def status_fields() -> dict[str, object]:
-    """``overnight_update_next_at``, ``overnight_update_tz`` and ``overnight_update_applies``.
+    """``overnight_update_next_at``, ``overnight_update_tz``, ``overnight_update_applies`` and
+    ``overnight_update_last`` (the record's ``result``, :func:`note_boot`; else ``None``).
 
-    BLOCKING (a file read, and the update effect's derivation).
+    BLOCKING (file reads, and the update effect's derivation).
     """
     name, zone = overnight_zone()
     trigger, _end = next_trigger(_wall(), zone, jitter_secs())
+    last = read_record().get("result")
     return {
         "overnight_update_next_at": datetime.fromtimestamp(trigger, tz=zone).isoformat(),
         "overnight_update_tz": name,
         "overnight_update_applies": applies(),
+        "overnight_update_last": last if isinstance(last, str) else None,
     }
 
 
@@ -334,17 +405,26 @@ def note_boot(running: str) -> str:
     on the version it left), else ``""``. That version is kept in the record's
     ``failed`` list, which the About page and the bell entry read; the next night
     tries it again, and a person's own restart or Update brings it in sooner.
+    The record also keeps ``settled_at`` and the ``result`` (``installed``, which
+    is logged, or ``not_installed``; none for a start on a third version).
     """
     record = read_record()
     target, source = record.get("to"), record.get("from")
     if not isinstance(target, str) or not target or record.get("settled"):
         return ""
     record["settled"] = True
+    record["settled_at"] = _wall()
     lost = ""
     if running == source and running != target:
         lost = target
+        record["result"] = "not_installed"
         record["failed"] = [v for v in _failed(record) if v != target][-_MAX_FAILED_VERSIONS + 1 :]
         record["failed"].append(target)
+    elif running == target:
+        record["result"] = "installed"
+        logger.info(
+            "Overnight update: now on %s (from %s, night %s)", target, source, record.get("night")
+        )
     try:
         _write_record(record)
     except OSError:
@@ -364,6 +444,16 @@ def overnight_enabled() -> bool:
     except Exception:
         logger.warning("overnight update: config unreadable; skipping tonight", exc_info=True)
         return False
+
+
+def _runs_its_night() -> bool:
+    """Whether this gateway runs the night: the switch on, and no desktop app hosts it. BLOCKING.
+
+    The desktop app runs the night of a gateway it hosts, on its own schedule.
+    """
+    from kiro_crew import update_boot_apply
+
+    return not update_boot_apply.hosted_by_desktop() and overnight_enabled()
 
 
 def _lifecycle_answer(method: str) -> str:
@@ -395,8 +485,15 @@ def _offered_now(version: str) -> bool:
     )
 
 
-def waiting_version(running: str) -> str:
-    """The version a restart now would bring in, or ``""``. BLOCKING.
+def _nothing(why: list[str] | None, reason: str) -> str:
+    """``""``, a route's answer when it finds nothing to restart onto; adds *reason* to *why*."""
+    if why is not None:
+        why.append(reason)
+    return ""
+
+
+def waiting_version(running: str, why: list[str] | None = None) -> str:
+    """The version a restart now would bring in, or ``""`` with its reason added to *why*. BLOCKING.
 
     Only a version other than *running* that the restart's exec target really
     runs: the edition's answer (its launcher reaches it), else a staged managed
@@ -409,20 +506,25 @@ def waiting_version(running: str) -> str:
 
     note = update_restart_ready.current()
     if note is None or note.reason != update_restart_ready.REASON_STAGED:
-        return ""
+        return _nothing(why, "no update build is staged")
     if not note.version or note.version == running:
-        return ""
-    if not _offered_now(note.version) or not _wheel_installs():
-        return ""
+        return _nothing(why, "the staged build is the running version")
+    if not _offered_now(note.version):
+        return _nothing(why, f"the last update check no longer offers the staged {note.version}")
+    if not _wheel_installs():
+        return _nothing(why, "this install does not update itself unattended")
     from kiro_crew.platform import wheel_apply
     from kiro_crew.service.live_target import read_target
 
-    if read_target() is not None or not wheel_apply.restart_reaches(note.version):
-        return ""
+    if read_target() is not None:
+        # The gateway may still serve the installed build: the pointer picks the next start.
+        return _nothing(why, "the next start is set to run a live-target checkout")
+    if not wheel_apply.restart_reaches(note.version):
+        return _nothing(why, f"a restart would not reach the staged {note.version}")
     return note.version
 
 
-def relaunch_first(running: str) -> str:
+def relaunch_first(running: str, why: list[str] | None = None) -> str:
     """The update a gateway started through the stable link cannot build yet, or ``""``. BLOCKING.
 
     A service or the ``~/.local/bin`` launcher starts the gateway as
@@ -437,21 +539,35 @@ def relaunch_first(running: str) -> str:
     same arm and restart: its installer replaces the files the gateway runs
     from, so the next start hands it to the silent helper, which installs it and
     starts the gateway again.
+
+    A ``""`` adds its reason to *why*, except for an offered update on a gateway
+    that builds beside itself (``relaunch_before_apply`` False): that route is
+    :func:`waiting_version`'s.
     """
     from kiro_crew.dashboard.handlers.updates_verdict import _update_info
     from kiro_crew.platform import wheel_apply
 
     version = str(_update_info.get("latest_version") or "")
-    if not version or version == running or not _offered_now(version):
-        return ""
+    checked = _update_info.get("check_status")
+    if not version or version == running:
+        from kiro_crew.platform.update_capability import CHECK_SUCCEEDED
+
+        if checked != CHECK_SUCCEEDED:
+            # A failed or unfinished check knows of no version, which is not "none offered".
+            return _nothing(why, f"the last update check did not succeed ({checked})")
+        return _nothing(why, f"no newer version than {running} is offered; last check {checked}")
+    if not _offered_now(version):
+        return _nothing(why, f"{version} is not offered now; last check {checked}")
     if _desktop_installs():
         # While the desktop app runs it owns the install, and the boot hand-off
         # would only keep the arm waiting: a restart then brings nothing in.
         from kiro_crew.platform.desktop_installer_update import desktop_app_running
 
-        return "" if desktop_app_running() else version
+        if desktop_app_running():
+            return _nothing(why, "the desktop app is running and installs the update itself")
+        return version
     if not _wheel_installs():
-        return ""
+        return _nothing(why, "this install does not update itself unattended")
     if not wheel_apply.relaunch_before_apply():
         return ""
     # The scheduler leaves a build that would detach the sandbox's userns
@@ -461,10 +577,10 @@ def relaunch_first(running: str) -> str:
 
     try:
         if wheel_apply.userns_reattach_needed(version):
-            return ""
+            return _nothing(why, f"{version} would detach the sandbox's AppArmor profile")
     except WheelUpdateError:
         # A version no tree can be named for: nothing to arm.
-        return ""
+        return _nothing(why, f"no install tree can be named for {version}")
     return version
 
 
@@ -596,7 +712,8 @@ async def run_night(
         if record.get("to") == running:
             return f"restarted onto {running} tonight"
         return "done_tonight"
-    version = await asyncio.to_thread(waiting_version, running)
+    why: list[str] = []
+    version = await asyncio.to_thread(waiting_version, running, why)
     # A gateway that runs through the stable link cannot build beside itself, and
     # a headless Windows desktop install cannot replace the files it runs from
     # (``relaunch_first``): its one restart arms the update, and the next start
@@ -604,16 +721,14 @@ async def run_night(
     relaunch = False
     target = version
     if not version:
-        pending = await asyncio.to_thread(relaunch_first, running)
+        pending = await asyncio.to_thread(relaunch_first, running, why)
         if pending:
             relaunch = True
             target = pending
         else:
-            from kiro_crew import update_restart_ready
-
-            note = update_restart_ready.current()
-            # Says whether an update was found but nothing staged, the case a person asks about.
-            return f"nothing (ready: {note.reason if note else 'none'})"
+            # The last reason is this install's: relaunch_first names one for the
+            # offer and on its own route, else waiting_version's stands.
+            return f"nothing ({why[-1]})"
     refusal = update_ownership.restart_refusal()
     target_refusal = None if refusal else (await updates._resolve_restart_target())[2]
     if refusal or target_refusal:
@@ -622,6 +737,27 @@ async def run_night(
             refusal or (target_refusal[1] if target_refusal else ""),
         )
         return "refused"
+    if relaunch and await asyncio.to_thread(update_boot_apply._headless_desktop):
+        # The next start installs this update before it serves, and refuses an
+        # installer it cannot fetch or verify. Stage and verify it now, while this
+        # gateway serves, so that refusal costs no restart; the start reuses the file.
+        from kiro_crew import update_next_start
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        try:
+            await desktop.prepare(running, expected_version=target)
+        except (desktop.DesktopUpdateError, OSError) as exc:
+            logger.warning(
+                "overnight update: the installer for %s could not be staged (%s); "
+                "not restarting, trying the next night",
+                target,
+                exc,
+            )
+            # Shown where the start's own refusal shows (``pending_apply_error``).
+            await asyncio.to_thread(
+                update_next_start.keep_error_unless_armed, str(exc) or type(exc).__name__
+            )
+            return "refused"
     if relaunch:
         logger.warning(
             "overnight update: restarting onto %s; the next start installs it before it serves",
@@ -686,7 +822,7 @@ async def run_night(
         """Whether *target* is armed now, by this night or already by a person."""
         from kiro_crew import update_next_start
 
-        own = update_next_start.arm_if_unarmed(target)
+        own = update_next_start.arm_if_unarmed(target, by="overnight")
         if own is not None:
             taken["armed_at"] = own.armed_at
             return True

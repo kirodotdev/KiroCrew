@@ -278,8 +278,25 @@ CODE_COUPLED_DOCS: dict[str, tuple[str, ...]] = {
 # in this allowlist module; every allowlisted name must therefore still resolve.
 TIPS_ALLOWLIST_MODULE = "src/kiro_crew/tips_allowlist.py"
 
-# Markdown inline/reference links and images: [text](target) and ![alt](target).
+# Markdown inline links and images: [text](target) and ![alt](target).
 _LINK_RE = re.compile(r"!?\[[^\]]*\]\(\s*(<[^>]*>|[^)\s]+)")
+# Reference-style links resolve through a definition line, ``[label]: target``,
+# indented at most three spaces (deeper is an indented code block). A checked use
+# is ``[text][label]`` or ``[text][]``; a label with no definition renders as plain
+# text, and ``[^n]`` is a footnote, so neither yields a target. Labels match as
+# CommonMark matches them: case-folded, inner whitespace collapsed. A definition
+# holds only a target and an optional title, and cannot continue a paragraph or
+# sit in an HTML comment.
+# shortcut: a bare ``[label]`` is never checked, because prose brackets ([Note],
+# [x], [!NOTE], [WIP]) look the same; checking it needs real block parsing.
+_LINK_TITLE = r"""(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\))"""
+_REF_DEF_RE = re.compile(
+    r" {0,3}\[([^\]\n]+)\]:[ \t]*(<[^>\n]*>|\S+)(?:[ \t]+" + _LINK_TITLE + r")?[ \t]*\Z"
+)
+# An inline link through its closing paren, title included, blanked before the
+# reference scan so its text and title are not read as references.
+_INLINE_LINK_SPAN_RE = re.compile(_LINK_RE.pattern + r"(?:[ \t]*" + _LINK_TITLE + r"?[ \t]*\))?")
+_REF_LINK_RE = re.compile(r"\[([^\[\]\n]*)\](?:\[([^\[\]\n]*)\])?")
 # Raw HTML anchors and images. GitHub renders inline HTML in markdown, and the
 # repository README uses <a href="..."> badges for its most prominent links, so a
 # markdown-only scan misses exactly the links most readers click first.
@@ -645,19 +662,84 @@ def _strip_fences(text: str) -> str:
     return "\n".join(out)
 
 
+def _blank(match: re.Match[str]) -> str:
+    return " " * len(match.group(0))
+
+
+def _link_target(raw: str) -> str:
+    target = raw.strip()
+    if target.startswith("<") and target.endswith(">"):
+        target = target[1:-1].strip()
+    return target
+
+
+def _ref_label(label: str) -> str:
+    return " ".join(label.split()).casefold()
+
+
+def _ref_definitions(lines: list[str]) -> dict[str, str]:
+    """Map each defined reference label to its target; the first definition wins."""
+    definitions: dict[str, str] = {}
+    may_define = True
+    for line in lines:
+        stripped = line.strip()
+        match = _REF_DEF_RE.match(line) if may_define else None
+        if match:
+            label = _ref_label(match.group(1))
+            if label and not label.startswith("^"):
+                definitions.setdefault(label, _link_target(match.group(2)))
+            continue
+        may_define = not stripped or stripped.startswith("#")
+    return definitions
+
+
+def _blank_comments(lines: list[str]) -> list[str]:
+    """Blank every ``<!-- ... -->`` span, one that runs across lines included."""
+    out: list[str] = []
+    in_comment = False
+    for line in lines:
+        parts: list[str] = []
+        pos = 0
+        while pos < len(line):
+            search = pos
+            if not in_comment:
+                start = line.find("<!--", pos)
+                if start == -1:
+                    break
+                parts.append(line[pos:start])
+                pos, search, in_comment = start, start + 4, True
+            close = line.find("-->", search)
+            end = len(line) if close == -1 else close + 3
+            parts.append(" " * (end - pos))
+            pos, in_comment = end, close == -1
+        parts.append(line[pos:])
+        out.append("".join(parts))
+    return out
+
+
 def _iter_links(text: str):
     """Yield ``(line_number, raw_target)`` for every markdown and HTML link."""
-    for lineno, line in enumerate(_strip_fences(text).splitlines(), start=1):
+    lines = _strip_fences(text).splitlines()
+    shown = _blank_comments(lines)
+    definitions = _ref_definitions(shown)
+    for lineno, (raw, visible) in enumerate(zip(lines, shown), start=1):
         # Blank the inline-code spans in place so column-free line numbers stay
         # correct while code examples stop producing findings.
-        line = _INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), line)
+        line = _INLINE_CODE_RE.sub(_blank, raw)
         for match in _HTML_LINK_RE.finditer(line):
             yield lineno, match.group(1).strip()
         for match in _LINK_RE.finditer(line):
-            target = match.group(1).strip()
-            if target.startswith("<") and target.endswith(">"):
-                target = target[1:-1].strip()
-            yield lineno, target
+            yield lineno, _link_target(match.group(1))
+        # Four leading columns may be an indented code block: no reference uses there.
+        if not definitions or _REF_DEF_RE.match(visible) or raw.expandtabs(4).startswith("    "):
+            continue
+        rest = _INLINE_LINK_SPAN_RE.sub(_blank, _INLINE_CODE_RE.sub(_blank, visible))
+        for match in _REF_LINK_RE.finditer(rest):
+            if match.group(2) is None or rest[match.start() - 1 : match.start()] == "\\":
+                continue
+            target = definitions.get(_ref_label(match.group(2) or match.group(1)))
+            if target is not None:
+                yield lineno, target
 
 
 def _is_external(target: str) -> bool:

@@ -89,6 +89,7 @@ def test_value_lists_are_pinned():
         "dismiss",
         "snooze",
         "helpful",
+        "expanded",
         "optout",
         "optin",
         "other",
@@ -266,11 +267,18 @@ def test_record_functions_close_every_value(rec):
                 "source": "catalog",
                 "feature": "monitor-loops.md",
                 "pick": "other",
+                "arm": "other",
             },
         },
         {
             "name": fu.TIPS_FEEDBACK,
-            "attrs": {"action": "other", "source": "other", "feature": "other", "pick": "other"},
+            "attrs": {
+                "action": "other",
+                "source": "other",
+                "feature": "other",
+                "pick": "other",
+                "arm": "other",
+            },
         },
         {
             "name": fu.FEATURE_VIDEO_STATUS,
@@ -507,6 +515,7 @@ async def test_tips_feedback_counts_and_feeds_attribution(rec, metrics: list) ->
                 "source": "catalog",
                 "feature": "monitor-loops.md",
                 "pick": "other",
+                "arm": "other",
             },
         }
     ]
@@ -524,6 +533,7 @@ async def test_tips_feedback_counts_and_feeds_attribution(rec, metrics: list) ->
         # A shipped curated tip is named by its id: most carry no doc at all.
         ("split-view", "dismiss", "curated", "split-view"),
         ("split-view", "shown", "curated", "split-view"),
+        ("split-view", "expanded", "curated", "split-view"),
         ("schedule-repeated-work", "ack", "curated", "schedule-repeated-work"),
         # A curated id the package does not ship falls back to the doc.
         ("edition-only-tip", "ack", "curated", "skills.md"),
@@ -545,7 +555,25 @@ async def test_tips_feedback_labels_each_source(rec, tip_id, action, source, fea
         "source": source,
         "feature": feature,
         "pick": "other",
+        "arm": "other",
     }
+
+
+@pytest.mark.asyncio
+async def test_expanded_is_counted_and_changes_no_tip_state(rec) -> None:
+    """Opening the card leaves the offered tip, the cadence and the dismissals alone."""
+    from kiro_crew.tips import api_tips_feedback
+
+    cache = _tips_cache()
+    before = (cache.state.offered, cache.state.last_shown_ts, list(cache.state.dismissed))
+    state = types.SimpleNamespace(_tips_cache=cache)
+    resp = await api_tips_feedback(
+        _feedback_request(state, {"id": "monitor-loops-tip", "action": "expanded"})
+    )
+    assert resp.status == 200
+    assert (cache.state.offered, cache.state.last_shown_ts, cache.state.dismissed) == before
+    [point] = [c for c in rec.counters if c["name"] == fu.TIPS_FEEDBACK]
+    assert point["attrs"]["action"] == "expanded"
 
 
 def test_every_shipped_curated_id_is_kept_as_the_feature():
@@ -579,6 +607,7 @@ async def test_an_edition_listed_tip_is_named_by_its_id(rec) -> None:
         "source": "curated",
         "feature": "edition-only-tip",
         "pick": "other",
+        "arm": "other",
     }
 
 
@@ -600,6 +629,7 @@ async def test_a_clicked_curated_tip_is_credited_when_its_feature_is_reached(
         "source": "curated",
         "feature": "schedule-repeated-work",
         "pick": "other",
+        "arm": "other",
     }
     await async_wait_until(lambda: "scheduled-task" in m.load()["recommended"], off_loop=True)
     await asyncio.to_thread(m.record, "scheduled-task")
@@ -700,6 +730,7 @@ async def test_the_offered_tip_source_is_read_from_the_pool(rec, in_pool, source
         "source": source,
         "feature": "subagents.md",
         "pick": "other",
+        "arm": "other",
     }
 
 
@@ -763,4 +794,5 @@ async def test_the_tip_that_was_served_is_labelled_not_its_regenerated_namesake(
         "source": "other",
         "feature": "monitor-loops.md",
         "pick": "other",
+        "arm": "other",
     }

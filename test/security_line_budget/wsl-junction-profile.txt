@@ -1,0 +1,2 @@
++12
+`paths_wsl_profiles._profiles_under` lists a link to a folder in the mounted Windows users folder as a profile, because DrvFs reports an NTFS junction (a profile moved with `mklink /J`) as a link and the floor gave such a profile no anchors. The link is followed with `os.path.isdir`, so a broken one is no profile and never raises; the docstring says why.

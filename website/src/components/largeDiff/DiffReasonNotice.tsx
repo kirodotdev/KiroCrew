@@ -30,6 +30,8 @@ function baseMissingMessage(detail: string | undefined, ref: string | undefined)
       return ref
         ? i18nT('components.largeDiff.reason_unknown_ref', { ref })
         : i18nT('components.largeDiff.reason_base_missing')
+    // The gateway refused the revision's spelling before asking git, so it may exist.
+    case 'invalid_base': return i18nT('components.largeDiff.reason_invalid_base')
     case 'unmerged': return i18nT('components.largeDiff.reason_unmerged')
     case 'still_changing': return i18nT('components.largeDiff.reason_still_changing')
     case 'no_snapshot':
@@ -49,8 +51,9 @@ export function requestFailureReason(error: unknown): { reason: FileDiffReason; 
     // Neither side exists: the file is gone, so compare with something else.
     case 'not_found': return { reason: 'base_missing' }
     case 'not_edited': return { reason: 'base_missing', detail: 'not_edited' }
-    // A ref the gateway refuses (too long, or not a ref at all) names nothing: say so, with the picker.
-    case 'invalid_base': return { reason: 'base_missing', detail: 'invalid_ref' }
+    // A ref the gateway refuses (too long, or not a ref at all) before git reads it:
+    // it may still exist, so the sentence says the name was refused, with the picker.
+    case 'invalid_base': return { reason: 'base_missing', detail: 'invalid_base' }
     // A path the policy refuses (`access_denied`, `unc_path_refused`) or a transcript that
     // cannot be read (a 503) has no sentence that would be true here, and a retry of the
     // same request repeats it: they keep the generic notice.

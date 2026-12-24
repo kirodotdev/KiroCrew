@@ -26,7 +26,7 @@ import weakref
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Coroutine
 
 from kiro_crew.config.loader import ACTIVATION_REVIEW, KiroCrewConfig
-from kiro_crew.messaging.link import legacy_key
+from kiro_crew.messaging.link import canonical_key, legacy_key
 from kiro_crew.messaging.queue_drain import entries_queued_by, owner_token, tag_entry
 from kiro_crew.sel import sel
 from kiro_crew.session import unlink_queued_temp_paths
@@ -171,6 +171,82 @@ def _key_busy(orch: GatewayOrchestrator, session_key: str) -> bool:
     ``stop_turn`` would then cancel, losing the dequeued entry.
     """
     return session_key in orch._session_tasks or session_key in _stops_in_flight.get(orch, {})
+
+
+async def answer_jobs_now(
+    orch: GatewayOrchestrator,
+    session_key: str,
+    text: str,
+    channel: str,
+    thread_ts: str | None,
+    msg_ts: str,
+    sender_id: str,
+) -> bool:
+    """Answer a ``!jobs`` for a busy *session_key* now; True when it was answered or dropped.
+
+    Queued, ``!jobs stop <id>`` would wait for the turn that holds the session, and
+    ``!jobs stop all`` would act on the jobs running when it is dequeued. The router and
+    sender gate it would meet at dequeue (``_route_bang_command``) run it here, and the
+    turn keeps running. One sent with ``!queue``, one with a privacy modifier and one a
+    message hook answers (the reply both dequeue paths post before a ``!`` command) queue
+    as before, so the dequeue path still applies each; so does one while no Slack client
+    is published. Ahead of the hook probe, it meets the ``channels`` policy check both
+    dequeue paths make before any command (``channel_inbound_permitted`` and
+    ``channel_refusal``, read again here): a refusal drops it, neither run nor queued.
+    Before the command runs, the message passes the routed-message admission both
+    dequeue paths run (``admit_inbound_callback``), so it counts as a person's input for
+    the restart gate. Refused while an update holds admission, it is not run here and
+    queues as before: it declares no spool route here, so the dequeue path's own admission
+    (with the thread's restored privacy flags and the user's text) decides whether it is
+    spooled. A command that raises is logged and not queued again.
+    """
+    # Imported here: each name this owner binds at module level is served by the
+    # ``kiro_crew.slack.events`` facade (``_facade_mirror``).
+    from kiro_crew.hooks import HOOK_REPLY
+    from kiro_crew.messaging import privacy_mode
+    from kiro_crew.messaging.dispatch import admit_inbound_callback
+    from kiro_crew.messaging.identity import channel_inbound_permitted
+    from kiro_crew.slack.channel_policy import channel_refusal
+    from kiro_crew.slack.handler import _is_jobs_command, _message_command_text, _route_bang_command
+    from kiro_crew.slack.midturn import inbound_override
+
+    sessions, slack = orch.sessions, orch.slack
+    if sessions is None or slack is None or not _is_jobs_command(text):
+        return False
+    if inbound_override() == "queue" or privacy_mode.strip_tokens(text)[1]:
+        return False
+    if not (_key_busy(orch, session_key) or sessions.is_busy(session_key)):
+        return False
+    # The router's intake read the policy before its awaits; a reload since may refuse.
+    if not (
+        await channel_inbound_permitted("slack") and not channel_refusal(channel, caller=sender_id)
+    ):
+        logger.info("slack inbound dropped: denied by channels governance policy")
+        return True
+    hooks = getattr(getattr(orch, "ctx_builder", None), "hooks", None)
+    try:
+        if hooks is not None and hooks.on_message(text).action == HOOK_REPLY:
+            return False
+    except Exception:
+        logger.debug("slack: message hook probe failed; queueing the !jobs", exc_info=True)
+        return False
+    if not await admit_inbound_callback(sessions, channel_type="slack", route=None):
+        return False
+    try:
+        return await _route_bang_command(
+            _message_command_text(text),
+            slack,
+            sessions,
+            channel,
+            thread_ts or msg_ts,
+            msg_ts,
+            canonical_key(session_key),
+            sender_id,
+            orch.conv_log,
+        )
+    except Exception:
+        logger.warning("slack: !jobs for busy session %s failed", session_key, exc_info=True)
+        return True
 
 
 async def _settle_stop_hold(orch: GatewayOrchestrator, session_key: str, hold: _StopHold) -> None:

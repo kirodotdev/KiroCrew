@@ -1042,7 +1042,11 @@ def _tier_governance(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
         shell_command=shell_command,
     )
     if gov_reason:
-        return ToolHookResult.deny_policy(gov_reason)
+        return ToolHookResult.deny_policy(
+            gov_reason,
+            layer=getattr(gov_reason, "layer", ""),
+            bind=getattr(gov_reason, "bind", ""),
+        )
     return None
 
 

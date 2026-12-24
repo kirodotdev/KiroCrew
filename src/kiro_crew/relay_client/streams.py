@@ -791,7 +791,15 @@ class WsStream:
     async def _read_from_crew(self, local: IngressWebSocket) -> None:
         while True:
             await self._resumed.wait()
-            message = await local.receive()
+            try:
+                message = await local.receive()
+            except ConnectionError:
+                # The Crew's side went away under the read: aiohttp raises when it
+                # cannot answer a ping it read after the socket closed, as after a
+                # pause. That is the Crew closing, so the relay still hears a
+                # ws-close; only a failed send to the relay ends a stream quietly.
+                logger.info("relayed WebSocket %d: the Crew's side went away mid-read", self.id)
+                return
             if message is None:
                 return
             if isinstance(message, bytes):

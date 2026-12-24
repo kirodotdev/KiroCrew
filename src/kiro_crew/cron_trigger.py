@@ -12,7 +12,12 @@ from datetime import datetime
 from pathlib import Path
 
 from kiro_crew.instances import run_marker
-from kiro_crew.loopback_http import deadline_expired, http_error_reason, loopback_urlopen
+from kiro_crew.loopback_http import (
+    deadline_expired,
+    gateway_socket_kwargs,
+    http_error_reason,
+    loopback_urlopen,
+)
 
 _JOB_ID_RE = re.compile(r"[a-f0-9]{6,12}")
 _TIMEOUT_SECS = 10  # endpoint returns immediately after starting execution
@@ -122,7 +127,9 @@ def trigger_cron_job_status(
     try:
         # data=b"" is required by urllib to send a POST (not GET)
         req = urllib.request.Request(url, method="POST", data=b"", headers=headers)
-        with loopback_urlopen(req, timeout=_TIMEOUT_SECS) as resp:
+        # A caller that names a session is placed by that; the CLI names none.
+        over = {} if identity_headers else gateway_socket_kwargs(port)
+        with loopback_urlopen(req, timeout=_TIMEOUT_SECS, **over) as resp:
             try:
                 body = json.loads(resp.read())
             except (ValueError, http.client.HTTPException):

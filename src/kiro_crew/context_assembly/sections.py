@@ -445,22 +445,50 @@ def _build_response_preferences_section(
     )
 
 
-def reply_language_refresh(cfg: "KiroCrewConfig", auto_language: str = "") -> str:
-    """The follow-up turn's short ``## Reply language`` reminder, or ``""``.
+#: The follow-up turn's one-line reminder per ``dashboard.verbosity`` level. The
+#: full rules ride session start, resume and post-compaction; a later turn (a
+#: Slack message, a worker report, a wake) carries only this, so the level the
+#: user chose still reaches it. ``default`` has no rules, so no reminder.
+_REPLY_STYLE_REMINDERS = {
+    "concise": (
+        "## Reply style: Concise (still on)\n\n"
+        "Lead with the answer. Short sentences, no filler, no play-by-play."
+    ),
+    "answer_only": (
+        "## Reply style: Answer Only (still on)\n\n"
+        "Say only the answer, in small words and short sentences. No preamble, "
+        "no recap of what you did, no offers. Turn this mode off for any reply "
+        "where the user asks for depth."
+    ),
+}
+
+
+def reply_language_refresh(
+    cfg: "KiroCrewConfig", auto_language: str = "", *, soul_voice: bool = False
+) -> str:
+    """The follow-up turn's short reply-style and ``## Reply language`` reminder, or ``""``.
 
     The full frame rides only session start, resume and post-compaction. A long
-    session's later turns -- auto-nudge and monitor cycles, work-ledger wakes,
-    worker reports, crons -- carry English nudge text and tool output, and the
-    model drifts to English without this line. Only the language half repeats:
-    the style rules are long and their loss is not the reported failure. Under
-    Auto the chat's stored *auto_language* names it instead.
+    session's later turns -- Slack messages, auto-nudge and monitor cycles,
+    work-ledger wakes, worker reports, crons -- carry English nudge text and tool
+    output, and the model drifts to English and to long replies without this
+    block. It repeats the language rule whole and the style level as one line
+    (:data:`_REPLY_STYLE_REMINDERS`), not the long rules. A *soul_voice* Bot gets
+    no style line, as its session frame gets none. Under Auto the chat's stored
+    *auto_language* names the language instead.
     """
-    rule = _reply_language_rule(
-        getattr(getattr(cfg, "dashboard", None), "preferred_language", "")
+    from kiro_crew.config.sections import normalize_verbosity
+
+    dashboard = getattr(cfg, "dashboard", None)
+    level = "default" if soul_voice else normalize_verbosity(getattr(dashboard, "verbosity", ""))
+    style = _REPLY_STYLE_REMINDERS.get(level, "") if isinstance(level, str) else ""
+    language = _reply_language_rule(
+        getattr(dashboard, "preferred_language", "")
     ) or _auto_language_rule(auto_language)
-    if not rule:
+    rules = "\n\n".join(part for part in (style, language) if part)
+    if not rules:
         return ""
-    return f"{_RESPONSE_PREFERENCES_HEADER}\n{rule}\n{_RESPONSE_PREFERENCES_FOOTER}\n\n"
+    return f"{_RESPONSE_PREFERENCES_HEADER}\n{rules}\n{_RESPONSE_PREFERENCES_FOOTER}\n\n"
 
 
 def runtime_identity_block(agent_label: str, runtime: str) -> str:

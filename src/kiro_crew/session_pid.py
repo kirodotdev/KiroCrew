@@ -31,7 +31,11 @@ from kiro_crew.agent_sdk.backends import (  # noqa: F401
     agent_process_markers,
     node_adapter_entry_relpaths,
 )
-from kiro_crew.atomic_write import atomic_write  # noqa: F401
+from kiro_crew.atomic_write import (  # noqa: F401
+    append_line,
+    atomic_write,
+    retry_read_sharing_window,
+)
 from kiro_crew.config.paths import config_dir
 from kiro_crew.constants import (  # noqa: F401
     KIROCREW_SANDBOX_TOOL_ENV,
@@ -1443,11 +1447,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _basename_of,
         _cmdline_names_a_harness,
         _harness_naming_tokens,
+        _is_dynamic_loader_token,
         _names_a_running_program_by_pid,
         _namespace_launcher_script_dir,
         _namespace_launcher_shape,
         _sandbox_launcher_wrapped_argv,
         _token_is_node_adapter_entry,
+        _without_dynamic_loader,
     )
     from kiro_crew.session_pid_mappings import (  # noqa: F401
         _LINK_NOFOLLOW,
@@ -1569,7 +1575,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROTECTED_PIDS,
         _SESSION_PID_FILE,
         SWEEP_SPAWN_GRACE_SECONDS,
+        _append_pid_entry,
         _collect_active_pids,
+        _drop_cut_entry,
         _ledger_pairs,
         _pid_age_seconds,
         _pid_field,

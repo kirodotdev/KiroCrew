@@ -349,6 +349,31 @@ def host_platform_key(system: str | None = None, machine: str | None = None) -> 
     return f"{os_name}-{_host_arch(machine or platform.machine())}"
 
 
+def require_pinned_build(system: str | None = None, machine: str | None = None) -> None:
+    """Raise :class:`KasHostUnsupported` when the release's pin publishes no build here.
+
+    The pin's build matrix (:data:`kiro_crew.acp.kas_pin.KAS_PIN_ENGINE_PLATFORMS`,
+    :data:`kiro_crew.acp.kas_pin.KAS_PIN_NODE_BUILDS`) is read without the network,
+    so a host outside it (Windows on ARM) is refused before any download. Only the
+    release's pin is judged: a version override is laid down by hand and its own
+    manifest answers for it. No IO.
+    """
+    from kiro_crew.acp import kas_pin
+
+    if pinned_version() != host_pin_version(system, machine):
+        return
+    platform_key = host_platform_key(system, machine)
+    node_key = host_node_key(system, machine)
+    if (
+        platform_key not in kas_pin.KAS_PIN_ENGINE_PLATFORMS
+        or node_key not in kas_pin.KAS_PIN_NODE_BUILDS
+    ):
+        raise KasHostUnsupported(
+            f"KAS {pinned_version()} publishes no build for this computer ({node_key}). "
+            "Nothing was installed."
+        )
+
+
 # ── manifest ───────────────────────────────────────────────────────────────────
 
 

@@ -133,14 +133,12 @@ def test_cli_chat_shows_the_notice_before_it_starts_a_provider(
     import asyncio
 
     from kiro_crew import cli_chat
-    from kiro_crew.agent_sdk import backends
     from kiro_crew.metrics import notice
 
     class _Stop(Exception):
         pass
 
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-    monkeypatch.setattr(backends, "ensure_kiro_cli_kas_verdict", lambda: None)
     seen: list[object] = []
 
     def _record(cfg: object = None, **_kwargs: object) -> None:

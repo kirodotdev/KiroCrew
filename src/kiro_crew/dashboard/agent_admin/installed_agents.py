@@ -20,13 +20,13 @@ if TYPE_CHECKING:
         KiroCrewConfig,
         PendingEditBlocksSave,
         UnknownMemoryStore,
-        _close_member_thread_workers,
         _drained_to_thread,
         _get_config_lock,
         _name_would_be_masked,
         _read_agent_spec,
         _remove_member_leftovers,
         _require_owner,
+        _revoke_bot_messaging_keys,
         _sel,
         _spec_stem_on_disk,
         coerce_dict_section,
@@ -346,7 +346,10 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
                         stop_copies_of_deleted(store)
 
                 with memory_store_namespace_lock():
-                    update_config_locked(mutate=_mutate, after_write=_drop_pruned)
+                    # Uninstalling a package can take every Bot it brought at once.
+                    update_config_locked(
+                        mutate=_mutate, after_write=_drop_pruned, allow_bot_loss=True
+                    )
                 from kiro_crew.context import release_cached_memory_store
 
                 for store_name in retired_stores:
@@ -410,7 +413,7 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
                 for outcome, kind, _detail in leftovers:
                     if outcome == "failed":
                         logger.warning("sync: could not remove the %s of %r", kind, gone)
-                await _close_member_thread_workers(request.app.get("state"), gone, captured)
+                await _revoke_bot_messaging_keys(gone, captured)
         try:
             _sel().log_api_access(
                 caller=request.get("user", "dashboard"),

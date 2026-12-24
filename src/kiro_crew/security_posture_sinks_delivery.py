@@ -941,4 +941,12 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Bot's stdio facade before it reaches the server, the scrub the built-in "
         "channel posts get.",
     ),
+    (
+        "Kiro bot messaging text a Bot reads",
+        "channel_host/bot_messaging.py",
+        "The text of every Kiro bot messaging message that reaches a Bot's channel "
+        "session passes the URL and credential redactors whoever sent it, since a Bot "
+        "can post with its own key past the facade's scrub, before it is folded and "
+        "indented into the turn.",
+    ),
 )

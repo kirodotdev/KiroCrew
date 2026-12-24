@@ -14,6 +14,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Collection
 
 if TYPE_CHECKING:
+    import time
+
     from kiro_crew.slack.gateway import (
         L4_GATEWAYD,
         LADDER,
@@ -31,6 +33,7 @@ if TYPE_CHECKING:
         logger,
         maintenance_executor,
         pin_gateway_part,
+        platform_compat,
         resolve_prefetch,
         rewrite_agents,
         rewrite_kwargs,
@@ -984,6 +987,7 @@ async def _stop_mcp_broker(self: GatewayOrchestrator) -> None:
             await stop_active_service()
         except Exception:
             logger.exception("mcp-gateway: resource subscription holders did not stop cleanly")
+    from kiro_crew.mcp_gateway import backend_record
     from kiro_crew.mcp_gateway.live_manager import set_live_manager
 
     managers = (self._mcp_gateway_pending, self._mcp_gateway_manager)
@@ -993,8 +997,38 @@ async def _stop_mcp_broker(self: GatewayOrchestrator) -> None:
     for mgr in managers:
         if mgr is None:
             continue
+        # Read before shutdown() clears it: the daemon this manager spawned (an
+        # adopted one has none).
+        daemon = getattr(mgr, "_process", None)
+        if daemon is not None and daemon.returncode is not None:
+            daemon = None
+        # The backends its record lists, for the line below. The read runs alongside
+        # the stop, so it never holds back the SIGTERM; a read that failed, or is
+        # still unfinished a second after the stop, leaves the count unknown.
+        listed: asyncio.Future[str] | None = None
+        if daemon is not None:
+            record = backend_record.record_path(mgr.socket_path)
+            listed = asyncio.get_running_loop().run_in_executor(None, record.read_text, "utf-8")
+        started = time.monotonic()
         try:
             await mgr.shutdown()
+            if daemon is not None and listed is not None:
+                took = time.monotonic() - started
+                count: int | str = "an unknown number of"
+                with contextlib.suppress(TimeoutError, OSError, ValueError):
+                    count = len(backend_record.parse(await asyncio.wait_for(listed, timeout=1.0)))
+                code = daemon.returncode
+                ended = {
+                    -platform_compat.SIGKILL: "SIGKILLed",
+                    None: "has no exit status yet",
+                }
+                logger.info(
+                    "mcp-gateway: broker pid=%s %s in %.1fs; %s backends on record at the stop",
+                    daemon.pid,
+                    ended.get(code, f"exited with code {code}"),
+                    took,
+                    count,
+                )
         except Exception:
             logger.exception("mcp-gateway: broker shutdown failed")
 

@@ -13,6 +13,7 @@ never imports the facade.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import time
@@ -27,6 +28,7 @@ from kiro_crew.artifact_store.model import ArtifactValidationError
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log import projection
+from kiro_crew.dashboard.handlers import dashboard_view_file, governance_reads
 from kiro_crew.dashboard.handlers.agent_panel_publish import _resolve_publishing_crew
 from kiro_crew.dashboard.handlers.agent_panel_read import _panel_slot
 from kiro_crew.dashboard.handlers.dashboard_page_checks import (
@@ -285,7 +287,7 @@ async def api_dashboard_fields(request: web.Request) -> web.Response:
             slug, crew_name, instance, "" if crew_name else slot, state=state
         )
         # The upkeep rows read the shipped catalog (every built-in directory).
-        return dashboard_agentic.fields_for_agent(
+        payload = dashboard_agentic.fields_for_agent(
             instance,
             mistakes,
             history=rows,
@@ -294,6 +296,15 @@ async def api_dashboard_fields(request: web.Request) -> web.Response:
             written_at=written_at,
             slug=slug,
         )
+        # Fields a template declares past its ceiling: counted, and a bounded sample
+        # named, so the agent knows it cannot write them
+        # (``manifest.TemplateManifest.left_out`` and ``left_out_count``).
+        manifest = getattr(instance, "manifest", None)
+        left_out_count = getattr(manifest, "left_out_count", 0)
+        if left_out_count:
+            payload["left_out"] = list(getattr(manifest, "left_out", ()))
+            payload["left_out_count"] = left_out_count
+        return payload
 
     # How a page draws the types a text cell shows raw, on the read an agent makes
     # before it writes or rebuilds a page.
@@ -696,6 +707,54 @@ def _dashboard_artifact_store() -> Any:
     return get_default_store()
 
 
+async def _resolve_view(
+    request: web.Request, args: dict[str, Any]
+) -> tuple[Any, web.Response | None]:
+    """The save's ``view``: sent inline, or read from ``view_file``. Exactly one.
+
+    The file's roots come from the caller's live provider, looked up by the session
+    key ``_resolve_dashboard_caller`` already attested; the body names no root.
+    """
+    has_view, has_file = "view" in args, "view_file" in args
+    if has_view == has_file:
+        error = (
+            "send the page as `view` or as `view_file`, not both"
+            if has_view
+            else "a save needs the page: `view` inline, or `view_file` with its path"
+        )
+        return None, web.json_response({"error": error, "code": "validation_error"}, status=400)
+    if has_view:
+        return args["view"], None
+    state: DashboardState = request.app["state"]
+    session_key = request.headers.get("X-Session-Key", "")
+    get_provider = getattr(getattr(state, "sessions", None), "get_provider", None)
+    provider = get_provider(session_key) if callable(get_provider) else None
+    # The caller as the tool gate names it, so an agent- or app-bound profile narrows
+    # the read ceiling the way it does for the browser's own reads.
+    slot = (getattr(state, "_slots", None) or {}).get(_normalize_slot_key(session_key))
+    read_allowed = functools.partial(
+        governance_reads.read_permitted,
+        session_key,
+        str(getattr(slot, "agent", "") or ""),
+        str(getattr(slot, "_app", "") or ""),
+        audit_tool="dashboard_save",
+    )
+    # The provider is read here, on the loop; the roots check the disk, so they are
+    # computed with the read in one worker thread.
+    html, refusal = await asyncio.to_thread(
+        dashboard_view_file.read_session_view_file,
+        args["view_file"],
+        str(getattr(provider, "cwd", "") or ""),
+        str(getattr(provider, "work_scratch_dir", None) or ""),
+        read_allowed,
+    )
+    if refusal is not None:
+        return None, web.json_response(
+            {"error": refusal, "code": "view_file_unreadable"}, status=400
+        )
+    return {"html": html}, None
+
+
 async def api_dashboard_save(request: web.Request) -> web.Response:
     """POST /api/agent-panel/dashboard/save -- store the page the agent composed.
 
@@ -744,14 +803,6 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
             status=400,
         )
 
-    binding = _page_binding(slug)
-    package = {
-        "kind": _dashboard.DASHBOARD_KIND,
-        "bound_to": binding,
-        "model": args.get("model"),
-        "view": args.get("view"),
-        "theme": args.get("theme"),
-    }
     # Sent widgets REPLACE the stored ones (an empty list removes them); a save
     # that leaves the key out keeps what is stored, as before widgets existed.
     widgets_sent = "widgets" in args
@@ -759,7 +810,8 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
         from kiro_crew import widgets_preview
 
         # Behind the `widgets` feature preview: refused before anything is read or
-        # written. A save without `widgets` is not gated and keeps stored widgets.
+        # written, so ahead of the `view_file` read below. A save without `widgets`
+        # is not gated and keeps stored widgets.
         if not await asyncio.to_thread(widgets_preview.widgets_enabled):
             return web.json_response(
                 {
@@ -768,8 +820,8 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
                 },
                 status=403,
             )
-        package["widgets"] = args["widgets"]
-    where = _credential_shaped_names(package)
+    # Asked of the model and theme only, so it too runs before any read.
+    where = _credential_shaped_names({"model": args.get("model"), "theme": args.get("theme")})
     if where:
         # REFUSED HERE, before anything is written, and by the page's own rule. The
         # read refuses a package whose declared names a redactor would rewrite, and
@@ -793,6 +845,21 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
             },
             status=400,
         )
+
+    view, view_refusal = await _resolve_view(request, args)
+    if view_refusal is not None:
+        return view_refusal
+
+    binding = _page_binding(slug)
+    package = {
+        "kind": _dashboard.DASHBOARD_KIND,
+        "bound_to": binding,
+        "model": args.get("model"),
+        "view": view,
+        "theme": args.get("theme"),
+    }
+    if widgets_sent:
+        package["widgets"] = args["widgets"]
 
     def _save() -> tuple[Any, dict[str, int], dict[str, Any]]:
         from kiro_crew.dashboard_templates import instance as instance_store

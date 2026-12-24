@@ -207,6 +207,26 @@ def test_a_running_target_is_stopped_with_the_entry_promoted_and_the_queue_kept(
     assert run_now_chosen_id(target) == c
 
 
+def test_a_running_promotion_tells_every_tab_before_the_stop(tmp_path):
+    state, caller, target = _setup(tmp_path)
+    _busy(target)
+    a = _person(target, "a person's message")
+    c = _mine(state, target, "the correction")
+    target.messages.extend(
+        {"role": "queued", "content": "", "cls": json.dumps({"queue_id": q})} for q in (a, c)
+    )
+    state.broadcast_ws = MagicMock()
+
+    async def _stop(*_args, **_kwargs):
+        state.broadcast_ws.assert_any_call("queue_reorder", {"slot": "chat-2", "order": [c, a]})
+        return "soft"
+
+    state.sessions.stop_turn = AsyncMock(side_effect=_stop)
+    assert _call(state, caller, c)["outcome"] == "stopping"
+    rows = [m for m in target.messages if m["role"] == "queued"]
+    assert [json.loads(m["cls"])["queue_id"] for m in rows] == [c, a]
+
+
 def test_a_repeat_while_the_stop_is_pending_changes_nothing(tmp_path):
     state, caller, target = _setup(tmp_path)
     _busy(target)

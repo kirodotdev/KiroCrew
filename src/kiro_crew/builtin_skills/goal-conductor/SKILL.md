@@ -213,7 +213,7 @@ reasoning, for one independent attempt to break it.
 | the item | `agent` |
 |---|---|
 | a leaf: one thing, or steps that follow one another | `kirocrew-worker` |
-| a line whose independent parts all land in one PR | `kirocrew-worker`; it fans them out with `spawn_run` |
+| a line whose independent parts all land in one PR | `kirocrew-worker`; it hands them to sub-agents side by side |
 | Parts that each need their own PR or acceptance | `kirocrew-conductor` (a worker opens no sessions) |
 | `select_crew` names a specialist crew that fits | that crew |
 
@@ -254,8 +254,9 @@ Each cycle:
 
 1. **Read the ledger first, every cycle**, in its own call before any send or
    decide: `work_ledger_read` `item_id=<id>` for the item a wake named, or
-   `compact=true` on a scheduled tick. A wake naming a `done` item goes straight
-   to step 3. Read the `stale`, `orphaned`, `acceptance_concrete` and
+   `state=open` `compact=true` on a scheduled tick, then each id in `omitted_items`
+   by `item_id`. A wake naming a `done` item skips its own
+   item read and goes to step 3, but still reads the whole board. Read the `stale`, `orphaned`, `acceptance_concrete` and
    `report_undelivered` flags every cycle (`references/ledger-fields.md`), and
    `<this skill's dir>/references/patrol-statuses.md` before your first patrol read.
 2. **Act on three statuses, and only three:**

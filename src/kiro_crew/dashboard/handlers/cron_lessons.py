@@ -540,6 +540,9 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             source="slack_shared_access",
             resources=f"session={sk}",
         )
+    # The review proposal a refused vector write filed instead; the file store files none.
+    proposal_id: int | None = None
+    proposal_restores = False
     if vs:
         # Embed the rule once off the event loop and reuse it for both the
         # contradiction scan and write_lesson's own dedup pass — the store
@@ -634,6 +637,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         saved_key = result.key
         # The row that already held it, on an exact repeat only.
         matched_key = result.match_key
+        proposal_id, proposal_restores = result.proposal_id, result.proposal_restores
         if origin is not None and origin.gate.loggable:
             await asyncio.to_thread(record_origin_gate, vs, origin.gate)
         # Redacted through the SAME chain this handler already applies to a lesson's
@@ -671,8 +675,8 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             candidates = await asyncio.to_thread(
                 vs.find_contradiction_candidates, rule, 0.4, 0.85, rule_emb, repo_scope
             )
-            # A second deletion route, and it ends in delete_semantic on a one-word
-            # LLM verdict. The invariant is on the CANDIDATE, not on the submission:
+            # A second deletion route, and it ends in delete_semantic on an LLM
+            # verdict. The invariant is on the CANDIDATE, not on the submission:
             # a model-guessed contradiction may retire only a finding (on_topic). A
             # standing (always) candidate is always protected, and an unstated
             # candidate is protected too -- injection serves it AS a standing rule,
@@ -708,9 +712,18 @@ async def api_lessons_create(request: web.Request) -> web.Response:
                 # the one just written (self-match scores ~1.0, above the 0.85
                 # candidate ceiling), so deferring it is safe. No retry/queue: a
                 # missed sweep self-heals on the next learn_add touching the topic.
+                # The removal row goes only to the agent's own chat on the default
+                # store: a browser or app call may carry another chat's key, and
+                # post_notice keeps a named store's lessons out of the transcript too.
                 task = asyncio.create_task(
                     _resolve_and_supersede(
-                        state, sk, rule, candidates, vs, announce=not _lesson_silo
+                        state,
+                        sk,
+                        rule,
+                        candidates,
+                        vs,
+                        announce=not _lesson_silo,
+                        show_in_chat=request.get("internal_auth") is True and not _lesson_silo,
                     )
                 )
                 state._background_tasks.add(task)
@@ -785,11 +798,13 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         # same reason dashboard/ws.py offloads load_all.
         #
         # Every arm of _lesson_jsonl_store shares the vector store's volatile-text
-        # predicate and otherwise answers with its original three outcomes.
+        # predicate and otherwise answers with its original three outcomes, plus
+        # ``deduped`` for a kept NOT-clause.
         # ``refused`` means neither field was persisted; this is the one content
         # refusal the fallback owns, and its string outcome matches
         # LessonWriteOutcome on the wire.
         replaced_rules: list[str] = []
+        kept_rows: list[Lesson] = []
         if replaces is not None:
             # An edit rewrites its row in place, under the store lock, so the row
             # count never moves and the cap never evicts an unrelated lesson.
@@ -810,7 +825,9 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             replaced_rules.append(replaces[0])
         else:
             outcome = await asyncio.to_thread(
-                functools.partial(store.save_or_enrich, lesson, superseded_out=replaced_rules)
+                functools.partial(
+                    store.save_or_enrich, lesson, superseded_out=replaced_rules, kept_out=kept_rows
+                )
             )
         # This store has exactly THREE refusal paths this route can reach -- the
         # volatile-text predicate, the blocked-content screen and the row cap
@@ -831,7 +848,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
                 reason = SemanticRejectCode.INJECTION.value
             else:
                 reason = LESSON_REFUSED_AT_CAPACITY
-        stored = outcome != "refused"
+        stored = outcome not in ("refused", "deduped")
         # Only a ``preference`` insert supersedes here: it replaces the stored
         # preferences it conflicts with (newest wins). Every other rule matches on
         # exact rule text plus scope and either attaches a clause or reports
@@ -841,9 +858,15 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         # eviction, not this write superseding a rule it overlaps.) Redacted on the
         # same chain as the vector path.
         superseded = _redact_memory_field(replaced_rules) if replaced_rules else []
-        # This store never answers ``deduped``, so there is no winner to name.
-        winner = None
-        winner_repo_scope = None
+        # This store's one ``deduped``: a stored preference kept its NOT-clause over a
+        # re-add with none, and is named like the vector path's winner.
+        winner = winner_repo_scope = None
+        if kept_rows:
+            from kiro_crew.vector_memory_runtime.lessons import _lesson_display_text
+
+            reason = "stored_clause_kept"
+            winner = _redact_memory_field(_lesson_display_text(vars(kept_rows[0])))
+            winner_repo_scope = _lesson_scope_selector(kept_rows[0].repo_scope)
         # JSONL rows have no semantic key to open.
         saved_key = None
         matched_key = None
@@ -940,6 +963,16 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     if winner:
         response["winner"] = winner
         response["winner_repo_scope"] = winner_repo_scope
+    # A refusal the store kept as a review proposal names it, and whether it would
+    # bring back a removed lesson, which only the owner can do.
+    if proposal_id is not None:
+        response["proposal_id"] = proposal_id
+        response["proposal_restores"] = proposal_restores
+    # In the vector store a re-add of a superseded rule from a caller that is not the
+    # owner is refused the same way, so the notice must not offer it as the restore
+    # path. The file store keeps no tombstone, so a re-add there just saves.
+    if superseded and vs and lesson_source != "user_explicit":
+        response["restore_needs_owner"] = True
     if stored and scope_unmatched:
         response["scope_unmatched"] = True
     # ``swept`` names what an EARLIER save's background sweep deleted after that save

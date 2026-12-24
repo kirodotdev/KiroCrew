@@ -135,15 +135,17 @@ class TestRevealInFileManager:
     def test_a_file_is_revealed_in_its_folder_not_launched(self) -> None:
         # explorer.exe <file> would launch the file's associated application, so
         # the folder derivation is enforced here rather than at the call site.
-        for platform, windows, expected_bin in (
-                ("linux", False, "/usr/bin/xdg-open"),
-                ("win32", True, r"C:\Windows\explorer.exe")):
+        # Forward slashes, so the Windows arm splits the same way on any host.
+        for platform, windows, expected_bin, root in (
+                ("linux", False, "/usr/bin/xdg-open", ""),
+                ("win32", True, r"C:\Windows\explorer.exe", "C:")):
             with patch("sys.platform", platform), \
                  patch.object(platform_compat, "IS_WINDOWS", windows), \
                  patch("os.path.isfile", return_value=True), \
+                 patch("os.path.isdir", return_value=True), \
                  patch("subprocess.Popen") as popen:
-                assert platform_compat.reveal_in_file_manager("/w/dir/x.md") is True
-            assert popen.call_args.args[0] == [expected_bin, "/w/dir"]
+                assert platform_compat.reveal_in_file_manager(root + "/w/dir/x.md") is True
+            assert popen.call_args.args[0] == [expected_bin, root + "/w/dir"]
 
     def test_a_target_with_no_parent_is_declined(self) -> None:
         # A bare name has no containing folder to open, and the folder derivation
@@ -159,15 +161,16 @@ class TestRevealInFileManager:
     def test_a_trailing_separator_or_dot_still_opens_the_folder(self, target: str) -> None:
         # `dirname` of these spellings is the file itself, which explorer.exe
         # would launch with its associated application.
-        for platform, windows, expected_bin in (
-                ("linux", False, "/usr/bin/xdg-open"),
-                ("win32", True, r"C:\Windows\explorer.exe")):
+        for platform, windows, expected_bin, root in (
+                ("linux", False, "/usr/bin/xdg-open", ""),
+                ("win32", True, r"C:\Windows\explorer.exe", "C:")):
             with patch("sys.platform", platform), \
                  patch.object(platform_compat, "IS_WINDOWS", windows), \
                  patch("os.path.isfile", return_value=True), \
+                 patch("os.path.isdir", return_value=True), \
                  patch("subprocess.Popen") as popen:
-                assert platform_compat.reveal_in_file_manager(target) is True
-            assert popen.call_args.args[0] == [expected_bin, "/w/dir"]
+                assert platform_compat.reveal_in_file_manager(root + target) is True
+            assert popen.call_args.args[0] == [expected_bin, root + "/w/dir"]
 
     @pytest.mark.parametrize("target", ["/w/dir/x.md/..", "/w/dir/x.md/../", "x.md/"])
     def test_a_trailing_parent_segment_or_no_folder_is_declined(self, target: str) -> None:
@@ -187,18 +190,81 @@ class TestRevealInFileManager:
         assert popen.call_args.args[0] == ["/usr/bin/xdg-open", "/w"]
 
     def test_windows_uses_an_absolute_explorer(self) -> None:
-        # A POSIX-shaped target on purpose: this test runs on Linux, where
+        # Forward slashes on purpose: this test also runs on Linux, where
         # `os.path` is posixpath and a backslash is an ordinary character, so
         # `dirname(r"C:\w\x.md")` would be empty and decline before reaching the
-        # spawn. On a real Windows gateway `os.path` is ntpath and the separator
-        # works; what is pinned here is the branch and its argv, not separator
-        # handling.
+        # spawn. On a real Windows gateway `os.path` is ntpath and either
+        # separator works; what is pinned here is the branch and its argv, not
+        # separator handling.
         with patch("sys.platform", "win32"), \
              patch.object(platform_compat, "IS_WINDOWS", True), \
              patch("os.path.isfile", return_value=True), \
+             patch("os.path.isdir", return_value=True), \
              patch("subprocess.Popen") as popen:
-            assert platform_compat.reveal_in_file_manager("/w/x.md") is True
-        assert popen.call_args.args[0] == [r"C:\Windows\explorer.exe", "/w"]
+            assert platform_compat.reveal_in_file_manager("C:/w/x.md") is True
+        assert popen.call_args.args[0] == [r"C:\Windows\explorer.exe", "C:/w"]
+
+    @pytest.mark.parametrize(
+        "target",
+        [
+            "C:/w/dir/prog.exe/x",  # the parent is a file, which explorer.exe would launch
+            "calc.exe/x",
+            "ms-settings:network/x",
+            "/e,/root,C:/q/r",
+            "file:///C:/Windows/System32/calc.exe/x",
+            "//127.0.0.2/share/a.txt",
+            "//?/UNC/127.0.0.2/share/a.txt",
+        ],
+    )
+    def test_windows_hands_explorer_only_an_existing_local_folder(
+        self, monkeypatch: pytest.MonkeyPatch, target: str
+    ) -> None:
+        # The string parent of these is not a folder Explorer can only show: a
+        # program, a relative name, a moniker, a URL, a switch string, or a share
+        # the gateway must not contact. Nothing starts, and no share is stat-ed.
+        from kiro_crew import hooks
+
+        monkeypatch.setattr(hooks, "unc_probe_allowed", lambda raw: False)
+        monkeypatch.setattr(hooks, "_mapped_shares", frozenset)
+        monkeypatch.setattr(os, "name", "nt")
+        stat_ed: list[str] = []
+
+        def isdir(path: str) -> bool:
+            stat_ed.append(path)
+            return path == "C:/w/dir"
+
+        with patch("sys.platform", "win32"), \
+             patch.object(platform_compat, "IS_WINDOWS", True), \
+             patch("os.path.isfile", return_value=True), \
+             patch("os.path.isdir", side_effect=isdir), \
+             patch("subprocess.Popen") as popen:
+            assert platform_compat.reveal_in_file_manager(target) is False
+        popen.assert_not_called()
+        assert not [p for p in stat_ed if p.startswith("//")]
+
+    @pytest.mark.parametrize(
+        ("target", "folder"),
+        [
+            ("//wsl.localhost/Ubuntu/home/x/f.txt", "//wsl.localhost/Ubuntu/home/x"),
+            ("//nas/team/dir/f.txt", "//nas/team/dir"),
+        ],
+    )
+    def test_windows_still_reveals_a_wsl_distro_or_mapped_share_folder(
+        self, monkeypatch: pytest.MonkeyPatch, target: str, folder: str
+    ) -> None:
+        from kiro_crew import hooks
+
+        monkeypatch.setattr(hooks, "unc_probe_allowed", lambda raw: False)
+        mapped = frozenset({hooks._share_of("//nas/team")})
+        monkeypatch.setattr(hooks, "_mapped_shares", lambda: mapped)
+        monkeypatch.setattr(os, "name", "nt")
+        with patch("sys.platform", "win32"), \
+             patch.object(platform_compat, "IS_WINDOWS", True), \
+             patch("os.path.isfile", return_value=True), \
+             patch("os.path.isdir", return_value=True), \
+             patch("subprocess.Popen") as popen:
+            assert platform_compat.reveal_in_file_manager(target) is True
+        assert popen.call_args.args[0] == [r"C:\Windows\explorer.exe", folder]
 
     def test_posix_spawn_gets_a_system_only_path(self) -> None:
         with patch("sys.platform", "linux"), \

@@ -1400,9 +1400,11 @@ def rederive_worker_agent(reason: str) -> bool:
     server mounted and auto-approved on the worker until the next gateway boot, which
     is exactly the window a dispatched worker runs in.
 
-    ONE caller in the product: the spawn-path freshness gate
-    (:func:`_require_fresh_worker_spec`), which re-derives a mirror it finds stale. The
-    boot path calls :func:`_install_worker_agent` directly. Public and named anyway,
+    Two callers in the product: the spawn-path freshness gate
+    (:func:`_require_fresh_worker_spec`), which re-derives a mirror it finds stale, and
+    the boot app pass (``apps/backend_runtime/startup.py``), which re-derives one its
+    reconcile or start wave left stale, before the MCP broker's first overlay pass. The boot
+    rebuild calls :func:`_install_worker_agent` directly. Public and named anyway,
     because the next writer of ``kirocrew.json`` needs one obvious thing to call rather
     than a reason to rediscover this -- the spawn gate covers a writer nobody names,
     but a writer that CAN re-derive eagerly should not have to reach for a private

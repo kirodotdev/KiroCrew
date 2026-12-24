@@ -18,7 +18,9 @@ over with their real mouse and keyboard, and hand it back with Esc.
 
 Other ops: `snapshot` (the page as an outline with element refs), `read`
 (the page's text, the whole page and not only the screen;
-a long page names the `offset` to read next), then
+a long page names the `offset` to read next; `format: "html"` gives the
+page's tags instead, each text between tags shown as `…`; kept attributes
+such as `alt` still carry words), then
 `click` (`clicks: 2` or `3` for a double or triple click) / `type` / `fill`
 (replace a field's value with real key presses when `type` is ignored) /
 `paste` / `press_key` / `dispatch_key` / `hover` / `drag` / `scroll` /
@@ -31,9 +33,10 @@ field, a button's file picker with `via: chooser`, or a drop zone with
 height, or reset) / `reflex`, and `ask` for a step only the user may do. When no op fits, `js`
 runs JavaScript in your tab, `cdp` sends one DevTools Protocol command to it
 (`iframe_target` finds a cross-site frame for `js`), and `http_get` fetches a
-public URL without the browser's cookies; prefer the ops above. A sub-agent
-run can never use `js`, `cdp`, `http_get` or `upload`, in any mode: do not
-retry one, report the step to whoever started the run. Call `snapshot`
+public URL without the browser's cookies; prefer the ops above. A sub-agent or
+scheduled run has nobody to show a card to: it runs `js`, `cdp`, `http_get` and
+`upload` only while the chat or job behind it is on Trust or YOLO. When one is
+refused, do not retry it, report the step to whoever started the run. Call `snapshot`
 first to get refs before a `click` or `type`. To read a page's content, use
 `read`, not a scroll and a screenshot per screen. An unselected tab or a
 closed section (`details`) is left out, so click the tab or open the section

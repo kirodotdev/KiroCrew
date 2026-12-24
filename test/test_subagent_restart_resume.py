@@ -182,6 +182,26 @@ async def test_a_recorded_run_continues_and_its_parent_agent_is_told(monkeypatch
     assert sent2 == []
 
 
+@pytest.mark.asyncio
+async def test_a_resumed_run_follows_no_chats_mode(monkeypatch):
+    """No record says which turn asked for the cut run, so its chat's Trust or YOLO answers
+    none of its asks: a teammate's or a channel's turn may have started it."""
+    from kiro_crew.dashboard.deny_override import SPAWN_FOLLOWS_CHAT_MODE
+
+    _cut_run("run1")
+    rr.write_record(["run1"], stop=False, build=BUILD)
+    manager, _sent, _continued = _boot(monkeypatch)
+    follows: list[bool] = []
+
+    async def _continue(conversation, _task, **_kw):
+        follows.append(SPAWN_FOLLOWS_CHAT_MODE.get())
+        return SimpleNamespace(id=f"new-{conversation}", done=False, error="")
+
+    monkeypatch.setattr(manager, "continue_conversation_async", _continue)
+    await manager._reconcile_orphans()
+    assert follows == [False]
+
+
 #: Each launch field of a run's record, and how to read it back from the
 #: ``spawn_async`` keywords of the run that resumes it.
 _CARRIED = {
@@ -405,3 +425,13 @@ async def test_the_manager_passes_an_agent_only_notice_to_the_gateway():
     manager._on_orphan_notify = _notify
     assert await manager._try_inject_orphan_notification(PARENT, "x", visible=False)
     assert calls == [(PARENT, "x", False)]
+
+
+@pytest.mark.parametrize("at", ["1" + "0" * 400, "1e999", "-1e999"])
+def test_a_count_stamp_past_float_range_is_dropped_not_raised(at):
+    rr.counts_path().write_text(
+        '{"c": {"count": 2, "at": %s}, "d": {"count": 1, "at": %s}}' % (at, time.time())
+    )
+    assert rr.resumes_so_far("c") == 0
+    assert rr.resumes_so_far("d") == 1
+    assert rr.note_resumes(["c"]) and json.loads(rr.counts_path().read_text())["c"]["count"] == 1

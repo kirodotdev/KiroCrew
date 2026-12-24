@@ -583,6 +583,21 @@ describe('KiroSignInCard', () => {
     await waitFor(() => expect(api.kasApiKeySave).toHaveBeenCalledExactlyOnceWith({ key: 'test-key-value-0001', first: true }))
   })
 
+  it('the key form links to the page where a Kiro API key is made', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false })
+    })
+    fireEvent.click(await screen.findByTestId('kiro-api-key-choice'))
+    const form = await screen.findByTestId('kiro-api-key-form')
+    const link = within(form).getByRole('link', { name: 'Get a Kiro API key' })
+    expect(link).toHaveAttribute('href', 'https://app.kiro.dev/settings/api-keys')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
   it('"Use another way" leaves the form for the sign-in choices', async () => {
     kasLoginStatus.mockResolvedValue(SIGNED_OUT)
     const { queryClient } = renderWithProviders(<KiroSignInCard />)

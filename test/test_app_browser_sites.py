@@ -593,6 +593,8 @@ class _MediaTab:
         self.helpers.append(name)
         if name == "current_tab":
             return {"targetId": "T1", "url": self.url}
+        if name == "landing_url":
+            return [self.url]
         if name == "click":
             self.clicked += 1
             return {}

@@ -374,9 +374,59 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
     if args.get("reason") is not None:
         body["reason"] = args["reason"]
     d = _post("/api/member/self/propose", body, session_key=sk)
+    if d.get("self_applied") is True:
+        # The owner lets this Bot make this change without a card
+        # (``agents.<name>.self_apply``): it is made, with the card's Undo (checked first:
+        # a card that could not be saved carries an ``error`` and the change is still made).
+        return _render(
+            {
+                **_with_warnings(d, warnings),
+                "next": str(d.get("next") or "This change is already made."),
+            }
+        )
+    if name in ("set_goal", "set_key_results") and d.get("transport_error"):
+        # The owner may let this Bot apply it without a card: the gateway can have
+        # made the change before the reply was lost.
+        return (
+            _write_refused(
+                name,
+                d,
+                "",
+                "Read your goals with goal_read and look at this chat before you ask again.",
+            )
+            or "Error: the outcome is unknown."
+        )
+    if d.get("code") == "card_not_returned":
+        # The card was shown; only handing it back to the owner could not be saved.
+        return redact(
+            f"Error: {d.get('error')} Tell your owner in one short line that the card "
+            "in this chat could not be handed back to them, and do not propose it again."
+        )
+    if d.get("id") and d.get("status") in ("failed", "partial"):
+        # The owner pressed Apply while the gateway was applying it for this Bot, and
+        # that Apply failed. The card was shown, so this is no proposal refusal.
+        failure = d.get("error")
+        why = failure.get("message") if isinstance(failure, dict) else failure
+        return _render(
+            {
+                **_with_warnings(d, warnings),
+                "next": "Your owner pressed Apply on this card and it did not go through"
+                + (f": {why}" if isinstance(why, str) and why else "")
+                + ". Say so in one short line, and do not propose it again.",
+            }
+        )
     refused = _error_for(name, d)
     if refused:
         return f"{refused}\nNo card was shown; answer in words."
+    if d.get("status") in ("cancelled", "applied", "undone"):
+        # The owner answered the card while the gateway was applying it for this Bot.
+        return _render(
+            {
+                **_with_warnings(d, warnings),
+                "next": f"Your owner already answered this card: it is {d['status']}. "
+                "Say so in one short line, and do not propose it again.",
+            }
+        )
     if name == "propose_memory_changes":
         return _render(
             {

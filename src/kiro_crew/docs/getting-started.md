@@ -1,8 +1,8 @@
 # Getting Started with Kiro Crew
 
 Kiro Crew is an autonomous AI agent layer that runs on your own machine on top of
-a Kiro agent engine: by default KAS, kiro-cli's v3 engine, reached through
-kiro-cli. It adds persistent memory, scheduled jobs,
+a Kiro agent engine: by default KAS, Kiro Crew's own pinned `@kiro/agent`
+engine. It adds persistent memory, scheduled jobs,
 background subagents, self-learning, and multi-session orchestration, and you
 talk to it from a web dashboard, from the terminal, or from messaging channels
 like Slack, Discord, and Telegram.
@@ -13,7 +13,6 @@ like Slack, Discord, and Telegram.
 |-------------|------------|-------|
 | **Python** + pip | Backend | `>= 3.12` |
 | **Node.js** + npm | Building the dashboard from source | `>= 22.12` (24 LTS recommended) |
-| **`kiro-cli`** | Driving the LLM | On your `PATH`, unless you run Kiro Crew's own engine (`kirocrew kas install`) |
 
 Node is only needed to *build* the dashboard. The prebuilt wheel, the macOS DMG,
 and the Linux AppImage all ship the dashboard already bundled, so if you install
@@ -98,26 +97,27 @@ The dashboard has to be built before the backend install, because the built
 `website/dist` is staged into the package and served by the gateway. `make
 build` does both steps plus a `.venv`.
 
-### Agent backend: `kiro-cli`
+### Agent backend: KAS
 
-The default harness is KAS (`agent.acp_backend: kas`), reached through
-kiro-cli's ACP relay; `kiro` selects kiro-cli's own engine. Install kiro-cli
-per its own docs, make sure the binary resolves on your `PATH`, and log in:
+The default harness is KAS (`agent.acp_backend: kas`), which runs Kiro Crew's
+own bundled engine; a saved `kiro` runs on it too.
+Sign in to Kiro on the dashboard's **Kiro account** page, or run:
 
 ```bash
-kiro-cli login
+kirocrew kas login
 ```
 
-On the first dashboard launch, the Set up Kiro page walks through installing the
-CLI and completing sign-in.
+On the first dashboard launch, the Set up Kiro page walks through the sign-in.
 
-To run without kiro-cli, `kirocrew kas install` downloads Kiro Crew's own
-pinned engine and Node runtime, and `agent.kas_bundle: true` makes the `kas`
-backend use it; `kirocrew kas route` prints which program owns the sign-in.
+The gateway downloads Kiro Crew's pinned engine and its Node runtime in the
+background when it starts, and a chat that finds it still missing installs it;
+`kirocrew kas install` does it by hand, and
+`kirocrew kas route` prints which program owns the sign-in.
 
-**Where to sign in on the Kiro Agent (KAS) harness.** Where kiro-cli cannot run
-(not installed, or not signed in), KAS chats run on Kiro Crew's own engine and use
-Kiro Crew's own Kiro sign-in. Sign in from the dashboard's **Kiro account**
+**Where to sign in on the Kiro Agent (KAS) harness.** KAS chats always run on
+Kiro Crew's own engine and use Kiro Crew's own Kiro sign-in by default (or a
+Kiro API key, below), never kiro-cli's.
+Sign in from the dashboard's **Kiro account**
 settings tab (a chat that needs it
 offers the same sign-in above the message box), or in a terminal on the gateway host with
 `kirocrew kas login`. A chat error saying "Not signed in to Kiro" or "Access
@@ -186,9 +186,7 @@ do before you confirm. What happens next:
   the next account check that sweeps after that cancels the rest. Then nothing
   more runs on the Kiro Agent until you sign in again, except: Kiro Crew's own helper prompts
   (such as chat titles) can still use a helper process from before the sign-out
-  until it is retired; when the Kiro Agent goes through kiro-cli (`kirocrew kas
-  route` now prints `kiro-cli`), new work runs on kiro-cli's own sign-in if it
-  has one; when Kiro Crew runs its own engine with `agent.kas_api_key_sign_in`
+  until it is retired; when Kiro Crew runs its own engine with `agent.kas_api_key_sign_in`
   on and `KIRO_API_KEY` set, new work runs on the key's account; and an agent in
   a container that runs Kiro Crew's own engine and borrows its host's Kiro
   sign-in uses the host's.
@@ -208,7 +206,7 @@ an account check runs in between, so prefer **Switch account** when sub-agents
 are running.
 
 Already a kiro-cli user? [Coming from kiro-cli](coming-from-kiro-cli.md) covers
-what carries over (agents, MCP servers, steering, your login), why a Crew chat
+what carries over (agents, MCP servers, steering), why a Crew chat
 behaves differently from `kiro-cli chat`, and how to get CLI-style behaviour.
 Coming from Claude Code? [Coming from Claude Code](coming-from-claude-code.md)
 says what Kiro Crew adds around it and how to run Claude Code as the harness.
@@ -219,7 +217,7 @@ says what Kiro Crew adds around it and how to run Claude Code as the harness.
 kirocrew setup
 ```
 
-This interactive wizard detects `kiro-cli` on your PATH, saves the project
+This interactive wizard says whether Kiro is signed in, saves the project
 directory so Kiro Crew works from any working directory, installs the agent
 config to `~/.kiro/agents/kirocrew.json`, and walks through the workspace
 directory, timezone, dashboard URL, and the `http://kirocrew.localhost:5476`
@@ -296,8 +294,8 @@ conversation.
 kirocrew doctor
 ```
 
-Reports, among other checks, the resolved platform edition, the `kiro-cli` binary
-and login state, the project directory, the agent config and its MCP entries,
+Reports, among other checks, the resolved platform edition, the KAS engine
+and the Kiro sign-in, the project directory, the agent config and its MCP entries,
 confinement and the sandbox, services, channels and access, workload, Slack
 credentials, gateway status, and the embedding runtime and model. It repairs
 missing MCP entries where it can, and prints a specific fix hint for anything it

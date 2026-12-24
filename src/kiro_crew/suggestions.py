@@ -289,14 +289,16 @@ def _coerce_suggestion(item: object) -> Suggestion | None:
     return {"text": text, "kind": kind if kind in SUGGESTION_KINDS else _DEFAULT_KIND}
 
 
+def _strip_markdown_fence(text: str) -> str:
+    if not text.startswith("```"):
+        return text
+    lines = text.split("\n")
+    return "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:]).strip()
+
+
 def _parse_suggestions(text: str) -> list[Suggestion]:
     """Parse LLM response into a list of {text, kind} suggestions."""
-    text = text.strip()
-    # Strip markdown fences if present
-    if text.startswith("```"):
-        lines = text.split("\n")
-        text = "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:])
-        text = text.strip()
+    text = _strip_markdown_fence(text.strip())
 
     try:
         result = json.loads(text)

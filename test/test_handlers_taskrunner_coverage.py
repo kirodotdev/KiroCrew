@@ -63,6 +63,9 @@ from kiro_crew.hooks import FileTooLargeError
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
 from kiro_crew.testing.wait import await_until
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 # A 40-character AWS-shaped secret value, which the redactor masks.
 _AWS_SECRET = aws_secret(seed=54)
 # A GitHub token with a valid checksum, which the redactor masks.
@@ -925,6 +928,20 @@ class TestPlan:
         assert _EXFIL_URL not in json.dumps(data)
         # The in-flight plan task handle is always cleared in the finally block.
         assert runner._plan_task is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("sent", "kept"),
+        [({}, True), ({"include_memory": None}, True), ({"include_memory": False}, False)],
+    )
+    async def test_only_an_explicit_false_withholds_memory(
+        self, tmp_path: Path, sent: dict, kept: bool
+    ) -> None:
+        runner = _runner(tmp_path)
+        runner.plan = AsyncMock(return_value=_planned_run())
+        runner._group_parallel_tasks = MagicMock(return_value=[])
+        await api_taskrunner_plan(_request(_state(runner), json_body={"input": "x", **sent}))
+        assert runner.plan.await_args.kwargs["include_memory"] is kept
 
     @pytest.mark.asyncio
     async def test_cancelled_plan_is_400(self, tmp_path: Path) -> None:

@@ -56,7 +56,9 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.apps.manager_activation import (  # noqa: F401
+        _STILL_ON,
         _app_activation_denied,
+        _enable_without_grant,
         _owner_enable_unrecorded,
         _session_approval_consent_unrecorded_on_disk,
         disable_app,
@@ -136,6 +138,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _app_registered_agent,
         _declared_agents,
         _owner_json,
+        _record_absent,
         _screened_spec_path,
         app_agent_backend_refusal,
         app_agent_launch_refusal,

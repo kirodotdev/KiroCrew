@@ -74,6 +74,10 @@ STARTED_TTL_SECS = 300
 #: The most chats whose started continue is remembered at once; the oldest goes first.
 STARTED_CAP = 64
 
+#: 3000-12-31T23:59:59Z, the last second ``datetime.fromtimestamp`` renders on every platform
+#: (Windows' ``gmtime`` stops there; Linux and macOS go on to year 9999).
+_LAST_EPOCH = 32535215999
+
 
 @dataclass
 class _Armed:
@@ -120,15 +124,26 @@ _STARTED: dict[str, _Started] = {}
 _FIRING: set[asyncio.Task[None]] = set()
 
 
-def _instant(raw: object) -> float | None:
-    """Epoch seconds of an ISO instant with a zone; ``None`` for anything else."""
+def _parsed_instant(raw: object) -> float | None:
+    """Epoch seconds of an ISO instant with a zone, with no upper bound; else ``None``."""
     if not isinstance(raw, str):
         return None
     try:
         moment = datetime.fromisoformat(raw)
-    except ValueError:
+        return moment.timestamp() if moment.tzinfo is not None else None
+    except (ValueError, OverflowError, OSError):
         return None
-    return moment.timestamp() if moment.tzinfo is not None else None
+
+
+def _instant(raw: object) -> float | None:
+    """Epoch seconds of a reset to schedule; ``None`` for anything else or past year 3000.
+
+    The resume time (reset plus margin) is printed as a UTC date, which stops at year 3000 on Windows.
+    """
+    epoch = _parsed_instant(raw)
+    if epoch is None or epoch > _LAST_EPOCH - RESUME_MARGIN_SECS:
+        return None
+    return epoch
 
 
 #: System notice kinds that follow a person's own change to the chat, so they
@@ -364,7 +379,8 @@ async def _sent_reset_at(request: web.Request) -> tuple[float | None, str]:
     raw = body.get("reset_at")
     if raw is None:
         return None, ""
-    sent = _instant(raw)
+    # Compared as sent: only the stored reset that gets scheduled is bounded.
+    sent = _parsed_instant(raw)
     if sent is None:
         return None, "reset_at is not an ISO instant with a time zone, so it was ignored"
     return sent, ""

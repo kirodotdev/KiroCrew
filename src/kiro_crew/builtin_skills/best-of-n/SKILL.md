@@ -38,14 +38,19 @@ Never start this on your own because a task looks hard.
 ## Step 1: models, count and cost
 
 The person's own list wins. When they name none, list the models the backend
-offers the way the `spawn_run` description says (on the kiro backend,
-`kiro-cli chat --list-models --format json`; another backend accepts only its
-own ids), and propose three spread across different vendors. Say why. Do not
+offers the way the `spawn_run` description says (`kirocrew models --json` lists
+the gateway's default harness; workers on another harness, such as a chat pinned
+to one or a backend override, take ids from that harness's own model picker; if
+the command returns no rows, as it can inside a sandboxed harness, or only `auto`
+or too few vendors to choose three from, as it can before the catalog loads, ask
+the person for the models), and propose three spread across different vendors. Say why. Do not
 reuse a model list from memory or from another skill: it goes stale.
 
 Show the person, before anything runs:
 
-- each model and its `rate_multiplier`;
+- each model and its credit multiplier (`rate_multiplier`), as the dashboard's
+  model picker shows it (`kirocrew models --json` lists names only); say so when
+  you cannot read it;
 - the count, at most four. If they ask for more, say four is the limit;
 - the total as "about N times the cost of one run".
 

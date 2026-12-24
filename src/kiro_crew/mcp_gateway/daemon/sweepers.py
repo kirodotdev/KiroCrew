@@ -44,8 +44,9 @@ async def _idle_sweeper(
 ) -> None:
     """Periodically drop idle backends from ``pool`` until ``stop_event``
     is set. One sweep per ``interval`` seconds; sweeps themselves are
-    non-blocking. Backends of ``keep_alive_servers`` are never dropped for
-    being idle (``mcp_gateway.keep_alive_servers``).
+    non-blocking. For each launch of ``keep_alive_servers``
+    (``PoolKey.without_build``), the build a stub attached to last is never
+    dropped for being idle (``mcp_gateway.keep_alive_servers``).
     """
     try:
         while not stop_event.is_set():
@@ -329,6 +330,9 @@ async def _heartbeat_sweeper(
       the server.
     * ``"idle"`` -- left untouched; the idle sweeper owns eviction.
 
+    Each sweep then names any session claim whose stubs never registered
+    (:func:`identity._warn_unmatched_claims`).
+
     The first sweep fires one full ``interval`` after startup, so short-lived
     runs (tests) never trigger the periodic logic.
     """
@@ -390,6 +394,7 @@ async def _heartbeat_sweeper(
                 # the event loop. Cheap when nothing was observed (the flush is a
                 # no-op unless the in-memory ledger is dirty).
                 await asyncio.to_thread(hazards.flush_sink)
+                facade._warn_unmatched_claims(now)
             except Exception:  # pragma: no cover — defensive
                 logger.exception("heartbeat sweep failed; continuing")
     except asyncio.CancelledError:

@@ -44,6 +44,12 @@ def _forget_stub_agent_bindings():
             module = sys.modules.get(name)
             if module is not None:
                 getattr(module, table).clear()
+        # The claims still waiting on their stubs are keyed by token too. Read with
+        # a default: a tree without the table (a base checkout) has none to clear.
+        identity = sys.modules.get("kiro_crew.mcp_gateway.daemon.identity")
+        if identity is not None:
+            getattr(identity, "_UNMATCHED_CLAIMS", {}).clear()
+            getattr(identity, "_UNMATCHED_CLAIMS_EVICTED", [0])[0] = 0
 
     clear()
     try:

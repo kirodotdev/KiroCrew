@@ -715,9 +715,11 @@ _CODE_READ_ONLY_OPERATIONS: frozenset[str] = frozenset(
 # server's tools whose handler (``mcp_tools/``) reads the user's own Kiro Crew
 # data and calls nothing beyond this gateway: ``memory_recall``
 # (``GET /api/memory/recall``), ``search_chat_history`` / ``get_chat_session``
-# (the transcript store), ``skill_search`` (the installed-skill catalog) and
+# (the transcript store), ``skill_search`` (the installed-skill catalog),
 # ``local_knowledge_search`` (the local knowledge index; its embedder is
-# in-process). "Read-only" here is a claim about the USER'S world, which is
+# in-process) and the desktop agent chat's ``sessions_overview`` / ``sessions_find``
+# (the open sessions, their cached summaries and the transcript search; its
+# ``open_in_app`` moves a window, so it is no read and stays out). "Read-only" here is a claim about the USER'S world, which is
 # what the approval card guards: the only writes on these paths are the
 # gateway's own housekeeping of its derived indexes (a lazy build, a schema
 # migration or a repair of the skill, history, knowledge or notebook index --
@@ -741,6 +743,8 @@ _FIRST_PARTY_READ_ONLY_MCP_TOOLS: frozenset[tuple[str, str]] = frozenset(
         (CORE_MCP_SERVER, "get_chat_session"),
         (CORE_MCP_SERVER, "skill_search"),
         (CORE_MCP_SERVER, "local_knowledge_search"),
+        (CORE_MCP_SERVER, "sessions_overview"),
+        (CORE_MCP_SERVER, "sessions_find"),
     }
 )
 
@@ -1298,6 +1302,11 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # best-effort for the same reason (no bytes returned). The url is never
     # logged, only the hash.
     "mcp_discovery.kas_grant_presence": "<data_home>/kas/mcp-grants/.vault/secrets.enc",
+    # A CONTENT read at the computed names above, which no fixed allowlist path can
+    # name: ``mcp_grant_import`` reads kiro-cli's token and registration pair once per
+    # install that used Kiro CLI, to copy it into the grant vault. Audited per file on
+    # every outcome, fail-closed on success (the file is dropped); logs no value or url.
+    "mcp_grant_import.kiro_cli_sign_in": ".aws/sso/cache/<sha256(mcp_url)>.{token,registration}.json",
 }
 
 

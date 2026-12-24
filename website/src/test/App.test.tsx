@@ -22,7 +22,8 @@ import { FEATURE_REQUEST_PROMPT_FALLBACK } from '../prompts/featureRequest'
 import { consumeChatHandoff } from '../utils/errorReport'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 
-/** Chrome the side tracks never get: the header's own `pl-2 pr-3` (20px) plus the
+/** Chrome the side tracks never get: the header's own `pl-rail-offset-2 pr-rail-offset-3` (20px off
+ *  a side rail) plus the
  *  two 12px track gaps. Subtracted before reasoning about a group's width —
  *  leaving the padding out is what first put the width factor 2vw too high. */
 const TOPBAR_GAPS = 44
@@ -333,7 +334,9 @@ describe('App routing', () => {
 
       await waitFor(() =>
         expect(api.updateThemeConfig).toHaveBeenCalledWith({ onboarded: true }))
-      expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
+      // The write goes out before React commits the chapter's close, so the
+      // removal is waited for on its own; one read here can see the old DOM.
+      await waitFor(() => expect(screen.queryByText('Pick your look')).not.toBeInTheDocument())
     })
 
     it('"Skip all" in Import setup ends first run there', async () => {
@@ -348,6 +351,10 @@ describe('App routing', () => {
 
       await waitFor(() =>
         expect(api.updateThemeConfig).toHaveBeenCalledWith({ onboarded: true }))
+      // Same race as the Customize "Skip all": the chapter closes after the
+      // write, so the checks below read the DOM only once it has.
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Import agent setup' })).not.toBeInTheDocument())
       expect(screen.queryByRole('dialog', { name: 'Privacy' })).not.toBeInTheDocument()
       expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
     })
@@ -364,6 +371,8 @@ describe('App routing', () => {
 
       await waitFor(() =>
         expect(api.updateThemeConfig).toHaveBeenCalledWith({ onboarded: true }))
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Import agent setup' })).not.toBeInTheDocument())
       expect(screen.queryByRole('dialog', { name: 'Privacy' })).not.toBeInTheDocument()
       expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
     })
@@ -1117,9 +1126,9 @@ describe('App routing', () => {
     renderWithProviders(<App />, { route: '/chat' })
     const toggle = await screen.findByTitle(/more app/i)
     // Hover -> the portaled label mounts (collapsed rows carry no inline text).
-    // Ten apps plus Task Runner's row, which the Apps group lists with them.
+    // Ten apps; Task Runner's row is off on a new install, so it is not among them.
     fireEvent.mouseEnter(toggle)
-    expect(await screen.findByText('5 more')).toBeInTheDocument()
+    expect(await screen.findByText('4 more')).toBeInTheDocument()
     // Press it the way a mouse does: pointerdown -> focus -> click. Neither the
     // focus the press produces nor the surviving hover state may leave a label
     // on screen — and the dismissal must be immediate, with no fade-out: the
@@ -1128,7 +1137,7 @@ describe('App routing', () => {
     fireEvent.pointerDown(toggle)
     fireEvent.focus(toggle)
     act(() => { toggle.click() })
-    expect(screen.queryByText('5 more')).toBeNull()
+    expect(screen.queryByText('4 more')).toBeNull()
     expect(screen.queryByText('Show less')).toBeNull()
     // ...and the press still did its job: dismissing the label must not swallow
     // the toggle's own activation (the title flips once the list is expanded).

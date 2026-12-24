@@ -1079,7 +1079,12 @@ def test_spawn_feature_gateway_keeps_the_home_when_the_gateway_will_not_die() ->
     finally:
         import shutil
 
+        from kiro_crew.testing.harness import harness_fake_kas_engine_dir, harness_workspace_root
+
+        # The kept HOME's siblings are kept with it; this test removes all three.
         shutil.rmtree(captured_home, ignore_errors=True)
+        shutil.rmtree(harness_workspace_root(captured_home), ignore_errors=True)
+        shutil.rmtree(harness_fake_kas_engine_dir(captured_home), ignore_errors=True)
 
 
 def test_spawn_feature_gateway_isolates_the_agent_spec_home() -> None:

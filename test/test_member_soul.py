@@ -258,6 +258,22 @@ class TestReplyStyleOnBotTurns:
         assert "Project Soul: write with empathy." in message
         assert "[YOUR FOCUS —" not in message
 
+    @pytest.mark.parametrize("voice", [True, False])
+    def test_a_follow_up_turn_follows_the_soul_voice_rule(self, env, voice):  # noqa: F811
+        """A later turn's short style reminder obeys the same Soul rule as the frame."""
+        _set_dashboard(verbosity="answer_only", preferred_language="zh-CN")
+        write_member_soul(env.member, member="writer", text="WRITER_SOUL", voice=voice)
+        message, _ = env.builder.build_message(
+            "next",
+            False,
+            memory_store=env.store,
+            member=env.member,
+            project=str(env.project),
+            session_key="dashboard:member-writer",
+        )
+        assert ("## Reply style: Answer Only (still on)" in message) is not voice
+        assert LANGUAGE in message
+
     def test_ordinary_chat_and_conductor_frames_are_byte_identical(self, env):  # noqa: F811
         _set_dashboard(verbosity="answer_only", preferred_language="zh-CN")
         write_member_soul(env.member, member="writer", text="WRITER_SOUL", voice=True)

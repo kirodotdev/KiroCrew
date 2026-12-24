@@ -192,9 +192,13 @@ def try_embed(
                 logger.debug("Discarding an embedding produced across a space change")
                 return None
             # Log only the size of the text: memory content is user data and
-            # must not reach the log, even truncated.
+            # must not reach the log, even truncated. Every store embed that
+            # returns a vector logs here, a cache hit and a backend that logs
+            # no timing line included.
             if result:
-                logger.debug("Embedded for migration: dim=%d text_len=%d", len(result), len(text))
+                logger.debug(
+                    "Store embed: dim=%d text_len=%d query=%s", len(result), len(text), query
+                )
             else:
                 logger.debug("Embed returned None for text_len=%d", len(text))
             return (

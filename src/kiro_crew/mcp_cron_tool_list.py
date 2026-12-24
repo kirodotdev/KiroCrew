@@ -62,6 +62,8 @@ def _list_tool_names() -> list[str]:
 
 def _tool_catalog() -> list[dict[str, Any]]:
     """The tool definitions before the host sign-in property and titles are added."""
+    from kiro_crew.cron_service.approval_modes import SCHEMA_VALUES as _APPROVAL_MODE_VALUES
+
     tools: list[dict[str, Any]] = [
         {
             "name": "cron_list",
@@ -191,7 +193,13 @@ def _tool_catalog() -> list[dict[str, Any]]:
                     "channel": {
                         "type": "string",
                         "description": "Slack channel ID to post results to (e.g. 'C0AP3QR7Z4M'). "
-                        "If omitted, posts in the originating thread/DM.",
+                        "If omitted, a job scheduled from Slack posts in the originating "
+                        "thread/DM, and an agent job scheduled from another chat channel "
+                        "posts in that conversation. A job scheduled from a dashboard chat "
+                        "(not a Bot's) posts nothing in that chat but a script's Done/Report "
+                        "message: an agent job's results go to the dashboard bell and, by "
+                        "default, its own chat tab, a command's output to the bell. An agent "
+                        "run can still write in that chat with send_message(session='origin').",
                     },
                     "thread_ts": {
                         "type": "string",
@@ -221,11 +229,11 @@ def _tool_catalog() -> list[dict[str, Any]]:
                     },
                     "approval_mode": {
                         "type": "string",
-                        "enum": ["", "auto"],
-                        "description": "Tool approval mode for this job. "
-                        "Empty or omitted uses default hook-based approval. "
-                        "'auto' (auto-approve all tools) is refused here: only the "
-                        "owner can turn it on, on the Schedule page.",
+                        "enum": list(_APPROVAL_MODE_VALUES),
+                        "description": "Tool approval mode. 'normal' (or empty): "
+                        "default approval. 'trust_reads' and 'trust' ('auto') are "
+                        "refused here (owner-only, Schedule page); "
+                        "'approve_for_me' is never for a job.",
                     },
                     "model": {
                         "type": "string",
@@ -264,9 +272,11 @@ def _tool_catalog() -> list[dict[str, Any]]:
                         "type": "boolean",
                         "description": "Whether this cron reuses one agent session across "
                         "runs (True, default) or opens a fresh session per run (False). "
+                        "Either way the session is the job's own, not the chat that "
+                        "scheduled it. "
                         "Set False for polling/scanner jobs with no conversational state — "
                         "avoids unbounded context growth. Set True (or omit) for "
-                        "conversational reminders that should remember prior runs.",
+                        "jobs that should remember their own prior runs.",
                     },
                     "new_chat_per_run": {
                         "type": "boolean",
@@ -424,9 +434,9 @@ def _tool_catalog() -> list[dict[str, Any]]:
                     },
                     "approval_mode": {
                         "type": "string",
-                        "enum": ["", "auto"],
-                        "description": "New tool approval mode. '' turns auto-approve "
-                        "off; 'auto' is refused here (owner-only, Schedule page).",
+                        "enum": list(_APPROVAL_MODE_VALUES),
+                        "description": "New tool approval mode. 'normal' (or '') turns "
+                        "a grant off; grants are owner-only (Schedule page).",
                     },
                     "silent": {"type": "boolean", "description": "Whether the job runs silently"},
                     "skip_dates": {

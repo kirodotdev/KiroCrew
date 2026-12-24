@@ -43,7 +43,12 @@ from test_spawn_backend_guards import (  # noqa: F401 - fixtures are found by na
 
 from kiro_crew import mate_held_rules
 from kiro_crew import subagent_backend_guards as guards
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO, ACP_BACKENDS_KNOWN
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_KAS,
+    ACP_BACKEND_KIRO,
+    ACP_BACKENDS_KNOWN,
+    resolve_selected_backend,
+)
 from kiro_crew.subagent_backend_guards import GUARD_HOOK, REFUSED_REASON, BackendGuardHold
 from kiro_crew.testing.wait import default_timeout
 
@@ -856,7 +861,13 @@ def test_the_named_harness_runs_what_is_lost_and_is_never_the_one_that_loses_it(
 ):
     _installed(monkeypatch, sorted(ACP_BACKENDS_KNOWN))
     cfg = SimpleNamespace(agent=SimpleNamespace(acp_backend=backend))
-    qualifying = {guards._label(b) for b in ACP_BACKENDS_KNOWN if b != backend and _runs(lost, b)}
+    # ``""`` runs KAS, so the two are one harness and neither is the other's way out.
+    same = resolve_selected_backend(backend)
+    qualifying = {
+        guards._label(b)
+        for b in ACP_BACKENDS_KNOWN
+        if resolve_selected_backend(b) != same and _runs(lost, b)
+    }
 
     other = guards.harness_that_runs(lost, backend, cfg)
 

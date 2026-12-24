@@ -1,5 +1,6 @@
 import type { NavigateFunction, NavigationType, Location } from 'react-router-dom'
 import { openingHidesSessionList } from '../../../lib/crewMode'
+import { safeAreaSideX } from '../../../lib/safeAreaSideX'
 import { useState, useRef, useCallback, useEffect, useMemo, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import { useMotionValue, useTransform } from 'framer-motion'
 import { useStore } from 'react-redux'
@@ -10,8 +11,7 @@ import { useShellSlot } from '../../../hooks/useShellSlot'
 import { isTouchDevice } from '../../../utils/isTouchDevice'
 import { safeAreaLeft, registerDrawerTargets, animateDrawer, takeOverDrawer, useDrawerSwipe } from '../../../hooks/useDrawerSwipe'
 import { requestFolderReveal, openActivityPanel, openActivityToTab } from '../../../store/chatSlice'
-import { openClosedSession, noLaterPick } from '../../../lib/openClosedSession'
-import { api } from '../../../api/client'
+import { openClosedSession, noLaterPick, lookupClosedSession } from '../../../lib/openClosedSession'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import { openPanelView } from '../../../hooks/usePanelTabs'
 import type { ClosedSessionActions, SidebarFolderActions } from '../../../components/markdown/contexts'
@@ -79,7 +79,7 @@ interface SessionsDrawerOptions {
  *
  * Called from ChatPage at the position its statements held, so React registers its effects in the same order.
  */
-/** The window width from which a worker view keeps the sessions list open: the
+/** The shell row width from which a worker view keeps the sessions list open: the
  *  left nav, the list, a 560px chat and the side panel all fit. */
 export const CREW_WORKER_ROOMY_PX = 1600
 
@@ -266,14 +266,7 @@ export function useSessionsDrawer({
   const pickStore = useStore<RootState>()
   const chipClickRef = useRef(0)
   const closedSessionActions = useMemo<ClosedSessionActions>(() => ({
-    // Background: a failure leaves the text plain and says nothing, since the
-    // reader did not ask for anything yet.
-    lookup: async (key: string) => {
-      const row = await api.sessionMeta(key)
-      // The raw title ('' when untitled): the chip caches this row for the
-      // page's life, so it localizes the label at render, never here.
-      return row ? { key: row.key, title: row.title || '' } : null
-    },
+    lookup: lookupClosedSession,
     // The click: ask again, because the session may have been deleted since
     // the chip appeared. A failed check is said by the chip itself, inline at
     // the spot clicked, with a retry (`ClosedSessionNotice`). A create, fork,
@@ -678,7 +671,7 @@ export function useSessionsDrawer({
       // Entering a worker hides the list only on a desktop page with the preview
       // down; with the preview expanded the list is already its hide to restore.
       if (isMobile || embedded || previewExpanded) return
-      if ((window.innerWidth || 0) >= CREW_WORKER_ROOMY_PX) return
+      if (window.innerWidth - safeAreaSideX() >= CREW_WORKER_ROOMY_PX) return
       if (workerAutoHidden.current === null) workerAutoHidden.current = sidebarPinnedRef.current
       setSidebarPinned(false)
       return

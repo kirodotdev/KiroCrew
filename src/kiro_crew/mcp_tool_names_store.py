@@ -81,7 +81,7 @@ def _load(path: Path | None = None, *, strict: bool = False) -> dict[str, list[s
 
 def remembered_tool_names(server: str) -> list[str]:
     """The tool names *server*'s last successful probe listed, or ``[]``."""
-    return list(_load().get(server, ()))
+    return list(_load().get(server[:_NAME_MAX_CHARS], ()))
 
 
 def _log_failure(fut: asyncio.Future[None]) -> None:
@@ -116,6 +116,7 @@ def record_tool_names(server: str, tools: list[str], path: Path | None = None) -
     names = [t for t in list(tools) if isinstance(t, str) and 0 < len(t) <= _NAME_MAX_CHARS]
     if not isinstance(server, str) or not server or not names:
         return
+    server = server[:_NAME_MAX_CHARS]
     names = names[:_MAX_TOOLS]
     target = path if path is not None else store_path()
     with _LOCK:
@@ -127,7 +128,7 @@ def record_tool_names(server: str, tools: list[str], path: Path | None = None) -
         if servers.get(server) == names:
             return
         servers.pop(server, None)
-        servers[server[:_NAME_MAX_CHARS]] = names
+        servers[server] = names
         kept = list(servers.items())[-_MAX_SERVERS:]
         text = ""
         while kept:

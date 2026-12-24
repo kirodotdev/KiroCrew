@@ -3,7 +3,8 @@ answers a local slash command before a session is claimed): /workflow, /agent an
 backend a slash command would run on, the refusal of a slash command the dashboard does not
 offer, the answer to a slash command no channel can take, and the answer to a /compact the
 session did not compact for (``_turn_compact_command``), with the mark a /compact carries while
-it runs (``_begin_compact_command``)."""
+it runs (``_begin_compact_command``) and the wait a Stop press gives it
+(``compact_command_stop_wait``)."""
 
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ from kiro_crew.autonudge import FINISHED_LOOP_REASONS, reason_in
 from kiro_crew.autonudge_authz import normalize_banner
 from kiro_crew.dashboard.chat_utils import (
     _KIRO_ONLY_BLOCKED_SLASH_COMMANDS,
+    _SYNTHETIC_RECOVERY_MSGS,
     _append_compaction_notice,
     is_harness_slash_command,
     parse_workflow_command,
@@ -607,9 +609,13 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # continuation carries _synthetic_payload, but a user who types the marker
     # verbatim is ordinary speech and must not inflate the depth a gate hook
     # sees (would let a spoofed message drive the hook's self-limit).
+    # The runner's own continuation (no reply, a compaction, a leaked budget line)
+    # is the rest of the turn it continues, not a turn between two others: resetting
+    # either count below, it would let a hook or a refusing handle run past its cap.
+    _continues_a_turn = _synthetic_payload and message in _SYNTHETIC_RECOVERY_MSGS
     if _synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX):
         slot._hook_continuation_depth += 1
-    else:
+    elif not _continues_a_turn:
         slot._hook_continuation_depth = 0
     # The same run count for refusal recoveries, on the same provenance gate: it
     # bounds the recoveries owed for the transport's own refusals
@@ -622,7 +628,9 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # over the slot's whole life.
     if _synthetic_payload and message.startswith(REFUSAL_RECOVERY_PREFIX):
         slot._refusal_recovery_depth += 1
-    elif not (_synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)):
+    elif not _continues_a_turn and not (
+        _synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)
+    ):
         slot._refusal_recovery_depth = 0
     # Runner-authored continuations are orchestration, not user input, and the
     # post-fan-out synthesis prompt is one too: never mirror either to linked
@@ -1143,6 +1151,20 @@ def _begin_compact_command(turn: _ChatTurn) -> None:
         turn.state.broadcast_ws(
             "chat_message", {"slot": turn.slot.key, "role": "compacting", "content": ""}
         )
+
+
+def compact_command_stop_wait(state: Any, slot: Any, *, pressed: bool) -> dict[str, Any]:
+    """The ``stop_turn`` keywords for a Stop on *slot*'s turn (soft-stop.md, "The budget").
+
+    On KAS, a typed /compact acknowledges a cancel only when its summary call
+    returns, which can outlast the soft-stop budget, and the hard reset at the end
+    of that budget restarts the session. The Stop button's press (*pressed*) waits
+    for the ack up to the session's compaction wait budget instead; its second
+    press still kills. Any other turn or caller keeps the soft-stop budget.
+    """
+    if pressed and getattr(slot, "_compact_command_turn", False) is True:
+        return {"ack_budget": state.sessions.compact_wait_budget_secs()}
+    return {}
 
 
 async def _turn_compact_command(turn: _ChatTurn) -> None:

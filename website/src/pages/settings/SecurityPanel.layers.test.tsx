@@ -36,6 +36,13 @@ describe('SecurityPanel defense-in-depth layers', () => {
     expect(description).not.toMatch(/single[- ]use|one[- ]time/i)
   })
 
+  it('links the denied-commands row to its section instead of pointing below', async () => {
+    renderWithProviders(<LayersSection />)
+    await screen.findByText(HEADING())
+    expect(screen.getByRole('link', { name: 'Open Denied Commands' })).toHaveAttribute('href', '/settings/security/rules?highlight=security.denied-commands')
+    for (const f of FEATURES) expect(i18nT(FEATURE_DESCRIPTION_KEY[f.key])).not.toMatch(/\bbelow\b/)
+  })
+
   it('badges each row with the layer its feature belongs to', async () => {
     renderWithProviders(<LayersSection />)
     await screen.findByText(HEADING())

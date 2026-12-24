@@ -262,6 +262,7 @@ def _install_dashboard_middlewares(
         card_turn_arrival_middleware,
         card_turn_delegation_middleware,
     )
+    from kiro_crew.dashboard.crew_api_contract_refusals import contract_refusals_middleware
     from kiro_crew.dashboard.entry_gate import entry_gate_middleware
     from kiro_crew.dashboard.headless import HEADLESS_KEY, api_only_middleware
     from kiro_crew.dashboard.redaction_audience import redaction_audience_middleware
@@ -276,8 +277,9 @@ def _install_dashboard_middlewares(
     app.middlewares[:] = [
         # Outermost: privacy-safe per-route latency. Times the FULL
         # in-gateway handling (all middleware + handler). Labels are limited to
-        # method / bounded route_template / status_class — never a real path,
-        # query, id, or body — so it cannot leak content or explode cardinality.
+        # method / bounded route_template / status_class, plus the constant
+        # ``path`` a session-control route marks — never a real path, query, id,
+        # or body — so it cannot leak content or explode cardinality.
         make_route_latency_middleware(),
         # Next, before any layer that awaits: whether the caller's session runs a
         # Dashboard card turn as the request arrives, so stopping that turn while the
@@ -287,6 +289,11 @@ def _install_dashboard_middlewares(
         # Beside it, for the same reason: which sessions a Slack shared user drives
         # as the request arrives (dashboard/shared_turn.py).
         shared_turn_arrival_middleware,
+        # Outer to every layer that can refuse, the deny-audit boundary included: on
+        # ``POST /v1/crew/chats`` and ``POST /v1/crew/chats/{chat_id}/messages`` alone, a
+        # refusal of any of them goes out in the Crew API's error shape
+        # (dashboard/crew_api_contract_refusals.py). Every other request passes untouched.
+        contract_refusals_middleware,
         # The relay-path header rule (dashboard/kiro_relay): a request the in-process
         # relay client handed over is verified and served with every x-kiro-relay-*
         # header removed, before any barrier or auth layer reads a header; every
@@ -301,8 +308,9 @@ def _install_dashboard_middlewares(
         # so on a request the rule admitted this layer has nothing to drop.
         relay_header_strip_middleware,
         # The entry port (dashboard/entry_gate.py): a request that arrived on it is
-        # marked and held to the Crew API. Only the five layers above run first: route
-        # latency, the card turn mark, the shared-user arrival record, the relay-path
+        # marked and held to the Crew API. Only the six layers above run first: route
+        # latency, the card turn mark, the shared-user arrival record, the error shape of
+        # the two chat POSTs, the relay-path
         # rule (which reads headers and can refuse) and the relay-header strip. Outer
         # to the deny-audit boundary, the web
         # origin routers and every barrier inside them, so each sees the request as
@@ -310,8 +318,9 @@ def _install_dashboard_middlewares(
         entry_gate_middleware,
         # Outer to every barrier that can refuse, so a pre-audit 403 is recorded
         # by POSITION rather than by each deny site remembering to. Inner to the
-        # latency middleware, the card turn mark, the shared-user arrival record,
-        # the two relay-header layers and the entry gate only, which keeps the
+        # latency middleware, the card turn mark, the shared-user arrival record, the
+        # error shape of the two chat POSTs, the two relay-header layers and the entry
+        # gate only, which keeps the
         # latency layer's "times the FULL in-gateway handling" contract intact.
         deny_audit_middleware,
         # Inner to the deny-audit boundary and outer to the host canonicalization

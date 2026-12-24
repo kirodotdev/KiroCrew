@@ -14,20 +14,22 @@ import contextlib
 import io
 import json
 import os
-import random
 import sqlite3
+import subprocess
+import sys
 import tempfile
-import tracemalloc
 import warnings
 import zipfile
 from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 
 import portability_helpers
+import portability_stream_peak
 import pytest
 
-from kiro_crew import platform_compat, portability, portability_export, snapshot
+from kiro_crew import platform_compat, portability, snapshot
 from kiro_crew.portability import apply_import_zip, create_export_zip, validate_import_zip
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # Fixtures shared with the sibling modules, bound by assignment so pytest registers
 # them for the tests in this module.
@@ -212,66 +214,37 @@ def test_database_export_opens_read_only(tmp_path, exists, filename):
 
 # ── Database members stream ──
 
-#: Big enough that one whole-database buffer dwarfs the copy buffer, small enough
-#: to build in well under a second. Random blobs, so deflate cannot shrink the
-#: member and hide a whole-member write behind compression.
-_BIG_DB_BYTES = 6 * 1024 * 1024
-
-
-def _grow_memory_db(mc: Path) -> int:
-    rng = random.Random(23234)
-    with contextlib.closing(sqlite3.connect(str(mc / "memory.db"))) as db:
-        db.execute("CREATE TABLE bulk (payload BLOB)")
-        db.executemany(
-            "INSERT INTO bulk VALUES (?)",
-            ((rng.randbytes(4096),) for _ in range(_BIG_DB_BYTES // 4096)),
-        )
-        db.commit()
-    return (mc / "memory.db").stat().st_size
+_BIG_DB_BYTES = portability_stream_peak.BIG_DB_BYTES
+_grow_memory_db = portability_stream_peak.grow_memory_db
 
 
 class TestDatabaseMembersStream:
     """A SQLite member is backed up to a temp file and streamed into the archive,
     so neither the archive nor the database is ever held whole in memory."""
 
-    def test_a_large_database_streams_in_bounded_memory(
-        self, patched_config_dir, tmp_path, monkeypatch
-    ):
-        # A small copy chunk, so the sink-write bound below is about the chunk and
-        # not the database.
-        monkeypatch.setattr(portability_export, "_SQLITE_COPY_CHUNK_BYTES", 64 * 1024)
+    def test_a_large_database_streams_in_bounded_memory(self, patched_config_dir, tmp_path):
         write_bound = 1024 * 1024
         spool = tmp_path / "spool"
         spool.mkdir()
-        monkeypatch.setattr(tempfile, "tempdir", str(spool))
         out_path = tmp_path / "export.zip"
-        writes: list[int] = []
 
-        with open(out_path, "wb") as out:
-
-            def sink(chunk: bytes) -> None:
-                writes.append(len(chunk))
-                out.write(chunk)
-
-            # The same export once, untraced, while the database is still small: the
-            # first run of any code can grow memory the whole process keeps (a lazy
-            # import, or under coverage its table of code objects, whose growth step
-            # can hand tracemalloc a new 5 MiB block), and that memory is not the
-            # stream's. Run on the small database, nothing it keeps can stand in for
-            # the large one.
-            portability.stream_export_zip(sink, portability.plan_export())
-            out.seek(0)
-            out.truncate()
-            writes.clear()
-            db_size = _grow_memory_db(patched_config_dir)
-            plan = portability.plan_export()
-
-            tracemalloc.start()
-            try:
-                manifest = portability.stream_export_zip(sink, plan)
-                _, peak = tracemalloc.get_traced_memory()
-            finally:
-                tracemalloc.stop()
+        # Measured in a fresh interpreter (portability_stream_peak.py says why):
+        # in this worker, tracemalloc would also count the worker's own growth,
+        # such as CPython's table of interned strings regrowing by 30,758,256
+        # bytes when the export's few dozen inserts find it full.
+        child = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("portability_stream_peak.py"))]
+            + [str(spool), str(out_path)],
+            cwd=str(tmp_path),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+            check=False,
+        )
+        assert child.returncode == 0, child.stderr
+        result = json.loads(child.stdout.strip().splitlines()[-1])
+        peak, db_size, writes = result["peak"], result["db_size"], result["writes"]
 
         # A database read whole and written in one piece peaks at several times
         # its size and hands the sink one write about as large as itself. The
@@ -291,7 +264,7 @@ class TestDatabaseMembersStream:
         assert ok, error
         with zipfile.ZipFile(out_path) as zf:
             (name,) = [n for n in zf.namelist() if n.endswith("/memory.db")]
-            assert zf.getinfo(name).file_size == manifest["contents"]["memory.db"]
+            assert zf.getinfo(name).file_size == result["member_size"]
             restored = tmp_path / "restored.db"
             restored.write_bytes(zf.read(name))
         with contextlib.closing(sqlite3.connect(str(restored))) as db:

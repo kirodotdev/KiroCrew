@@ -231,6 +231,23 @@ def test_crew_fired_hooks_read_the_worker_sessions_merged_spec(monkeypatch):
     assert origin == "project"
 
 
+def test_a_hook_name_a_spec_holds_names_nothing_outside_a_workers_ledger_rows(home):
+    """``_crewHookName`` is honoured only from the Bot-move ledger's rows for a Bot's
+    worker (``mate_restriction_carry.session_hook_names``): a user-level agent's turn
+    reads the hook by its own number, and a template's entry is copied as written."""
+    from kiro_crew.agent_sdk import spec_hooks
+    from kiro_crew.hook_event_governance import hook_stable_name
+
+    user, mates = home
+    marked = {**HOOK, "_crewHookName": "release-bot/PreToolUse/guard"}
+    _use(user, {**TEMPLATE, "hooks": {"preToolUse": [marked]}})
+    (hook,), _lost, _skipped = spec_hooks.crew_fired_spec_hooks("release-bot")
+    assert hook_stable_name(hook) == ""
+    preview = mate_worker_kit.preview("pixel", {"template": "release-bot"})
+    mate_worker_kit.apply("pixel", {"template": "release-bot", "revision": preview["revision"]})
+    assert _file(mates)["hooks"] == {"preToolUse": [marked]}
+
+
 # --- the crewmate's chat runs the stock conductor --------------------------------
 
 
@@ -694,6 +711,46 @@ def test_an_array_form_hook_no_object_form_entry_fires_alike_is_refused(entry, f
     with pytest.raises(SpecPolicyUncarried) as caught:
         mate_spec_policy.layer_policy(spec, {"hooks": [entry]})
     assert caught.value.fields == ["hooks"]
+
+
+def test_a_named_array_form_hook_is_carried_with_the_name_its_agent_knew_it_by():
+    """A document with a name of its own keeps ``<agent>/<Event>/<name>`` in its entry,
+    a name only the move gives; a name two documents share is no such name, so both
+    stay held, even beside a carried twin."""
+    from kiro_crew.mate_config_migration import dropped_restrictions
+    from kiro_crew.mate_held_rules import split_policy
+
+    named = {**ARRAY_HOOK, "name": "guard"}
+    target: dict = {}
+    names = mate_spec_policy.hook_names("old", [named])
+    mate_spec_policy.layer_policy(target, {"hooks": [named]}, hook_names=names)
+    carried = {**CARRIED_HOOK, "_crewHookName": "old/PreToolUse/guard"}
+    assert target["hooks"] == {"preToolUse": [carried]}
+    assert dropped_restrictions({}, {"hooks": [named]}, target) == []
+    with pytest.raises(SpecPolicyUncarried):
+        mate_spec_policy.layer_policy({}, {"hooks": [{**named, "_crewHookName": "x/PreToolUse/y"}]})
+    hooks = [ARRAY_HOOK, named, {**named, "name": "GUARD"}]
+    out, held = split_policy(
+        True, WORKER_BASE, {"hooks": hooks}, {}, hook_names=mate_spec_policy.hook_names("o", hooks)
+    )
+    assert out["hooks"]["preToolUse"] == [CARRIED_HOOK] and len(held) == 2
+    # A name that reads as a number or a glob is no name either.
+    for odd in ("PreToolUse-1", "7", "g*"):
+        assert mate_spec_policy.hook_names("old", [{**ARRAY_HOOK, "name": odd}]) == {}, odd
+
+
+def test_a_named_hook_past_its_agents_document_cap_is_held_not_carried_by_name():
+    """The old agent's reader reads only its first ``_MAX_SPEC_HOOK_DOCUMENTS``
+    documents, so a named one past them was never loaded and has no name to keep."""
+    from kiro_crew.agent import _MAX_SPEC_HOOK_DOCUMENTS
+    from kiro_crew.mate_held_rules import split_policy
+
+    off = [{**ARRAY_HOOK, "enabled": False}] * _MAX_SPEC_HOOK_DOCUMENTS
+    hooks = [*off, {**ARRAY_HOOK, "name": "guard"}]
+    names = mate_spec_policy.hook_names("old", hooks)
+    assert names == {}
+    out, held = split_policy(True, WORKER_BASE, {"hooks": hooks}, {}, hook_names=names)
+    assert "hooks" not in out and len(held) == 1
 
 
 def test_an_array_form_hook_the_shared_reason_leaves_out_is_refused(monkeypatch):

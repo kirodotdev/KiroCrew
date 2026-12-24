@@ -54,6 +54,7 @@ def _abandoned_marker(
     run: str | None = None,
     phase: str | None = None,
     domain: str | None = None,
+    trigger: str | None = None,
 ) -> None:
     d = cron_inflight.running_dir(base)
     d.mkdir(parents=True, exist_ok=True)
@@ -66,6 +67,8 @@ def _abandoned_marker(
     }
     if phase is not None:
         payload["phase"] = phase
+    if trigger is not None:
+        payload["trigger"] = trigger
     (d / (f"{job_id}.json" if run is None else f"{job_id}.{run}.json")).write_text(
         json.dumps(payload), encoding="utf-8"
     )
@@ -446,6 +449,34 @@ class TestBreaker:
         finally:
             await svc.stop()
         assert notices == [(job.id, note)]
+
+    async def test_a_cut_run_is_filed_under_the_trigger_its_marker_names(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        """The row filed for a cut run says how the run was started: a cut
+        manual run must not read as a timer run. A marker an older
+        build wrote, with no trigger, still files as ``scheduled``."""
+        seed = CronService(base_dir=tmp_path)
+        manual = seed.add_job(name="manual-cut", message="m", every_secs=3600)
+        legacy = seed.add_job(name="legacy-cut", message="m", every_secs=3600)
+        seed._save()
+        started_at = time.time() - 600
+        _abandoned_marker(
+            tmp_path, manual.id, manual.name, 4_100_021, started_at, run="manrun", trigger="manual"
+        )
+        _abandoned_marker(tmp_path, legacy.id, legacy.name, 4_100_022, started_at, run="oldrun")
+        svc = await CronService.create(base_dir=tmp_path)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        await svc.start()
+        try:
+            rows, _ = await svc._history.get_job_history(manual.id)
+            assert [(r["run_id"], r["status"], r["trigger"]) for r in rows] == [
+                ("manrun", "cancelled", "manual")
+            ]
+            rows, _ = await svc._history.get_job_history(legacy.id)
+            assert [(r["run_id"], r["trigger"]) for r in rows] == [("oldrun", "scheduled")]
+        finally:
+            await svc.stop()
 
     async def test_a_run_cut_in_its_jitter_wait_is_filed_as_never_started(
         self, tmp_path: Path, dead_pids: set[int]
@@ -1475,6 +1506,25 @@ class TestRunMarker:
         (marker,) = seen[0]
         assert marker.job_id == job.id and marker.name == "probe" and marker.pid == os.getpid()
         assert cron_inflight.read_markers(tmp_path) == []
+
+    async def test_a_manual_run_writes_its_trigger_on_its_marker(self, tmp_path: Path) -> None:
+        seen: list[list[cron_inflight.RunningMarker]] = []
+
+        async def on_job(job: CronJob) -> str | None:
+            seen.append(cron_inflight.read_markers(tmp_path))
+            return None
+
+        svc = await CronService.create(base_dir=tmp_path, on_job=on_job)
+        job = svc.add_job(name="probe", message="m", every_secs=3600, strict_schedule=True)
+        svc._running = True
+        await svc._run_job_isolated(job, svc._claim_run(job.id, "manual"))
+        assert [[m.trigger for m in markers] for markers in seen] == [["manual"]]
+
+    async def test_a_malformed_trigger_reads_as_scheduled(self, tmp_path: Path) -> None:
+        for bad in (7, "", "Manual", "x" * 33, "a b", "\u00e9"):
+            _abandoned_marker(tmp_path, "j1", "n", 4_100_023, 1.0, run="r1", trigger=bad)  # type: ignore[arg-type]
+            (marker,) = cron_inflight.read_markers(tmp_path)
+            assert marker.trigger == "scheduled", bad
 
     async def test_a_run_in_its_jitter_wait_is_on_disk_before_the_wait(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

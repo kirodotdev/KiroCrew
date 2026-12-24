@@ -6,14 +6,12 @@ const defaultPath = require("path");
 const defaultHttp = require("http");
 const {
   spawn: defaultSpawn,
-  spawnSync: defaultSpawnSync,
   execFile: defaultExecFile,
   execFileSync: defaultExecFileSync,
 } = require("child_process");
 
 const {
   buildGatewayEnvironment,
-  bundledKiroCliEnvironment,
   bundledKasEnvironment,
   gatewayBytecodeEnvironment,
 } = require("./gateway-env");
@@ -41,6 +39,7 @@ const {
   postShutdown,
   probePortBinding,
 } = require("./gateway-stop");
+const { gatewayFetch } = require("./gateway-socket");
 const {
   windowsGatewayExecutablePaths,
   windowsProcessCommand,
@@ -60,6 +59,7 @@ const { readBakedEdition } = require("./edition");
 // Read once: the edition is part of the build, not of any one launch.
 const BAKED_EDITION = readBakedEdition();
 const { createLivenessMonitor, createBackendProbe } = require("./gateway-liveness");
+const { createStallDeadlineReader } = require("./gateway-stall-deadline");
 const {
   chooseRecoveryStrategy,
   revealWindowForConnect,
@@ -100,6 +100,9 @@ const { createRespawnOwner, RESPAWN_SUPERSEDED } = require("./runtime/gateway/re
 // An LTS gateway's exit after a sign-in on its sign-in screen: start it again.
 // Mirrors SIGNED_IN_RESTART_EXIT_CODE in src/kiro_crew/lts_signin_gateway.py.
 const SIGNED_IN_RESTART_EXIT_CODE = 79;
+// How long a gateway that was started again at once has to serve before its
+// next death is answered at once too (see restartsAtOnce).
+const RESTART_SETTLED_MS = 60_000;
 const { createUserRestart } = require("./runtime/gateway/user-restart");
 const { createFallbackPageRestart } = require("./runtime/gateway/fallback-restart");
 const { fadeLoadingScreen: fadeBootReveal } = require("./boot-reveal");
@@ -266,6 +269,11 @@ function createGatewaySupervisor({
   //   reused-service  adopted service process; allow a manager rebind grace
   let gatewayOwnership = "none";
   let livenessMonitor = null;
+  // When the main window last connected to its own gateway, and whether a dead
+  // one was started again at once since a gateway last served for a while (see
+  // restartsAtOnce).
+  let servingSince = 0;
+  let restartedAtOnce = false;
   // Terminal exit of the child we spawned. Only primary own-port boot waits
   // consult this record; connection windows must never observe cross-talk.
   let gatewayStartFailure = null;
@@ -483,7 +491,7 @@ function createGatewaySupervisor({
     waitForPortFree,
     waitForIncumbentExit,
   });
-  const { fetchRemoteToken, mintLocalToken, ownsLocalListener } = createTokenSources({
+  const { fetchRemoteToken, mintLocalToken, ownsLocalListener, loopbackNameUncovered } = createTokenSources({
     store,
     port: PORT,
     backendUrl: BACKEND_URL,
@@ -618,7 +626,11 @@ function createGatewaySupervisor({
     isInstallingUpdate: () => installingUpdate,
     getGatewayProcess: () => gatewayProcess,
     getSecret: () => readInternalSecret(BACKEND_URL),
-    fetchFn, log: glog,
+    // Over TCP a Linux gateway can fail to identify this app and refuse all three asks.
+    fetchFn: (url, init) => gatewayFetch(url, init, {
+      home: KIROCREW_HOME, fetchFn, httpMod: http, fsMod: fs, pathMod: path, platform: processObj.platform,
+    }),
+    log: glog,
   });
 
   function sendStatus(message) {
@@ -692,8 +704,13 @@ function createGatewaySupervisor({
   // Host-capability IPC may verify only this launch's primary gateway. Keep the
   // port out of the public call shape so an untrusted renderer cannot turn the
   // supervisor's process inspection into an arbitrary-port probe.
-  function probePrimaryPortOwner() {
-    return probeGatewayPortOwner(PORT);
+  // A gateway that reports its other loopback family held elsewhere shares
+  // `localhost` with that holder, so the port is not ours whatever the pids say.
+  async function probePrimaryPortOwner() {
+    if (loopbackNameUncovered(BACKEND_URL)) return "foreign";
+    const verdict = await probeGatewayPortOwner(PORT);
+    // Asked again: a listener can be lost while the pid probe runs.
+    return loopbackNameUncovered(BACKEND_URL) ? "foreign" : verdict;
   }
 
   // The LISTEN socket, not an HTTP answer, is the mutex. A wedged process or
@@ -897,9 +914,9 @@ function createGatewaySupervisor({
       resolve(false);
       return;
     }
-    // The gateway owns its data root. Create it before deriving the redirected
-    // bytecode cache, honoring an explicit KIROCREW_HOME without touching the
-    // deprecated legacy directory on a clean install.
+    // The gateway owns its data root. Create it, honoring an explicit
+    // KIROCREW_HOME without touching the deprecated legacy directory on a clean
+    // install.
     const kirocrewDir = processObj.env.KIROCREW_HOME || canonicalHome();
     try {
       fs.mkdirSync(kirocrewDir, { recursive: true, mode: 0o700 });
@@ -977,11 +994,12 @@ function createGatewaySupervisor({
     const gatewayPath = recoverLaunchdPath(cleanEnv.PATH || "");
 
     // Built per spawn, not at module load: reading the system proxy shells
-    // out (one bounded scutil round-trip), and gateway-env.js skips it
-    // entirely whenever the inherited environment already names any standard
-    // proxy variable. The gateway — not the short-lived `stop`/`gateway-pid`
-    // helpers — is the process whose whole child tree talks to the model
-    // backend, so this is the one spawn that discovers it (issue #19821).
+    // out (one bounded scutil or reg.exe round-trip), and gateway-env.js
+    // skips it entirely whenever the inherited environment already names any
+    // standard proxy variable. The gateway — not the short-lived
+    // `stop`/`gateway-pid` helpers — is the process whose whole child tree
+    // talks to the model backend, so this is the one spawn that discovers it
+    // (issue #19821).
     const discoverGatewayProxyEnv = () =>
       readSystemProxyEnvironment({ execFileSync, platform: processObj.platform });
 
@@ -1058,27 +1076,13 @@ function createGatewaySupervisor({
         // Windows only: where the gateway sends its stdout/stderr (see above).
         ...childLogEnv,
         ...overnightNotice,
-        // The kiro-cli staged into the app's resources at build time; spread
-        // only when it shipped AND runs on this machine, so an unbundled build,
-        // or a bundled copy this host cannot execute, keeps the user's own
-        // install (see gateway-env.js).
-        ...bundledKiroCliEnvironment(fs, path, processObj.resourcesPath, {
-          platform: processObj.platform,
-          spawnSync: defaultSpawnSync,
-          env: cleanEnv,
-          log: glog,
-        }),
-        // The KAS engine bundle staged beside it (BUNDLE_KAS): spread only when
-        // it shipped. Nothing is run at boot; the route is off by default (see
+        // The KAS engine bundle staged into the app's resources (BUNDLE_KAS):
+        // spread only when it shipped. Nothing is run at boot (see
         // gateway-env.js).
         ...bundledKasEnvironment(fs, path, processObj.resourcesPath, {
           log: glog,
         }),
-        ...gatewayBytecodeEnvironment(
-          processObj.platform,
-          path.join(kirocrewDir, "cache", "pycache"),
-          app.isPackaged,
-        ),
+        ...gatewayBytecodeEnvironment(processObj.platform, app.isPackaged),
       }, { bundled, platform: processObj.platform, discoverProxyEnv: discoverGatewayProxyEnv }),
     });
     setOwnedChild(child);
@@ -1185,7 +1189,9 @@ function createGatewaySupervisor({
         setOwnedChild(null);
         // The sign-in screen starts no coordinator, so its bell entry goes to the gateway started next.
         returnNoticeEnvironment(store, overnightNotice);
-        void continueAfterSignIn()
+        // The person is looking at this window, having just signed in, so the
+        // reconnect raises it as a cold start does.
+        void restartExitedGateway({ reconnect: false })
           .catch((error) => glog(`signed in: restart failed: ${error && error.message}`));
         return;
       }
@@ -1211,6 +1217,12 @@ function createGatewaySupervisor({
       };
       if (recoverStaleBackend({ exitCode: code, giveUp })) return;
       giveUp();
+      if (!expectedExit && restartsAtOnce(code, signal)) {
+        restartedAtOnce = true;
+        glog("the gateway died while the dashboard was open; starting a new one now");
+        void restartExitedGateway({ reconnect: true })
+          .catch((error) => glog(`restart after exit failed: ${error && error.message}`));
+      }
     });
     resolve(true);
   }
@@ -1273,6 +1285,8 @@ function createGatewaySupervisor({
       // Not checkBackend(): that is the boot poll's 2s probe. The post-handoff
       // probe has its own, wider budget — see LIVENESS_PROBE_TIMEOUT_MS.
       probe: createBackendProbe({ httpMod: http, url: HEALTH_URL }),
+      gatewayHasTime: createStallDeadlineReader({ fs, path, home: KIROCREW_HOME, log: (message) => glog(`liveness: ${message}`),
+        childPid: () => (gatewayOwnership === "spawned" && gatewayProcess ? gatewayProcess.pid : null) }),
       isWindowAlive: () => !!window && !window.isDestroyed(),
       onUnresponsive: () => {
         if (livenessMonitor) {
@@ -1297,17 +1311,37 @@ function createGatewaySupervisor({
       clearIntervalFn,
     });
     livenessMonitor.start();
+    servingSince = Date.now();
     // A dashboard load that got the gateway's fallback page instead (#46885).
     fallbackRestart.watch(window);
     try { onOwnGatewayServing(); } catch { /* a listener's re-check never breaks the connect */ }
   }
 
   /**
-   * The LTS sign-in screen's gateway exited after a sign-in: start the gateway
-   * again and reconnect the main window, as Settings' restart does. The exit was
-   * meant, so the liveness monitor is stopped first and no start failure is filed.
+   * Whether the exit of the gateway this app spawned is answered with a new one
+   * at once. An armed liveness monitor means the dashboard was open and no
+   * connect, recovery or restart is under way.
+   *
+   * A clean exit, SIGTERM or SIGINT is a stop somebody asked for, or on Windows
+   * an in-place restart whose successor runs under another pid. The liveness
+   * monitor decides those, as it does a gateway that dies again within a minute
+   * of the restart, so one that keeps dying is not restarted in a tight loop.
    */
-  async function continueAfterSignIn() {
+  function restartsAtOnce(code, signal) {
+    if (code === 0 || signal === "SIGTERM" || signal === "SIGINT") return false;
+    const window = mainWindow();
+    if (!livenessMonitor || !window || window.isDestroyed()) return false;
+    if (Date.now() - servingSince >= RESTART_SETTLED_MS) restartedAtOnce = false;
+    return !restartedAtOnce;
+  }
+
+  /**
+   * The gateway this app spawned has exited: start it again and reconnect the
+   * main window, as Settings' restart does. Nothing is left to kill, so the
+   * liveness monitor is stopped and the exit's start failure dropped first.
+   * With `reconnect` the window is not raised: nobody asked for this one.
+   */
+  async function restartExitedGateway({ reconnect }) {
     if (livenessMonitor) {
       livenessMonitor.stop();
       livenessMonitor = null;
@@ -1317,9 +1351,7 @@ function createGatewaySupervisor({
     if ((await respawnGateway()) === RESPAWN_SUPERSEDED) return;
     const window = mainWindow();
     if (!window || window.isDestroyed() || quitting()) return;
-    // The person is looking at this window, having just signed in, so the
-    // reconnect raises it as a cold start does.
-    await showLoadingThenConnect(window, BACKEND_URL, { reconnect: false });
+    await showLoadingThenConnect(window, BACKEND_URL, { reconnect });
   }
 
   /**
@@ -1522,7 +1554,7 @@ function createGatewaySupervisor({
     start: startGateway,
     connect: showLoadingThenConnect,
     mintLocalToken,
-    ownsLocalListener, getGatewayOwnership,
+    ownsLocalListener, getGatewayOwnership, loopbackNameUncovered,
     fetchRemoteToken,
     entryUrl: dashboardEntryUrl,
     probePrimaryPortOwner,

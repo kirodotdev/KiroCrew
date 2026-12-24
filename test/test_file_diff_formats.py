@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import tarfile
 import time
 import zipfile
@@ -379,7 +380,7 @@ def test_notebook_cells_outputs(tmp_path):
     assert out == (
         "### [1] markdown\n# Title\ntext\n\n"
         "### [2] code\nprint(1)\n"
-        "--- output: stream (stdout)\n1\n"
+        "--- output: stream (stdout)\n1\n\n"
         f"--- output: display_data\n[image/png, 100 bytes, crc {png_crc:08x}]\n<Figure>\n"
         "--- output: error\nValueError: bad\n\n"
     )
@@ -714,6 +715,24 @@ def test_a_workbook_cell_changed_from_a_number_to_text_shows_in_the_diff(tmp_pat
     assert "qty,42" in old_out and "qty,'42" in new_out
 
 
+def test_excel_s_1900_leap_day_and_the_day_before_differ_in_the_diff(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    old, new = tmp_path / "old.xlsx", tmp_path / "new.xlsx"
+    formats = ("yyyy-mm-dd", "yyyy-mm-dd", "[h]:mm:ss", "yyyy-mm-dd")
+    for path, serial in ((old, 59), (new, 60)):
+        book = openpyxl.Workbook()
+        book.active.title = "Data"
+        # Serial 60 is Excel's 1900-02-29; the cells beside it read as the reader dates them.
+        book.active.append([serial, 61, 2, 10**10])
+        for cell, number_format in zip(book.active[1], formats):
+            cell.number_format = number_format
+        book.save(path)
+    _, old_out = _norm("sheet", "cells", old, tmp_path)
+    _, new_out = _norm("sheet", "cells", new, tmp_path)
+    assert "1900-02-28 00:00:00,1900-03-01 00:00:00,[48:00:00],#VALUE!" in old_out
+    assert "1900-02-29 00:00:00,1900-03-01 00:00:00,[48:00:00],#VALUE!" in new_out
+
+
 def test_a_wide_formula_row_is_written_in_bounded_segments_cell_by_cell():
     """One long shared string behind many formula cells is charged cell by cell."""
     from kiro_crew.dashboard.file_diff import formats_docs
@@ -907,6 +926,36 @@ def test_a_tar_member_edited_to_the_same_size_lists_differently(tmp_path):
     assert before.splitlines()[1] == after.splitlines()[1]  # the untouched member lists alike
 
 
+def _old_gnu_sparse(extents: list[tuple[int, bytes]], size: int) -> bytes:
+    """A tar of one old GNU sparse member, each extent's bytes stored for its offset."""
+    info = tarfile.TarInfo("disk.img")
+    info.type = tarfile.GNUTYPE_SPARSE
+    data = b"".join(chunk for _offset, chunk in extents)
+    info.size = len(data)
+    header = bytearray(info.tobuf(tarfile.GNU_FORMAT))
+    for index, (offset, chunk) in enumerate(extents):
+        header[386 + 24 * index : 410 + 24 * index] = b"%011o\0%011o\0" % (offset, len(chunk))
+    header[483:495] = b"%011o\0" % size  # the expanded size
+    header[148:156] = b" " * 8
+    header[148:156] = b"%06o\0 " % sum(header)
+    return bytes(header) + data + bytes(-len(data) % 512) + bytes(1024)
+
+
+def test_an_old_gnu_sparse_member_edited_in_place_lists_differently(tmp_path):
+    def listing(name: str, extents: list[tuple[int, bytes]]) -> str:
+        src = tmp_path / f"{name}.tar"
+        src.write_bytes(_old_gnu_sparse(extents, 16384))
+        result, out = _norm("archive", "listing", src, tmp_path)
+        assert result.ok
+        return out
+
+    first = listing("first", [(0, b"head"), (8192, b"tail")])
+    assert first.startswith("disk.img\t16384\t") and first.endswith("\tS 0644\n")
+    assert first == listing("again", [(0, b"head"), (8192, b"tail")])
+    assert first != listing("edited", [(0, b"head"), (8192, b"tall")])  # a stored byte
+    assert first != listing("moved", [(0, b"head"), (4096, b"tail")])  # an extent's offset
+
+
 def _tar_with(*members: tarfile.TarInfo) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
@@ -987,3 +1036,326 @@ def test_a_view_the_kind_has_not_is_unsupported(tmp_path):
     src.write_text("x", encoding="utf-8")
     result, _out = _norm("text", "listing", src, tmp_path)
     assert (result.ok, result.reason) == (False, "unsupported")
+
+
+def _cells_of(tmp_path: Path, name: str, cells: list, view: str = "cells") -> str:
+    src = tmp_path / f"{name}.ipynb"
+    src.write_text(json.dumps({"nbformat": 4, "cells": cells}), encoding="utf-8")
+    result, out = _norm("notebook", view, src, tmp_path)
+    assert result.ok
+    return out
+
+
+def test_a_replaced_markdown_attachment_is_a_change(tmp_path):
+    def cell(pixel: bytes) -> dict:
+        png = base64.b64encode(b"\x89PNG" + pixel).decode()
+        return {
+            "cell_type": "markdown",
+            "source": "![plot](attachment:plot.png)",
+            "attachments": {"plot.png": {"image/png": png}},
+        }
+
+    before = _cells_of(tmp_path, "one", [cell(b"\x01")])
+    after = _cells_of(tmp_path, "two", [cell(b"\x02")])
+    assert '[attachment "plot.png": image/png, crc ' in before
+    assert before != after
+
+
+def test_rewrapping_an_attachments_base64_is_no_change(tmp_path):
+    encoded = base64.b64encode(b"\x89PNG\r\n" + b"x" * 300).decode()
+
+    def cell(value) -> dict:
+        return {
+            "cell_type": "markdown",
+            "source": "![doc](attachment:doc.png)",
+            "attachments": {"doc.png": {"image/png": value}},
+        }
+
+    wrapped = [encoded[i : i + 76] + "\n" for i in range(0, len(encoded), 76)]
+    one = _cells_of(tmp_path, "one", [cell(encoded)])
+    assert one == _cells_of(tmp_path, "two", [cell(wrapped)])
+    assert one != _cells_of(tmp_path, "three", [cell(encoded[:-4] + "eXl5")])
+
+
+def test_a_changed_native_json_array_attachment_changes_its_crc(tmp_path):
+    def cell(value: list) -> dict:
+        return {
+            "cell_type": "markdown",
+            "source": "x",
+            "attachments": {"data.json": {"application/json": value}},
+        }
+
+    before = _cells_of(tmp_path, "a", [cell(["alpha", "beta"])])
+    assert '[attachment "data.json": application/json, crc ' in before
+    assert before != _cells_of(tmp_path, "b", [cell(["alph", "abeta"])])
+
+
+def test_a_space_in_a_text_or_json_string_attachment_is_a_change(tmp_path):
+    def cell(mime: str, value: str) -> dict:
+        return {
+            "cell_type": "markdown",
+            "source": "x",
+            "attachments": {"data": {mime: value}},
+        }
+
+    for mime in ("application/json", "text/plain", "image/svg+xml", "IMAGE/SVG+XML; charset=utf-8"):
+        one = _cells_of(tmp_path, f"a-{len(mime)}", [cell(mime, "New York")])
+        assert one != _cells_of(tmp_path, f"b-{len(mime)}", [cell(mime, "NewYork")])
+
+
+def test_a_native_value_under_any_attachment_mime_is_hashed_as_json(tmp_path):
+    def cell(mime: str, value) -> dict:
+        return {"cell_type": "markdown", "source": "x", "attachments": {"data": {mime: value}}}
+
+    assert _cells_of(tmp_path, "n1", [cell("text/plain", 42)]) != _cells_of(
+        tmp_path, "n2", [cell("text/plain", "42")]
+    )
+    assert _cells_of(tmp_path, "o1", [cell("image/png", {"label": "New York"})]) != _cells_of(
+        tmp_path, "o2", [cell("image/png", {"label": "NewYork"})]
+    )
+
+
+def test_a_text_gaining_a_final_newline_is_a_change(tmp_path):
+    def stream(text: str) -> dict:
+        return {
+            "cell_type": "code",
+            "source": "run()",
+            "outputs": [{"output_type": "stream", "name": "stdout", "text": text}],
+        }
+
+    view = "cells_outputs"
+    assert _cells_of(tmp_path, "a", [stream("done")], view) != _cells_of(
+        tmp_path, "b", [stream("done\n")], view
+    )
+    code = {"cell_type": "code", "outputs": []}
+    assert _cells_of(tmp_path, "c", [{**code, "source": "x"}]) != _cells_of(
+        tmp_path, "d", [{**code, "source": "x\n"}]
+    )
+
+
+def test_two_entries_with_one_path_keep_their_order(tmp_path):
+    def listing(name: str, bodies: list[bytes]) -> str:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for body in bodies:
+                info = tarfile.TarInfo("same.txt")
+                info.size = len(body)
+                tf.addfile(info, io.BytesIO(body))
+        src = tmp_path / f"{name}.tar"
+        src.write_bytes(buf.getvalue())
+        result, out = _norm("archive", "listing", src, tmp_path)
+        assert result.ok
+        return out
+
+    forward = listing("forward", [b"aa", b"bb"])
+    assert forward.splitlines()[1].endswith("\t" + "- 0644")
+    assert forward != listing("reversed", [b"bb", b"aa"])
+
+
+def test_a_directory_and_a_file_of_one_path_keep_their_order(tmp_path):
+    def listing(name: str, kinds: list[bytes]) -> str:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for kind in kinds:
+                info = tarfile.TarInfo("item")
+                info.type = kind
+                tf.addfile(info, io.BytesIO(b"") if kind == tarfile.REGTYPE else None)
+        src = tmp_path / f"{name}.tar"
+        src.write_bytes(buf.getvalue())
+        result, out = _norm("archive", "listing", src, tmp_path)
+        assert result.ok
+        return out
+
+    file_then_dir = listing("a", [tarfile.REGTYPE, tarfile.DIRTYPE])
+    assert file_then_dir != listing("b", [tarfile.DIRTYPE, tarfile.REGTYPE])
+
+
+def test_entries_that_extract_to_one_path_keep_their_order_whatever_the_spelling(tmp_path):
+    def listing(name: str, names: list[str]) -> str:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for entry in names:
+                info = tarfile.TarInfo(entry)
+                info.size = 1
+                tf.addfile(info, io.BytesIO(b"x"))
+        src = tmp_path / f"{name}.tar"
+        src.write_bytes(buf.getvalue())
+        result, out = _norm("archive", "listing", src, tmp_path)
+        assert result.ok
+        return out
+
+    for index, (first, second) in enumerate(
+        [("./item", "item"), ("a/./b", "a/b"), ("a//b", "a/b")]
+    ):
+        assert listing(f"f{index}", [first, second]) != listing(f"r{index}", [second, first])
+
+
+def test_an_escaped_attachment_name_is_masked_before_it_is_quoted(tmp_path):
+    name = 'plot "x".png'
+    cell = {
+        "cell_type": "markdown",
+        "source": "![p](attachment:p)",
+        "attachments": {name: {"image/png": base64.b64encode(b"\x89PNG").decode()}},
+    }
+    src = tmp_path / "a.ipynb"
+    src.write_text(json.dumps({"nbformat": 4, "cells": [cell]}), encoding="utf-8")
+    dst = tmp_path / "out.txt"
+    result = normalize_to_file(
+        "notebook",
+        "cells",
+        src,
+        dst,
+        deadline=time.monotonic()
+        + FALLBACK_TIMEOUT_SECS,  # flake-ok: bounded below the per-test timeout
+        cell_redactor=lambda text: text.replace(name, "MASKED"),
+    )
+    assert result.ok
+    out = dst.read_text(encoding="utf-8")
+    assert '[attachment "MASKED": image/png, ' in out and "plot" not in out
+
+
+def test_attachment_rows_past_the_output_cap_stop_before_the_rest_are_built(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.file_diff import formats_docs
+
+    built: list[str] = []
+    real = formats_docs._payload_digest
+
+    def counting(*args, **kwargs):
+        built.append(args[0])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(formats_docs, "_payload_digest", counting)
+    attachments = {f"a{i:03d}.png": {"image/png": "AAAA"} for i in range(200)}
+    cell = {"cell_type": "markdown", "source": "x", "attachments": attachments}
+    src = tmp_path / "many.ipynb"
+    src.write_text(json.dumps({"nbformat": 4, "cells": [cell]}), encoding="utf-8")
+    out = io.StringIO()
+    sink = formats_docs.Sink(out, math.inf, max_chars=2000)
+    with pytest.raises(formats_docs.NormalizeStop) as stop:
+        formats_docs.write_notebook(src, sink, outputs=False)
+    assert stop.value.reason == "too_large"
+    assert 0 < len(built) < 100
+
+
+@pytest.mark.parametrize(
+    ("head", "kind"),
+    [
+        # A prolog longer than the old 1 KiB sniff window still reaches the root.
+        (b'<?xml version="1.0"?>\n<!-- ' + b"licence text " * 160 + b"-->\n<svg/>", "svg"),
+        # A UTF-16 SVG holds NUL bytes, so it stays binary (hex), byte order mark or
+        # not: the UTF-8 Text view would fold its byte 0D into a line break.
+        ('<?xml version="1.0" encoding="UTF-16"?>\n<svg/>'.encode("utf-16-le"), "binary"),
+        ('<?xml version="1.0" encoding="UTF-16"?>\n<svg/>'.encode("utf-16"), "binary"),
+        (b"\xfe\xff" + "<svg>".encode("utf-16-be"), "binary"),
+        # A head that cuts the root's start tag still names the root.
+        (b'<svg xmlns="http://www.w3.org/2000/svg" ' + b'data-x="1" ' * 1000, "svg"),
+        (b'<html xmlns="http://www.w3.org/1999/xhtml" ' + b'data-x="1" ' * 1000, "text"),
+        # Every parser error is "not an SVG": an encoding it cannot read, an entity
+        # that names another entity or an external file, a root name still cut.
+        (b'<?xml version="1.0" encoding="x-unknown-encoding"?>\n<svg/>', "text"),
+        (b'<!DOCTYPE svg [<!ENTITY a "x"><!ENTITY b "&a;&a;">]>\n<svg a="&b;"/>', "text"),
+        (b'<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/hostname">]>\n<svg a="&x;"/>', "text"),
+        (b"<svg", "text"),
+        (b"<svgz/>", "text"),
+    ],
+)
+def test_svg_detection_reads_the_prolog_with_a_parser(head, kind):
+    assert detect_kind("drawing", head) == kind
+
+
+def test_a_dense_plain_entity_fills_the_whole_head_and_is_expanded_one_level():
+    # A dense plain-entity head that fills the 8,192-byte window, root tag closed: it is
+    # still read as `svg`. (What the parser expands is measured in the spec, not here.)
+    head = b'<!DOCTYPE svg [<!ENTITY a "' + b"x" * 4075 + b'">]>\n<svg a="' + b"&a;" * 1358 + b'"/>'
+    assert len(head) == 8192
+    assert detect_kind("drawing", head) == "svg"
+
+
+def _pretty(tmp_path: Path, name: str, text: str) -> str:
+    src = tmp_path / f"{name}.json"
+    src.write_text(text, encoding="utf-8")
+    result, out = _norm("json", "pretty", src, tmp_path)
+    assert result.ok, result.reason
+    return out
+
+
+def test_pretty_writes_each_number_as_the_document_spells_it(tmp_path):
+    one = _pretty(tmp_path, "a", '{"v": [1.00000000000000001, 0, 1e5, 2.50]}')
+    assert one == '{\n  "v": [\n    1.00000000000000001,\n    0,\n    1e5,\n    2.50\n  ]\n}\n'
+    assert one != _pretty(tmp_path, "b", '{"v": [1.00000000000000002, 0, 1e5, 2.50]}')
+    assert one != _pretty(tmp_path, "c", '{"v": [1.00000000000000001, -0, 1e5, 2.50]}')
+    # JSON Lines records too, and the rest of the layout is json.dumps's own.
+    value = {"é": ["x\n", None, True, {}, [], 1.5, 10**30]}
+    assert _pretty(tmp_path, "d", json.dumps(value)) == (
+        json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+    )
+    assert "0.10000000000000001" in _pretty(tmp_path, "e", '{"a": 1}\n[0.10000000000000001]\n')
+
+
+def test_pretty_writes_a_document_nested_as_deep_as_the_parser_reads(tmp_path):
+    out = _pretty(tmp_path, "deep", "[" * 900 + "-0" + "]" * 900)
+    assert out.count("[") == 900 and "-0" in out
+
+
+def test_a_notebook_json_payload_keeps_its_exact_numbers(tmp_path):
+    def outputs(number: str) -> str:
+        src = tmp_path / f"n{number}.ipynb"
+        src.write_text(
+            '{"nbformat": 4, "cells": [{"cell_type": "code", "source": "x", "outputs": '
+            '[{"output_type": "execute_result", "data": {"application/json": {"v": '
+            + number
+            + "}}}]}]}",
+            encoding="utf-8",
+        )
+        result, out = _norm("notebook", "cells_outputs", src, tmp_path)
+        assert result.ok
+        return out
+
+    assert outputs("0.100000000000000001") != outputs("0.100000000000000002")
+    assert outputs("0") != outputs("-0")
+
+
+def test_a_dotdot_component_is_kept_as_written_in_the_sort_key(tmp_path):
+    def listing(name: str, names: list[str]) -> str:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for member in names:
+                info = tarfile.TarInfo(member)
+                body = member.encode()
+                info.size = len(body)
+                tf.addfile(info, io.BytesIO(body))
+        src = tmp_path / f"{name}.tar"
+        src.write_bytes(buf.getvalue())
+        result, out = _norm("archive", "listing", src, tmp_path)
+        assert result.ok
+        return out
+
+    # Where an extract writes `a/../item` depends on the tool, so a name with a `..` is
+    # its own path: it sorts by the parts as written, never as the path one tool resolves.
+    # Written as `a/../c` it sorts before `b/x`; resolved to `c` it would sort after it.
+    rows = listing("three", ["b/x", "a/../c"]).splitlines()
+    assert [row.split("\t")[0] for row in rows] == ["a/../c", "b/x"]
+
+
+def test_rewrapping_a_pdf_attachment_is_no_change(tmp_path):
+    def cell(mime: str, payload: str) -> dict:
+        return {"cell_type": "markdown", "source": "x", "attachments": {"f": {mime: payload}}}
+
+    data = base64.b64encode(bytes(range(200))).decode()
+    wrapped = "\n".join(data[i : i + 76] for i in range(0, len(data), 76))
+    for mime in ("application/pdf", "APPLICATION/PDF", "image/png"):
+        tag = mime.replace("/", "-")
+        assert _cells_of(tmp_path, f"a-{tag}", [cell(mime, data)]) == _cells_of(
+            tmp_path, f"b-{tag}", [cell(mime, wrapped)]
+        )
+    # A type that may be text still counts every space: audio and video too (an
+    # ``audio/x-mpegurl`` playlist is text), so re-wrapping one shows as a change.
+    for mime in ("application/xml", "audio/mpeg", "video/mp4"):
+        tag = mime.replace("/", "-")
+        assert _cells_of(tmp_path, f"c-{tag}", [cell(mime, data)]) != _cells_of(
+            tmp_path, f"d-{tag}", [cell(mime, wrapped)]
+        )
+    playlist = "#EXTM3U\n#EXTINF:1,Track one\nhttp://example.invalid/a.mp3\n"
+    assert _cells_of(tmp_path, "e", [cell("audio/x-mpegurl", playlist)]) != _cells_of(
+        tmp_path, "f", [cell("audio/x-mpegurl", playlist.replace("Track one", "Track  one"))]
+    )

@@ -531,7 +531,7 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         _trace_root = trace_subagents.bind_child(info)
         # Before the session starts: a KAS session states background jobs on, and the
         # run reads the turns its jobs' ends start before it ends
-        # (``agent_sdk.background_settle``). Off while the preview is.
+        # (``agent_sdk.background_settle``).
         from kiro_crew.agent_sdk import background_settle
 
         background_settle.admit(session_key)

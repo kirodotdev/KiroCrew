@@ -258,8 +258,8 @@ function ChatSidePanels({
             // so only its own field and Cancel are at the top of the screen.
             className={isMobile
               ? historyTab.onScreen
-                ? 'fixed top-safe bottom-safe left-safe right-safe z-[60] flex justify-end bg-bg'
-                : 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-[47] flex justify-end bg-bg'
+                ? 'fixed top-safe bottom-safe inset-x-safe-shell z-[60] flex justify-end bg-bg'
+                : 'fixed top-safe-offset-[42px] bottom-safe inset-x-safe-shell z-[47] flex justify-end bg-bg'
               : 'h-full overflow-hidden flex justify-end shrink-0'}
             // On a phone this is an opaque overlay over the whole content area,
             // so while OPEN the transcript under it is not on screen

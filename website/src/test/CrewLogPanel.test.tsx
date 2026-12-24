@@ -874,7 +874,7 @@ describe('CrewLogTab', () => {
     // and nothing naming it, and the SINGULAR form is the one this state produces most
     // often -- one lost `subagent/spawned` append is one child.
     expect(screen.getByText(
-      '1 subagent finished with no start in the record, so it has no row here. '
+      '1 subagent with no recorded start is left out of this list. '
       + 'Its credits are in this session\u2019s total.',
     )).toBeInTheDocument()
   })
@@ -896,7 +896,7 @@ describe('CrewLogTab', () => {
     await waitFor(() => expect(screen.getByText('Subagents')).toBeInTheDocument())
     fireEvent.click(screen.getByText('Subagents'))
     expect(screen.getByText(
-      '2 subagents finished with no start in the record, so they have no rows here. '
+      '2 subagents with no recorded start are left out of this list. '
       + 'Their credits are in this session\u2019s total.',
     )).toBeInTheDocument()
   })

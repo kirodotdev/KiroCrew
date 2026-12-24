@@ -261,7 +261,10 @@ function createPanelWindow(baseUrl, token = "") {
   // at capture time rather than assumed.
   registerCaptureSurface(win.webContents, baseUrl);
   win.loadURL(mochiPageUrl(baseUrl, "panel.html", token));
-  win.setVisibleOnAllWorkspaces(true);
+  // On every Space. Without `skipTransformProcessType`, Electron on macOS shows the
+  // app in the Dock again here, and while the app is active that hands activation to
+  // the Dock and takes it back a moment later. The app is already Regular.
+  win.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true });
   // "floating" (not "screen-saver"): the panel should sit above ordinary
   // windows but BELOW the pet, so the pet is never hidden behind its own panel.
   win.setAlwaysOnTop(true, "floating");

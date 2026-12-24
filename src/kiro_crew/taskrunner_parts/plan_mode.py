@@ -16,14 +16,16 @@ from __future__ import annotations
 import asyncio
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from kiro_crew.context_assembly import inclusion
 from kiro_crew.execution_context import ExecutionContext, read_session_execution
 from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.task_models import Project, Task, TaskStatus
 from kiro_crew.task_planner import (
     PlanSandboxRefused,
+    approval_flag,
     auto_name,
     decompose,
     dep_indices,
@@ -95,6 +97,7 @@ async def plan(
     session_key: str = "",
     execution_context: ExecutionContext | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    include_memory: bool = True,
 ) -> Project:
     execution = await capture_admission_execution(
         self._ctx,
@@ -103,6 +106,10 @@ async def plan(
         capture_fn=self._capture_execution,
     )
     self._require_workflow_ready()
+    # The planning turn gets the run's memory scope, like its steps. Named only when it
+    # is not the default, as in ``decompose_recording_refusal``.
+    groups, _shadow = inclusion.run_scope(include_memory, False)
+    scope: dict[str, Any] = {} if groups is None else {"context_groups": groups}
     if source == "file":
         p = Path(spec_path)
         if not await asyncio.to_thread(p.exists):
@@ -169,6 +176,7 @@ async def plan(
             workflow_slug=workflow_slug,
             workflow_revision=workflow_revision,
             agent=agent,
+            include_memory=include_memory,
             execution_context=execution,
             origin_project=origin_project,
         )
@@ -194,6 +202,7 @@ async def plan(
                         task_id,
                         start_priority=start_priority,
                         agent=run.agent,
+                        **scope,
                     ),
                     timeout=180,
                 )
@@ -370,13 +379,13 @@ async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict)
             raise ValueError("depends_on must be a list")
         changes["depends_on"] = dep_indices(deps, index)
     if "requires_approval" in updates:
-        changes["requires_approval"] = bool(updates["requires_approval"])
+        changes["requires_approval"] = approval_flag(updates["requires_approval"])
     if "force_approval" in updates:
         # force_approval is intentionally mutable — the user who sets it is the same user
         # who can remove it. There's no cross-principal security boundary; it's a personal
         # workflow gate, not an access control mechanism. The gate re-triggers on resume
         # regardless, so removing it is an explicit user decision.
-        changes["force_approval"] = bool(updates["force_approval"])
+        changes["force_approval"] = approval_flag(updates["force_approval"])
     previous_source = plan_to_yaml(run.tasks)
     # Apply atomically
     for key, value in changes.items():

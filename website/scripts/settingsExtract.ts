@@ -35,7 +35,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
-import { SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
+import { KEPT_SETTING_IDS, SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
 import { settingsRoute } from '../src/components/commandPalette/settingsRoute'
 import { isLinkGuidableSetting } from '../src/guide/guideLinkRule'
 import type { ManualSettingEntry, SettingEntry, SettingPrimitiveType } from '../src/components/commandPalette/settingsTypes'
@@ -146,7 +146,6 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // Session colors and session cards, mounted at the foot of Chat > Sessions.
   'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Bots page's keep-the-roster-open switch, mounted by DisplayPanel's Sidebar page.
-  'KeepBotsRosterOpenSetting.tsx': { tab: 'display', params: { sub: 'dock' } },
   'BrowserPanel.tsx': 'browser',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's
@@ -246,6 +245,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // group (`dashboard.crewmate_threads`). Same tab, so a SettingRef to that
   // key deep-links to the row.
   'ReplyThreadsRow.tsx': DEVELOPER_PREVIEWS,
+
   // The per-harness switches under ACP runtime sharing, mounted inside that
   // preview's row while it is on. Their labels come from a table, so the
   // extractor skips them as dynamic; the parent preview row is the search hit.
@@ -358,6 +358,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'ChatPanelLinkPatternsEditor.tsx': { tab: 'chat', params: { sub: 'transcript' } },
   // The default-folder picker ChatPanel's Sessions page mounts.
   'DefaultSessionFolderSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The default approval mode picker ChatPanel's Sessions page mounts.
+  'DefaultApprovalModeSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The per-creator session limit ChatPanel's Sessions page mounts.
   'SessionsPerCreatorSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Optimize prompt instructions editor ChatPanel's Composer page mounts.
@@ -366,6 +368,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'TitleInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The all-bots Sessions list switch ChatPanel's Sessions page mounts.
   'ShowAllBotsSessionsRow.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The Auto background row ChatPanel mounts in its Advanced > Turns card
+  // (`agent.kas_auto_background`), so a SettingRef deep-links to it.
+  'KasAutoBackgroundRow.tsx': { tab: 'chat', params: { sub: 'advanced' } },
   // The per-app session mutes NotificationsPanel's Sources page mounts. Each row
   // is labelled with the app's own name, a dynamic label the extractor skips;
   // mapped so a static control added to it lands on the Sources deep link.
@@ -378,6 +383,10 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // each runtime-fetched channel row; mapped so a static control added to it lands
   // on the Sources deep link.
   'NotificationsBridgeRoute.tsx': { tab: 'notifications', params: { sub: 'sources' } },
+  // The Host battery level select NotificationsPanel's Sources page mounts on the
+  // system.battery channel row; mapped so a static control added to it lands on the
+  // Sources deep link.
+  'NotificationsBatteryLevel.tsx': { tab: 'notifications', params: { sub: 'sources' } },
   // The Bot status mark choice, mounted by DisplayPanel's Appearance page.
   'CrewIndicatorSetting.tsx': { tab: 'display', params: { sub: 'appearance' } },
 }
@@ -697,7 +706,8 @@ export function extractAll(roots: ExtractRoot[]): { entries: SettingEntry[]; ski
     const base = `${entry.tab}.${toKebab(entry.label)}`
     const count = (idCounts.get(base) ?? 0) + 1
     idCounts.set(base, count)
-    entry.id = count === 1 ? base : `${base}-${count}`
+    const derived = count === 1 ? base : `${base}-${count}`
+    entry.id = KEPT_SETTING_IDS.get(derived) ?? derived
     entry.occurrence = count
   }
 

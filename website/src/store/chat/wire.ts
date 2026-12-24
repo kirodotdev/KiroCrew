@@ -209,7 +209,7 @@ export type SlotQueueItem = { sendId?: string; content: string; queueId: string;
  *  "[object Object]" in the chat, which is worse than the field being absent. */
 export const workflowText = (value: unknown): string => (typeof value === 'string' ? value : '')
 
-export async function fetchSlotDetail(key: string, limit?: number, opts?: { crewApi?: boolean }): Promise<
+export async function fetchSlotDetail(key: string, limit?: number, opts?: { crewApi?: boolean; identity?: string }): Promise<
   ReturnType<typeof normalizeSlotDetail> & { readStartedAt: number; crewItems?: CrewItemsResult }
 > {
   // A limit takes the handler's most-recent-N slice. `undefined` is the
@@ -226,7 +226,7 @@ export async function fetchSlotDetail(key: string, limit?: number, opts?: { crew
   const read = opts?.crewApi ? startCrewItemsRead(key) : null
   let d: Awaited<ReturnType<typeof api.chatSlotDetail>>
   try {
-    d = await (limit === undefined ? api.chatSlotDetail(key) : api.chatSlotDetail(key, limit))
+    d = await (limit === undefined ? api.chatSlotDetail(key) : opts?.identity ? api.chatSlotDetail(key, limit, undefined, undefined, opts.identity) : api.chatSlotDetail(key, limit))
   } catch (err) {
     read?.abort()
     throw err

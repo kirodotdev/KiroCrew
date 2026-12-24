@@ -950,7 +950,7 @@ def _project_target(
     The spec comes through the gates the session's own agent passes (fork
     governance, nearest-first resolution with a checkout's spec trusted for
     nothing), and the entry from the same projection, stamped with the same
-    ``mcp.json`` settings read (:func:`stamp_settings_mcp`). A derived agent is
+    ``mcp.json`` settings read (``stamp_with_env_shadows``). A derived agent is
     not registered, whatever its freshness gate answers. *parent_servers* names
     the servers the session's own entry declares: a Kiro Crew server outside them
     refuses the target, and one inside them is left out of its entry.
@@ -975,11 +975,7 @@ def _project_target(
     from kiro_crew import agent as agent_mod
     from kiro_crew.acp.harness import kas as kas_harness
     from kiro_crew.acp.kas_mcp_json_legacy import legacy_mcp_json
-    from kiro_crew.acp.kas_settings_mcp import (
-        declared_servers,
-        include_mcp_json,
-        stamp_settings_mcp,
-    )
+    from kiro_crew.acp.kas_settings_mcp_env import stamp_with_env_shadows
     from kiro_crew.acp.session_mcp import (
         session_mcp_disabled_servers,
         session_mcp_disabled_tools,
@@ -1086,15 +1082,19 @@ def _project_target(
     # ``disabledTools`` of the ones it reaches, and kiro-cli's start budget. The
     # session's own stamp already reported an unreadable file. A switched-off
     # server is not one it declares, so a pooled stub of the file's server that no
-    # agent of the batch loads is not sent (``without_excluded_stubs``).
-    [entry] = stamp_settings_mcp(
+    # agent of the batch loads is not sent (``without_excluded_stubs``). A file
+    # server whose ``${env:NAME}`` KAS would not expand gets the target's own shadow.
+    [entry] = stamp_with_env_shadows(
         [entry],
         name,
+        spec,
         settings_dir,
-        declared=declared_servers(spec, scope_muted=scope_muted),
         legacy_mcp_json=legacy_mcp_json(name, agents_dir, spec) and prompt_dir == agents_dir,
-        # From the spec: the projected entry never carries a ``true``.
-        opted_in=include_mcp_json(spec) is True,
+        stub_server_names=stub_server_names,
+        session_key=session_key,
+        engine_features=engine_features,
+        forward_ssh_auth_sock=forward_ssh_auth_sock,
+        scope_muted=scope_muted,
     )
     entry = _withhold_session_hooks(entry, name, session_hooks)
     if for_default_mount:

@@ -187,16 +187,23 @@ class TestFollowUpTurnsRepeatTheLanguage:
         assert "reply in Simplified Chinese" in folded
         assert "only when the user asks" in folded  # a mid-chat switch still wins
         assert msg.count("## Reply language") == 1
-        assert "## Reply style" not in msg  # only the language rule, not the whole block
+        # The style level rides as one reminder line, not the whole rule set.
+        assert "## Reply style: Concise (still on)" in msg
+        assert "Concise mode is on" not in msg
 
     def test_a_new_session_turn_carries_the_frame_once(self, tmp_path, close_skills_loaders):
         msg = self._follow_up(tmp_path, {"preferred_language": "zh-CN"}, is_new_session=True)
         assert msg.count("## Reply language") == 1
 
     def test_a_wake_turn_carries_nothing_when_unset(self, tmp_path, close_skills_loaders):
-        msg = self._follow_up(tmp_path, {"verbosity": "concise"})
+        msg = self._follow_up(tmp_path, {"verbosity": "default"})
         assert "## Reply language" not in msg
         assert "[RESPONSE PREFERENCES" not in msg
+
+    def test_a_wake_turn_carries_the_style_level_alone(self, tmp_path, close_skills_loaders):
+        msg = self._follow_up(tmp_path, {"verbosity": "answer_only"})
+        assert msg.count("## Reply style: Answer Only (still on)") == 1
+        assert "## Reply language" not in msg
 
     def test_a_subagent_turn_carries_nothing(self, tmp_path, close_skills_loaders):
         msg = self._follow_up(

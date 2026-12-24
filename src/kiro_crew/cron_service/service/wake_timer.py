@@ -176,7 +176,7 @@ def _tick_scan_locked(self: CronService) -> list[CronJob]:
         try:
             markers = cron_inflight.read_markers(self._dir)
         except OSError:
-            markers = []  # an unlistable marker directory withholds nothing, as on main
+            markers = []  # an unlistable marker directory withholds nothing
         cut = [m for m in markers if m.owner_alive() is not True]
         return [
             j for j in self._jobs if not any(m.job_id == j.id and _cut_unsettled(j, m) for m in cut)

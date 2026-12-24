@@ -10,7 +10,8 @@ file. No ``Read`` rule: these rows stay readable.
 
 Built apart from the credential-path asks (``client_claude_session``), with its own
 bound and its own warning, so a failure of either build leaves the other's rules in
-place. Where both ride the command line, these are dropped first.
+place. Where both ride the command line, these are dropped first; before a set is dropped,
+the rules that only spell the home folder a second way are (:func:`_respelled_home_asks`).
 
 The functions here take the session's ``ClaudeAcpClient`` as *client*; none is bound on
 the class. The command-line budget check and the credential-path warning stay with the
@@ -24,7 +25,7 @@ import copy
 import logging
 import os
 import re
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Callable, Collection
 
 from kiro_crew import project_mcp_files
@@ -86,14 +87,44 @@ def _claude_write_ask_rules() -> tuple[str, ...]:
     return tuple(dict.fromkeys(rules))
 
 
+def _respelled_home_asks(rules: Collection[str]) -> frozenset[str]:
+    """The *rules* under the resolved home folder that repeat one under the home as written.
+
+    Where the home folder is a symlink (``/home/u`` to ``/data/home/u``), the target sets
+    name each row under both spellings. Claude Code matches a rule under the written one
+    against a file opened by either, a row that is itself a symlink included. The reverse
+    does not hold: a rule under the resolved spelling misses a ``Read`` through the written
+    one when the file is a symlink (both measured on Claude Code 2.1.331 and 2.1.333). So
+    the written spelling is the one that stays. Empty where the two are the same. Blocking
+    (resolves the home); call it off the loop.
+    """
+    if not rules:
+        return frozenset()
+    home = str(Path.home())
+    written, resolved = _claude_root_pattern(home), _claude_root_pattern(os.path.realpath(home))
+    if written == resolved:
+        return frozenset()
+    present = set(rules)
+    repeats: set[str] = set()
+    for rule in present:
+        tool, _, pattern = rule.partition("(")
+        if pattern.startswith(f"{resolved}/"):
+            if f"{tool}({written}{pattern[len(resolved):]}" in present:
+                repeats.add(rule)
+    return frozenset(repeats)
+
+
 async def _prepare_claude_write_asks(client: ClaudeAcpClient) -> None:
     """Build the session's write-protected ask rules before its launch, off the loop.
 
     Every session gets them, a Side Chat one too, so sibling seeds stay equal. Fail
     open: rules that cannot be built in time leave the session without them, with one
     warning, and the session still starts; the credential-path asks are unaffected.
+    Runs after the credential-path build, so it also records which rules of either set
+    repeat another (``_claude_respelled_asks``); with that unread, none counts as one.
     """
     client._claude_write_asks = ()
+    client._claude_respelled_asks = frozenset()
     try:
         rules = await asyncio.wait_for(
             asyncio.to_thread(_claude_write_ask_rules),
@@ -105,8 +136,15 @@ async def _prepare_claude_write_asks(client: ClaudeAcpClient) -> None:
             "(%s), so this session's file-edit tools reach those files without asking Crew",
             type(exc).__name__,
         )
-        return
+        rules = ()
     client._claude_write_asks = rules
+    try:
+        client._claude_respelled_asks = await asyncio.wait_for(
+            asyncio.to_thread(_respelled_home_asks, _own_claude_file_asks(client)),
+            timeout=_CLAUDE_WRITE_ASK_BUILD_TIMEOUT_S,
+        )
+    except (OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
+        logger.debug("the home folder's spellings could not be read (%s)", type(exc).__name__)
 
 
 def _log_write_asks_over_argv_budget() -> None:
@@ -143,28 +181,73 @@ def _carry_own_file_asks(
 ) -> dict[str, Any]:
     """Envelope *settings* with as many of the session's own file asks as *fits* allows.
 
-    Both sets if they fit the command line; else the credential-path asks alone, with
-    one warning; else neither, with one warning naming the last set dropped.
+    Both sets if they fit the command line; else the first of :func:`_ask_cuts` that
+    fits, or the last one, with its warning.
     """
-    credential = tuple(getattr(client, "_claude_credential_asks", ()))
-    write = tuple(getattr(client, "_claude_write_asks", ()))
-    both = _with_asks(settings, (*credential, *write))
-    if fits(both):
-        return both
-    if write and not credential:
-        _log_write_asks_over_argv_budget()
-        return settings
+    asks = (
+        *getattr(client, "_claude_credential_asks", ()),
+        *getattr(client, "_claude_write_asks", ()),
+    )
+    carried = _with_asks(settings, asks)
+    if fits(carried):
+        return carried
+    warn: Callable[[], None] | None = None
+    for cut, warn in _ask_cuts(_own_ask_sets(client), log_credential_over):
+        kept = [rule for rule in asks if rule not in cut]
+        carried = _with_asks(settings, kept) if kept else settings
+        if fits(carried):
+            break
+    if warn:
+        warn()
+    return carried
+
+
+#: ``(credential-path, write-protected, repeats)``: a session's own ask rules, and those of
+#: either set that only spell the home folder a second way (:func:`_respelled_home_asks`).
+_OwnAsks = tuple[set[str], set[str], Collection[str]]
+
+
+def _own_ask_sets(client: object) -> _OwnAsks:
+    """The :data:`_OwnAsks` this session built itself."""
+    return (
+        set(getattr(client, "_claude_credential_asks", ())),
+        set(getattr(client, "_claude_write_asks", ())),
+        getattr(client, "_claude_respelled_asks", frozenset()),
+    )
+
+
+def _ask_cuts(
+    own: _OwnAsks, log_credential_over: Callable[[], None]
+) -> list[tuple[set[str], Callable[[], None] | None]]:
+    """What to leave out of settings past the command-line budget: each cut to try, in
+    order, with the warning it needs. The last one is taken whether or not it fits.
+
+    The write-protected asks go before the credential-path ones, and a set's repeats
+    before the set. A set is cut to its repeats only where it would otherwise go whole.
+    So the credential-path asks keep both spellings while they fit alone, even where
+    cutting both sets' repeats would make room for the write-protected ones: a Claude Code
+    that matched only the spelling in a rule still asks for every path it did before.
+    """
+    credential, write, respelled = own
+    write_repeats, credential_repeats = write & set(respelled), credential & set(respelled)
+    cuts: list[tuple[set[str], Callable[[], None] | None]] = []
+    if write_repeats:
+        cuts.append((write_repeats, None))
     if write:
-        alone = _with_asks(settings, credential)
-        if fits(alone):
-            _log_write_asks_over_argv_budget()
-            return alone
-    log_credential_over()
-    return settings
+        cuts.append((write, _log_write_asks_over_argv_budget))
+    if credential_repeats:
+        if write:
+            cuts.append((credential_repeats | write_repeats, None))
+        cuts.append(
+            (credential_repeats | write, _log_write_asks_over_argv_budget if write else None)
+        )
+    if credential:
+        cuts.append((credential | write, log_credential_over))
+    return cuts
 
 
 def _fit_inline_own_file_asks(
-    client: ClaudeAcpClient,
+    own: _OwnAsks,
     inline: dict[str, Any],
     project_asks: set[str],
     *,
@@ -175,34 +258,31 @@ def _fit_inline_own_file_asks(
     """Drop the session's own file asks the exclusion's inline settings cannot carry.
 
     A Side Chat carries deny rules for the credential paths instead, so both sets go.
-    Otherwise, past the command-line budget (*fits*), the write-protected asks go first,
-    and the credential-path asks only if the rest still does not fit; one warning names
-    the last set dropped. A project file's own rules (*project_asks*) stay, since leaving those
-    out is what the later re-read refuses.
+    Otherwise, past the command-line budget (*fits*), the first of :func:`_ask_cuts` that
+    fits goes, or the last one, with its warning. A project file's own rules
+    (*project_asks*) stay, since leaving those out is what the later re-read refuses.
+    *own* is the session's own asks (:func:`_own_ask_sets`), or the sets an auxiliary
+    request builds the same way.
     """
-    credential = set(getattr(client, "_claude_credential_asks", ()))
-    write = set(getattr(client, "_claude_write_asks", ()))
+    permissions = inline.get("permissions")
+    asks = permissions.get("ask") if isinstance(permissions, dict) else None
 
     def strip(rules: set[str]) -> None:
-        permissions = inline.get("permissions")
-        if isinstance(permissions, dict) and isinstance(permissions.get("ask"), list):
-            permissions["ask"] = [
-                rule for rule in permissions["ask"] if rule not in rules or rule in project_asks
-            ]
+        if isinstance(permissions, dict) and isinstance(asks, list):
+            permissions["ask"] = [r for r in asks if r not in rules or r in project_asks]
 
     if side:
-        strip(credential | write)
+        strip(own[0] | own[1])
         return
     if fits(inline):
         return
-    if write:
-        strip(write)
-        if not credential or fits(inline):
-            _log_write_asks_over_argv_budget()
-            return
-    if credential:
-        strip(credential)
-        log_credential_over()
+    warn: Callable[[], None] | None = None
+    for cut, warn in _ask_cuts(own, log_credential_over):
+        strip(cut)
+        if fits(inline):
+            break
+    if warn:
+        warn()
 
 
 def _note_own_asks_past_budget(
@@ -226,6 +306,11 @@ def _note_own_asks_past_budget(
     held_asks = {rule for kind, rule in hold.restrictions if kind == "ask"}
     least = copy.deepcopy(settings)
     _fit_inline_own_file_asks(
-        client, least, held_asks, side=True, fits=fits, log_credential_over=log_credential_over
+        _own_ask_sets(client),
+        least,
+        held_asks,
+        side=True,
+        fits=fits,
+        log_credential_over=log_credential_over,
     )
     client._claude_own_asks_past_budget = not fits(settings) and fits(least)

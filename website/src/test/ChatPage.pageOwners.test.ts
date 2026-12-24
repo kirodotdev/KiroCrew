@@ -117,6 +117,7 @@ describe('pages/chat/page owners', () => {
       'useMainComposerHandoff',
       'useSignedLinkAnchor',
       'useComposerStaging',
+      'useSplitPaneDrafts',
       'useComposerDraftLifecycle',
       'useStagedFolderRefs',
       'useStagedDraftPersistence',

@@ -182,6 +182,30 @@ def harness_reads_agents_md(
     return claude_memory_imports_agents_md(project)
 
 
+def claude_loaded_user_files(
+    provider_type: str | None, project: str | None, *, user_memory_loaded: frozenset[str]
+) -> frozenset[Path]:
+    """Resolved steering files the session's Claude Code loads whole from
+    ``~/.claude/rules``, so Crew sends none of them again.
+
+    Empty on every other harness. *user_memory_loaded* is the live provider's record of
+    the files this session loaded when it started (``LLMProvider.user_memory_loaded``).
+    Claude Code does not read them again until a compaction, so a file counts only while
+    the disk still answers the same (:func:`kiro_crew.steering_plan.claude_user_memory_stamps`):
+    one linked or edited since is sent by Crew.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    if not isinstance(user_memory_loaded, frozenset) or not user_memory_loaded:
+        return frozenset()
+    if not ctx.is_claude_code(provider_type):
+        return frozenset()
+    from kiro_crew.steering_plan import claude_user_memory_stamps
+
+    now = claude_user_memory_stamps(project)
+    return frozenset(path for stamp, path in now.items() if stamp in user_memory_loaded)
+
+
 def _parent_claude_memory(project_root: Path | None) -> list[str]:
     """``file://`` entries for the ``CLAUDE.md`` files of each folder above *project_root*,
     up to and including its repository root (the nearest folder with a ``.git`` entry).
@@ -300,6 +324,7 @@ def _load_steering_resources(
     claude_memory: bool = False,
     claude_memory_only: bool = False,
     claude_local_memory: bool = False,
+    harness_loaded: Collection[Path] = frozenset(),
 ) -> str:
     """The steering text :func:`steering_resource_documents` keeps, joined.
 
@@ -318,6 +343,7 @@ def _load_steering_resources(
             claude_memory=claude_memory,
             claude_memory_only=claude_memory_only,
             claude_local_memory=claude_local_memory,
+            harness_loaded=harness_loaded,
         )
         if body is not None and str(resolved) not in off
     ]
@@ -335,6 +361,7 @@ def steering_resource_documents(
     claude_memory: bool = False,
     claude_memory_only: bool = False,
     claude_local_memory: bool = False,
+    harness_loaded: Collection[Path] = frozenset(),
 ) -> list[tuple[Path, Path, str | None]]:
     r"""``(path, resolved, body)`` for each document the steering load admits.
 
@@ -356,6 +383,8 @@ def steering_resource_documents(
     itself, through the same admission gate. *claude_memory_only* loads those files
     alone, for a member or named-agent session whose own steering arrives elsewhere.
     *claude_local_memory* adds ``CLAUDE.local.md`` (:func:`crew_loads_claude_local_memory`).
+    *harness_loaded* are resolved files the harness loads itself
+    (:func:`claude_loaded_user_files`), left out as ``AGENTS.md`` is.
 
     Loads steering files from the agent config's resources array.
 
@@ -393,7 +422,7 @@ def steering_resource_documents(
             return _admitted_documents(
                 [*resources, *_claude_memory_imports(resources, project_root)],
                 project_root,
-                set(),
+                set(harness_loaded),
                 linked_anywhere=frozenset(resources),
             )
         cfg_path = ctx.kiro_agents_dir() / "kirocrew.json"
@@ -434,16 +463,16 @@ def steering_resource_documents(
         # that reaches the same file another way is the same file. Folded like
         # every identity compare here, so a resolve that kept the ``\\?\``
         # prefix cannot admit a second copy of a document.
-        read_by_harness = (
-            {strip_extended_length_prefix((project_root / "AGENTS.md").resolve())}
-            if harness_reads_agents_md and project_root is not None
-            else set()
-        )
+        read_by_harness = set(harness_loaded)
+        if harness_reads_agents_md and project_root is not None:
+            read_by_harness.add(
+                strip_extended_length_prefix((project_root / "AGENTS.md").resolve())
+            )
     except Exception as exc:
         logger.debug("steering load failed: %s", type(exc).__name__)
         return []
     return _admitted_documents(
-        resources, project_root, set(read_by_harness), linked_anywhere=frozenset(memory)
+        resources, project_root, read_by_harness, linked_anywhere=frozenset(memory)
     )
 
 
@@ -1072,8 +1101,8 @@ def _read_agent_prompt_file(
     try:
         source = expand_prompt_ref(ref)
         if source.is_absolute() and not _is_checkout_spec(spec_path, project):
-            source = source.resolve()
-            if is_unsafe_prompt_path(source):
+            handed, source = source, source.resolve()
+            if is_unsafe_prompt_path(source, handed):
                 return _unread(source, "not an allowed location")
             text = ctx.safe_read_file(str(source))
         else:
@@ -1083,7 +1112,7 @@ def _read_agent_prompt_file(
             if resolved_source is None:
                 return _unread(ref, "outside the agent's folder")
             source, root = resolved_source
-            if is_unsafe_prompt_path(source.resolve()):
+            if is_unsafe_prompt_path(source.resolve(), source):
                 return _unread(source, "not an allowed location")
             prompt_bytes = ctx.safe_read_file_bytes_nolink(
                 _share_as_drive(str(source)), within_root=str(root)
@@ -1138,9 +1167,11 @@ def _crewmate_worker_prompt(
     try:
         disk = _worker_base().get("prompt")
         disk_prompt = disk if isinstance(disk, str) else ""
-        merged = worker_session_spec({"prompt": disk_prompt}, session_key, mounted=mounted).get(
-            "prompt"
-        )
+        # Without the channel rewrite, so the Bot's additions come off the disk prompt
+        # intact; a channel session's rewrite is applied to the whole block below.
+        merged = worker_session_spec(
+            {"prompt": disk_prompt}, session_key, mounted=mounted, channel=False
+        ).get("prompt")
     except (WorkerKitUnreadable, AgentSpecUnreadable):
         # The session itself is refused where its spec is projected; the
         # contract keeps the worker's base rather than failing the turn's assembly.
@@ -1148,7 +1179,11 @@ def _crewmate_worker_prompt(
         return worker_base
     merged = merged if isinstance(merged, str) else ""
     addition = merged[len(disk_prompt) :].strip() if merged.startswith(disk_prompt) else ""
-    return f"{worker_base}\n\n{addition}" if addition else worker_base
+    block = f"{worker_base}\n\n{addition}" if addition else worker_base
+    from kiro_crew.channel_host.bot_messaging_session import channel_session_spec
+
+    rewritten = channel_session_spec({"prompt": block}, session_key).get("prompt")
+    return rewritten if isinstance(rewritten, str) else block
 
 
 def _resolve_agent_prompt(
@@ -1242,8 +1277,8 @@ def _resolve_agent_prompt(
         background_jobs=lambda: _live_background_jobs(provider_type, key),
         member_dispatch_mounted=member_dispatch_mounted,
     )
-    # A repo's or the owner's conductor.md (the ``conductor_worker_guidance``
-    # preview), after a shipped conductor's whole contract. "" while it is off.
+    # A repo's or the owner's conductor.md (``kiro_crew.worker_guidance``), after a
+    # shipped conductor's whole contract. "" in the LTS edition.
     from kiro_crew import worker_guidance as _guidance
 
     if not rendered:
@@ -1397,9 +1432,9 @@ def _render_contract(
     # that held only the pointer empty: no block rather than a blank one.
     if not agent_prompt.strip():
         return ""
-    # A dispatched worker's guidance file (the ``conductor_worker_guidance``
-    # preview), after the stock prompt and after every placeholder above is filled,
-    # so nothing in a repo's text is ever resolved. "" while the preview is off.
+    # A dispatched worker's guidance file (``kiro_crew.worker_guidance``), after the
+    # stock prompt and after every placeholder above is filled, so nothing in a
+    # repo's text is ever resolved. "" in the LTS edition.
     from kiro_crew import worker_guidance as _guidance
 
     guidance = (

@@ -1,14 +1,13 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Info, Settings2 } from 'lucide-react'
+import { ChevronRight, ExternalLink, Info, Settings2 } from 'lucide-react'
 
 import { api } from '../../api/client'
 import type { WorkerGuidanceFile, WorkerGuidanceRulesLayer, WorkItemGuidance } from '../../api/crewBoard'
-import { usePreviewFlag } from '../../hooks/usePreviewFlag'
+import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
-import { guidanceDirs } from '../../lib/workerGuidance'
-import { PREVIEW_CONDUCTOR_WORKER_GUIDANCE } from '../../utils/previewFlags'
+import { guidanceDirs, rulesDirs, WORKER_GUIDANCE_DOC } from '../../lib/workerGuidance'
 import ErrorNotice from '../ErrorNotice'
 import { Btn } from '../ui'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
@@ -22,23 +21,23 @@ export function workerGuidanceQueryKey(conductor: string): readonly unknown[] {
  * The conductor Board's Status worker guidance chip (rfc-conductor-worker-profiles.md
  * v0): every guidance file this chat's conductor may hand a worker, with the
  * name and description its turn note shows (`worker_guidance.conductor_note`),
- * and how it picks. The list is read-only: the files are edited by hand. Renders nothing while the `conductor_worker_guidance`
- * preview is off. *onOpenSteering*, when given, opens this chat's own
+ * and how it picks. The list is read-only: the files are edited by hand. Renders nothing in a
+ * build without conductor mode (LTS). *onOpenSteering*, when given, opens this chat's own
  * "Steering in this chat" list (the side panel's Context breakdown tab).
  */
 export function WorkerGuidanceChip({ conductor, onOpenSteering }: { conductor: string; onOpenSteering?: () => void }) {
-  const on = usePreviewFlag(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
+  const on = useCrewMode()
   if (!on || !conductor) return null
   return <WorkerGuidanceChipOn conductor={conductor} onOpenSteering={onOpenSteering} />
 }
 
 /**
  * A Board item's guidance chip: the guidance file the item was dispatched with,
- * its path on hover. Nothing for an item that ran with none, or while the
- * preview is off.
+ * its path on hover. Nothing for an item that ran with none, or in a build
+ * without conductor mode (LTS).
  */
 export function ItemGuidanceChip({ guidance }: { guidance?: WorkItemGuidance | null }) {
-  const on = usePreviewFlag(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
+  const on = useCrewMode()
   if (!on || !guidance?.name) return null
   return (
     <span
@@ -251,8 +250,8 @@ function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string
         data-testid="worker-guidance-popover"
         ref={contentRef}
         tabIndex={-1}
-        // Focus the panel itself, not its first control: the only controls are
-        // links near the bottom, and focus there would scroll the list away.
+        // Focus the panel itself, not its first control (the doc link): a focus
+        // ring there reads as the thing to do before the list is read.
         onOpenAutoFocus={e => { e.preventDefault(); contentRef.current?.focus({ preventScroll: true }) }}
         className="w-[380px] max-w-[90vw] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
       >
@@ -260,7 +259,13 @@ function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string
         {/* Plain text, not an info tip: a tip opens over the rows below it,
             right where the options are. */}
         <p id={titleId} className="text-[12.5px] font-medium text-text-strong">{i18nT('components.workerGuidance.title')}</p>
-        <p className="mt-1 text-muted leading-snug">{i18nT('components.workerGuidance.intro_access')}</p>
+        {/* What conductor.md and the workers/ folder do, and the doc on both. The
+            copy keeps its Feature previews key, which the 2026-12-17 data-folder
+            copy decision pins; it moved here when the preview row was removed. */}
+        <p className="mt-1 mb-0 text-muted leading-snug">{i18nT('pages.developer.featurePreviewsTab.conductor_worker_guidance_desc', { ...guidanceDirs, ...rulesDirs })}</p>
+        <a href={WORKER_GUIDANCE_DOC} target="_blank" rel="noopener noreferrer" data-testid="worker-guidance-doc" className="mt-1 inline-flex items-center gap-1 text-accent hover:underline">
+          {i18nT('pages.developer.featurePreviewsTab.conductor_worker_guidance_doc')} <ExternalLink size={12} aria-hidden="true" />
+        </a>
         {read.isError && <ErrorNotice variant="inline" message={i18nT('components.workerGuidance.load_failed')} askAgent testId="worker-guidance-load-error" />}
         {data && data.files.length > 0 && (
           // How the conductor uses the list below; the board label is where its pick shows.

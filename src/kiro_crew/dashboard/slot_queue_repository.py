@@ -108,6 +108,10 @@ RESTORED_QUEUE_KEY = "_restored_from_disk"
 SOURCE_CHANNELS_KEY = "_directive_source_channels"
 #: Entry key: the sender line a recovery's first attempt stamped (``_queue_recovery``).
 RECOVERY_SENDER_KEY = "_recovery_sender"
+#: Entry key: the agent a queued sub-agent completion, or a verbatim requeue of its
+#: turn, reports as (``queue_drain.reported_agent``). Gateway-written and
+#: process-local: a kinded entry is not durable, and an edit removes it.
+REPORT_AGENT_KEY = "_report_agent"
 #: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
 PUT_BACK_KEY = "_signout_put_back"
 #: How many put-back entries share one row: it is theirs only when they drain together.
@@ -176,6 +180,12 @@ def is_held_queue_entry(item: dict[str, Any]) -> bool:
     return bool(item.get(RESTORED_QUEUE_KEY)) and not (
         item.get(RESTORED_SEND_CHOSEN_KEY) or item.get(RESTORED_BOOT_ACCEPTED_KEY)
     )
+
+
+def holds_sendable_entry(queue: Any) -> bool:
+    """Whether *queue* holds an entry a drain sends on its own: any entry that is
+    not held (:func:`is_held_queue_entry`). A queue of held cards alone is idle."""
+    return any(not is_held_queue_entry(item) for item in queue or ())
 
 
 #: Marks the entry a ``session_run_queued`` chose on a running target. The verb
@@ -1256,6 +1266,9 @@ class SlotQueueRepository:
                 # The sender line a retry's first attempt stamped names whose words
                 # those were; replacement text is the editor's, so the line goes.
                 item.pop(RECOVERY_SENDER_KEY, None)
+            # An edited card is the editor's to send, even with its words kept: its
+            # turn reports as no sub-agent run's agent.
+            item.pop(REPORT_AGENT_KEY, None)
             if item["content"] != previous and isinstance(item.get("meta"), dict):
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.

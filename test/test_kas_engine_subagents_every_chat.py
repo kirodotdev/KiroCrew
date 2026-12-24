@@ -553,3 +553,31 @@ def test_the_contract_names_the_engine_tool_only_where_the_mount_can_run(
     for key in ("cron:job-1", "slack:C1:T1"):
         mode = engine.contract_engine_subagent_mode(PROVIDER_LABEL_KAS, agent, key)
         assert mode == ("" if own else "replace"), key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", ["kirocrew-worker", "kirocrew-mate-worker"])
+async def test_a_workers_prompt_names_no_spawn_tool_its_mount_takes_away(
+    agents_dir, setting, request, agent
+):
+    """With the preview on, a worker's spawn tools are switched off for the
+    engine's own sub-agent tool, and its prompt has no engine-sentence rewrite to
+    swap a tool name. So its own prompt names neither spawn tool."""
+    from kiro_crew import mate_worker
+
+    _as_bot_worker(request, agent)
+    prompt = (
+        agent_mod._WORKER_SYSTEM_PROMPT
+        if agent == "kirocrew-worker"
+        else mate_worker.mate_worker_prompt()
+    )
+    _write(agents_dir, _spec())
+    _write(agents_dir, {**_spec(agent), "prompt": prompt})
+    setting(True)
+    batch = await _batch(agent, "dashboard:t1")
+    entry = batch[agent]
+    excluded = entry.get("excludedTools") or []
+    assert all(t in excluded for t in _SPAWN)
+    for _server, tool in engine._SPAWN_TOOLS:
+        assert tool not in entry["prompt"], tool
+        assert tool not in prompt, tool

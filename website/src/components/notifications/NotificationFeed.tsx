@@ -2,9 +2,9 @@ import { safeSetItem } from '../../utils/safeStorage'
 import { useState, useMemo, useCallback, useEffect, useRef, type ReactNode } from 'react'
 import { Bell, BellOff, Check, CheckCheck, Layers, X } from 'lucide-react'
 import { motion, useReducedMotion } from 'framer-motion'
-import { useNavigate } from 'react-router-dom'
 import { shallowEqual } from 'react-redux'
 import { useGuardedLeave } from '../NavigationLeaveGuard'
+import { useOpenNoteLink } from './openNoteLink'
 import { useAppSelector, useAppDispatch } from '../../store'
 import { clearNotifications, ackAllNotifications, deleteNotification, decideApprovalRow, dismissLocalApprovalRow, approvalMarks, rowPhase } from '../../store/notificationsSlice'
 import { api } from '../../api/client'
@@ -26,6 +26,8 @@ import { CrewmateNoteFace, CrewmateNoteLabel, CrewmateNoteName, CrewmateRosterEr
 import NotificationClearButton, { NOTIF_CONTROL_HEIGHT } from './NotificationClearButton'
 import { keepsOutOfDayClear, stackKeyOf, stackLabelOf } from './notificationStacks'
 import { CREW_API_CHANNEL, crewApiAppOf } from './crewApiNote'
+import { sessionAllowLabel } from '../chat-input/sessionAllow'
+import { SessionRiskLine } from '../HighRiskLine'
 import { Trans } from 'react-i18next'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
@@ -195,7 +197,8 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
     return map
   }, [filtered])
 
-  const navigate = useNavigate()
+  // A note's link navigates as written; a local chat link selects its session first.
+  const openNoteLink = useOpenNoteLink()
   // Same gate as the detail panel: a note's action button navigates away from
   // whatever page the feed is floating over, and the ask belongs in front of the
   // handler rather than around its navigate call.
@@ -680,7 +683,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                   .filter(a => typeof a?.id === 'string' && typeof a?.label === 'string' && typeof a?.url === 'string')
                   .map(a => ({ ...a, label: noteActionLabel(n, a), safeUrl: safeInternalUrl(a.url) }))
                   .filter(a => a.safeUrl)
-                const approveLabel = i18nT('components.notifications.notificationFeed.approve')
+                const approveLabel = sessionAllowLabel(n.session_allow) || i18nT('components.notifications.notificationFeed.approve')
                 const rejectLabel = i18nT('components.notifications.notificationFeed.reject')
                 // A settled row (retired, or decided with a failed DELETE) has
                 // no Approve/Reject to retry with, so a retryable failure from
@@ -709,6 +712,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                     <MessageErrorBoundary rawContent={bodyText}>
                       <MarkdownRenderer content={bodyText} readOnlyCode />
                     </MessageErrorBoundary>
+                    {isApproval && <SessionRiskLine sessionAllow={n.session_allow} className="mt-1 text-[12px]" />}
                   </div>
                 ) : undefined
                 // Outside the row's Clickable in both variants: that control is
@@ -797,7 +801,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                     { id: 'approve', label: approveLabel, tone: 'ok' as const, onClick: () => resolveApprovalNote(n, 'approve') },
                     { id: 'reject', label: rejectLabel, tone: 'danger' as const, onClick: () => resolveApprovalNote(n, 'reject') },
                   ] : []),
-                  ...urlActions.map(a => ({ id: a.id, label: a.label, tone: 'text' as const, onClick: () => leave(() => navigate(a.safeUrl!), a.safeUrl!) })),
+                  ...urlActions.map(a => ({ id: a.id, label: a.label, tone: 'text' as const, onClick: () => leave(() => openNoteLink(a.safeUrl!), a.safeUrl!) })),
                 ]
                 // An expanded stack gets a header row above its newest note,
                 // as macOS Notification Center does: who sent it on the left,
@@ -961,7 +965,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                               key={a.id}
                               type="button"
                               className={`${actionBtn} text-text`}
-                              onClick={e => { e.stopPropagation(); leave(() => navigate(a.safeUrl!), a.safeUrl!) }}
+                              onClick={e => { e.stopPropagation(); leave(() => openNoteLink(a.safeUrl!), a.safeUrl!) }}
                             >{a.label}</button>
                           ))}
                           <span className="flex-1" />

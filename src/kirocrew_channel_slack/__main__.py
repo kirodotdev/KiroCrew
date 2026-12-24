@@ -47,8 +47,9 @@ def main() -> None:
 
     # First, before the imports below take their time: the host waits for it.
     secret = host_secret()
-    from kirocrew_channel_slack.server import create_server
+    from kirocrew_channel_slack.server import create_server, quiet_sdk_log
 
+    quiet_sdk_log()
     port = int(os.environ.get("CHANNEL_PORT", "0"))
     if port <= 0:
         raise SystemExit("CHANNEL_PORT is not set")

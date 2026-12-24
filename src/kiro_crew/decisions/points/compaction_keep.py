@@ -27,12 +27,14 @@ data and changes no byte of the replay.
 
 Where it runs, and where it deliberately does not
 -------------------------------------------------
-``session_compaction.CompactionCoordinator._compact_session``, at the top, as a
-background task, with the transcript boundary captured synchronously before the task
-exists -- the scoring runs beside the compaction, so a read taken inside the task can
-already include rows the compaction appended, and scoring those would describe a
-transcript the compaction was not about. That method is the ONE funnel both automatic
-entry points reach
+``session_compaction.CompactionCoordinator._compact_session``, where the background
+task starts before the first arm when no rotation can run, at the Claude arm or in
+``_run_method_ladder`` after ``try_rotation`` hands off a configured rotation, and
+not at all when that rotation runs, with the transcript boundary captured
+synchronously before the task exists -- the scoring runs beside the compaction, so a
+read taken inside the task can already include rows the compaction appended, and
+scoring those would describe a transcript the compaction was not about. That method
+is the ONE funnel both automatic entry points reach
 -- the per-turn threshold trigger (``check_context_usage`` ->
 ``_trigger_compaction``) and the awaited between-turn one (``compact_if_needed``)
 -- and it is reached BEFORE the Claude arm, before ``_recycle_unmanaged`` and
@@ -70,8 +72,8 @@ The whole slot transcript, at the fitting stage below: user and assistant text,
 every tool-call input redacted and clipped, and every tool RESULT replaced by
 ``ok, N chars (omitted)`` -- results are never sent, only their sizes. That is a
 category neither of the keystone's existing scopes covers: ``tool_args`` was
-reviewed as the arguments of the one call about to run, not as everything the
-session has run, in a request one to two orders of magnitude larger. So this point
+reviewed as one tool-call argument, not as everything the session has run, in a
+request one to two orders of magnitude larger. So this point
 needs a THIRD scope, ``consent.STATE_KEY_COMPACTION``, which absent reads as NOT
 consented (``gate.POINTS_NEEDING_COMPACTION``, refused by
 ``gate._scope_consented``). An install that consented before this scope existed --
@@ -120,9 +122,11 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from kiro_crew import decisions as core
+from kiro_crew.credential_cut import MARK, cut_head, cut_tail
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.points import as_text
 from kiro_crew.decisions.pool import off_loop
+from kiro_crew.decisions.scan_text import redact_readings
 from kiro_crew.decisions.types import Answer, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -320,7 +324,13 @@ def redacted(text: object, limit: int | None) -> str:
 
     Goes through :func:`~kiro_crew.platform.context.redact_via_context`, not
     ``security.redact_credentials`` alone, so a loaded companion's credential patterns
-    apply too. Exfiltration URLs are cleared on top.
+    apply too. Exfiltration URLs are cleared on top. Both run under
+    ``redaction_switch.always_scan``: a compaction runs inside its chat turn's CHAT
+    seam, where the redaction setting would skip them, and the decision model is not
+    the owner.
+
+    A tool input is JSON text, where an escape can hide a key from every pattern, so the
+    redactors also read it with its escapes undone (``scan_text.redact_readings``).
 
     Clipped AFTER redaction: a cut inside a secret leaves a fragment no pattern matches.
     The clip keeps the HEAD, because a tool input is identified by its start (the
@@ -337,13 +347,18 @@ def redacted(text: object, limit: int | None) -> str:
         # breaking the point's import on the compaction path.
         from kiro_crew.platform.context import redact_via_context
         from kiro_crew.security import redact_exfiltration_urls
+        from kiro_crew.security.redaction_switch import always_scan
 
-        cleaned = redact_via_context(raw)
-        cleaned, _warnings = redact_exfiltration_urls(cleaned)
+        with always_scan():
+            cleaned = redact_readings(
+                raw, lambda value: redact_exfiltration_urls(redact_via_context(value))[0]
+            )
     except Exception:
         logger.debug("compaction.keep: redaction failed; dropping the field", exc_info=True)
         return ""
-    return cleaned if limit is None else cleaned[:limit]
+    # ``cut_head``, since the redaction leaves keys only the gate's scan reads (a short
+    # vendor key).
+    return cleaned if limit is None else cut_head(cleaned, limit)
 
 
 def head_tail(text: str, share: float) -> str:
@@ -363,7 +378,7 @@ def head_tail(text: str, share: float) -> str:
     if keep == 0:
         return ""
     half = max(1, keep // 2)
-    return text[:half] + " … " + text[-half:]
+    return cut_head(text, half + 1).removesuffix(MARK) + " … " + cut_tail(text, half)
 
 
 def result_placeholder(chars: int) -> str:
@@ -684,9 +699,8 @@ def build_state(transcript: Transcript, stage: Stage) -> dict[str, Any]:
 def estimated_tokens(state: Mapping[str, Any]) -> int:
     """Roughly how many tokens *state* is, rendered the way the wire renders it.
 
-    ``json.dumps`` rather than ``len`` of the parts, for the reason
-    ``gate._scan_text`` dumps: the fitting decision has to be made about the bytes
-    that will actually be sent, keys and quoting included.
+    ``json.dumps`` rather than ``len`` of the parts: the fitting decision has to be made
+    about the bytes that will actually be sent, keys and quoting included.
     """
     try:
         rendered = json.dumps(state, ensure_ascii=False, default=str)
@@ -1164,10 +1178,9 @@ async def _record(
 ) -> dict[str, Any] | None:
     """Write one row and return it, or ``None`` when it did not land. Never raises.
 
-    OFF THE LOOP and bounded, the shape ``gate._write`` and
-    ``tool_risk._record_outcome`` already use for the same write on the same loop:
-    this coroutine runs on the gateway's event loop, so a synchronous append would
-    put a lock wait and a filesystem write there.
+    OFF THE LOOP and bounded, the shape ``gate._write`` already uses for the same
+    write on the same loop: this coroutine runs on the gateway's event loop, so a
+    synchronous append would put a lock wait and a filesystem write there.
     """
     try:
         row = _log.build_row(

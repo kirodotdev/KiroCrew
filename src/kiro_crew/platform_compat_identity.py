@@ -1307,6 +1307,21 @@ def effective_uid() -> int | None:
     return os.geteuid()
 
 
+#: Where systemd keeps this host's id.
+MACHINE_ID_PATH = "/etc/machine-id"
+
+
+def machine_id() -> str:
+    """This host's systemd machine id, or ``""`` where there is none or it cannot be read."""
+    if sys.platform != "linux":
+        return ""
+    try:
+        with open(MACHINE_ID_PATH, encoding="ascii") as fh:
+            return fh.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
 #: Linux ``struct ucred``, as ``SO_PEERCRED`` returns it: pid_t pid, uid_t uid, gid_t gid.
 _UCRED_FORMAT = "=iII"
 
@@ -1365,6 +1380,26 @@ def unix_socket_peer_pidfd(sock: socket.socket) -> int | None:
         return None
     (fd,) = struct.unpack("=i", raw)
     return int(fd) if fd >= 0 else None
+
+
+def pidfd_is_running(pidfd: int, pid: int) -> bool:
+    """Whether the process *pidfd* names still runs, numbered *pid* here. Linux only.
+
+    ``False`` once it has exited, reaped or not, and when it cannot be read. *pidfd*
+    stays the caller's to close.
+    """
+    # Imported here: a module-level binding would become a name the facade serves.
+    import select
+
+    try:
+        with open(f"/proc/self/fdinfo/{pidfd}", encoding="ascii") as handle:
+            numbers = [line.split()[1] for line in handle if line.startswith("Pid:")]
+        poller = select.poll()
+        poller.register(pidfd, select.POLLIN)
+        # A pidfd turns readable when its process exits.
+        return numbers == [str(pid)] and not poller.poll(0)
+    except (OSError, ValueError, IndexError):
+        return False
 
 
 def unix_socket_peer_uid(sock: socket.socket) -> int | None:

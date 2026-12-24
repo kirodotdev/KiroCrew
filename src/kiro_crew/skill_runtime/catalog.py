@@ -13,7 +13,8 @@ name up.
 
 The tree walk itself (``skills_discovery._iter_skill_files``) and the trust verdict
 that selects a scope (``skills_body_reads``) live outside this package. All state is the loader's; the structures a
-background build publishes into are guarded by ``loader._catalog_lock``.
+background build publishes into are guarded by ``loader._catalog_lock``, except the
+walk loaders of one root set share (``shared_walk``).
 """
 
 from __future__ import annotations
@@ -31,7 +32,10 @@ from contextvars import copy_context
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
+from kiro_crew.skill_runtime import shared_walk
+
 if TYPE_CHECKING:
+    from kiro_crew.skill_search_index import SkillSearchIndex
     from kiro_crew.skills import SkillsLoader, _ScopedSkillEntry
 
 logger = logging.getLogger("kiro_crew.skills")
@@ -45,17 +49,30 @@ def _disabled_app_names() -> frozenset[str]:
     flat link), so the first path segment names the owning app.
 
     Read once per matching pass rather than per skill: this runs on every
-    message, and ``is_app_enabled`` reads a JSON file per call. Failures return
+    message, and ``is_app_enabled`` reads a JSON file per call. Only each
+    installed record is read, as ``list_apps`` reads it (the owner's disable
+    applies, a damaged record is left out), and no ``app.json``. Failures return
     an EMPTY set on purpose — the gate then hides nothing, which keeps a
     transient read error from silently stripping an enabled app's skills.
     Deferred import: ``apps.manager`` is a higher layer than this module.
     """
     try:
-        from kiro_crew.apps.manager import list_apps
-
-        return frozenset(
-            str(a.get("name")) for a in list_apps() if a.get("name") and not a.get("enabled")
+        from kiro_crew.apps.manager import (
+            InstalledRecordShapeError,
+            _read_installed,
+            _recorded_app_names,
+            apps_dir,
         )
+
+        disabled: set[str] = set()
+        for name in _recorded_app_names(apps_dir()):
+            try:
+                meta = _read_installed(name, check_consent=False)
+            except InstalledRecordShapeError:
+                continue
+            if meta is not None and meta.name and not meta.enabled:
+                disabled.add(meta.name)
+        return frozenset(disabled)
     except Exception:
         logger.debug("skills: could not read app enablement", exc_info=True)
         return frozenset()
@@ -707,12 +724,21 @@ def _advance_clean_locked(loader: SkillsLoader, target: int) -> None:
 
 
 def _publish_locked(
-    loader: SkillsLoader, project_key: str, rows: list[tuple[str, Path, str | None]]
+    loader: SkillsLoader,
+    project_key: str,
+    rows: list[tuple[str, Path, str | None]],
+    *,
+    since: float | None = None,
 ) -> None:
-    """Serve *rows* as *project_key*'s list for a TTL. The caller holds ``_catalog_lock``."""
+    """Serve *rows* as *project_key*'s list for a TTL. The caller holds ``_catalog_lock``.
+
+    The TTL runs from *since* when given (when the shared walk that read the rows
+    started), else from now.
+    """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
 
-    loader._iter_cache[project_key] = (time.monotonic() + sk._ITER_CACHE_TTL_SECS, rows)
+    start = time.monotonic() if since is None else since
+    loader._iter_cache[project_key] = (start + sk._ITER_CACHE_TTL_SECS, rows)
     loader._catalog_incomplete.discard(project_key)
 
 
@@ -811,30 +837,73 @@ def _catalog_worker_loop(loader: SkillsLoader) -> None:
     multiply that one corpus's filesystem work by the session count.
     """
     while True:
+        prune: tuple[tuple[str, ...], int] | None = None
         with loader._catalog_lock:
             if loader._closed:
                 return
             if loader._catalog_pending:
                 project_key, generation = loader._catalog_pending.popitem()
+            elif loader._prune_job is not None:
+                # Idle: one batch of the metadata prune, then the queue again.
+                prune, loader._prune_job = loader._prune_job, None
+                loader._metadata_pruning = True
+                index = loader._search_index
+                project_key, generation = "", -1
             else:
                 # Cleared under the same lock the producer sets it under, and
                 # only after observing an empty queue, so a scope queued in
                 # between cannot lose its wakeup.
                 loader._catalog_wakeup.clear()
                 project_key, generation = "", -1
+        if prune is not None:
+            _run_prune_batch(loader, index, *prune)
+            continue
         if generation < 0:
             loader._catalog_wakeup.wait()
             continue
         loader._run_catalog_build(project_key, generation)
 
 
+def _run_prune_batch(
+    loader: SkillsLoader, index: SkillSearchIndex | None, roots: tuple[str, ...], after: int
+) -> None:
+    """Run one metadata-prune batch past rowid *after* and queue the next one.
+
+    ``_metadata_pruning`` holds the index handle for the batch, so a ``close()``
+    that lands meanwhile leaves shutting it down to here, as it does for a build.
+    """
+    following: int | None = None
+    try:
+        if index is not None:
+            _, following = index.prune_metadata_batch(
+                functools.partial(_prune_probe_path, roots), after
+            )
+    except Exception:  # noqa: BLE001 — a failed prune must not kill the worker
+        logger.warning("skill catalog: metadata prune failed", exc_info=True)
+    finally:
+        with loader._catalog_lock:
+            loader._metadata_pruning = False
+            # A newer build's job replaces this one's remainder.
+            if following is not None and not loader._closed and loader._prune_job is None:
+                loader._prune_job = (roots, following)
+            index_to_close = loader._search_index if loader._closed else None
+        if index_to_close is not None:
+            index_to_close.close()
+
+
 def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) -> None:
     """Walk *project_key*'s roots off the request path and publish the result.
 
-    Failure is logged and dropped: a scope keeps serving whatever it had, which
-    is strictly better than failing a turn over a tree that could not be read
-    this once.
+    A revalidation (the scope's list is still held) may instead
+    reuse another loader's walk of the same root set (``shared_walk.claim``). Failure
+    is logged and dropped: a scope keeps serving whatever it had, which is
+    strictly better than failing a turn over a tree that could not be read this
+    once.
     """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    walk: shared_walk.SharedWalk | None = None
+    shared: shared_walk.WalkResult | None = None
     try:
         with loader._catalog_lock:
             if loader._closed:
@@ -859,47 +928,85 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
         # key — publishing a catalog that names neither configuration's tree.
         epoch = index.catalog_epoch() if index is not None else None
         scope_id = loader._catalog_scope_id(project_key)
-        rows = loader._iter_uncached(project_key or None)
-        fingerprints = loader._catalog_fingerprints_for(rows)
-        # PERSIST BEFORE PUBLISHING. The store is where a cross-process
-        # invalidation is detected: `"stale"` means another process recorded a
-        # mutation while this walk ran, so these rows must not be served either.
-        # `"unavailable"` is the opposite case — the rows are fine and only the
-        # database is missing (a read-only home), and refusing to serve them
-        # would make every turn re-walk.
-        #
-        # Under the drop lock, which an invalidation holds across its own drop: a
-        # mutation that overtakes the check below therefore drops AFTER this store
-        # and deletes its rows, rather than dropping first and having them land
-        # on top.
-        with loader._catalog_drop_lock:
-            with loader._catalog_lock:
-                if generation != loader._catalog_generation:
-                    # A mutation landed while this walk ran. Its drop can have
-                    # FAILED, leaving the epoch unmoved, so the store below would
-                    # accept these pre-mutation rows under a fresh build time;
-                    # neither persist nor publish them.
-                    return
-                # A drop no invalidation could land goes into this store's own
-                # transaction. As a write of its own it would refuse these rows
-                # (it moves the epoch) or, after them, delete them.
-                drop_first = loader._snapshot_clean_generation < generation
-            outcome = (
-                index.store_catalog(
-                    scope_id,
-                    [(name, str(path), within or "") for name, path, within in rows],
-                    epoch=epoch,
-                    drop_first=drop_first,
-                )
-                if index is not None
-                else "unavailable"
+        with loader._catalog_lock:
+            # Only a revalidation joins. A cold build, a rebuild after an
+            # invalidation and a build that owes a failed drop (its store lands
+            # it) walk themselves.
+            may_join = (
+                project_key in loader._iter_cache
+                and loader._snapshot_clean_generation >= generation
             )
-            if outcome == "stored" and drop_first:
+        walk, shared = shared_walk.claim(
+            scope_id, epoch, time.monotonic(), sk._ITER_CACHE_TTL_SECS, may_join=may_join
+        )
+        while walk is None:
+            # The walk this build waited for published nothing. Claim again only
+            # while this build is still wanted, as at its start, and under the
+            # epoch as it is now: that walk's store may have moved it, and this
+            # build has walked nothing yet.
+            with loader._catalog_lock:
+                if loader._closed or generation != loader._catalog_generation:
+                    return
+            epoch = index.catalog_epoch() if index is not None else None
+            walk, shared = shared_walk.claim(
+                scope_id, epoch, time.monotonic(), sk._ITER_CACHE_TTL_SECS, may_join=may_join
+            )
+        if shared is None:
+            rows = loader._iter_uncached(project_key or None)
+            fingerprints = loader._catalog_fingerprints_for(rows)
+            # PERSIST BEFORE PUBLISHING. The store is where a cross-process
+            # invalidation is detected: `"stale"` means another process recorded a
+            # mutation while this walk ran, so these rows must not be served either.
+            # `"unavailable"` is the opposite case — the rows are fine and only the
+            # database is missing (a read-only home), and refusing to serve them
+            # would make every turn re-walk.
+            #
+            # Under the drop lock, which an invalidation holds across its own drop: a
+            # mutation that overtakes the check below therefore drops AFTER this store
+            # and deletes its rows, rather than dropping first and having them land
+            # on top.
+            with loader._catalog_drop_lock:
                 with loader._catalog_lock:
-                    _advance_clean_locked(loader, generation)
-        if outcome == "stale":
-            logger.debug("skill catalog: another process invalidated mid-walk; dropping")
-            return
+                    if generation != loader._catalog_generation:
+                        # A mutation landed while this walk ran. Its drop can have
+                        # FAILED, leaving the epoch unmoved, so the store below would
+                        # accept these pre-mutation rows under a fresh build time;
+                        # neither persist nor publish them.
+                        return
+                    # A drop no invalidation could land goes into this store's own
+                    # transaction. As a write of its own it would refuse these rows
+                    # (it moves the epoch) or, after them, delete them.
+                    drop_first = loader._snapshot_clean_generation < generation
+                outcome = (
+                    index.store_catalog(
+                        scope_id,
+                        [(name, str(path), within or "") for name, path, within in rows],
+                        epoch=epoch,
+                        drop_first=drop_first,
+                    )
+                    if index is not None
+                    else "unavailable"
+                )
+                if outcome == "stored" and drop_first:
+                    with loader._catalog_lock:
+                        _advance_clean_locked(loader, generation)
+            if outcome == "stale":
+                logger.debug("skill catalog: another process invalidated mid-walk; dropping")
+                return
+            # Shared only when a plain store checked the epoch the walk was claimed
+            # under (or there is no usable database): a store that could not run,
+            # a busy one included, says nothing about a drop another process
+            # commits next, and one that landed an owed drop filed the rows under
+            # an epoch no joiner read.
+            shareable = (outcome == "stored" and not drop_first) or epoch is None
+        else:
+            # The walk's own loader already stored these rows under this scope id
+            # in the same index, in a store checked against the epoch this build
+            # read (or it read no epoch either and stored nothing). Storing them
+            # again would only date them later than the walk.
+            rows, fingerprints = shared
+            shareable = False  # it is shared already
+        reused: tuple[float, list[tuple[str, Path, str | None]]] | None = None
         with loader._catalog_lock:
             if loader._closed or generation != loader._catalog_generation:
                 # A mutation landed while this walk ran, so its answer predates
@@ -912,11 +1019,21 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
             if scope_id != loader._catalog_scope_id(project_key):
                 logger.debug("skill catalog: root set changed mid-walk; dropping the result")
                 return
+            # The walk's generation, compared at publish: an invalidation on any
+            # loader since the walk started means the walk may predate it, so its
+            # own loader does not share it. A reuser is fenced as `_adopt_snapshot` is.
+            current = shared_walk.is_current(walk)
             # A walk REPLACES whatever is cached: it read the live tree, so unlike
             # a stored snapshot it is never the staler answer. That, the
             # fingerprints and the paths it vets are why it does not go through
-            # `_adopt_snapshot`.
-            _publish_locked(loader, project_key, rows)
+            # `_adopt_snapshot`. A reused walk's TTL runs from when it started.
+            if shared is None:
+                _publish_locked(loader, project_key, rows)
+            else:
+                _publish_locked(loader, project_key, list(rows), since=walk.started)
+                reused = loader._iter_cache[project_key]
+            if shared is None and current and shareable:
+                walk.result = (rows, fingerprints)
             loader._catalog_fingerprints[project_key] = fingerprints
             # Exactly the paths THIS walk returned are vetted, replacing every
             # earlier walk's set and every path a check admitted: a row the newest
@@ -927,6 +1044,41 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
                 str(path) for _name, path, within in rows if within is None
             )
             loader._read_vetted.clear()
+            if index is not None and (shared is not None or outcome == "stored"):
+                # After this loader's own store, or after reusing a walk another
+                # loader stored: that loader may close before its own prune runs,
+                # and the prune keys on a file being absent, not on this walk.
+                # The prune waits in `_prune_job` until the worker has no build
+                # queued, so neither a waiter nor another scope waits on its stats.
+                # Only a SKILL.md under this loader's own or an app provider's roots
+                # is checked: other loaders' rows share this file and are not ours to
+                # drop. A walked row keeps the root's own spelling, which the
+                # resolved admitted roots miss when the skills dir is reached
+                # through a link.
+                roots = (
+                    *loader._snapshot_admitted_roots(),
+                    str(loader._dir),
+                    *(str(path) for path in loader._extra_paths),
+                )
+                loader._prune_job = (roots, 0)
+        # Another process's drop moves the index epoch but not the process
+        # generation, so a reuser re-reads the epoch AFTER publishing, as
+        # `_adopt_snapshot` does: a drop committed any time before that read is
+        # seen. A moved epoch makes the list due at once, as a "stale" store
+        # leaves a held list: its rows stay served and the next read queues a
+        # build, which claims under the epoch as it is then.
+        # Only while this loader's generation is unmoved since the publish: an
+        # invalidation since then retracts the list itself, by identity, so a
+        # swapped entry would escape it.
+        if reused is not None and (index.catalog_epoch() if index is not None else None) != epoch:
+            logger.debug("skill catalog: another process invalidated the reused walk; expiring")
+            with loader._catalog_lock:
+                if (
+                    not loader._closed
+                    and generation == loader._catalog_generation
+                    and loader._iter_cache.get(project_key) is reused
+                ):
+                    loader._iter_cache[project_key] = (walk.started, reused[1])
     except Exception:  # noqa: BLE001 — a failed walk must not kill the worker
         logger.warning("skill catalog: background walk failed", exc_info=True)
     finally:
@@ -938,8 +1090,33 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
             index_to_close = loader._search_index if loader._closed else None
         if entry is not None:
             entry[0].set()
+        if walk is not None and shared is None:
+            walk.done.set()
         if index_to_close is not None:
             index_to_close.close()
+
+
+def _prune_probe_path(roots: tuple[str, ...], path: str) -> str | None:
+    """The path the metadata prune may stat for a stored row, or ``None`` to keep it.
+
+    The row must name a ``SKILL.md`` under *roots* with no ``..`` part (lexical, no
+    syscall), since ``_within_any`` compares text and ``root/../x`` would pass it.
+    It then goes through ``validate_file_path``, the screen discovery uses, which
+    refuses a Windows UNC share or a link whose target leads to one before
+    anything resolves it. The canonical path it returns is the one probed, and it
+    must itself sit under *roots*, so a link cannot carry the probe outside them.
+    A refused path keeps its row.
+    """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    if os.path.basename(path) != "SKILL.md" or ".." in Path(path).parts:
+        return None
+    if not sk._within_any(path, roots):
+        return None
+    resolved = sk.validate_file_path(path)
+    if resolved is None or not sk._within_any(resolved, roots):
+        return None
+    return resolved
 
 
 def _land_invalidation_drop(loader: SkillsLoader, generation: int) -> None:
@@ -1512,9 +1689,11 @@ def _invalidate_iter_cache(loader: SkillsLoader) -> None:
     with loader._catalog_lock:
         # Moved BEFORE the drop: it fences every walk already in flight, and it
         # turns the snapshot tier off (`_snapshot_trusted_locked`) until the drop
-        # lands, since the stored rows are the pre-mutation ones until then.
+        # lands, since the stored rows are the pre-mutation ones until then. The
+        # process-wide one stops other loaders reusing a walk that predates it.
         loader._catalog_generation += 1
         generation = loader._catalog_generation
+        shared_walk.move_generation()
         # A mutation can change what a path a check admitted now holds, so those
         # are checked again. The walk set stays: the re-walk queued below
         # replaces it, and it is what a walk itself vouched for.

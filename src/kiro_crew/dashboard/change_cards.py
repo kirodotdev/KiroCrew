@@ -60,6 +60,7 @@ import importlib as _importlib
 import json
 import logging
 import os
+import re
 import secrets
 import sys as _sys
 import time
@@ -803,6 +804,18 @@ class CardStore:
         before: dict[str, Any],
         context: dict[str, Any],
     ) -> None:
+        # The hook records a step only on a hooked route. A step on any other route
+        # would run, answer 2xx and leave the card applying, so the card is refused.
+        for i, s in enumerate(preview["apply"]):
+            path = s["path"].partition("?")[0]
+            if not any(
+                method == s["method"]
+                and re.fullmatch(re.sub(r"\\\{[^}]*\\\}", "[^/]+", re.escape(template)), path)
+                for method, template in catalog.HOOKED_ROUTES
+            ):
+                raise CardError(
+                    400, "step_not_recorded", f"step {i + 1} ({s['method']}) records no card step"
+                )
         rec.update(derived_fields(rec["kind"], preview, context))
         rec["plan"] = {"apply": preview["apply"], "undo": None}
         rec["undo_unavailable_reason"] = preview.get("undo_unavailable_reason")
@@ -871,6 +884,38 @@ class CardStore:
         rec.clear()
         rec.update(copy.deepcopy(snapshot))
         self._dirty()
+
+    async def save_restored(self, rec: dict[str, Any], snapshot: dict[str, Any]) -> None:
+        """Put *rec* back to *snapshot*, on disk first and only then in memory.
+
+        While the write runs, memory still holds *rec* as it is (an admitted card is
+        busy, so no owner press acts on it). A failed write raises :class:`CardError`
+        (``503 checkpoint_failed``) and leaves *rec* as it was, on disk and in memory.
+        """
+        if self._path is None:
+            self.restore(rec, snapshot)
+            return
+        async with self._write_lock:
+            try:
+                key = await asyncio.to_thread(self._store_key)
+                live = copy.deepcopy(rec)
+                # No await while *rec* reads as the snapshot: only the payload sees it.
+                rec.clear()
+                rec.update(copy.deepcopy(snapshot))
+                try:
+                    seq = self._seq
+                    payload = self.serialize(key)
+                finally:
+                    rec.clear()
+                    rec.update(live)
+                await asyncio.to_thread(_write_locked, self._path, payload)
+            except Exception:
+                logger.warning("could not persist change cards", exc_info=True)
+                raise CardError(
+                    503, CODE_CHECKPOINT_FAILED, "the change card could not be saved"
+                ) from None
+            self._written_seq = max(self._written_seq, seq)
+        self.restore(rec, snapshot)
 
     def discard(self, card_id: str) -> None:
         """Forget a card that was never saved (its proposal's checkpoint failed)."""
@@ -986,18 +1031,16 @@ class CardStore:
                 self._dirty()
                 return "poll"
             if outcome == "failed":
-                # A server that never asked for a sign-in fails every retry the
-                # same way, so the card names that reason; every other failed
-                # sign-in keeps the generic code.
-                no_sign_in = evidence.get("reason") == "mint_no_sign_in_request"
-                self._fail_now(
-                    rec,
-                    op,
-                    index,
-                    "mint_no_sign_in_request" if no_sign_in else "authorization_not_completed",
-                    "not completed",
-                    nothing_applied=True,
-                )
+                # A sign-in nothing saved, and a server that never asked for a
+                # sign-in (every retry fails the same way), each get their own
+                # code; every other failed sign-in keeps the generic one.
+                code, message = "authorization_not_completed", "not completed"
+                if evidence.get("not_saved") is True:
+                    code = "mint_sign_in_not_saved"
+                    message = "signed in, but the sign-in was not saved"
+                elif evidence.get("reason") == "mint_no_sign_in_request":
+                    code = "mint_no_sign_in_request"
+                self._fail_now(rec, op, index, code, message, nothing_applied=True)
                 return "done"
         rec["progress"] = {"op": op, "done": len(bucket), "total": len(plan)}
         self._dirty()
@@ -1233,6 +1276,9 @@ def _write_locked(path: Path, payload: str) -> None:
     from kiro_crew.atomic_write import atomic_write
     from kiro_crew.platform_compat import file_lock, open_create_or_existing
 
+    if len(payload.encode("utf-8")) > STORE_FILE_MAX:
+        # :func:`_read_store` refuses a file past this: never write one it cannot read.
+        raise OSError("change cards store would exceed its size limit")
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_name(path.name + ".lock")
     fd = open_create_or_existing(str(lock_path), os.O_RDWR, 0o600)

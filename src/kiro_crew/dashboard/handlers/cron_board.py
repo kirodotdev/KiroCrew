@@ -35,6 +35,7 @@ from kiro_crew.dashboard.handlers.source_providers import (  # noqa: F401 -- a h
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.usage_limit_cron_hold import usage_limit_wait
 from kiro_crew.validation import MAX_SHORT_STRING
 
 from ._shared import guard_owner_surface_routes, read_bounded_json
@@ -221,6 +222,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     def _build() -> str:
         from kiro_crew.cron_service.auto_vouch import withheld_note
         from kiro_crew.cron_service.mcp_check import McpCheck, missing_mcp_servers
+        from kiro_crew.dashboard import crew_api_schedule_runs
 
         # One read of each MCP source for the whole list.
         mcp_check = McpCheck()
@@ -242,6 +244,9 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # only one a consumer here wants. Host-written at creation, so an
                 # app cannot claim another app's jobs by supplying it.
                 "app": app_owner_name(j.created_by) or None,
+                # A Crew API schedule: its run reads none of the chat, model, approval,
+                # minimal-context or channel settings, so the job form leaves them out.
+                "crew_api_schedule": crew_api_schedule_runs.is_schedule_job(j),
                 # Whether the USER paused this job, as opposed to execution pausing
                 # it after repeated failures. Both land as `enabled=False`, so
                 # `enabled` alone cannot tell them apart -- and the difference is the
@@ -379,6 +384,10 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # Epoch time a claimed run starts executing, while it waits out
                 # its jitter: `is_running` is true and nothing has run yet.
                 "waiting_until": live[j.id][3],
+                # The last run met a spent usage limit (a wait, not a failure),
+                # and the reset it still waits for, if ahead.
+                "usage_limit_held": usage_limit_wait(j, now)[0],
+                "usage_limit_held_until": usage_limit_wait(j, now)[1],
             }
             for j in jobs
         ]

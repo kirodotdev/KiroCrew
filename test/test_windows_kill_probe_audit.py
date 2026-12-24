@@ -55,6 +55,10 @@ GATED_PROBES: dict[str, str] = {
     # only under `if IS_POSIX`.
     "platform_compat_liveness.py::pid_exists": "the shim's own POSIX branch (under IS_POSIX)",
     "platform_compat_liveness.py::pid_liveness": "the shim's own POSIX branch (under IS_POSIX)",
+    # Only the Linux ``/proc`` walk reaches these. EPERM alone may read as another user's
+    # process; ``pid_liveness`` also calls an unknown error unsignalable.
+    "platform_compat_ancestry.py::_is_another_users": "Linux only; needs EPERM alone",
+    "platform_compat_ancestry.py::_is_beyond_this_user": "Linux only; needs the call to succeed",
 }
 
 

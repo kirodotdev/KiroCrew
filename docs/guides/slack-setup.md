@@ -4,7 +4,7 @@ How to create a Slack app for Kiro Crew and connect it.
 
 > **Slack is optional**: If you don't need Slack, skip this entirely. The default `kirocrew setup` configures no messaging channels, and the gateway runs the web dashboard without any. When you are ready to connect Slack, run `kirocrew setup --slack` to enter the tokens created below.
 
-Kiro Crew connects to Slack using **Socket Mode**, so it runs entirely from your own machine over an outbound WebSocket: no public URL, no inbound webhooks, and no hosting required. You just need a Slack workspace where you can install an app.
+Kiro Crew connects to Slack using **Socket Mode** by default (`slack.transport: socket`), so it runs entirely from your own machine over an outbound WebSocket: no public URL, no inbound webhooks, and no hosting required. You just need a Slack workspace where you can install an app.
 
 ---
 
@@ -655,6 +655,30 @@ buttons go.
 
 ---
 
+## A Bot's Own Slack Connection (Bots Page)
+
+With the **MCP events** and **Slack v2** Feature Previews on, a Bot's Profile card on
+the Bots page has a **Channels** group. **Connect Slack** there gives that Bot a Slack
+connection of its own. What the form asks for depends on `slack.transport`:
+
+| `slack.transport` | Tokens | Channel IDs |
+|---|---|---|
+| `socket` (default) | The Bot's own app: a bot token (`xoxb-`) and an app-level token (`xapp-`, `connections:write`) | Optional; empty means every channel the app is in |
+| `relay` | None: the Kiro relay's shared Slack app serves every Bot | At least one channel ID (`C…` or `G…`) |
+
+Over the relay a Bot hears only the channels it lists, and never a direct message, so
+a save with no channel ID, or only direct-message IDs (`D…`), is refused and the form
+says why. Invite the relay's app to each channel you list, and map the channel to this
+Crew on the relay, as for the built-in Slack.
+
+If you switch `slack.transport` back to `socket`, a connection saved over the relay has
+no tokens to run on: the gateway does not start it and logs
+`not starting slack-<bot>: no Slack bot and app token`, and the Bots page shows
+**Needs a bot token and an app token for Socket Mode**. Open the connection, paste
+both tokens and save, then restart.
+
+---
+
 ## Reusing the App in Another Workspace
 
 To install your app in a different Slack workspace, export the manifest and recreate the app there:
@@ -840,6 +864,7 @@ to use instead.
 | `!voice …` | TTS voice settings; `!voice global on` / `!voice global off` voice replies in every thread (saved), bare `!voice global` toggles; while it is off, `!voice on` / `!voice off` this thread |
 | `!channel` | Configure the current channel: activation, `agent <name\|off>`, `bot <name\|off>` (one Bot's own chat answers every thread), `conductor on\|off` (one Conductor answers every thread). A shared user may send only `!channel agent <Bot>` and `!channel agent off`, and only where the channel has no agent or a shared user set it (not in a DM with the bot or a code channel) |
 | `!stop` | Interrupt the running turn |
+| `!jobs` / `!jobs stop <id>` / `!jobs stop all` | In a thread whose session has background jobs: list them, stop one, or stop every running one. It is answered at once, even while a turn runs in the thread, and does not stop that turn; one sent with `!queue`, `!temporary` or `!incognito` waits for the turn, as other commands do. The same people who may send `!stop` may send it |
 | `!compact` | Compact the current thread's session context in place |
 | `!restart` | Restart the gateway |
 

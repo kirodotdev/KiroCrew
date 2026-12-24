@@ -705,9 +705,9 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
     grant. Native `disabled` keeps it out of the tab order and the approve chord's
     probe. The reason is a `title` on the wrapper, since a disabled button gets no
     pointer events, rather than an InfoTip, which would add a control to the row. */
-export function TrustUnavailable({ className }: { className?: string }) {
+export function TrustUnavailable({ className, coversSession }: { className?: string; coversSession?: boolean }) {
   const reasonId = useId()
-  const reason = i18nT('components.trustDropdown.trust_unavailable')
+  const reason = i18nT(coversSession ? 'components.trustDropdown.trust_not_needed' : 'components.trustDropdown.trust_unavailable')
   return (
     <span title={reason} className="inline-flex cursor-not-allowed">
       <button disabled aria-describedby={reasonId} className={`${className ?? ''} pointer-events-none`}>

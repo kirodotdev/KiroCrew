@@ -102,7 +102,7 @@ import {
 } from './InstanceFormFields'
 import {
   isInProgress, CLOUD_PROFILE_KEY, CLOUD_REGION_KEY, CLOUD_SIZE_KEY, CLOUD_PROVISIONER_KEY,
-  DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, type SizeTier, SIZE_TIERS, X86_TIERS,
+  DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, hostIsGoing, type SizeTier, SIZE_TIERS, X86_TIERS,
   type SigninNotice, cancelledRowShown,
   LAUNCH_CARD_SHOWN_MS, launchCardClosable, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
   readLaunchesClosedBefore, writeLaunchesClosedBefore,
@@ -380,7 +380,11 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // has not gone wrong — healthy, or simply not connected yet — and render as a
   // status note, never as a red ErrorNotice with an agent hand-off. Mirrors
   // InstancesPanel's classification.
-  const [diagNote, setDiagNote] = useState<{ kind: 'ok' | 'info' | 'warn'; text: string } | null>(null)
+  // `id`, `wasConnected` and `listAt` (the list's `dataUpdatedAt` when the verdict
+  // landed) let the note go once that crew connects after it was taken
+  // (auto-connect included): a "not installed" verdict beside a Connected row tells
+  // the user to fix what is already fixed.
+  const [diagNote, setDiagNote] = useState<{ kind: 'ok' | 'info' | 'warn'; text: string; id: string; wasConnected: boolean; listAt: number } | null>(null)
   // The diagnosis note's own report, so the hand-off carries the ladder's verdict
   // code and probe chain rather than the `id: reason` string on screen. Held as an
   // object because message text is not an identity: two crews unreachable the same
@@ -508,6 +512,14 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       return job && (launchIsInFlight(job.status) || isRemoving(job)) ? 3000 : false
     },
   })
+  // The one copy of that launch the whole panel reads: whichever of the polled detail
+  // and the list was written later. The poll stops when a launch ends, so what happens
+  // to its host after that (a removal) shows in the list alone.
+  const launchDetail = useMemo(() => {
+    const polled = launchStatusQuery.data ?? null
+    const listed = polled ? launches.find(j => j.id === polled.id) : undefined
+    return listed && polled && listed.updated_at > polled.updated_at ? listed : polled
+  }, [launches, launchStatusQuery.data])
 
   // Which provisioners this gateway offers, and which of them this frontend can
   // draw. The stock build gets exactly one row (`aws_ec2`, drawn by the cards
@@ -580,6 +592,17 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // Open on a row switches to that crew exactly as its switcher entry does.
   const { selectInstance } = useSelectInstance(instances)
   const warmCap = instancesQuery.data?.warm_set_cap || WARM_SET_CAP_AUTO_CEILING
+  // A verdict taken on a connected crew stays: it describes that live connection.
+  // Only a list fetched after the verdict counts: the cached one can still say
+  // Connected for a tunnel the verdict has just found down.
+  const diagCrewNowConnected = !!diagNote && !diagNote.wasConnected
+    && instancesQuery.dataUpdatedAt > diagNote.listAt
+    && instances.some(i => i.id === diagNote.id && i.status.state === 'connected')
+  useEffect(() => {
+    if (!diagCrewNowConnected) return
+    setDiagNote(null)
+    setDiagReport(null)
+  }, [diagCrewNowConnected])
 
   // A draft outlives its form ON PURPOSE, which means it can also outlive the CREW
   // it belongs to: Remove a crew mid-edit and the draft stays keyed by that id, so
@@ -649,20 +672,20 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // redone. Only the newest job per instance counts (the list is created-at
   // descending), whatever its state: a re-launch onto the same stack that signed
   // in or skipped the sign-in must not let an older unsigned job, with its stale
-  // code, stand in for it. The polled copy of the active job outranks the list's
-  // snapshot of it: the list is refetched on demand, the poll every few seconds,
-  // and the row must show the code the moment the gateway publishes it.
+  // code, stand in for it. The active job is read from `launchDetail`: the list is
+  // refetched on demand, the poll every few seconds, and the row must show the code
+  // the moment the gateway publishes it.
   const signinJobByInstanceId = useMemo(() => {
     const seen = new Set<string>()
     const m = new Map<string, LaunchJob>()
     for (const j of launches) {
       if (!j.instance_id || seen.has(j.instance_id)) continue
       seen.add(j.instance_id)
-      const live = launchStatusQuery.data?.id === j.id ? launchStatusQuery.data : j
-      if (needsSignin(live) || (!isTerminal(live) && isRegistered(live))) m.set(j.instance_id, live)
+      const live = launchDetail?.id === j.id ? launchDetail : j
+      if (needsSignin(live) || (!isTerminal(live) && !hostIsGoing(live) && isRegistered(live))) m.set(j.instance_id, live)
     }
     return m
-  }, [launches, launchStatusQuery.data])
+  }, [launches, launchDetail])
 
   const reloadInstances = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['instances'] })
@@ -837,7 +860,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       // A benign verdict is only benign while the tunnel has no error of its own.
       const kind: 'ok' | 'info' | 'warn' =
         st.error || failing ? 'warn' : code === 'ok' ? 'ok' : code === 'not_connected' ? 'info' : 'warn'
-      if (reason) setDiagNote({ kind, text: `${id}: ${reason}` })
+      if (reason) setDiagNote({ kind, text: `${id}: ${reason}`, id, wasConnected: st.state === 'connected', listAt: instancesQuery.dataUpdatedAt })
       // Journal unconditionally, healthy verdict included: the recorder's
       // no-failure path is what clears its de-dup signature, so skipping the call
       // on a healthy diagnose would leave the signature standing and suppress the
@@ -1098,7 +1121,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // Prefer the polled detail, but fall back to the list's copy so the card (and its
   // device code) is present on the very first render after a remount, before the
   // status query has resolved.
-  const activeJob = launchStatusQuery.data ?? inProgress[0] ?? null
+  const activeJob = launchDetail ?? inProgress[0] ?? null
 
   // A finished launch's card (it needs nothing more) closes by its button, or by
   // itself LAUNCH_CARD_SHOWN_MS after its last write, and stays closed after a
@@ -1117,13 +1140,16 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const [closedBefore, setClosedBefore] = useState<number>(readLaunchesClosedBefore)
   const cardJob =
     activeJob && (
-      (launchCardClosable(activeJob) && dismissedLaunches.includes(activeJob.id))
+      // An app's host that is going: its record stays for the app, not for a card.
+      hostIsGoing(activeJob)
+      || (launchCardClosable(activeJob) && dismissedLaunches.includes(activeJob.id))
       || (closedBefore > 0 && isTerminal(activeJob) && activeJob.created_at <= closedBefore)
     ) ? null : activeJob
-  // Closing a failed launch that left nothing also drops its record. The card is
-  // closed either way; a delete that fails is said in the panel's closable notice,
-  // and the next launch's own cleanup removes the record. A 404 means another close
-  // or that cleanup removed it first.
+  // Closing a failed launch that left nothing also drops its record, unless an app
+  // launched it: the app reads why it failed there. The card is closed either way; a
+  // delete that fails is said in the panel's closable notice, and the next launch's own
+  // cleanup removes the record. A 404 means another close or that cleanup removed it
+  // first.
   const closeLaunchCard = useCallback((id: string) => {
     if (cardJob?.id !== id || cardJob.status !== 'failed') {
       dismissLaunch(id)
@@ -1132,7 +1158,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     const at = Math.max(closedBefore, cardJob.created_at)
     setClosedBefore(at)
     writeLaunchesClosedBefore(at)
-    if (cardJob.left_nothing) {
+    if (cardJob.left_nothing && !cardJob.launched_by) {
       api.cloudLaunchDelete(id)
         .catch((e: unknown) => {
           if (e instanceof ApiError && e.status === 404) return
@@ -1662,7 +1688,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
               {launchRows.map(listed => {
                 // The polled copy outranks the list's snapshot, as for a crew
                 // row: the sign-in code must show the moment the gateway has it.
-                const job = launchStatusQuery.data?.id === listed.id ? launchStatusQuery.data : listed
+                const job = launchDetail?.id === listed.id ? launchDetail : listed
                 return (
                   <SettingUpRow
                     key={job.id}

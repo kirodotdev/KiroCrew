@@ -13,6 +13,7 @@ host and nothing here starts a process or touches the network.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import base64
 import hashlib
@@ -31,6 +32,7 @@ from kiro_crew.platform.update_capability import (
     auto_update_effect,
     derive_capability,
 )
+from kiro_crew.testing.wait import async_wait_until
 
 ART = "https://download.crew.kiro.dev"
 GOOD_SIGNATURE = {
@@ -291,6 +293,37 @@ class TestVerification:
         path = self._stage(self._release(), b"MZinstaller")
         assert path.read_bytes() == b"MZinstaller"
 
+    def test_two_stagers_of_one_release_both_get_the_installer(self, headless):
+        release = self._release()
+        target = desktop.staged_path(release)
+        parts: list[Path] = []
+
+        async def run() -> list[object]:
+            both_written = asyncio.Event()
+
+            async def download(_release, dest: Path) -> None:
+                dest.write_bytes(b"MZinstaller")
+                parts.append(dest)
+                if len(parts) == 2:
+                    both_written.set()
+                await async_wait_until(both_written.is_set)
+
+            def one():
+                return desktop.stage(
+                    release,
+                    PUBLISHERS,
+                    download=download,
+                    signature_reader=lambda _p: dict(GOOD_SIGNATURE),
+                )
+
+            return await asyncio.gather(one(), one(), return_exceptions=True)
+
+        results = asyncio.run(run())
+        assert results == [target, target]
+        assert len(set(parts)) == 2
+        assert target.read_bytes() == b"MZinstaller"
+        assert list(desktop.staging_dir().iterdir()) == [target]
+
     def test_the_install_directory_needs_the_apps_executable(self, tmp_path):
         with pytest.raises(desktop.DesktopUpdateError) as err:
             desktop.app_executable(tmp_path)
@@ -426,6 +459,9 @@ class TestHelper:
             "$Publishers -notcontains $signer",
             "Join-Path $InstallDir $AppExe",
             '-ArgumentList \'/S\', "/$Scope", "/D=$dest" -PassThru',
+            # The start record names the installer too, so a helper ended while it
+            # runs is not taken for one that ended without a result.
+            "Save-Started $proc.Id",
             "$dir.Equals($InstallDir.TrimEnd",
             "$now -ne $Version",
             "Finish $true",
@@ -597,6 +633,89 @@ class TestBootHandOff:
         assert boot["handoffs"] == []
         assert update_next_start.read().pending_apply_error == "the installer exited with 2"
         assert desktop.read_result() is None
+
+    @pytest.mark.parametrize("alive", [False, True])
+    def test_a_helper_that_ended_without_a_result_is_named_and_not_handed_off_again(
+        self, boot, monkeypatch, capsys, alive
+    ):
+        """Only the helper starts the gateway again, so one that ended is reported."""
+        from kiro_crew import cli_server_status
+
+        def refused(*_args, **_kwargs):
+            raise ConnectionRefusedError(111, "Connection refused")
+
+        update_next_start.arm("0.13.1")
+        desktop._result_path().write_text(
+            '{"version": "0.13.1", "phase": "started", "pid": 4242}', encoding="utf-8-sig"
+        )
+        boot["helper_alive"] = alive
+        monkeypatch.setattr("kiro_crew.cli_server.loopback_urlopen", refused)
+        with pytest.raises(SystemExit):
+            cli_server_status._status(argparse.Namespace(port=5476))
+        ended = "The installer helper (pid 4242) ended without a result for the update to 0.13.1."
+        lines = ["Kiro Crew gateway is not running.", *([] if alive else [f"  {ended}"])]
+        assert capsys.readouterr().out.splitlines() == [*lines, "  Start it with: kirocrew gateway"]
+        if alive:
+            # A helper still waiting or installing: the next start hands off as before.
+            with pytest.raises(SystemExit):
+                asyncio.run(update_boot_apply.apply_armed_update_at_boot())
+            assert len(boot["handoffs"]) == 1
+            return
+        assert asyncio.run(update_boot_apply.apply_armed_update_at_boot()) is False
+        assert boot["handoffs"] == []
+        assert update_next_start.read().pending_apply_error == ended
+
+    def test_a_helper_ended_while_its_installer_runs_is_handed_off_again(
+        self, boot, monkeypatch, capsys
+    ):
+        """The installer may still be replacing files, so this start does not serve from them."""
+        from kiro_crew import cli_server_status
+
+        def refused(*_args, **_kwargs):
+            raise ConnectionRefusedError(111, "Connection refused")
+
+        update_next_start.arm("0.13.1")
+        desktop._result_path().write_text(
+            '{"version": "0.13.1", "phase": "started", "pid": 4242, "installer": 4343}',
+            encoding="utf-8-sig",
+        )
+        # The helper (4242) is gone; its installer (4343) and the next helper (777) run.
+        monkeypatch.setattr(platform_compat, "pid_exists", lambda pid: pid != 4242)
+        monkeypatch.setattr("kiro_crew.cli_server.loopback_urlopen", refused)
+        with pytest.raises(SystemExit):
+            cli_server_status._status(argparse.Namespace(port=5476))
+        assert capsys.readouterr().out.splitlines() == [
+            "Kiro Crew gateway is not running.",
+            "  Start it with: kirocrew gateway",
+        ]
+        with pytest.raises(SystemExit):
+            asyncio.run(update_boot_apply.apply_armed_update_at_boot())
+        assert len(boot["handoffs"]) == 1
+
+    def test_a_helper_gone_at_the_check_leaves_no_record_to_end_a_later_arm(
+        self, boot, monkeypatch
+    ):
+        """`kirocrew update` arms the same version again: that start hands off, not fails."""
+
+        def hand_off(prepared, *, wait_pids, restart):
+            boot["handoffs"].append((prepared.release.version, wait_pids, restart))
+            pid = 776 + len(boot["handoffs"])
+            # What the real helper writes first, with its own pid.
+            record = {"version": prepared.release.version, "phase": "started", "pid": pid}
+            desktop._result_path().write_text(json.dumps(record), encoding="utf-8-sig")
+            return pid
+
+        monkeypatch.setattr(desktop, "hand_off", hand_off)
+        # The first helper (777) is gone at the check; the second (778) runs.
+        monkeypatch.setattr(platform_compat, "pid_exists", lambda pid: pid == 778)
+        update_next_start.arm("0.13.1")
+        assert asyncio.run(update_boot_apply.apply_armed_update_at_boot()) is False
+        assert "helper (pid 777) exited" in update_next_start.read().pending_apply_error
+        assert desktop.read_result() is None
+        update_next_start.arm("0.13.1")
+        with pytest.raises(SystemExit):
+            asyncio.run(update_boot_apply.apply_armed_update_at_boot())
+        assert [version for version, _pids, _restart in boot["handoffs"]] == ["0.13.1", "0.13.1"]
 
     def test_the_new_version_running_clears_the_arm(self, boot, monkeypatch):
         update_next_start.arm("0.13.1")

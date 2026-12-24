@@ -25,6 +25,7 @@ import CrewAvatarButton from './CrewAvatarButton'
 import { retiredCueFrom, motionsFrom, soundsFrom } from '../../lib/crewAvatarState'
 import { DescriptionField, DisplayNameField, Field, WorkspaceField, WorkspaceModal, ModelField, EffortField, SessionColorField, TriggersField, memberMemoryState } from './crewFields'
 import ErrorNotice from '../ErrorNotice'
+import TruncatedText from '../TruncatedText'
 import { useDialogConfirm } from './useDialogConfirm'
 import { effortLabel } from '../../lib/effort'
 import { crewCapabilitiesApi, crewCapabilitiesKey, crewWorkerKitKey, capabilityKey, type CapabilityRow, type CapabilityPreview, type CapabilityDraft, type CapabilityView } from '../../api/crewCapabilities'
@@ -221,7 +222,7 @@ function BandKindGroup({
                   </p>
                 ) : (
                   <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                    <span className="min-w-0 flex-1 truncate text-[12px] text-text" title={r.id}>{bandRowLabel(r)}</span>
+                    <TruncatedText full={r.id} className="min-w-0 flex-1 text-[12px] text-text">{bandRowLabel(r)}</TruncatedText>
                     {secondary && <span className="min-w-0 flex-1 truncate text-[11px] text-muted">{secondary}</span>}
                   </div>
                 )}

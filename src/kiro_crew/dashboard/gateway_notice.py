@@ -179,7 +179,9 @@ GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART = "turn_interrupted_restart"
 GATEWAY_NOTICE_TURN_INTERRUPTED_CLOSE = "turn_interrupted_close"
 
 # A capability a member's saved config needs but its backend cannot honour
-# (``turn_failures``). Fixed text; no args.
+# (``turn_failures``). ``notice_args``: ``setting`` (the harness it runs on),
+# ``picked`` (1 when the chat does not follow a bot's setting) and ``harnesses``
+# (a JSON list of the stored ids of the harnesses that can; absent on older rows).
 GATEWAY_NOTICE_CAPABILITY_TOOL_LIMITS_UNSUPPORTED = "capability_tool_limits_unsupported"
 
 # The KAS signed-out ``error`` row (``kind = auth_required``). Its English is
@@ -242,6 +244,11 @@ GATEWAY_NOTICE_WORKFLOW_NO_REPLY = "workflow_no_reply"
 # The resource-subscription wake budget row (``dashboard/resource_wakes``).
 GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED = "resource_wake_budget_paused"
 
+# A Run in terminal's output the chat's next-turn queue refused
+# (``dashboard/terminal_run_output``): full, or still credential-shaped. No args.
+GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_FULL = "terminal_output_not_queued_full"
+GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_SECRET = "terminal_output_not_queued_secret"
+
 #: English fallback ``content`` for the recovery rows above. Plain language: no
 #: "backend", no "hiccup" (the parity test lints every ``GATEWAY_*_TEXT``).
 GATEWAY_CONNECTION_LOST_RETRYING_TEXT = "⟳ Connection lost — retrying…"
@@ -255,6 +262,12 @@ GATEWAY_TOOL_STALLED_GIVE_UP_TEXT = "⟳ Tool appeared stalled — please retry.
 GATEWAY_SESSION_STUCK_TEXT = "Session stuck — please start a new chat."
 GATEWAY_SHARED_RUNTIME_RESTARTING_TEXT = (
     "The agent process this chat shares kept restarting — please retry."
+)
+GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_FULL_TEXT = (
+    "Paste the command's output into your message if the agent needs it."
+)
+GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_SECRET_TEXT = (
+    "Paste the output yourself if the agent needs it. It looked like a password or key."
 )
 
 

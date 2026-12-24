@@ -56,6 +56,8 @@ export const SESSION_DOT_CLASS: Record<McpSessionServerState, string> = {
   awaiting_auth: 'border-2 border-warn',
   // Switched off by its owner or the host: a muted ring, never the failed one.
   disabled: 'border-2 border-muted',
+  // Left out by policy: an info ring, apart from switched off and no report.
+  registry_dropped: 'border-2 border-info',
   no_report: 'border border-dashed border-muted',
 }
 const SESSION_LABEL_KEY: Record<McpSessionServerState, string> = {
@@ -63,6 +65,7 @@ const SESSION_LABEL_KEY: Record<McpSessionServerState, string> = {
   failed: 'pages.chatPage.mcp_session_failed',
   awaiting_auth: 'pages.chatPage.mcp_session_awaiting_auth',
   disabled: 'pages.chat.mcpLoadingBar.state_disabled',
+  registry_dropped: 'pages.chat.mcpLoadingBar.state_registry_dropped',
   no_report: 'pages.chatPage.mcp_session_no_report',
 }
 
@@ -177,7 +180,7 @@ export default function McpToolsPanel({
         // had ruled them out. Each swatch takes the size the rows draw it at.
         <div className="flex items-center gap-2.5 flex-wrap text-[10px] text-muted mb-2">
           {(hasSessionReport
-            ? (['started', 'failed', 'awaiting_auth', 'disabled', 'no_report'] as McpSessionServerState[])
+            ? (['started', 'failed', 'awaiting_auth', 'disabled', 'registry_dropped', 'no_report'] as McpSessionServerState[])
             : (['no_report'] as McpSessionServerState[])
           ).map(st => (
             <span key={st} className="inline-flex items-center gap-1">

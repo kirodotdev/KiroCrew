@@ -71,6 +71,23 @@ describe('PostureDisclosureRow — language of the row', () => {
   })
 })
 
+describe('PostureDisclosureRow — link to the setting', () => {
+  it.each([
+    ['denied_commands', 'Open Denied Commands', '/settings/security/rules?highlight=security.denied-commands'],
+    ['redaction_paths', 'Open Redaction', '/settings/security/redaction?highlight=security.redact-credentials'],
+  ])('opens the section that changes %s', (key, name, href) => {
+    renderWithProviders(<PostureDisclosureRow control={control({ key })} icon={null} />)
+    fireEvent.click(header())
+    expect(screen.getByRole('link', { name })).toHaveAttribute('href', href)
+  })
+
+  it('offers no link on a control nobody can change', () => {
+    renderWithProviders(<PostureDisclosureRow control={control({ key: 'sensitive_paths' })} icon={null} />)
+    fireEvent.click(header())
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+})
+
 describe('PostureDisclosureRow — show more', () => {
   it('moves keyboard focus to the first revealed row when Show more leaves', async () => {
     const items = Array.from({ length: 30 }, (_, i) => ({ label: `rule-${i}`, detail: '' }))

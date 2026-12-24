@@ -11,6 +11,7 @@ import { documentBodyEpochNow } from '../hooks/usePanelTabs'
 import { copyToClipboard } from '../utils/clipboard'
 import { i18nT } from '../i18n/t'
 import type { ReportError } from './useMarkdownPanelFileState'
+import type { FileDiffView } from '../api/fileDiffTypes'
 
 /**
  * `MarkdownPanel`'s two answers about the file behind the buffer.
@@ -508,7 +509,12 @@ export function useMarkdownPanelDiff({ filePath, isRichType, canTextDiff, partia
   // A repo whose named driver git must not run has no patch here either; the
   // paged view names that reason and offers the download.
   const gatewayOnly = tooLarge || diffData?.reason === 'unsafe_repo_driver'
-  const pagedDiff = diffMode && (!canTextDiff || gatewayOnly) && !(editing && dirty)
+  // A side that is not UTF-8 (`lossy`) decodes two different bytes to one
+  // replacement character, so the pair can hide the change git saw; the paged
+  // view draws each such byte as its escape. Its bodies still come, so a dirty
+  // editor keeps them as its baseline.
+  const lossyPair = diffData?.lossy === true
+  const pagedDiff = diffMode && (!canTextDiff || gatewayOnly || lossyPair) && !(editing && dirty)
   const gitPatch = partial && !dirty && diffData && !gatewayOnly ? (diffData.diff ?? '') : null
   // The backend reports WHY there is nothing to diff against. `not_git` means
   // the file is outside any git work tree, so there is no baseline at all —
@@ -611,7 +617,7 @@ export function useMarkdownPanelDiff({ filePath, isRichType, canTextDiff, partia
     // working-tree diff tab) shows its text diff.
     // A pair past the panel's budget carries no patch (`reason: 'too_large'`),
     // but its `status` is still git's, so a real edit opens in the paged diff.
-    if (!isRichType && (diffData.diff || diffData.reason === 'too_large') && diffData.status === 'modified') {
+    if (!isRichType && (diffData.diff || diffData.reason === 'too_large' || diffData.lossy) && diffData.status === 'modified') {
       setDiffMode(true)
       onDiffModeChange?.(true)
     }
@@ -623,6 +629,9 @@ export function useMarkdownPanelDiff({ filePath, isRichType, canTextDiff, partia
   const gatewayPairPath = !partial && !dirty && diffData != null && !gatewayOnly ? filePath : null
   // Read by the view as the path to page: null keeps the in-panel pair.
   const pagedDiffPath = pagedDiff ? filePath : null
+  // A lossy pair opens on the source text: a parsing view (a notebook's cells)
+  // decodes both bytes to one replacement character and would show no change.
+  const pagedDiffView: FileDiffView | undefined = pagedDiff && lossyPair ? 'text' : undefined
 
-  return { diffData, diffChecking, diffQueryError, originalContent, comparedContent, gitPatch, diffUnavailable, diffViewShown, zeroDiff, zeroDiffText, diffErrorText, diffNoBaselineText, liveDiffTooLargeText, liveDiffRefused, reportLiveDiffDegraded, pagedDiffPath, gatewayPairPath }
+  return { diffData, diffChecking, diffQueryError, originalContent, comparedContent, gitPatch, diffUnavailable, diffViewShown, zeroDiff, zeroDiffText, diffErrorText, diffNoBaselineText, liveDiffTooLargeText, liveDiffRefused, reportLiveDiffDegraded, pagedDiffPath, pagedDiffView, gatewayPairPath }
 }

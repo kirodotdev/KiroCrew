@@ -789,3 +789,41 @@ def test_pair_is_excerpt_needs_the_marker_or_a_placeholder_line_on_both_sides() 
     assert not session_files.pair_is_excerpt({"before": zero, "after": zero + "b\n"})
     inline = "x = '... (3 lines not shown)'\n"
     assert not session_files.pair_is_excerpt({"before": inline, "after": inline + "b\n"})
+
+
+@pytest.mark.parametrize("size", [_MB, 3 * _MB])  # held whole in the turn, and read again whole
+def test_an_edit_of_a_byte_that_is_not_utf8_stores_two_different_sides(
+    store: Path, short_tmp_dir: Path, size: int
+) -> None:
+    """The record shows such a byte as a replacement character; the stored sides keep it."""
+    target = short_tmp_dir / "latin1.txt"
+    body = _text(size, "row").encode("ascii")
+    before, after = body + b"caf\xe9\n", body + b"caf\xe8\n"
+    target.write_bytes(before)
+    (snapshot,) = cr._snapshot_tool_writes(_disk_write_event(target))
+    assert snapshot["truncated"] and snapshot["before_blob"]
+    target.write_bytes(after)
+
+    entry = _flush(_turn(snapshot))
+
+    old, new = blob_store.open_blob(entry["before_blob"]), blob_store.open_blob(entry["after_blob"])
+    assert old is not None and new is not None
+    assert old.read_bytes() == before and new.read_bytes() == after
+
+
+def test_a_complete_after_with_a_literal_replacement_character_is_not_read_again(
+    store: Path, short_tmp_dir: Path
+) -> None:
+    """The first whole read already kept the exact text; a later save cannot void the pair."""
+    target = short_tmp_dir / "big.py"
+    before = _text(_MB, "before")
+    after = "short file with a literal \ufffd in it\n"
+    (snapshot,) = cr._snapshot_tool_writes(_create_event(target, before))
+    target.write_text(after, encoding="utf-8")
+    changes = list(_turn(snapshot)._file_changes)
+    reads = cr._turn_after_reads(changes, False)
+    target.write_text(after + "saved by an editor after the turn ended\n", encoding="utf-8")
+
+    (entry,) = cr._with_turn_blobs(changes, reads)
+
+    assert _blob_text(entry["after_blob"]) == after

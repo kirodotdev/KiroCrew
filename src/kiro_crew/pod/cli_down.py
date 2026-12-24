@@ -197,8 +197,14 @@ def _down(cfg: PodConfig, args: argparse.Namespace) -> None:
         # still registered and must be deleted before the HOME is reclaimed.
         # `--json` reports every failed stop, that no-op included, as `failed`: a
         # caller that acts on the outcome must never read an unconfirmed stop as done.
+        # A detached stop of a name with no run record succeeds, so its failure is real.
         if cp.returncode != 0 and (
-            report is not None or was_up or had_home or rt.IS_MACOS or rt.IS_WINDOWS
+            report is not None
+            or was_up
+            or had_home
+            or rt.IS_MACOS
+            or rt.IS_WINDOWS
+            or rt.detached.selected()
         ):
             _facade()._audit(
                 "pod.down", "failure", f"name={name}", error=f"stop rc={cp.returncode}"

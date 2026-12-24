@@ -709,11 +709,16 @@ async def api_ask_question_answer(request: web.Request) -> web.Response:
 # own key and has no dashboard slot, so it can never address its parent's tab.
 
 
+def _claimed_session(request: web.Request) -> str:
+    """The session key the caller names, before :func:`_attested_session` vouches for it."""
+    return request.headers.get("X-Session-Key", "").strip()
+
+
 async def _attested_session(request: web.Request) -> str | None:
     """The caller's session key when this transport can vouch for it, else None."""
     if request.get("internal_auth") is not True:
         return None
-    session_key = request.headers.get("X-Session-Key", "").strip()
+    session_key = _claimed_session(request)
     if not session_key:
         return None
     # Attestation reads key files, so it runs off the event loop.
@@ -762,9 +767,14 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
     Body: ``{questions: [...], ask_id?}``. Responds ``{ask_id, clients}``. A
     caller-chosen ``ask_id`` makes a retried open idempotent for its owner.
     ``clients: 0`` means no dashboard is attached; nothing stays open and the
-    tool reports that no card could be shown.
+    tool reports that no card could be shown. So does a question from a Bot's job
+    wake, even when the wake was stopped and a typed turn opened while it waited.
     """
+    from kiro_crew.dashboard.handlers.browser_card_ask import arrived_asking_nobody, note_arrival
+
     state: DashboardState = request.app["state"]
+    # Before any await: the key is the one attestation reads, and the mark only refuses.
+    note_arrival(state, _claimed_session(request), request)
     session_key = await _attested_session(request)
     if session_key is None:
         return _unattested(request, "agent_ask_open")
@@ -827,7 +837,10 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
             )
         return web.json_response({"ask_id": ask_id, "clients": 1})
     try:
-        clients = await state.open_agent_ask(ask_id, slot_key, session_key, questions)
+        if arrived_asking_nobody(request):
+            clients: int | None = 0
+        else:
+            clients = await state.open_agent_ask(ask_id, slot_key, session_key, questions)
     except ValueError as exc:
         return web.json_response({"error": str(exc), "code": "duplicate_question_key"}, status=400)
     try:

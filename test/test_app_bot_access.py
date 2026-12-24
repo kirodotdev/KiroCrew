@@ -452,7 +452,7 @@ async def test_a_busy_bot_gets_its_wakes_in_one_turn_at_its_next_turn_end(wake_w
     if busy == "running":
         slot.running = True
     else:
-        slot._queue = ["held prompt"]
+        slot._queue = [{"id": "q1", "content": "queued prompt"}]
     assert await app_bot_wake.request_wake(state, APP, SLUG, "a") == app_bot_wake.QUEUED
     assert await app_bot_wake.request_wake(state, APP, SLUG, "b") == app_bot_wake.QUEUED
     await _flushed(state, slot, "the flush to find the thread busy")
@@ -674,9 +674,19 @@ async def test_the_owner_ticks_bots_for_an_app(tmp_path, monkeypatch):
         return {"bots": [SLUG]}
 
     req.json = _json  # type: ignore[method-assign]
+    swept: list[tuple[int, object]] = []
+
+    async def _sweep(_state, _change, request=None):
+        swept.append((len(stored), request))
+
+    from kiro_crew.dashboard import crew_api_response_cancel
+
+    monkeypatch.setattr(crew_api_response_cancel, "stop_ended_grant_turns_after", _sweep)
     resp = await routes_bot_grants.handle_bot_grants(req)
     assert resp.status == 200
     assert stored == [[SLUG]]
+    # After the write: an App's background turn with a Bot just unticked ends now.
+    assert swept == [(1, req)]
 
 
 def _install(installed_at="2026-11-08T00:00:00Z"):

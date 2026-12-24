@@ -158,8 +158,11 @@ def test_a_kas_start_the_sandbox_refused_is_unknown_and_not_cached(pinned, runne
 
 
 def test_the_unattended_whoami_runs_through_the_sandboxed_runner(pinned, runner, monkeypatch):
+    from kiro_crew import crewmate_harness
     from kiro_crew.cloud import login_target
 
+    # A role runs kiro-cli, so the probe asks it (else Crew's vault answers).
+    monkeypatch.setattr(crewmate_harness, "kiro_cli_outside_installation", lambda: False)
     monkeypatch.setattr(login_target, "pin_kiro_cli", lambda: (pinned, False))
     _answer(runner, '{"accountType": "BuilderId", "email": "a@example.com"}\nProfile: x\n')
     assert login_target.whoami_names_personal_account() is True

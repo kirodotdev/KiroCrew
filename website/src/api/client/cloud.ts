@@ -201,6 +201,12 @@ export interface LaunchJob {
   failure_log?: string
   /** A failed launch that left no machine and no crew: closing its card deletes the record. */
   left_nothing?: boolean
+  /** The app that launched this host. Its record stays when the card closes: the app reads it. */
+  launched_by?: string
+  /** When the host was asked to go, and when that was confirmed, epoch seconds; 0 or
+   *  absent before. */
+  removal_requested_at?: number
+  removed_at?: number
   created_at: number
   updated_at: number
 }

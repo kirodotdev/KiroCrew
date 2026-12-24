@@ -14,7 +14,7 @@ from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly.budget import window_for_provider_client
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
 from kiro_crew.hooks import TOOL_DENY, hook_gate_kwargs
-from kiro_crew.llm_helpers import _extract_json_of_type, _steer_host_deny
+from kiro_crew.llm_helpers import _extract_json_of_type, _steer_host_deny, read_llm_flag
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
 from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
@@ -204,6 +204,16 @@ def _plan_shaped(parsed: Any) -> bool:
     return any(isinstance(item, dict) and "title" in item for item in parsed)
 
 
+def approval_flag(value: object) -> bool:
+    """A step's approval flag from a plan reply or a plan edit.
+
+    The text ``"false"`` is no approval, as the boolean is. A value that names no
+    boolean keeps its truthiness, so an unclear flag asks rather than runs.
+    """
+    flag = read_llm_flag(value)
+    return bool(value) if flag is None else flag
+
+
 def parse_tasks(text: str) -> list[Task]:
     """Parse LLM output into Task objects.
 
@@ -281,8 +291,8 @@ def parse_tasks(text: str) -> list[Task]:
                     index=i,
                     title=title,
                     description=title if raw_description is None else str(raw_description),
-                    requires_approval=bool(item.get("requires_approval")),
-                    force_approval=bool(item.get("force_approval")),
+                    requires_approval=approval_flag(item.get("requires_approval")),
+                    force_approval=approval_flag(item.get("force_approval")),
                     depends_on=valid_deps,
                 )
             )
@@ -637,7 +647,7 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
         # force_approval is user-controlled. Preserve existing value when key absent
         # to avoid silent gate removal by callers that don't include the field.
         if "force_approval" in item:
-            new_fa = bool(item["force_approval"])
+            new_fa = approval_flag(item["force_approval"])
         else:
             new_fa = existing_map[i].force_approval if i in existing_map else False
         # An item that names status_file sets it (null or "" clears it), so a step
@@ -660,7 +670,7 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
                 index=i,
                 title=item["title"],
                 description=item["title"] if desc is None else desc,
-                requires_approval=bool(item.get("requires_approval")),
+                requires_approval=approval_flag(item.get("requires_approval")),
                 force_approval=new_fa,
                 status_file=status_file,
                 depends_on=valid_deps,

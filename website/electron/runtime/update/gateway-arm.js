@@ -18,6 +18,7 @@
  */
 
 const { linkTokenIsStale } = require("../../link-token-age");
+const { sessionPortShared } = require("../../mochi-session-token");
 
 const DEFAULT_TIMEOUT_MS = 3000;
 
@@ -26,6 +27,12 @@ function createGatewayArm({
   fetchGatewayAuth = null,
   cookieHeader = null,
   fetchImpl = typeof fetch === "function" ? fetch : null,
+  // Carries a borrowed session cookie for the switch read (overnightSetting)
+  // only; every other request uses fetchImpl. The gateway pins a session to the
+  // address it signed in from, and `localhost` names two loopback families: the
+  // session's own network stack reaches the gateway as the window does, where
+  // Node's fetch can take the other family and be refused.
+  cookieFetchImpl = null,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   log = console,
 }) {
@@ -46,16 +53,18 @@ function createGatewayArm({
     return cachedAuth;
   }
 
-  async function request(method, path, body) {
+  async function request(method, path, body, session = false) {
     if (!backendUrl || typeof fetchImpl !== "function") return { reached: false };
-    const res = await send(method, path, body, await resolveAuth(false));
+    const res = await send(method, path, body, await resolveAuth(false), session);
     if (!res.reached || (res.status !== 401 && res.status !== 403)) return res;
     // A link token lapses after its short expiry: re-resolve once, never loop.
-    return send(method, path, body, await resolveAuth(true));
+    return send(method, path, body, await resolveAuth(true), session);
   }
 
-  async function send(method, path, body, auth) {
+  async function send(method, path, body, auth, session) {
     if (!auth || !auth.value) return { reached: false };
+    // A shared `localhost` port gets no credential, cached or not.
+    if (sessionPortShared(backendUrl)) return { reached: false };
     const headers = {};
     let url = `${backendUrl}${path}`;
     if (auth.viaCookie) {
@@ -69,8 +78,9 @@ function createGatewayArm({
       url += `${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(auth.value)}`;
     }
     if (body !== undefined) headers["Content-Type"] = "application/json";
+    const transport = session && auth.viaCookie && typeof cookieFetchImpl === "function" ? cookieFetchImpl : fetchImpl;
     try {
-      const res = await fetchImpl(url, {
+      const res = await transport(url, {
         method,
         headers,
         redirect: "manual",
@@ -131,7 +141,7 @@ function createGatewayArm({
      * (an older gateway), or null when it cannot be asked.
      */
     async overnightSetting() {
-      const res = await request("GET", "/api/update/auto");
+      const res = await request("GET", "/api/update/auto", undefined, true);
       if (!res.reached || res.status !== 200 || !res.json || typeof res.json !== "object") return null;
       const v = res.json.overnight_update;
       const tz = res.json.overnight_update_tz;

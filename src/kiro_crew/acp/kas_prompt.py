@@ -63,16 +63,23 @@ def expand_ref_vars(ref: str) -> str:
     return os.path.expandvars(ref)
 
 
-def prompt_file_path(ref: str, agents_dir: Path) -> Path:
-    """The resolved file a ``file://`` *ref* names, a relative one anchored to *agents_dir*.
+def prompt_file_spelling(ref: str, agents_dir: Path) -> Path:
+    """The file a ``file://`` *ref* names, expanded (:func:`expand_prompt_ref`) and a
+    relative one anchored to *agents_dir*, not resolved.
 
-    *ref* is expanded by :func:`expand_prompt_ref` first.
+    Raises ``RuntimeError`` when ``~nosuchuser`` cannot be expanded.
+    """
+    candidate = expand_prompt_ref(ref)
+    return candidate if candidate.is_absolute() else agents_dir / candidate
+
+
+def prompt_file_path(ref: str, agents_dir: Path) -> Path:
+    """The resolved file a ``file://`` *ref* names: :func:`prompt_file_spelling`, resolved.
 
     Raises ``OSError`` or ``RuntimeError`` when the path cannot be expanded
     (``~nosuchuser``) or resolved (a symlink loop).
     """
-    candidate = expand_prompt_ref(ref)
-    return (candidate if candidate.is_absolute() else agents_dir / candidate).resolve()
+    return prompt_file_spelling(ref, agents_dir).resolve()
 
 
 def with_managed_stub(
