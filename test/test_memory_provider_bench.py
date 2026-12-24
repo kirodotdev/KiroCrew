@@ -9,10 +9,15 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import sys
 from pathlib import Path
 
 import pytest
-from memory_provider_helpers import FIXTURE_ID, fixture_provider  # noqa: F401
+from memory_provider_helpers import (  # noqa: F401
+    FIXTURE_ID,
+    append_on_a_full_disk,
+    fixture_provider,
+)
 
 from kiro_crew.eval.bench import own_memory, provider_run, report, scorers, stats
 from kiro_crew.eval.bench.item_corpus import BenchItem, ItemCorpus, ItemQuery, ItemUnit, ranked_ids
@@ -182,6 +187,24 @@ def test_a_ledger_line_naming_a_live_store_is_ignored(tmp_path) -> None:
         ],
     )
     assert provider_run.stores_to_reset(run_id) == [("p", f"bench/{run_id}/u0")]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the short write needs Linux RLIMIT_FSIZE")
+def test_results_cut_by_a_full_disk_still_read_after_the_unit_runs_again(tmp_path) -> None:
+    run_id = provider_run.new_run_id()
+    first, second = (
+        {"provider": "provider-one", "unit": unit, "q": "q1", "cat": "single_hop", "dims": ["M1"]}
+        for unit in ("u1", "u2")
+    )
+    provider_run._append(run_id, ".results.jsonl", [first])
+    path = provider_run._dir() / f"{run_id}.results.jsonl"
+    with pytest.raises(OSError):
+        append_on_a_full_disk(
+            tmp_path, path, 20, provider_run._append, run_id, ".results.jsonl", [second]
+        )
+    assert provider_run.read_results(run_id) == [first]
+    provider_run._append(run_id, ".results.jsonl", [second])
+    assert provider_run.read_results(run_id) == [first, second]
 
 
 def test_settle_waits_until_nothing_is_pending(served, monkeypatch) -> None:
