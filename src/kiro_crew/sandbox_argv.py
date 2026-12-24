@@ -406,14 +406,17 @@ def _live_plan_host(
         rules.fenced_leaves() if permission_rule_leaves is None else permission_rule_leaves
     )
     run_later_kept = namespace and _SESSION_SERVICES_KEPT.get()
-    kiro_cli_targets = (
-        *_resolved_kiro_agents_targets(),
-        *_resolved_kiro_mcp_registry_targets(),
+    kiro_cli_seals = (
+        tuple(_resolved_kiro_agents_targets()),
+        tuple(_resolved_kiro_mcp_registry_targets()),
         # kiro-cli's internal-sandbox switch, a protected settings file. macOS only: on
         # Linux nothing reads it, and the name is writable from the sandbox.
-        *(() if namespace else _resolved_kiro_internal_settings_targets()),
-        *_resolved_kiro_hooks_targets(),
-        *rules.permission_rule_targets(rule_leaves),  # empty while the switch is off
+        () if namespace else tuple(_resolved_kiro_internal_settings_targets()),
+        tuple(_resolved_kiro_hooks_targets()),
+        tuple(rules.permission_rule_targets(rule_leaves)),  # empty while the switch is off
+    )
+    kiro_cli_targets = (
+        *(spelling for seals in kiro_cli_seals for spelling in seals),
         *app_manifest_targets(home),
         # Not for a spawn that keeps the session services (Dev Fleet's pod verbs write
         # their own user units there, and reach the user manager anyway).
@@ -603,6 +606,21 @@ def _live_plan_host(
     # guards the folder the kernel reaches, not the one the text folds to.
     policy_way = (e for t in policy_files for e in _resolution_entries(t, links, as_written=True))
     project_parents += tuple(entry for entry in policy_way if os.path.lexists(entry))
+    install_root_targets = tuple(_resolved_install_root_targets())
+    # Call-time import, so a helper that only imports the sandbox never loads it.
+    from kiro_crew.sandbox_moved_stores import live_moved_store_targets
+
+    moved_dirs, moved_files, moved_parents, moved_carved = live_moved_store_targets(
+        home,
+        tier_dirs,
+        request,
+        links=links,
+        replaceable=replaceable,
+        crew_root=str(config_dir()),
+        kiro_cli_seals=kiro_cli_seals,
+        install_root_targets=install_root_targets,
+    )
+    project_parents += moved_parents
     if namespace:
         # Each link on a hook chain, pinned as the link itself: a pin does not follow it.
         project_parents += tuple(
@@ -612,7 +630,6 @@ def _live_plan_host(
             if os.path.lexists(entry)
         )
     mate_ledger_targets = tuple(_resolved_mate_ledger_targets())
-    install_root_targets = tuple(_resolved_install_root_targets())
     # A renamed parent carries a seal away on both backends, so every entry resolving a
     # seal steps on is guarded, and so are the parents of its own spelling, which keep a
     # name below one not created yet guarded on Seatbelt (the namespace launcher skips an
@@ -916,6 +933,9 @@ def _live_plan_host(
         home=home,
         cwd=_plan_cwd(request, host_paths),
         tier_dirs=tier_dirs,
+        moved_store_dirs=moved_dirs,
+        moved_store_files=moved_files,
+        moved_store_exposed=moved_carved,
         cc_files=tuple(_CC_FILES),
         cc_expose_files=tuple(_CC_EXPOSE_FILES),
         unlink_exempt_dirs=tuple(_UNLINK_EXEMPT_DIRS),

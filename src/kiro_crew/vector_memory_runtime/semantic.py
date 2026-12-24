@@ -911,7 +911,7 @@ def fact_identities(store: VectorMemoryStore) -> dict[str, dict]:
             for row in rows
         }
 
-    kept = _count_cache.cached_count(store, "fact_identities", read)
+    kept = _count_cache.cached_count(store, "fact_identities", read, single_flight=True)
     return {key: dict(identity) for key, identity in kept.items()}
 
 
@@ -1428,7 +1428,9 @@ def semantic_candidates_v2(
     rows = _index_rows.fact_rows(store, found)
     identities = store._fact_identities()
     selected = []
-    for scanned, raw in enumerate(store._eligible_rows(rows, "fact")):
+    for scanned, raw in enumerate(
+        store._eligible_rows(rows, "fact", whole_population=not found.answers)
+    ):
         stop_if_abandoned(scanned)
         row = dict(raw)
         blob = row.get("embedding")

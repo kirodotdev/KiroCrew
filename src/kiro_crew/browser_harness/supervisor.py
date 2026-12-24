@@ -318,6 +318,7 @@ class HarnessSupervisor:
         self._detail = ""
         self._choice: discover.BrowserChoice | None = None
         self._ensure_lock = LoopBoundLock()
+        self._starts_running = 0
         self._call_lock = LoopBoundLock()
         #: One lock per chat window's worker, by daemon owner; ``_call_lock`` is the
         #: gateway's own worker's.
@@ -482,7 +483,7 @@ class HarnessSupervisor:
     @property
     def holds_browser(self) -> bool:
         """Anything is up or coming up: a handle (even one whose daemon died, or one
-        a cut stop left half-stopped) or a start.
+        a cut stop left half-stopped) or a start, a helper call's direct one included.
 
         What a policy stop asks, rather than :attr:`connected`: a browser whose daemon
         exited still runs its pages, and a start parked on Chrome's Allow sheet would
@@ -493,6 +494,7 @@ class HarnessSupervisor:
             self._handle is not None
             or self._cut_handle is not None
             or (task is not None and not task.done())
+            or self._starts_running > 0
         )
 
     # ── lifecycle ──
@@ -511,7 +513,11 @@ class HarnessSupervisor:
                     self._set(CONNECTED, "")
                 return self._handle
             await self._teardown()
-            return await self._start()
+            self._starts_running += 1
+            try:
+                return await self._start()
+            finally:
+                self._starts_running -= 1
 
     def ensure_in_background(self) -> asyncio.Task[HarnessHandle]:
         """Start ``ensure()`` as a task the caller does not wait for (the HTTP routes)."""

@@ -129,7 +129,9 @@ def test_a_fact_closed_while_the_block_is_built_gives_its_slot_to_the_next(
     monkeypatch.setattr(
         store,
         "_eligible_rows",
-        lambda rows, kind: [r for r in eligible(rows, kind) if r["key"] != closed],
+        lambda rows, kind, *, whole_population=False: [
+            r for r in eligible(rows, kind, whole_population=whole_population) if r["key"] != closed
+        ],
     )
 
     block = store.get_semantic_context("project", cap=300, facts_only=True)
@@ -147,8 +149,8 @@ def test_a_request_free_block_judges_each_fact_once(env, monkeypatch) -> None:  
     eligible = store._eligible_rows
     judged: list[str] = []
 
-    def closes_once_judged(rows, kind):
-        rows = eligible(rows, kind)
+    def closes_once_judged(rows, kind, *, whole_population=False):
+        rows = eligible(rows, kind, whole_population=whole_population)
         if judged:
             return [r for r in rows if r["key"] != judged[0]]
         judged.append(rows[0]["key"])

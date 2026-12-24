@@ -63,8 +63,8 @@ from kiro_crew.channel_host.slack_relay import lacks_own_app, relay_carries
 MANAGED_BY = "bots_page"
 _TOKEN_MAX = 500
 SECRET_PREFIX = "secret://"
-#: Among a Bot's senders: every person in the conversations the Bot lists, never a
-#: bot. Saved only beside at least one such conversation (:func:`build_entry`).
+#: Among a Bot's senders: everyone in the conversations the Bot lists, a person or
+#: another bot. Saved only beside at least one such conversation (:func:`build_entry`).
 EVERYONE = "*"
 
 
