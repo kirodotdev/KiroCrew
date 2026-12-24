@@ -33,6 +33,9 @@ from kiro_crew.dashboard.handlers._shared import (
     internal_memory_scope,
     member_scope_denied_refusal,
 )
+from kiro_crew.dashboard.session_control_parts.session_create_memory_mode import (
+    requested_memory_mode,
+)
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.metrics.http_metrics import mark_session_control_path
 from kiro_crew.metrics.session_control_calls import (
@@ -355,6 +358,7 @@ async def _deliver_first_message(
             message=message,
             caller_fenced=_carried_fence(request),
             via="session_create",
+            allow_creator_seed=True,
         )
     except sc.SessionControlError as exc:
         return {"delivery_error": {"error": exc.message, "code": exc.code}}
@@ -555,6 +559,7 @@ async def _create(request: web.Request) -> web.Response:
             # Typed and checked against the child's scope by `create_session`.
             "trigger_skills": body.get("skills"),
             "context_withheld": context_withheld,
+            "memory_mode": requested_memory_mode(body.get("memory_mode")),
         }
         # A conductor that recorded its goal may hold a ready worker: a create that
         # asks for exactly that session takes it, and any other create closes it.
@@ -1135,7 +1140,16 @@ async def _send(request: web.Request) -> web.Response:
         # The waiting item this send would answer, read BEFORE delivery so the
         # hand-back below answers the report the conductor saw, never one the
         # worker files while the message is in flight.
+        dispatch_seed = body.get("dispatch_seed", False)
+        if not isinstance(dispatch_seed, bool):
+            raise sc.SessionControlError(
+                "dispatch_seed must be a boolean", code="invalid_dispatch_seed"
+            )
         handback = await work_ledger_routes.read_send_handback(
+            _read_session_key(request), _target(body)
+        )
+        # The seed exception needs the bind step's commit, read from the store.
+        creator_seed = dispatch_seed and await work_ledger_routes.binds_worker(
             _read_session_key(request), _target(body)
         )
         # A crewmate's conductor messaging a worker of its own that was archived
@@ -1153,6 +1167,9 @@ async def _send(request: web.Request) -> web.Response:
             message=message,
             steer=steer,
             caller_fenced=_carried_fence(request),
+            # Only work_dispatch's seed (``dispatch_seed``) to a child bound on the
+            # caller's board; a plain session_send cannot seed a private child.
+            allow_creator_seed=creator_seed,
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)

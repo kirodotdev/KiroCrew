@@ -222,7 +222,12 @@ class _Client:
 
     def post(self, path, payload, **_kw):
         self.posts.append(payload)
-        return self.resp if not payload.get("dry_run") else {"ok": True}
+        if not payload.get("dry_run"):
+            return self.resp
+        return {
+            "dry_run": True,
+            **({"memory_mode": payload["memory_mode"]} if payload.get("memory_mode") else {}),
+        }
 
 
 @pytest.mark.parametrize(
@@ -492,3 +497,353 @@ def test_a_padded_create_entry_still_counts_as_granting_create(tmp_path, turns, 
 
     assert status == 403, body
     assert task is None and turns == []
+
+
+def test_a_private_child_takes_its_creators_first_message(tmp_path, turns):
+    mode = "temporary"
+    status, body, state, task = _create(
+        tmp_path, {"title": "worker", "memory_mode": mode, "message": "do the thing"}
+    )
+
+    assert status == 200, body
+    child = state.get_slot(body["target"])
+    assert child.memory_mode == mode
+    assert body["memory_mode"] == mode
+    assert body["delivery"]["started"] is True, body
+    assert [key for key, _ in turns] == [body["target"]]
+
+
+def test_no_memory_mode_keeps_the_callers(tmp_path, turns):
+    status, body, state, _task = _create(tmp_path, {"title": "worker"})
+
+    assert status == 200, body
+    assert state.get_slot(body["target"]).memory_mode == "persistent"
+    assert "memory_mode" not in body
+
+
+@pytest.mark.parametrize("mode", ["incognito", "persistent", "normal", "", "TEMPORARY", 1, True])
+def test_an_unknown_memory_mode_is_refused_and_creates_nothing(tmp_path, turns, mode):
+    status, body, state, _task = _create(tmp_path, {"title": "worker", "memory_mode": mode})
+
+    assert status == 400, body
+    assert body["code"] == "invalid_memory_mode"
+    assert "'temporary'" in body["error"]
+    assert [s for s in state._slots if s != "chat-1"] == []
+    with pytest.raises(sc.SessionControlError) as exc:
+        asyncio.run(sc.create_session(state, caller_session_key="chat-1", memory_mode="normal"))
+    assert exc.value.code == "invalid_memory_mode"
+
+
+def test_the_tool_schemas_take_only_temporary():
+    from kiro_crew.validation import ValidationError
+    from kiro_crew.validation_parts.messaging_session_schemas import WORK_DISPATCH_SCHEMA
+
+    base = {"title": "t", "acceptance": {}, "agent": "kirocrew-worker", "seed": "go"}
+    mode = "temporary"
+    assert validate_tool_args({"memory_mode": mode}, SESSION_CREATE_SCHEMA)["memory_mode"] == mode
+    assert validate_tool_args({**base, "memory_mode": mode}, WORK_DISPATCH_SCHEMA)
+    for refused in ("persistent", "incognito", "normal"):
+        with pytest.raises(ValidationError):
+            validate_tool_args({"memory_mode": refused}, SESSION_CREATE_SCHEMA)
+        with pytest.raises(ValidationError):
+            validate_tool_args({**base, "memory_mode": refused}, WORK_DISPATCH_SCHEMA)
+
+
+def _private_child(tmp_path):
+    state = _make_state(tmp_path)
+    creator = state.get_or_create_slot("chat-1")
+    created = asyncio.run(
+        sc.create_session(
+            state, caller_session_key=slot_history_key(creator), memory_mode="temporary"
+        )
+    )
+    return state, creator, state.get_slot(created["target"])
+
+
+def _authorize_seed(state, caller, child, **kw):
+    return sc.authorize_target(
+        state,
+        caller_session_key=slot_history_key(caller),
+        target=child.key,
+        operation="send",
+        **kw,
+    )
+
+
+def test_only_the_creator_may_seed_its_unstarted_private_child(tmp_path):
+    state, creator, child = _private_child(tmp_path)
+    other = state.get_or_create_slot("chat-2")
+
+    assert _authorize_seed(state, creator, child, allow_creator_seed=True) is child
+    for caller, kw in ((creator, {}), (other, {"allow_creator_seed": True})):
+        with pytest.raises(sc.SessionControlError) as exc:
+            _authorize_seed(state, caller, child, **kw)
+        assert exc.value.code == "ephemeral_target"
+    with pytest.raises(sc.SessionControlError) as exc:
+        sc.authorize_target(
+            state, caller_session_key=slot_history_key(creator), target=child.key, operation="read"
+        )
+    assert exc.value.code == "ephemeral_target"
+
+
+@pytest.mark.parametrize("started", ["messages", "running"])
+def test_a_started_private_child_refuses_even_its_creator(tmp_path, started):
+    state, creator, child = _private_child(tmp_path)
+    if started == "messages":
+        child.messages = [{"role": "user", "content": "first"}]
+    else:
+        child._turn_admission_reserved = True
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _authorize_seed(state, creator, child, allow_creator_seed=True)
+    assert exc.value.code == "ephemeral_target"
+
+
+def test_the_tool_forwards_memory_mode_and_names_what_it_costs():
+    client = _Client({"target": "chat-7", "title": "w", "memory_mode": "temporary"})
+    ctx = SimpleNamespace(client=client, caller_key="chat-1")
+
+    out = mcp_dashboard_session_runs._run_session_create(
+        {"title": "w", "agent": "kirocrew-worker", "memory_mode": "temporary"}, ctx
+    )
+
+    assert client.posts[-1]["memory_mode"] == "temporary"
+    assert "temporary memory mode" in out
+
+
+class _OlderGateway(_Client):
+    """A gateway from before memory_mode: it ignores the field, so nothing echoes it."""
+
+    def post(self, path, payload, **_kw):
+        self.posts.append(payload)
+        if payload.get("dry_run"):
+            return {"dry_run": True}
+        return self.resp
+
+
+def test_an_older_gateway_gets_no_temporary_create_with_a_message():
+    client = _OlderGateway({"target": "chat-7", "title": "w"})
+    ctx = SimpleNamespace(client=client, caller_key="chat-1")
+
+    out = mcp_dashboard_session_runs._run_session_create(
+        {"title": "w", "agent": "kirocrew-worker", "memory_mode": "temporary", "message": "hi"}, ctx
+    )
+
+    assert out.startswith("Error:") and "did not confirm memory_mode" in out
+    assert all(post.get("dry_run") for post in client.posts)
+
+
+def test_an_older_gateway_is_asked_before_any_folder_is_made():
+    client = _OlderGateway({"target": "chat-7", "title": "w"})
+    ctx = SimpleNamespace(client=client, caller_key="chat-1")
+
+    out = mcp_dashboard_session_runs._run_session_create(
+        {"title": "w", "agent": "kirocrew-worker", "memory_mode": "temporary", "folder": "a/b"},
+        ctx,
+    )
+
+    assert out.startswith("Error:") and "no folder either" in out
+    assert len(client.posts) == 1 and client.posts[0]["dry_run"] is True
+
+
+@pytest.mark.parametrize(
+    ("resp", "expected"),
+    [
+        ({"delivery": {"started": True}}, "follow it through its work_report"),
+        ({"delivery": {"started": False}}, "queued for its next turn"),
+        (
+            {"delivery_error": {"error": "target busy", "code": "target_busy"}},
+            "close it with session_close and create it again",
+        ),
+    ],
+)
+def test_a_private_receipt_names_no_call_the_gateway_refuses(resp, expected):
+    line = mcp_dashboard_session_runs._first_message_line(
+        {"message": "hi"}, {**resp, "memory_mode": "temporary"}
+    )
+
+    assert expected in line
+    assert "session_read_message" not in line and "session_send" not in line
+
+
+def test_a_restored_queue_keeps_the_seed_gate_shut():
+    from kiro_crew.dashboard.session_control_parts.session_create_memory_mode import (
+        is_creator_first_message,
+    )
+
+    slot = SimpleNamespace(
+        memory_mode="temporary", _created_by="chat-1", messages=[], running=False
+    )
+    assert is_creator_first_message(slot, "chat-1")
+    slot._queue = [{"id": "q1", "content": "seed"}]
+    assert not is_creator_first_message(slot, "chat-1")
+
+
+def test_a_dispatch_seed_needs_a_binding_on_the_callers_board(monkeypatch):
+    from kiro_crew import work_ledger
+    from kiro_crew.dashboard.handlers import work_ledger_handback
+
+    bindings = {"chat-7": ("chat-1", "it_1"), "chat-8": ("chat-9", "it_2")}
+    monkeypatch.setattr(work_ledger, "read_binding", lambda key, **_k: bindings.get(key))
+
+    assert asyncio.run(work_ledger_handback.binds_worker("chat-1", "chat-7"))
+    assert not asyncio.run(work_ledger_handback.binds_worker("chat-1", "chat-8"))
+    assert not asyncio.run(work_ledger_handback.binds_worker("chat-1", "chat-6"))
+
+
+def _paused_delivery(monkeypatch):
+    """A delivery that is accepted and queued: no message, no turn."""
+    from kiro_crew.dashboard import session_deliver
+
+    accepted: list[str] = []
+
+    async def _queued(_state, slot, *_a, **_k):
+        accepted.append(slot.key)
+
+    monkeypatch.setattr(session_deliver, "deliver", _queued)
+    return accepted
+
+
+def _send(state, creator, child, **kw):
+    return asyncio.run(
+        sc.send_to_target(
+            state,
+            caller_session_key=slot_history_key(creator),
+            target=child.key,
+            message="seed",
+            **kw,
+        )
+    )
+
+
+def test_a_second_creator_send_is_refused_while_the_first_is_only_queued(tmp_path, monkeypatch):
+    state, creator, child = _private_child(tmp_path)
+    accepted = _paused_delivery(monkeypatch)
+
+    _send(state, creator, child, allow_creator_seed=True)
+    assert accepted == [child.key]
+    assert not child.messages and not child.running
+    with pytest.raises(sc.SessionControlError) as exc:
+        _send(state, creator, child, allow_creator_seed=True)
+
+    assert exc.value.code == "ephemeral_target"
+    assert accepted == [child.key]
+
+
+def test_a_plain_send_cannot_seed_a_private_child(tmp_path, monkeypatch):
+    state, creator, child = _private_child(tmp_path)
+    request = _request(
+        state, creator, "/api/session-control/send", {"target": child.key, "message": "seed"}
+    )
+    accepted = _paused_delivery(monkeypatch)
+
+    resp = asyncio.run(handlers_sc.api_session_control_send(request))
+    assert resp.status == 403
+    assert json.loads(resp.body.decode())["code"] == "ephemeral_target"
+    assert accepted == []
+
+    request = _request(
+        state,
+        creator,
+        "/api/session-control/send",
+        {"target": child.key, "message": "seed", "dispatch_seed": True},
+    )
+    # Not bound on the creator's board yet: the dispatch marker alone admits nothing.
+    resp = asyncio.run(handlers_sc.api_session_control_send(request))
+    assert resp.status == 403
+    assert json.loads(resp.body.decode())["code"] == "ephemeral_target"
+    assert accepted == []
+
+    bound: list[str] = []
+
+    async def _binds(_caller, target):
+        bound.append(target)
+        return True
+
+    monkeypatch.setattr(handlers_sc.work_ledger_routes, "binds_worker", _binds)
+    resp = asyncio.run(handlers_sc.api_session_control_send(request))
+    assert resp.status == 200, resp.body
+    assert accepted == [child.key] and bound == [child.key]
+
+
+def test_the_work_dispatch_seed_is_marked_as_the_dispatch_seed():
+    class _Routes:
+        def __init__(self) -> None:
+            self.posts: list[tuple[str, dict[str, Any]]] = []
+
+        def post(self, path, payload, **_kw):
+            self.posts.append((path, payload))
+            if path.endswith("/create"):
+                return {"target": "chat-7", "title": "w"}
+            if "work" in path and payload.get("action") == "create":
+                return {"item": {"item_id": "i1"}}
+            return {"ok": True}
+
+    client = _Routes()
+    ctx = SimpleNamespace(client=client, caller="chat-1", caller_key="chat-1")
+
+    mcp_dashboard_session_runs._run_work_dispatch(
+        {
+            "title": "t",
+            "acceptance": {"kind": "human_approval"},
+            "agent": "kirocrew-worker",
+            "seed": "go",
+        },
+        ctx,
+    )
+
+    sends = [p for path, p in client.posts if path == "/api/session-control/send"]
+    assert sends and sends[0]["dispatch_seed"] is True
+
+
+def test_the_creator_closes_its_private_child_and_nobody_else_does(tmp_path):
+    state, creator, child = _private_child(tmp_path)
+    other = state.get_or_create_slot("chat-2")
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        asyncio.run(
+            sc.close_target(state, caller_session_key=slot_history_key(other), target=child.key)
+        )
+    assert exc.value.code in ("ephemeral_target", "not_creator", "creator_fence")
+    assert state.get_slot(child.key) is child
+
+    asyncio.run(
+        sc.close_target(state, caller_session_key=slot_history_key(creator), target=child.key)
+    )
+    assert state.get_slot(child.key) is None
+
+
+def test_an_incognito_child_gets_neither_creator_allowance(tmp_path):
+    state, creator, child = _private_child(tmp_path)
+    child.memory_mode = "incognito"
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _authorize_seed(state, creator, child, allow_creator_seed=True)
+    assert exc.value.code == "ephemeral_target"
+    with pytest.raises(sc.SessionControlError) as exc:
+        asyncio.run(
+            sc.close_target(state, caller_session_key=slot_history_key(creator), target=child.key)
+        )
+    assert exc.value.code == "ephemeral_target"
+
+
+def test_the_private_child_cannot_close_itself(tmp_path):
+    state, _creator, child = _private_child(tmp_path)
+
+    with pytest.raises(sc.SessionControlError):
+        asyncio.run(
+            sc.close_target(state, caller_session_key=slot_history_key(child), target=child.key)
+        )
+    assert state.get_slot(child.key) is child
+
+
+def test_a_private_workers_turn_end_is_not_forwarded_to_its_creator(tmp_path, monkeypatch):
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    state, creator, child = _private_child(tmp_path)
+    monkeypatch.setattr(mate_thread_wakes, "is_crewmate_thread", lambda slot: slot is creator)
+    child._reports_to_creator = True
+
+    assert mate_thread_wakes.reporting_creator(state, child) is None
+    child.memory_mode = "persistent"
+    assert mate_thread_wakes.reporting_creator(state, child) is creator

@@ -12,6 +12,7 @@ import and patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any
 
@@ -102,7 +103,7 @@ def _refuse_unattested(request: web.Request, operation: str) -> web.Response | N
 
 
 async def _caller_key(
-    request: web.Request, operation: str
+    request: web.Request, operation: str, *, private_worker: bool = False
 ) -> tuple[str, None] | tuple[None, web.Response]:
     """Vet the calling session and fold its key to the ledger spelling.
 
@@ -112,6 +113,13 @@ async def _caller_key(
     at all, and the fold is the lossless
     dashboard-prefix strip so one session's two legitimate spellings reach one
     record while two distinct channel keys can never collide.
+
+    ``private_worker`` (``work_brief`` and ``work_report`` only) admits an open
+    temporary session that is the bound worker of an item, which a
+    conductor created in that mode (``session_create_memory_mode``). Its short
+    status is the one thing that leaves the private session, into the conductor's
+    ledger. Every other ledger route, and an unbound private session, is still
+    refused ``restricted_session``.
     """
     internal = _refuse_non_internal(request, operation)
     if internal is None:
@@ -120,12 +128,30 @@ async def _caller_key(
         return None, internal
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
+    # Judged only once a refusal stands, so every other caller reaches the same
+    # gates in the same order it always did.
+    bound_private = False
     refusal = await _recognize_session(
         state, sk, operation, blocks_persisted_mode=is_incognito_transcript
     )
-    if refusal is not None:
+    if private_worker and (
+        _refused_as_restricted(refusal)
+        or (refusal is None and _is_restricted_session(state, request))
+    ):
+        try:
+            bound_private = await _is_bound_private_worker(state, sk)
+        except OSError:
+            _audit(sk, operation, "denied", error="ledger_unreadable")
+            return None, _refuse_503(
+                "ledger_unreadable",
+                "This session's work-ledger binding could not be read right now "
+                "(a transient I/O error). Retry; it was not interpreted as unbound.",
+            )
+        if bound_private:
+            _audit(sk, operation, "allowed", resources="bound_private_worker")
+    if refusal is not None and not bound_private:
         return None, refusal
-    if _is_restricted_session(state, request):
+    if _is_restricted_session(state, request) and not bound_private:
         _audit(
             sk,
             operation,
@@ -215,7 +241,7 @@ async def _readmit_caller(
     from before that route admitted it, when it was not cut to the published fields.
     The tool then reports the first post's outcome as unknown.
     """
-    _key, refusal = await _caller_key(request, operation)
+    _key, refusal = await _caller_key(request, operation, private_worker=operation == "work_report")
     if refusal is not None:
         return refusal
     if operation == "work_ledger_record" and _code_channel_caller(request):
@@ -425,6 +451,28 @@ async def _worker_binding(
             "only that session can use the worker tools.",
         )
     return binding, None
+
+
+def _refused_as_restricted(refusal: web.Response | None) -> bool:
+    """Whether recognition refused this caller for its private mode, and nothing else."""
+    if refusal is None or refusal.status != 403:
+        return False
+    try:
+        return json.loads(refusal.text or "{}").get("code") == "restricted_session"
+    except ValueError:
+        return False
+
+
+async def _is_bound_private_worker(state: DashboardState, sk: str) -> bool:
+    """Whether *sk* is an open temporary slot bound to a work item.
+
+    A binding that cannot be read raises ``OSError``, so the caller answers the
+    retryable ``ledger_unreadable`` and never reads the fault as unbound.
+    """
+    slot = state.get_slot(sk.split(":", 1)[-1]) if sk else None
+    if slot is None or getattr(slot, "memory_mode", "persistent") != "temporary":
+        return False
+    return await asyncio.to_thread(session_is_bound_worker, sk)
 
 
 def session_is_bound_worker(session_key: str) -> bool:

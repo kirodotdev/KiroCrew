@@ -145,7 +145,13 @@ def _lineage_names(slot_key: str, creator_key: str) -> bool:
 
 
 def reporting_creator(state: Any, slot: Any) -> Any:
-    """The crewmate thread *slot*'s turn end reports to, else ``None``."""
+    """The crewmate thread *slot*'s turn end reports to, else ``None``.
+
+    Never for a temporary worker: its reply text is not forwarded on its
+    own. What it chooses to say reaches the creator through ``work_report``.
+    """
+    if getattr(slot, "memory_mode", "persistent") == "temporary":
+        return None
     creator_key = getattr(slot, "_created_by", "") or ""
     if not isinstance(creator_key, str) or not creator_key:
         return None

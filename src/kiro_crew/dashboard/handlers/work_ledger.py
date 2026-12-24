@@ -28,7 +28,9 @@ and every tool call fails with 403 before this module's own recognition can run.
 
 Restricted (incognito / temporary / guest) sessions are refused: a ledger is
 durable on-disk state, which is exactly what those modes promise not to leave
-behind.
+behind. One exception: an open temporary session bound to an item
+(a conductor created it in that mode) may call ``work_brief`` and ``work_report``,
+so its status reaches the conductor's ledger.
 
 One spelling note that is load-bearing. Every key — the caller's own, and the
 ``worker_session_key`` a conductor supplies at ``bind`` — is folded through
@@ -83,11 +85,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _caller_key,
         _code_channel_caller,
         _contained_channel_caller,
+        _is_bound_private_worker,
         _own_ledger,
         _reaches_a_channel,
         _readmit_caller,
         _refuse_non_internal,
         _refuse_unattested,
+        _refused_as_restricted,
         _worker_binding,
         caller_admission_with_route,
         contained_channel_caller,
@@ -137,6 +141,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _handback_decision,
         _read_waiting_item,
         _report_identity,
+        binds_worker,
         logger,
         read_send_handback,
         stamp_send_handback,

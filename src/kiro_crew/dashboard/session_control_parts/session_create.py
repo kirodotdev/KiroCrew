@@ -68,6 +68,9 @@ from kiro_crew.dashboard.session_control_parts.session_create_folder import (
     folder_project_for_create,
     inherited_project_folder,
 )
+from kiro_crew.dashboard.session_control_parts.session_create_memory_mode import (
+    requested_memory_mode,
+)
 from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # noqa: F401
     _child_model_pin,
     _inherited_pin_foreign_to_child,
@@ -164,6 +167,7 @@ async def create_session(
     backend: str | None = None,
     trigger_skills: object = None,
     context_withheld: frozenset[str] = frozenset(),
+    memory_mode: str | None = None,
 ) -> dict[str, Any]:
     """Open a new session in the caller's workspace, persisted at birth.
 
@@ -783,6 +787,7 @@ async def create_session(
             reasoning_effort = ""
     effort_name = reasoning_effort or ""
 
+    memory_mode = requested_memory_mode(memory_mode)
     # The child's own compaction threshold, checked here for the reason the model
     # is: the HTTP route reaches this without the MCP schema. The finite and range
     # check is the slider route's own (`parse_autocompact_pct`).
@@ -846,6 +851,9 @@ async def create_session(
                 getattr(caller_slot, "memory_mode", "persistent"),
                 selection_name=agent_name,
             )
+        if memory_mode is not None:
+            # Only tightens (``with_mode``); see ``session_create_memory_mode``.
+            child_execution = child_execution.with_mode(memory_mode)
         bindings = replace(
             bindings,
             execution_context=child_execution,
@@ -1242,7 +1250,9 @@ async def create_session(
     # create the real call then refuses, and the MCP path walk would leave the
     # folders it made for that create empty.
     if dry_run:
-        return {"dry_run": True}
+        # The mode echoes back so a client can tell this gateway applies it: an
+        # older one ignores the field and would start the child on the caller's.
+        return {"dry_run": True, **({"memory_mode": memory_mode} if memory_mode else {})}
 
     # The agent rides in the constructor rather than being assigned afterwards, for
     # the same reason: it decides which workspace actually EXECUTES the turn, so it
@@ -1701,6 +1711,7 @@ async def create_session(
         **({"reasoning_effort": effort_name} if effort_name else {}),
         **({"backend": backend_stored} if backend_stored else {}),
         **({"autocompact_pct": pct_override} if pct_override is not None else {}),
+        **({"memory_mode": slot.memory_mode} if memory_mode is not None else {}),
         **({"skills": list(listed)} if listed else {}),
         **withheld_meta,
         **({"inherited": inherited_fields} if inherited_fields else {}),

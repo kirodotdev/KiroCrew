@@ -340,6 +340,8 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         payload["message"] = args["message"]
     if args.get("skills") is not None:
         payload["skills"] = args["skills"]
+    if args.get("memory_mode"):
+        payload["memory_mode"] = args["memory_mode"]
     for switch in ("include_memory", "include_lessons"):
         # Only a False is sent: an absent or true switch keeps its group, and a
         # body without the key is the one this call always sent.
@@ -370,6 +372,23 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         except DashboardError as refused:
             return _refused(refused, " (no folder was created)")
         return None
+
+    if payload.get("memory_mode"):
+        # An older gateway ignores the field and would deliver the first message,
+        # or take the dispatch seed, on the caller's memory: ask it to echo first,
+        # before the folder walk below writes anything.
+        try:
+            probe = ctx.client.post(
+                "/api/session-control/create",
+                {**payload, "dry_run": True},
+                session_key=ctx.caller_key,
+            )
+        except DashboardError as refused:
+            return _Created(
+                None, "", "", f"Error: {_refused(refused, ' (no folder was created)')}", refused
+            )
+        if (probe or {}).get("memory_mode") != payload["memory_mode"]:
+            return _Created(None, "", "", f"Error: {_MEMORY_MODE_UNSUPPORTED}", None)
 
     folder_ref = str(args.get("folder") or "")
     fld_id, folder_label, made_note, fld_err = _resolve_folder_for_new_session(
@@ -409,6 +428,12 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         # The route filed it elsewhere (a Bot's home) or nowhere: name no folder.
         folder_label = ""
     return _Created(created.resp, folder_label, made_note, "", None)
+
+
+_MEMORY_MODE_UNSUPPORTED = (
+    "could not create a session: this gateway did not confirm memory_mode, so the "
+    "session would not be temporary; nothing was created, no folder either (update Kiro Crew)"
+)
 
 
 def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
@@ -457,6 +482,11 @@ def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
             " (your Bot profile's worker model is not usable here, so the "
             "session starts on the default model; fix the profile or pass `model`)"
         )
+    if resp.get("memory_mode") == "temporary":
+        on_model += (
+            f", in {resp['memory_mode']} memory mode (private: after its first message "
+            "you cannot send to, read or stop it)"
+        )
     if resp.get("autocompact_pct") is not None:
         on_model += f", auto-compacting at {resp['autocompact_pct']:g}%"
     if resp.get("skills"):
@@ -500,6 +530,8 @@ def _first_message_line(
     payload: dict[str, Any], resp: dict[str, Any], where: str = "the user's sidebar"
 ) -> str:
     """What became of the create's first message, or that the session is empty."""
+    if resp.get("memory_mode") == "temporary":
+        return _private_first_message_line(payload, resp)
     if "message" not in payload:
         return f"It is empty and waiting in {where}; watch it with session_read_message."
     failed = resp.get("delivery_error")
@@ -512,6 +544,25 @@ def _first_message_line(
     if receipt.get("started"):
         return "It started a turn on your first message; watch it with session_read_message."
     return "Your first message is queued for its next turn; poll it with session_read_message."
+
+
+def _private_first_message_line(payload: dict[str, Any], resp: dict[str, Any]) -> str:
+    """The same receipt for a temporary session, which takes no read and no later send."""
+    if "message" not in payload:
+        return (
+            "It is empty and takes no later send: close it with session_close, then "
+            "create it again with message, or use work_dispatch."
+        )
+    failed = resp.get("delivery_error")
+    if isinstance(failed, dict):
+        return (
+            f"Your first message was NOT delivered: {failed.get('error')} "
+            f"({failed.get('code')}). A private session takes no second send: close it "
+            "with session_close and create it again."
+        )
+    if (resp.get("delivery") or {}).get("started"):
+        return "It started a turn on your first message; follow it through its work_report."
+    return "Your first message is queued for its next turn; follow it through its work_report."
 
 
 def _worker_capabilities_line(resp: dict[str, Any]) -> str:
@@ -1636,7 +1687,15 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
             "title": args.get("session_title") or args["title"],
             **{
                 k: args[k]
-                for k in ("agent", "agent_kind", "folder", "model", "reasoning_effort", "backend")
+                for k in (
+                    "agent",
+                    "agent_kind",
+                    "folder",
+                    "model",
+                    "reasoning_effort",
+                    "backend",
+                    "memory_mode",
+                )
                 if args.get(k)
             },
             **({"skills": args["skills"]} if args.get("skills") is not None else {}),
@@ -1672,16 +1731,27 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
         return _dispatch_failed("bind", outcome, code, refused.error, (item_id, target), tail)
 
     # Step 4: seed. Only reached once the bind succeeded.
-    seed = {"target": target, "message": args["seed"], "steer": False}
+    seed = {"target": target, "message": args["seed"], "steer": False, "dispatch_seed": True}
     try:
         seeded = _post_once(ctx, "/api/session-control/send", seed)
     except DashboardError as refused:
         outcome, code = _dispatch_outcome(refused)
         tail = ["The item is bound and the session exists; nothing was cleaned up.", *created_notes]
-        if outcome == "outcome_unknown":
+        if outcome == "outcome_unknown" and args.get("memory_mode"):
+            tail.append(
+                "A private worker cannot be read: check the board and the sidebar "
+                "before dispatching again."
+            )
+        elif outcome == "outcome_unknown":
             tail.append(
                 "Check the session with session_read_message before resending: a blind "
                 "resend can seed it twice."
+            )
+        elif args.get("memory_mode"):
+            # A private worker takes no session_send: undo and dispatch again.
+            tail.append(
+                "Close the session with session_close and the item as abandoned, then "
+                "dispatch again once the refusal is resolved."
             )
         else:
             tail.append("Seed it with session_send once the refusal is resolved.")

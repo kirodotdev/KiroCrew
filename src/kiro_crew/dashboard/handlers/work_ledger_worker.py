@@ -88,7 +88,7 @@ async def api_work_brief(request: web.Request) -> web.Response:
     conductor's goal and not a sibling's anything: a worker has no reason to see
     its peers.
     """
-    key, refusal = await _caller_key(request, "work_brief")
+    key, refusal = await _caller_key(request, "work_brief", private_worker=True)
     if refusal is not None:
         return refusal
     assert key is not None
@@ -230,7 +230,7 @@ async def api_work_report(request: web.Request) -> web.Response:
 
 async def _work_report(request: web.Request) -> web.Response:
     """:func:`api_work_report` for one post, run once per ``request_id``."""
-    key, refusal = await _caller_key(request, "work_report")
+    key, refusal = await _caller_key(request, "work_report", private_worker=True)
     if refusal is not None:
         return refusal
     assert key is not None

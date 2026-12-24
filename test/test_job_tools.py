@@ -87,8 +87,10 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # message over a limit is cut before it is sent and not refused after; then +100
     # for ``guidance`` on ``work_dispatch``, served in every build but LTS since worker
     # guidance left Feature previews (88 measured: 9,089 -> 9,177, the next 50 up).
-    "kirocrew-pipeline-conductor": 9_200,
-    "kirocrew-security-conductor": 9_200,
+    # then +100 for ``memory_mode`` on ``session_create`` and ``work_dispatch`` (78
+    # measured: 9,177 -> 9,255, the next 50 up).
+    "kirocrew-pipeline-conductor": 9_300,
+    "kirocrew-security-conductor": 9_300,
     # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
     # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
     # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
@@ -98,9 +100,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # and ``session_status`` (8,379 -> 9,194, the next 50 up); then +50 for the same
     # served limits (45 measured: 9,196 -> 9,241, the next 50 up); then +100 for the
     # same ``guidance`` field (88 measured: 9,249 -> 9,337, the next 50 up).
-    "kirocrew-conductor": 9_350,
-    "kirocrew-ledger-conductor": 9_350,
-    "kirocrew-team-lead": 9_350,
+    # then +100 for ``memory_mode`` on ``session_create`` and ``work_dispatch`` (78
+    # measured: 9,337 -> 9,415, the next 50 up).
+    "kirocrew-conductor": 9_450,
+    "kirocrew-ledger-conductor": 9_450,
+    "kirocrew-team-lead": 9_450,
 }
 
 

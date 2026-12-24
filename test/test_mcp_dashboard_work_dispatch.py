@@ -92,7 +92,12 @@ def test_the_happy_path_returns_the_ids_the_routes_returned() -> None:
     # ``request_id`` lets the gateway answer a resent seed from the first reply.
     assert re.fullmatch(r"[0-9a-f]{32}", seed.body.pop("request_id"))
     assert seed.body.pop("request_attempt") == 0
-    assert seed.body == {"target": _WORKER, "message": _ARGS["seed"], "steer": False}
+    assert seed.body == {
+        "target": _WORKER,
+        "message": _ARGS["seed"],
+        "steer": False,
+        "dispatch_seed": True,
+    }
     (create,) = dash.sent(_CREATE)
     assert create.body["agent"] == "kirocrew-worker"
     assert create.body["agent_kind"] == "template"

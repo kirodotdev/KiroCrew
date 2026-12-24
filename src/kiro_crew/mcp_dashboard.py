@@ -324,6 +324,7 @@ from kiro_crew.mcp_dashboard_references import (  # noqa: E402, F401
     _walk_chat_folder_segments,
 )
 from kiro_crew.mcp_dashboard_session_runs import (  # noqa: E402, F401
+    _MEMORY_MODE_UNSUPPORTED,
     _PROFILE_COPY_NOTE,
     _UNCONFIRMED_STEER_GLOSS,
     _WORK_RECORD_ROUTE,
@@ -339,6 +340,7 @@ from kiro_crew.mcp_dashboard_session_runs import (  # noqa: E402, F401
     _dispatch_outcome,
     _first_message_line,
     _pending_approval_phrase,
+    _private_first_message_line,
     _RefusalCodes,
     _render_session_queue,
     _render_session_summary,
