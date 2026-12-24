@@ -695,6 +695,7 @@ def test_a_mask_in_any_field_an_import_reads_marks_the_line(fields) -> None:
         ("See https://example.com/docs?page=2 now", "See https://example.com/docs?page=2 now"),
         (f"The export writes {_MASK} for a key.", f"The export writes {_MASK} for a key."),
         ("It writes [REDACTED:\x01 credential] there.", f"It writes {_MASK} there."),
+        ('{"note": "[REDACTED:\\u0001 credential]"}', '{"note": "[REDACTED: credential]"}'),
     ],
     ids=[
         "plain",
@@ -703,6 +704,7 @@ def test_a_mask_in_any_field_an_import_reads_marks_the_line(fields) -> None:
         "url",
         "quotes-the-placeholder",
         "quotes-it-around-a-control-character",
+        "json-quotes-it-around-an-escaped-control-character",
     ],
 )
 def test_a_line_the_scrub_masked_no_credential_in_imports_as_before(text, exported) -> None:

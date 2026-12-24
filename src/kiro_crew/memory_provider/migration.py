@@ -1209,15 +1209,17 @@ def _credential_masks(record: dict[str, Any]) -> int:
     return sum(text.count(tag) for tag in CREDENTIAL_REDACTION_TAGS)
 
 
-def _without_masks(value: Any, fill: Iterator[int] | None = None) -> Any:
-    """*value* with each credential placeholder its strings quote replaced by a number.
+def _unique_names(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON name")
+    return obj
 
-    Names included. Each one gets a number of its own between two spaces, so two names
-    that are both placeholders stay two names. A string that quotes one is read with its invisible
-    characters gone, as a scrub leaves it, so a placeholder one of them splits goes too.
-    shortcut: a placeholder quoted inside a JSON document with an escaped control
-    character in it (``[REDACTED:\\u0001 ...``) stays in; decode the document here when
-    an item like that shows up.
+
+def _without_masks(value: Any, fill: Iterator[int] | None = None) -> Any:
+    """Replace quoted placeholders, including in names, with distinct spaced numbers.
+
+    Read JSON documents decoded and strings without invisible characters, as the scrub does.
     """
     fill = itertools.count(1) if fill is None else fill
     if isinstance(value, dict):
@@ -1229,6 +1231,13 @@ def _without_masks(value: Any, fill: Iterator[int] | None = None) -> Any:
     from kiro_crew.security import CREDENTIAL_REDACTION_TAGS
     from kiro_crew.terminal_safe import normalize_for_scanning
 
+    if value.lstrip().startswith(("{", "[", '"')):
+        try:
+            decoded = json.loads(value, object_pairs_hook=_unique_names)
+            cleared_doc = _without_masks(decoded, fill)
+            return value if cleared_doc == decoded else json.dumps(cleared_doc)
+        except (ValueError, RecursionError):
+            pass
     text = normalize_for_scanning(value)
     quoted = re.compile("|".join(map(re.escape, CREDENTIAL_REDACTION_TAGS)))
     cleared = quoted.sub(lambda _match: f" {next(fill)} ", text)
@@ -1292,11 +1301,8 @@ async def export_lines(
         if _credential_masks(scrubbed) and _credential_masks(
             scrub(_without_masks(_imported(record)))
         ):
-            # The scrub put a placeholder where a credential was, so this line is not
-            # the whole item: marked, and an import refuses it instead of storing the
-            # placeholder as the item. The scrub is asked again with the placeholders
-            # the item itself quotes taken out, so the ones that come back are its own:
-            # text that quotes the placeholder stays unmarked, whatever else changed.
+            # Scrub again without quoted placeholders so only a mask introduced
+            # by the scrub can cause the import to refuse this item.
             scrubbed["masked"] = True
         line = json.dumps(scrubbed, ensure_ascii=False) + "\n"
         digest.update(line.encode("utf-8"))
