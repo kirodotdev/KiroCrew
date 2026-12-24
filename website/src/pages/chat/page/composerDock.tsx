@@ -122,12 +122,13 @@ export function useComposerAboveBand({
           This pane takes no hue: the red text on a red-mixed pane falls
           below AA in some dark palettes. */}
       {sessionControlsFailed && (
-        <HiddenWhileWaiting message={sessionControlsFailed.message}>
+        <HiddenWhileWaiting message={sessionControlsFailed.message} read>
           <div className="pt-1.5" key="session-controls-error">
             <Glass variant="chip" thickness="thick" radius={8} className="flex px-3 py-1.5">
               <ErrorNotice
                 title={i18nT('components.sessionControlHost.controls_unavailable')}
                 message={sessionControlsFailed.message}
+                read
                 askAgent
                 variant="inline"
               />
@@ -228,12 +229,12 @@ export function useComposerAboveBand({
         )}
       </AnimatePresence>
       {tipError && (
-        <HiddenWhileWaiting message={tipError}>
+        <HiddenWhileWaiting message={tipError} read>
           <div className="pt-1.5" key="tip-load-error">
             {/* No hand-off: this sits above the chat composer, whose draft is
                 unsaved local state the hand-off's navigation would discard. */}
             <Glass variant="chip" thickness="thick" radius={8} className="flex px-3 py-1.5">
-              <ErrorNotice variant="inline" impact="minor" message={tipError} testId="tip-load-error" />
+              <ErrorNotice variant="inline" impact="minor" message={tipError} read testId="tip-load-error" />
             </Glass>
           </div>
         </HiddenWhileWaiting>

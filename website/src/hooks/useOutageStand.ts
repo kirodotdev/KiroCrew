@@ -4,7 +4,6 @@ import {
   getAnnouncedOutage,
   getQuietOutage,
   isOutageMessage,
-  isQueryReadMessage,
   outageInProgress,
   subscribeTransportOutage,
 } from '../api/transportHealth'
@@ -12,27 +11,31 @@ import {
 /**
  * What a notice does while the ConnectionBanner says the gateway cannot be reached:
  *
- * - `hidden`: it is known to be a page's own read (`read`, or a query's failure
- *   marked by `markQueryRead`) and it appeared during this outage. The banner
- *   says it, so nothing is drawn, until OUTAGE_SETTLE_MS after the return.
+ * - `hidden`: it says `read` (a page's own read) and it appeared during this
+ *   outage. The banner says it, so nothing is drawn, until OUTAGE_SETTLE_MS after
+ *   the return.
  * - `waits`: its message is a read's that the outage recorded, but nothing says
  *   whether a person asked for it, so the notice becomes the quiet wait line.
  * - `shown`: everything else. `read={false}` always lands here.
  *
- * "Appeared" counts from when this message first showed, so a failure from
- * before the outage, or from after it, keeps its card.
+ * "Appeared" counts from when this message first showed, so a failure from after
+ * the outage keeps its card, and so does one from before it, also when its read
+ * is tried again meanwhile.
  */
 export function useOutageStand(message: string | null | undefined, read?: boolean): 'shown' | 'waits' | 'hidden' {
   const quiet = useSyncExternalStore(subscribeTransportOutage, getQuietOutage)
   const announced = useSyncExternalStore(subscribeTransportOutage, getAnnouncedOutage)
-  const [seen, setSeen] = useState(() => ({ message, during: outageInProgress() }))
+  // `keeps`: the outage this notice was already on screen for when it began.
+  const [seen, setSeen] = useState(() => ({ message, during: outageInProgress(), keeps: 0 }))
   let { during } = seen
   if (seen.message !== message) {
-    during = outageInProgress()
-    setSeen({ message, during })
+    const now = outageInProgress()
+    const keeps = seen.message && seen.during !== now ? now : seen.keeps
+    during = keeps === now ? 0 : now
+    setSeen({ message, during, keeps })
   }
   if (!message || read === false) return 'shown'
-  if (quiet !== 0 && during === quiet && (read || isQueryReadMessage(message))) return 'hidden'
+  if (read && quiet !== 0 && during === quiet) return 'hidden'
   return isOutageMessage(announced, message) ? 'waits' : 'shown'
 }
 

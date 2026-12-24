@@ -17,6 +17,7 @@ import { newQueryClient, registerRecoverableQueryClient } from '../api/queryClie
 import { getTransportOutage, noteTransportResponse, OUTAGE_SETTLE_MS, transportFailureCause } from '../api/transportHealth'
 import ConnectionBanner from '../components/ConnectionBanner'
 import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
+import { lazyRetry } from '../components/lazyRetry'
 import { i18nT } from '../i18n/t'
 import { useTranscriptAway } from '../pages/chat/page/welcomeState'
 import { setGatewayConnected } from '../utils/errorReport'
@@ -36,10 +37,10 @@ const read = async (path: string) => apiTransport.j(await apiTransport.get(path)
 const write = async (path: string) => apiTransport.j(await apiTransport.post(path, {}))
 const text = (error: unknown) => (error instanceof Error ? error.message : '')
 
-/** A panel that shows its read's own message. */
-function RawPanel({ path }: { path: string }) {
+/** A panel that shows its read's own message. `said`: what it tells the notice about that read. */
+function RawPanel({ path, said = true }: { path: string; said?: boolean }) {
   const q = useQuery({ queryKey: [path], queryFn: () => read(path), retry: false })
-  return <ErrorNotice title={`raw ${path}`} message={text(q.error)} />
+  return <ErrorNotice title={`raw ${path}`} message={text(q.error)} read={said || undefined} />
 }
 
 /** A panel that shows one fixed sentence for its failed read, with a Retry beside it. */
@@ -127,7 +128,7 @@ describe('one notice while the gateway is away', () => {
     expect(alerts()[2]).toContain('Not sent')
   })
 
-  it('a failure from before the outage stays on screen through it', async () => {
+  it('a failure from before the outage stays on screen through it, also when its Retry is pressed', async () => {
     wire = 'broken'
     show(<FixedPanel path="/api/old" />)
     await settle(1_500)
@@ -136,6 +137,36 @@ describe('one notice while the gateway is away', () => {
     await act(async () => { await read('/api/x').catch(() => {}) })
     expect(banners()).toBe(1)
     expect(alerts()).toEqual(['Could not load /api/old'])
+    // The answer takes a moment, so the card is gone while it is awaited.
+    vi.stubGlobal('fetch', vi.fn(async () => { await new Promise(resolve => { setTimeout(resolve, 200) }); return answer() }))
+    fireEvent.click(screen.getByRole('button', { name: 'Again /api/old' }))
+    await settle(100)
+    expect(alerts()).toEqual([])
+    await settle(1_500)
+    expect(alerts()).toEqual(['Could not load /api/old'])
+  })
+
+  it('a notice that does not say it is a read is never hidden: a query a person asked for fails the same way', async () => {
+    wire = 'network'
+    show(<RawPanel path="/api/a" said={false} />)
+    await settle(1_500)
+    expect(banners()).toBe(1)
+    expect(alerts()).toEqual(['raw /api/a Failed to fetch'])
+  })
+
+  it('a part whose code could not load while the gateway was away loads again on the return', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const load = vi.fn(() => (wire === 'up' ? Promise.resolve({ default: () => <span>part loaded</span> }) : Promise.reject(new TypeError('Importing a module script failed.'))))
+    const Part = lazyRetry(load, { layout: 'block', title: () => 'No part', scope: 'test-part', read: true })
+    wire = 'network'
+    show(<><RawPanel path="/api/a" /><Part /></>)
+    await settle(1_500)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(alerts()).toEqual([])
+    await comeBack()
+    await settle(100)
+    expect(screen.getByText('part loaded')).toBeInTheDocument()
+    expect(load).toHaveBeenCalledTimes(2)
   })
 
   it('after the return: parts load again by themselves; what still fails shows within the wait, and what fails anew shows at once', async () => {
@@ -177,28 +208,50 @@ describe('one notice while the gateway is away', () => {
     expect(alerts()).toEqual([])
   })
 
-  it('a held read answered with the old refusal just after the return is read again, never shown', async () => {
+  it.each(['no data', 'older data'])('with %s, a held read answered with the old refusal just after the return is read again, never shown', async (holds) => {
+    if (holds === 'older data') client.setQueryData(['slow'], {}, { updatedAt: 1 })
     wire = 'tunnel'
     let release: (() => void) | undefined
+    const drawn: string[] = []
     function Slow() {
       const q = useQuery({
         queryKey: ['slow'],
+        staleTime: 1_000,
         retry: false,
         queryFn: async () => {
           const r = await apiTransport.get('/api/slow')
           if (!release) await new Promise<void>(resolve => { release = resolve })
+          else await new Promise(resolve => { setTimeout(resolve, 50) })
           return apiTransport.j(r)
         },
       })
+      drawn.push(text(q.error))
       return <><ErrorNotice message={text(q.error)} />{q.isSuccess && <span>slow loaded</span>}</>
     }
     show(<Slow />)
     await settle(1_500)
     await comeBack()
     await act(async () => { release?.() })
+    // One render while the second read is out, one after it.
+    await settle(10)
     await settle(100)
-    expect(alerts()).toEqual([])
+    expect(drawn.filter(Boolean)).toEqual([])
     expect(screen.getByText('slow loaded')).toBeInTheDocument()
+  })
+
+  it('a read that keeps failing right after the return is read again once, then says so', async () => {
+    const queryFn = vi.fn(async () => { throw new TypeError('a bug, not the network') })
+    function Buggy() {
+      return <ErrorNotice message={text(useQuery({ queryKey: ['buggy'], retry: false, queryFn }).error)} read />
+    }
+    wire = 'network'
+    show(<RawPanel path="/api/a" />)
+    await settle(1_500)
+    await comeBack()
+    render(<QueryClientProvider client={client}><Buggy /></QueryClientProvider>)
+    await settle(1_000)
+    expect(queryFn).toHaveBeenCalledTimes(2)
+    expect(alerts()).toEqual(['a bug, not the network'])
   })
 
   it('the socket coming back asks at once, though the shared wait has grown', async () => {

@@ -1,7 +1,7 @@
-import { QueryCache, QueryClient } from '@tanstack/react-query'
+import { QueryCache, QueryClient, type Query } from '@tanstack/react-query'
 import { isEdgeChallengeError, isPermissionRefusal } from './apiError'
 import { edgeThrottleDelayMs } from './edgeThrottleRetry'
-import { isLateOutageFailure, markQueryRead, sharedRetryDelayMs } from './transportHealth'
+import { lateOutageFailure, sharedRetryDelayMs } from './transportHealth'
 import { isInstancesDisabledError } from '../utils/instancesDisabled'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
@@ -147,12 +147,17 @@ export const retryDelayPolicy = (attempt: number, error: unknown): number =>
  * client can reach another's through a mutated object.
  */
 export function newQueryClient(): QueryClient {
+  const readAgain = new WeakMap<Query<unknown, unknown, unknown>, number>()
   const client = new QueryClient({
     queryCache: new QueryCache({
       onError: (error, query) => {
-        // Answered with the ended outage's refusal: read it again before anything shows it.
-        if (isLateOutageFailure(error) && query.isActive()) queueMicrotask(() => { query.fetch().catch(() => {}) })
-        else markQueryRead(error)
+        // Answered with the ended outage's refusal: read it again, once, and take
+        // the error back first so nothing shows it meanwhile.
+        const ended = lateOutageFailure(error)
+        if (!ended || !query.isActive() || readAgain.get(query) === ended) return
+        readAgain.set(query, ended)
+        query.setState({ ...query.state, error: null, status: query.state.data === undefined ? 'pending' : 'success' })
+        queueMicrotask(() => { query.fetch().catch(() => {}) })
       },
     }),
     defaultOptions: {

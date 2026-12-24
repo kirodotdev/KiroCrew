@@ -18,7 +18,7 @@
  * a component's effects in registration order, so moving one is a behaviour
  * change even when every test of the moved code still passes.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type Dispatch, type SetStateAction, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type Dispatch, type SetStateAction, type RefObject } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
 import { RotateCw } from 'lucide-react'
 import { useReducedMotion } from 'framer-motion'
@@ -55,6 +55,7 @@ import { useConfirm } from '../../components/ConfirmDialog'
 import { useConnected } from '../../hooks/useConnected'
 import { hasNoCrewmates } from './rosterFilter'
 import { useNoticeHidden } from '../../hooks/useOutageStand'
+import { getTransportOutage, subscribeTransportOutage } from '../../api/transportHealth'
 import { useShellSlot } from '../../hooks/useShellSlot'
 import { useMeasuredHeight } from '../../hooks/useMeasuredHeight'
 import TeamView from './TeamView'
@@ -337,14 +338,19 @@ export function useMembersPageThread({
   const hadConnectionRef = useRef(false)
   const activeRowRef = useRef<MemberRosterRow | undefined>(undefined)
   activeRowRef.current = active
-  // An open that failed before this page's first connect is owed one on it.
-  const threadFailedRef = useRef(false)
-  threadFailedRef.current = activeThreadFailed
   useEffect(() => {
     if (!connected) return
-    if ((hadConnectionRef.current || threadFailedRef.current) && activeRowRef.current) postThread(activeRowRef.current)
+    if (hadConnectionRef.current && activeRowRef.current) postThread(activeRowRef.current)
     hadConnectionRef.current = true
   }, [connected, postThread])
+  // An open that failed while the gateway was away is sent again when it is back,
+  // also when the socket never dropped or this is the page's first connect.
+  const threadFailedRef = useRef(false)
+  threadFailedRef.current = activeThreadFailed
+  const gatewayAway = useSyncExternalStore(subscribeTransportOutage, getTransportOutage) !== null
+  useEffect(() => {
+    if (!gatewayAway && threadFailedRef.current && activeRowRef.current) postThread(activeRowRef.current)
+  }, [gatewayAway, postThread])
 
   // The member whose thread POST is IN FLIGHT — the mutation's own pending
   // reading, which follows the LATEST call: a fast re-click (two POSTs out)
@@ -688,8 +694,8 @@ export function MembersPageThreadColumn({
     openFileGuarded, openFolderGuarded, openSessionGuarded, closedSessionActions, openBotCapabilities,
   } = sidePanel
   const { headerInset, betweenHeaderH, betweenHeaderRef } = threadView
-  // Opening the picked Bot's chat is a request the page makes and repeats on the
-  // next connect, so while the ConnectionBanner is up the column says it is opening.
+  // Opening the picked Bot's chat is a request the page makes and repeats when
+  // the gateway is back, so while the ConnectionBanner is up the column says it is opening.
   const threadOpenFailure = activeThreadFailed && !threadOutcome?.ownerOnly
     ? t(activeSlot ? 'pages.membersPage.thread_repair_failed' : 'pages.membersPage.thread_open_failed')
     : null

@@ -6,8 +6,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
-import { claimOutageBanner, noteTransportRejection } from '../../api/transportHealth'
-import { sseConnected } from '../../store/dashboardSlice'
+import { claimOutageBanner, noteTransportRejection, noteTransportResponse } from '../../api/transportHealth'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { memberThreadQueryKey } from '../../api/membersQuery'
 import { __resetPaneDraftsForTests } from '../../utils/chatPaneDrafts'
@@ -719,13 +718,14 @@ describe('MembersPage roster cache (React Query)', () => {
     localStorage.setItem(LAST_MEMBER_KEY, 'oncall')
     const release = claimOutageBanner()
     noteTransportRejection('/api/members', new TypeError('Failed to fetch'), Date.now())
-    const { store } = await renderPage([row()], 'kirocrew', { thread: new TypeError('Failed to fetch') })
+    await renderPage([row()], 'kirocrew', { thread: new TypeError('Failed to fetch') })
     await waitFor(() => expect(api.memberThread).toHaveBeenCalledTimes(1))
     expect(await screen.findByText('Opening the conversation…')).toBeInTheDocument()
     expect(screen.queryByTestId('member-thread-error')).toBeNull()
     expect(screen.queryByTestId('member-thread-error-details')).toBeNull()
     vi.mocked(api.memberThread).mockResolvedValue({ slot_key: 'member-oncall', slug: 'oncall', member: 'oncall', created: false })
-    act(() => { store.dispatch(sseConnected()) })
+    // The socket never dropped here: the outage ending is the only sign of the return.
+    await act(async () => { await noteTransportResponse('/api/health', new Response('{}'), Date.now() + 60_000) })
     expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-oncall')
     release()
   })

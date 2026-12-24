@@ -30,7 +30,7 @@
 import { friendlyErrText, isSlotCapError, markOutageRead, statusErrText } from './apiError'
 import { flattenCrewApiError } from './crewApiError'
 import { looksLikeHtmlDocument } from './edgeAuthChallenge'
-import { parseErrorField, QUERY_READ_MARK } from '../utils/errorReport'
+import { parseErrorField } from '../utils/errorReport'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 import { i18nT } from '../i18n/t'
 
@@ -358,24 +358,11 @@ export function sharedRetryDelayMs(error: unknown): number | null {
 }
 
 /**
- * Mark a query's failure that is this outage's, so a notice showing its message
- * knows it is a page's own read. Only the query cache calls this: a pressed
- * action is a mutation or a plain await, and its message stays unmarked.
+ * The number of the outage that just ended when `error` is its refusal landing
+ * late, else 0: a held read (`holdRead`) repeats the old refusal, and one that was
+ * really refused now would have started a new outage. It says nothing about the present.
  */
-export function markQueryRead(error: unknown): void {
-  if (getAnnouncedOutage() && error instanceof Error && isOutageFailure(error) && !isQueryReadMessage(error.message)) {
-    error.message += QUERY_READ_MARK
-  }
-}
-
-/**
- * True for an outage's refusal that lands just after the gateway answered again:
- * a held read (`holdRead`) repeats the old refusal, and one that was really
- * refused now would have started a new outage. It says nothing about the present.
- */
-export const isLateOutageFailure = (error: unknown): boolean => !outage && settling !== null && isOutageFailure(error)
-
-export const isQueryReadMessage = (message: string): boolean => message.includes(QUERY_READ_MARK)
+export const lateOutageFailure = (error: unknown): number => (!outage && settling !== null && isOutageFailure(error) ? outageNo : 0)
 
 /**
  * True when `message` ends with one of the outage's failure messages. A read

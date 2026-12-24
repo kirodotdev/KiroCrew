@@ -69,10 +69,10 @@ export function SessionCollabStrip({ sessionKey, typing }: { sessionKey: string 
   // lets the transcript scrolling under the dock show through it. No hue: red
   // text on a red-mixed pane falls below AA in some dark palettes.
   return (
-    <HiddenWhileWaiting message={message}>
+    <HiddenWhileWaiting message={message} read>
       <div className="pt-1.5">
         <Glass variant="chip" thickness="thick" radius={8} className="flex px-3 py-1.5">
-          <ErrorNotice message={message} variant="inline" askAgent testId="session-collab-error" />
+          <ErrorNotice message={message} read variant="inline" askAgent testId="session-collab-error" />
         </Glass>
       </div>
     </HiddenWhileWaiting>

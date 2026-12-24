@@ -30,11 +30,12 @@
  * cover) passes `onHandoff` to close once the hand-off has gone ahead, so the
  * chat is not left under it.
  */
-import { lazy, useEffect, useId, useRef, useState, Suspense, type ComponentType, type ReactNode } from 'react'
+import { lazy, useEffect, useId, useRef, useState, useSyncExternalStore, Suspense, type ComponentType, type ReactNode } from 'react'
 import ErrorBoundary from './ErrorBoundary'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
 import { Btn } from './ui'
 import { useNoticeHidden } from '../hooks/useOutageStand'
+import { getTransportOutage, subscribeTransportOutage } from '../api/transportHealth'
 import { DropdownMenuItem } from './ui/dropdown-menu'
 import { i18nT } from '../i18n/t'
 
@@ -58,9 +59,12 @@ export interface LazyRetryOptions {
   read?: boolean
 }
 
-/** The failure notice's frame, gone with its notice while that is hidden. */
-function ReadFrame({ message, read, children }: { message: string; read?: boolean; children: ReactNode }) {
-  return useNoticeHidden(message, read ?? false) ? null : <>{children}</>
+/** The failure notice's frame, gone with its notice while that is hidden. The part loads again when the gateway is back. */
+function ReadFrame({ message, read, retry, children }: { message: string; read?: boolean; retry: () => void; children: ReactNode }) {
+  const hidden = useNoticeHidden(message, read ?? false)
+  const away = useSyncExternalStore(subscribeTransportOutage, getTransportOutage) !== null
+  useEffect(() => { if (hidden && !away) retry() }, [hidden, away, retry])
+  return hidden ? null : <>{children}</>
 }
 
 /** Props the host passes besides the loaded component's own. */
@@ -150,7 +154,7 @@ export function lazyRetry<P extends object>(
         fallback={(error) => (
           <>
             {keepOnFailure}
-            <ReadFrame message={error.message} read={read}>
+            <ReadFrame message={error.message} read={read} retry={retry}>
               {layout === 'menu' ? (
                 <>
                   <ErrorNotice

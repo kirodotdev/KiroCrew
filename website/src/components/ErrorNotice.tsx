@@ -440,7 +440,7 @@ export default function ErrorNotice({
    * asked for. `true`: while the ConnectionBanner is on screen the notice draws
    * nothing (`useOutageStand`); set it on a fixed sentence for a failed read, and
    * check that nothing then reads as "nothing here". `false`: a person pressed
-   * for it, so it always shows. Unset, a failed query is recognised by itself.
+   * for it, so it always shows. Unset, it shows, or waits as a quiet line.
    */
   read?: boolean
 } & ErrorNoticeNoHandoff) {
