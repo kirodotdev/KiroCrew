@@ -69,7 +69,7 @@ import { managerLabel, originLabel } from './appDetailPageLabels'
 import { AgentToolsStaged, CrewApiScopeList, crewApiScopeLine, GrantsReconsentUndo, StagedBrowserRecipes, BrowserVerbsStaged, StagedCodeList, DesktopCapabilitiesStaged, HostDataStaged, hostDataLabels, UserSessionReachStaged, WorkerAutoApproveStaged, MembersStaged, UnattendedStaged, SlackStaged, PodsStaged, PullRequestsStaged, HostsStaged, browserVerbLine } from './AppDetailGrantBoxes'
 import { agentToolEntries, trustGrants } from '../components/appstore/trustGrants'
 import { recipeLine } from '../components/appstore/browserRecipes'
-import { hasPermissionsWaiting, stagedBotScopes, stagedGrantsOf } from './appDetailPageStagedGrants'
+import { PODS_GRANT_ENTRIES, hasPermissionsWaiting, stagedBotScopes, stagedGrantsOf } from './appDetailPageStagedGrants'
 // The page's parts live in sibling owners that never import this module:
 // `AppDetailPageArt.tsx` (the hero banner and the screenshot gallery, each with
 // its local-art second chance), `appDetailPageTypes.ts` (the page's view
@@ -1243,7 +1243,7 @@ export default function AppDetailPage() {
                     linkOpenFullUrl: stagedOpenFullUrl ? ['fullUrl'] : [],
                     composerActions: stagedComposerActions.map(actionGrant),
                     selectionActions: stagedSelection,
-                    workerAutoApprove: stagedWorkerAutoApprove ? ['ownSlots'] : [], members: stagedMembers ? ['ownBots'] : [], unattended: stagedUnattended ? ['ownAgentTurns'] : [], slack: stagedSlack ? ['configuredChannels'] : [], pods: stagedPods ? ['pinnedCheckouts'] : [], pullRequests: stagedPullRequests ? ['read'] : [], hosts: stagedHosts ? ['ownLaunches'] : [],
+                    workerAutoApprove: stagedWorkerAutoApprove ? ['ownSlots'] : [], members: stagedMembers ? ['ownBots'] : [], unattended: stagedUnattended ? ['ownAgentTurns'] : [], slack: stagedSlack ? ['configuredChannels'] : [], pods: stagedPods ? [...PODS_GRANT_ENTRIES] : [], pullRequests: stagedPullRequests ? ['read'] : [], hosts: stagedHosts ? ['ownLaunches'] : [],
                     reachableByUserSessions: stagedUserSessionReach,
                     desktopCapabilities: stagedDesktopCapabilities,
                     frameSources: stagedFrameSources,

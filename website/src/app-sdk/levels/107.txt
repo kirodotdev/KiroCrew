@@ -1,2 +1,2 @@
-#53226
-permissions.connectionCalls, POST /api/apps/<name>/connections/<slug>/call and ctx.connection_call: the gateway calls the Connection tools the owner approved for the app, with the sign-in Crew holds, which never reaches the app.
+#57348
+`ctx.pods.cli_required()` and `ctx.pods.cli(args, *, timeout, expected_checkout=None)`: on a Linux host whose pods are detached processes, the gateway runs the pod CLI calls an app makes (ls, status, logs, down, up, restart), outside the sandbox.

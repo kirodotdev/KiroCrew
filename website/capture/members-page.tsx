@@ -30,9 +30,10 @@ import { ThemeProvider } from '../src/hooks/useTheme'
 import { initI18n } from '../src/i18n/all'
 import { store } from '../src/store'
 import { sseSlots } from '../src/store/dashboardSlice'
-import { appendSlotMessage, selectSlotMessages, sseChatMessage, sseSideResult } from '../src/store/chatSlice'
+import { appendSlotMessage, selectSlotMessages, setQuestionCard, setSlotStatusDetail, sseChatMessage, sseSideResult } from '../src/store/chatSlice'
 import { memberProjectionStore } from '../src/state/memberProjectionStore'
 import { installScrollReveal } from '../src/lib/scrollReveal'
+import { stageDashboardDraft } from '../src/pages/members/crewDashboardStage'
 import '../src/index.css'
 
 /** The two store frames the capture script needs to fire AFTER the page is up
@@ -53,9 +54,20 @@ window.addEventListener('capture:frame', (e) => {
     seq?: number
   }>).detail
   if (d.kind === 'busy') store.dispatch(busyFrame(d.slot))
+  // A Dashboard prompt clicked for radar (the Dashboard tab's own path): the
+  // draft lands in radar's chat and the Bot page shows that chat.
+  if (d.kind === 'dashboard-prompt') stageDashboardDraft(d.slot, 'radar', d.text ?? '', false)
+  // The live status a running tool call sets (the WebSocket's status frame):
+  // its agent-written purpose is what the pill and the status lines read.
+  // A blocked ask_question card for the slot (the WebSocket's question frame).
+  if (d.kind === 'question') store.dispatch(setQuestionCard({ slot: d.slot, ask_id: 'ask-capture', questions: [{ question: d.text ?? '', header: 'VERSION', options: [{ label: 'Patch', description: '' }, { label: 'Minor', description: '' }], multiSelect: false }] as never }))
+  if (d.kind === 'tool-status') store.dispatch(setSlotStatusDetail({ slot: d.slot, kind: 'tool', purpose: d.text ?? '' }))
   // radar's turn has ended (the slots frame a stop delivers): the crewmate
   // reads idle, for a frame whose action follows a stop.
-  if (d.kind === 'idle') store.dispatch(sseSlots([{ key: d.slot, title: 'Radar', messages: 4, running: false, mode: 'member', agent: 'radar' }]))
+  // radar's turn waits on the reader: an approval and a question (the slots frame).
+  if (d.kind === 'waiting') store.dispatch(sseSlots([{ key: d.slot, title: 'Radar', messages: 4, running: true, pending_approval: true, waiting_for_input: true, mode: 'member', agent: 'radar' }] as never))
+  // Its chat's last reply came after the owner's newest home post (10:40).
+  if (d.kind === 'idle') store.dispatch(sseSlots([{ key: d.slot, title: 'Radar', messages: 4, running: false, mode: 'member', agent: 'radar', last_agent_ts: '2026-12-16T10:41:05Z' }]))
   // A piece of radar's reply as it streams in (the WebSocket's `chunk` frame).
   if (d.kind === 'chunk') store.dispatch(sseChatMessage({ slot: d.slot, role: 'chunk', content: d.text ?? '' }))
   // No turn runs, but the gateway is preparing a message for the thread (the

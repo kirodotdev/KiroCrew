@@ -901,8 +901,10 @@ class Permissions:
     slack: bool = False
     #: May read a running pod's API, and mint the pod's sign-in token for the owner's own
     #: request, each only for a pod pinned to the checkout it names, through ``ctx.pods``
-    #: (``apps/pods_sdk.py``). A staged grant family (``apps/pods_grant.py``): shown at
-    #: the trust prompt, held on an update that adds it, read on every call.
+    #: (``apps/pods_sdk.py``); on a Linux host without systemd also list pods, read their
+    #: status and logs, and start, restart and delete them through ``ctx.pods.cli``
+    #: (level 107). A staged grant family (``apps/pods_grant.py``): shown at the trust
+    #: prompt, held on an update that adds it, read on every call.
     pods: bool = False
     #: May read a pull request and its checks through ``ctx.source`` (``apps/source_sdk.py``).
     #: A staged grant family like ``pods`` (``apps/pull_requests_grant.py``).

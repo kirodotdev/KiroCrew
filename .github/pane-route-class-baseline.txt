@@ -180,6 +180,8 @@ GET /api/debug/threads
 GET /api/deploy/config
 GET /api/deploy/iam-policy
 GET /api/deploy/pricing
+GET /api/desktop-agent-sessions/find
+GET /api/desktop-agent-sessions/overview
 GET /api/diagnostics/download/{filename}
 GET /api/gateway/live-target
 GET /api/guide/agent/actions
@@ -328,6 +330,7 @@ PATCH /api/knowledge/sources/{id}
 PATCH /api/memory/provider/items/{id}
 PATCH /api/security/soft-confirm-allows
 PATCH /v1/crew/artifacts/{artifact_id}
+PATCH /v1/crew/chats/{chat_id}
 PATCH /v1/crew/owner/bots/{slug}
 PATCH /v1/crew/owner/grants/{grant_id}
 PATCH /v1/crew/schedules/{schedule_id}
@@ -464,6 +467,7 @@ POST /api/chat/work-items/pull
 POST /api/cloud/launch/{id}/forget
 POST /api/computer-use/desktop-agent/addressed
 POST /api/computer-use/desktop-agent/ask
+POST /api/computer-use/desktop-agent/opened
 POST /api/computer-use/desktop-agent/panel-input
 POST /api/computer-use/desktop-agent/pause
 POST /api/computer-use/desktop-agent/resume
@@ -484,6 +488,7 @@ POST /api/deploy/destroy
 POST /api/deploy/profiles
 POST /api/deploy/recall
 POST /api/deploy/verify
+POST /api/desktop-agent-sessions/open
 POST /api/gateway/live-target/cutover
 POST /api/gateway/live-target/removal-lease
 POST /api/guide/agent/cancel

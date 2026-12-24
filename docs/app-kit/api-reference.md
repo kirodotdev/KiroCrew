@@ -340,7 +340,7 @@ it, not inside an `error` object.
 
 ### Connection calls
 
-Level 107. Your app can call tools on a Connection the person already has (Settings →
+Level 108. Your app can call tools on a Connection the person already has (Settings →
 Connections), with the sign-in Kiro Crew holds for it, without ever holding the token.
 Name each tool on each Connection in the manifest:
 
@@ -3090,8 +3090,12 @@ app that runs pods for checkouts of its own, so your app never mints a pod crede
 itself.
 Declare [`permissions.pods`](manifest-reference.md) as `true`; the trust prompt and the
 CLI's install summary show it, an update that adds it waits for the owner's approval on
-your app's page, and `ctx.pods` is `None` without it. Every call checks the declaration,
-the owner's approval and the owner's enable again. It is the Gateway's only: your backend
+your app's page, and `ctx.pods` is `None` without it. On a Linux host without systemd the
+same permission also covers `ctx.pods.cli` (level 107): listing pods, reading any pod's
+status and logs, starting a pod for a checkout you name, and restarting and deleting a
+pod pinned to the checkout you name; an approval given before level 107 does not, so those calls refuse with
+`not_approved` until the owner approves it again on your app's page, while the reads go
+on. Every call checks the declaration, the owner's approval and the owner's enable again. It is the Gateway's only: your backend
 SDK has no pod name.
 
 ```python

@@ -139,7 +139,7 @@ _CONTEXT_SEAMS = {
     "pods": 79,
     "source": 97,
     "hosts": 105,
-    "connection_call": 107,
+    "connection_call": 108,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
@@ -403,7 +403,7 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     if permissions.get("hosts") is True:
         uses["app.json permissions.hosts"] = 105
     if permissions.get("connectionCalls"):
-        uses["app.json permissions.connectionCalls"] = 107
+        uses["app.json permissions.connectionCalls"] = 108
     if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
         entries = {str(e) for e in permissions["hostData"]}
         exports = any(e.startswith("export.") for e in entries)

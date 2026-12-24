@@ -17,6 +17,13 @@ import type {
 import { knownDesktopCapabilities } from './desktopCapabilities'
 import { knownBrowserVerbs } from './browserVerbs'
 
+/**
+ * The `pods` grant family's entries (`pods_grant.GRANT_ENTRIES`): the pinned pod's reads
+ * and sign-in link, and the pod CLI's start, restart and delete where pods are detached
+ * processes. A declaration declares both; an approval sends both back.
+ */
+export const PODS_GRANT_ENTRIES = ['pinnedCheckouts', 'detachedLifecycle'] as const
+
 /** What the reads below take from an app: the detail page's view and a `GET /api/apps` row both carry it. */
 type StagedGrantSource = StagedGrantRows
   & {
@@ -78,7 +85,9 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   const stagedUnattended = app?.unattendedGrant?.staged === true
   // And one that added `permissions.slack` (its own messages in configured channels).
   const stagedSlack = app?.slackGrant?.staged === true
-  // And one that added `permissions.pods` (a pinned pod's API and its sign-in link).
+  // And one that added `permissions.pods` (a pinned pod's API, its sign-in link and, where
+  // pods are detached processes, start, restart and delete), or an approval from before
+  // the lifecycle entry (`PODS_GRANT_ENTRIES`) that holds only the first entry.
   const stagedPods = app?.podsGrant?.staged === true
   // And one that added `permissions.pullRequests` (reads of a pull request and its checks).
   const stagedPullRequests = app?.pullRequestsGrant?.staged === true
