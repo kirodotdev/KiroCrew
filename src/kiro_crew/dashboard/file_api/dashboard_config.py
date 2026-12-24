@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         _sel,
         all_chats_choice,
         all_chats_stored,
+        audit_teammate_default,
         body_int,
         bytes_to_mb_figure,
         dashboard_replacing_non_object,
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
         read_bounded_json,
         relayed_by_pane,
         ring_for_refused_save,
+        teammate_default_writer,
         validate_session_folder_root,
     )
 
@@ -273,9 +275,6 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             # (``default_mode_writer``), audited under their own name. A
             # relayed pane (which the relay already refuses this route) gives no
             # standing grant.
-            from kiro_crew.dashboard.file_api.default_mode_writer import (
-                teammate_default_writer,
-            )
             from kiro_crew.dashboard.handlers.source_providers import (
                 is_host_owner_dashboard_request,
             )
@@ -895,8 +894,6 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 status=500,
             )
         if "default_approval_mode" in updates and default_writer:
-            from kiro_crew.dashboard.file_api.default_mode_writer import audit_teammate_default
-
             audit_teammate_default(default_writer, str(updates["default_approval_mode"]), body)
         if synced:
             _sel().log_tool_invocation(

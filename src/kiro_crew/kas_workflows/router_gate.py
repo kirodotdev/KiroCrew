@@ -478,13 +478,15 @@ def _note_first_sight(self: KasWorkflowRouter, workflow_id: str) -> None:
     slot_key = self.slot_of(workflow_id) if workflow_id in self.mirror else None
     reader = self._slot_turn_channel.get(slot_key) if slot_key else None
     origin = RunOrigin.CHANNEL
-    kept = None
+    kept: router_base.HeldOrigin | None = None
     try:
         if reader is not None:
             answer = reader()
             if isinstance(answer, router_base.HeldOrigin):
-                answer, kept = answer.origin, answer
-            origin = RunOrigin(answer)
+                kept = answer
+                origin = RunOrigin(answer.origin)
+            else:
+                origin = RunOrigin(answer)
     except Exception:  # noqa: BLE001 -- an unreadable turn counts as channel content's
         logger.debug("chat turn's origin unreadable for %s", slot_key, exc_info=True)
         origin, kept = RunOrigin.CHANNEL, None

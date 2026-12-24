@@ -20,7 +20,7 @@ if TYPE_CHECKING:
         _auto_approve_reason,
         _slot_is_trusted,
     )
-    from kiro_crew.kas_workflows.router_base import RunOrigin
+    from kiro_crew.kas_workflows.router_base import HeldOrigin, RunOrigin
 
 
 def _kas_step_mode_reader(state: Any, slot: Any) -> Callable[[bool], tuple[str, str]]:
@@ -93,7 +93,7 @@ def _turn_works_for_another(slot: Any) -> bool:
     )
 
 
-def _kas_turn_channel_reader(slot: Any) -> Callable[[], RunOrigin]:
+def _kas_turn_channel_reader(slot: Any) -> Callable[[], RunOrigin | HeldOrigin]:
     """Whose work a run does that the chat's model starts now, read when it is first seen.
 
     The router keeps the answer with the run for its whole life

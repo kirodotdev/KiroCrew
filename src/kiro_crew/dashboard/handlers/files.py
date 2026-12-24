@@ -108,6 +108,10 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     run_config_write,
     slot_history_key,
 )
+from kiro_crew.dashboard.default_mode_writer import (  # noqa: F401 - owner: dashboard_config
+    audit_teammate_default,
+    teammate_default_writer,
+)
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     default_session_folder_choosable,
 )

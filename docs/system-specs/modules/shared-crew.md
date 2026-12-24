@@ -910,7 +910,7 @@ chats" is an All chats press from that session (`POST /api/chat/all-chats-mode` 
 the key), also for an unchanged default, which applies the mode to every open plain
 session, the owner's and other teammates' too. The gateway takes a teammate's save only
 when the named chat is a session and the teammate still has access
-(`file_api/default_mode_writer`), and audits it under their own name
+(`dashboard/default_mode_writer`), and audits it under their own name
 (`dashboard:default_approval_mode:<subject>`); otherwise 403
 `default_approval_mode_owner_only`. Decided by Bolin Chen (maintainer) on 2026-12-23
 in Slack, relayed by an agent: a teammate's pick saves the default as the owner's
