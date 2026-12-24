@@ -115,7 +115,6 @@ def test_a_capabilities_card_shows_the_prompt_text_and_the_model_it_writes():
         {"label": "prompt", **_TEXT, "before": _OLD_PROMPT, "after": _NEW_PROMPT},
         {"label": "model", "after": "model-z"},
     ]
-    # What Apply sends, and how the card is rated, are as before.
     assert [s["body"]["operations"] for s in preview["apply"]] == [ops, ops]
     assert (preview["risk"], preview["widen"]) == ("normal", False)
 
@@ -216,7 +215,6 @@ def test_a_card_built_over_a_bots_own_file_quotes_the_prompt_it_replaces(tmp_pat
         {"label": "prompt", **_TEXT, "before": _OLD_PROMPT, "after": _NEW_PROMPT},
         {"label": "model", "after": "model-z"},
     ]
-    # Building the card writes nothing; the file changes only on Apply.
     assert json.loads(file.read_text(encoding="utf-8"))["prompt"] == _OLD_PROMPT
 
 
@@ -282,7 +280,6 @@ def test_the_longest_prompt_a_card_carried_with_the_bare_row_still_goes_on_a_car
     card = _prompt_card(fill * size, "o" * size if old_as_long else "")
 
     assert _fits(card, reason=reason)
-    # What Apply writes is the whole text, whatever the row shows.
     assert card[3]["apply"][1]["body"]["operations"][0]["value"] == fill * size
 
 
@@ -325,10 +322,12 @@ def test_the_old_text_gives_way_before_the_new_text_is_cut():
     assert _fits(card)
 
 
-@pytest.mark.parametrize("new", ["", "Be brief."], ids=["cleared", "short"])
+@pytest.mark.parametrize("new", ["", "Be brief.", "A\nB"], ids=["cleared", "short", "two_lines"])
 def test_a_short_text_over_a_prompt_too_long_to_show_is_whole_beside_its_length(new):
     card = _prompt_card(new, "o" * 60_000)
-    assert card[3]["changes"] == [{"label": "prompt (was 60000 characters)", "after": new}]
+    whole = {"label": "prompt (was 60000 characters)", "after": new}
+    named = {"label": f"new prompt not shown: {len(new)} characters"}
+    assert card[3]["changes"] == [named if "\n" in new else whole]
     assert _fits(card)
 
 

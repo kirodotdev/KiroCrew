@@ -431,10 +431,11 @@ def _fitting_value_row(
         # A cut can end on text the redactors read as a credential: show none of it.
         if not guide_catalog.needs_redaction(row["after"]):
             return row
-    # No room for a sentence: the whole new text beside the old one's length,
-    # when it is that short, else the new text's own length and no text.
+    # No room for a sentence: the whole new text beside the old one's length when
+    # it is that short (marked as text if it has line breaks), else no text.
     was = f" (was {len(old)} characters)" if old and show_old else ""
-    row = {"label": f"{section}{was}", "after": new}
+    plain = {} if new == " ".join(new.split()) else text
+    row = {"label": f"{section}{was}", **plain, "after": new}
     if _row_cost(row) > allowed and new:
         row = {"label": f"new {section} not shown: {len(new)} characters"}
     return row if _row_cost(row) <= allowed else None
