@@ -254,6 +254,66 @@ async def test_a_stopped_wait_sends_nothing_and_ends_cancelled(gate, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_stopped_wait_on_the_direct_client_sends_nothing(gate, monkeypatch):
+    from kiro_crew.acp import client_turn
+    from kiro_crew.acp.types import STOP_REASON_CANCELLED
+
+    # The real send_message and stream_events read the prompt timeout first, so a
+    # turn that got past the gate records a call here. Without the gate the turn
+    # opens at once and the waits below never start.
+    opened: list[float | None] = []
+
+    async def prompt_timeout(timeout: float | None) -> float:
+        opened.append(timeout)
+        return 1.0
+
+    monkeypatch.setattr(client_turn, "_effective_prompt_timeout_async", prompt_timeout)
+
+    async def collect() -> list[Any]:
+        return [e async for e in client_turn.stream_events(client, "hi")]
+
+    gate.note_throttle()
+    client: Any = SimpleNamespace(backend="kas")
+    reply = asyncio.create_task(client_turn.send_message(client, "hi"))
+    await async_wait_until(lambda: gate.is_waiting(client) or reply.done())
+    assert gate.abort(client) is True
+    assert await await_until(reply, what="the send's wait ends") == ""
+    events = asyncio.create_task(collect())
+    await async_wait_until(lambda: gate.is_waiting(client) or events.done())
+    assert gate.abort(client) is True
+    ended = await await_until(events, what="the stream's wait ends")
+    assert [e.stop_reason for e in ended] == [STOP_REASON_CANCELLED]
+    assert opened == [] and gate.in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_a_gated_stream_holds_its_ticket_until_it_closes(gate):
+    from kiro_crew.acp.client_turn_gate import gated_send, gated_stream
+
+    held: list[int] = []
+
+    @gated_send
+    async def send(self, message):
+        held.append(gate.in_flight)
+        return message
+
+    @gated_stream
+    async def stream(self, message):
+        try:
+            yield "first"
+            yield "second"
+        finally:
+            held.append(gate.in_flight)
+
+    client = SimpleNamespace(backend="kas")
+    assert await send(client, "hi") == "hi"
+    events = stream(client, "hi")
+    assert await events.__anext__() == "first"
+    await events.aclose()
+    assert held == [1, 1] and gate.in_flight == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.usefixtures("close_subagent_managers")
 async def test_a_sub_agent_held_at_the_gate_is_not_flagged_stalled(gate):
     import time
