@@ -14,6 +14,7 @@ import json
 import math
 import re
 import threading
+from types import SimpleNamespace
 
 import pytest
 from opentelemetry.sdk.metrics import MeterProvider
@@ -197,10 +198,12 @@ def test_concurrent_refreshes_publish_one_committed_id(monkeypatch):
         return token
 
     monkeypatch.setattr(pa, "_read_store", staged_read)
-    monkeypatch.setattr(pa.secrets, "token_hex", token_hex)
+    # Only this module's mints: the refresh also starts an app-event epoch (app_consent).
+    monkeypatch.setattr(pa, "secrets", SimpleNamespace(token_hex=token_hex))
 
-    first = threading.Thread(target=fu._refresh_personal_app_ids, args=({},))
-    second = threading.Thread(target=fu._refresh_personal_app_ids, args=({},))
+    monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: {})
+    first = threading.Thread(target=fu.refresh_public_app_ids)
+    second = threading.Thread(target=fu.refresh_public_app_ids)
     first.start()
     assert first_read.wait(timeout=30)
     second.start()

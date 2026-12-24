@@ -30,7 +30,12 @@ manifest's lists are the app's own schema: they follow the same only-grows rule 
 
 **A private app counts nothing.** The ``app`` label is
 :func:`feature_usage.app_public_id`; an app that would be sent as ``private`` has no
-name a reader could group its events under, so its lines are drained and dropped.
+name a reader could group its events under, so it is told ``recording: false`` and its
+inbox is deleted unread. When an app the gateway named loses or changes its name, the
+epoch is stale (:func:`app_consent.note_app_names`, which keeps the names in the epoch
+file, so a move while no gateway ran is seen too), so nothing queued under one name is
+counted under another. While personal ids were just turned on and not read yet, a pass
+leaves an app with no name alone: it may be a personal one.
 A personal app (``personal.<id>``) is recorded, and a destination that does not see
 personal ids drops these two metrics' points for it (``destination_filter``), since
 its event names would otherwise describe an app nobody can name.
@@ -84,7 +89,6 @@ import collections
 import contextlib
 import errno
 import hashlib
-import heapq
 import itertools
 import json
 import logging
@@ -119,8 +123,14 @@ _NOT_A_FILE = frozenset({errno.ELOOP, errno.EISDIR, errno.ENOTDIR, errno.ENXIO, 
 
 #: Most bytes read from one file; the rest of it is dropped.
 MAX_FILE_BYTES = 4 * 1024 * 1024
-#: Most files one pass reads for one app; the rest wait for the next pass.
-MAX_FILES_PER_PASS = 16
+#: Most files one pass reads for one app; the rest wait for the next pass. An app that
+#: publishes one file per event keeps up at about four events a second.
+MAX_FILES_PER_PASS = 256
+#: Most published files an app's inbox keeps: past it a pass deletes the newest, unread,
+#: and counts them (``inbox_full``), so an app publishing faster than the drain reads
+#: does not grow the inbox past it (:func:`_published`). An app should stop publishing
+#: while this many wait.
+MAX_QUEUED_FILES = 2048
 #: Most inbox names one pass looks at for one app (to pick files, to wipe), so an inbox an
 #: app filled with names costs a bounded pass; the rest are seen by later passes.
 MAX_NAMES_SCANNED = 4096
@@ -136,10 +146,11 @@ ROWS_PER_HOLD = 64
 MAX_LINE_BYTES = 4096
 #: Largest amount one line may add; a larger one is dropped as not a real reading.
 MAX_AMOUNT = 1e6
-#: Most distinct (event, attributes) shapes one pass records for one app, so one app
-#: cannot crowd the shared instruments' series out for the others; later lines that
-#: would add another shape are dropped.
-MAX_SERIES_PER_PASS = 500
+#: Most distinct (event, attributes) shapes this process records for one app, over all
+#: its passes, so one app cannot crowd the shared instruments' series out for the others;
+#: later lines that would add another shape are dropped. Kept while the app is installed
+#: (a disable keeps it, :func:`_prune`) and until the gateway restarts.
+MAX_SERIES_PER_APP = 500
 #: Most one pass adds for one app over all its amount lines, whatever their units.
 MAX_AMOUNT_PER_PASS = 1e6
 
@@ -156,6 +167,8 @@ _ATTEMPTS: dict[str, dict[str, int]] = {}  # process-cache-ok: pruned each pass 
 _GAVE_UP: dict[str, set[str]] = {}  # process-cache-ok: pruned each pass and per app
 #: Names no app publishes, by inbox, seen by the last pass; deleted when the next sees them.
 _STRAYS: dict[str, set[str]] = {}  # process-cache-ok: pruned each pass and per app
+#: The shapes recorded per app, by inbox: at most :data:`MAX_SERIES_PER_APP` each.
+_SHAPES: dict[str, set[str]] = {}  # process-cache-ok: bounded per app, pruned per app
 #: Parsed specs by the SHA-256 of the block's JSON text, so an unchanged manifest is
 #: parsed once. The key is a fixed 64 characters and a value is a bounded spec or
 #: ``None``, so a refused block of any size is not kept.
@@ -347,7 +360,7 @@ class _Folder:
 
         return open_file_no_reparse(self._at(name), nonblocking=True)
 
-    def write_text(self, name: str, text: str) -> None:
+    def write_text(self, name: str, text: str | bytes) -> None:
         if self._posix():
             from kiro_crew.atomic_write import atomic_write_at
 
@@ -359,10 +372,11 @@ class _Folder:
 
 
 class _Pass:
-    """One app's pass: the series it recorded, the amount it added, what its caps dropped."""
+    """One app's pass: the app's series (kept across passes), the amount it added, what its
+    caps dropped."""
 
     def __init__(self) -> None:
-        self.shapes: set[str] = set()
+        self.shapes: set[str] = set()  # the app's own set from _SHAPES once the inbox is open
         self.added = 0.0
         self.read = 0
         self.dropped: collections.Counter[str] = collections.Counter()
@@ -404,9 +418,10 @@ def _read(
 
 def _parse_lines(
     raw: bytes, limit: int | None = None, dropped: "collections.Counter[str] | None" = None
-) -> tuple[list[dict[str, Any]], int]:
-    """The valid rows among the first *limit* lines (all when ``None``), and how many lines
-    were looked at: a line that is not a row still uses up the limit, so garbage cannot
+) -> tuple[list[dict[str, Any]], int, list[bytes]]:
+    """The valid rows among the first *limit* lines (all when ``None``), how many lines
+    were looked at, and each row's line as written (so a row put back is the bytes already
+    checked): a line that is not a row still uses up the limit, so garbage cannot
     make a pass parse without bound. Only the first *limit* lines are split off; the
     lines past them, and lines over :data:`MAX_LINE_BYTES`, are counted in *dropped*."""
     parts = raw.split(b"\n") if limit is None else raw.split(b"\n", max(limit, 0))
@@ -417,6 +432,7 @@ def _parse_lines(
         rest = parts[-1]
         dropped["lines_over_cap"] += rest.count(b"\n") + (0 if rest.endswith(b"\n") else 1)
     out: list[dict[str, Any]] = []
+    raws: list[bytes] = []
     for line in lines:
         if not line.strip():
             continue
@@ -431,7 +447,8 @@ def _parse_lines(
         if not isinstance(row, dict) or row.get("v") != 2 or not isinstance(row.get("epoch"), str):
             continue
         out.append(row)
-    return out, len(lines)
+        raws.append(line)
+    return out, len(lines), raws
 
 
 def _write_consent(folder: _Folder, epoch: str | None) -> None:
@@ -452,11 +469,20 @@ def _write_consent_quietly(folder: _Folder, epoch: str | None) -> None:
         logger.debug("app telemetry consent not written", exc_info=True)
 
 
-def _published(inbox: _Folder) -> list[str]:
+def _published(inbox: _Folder, run: _Pass) -> list[str]:
     """The published files to try this pass, lowest sequence first: at most
     :data:`MAX_FILES_PER_PASS`, among the first :data:`MAX_NAMES_SCANNED` names listed (an
-    inbox an app filled with names is never scanned or sorted whole). A file this process gave up on is skipped, so it cannot hold the window, and
-    what is kept for a file is dropped once the file is gone."""
+    inbox an app filled with names is never scanned or sorted whole). A file this process
+    gave up on is skipped, so it cannot hold the window, and what is kept for a file is
+    dropped once the file is gone. Past :data:`MAX_QUEUED_FILES` the newest are deleted
+    unread (``inbox_full``); when the window alone holds that many, each published file
+    listed in the next :data:`MAX_NAMES_SCANNED` names that is newer than every file kept
+    is past the cap too and goes the same way, so an inbox past the window shrinks each
+    pass and keeps its oldest files.
+
+    shortcut: an app publishing faster than that (thousands of files a pass) still grows
+    its inbox, as it can grow any file in its data folder; cap the data folder's size if
+    that matters."""
     key = inbox.key
     gave_up, tries = _GAVE_UP.get(key, set()), _ATTEMPTS.get(key, {})
     strays = _STRAYS.get(key, set())
@@ -464,8 +490,8 @@ def _published(inbox: _Folder) -> list[str]:
     still_tried: set[str] = set()
     still_strays: set[str] = set()
 
-    def candidates() -> Iterator[tuple[int, str]]:
-        for name, is_dir in itertools.islice(inbox.iter_names(), MAX_NAMES_SCANNED):
+    def candidates(listed: Iterator[tuple[str, bool]]) -> Iterator[tuple[int, str]]:
+        for name, is_dir in itertools.islice(listed, MAX_NAMES_SCANNED):
             if is_dir:
                 _rmdir_quietly(inbox, name)  # an empty folder; a full one is the app's to clear
                 continue
@@ -487,7 +513,21 @@ def _published(inbox: _Folder) -> list[str]:
                 still_tried.add(name)
             yield int(match.group(1)), name
 
-    out = [name for _, name in heapq.nsmallest(MAX_FILES_PER_PASS, candidates())]
+    listed = inbox.iter_names()
+    queued = sorted(candidates(listed))  # at most MAX_NAMES_SCANNED
+    for _, name in queued[MAX_QUEUED_FILES:]:
+        if _unlink_quietly(inbox, name):
+            run.dropped["inbox_full"] += 1
+            still_tried.discard(name)
+    if len(queued) >= MAX_QUEUED_FILES:
+        newest_kept = queued[MAX_QUEUED_FILES - 1][0]
+        for name, is_dir in itertools.islice(listed, MAX_NAMES_SCANNED):
+            match = None if is_dir else _INBOX_RE.fullmatch(name)
+            # Only what is newer than every file kept: an older one waits for its turn.
+            if match is not None and int(match.group(1)) > newest_kept:
+                if _unlink_quietly(inbox, name):
+                    run.dropped["inbox_full"] += 1
+    out = [name for _, name in queued[: min(MAX_FILES_PER_PASS, MAX_QUEUED_FILES)]]
     if strays or still_strays:
         _STRAYS[key] = still_strays
     if gave_up:
@@ -614,7 +654,7 @@ def _drain_file(
     budget = MAX_LINES_PER_PASS - run.read
     if run.read and _line_count(raw) > budget:
         raise _Moved()  # it fits a later pass whole: it waits, unread
-    rows, lines = _parse_lines(raw, budget, cut)
+    rows, lines, raws = _parse_lines(raw, budget, cut)
     taken = TAKEN_PREFIX + name
     try:
         inbox.rename(name, taken)
@@ -639,7 +679,8 @@ def _drain_file(
                     logger.debug("app telemetry row skipped", exc_info=True)
         done += ROWS_PER_HOLD
     if done < len(rows):
-        _put_back(inbox, name, taken, rows[done:], done == 0, epoch, run)
+        if not _put_back(inbox, name, taken, raws[done:], done == 0, epoch, run):
+            run.dropped.update(cut)  # what the read cut is gone with the file as it was
         raise _Moved(recorded)
     _unlink_quietly(inbox, taken)  # a taken file left here is removed by a later pass
     run.read += lines
@@ -651,33 +692,35 @@ def _put_back(
     inbox: _Folder,
     name: str,
     taken: str,
-    rest: list[dict[str, Any]],
+    rest: list[bytes],
     whole: bool,
     epoch: str,
     run: _Pass,
-) -> None:
+) -> bool:
     """The recorder or the epoch moved before the rows of a taken file were all recorded.
     When the epoch itself moved, the rows not recorded can never count: they go now, as an
     old epoch. Otherwise (a rebuild under the same consent) the file goes back under its own
-    name, *whole* or only the rows not recorded yet, for the next pass to count. Rows that
+    name, *whole* or only the lines of the rows not recorded yet, as written (re-encoding
+    could grow a line past :data:`MAX_LINE_BYTES`), for the next pass to count. Rows that
     cannot be put back are counted as dropped (``rows_not_put_back``): the taken file a later
-    pass removes is never counted, since part of it may have been."""
+    pass removes is never counted, since part of it may have been. Whether the file went
+    back whole, so a later pass reads (and counts the caps of) all of it again."""
     from kiro_crew.metrics import app_consent
 
     if not app_consent.may_count(epoch):
         run.dropped["old_epoch"] += len(rest)
         _unlink_quietly(inbox, taken)
-        return
+        return False
     try:
         if whole:
             inbox.rename(taken, name)
-            return
-        text = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rest)
-        inbox.write_text(name, text)
+            return True
+        inbox.write_text(name, b"".join(line + b"\n" for line in rest))
         _unlink_quietly(inbox, taken)
     except OSError:
         run.dropped["rows_not_put_back"] += len(rest)
         logger.debug("app telemetry rows not put back", exc_info=True)
+    return False
 
 
 class _Moved(Exception):
@@ -707,7 +750,7 @@ def _count_row(app: str, spec: Any, row: dict[str, Any], run: _Pass, recorder: A
         if not 0 < raw <= MAX_AMOUNT:
             return 0
         amount = float(raw)
-    if shape not in run.shapes and len(run.shapes) >= MAX_SERIES_PER_PASS:
+    if shape not in run.shapes and len(run.shapes) >= MAX_SERIES_PER_APP:
         run.dropped["series_over_cap"] += 1
         return 0
     if amount is not None:
@@ -819,17 +862,27 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
     """:func:`drain_app` once the telemetry folder and its inbox are held open."""
     state = _recording_state()
     if state is None:
-        # Rebuilding, unknown, or a new epoch not yet written: nothing counted, deleted or
-        # told. A change meanwhile made the epoch stale, so it is not lost.
+        # Rebuilding, unknown, or a new epoch not yet written: nothing counted or told. A
+        # change meanwhile made the epoch stale, so it is not lost. The queue cap still
+        # holds, however long this lasts.
+        _published(inbox, run)
         return 0
-    if not state[0]:
+    if state[0] and _label(app) is None and not feature_usage.personal_app_ids_known():
+        # Personal ids were just turned on (the recorder this pass built) and not read yet:
+        # this app may be a personal one, so its files wait for the next pass.
+        _published(inbox, run)
+        return 0
+    if not state[0] or _label(app) is None:
+        # Off, or a private app (dev mode, a personal app no destination names): it is told
+        # ``false``, so it queues nothing that a later public name could carry out.
         _write_consent_quietly(telemetry, None)
         _wipe(inbox)  # after the write, so a writer that missed it is caught next pass
         _ATTEMPTS.pop(inbox.key, None)
         return 0
     _write_consent_quietly(telemetry, state[1])
+    run.shapes = _SHAPES.setdefault(inbox.key, set())
     recorded = 0
-    for name in _published(inbox):
+    for name in _published(inbox, run):
         if run.read >= MAX_LINES_PER_PASS:
             break  # what is left waits for the next pass
         try:
@@ -851,12 +904,16 @@ def stop_app(data_dir: Path, app_root: Path | None = None) -> None:
         logger.debug("app telemetry consent not written", exc_info=True)
 
 
-def _prune(drained: set[str]) -> None:
+def _prune(drained: set[str], listed: set[str]) -> None:
     """Forget what this process kept for inbox folders it does not drain now (an app
-    uninstalled, disabled or renamed), so the memory stays bounded by the apps there are."""
+    uninstalled, disabled or renamed), so the memory stays bounded by the apps there are.
+    The series an app recorded (:data:`_SHAPES`) stay while it is *listed* (installed with
+    a ``telemetry`` block, enabled or not): the instruments keep them too."""
     for kept in (_ATTEMPTS, _GAVE_UP, _STRAYS):
         for key in [k for k in kept if k not in drained]:
             del kept[key]
+    for key in [k for k in _SHAPES if k not in listed]:
+        del _SHAPES[key]
 
 
 def drain_once() -> int:
@@ -877,6 +934,7 @@ def drain_once() -> int:
             return 0
     recorded = 0
     drained: set[str] = set()
+    listed: set[str] = set()
     for app in apps:
         manifest = app.get("manifest")
         name = app.get("name")
@@ -890,13 +948,14 @@ def drain_once() -> int:
             root = app_dir(name)
         except ValueError:
             continue
+        listed.add(inbox_key(root / "data"))
         spec = _spec_of(manifest.get("telemetry"))
         if app.get("enabled") is not True or spec is None:
             stop_app(root / "data", root)
             continue
         drained.add(inbox_key(root / "data"))
         recorded += drain_app(name, root / "data", spec, app_root=root)
-    _prune(drained)
+    _prune(drained, listed)
     return recorded
 
 

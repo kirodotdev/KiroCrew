@@ -2661,12 +2661,17 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   each file it counts: every line is counted once. It counts only lines whose `epoch` is
   the current one. When the person changes anything about usage data (turns it off,
   lets it leave the machine, lets personal apps be named), the epoch changes, and lines
-  written under the old one are deleted unread. While usage data is off the gateway
-  deletes the inbox unread.
-- Per app per pass the gateway reads at most 16 files and 5,000 lines and counts 500
-  distinct event-and-attribute shapes: files past the file or line cap wait for the next
-  pass (a file that would cross the line cap waits whole, unless it is the first file
-  of the pass), and lines past the shape cap are dropped. A file over 4 MiB is read to 4 MiB. A
+  written under the old one are deleted unread. The epoch also changes when an app the
+  gateway already named loses or changes its public name (dev mode, an uninstall). While
+  usage data is off, or while your app has no public name (dev mode), the file reads
+  `recording: false` and the gateway deletes the inbox unread.
+- Per app per pass the gateway reads at most 256 files and 5,000 lines: files past the
+  file or line cap wait for the next pass (a file that would cross the line cap waits
+  whole, unless it is the first file of the pass). It counts at most 500 distinct
+  event-and-attribute shapes per app until the gateway restarts; lines that would add
+  another are dropped. The inbox keeps at most 2,048 published files: past that the
+  newest are deleted unread, so stop publishing while 2,000 wait, or batch events into
+  fewer files. A file over 4 MiB is read to 4 MiB. A
   line over 4 KiB, a line that is not this shape and an undeclared event are dropped,
   and an amount over 1,000,000 adds nothing, as does any amount past 1,000,000 in all
   for one app in one pass. A file the gateway cannot read or delete is kept and tried

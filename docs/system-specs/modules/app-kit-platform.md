@@ -19102,8 +19102,10 @@ a minute, off the loop, lowest sequence first. A file is renamed to a taken name
 (`TAKEN_PREFIX`) before its lines are recorded under the epoch lock, and deleted after, so
 a file that cannot be taken (Windows: another process holds it) is kept and not counted,
 and every line is counted at most once with no ledger; the lock covers only the counter
-writes, at most `ROWS_PER_HOLD` per hold and never file I/O, and when the epoch moves
-between two holds the rows not yet recorded go back under the file's own name. Any read or take error keeps the file for the next pass, up to
+writes, at most `ROWS_PER_HOLD` per hold and never file I/O, and when the recorder moves
+between two holds under the same epoch the lines of the rows not yet recorded go back under
+the file's own name, as they were written (re-encoding could push a line past
+`MAX_LINE_BYTES`); when the epoch itself moved they are dropped as `old_epoch`. Any read or take error keeps the file for the next pass, up to
 `MAX_FILE_ATTEMPTS` passes. A link, a FIFO or a device at a published name, a taken file a
 pass left and an empty folder are removed at once; any other name is never read and is
 removed when a second pass sees it (`_STRAYS`), so a temp file an app is still writing in the
@@ -19114,9 +19116,25 @@ of the process. What the drain keeps in memory per app (`_ATTEMPTS`, `_GAVE_UP`)
 files still in the inbox and is dropped once the app is no longer drained (`_prune`, each
 `drain_once`). Every read refuses a link at its name (`open_file_no_reparse`, non-blocking,
 regular files only) and is size-bounded; a pass reads at most `MAX_FILES_PER_PASS` files and
-`MAX_LINES_PER_PASS` lines (rejected lines included) and counts at most
-`MAX_SERIES_PER_PASS` distinct shapes per app, so one app cannot crowd the two shared
-instruments' series; one odd row (an amount out of range, JSON nested too deep) is skipped
+`MAX_LINES_PER_PASS` lines (rejected lines included). The process counts at most
+`MAX_SERIES_PER_APP` distinct shapes per app over all passes (`_SHAPES`, pruned with the
+rest), so one app cannot crowd the two shared instruments' series. The inbox keeps at most
+`MAX_QUEUED_FILES` published files: each pass, even one that counts nothing while a recorder
+is rebuilt, deletes the newest past it unread (`inbox_full`) among the `MAX_NAMES_SCANNED`
+names it looks at, and when those alone hold that many, every published file in the next
+`MAX_NAMES_SCANNED` names listed that is newer than every file kept, so an inbox past the
+window shrinks each pass and keeps its oldest files
+(`shortcut:` an app publishing thousands of files a pass still grows it, as it can any file
+in its data folder). A private app (no public name: dev mode, or a personal app no
+destination names) is told `recording: false` and its inbox is deleted unread; while
+personal ids were just turned on and not yet read (`feature_usage.personal_app_ids_known`)
+such an app is left alone that pass, since it may be a personal one. Before
+`feature_usage.refresh_public_app_ids` publishes new app names it hands them to
+`app_consent.note_app_names`, which makes the epoch stale when an app it had named loses or
+changes its name (an uninstall too: the app's data, inbox and all, is kept by default) and
+keeps the names, as digests, in the epoch file, so a move while no gateway ran is seen at
+the next start (`shortcut:` one that moved and back meanwhile is not); a line queued under
+one name is never counted under another; one odd row (an amount out of range, JSON nested too deep) is skipped
 alone. What each cap drops is counted and logged once per app per pass, and a pass whose
 app-label refresh fails counts nothing, so its files wait. The drain opens the app folder,
 its data folder, the telemetry folder and the inbox one through the other

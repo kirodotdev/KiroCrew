@@ -326,6 +326,10 @@ _personal_ids_wanted = False
 #: Whether this process has ever labelled personal apps with ``personal.<id>``.
 _personal_ids_ever_wanted = False
 
+#: Whether :data:`_personal_app_ids` was read from the install records since personal ids
+#: were last turned on; until then a personal app reads ``private`` though it is not.
+_personal_app_ids_filled = False
+
 #: Serializes the personal-install scan, record update, and in-memory publication.
 _personal_app_ids_refresh_lock = threading.Lock()
 
@@ -340,7 +344,10 @@ def set_personal_ids_wanted(wanted: bool) -> threading.Thread | None:
     starts.
     """
     global _personal_ids_wanted, _personal_ids_ever_wanted, _personal_app_ids
+    global _personal_app_ids_filled
     was_wanted = _personal_ids_wanted
+    if wanted and not was_wanted:
+        _personal_app_ids_filled = False  # before the flag: a refresh that sees it fills
     _personal_ids_wanted = bool(wanted)
     if not _personal_ids_wanted:
         if _personal_app_ids:
@@ -361,26 +368,30 @@ def personal_ids_wanted() -> bool:
     return _personal_ids_wanted
 
 
+def personal_app_ids_known() -> bool:
+    """Whether :func:`app_public_id` names each personal app as it will: personal ids are
+    off, or a read of the install records was tried since they were turned on (one that
+    failed too, so an unreadable record cannot hold an app's files for good)."""
+    return not _personal_ids_wanted or _personal_app_ids_filled
+
+
 def personal_ids_ever_wanted() -> bool:
     """Whether this process has ever labelled personal apps with ``personal.<id>``."""
     return _personal_ids_ever_wanted
 
 
-def _refresh_personal_app_ids(public: dict[str, str]) -> None:
-    """Fill :data:`_personal_app_ids` from the install records. Off the loop; never raises."""
-    global _personal_app_ids
-    with _personal_app_ids_refresh_lock:
-        if not _personal_ids_wanted:
-            # Rebound only when filled: a refresh with ids off leaves the module as it was.
-            if _personal_app_ids:
-                _personal_app_ids = {}
-            return
-        try:
-            from kiro_crew.metrics import personal_app_ids
+def _read_personal_app_ids(public: dict[str, str]) -> dict[str, str] | None:
+    """The personal app ids from the install records; ``None`` while they are not wanted,
+    the last ones when the read fails. Call under the refresh lock, off the loop."""
+    if not _personal_ids_wanted:
+        return None
+    try:
+        from kiro_crew.metrics import personal_app_ids
 
-            _personal_app_ids = personal_app_ids.ids_for(personal_app_ids.personal_installs(public))
-        except Exception:
-            logger.debug("personal app ids refresh failed", exc_info=True)
+        return personal_app_ids.ids_for(personal_app_ids.personal_installs(public))
+    except Exception:
+        logger.debug("personal app ids refresh failed", exc_info=True)
+        return _personal_app_ids
 
 
 def refresh_public_app_ids() -> dict[str, str] | None:
@@ -403,8 +414,29 @@ def refresh_public_app_ids() -> dict[str, str] | None:
     except Exception:
         logger.debug("public app ids refresh failed", exc_info=True)
         return None
-    _public_app_ids = ids
-    _refresh_personal_app_ids(ids)
+    global _personal_app_ids, _personal_app_ids_filled
+    from kiro_crew.metrics import app_consent
+
+    with _personal_app_ids_refresh_lock:
+        personal = _read_personal_app_ids(ids)
+        # The app-event epoch learns the new names before anything labels with them, so a
+        # line queued under one name is never counted under another (app_consent).
+        try:
+            moved = app_consent.note_app_names(
+                {app: app_public_id(app, ids) for app in ids}, personal
+            )
+        except Exception:
+            logger.debug("app names not noted for the app-event epoch", exc_info=True)
+            moved = True  # whether a name moved is unknown: the epoch goes
+        with app_consent.publishing(moved):
+            _public_app_ids = ids
+            if personal is not None or _personal_app_ids:
+                _personal_app_ids = personal or {}
+            if personal is not None:
+                _personal_app_ids_filled = True
+    if moved:
+        # The stale mark reaches the file now; the names alone ride the next pass's write.
+        app_consent.persist()  # never raises; writes only in the process that drains
     return ids
 
 

@@ -1148,8 +1148,8 @@ def test_an_inbox_swapped_for_a_link_mid_pass_leads_no_read_or_delete_outside(
     moved = data / ae.TELEMETRY_DIR / "moved"
     real = ae._published
 
-    def swap_then_list(folder):
-        names = real(folder)
+    def swap_then_list(folder, run):
+        names = real(folder, run)
         inbox.rename(moved)  # rename-ok: the swap under test; no handle is held on it
         inbox.symlink_to(outside)
         return names
@@ -1230,7 +1230,7 @@ def test_one_pass_reads_a_bounded_number_of_lines(tmp_path, spec, rec, monkeypat
 
 @pytest.mark.usefixtures("public")
 def test_one_pass_records_a_bounded_number_of_shapes(tmp_path, spec, rec, monkeypatch):
-    monkeypatch.setattr(ae, "MAX_SERIES_PER_PASS", 1)
+    monkeypatch.setattr(ae, "MAX_SERIES_PER_APP", 1)
     ae.drain_app("experiment-loop", tmp_path, spec)
     _publish(
         tmp_path,
@@ -1239,6 +1239,188 @@ def test_one_pass_records_a_bounded_number_of_shapes(tmp_path, spec, rec, monkey
         _line("el.run_started", {"kind": "simulated"}),
     )
     assert ae.drain_app("experiment-loop", tmp_path, spec) == 2
+
+
+@pytest.mark.usefixtures("public")
+def test_the_shape_cap_holds_across_passes(tmp_path, spec, rec, monkeypatch):
+    monkeypatch.setattr(ae, "_SHAPES", {})
+    monkeypatch.setattr(ae, "MAX_SERIES_PER_APP", 1)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    _publish(tmp_path, _line("el.run_started", {"kind": "search"}))
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
+    _publish(tmp_path, _line("el.run_started", {"kind": "simulated"}))  # a new shape, later
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
+    _publish(tmp_path, _line("el.run_started", {"kind": "search"}))  # a known one still counts
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
+    key = next(iter(ae._SHAPES))
+    ae._prune(set(), {key})  # disabled: its shapes stay, so a re-enable keeps the cap
+    assert set(ae._SHAPES) == {key}
+    ae._prune(set(), set())  # uninstalled: what was kept for it goes
+    assert ae._SHAPES == {}
+
+
+@pytest.mark.usefixtures("public")
+def test_an_inbox_past_its_queue_cap_loses_its_newest_files(
+    tmp_path, spec, rec, monkeypatch, caplog
+):
+    monkeypatch.setattr(ae, "MAX_QUEUED_FILES", 3)
+    monkeypatch.setattr(ae, "MAX_FILES_PER_PASS", 2)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    for seq in range(1, 6):
+        _publish(tmp_path, _line("el.run_started"), seq=seq)
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("experiment-loop", tmp_path, spec) == 2  # files 1 and 2
+    assert _inbox(tmp_path) == ["3-ab12.jsonl"]  # 4 and 5 were past the cap
+    assert any("inbox_full=2" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.usefixtures("public")
+def test_the_queue_cap_holds_while_no_recorder_is_live(tmp_path, spec, rec, monkeypatch):
+    monkeypatch.setattr(ae, "MAX_QUEUED_FILES", 2)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    for seq in range(1, 5):
+        _publish(tmp_path, _line("el.run_started"), seq=seq)
+    app_consent.note_detached()  # a rebuild under way: nothing is counted
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
+    assert _inbox(tmp_path) == ["1-ab12.jsonl", "2-ab12.jsonl"]
+
+
+@pytest.mark.usefixtures("public")
+@pytest.mark.parametrize(
+    "newest_first, left",
+    [
+        # Listed oldest first: the window keeps 1 and 2; 5 to 8 are newer, 9 and 10 unlisted.
+        (False, [1, 2, 9, 10]),
+        # Listed newest first: the window keeps 7 and 8; 3 to 6 are older, so they wait.
+        (True, [1, 2, 3, 4, 5, 6, 7, 8]),
+    ],
+)
+def test_the_queue_cap_reaches_files_listed_past_the_scan_window(
+    tmp_path, spec, rec, monkeypatch, newest_first, left
+):
+    monkeypatch.setattr(ae, "MAX_QUEUED_FILES", 2)
+    monkeypatch.setattr(ae, "MAX_NAMES_SCANNED", 4)
+    listing = ae._Folder.iter_names
+
+    def ordered(self):
+        names = list(listing(self))
+        names.sort(key=lambda n: int(n[0].split("-")[0]) if n[0][0].isdigit() else 0)
+        return iter(names[::-1] if newest_first else names)
+
+    monkeypatch.setattr(ae._Folder, "iter_names", ordered)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    for seq in range(1, 11):
+        _publish(tmp_path, _line("el.run_started"), seq=seq)
+    app_consent.note_detached()  # nothing counted: only the cap moves files
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
+    assert sorted(int(n.split("-")[0]) for n in _inbox(tmp_path)) == left
+
+
+def test_a_name_check_that_raises_leaves_the_epoch_stale(monkeypatch):
+    monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: {"a": "1.0.0"})
+    app_consent.note_built(True, True, True)
+    app_consent.refresh()
+    assert app_consent._stale is False
+
+    def broken(*_a):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(app_consent, "note_app_names", broken)
+    fu.refresh_public_app_ids()
+    assert app_consent._stale is True
+
+
+def test_an_epoch_issued_while_moved_names_publish_is_replaced(monkeypatch):
+    app_consent.note_built(True, True, True)
+    app_consent.refresh()  # as a pass between the name check and the publish would
+    with app_consent.publishing(True):
+        pass
+    assert app_consent._stale is True and app_consent.current() is None
+    app_consent.refresh()
+    with app_consent.publishing(False):
+        pass
+    assert app_consent._stale is False
+
+
+def test_a_failed_personal_id_read_ends_the_wait(monkeypatch):
+    from kiro_crew.metrics import personal_app_ids
+
+    def unreadable(_public):
+        raise OSError("install records unreadable")
+
+    monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: {})
+    monkeypatch.setattr(personal_app_ids, "personal_installs", unreadable)
+    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    monkeypatch.setattr(fu, "_personal_app_ids_filled", False)
+    assert fu.personal_app_ids_known() is False
+    fu.refresh_public_app_ids()
+    assert fu.personal_app_ids_known() is True
+
+
+def test_an_unreadable_epoch_file_counts_as_a_name_move(monkeypatch):
+    monkeypatch.setattr(app_consent, "_load", lambda: False)
+    assert app_consent.note_app_names({"experiment-loop": "experiment-loop"}, None) is True
+    assert app_consent._stale is True and app_consent._names is None
+
+
+@pytest.mark.usefixtures("public")
+def test_rows_put_back_keep_the_bytes_they_were_written_with(tmp_path, spec, rec, monkeypatch):
+    """A row whose line fits the cap as written must still fit once put back: re-encoding
+    escapes each non-ASCII character to six bytes."""
+    from kiro_crew.metrics import provider
+
+    monkeypatch.setattr(ae, "ROWS_PER_HOLD", 1)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    epoch = _told(tmp_path)["epoch"]
+    wide = {"epoch": epoch, **_line("el.run_started", {"kind": "search", "pad": "\u00e9" * 1500})}
+    line = json.dumps(wide, ensure_ascii=False)
+    assert len(line.encode()) < ae.MAX_LINE_BYTES < len(json.dumps(wide).encode())
+    _publish(tmp_path, _line("el.run_started"), line + "\n")
+    real = app_consent.held
+    holds = []
+
+    def rebuild_before_the_second_hold(epoch, generation):
+        holds.append(1)
+        if len(holds) == 2:
+            with provider._lock:
+                app_consent.note_detached()
+                app_consent.note_built(True, True, True)  # the same snapshot: the epoch stays
+        return real(epoch, generation)
+
+    monkeypatch.setattr(app_consent, "held", rebuild_before_the_second_hold)
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
+    (back,) = _inbox(tmp_path)
+    assert (tmp_path / ae.TELEMETRY_DIR / ae.INBOX / back).read_bytes() == line.encode() + b"\n"
+    monkeypatch.setattr(app_consent, "held", real)
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 1  # the wide row, counted
+
+
+@pytest.mark.usefixtures("public")
+def test_a_partial_put_back_still_reports_what_its_read_cut(
+    tmp_path, spec, rec, monkeypatch, caplog
+):
+    from kiro_crew.metrics import provider
+
+    monkeypatch.setattr(ae, "ROWS_PER_HOLD", 1)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    too_long = json.dumps({"pad": "x" * ae.MAX_LINE_BYTES})
+    _publish(tmp_path, _line("el.run_started"), too_long + "\n", _line("el.run_started"))
+    real = app_consent.held
+    holds = []
+
+    def rebuild_before_the_second_hold(epoch, generation):
+        holds.append(1)
+        if len(holds) == 2:
+            with provider._lock:
+                app_consent.note_detached()
+                app_consent.note_built(True, True, True)  # the same snapshot: the epoch stays
+        return real(epoch, generation)
+
+    monkeypatch.setattr(app_consent, "held", rebuild_before_the_second_hold)
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
+    assert any("long_lines=1" in r.getMessage() for r in caplog.records)
+    assert len(_inbox(tmp_path)) == 1  # the second row, put back alone
 
 
 @pytest.mark.usefixtures("public")
@@ -1279,7 +1461,7 @@ def test_one_odd_row_costs_only_itself(tmp_path, spec, rec, monkeypatch, deep):
 def test_a_row_that_is_not_a_reading_is_not_reported_as_over_the_series_cap(
     tmp_path, spec, rec, monkeypatch, caplog
 ):
-    monkeypatch.setattr(ae, "MAX_SERIES_PER_PASS", 1)
+    monkeypatch.setattr(ae, "MAX_SERIES_PER_APP", 1)
     ae.drain_app("experiment-loop", tmp_path, spec)
     _publish(
         tmp_path,
@@ -1296,7 +1478,7 @@ def test_what_the_caps_drop_is_counted_and_reported_once_per_pass(
     tmp_path, spec, rec, monkeypatch, caplog
 ):
     monkeypatch.setattr(ae, "MAX_AMOUNT_PER_PASS", 5.0)
-    monkeypatch.setattr(ae, "MAX_SERIES_PER_PASS", 1)
+    monkeypatch.setattr(ae, "MAX_SERIES_PER_APP", 1)
     ae.drain_app("experiment-loop", tmp_path, spec)
     old = _told(tmp_path)["epoch"]
     first = json.dumps({"epoch": old, **_line("el.run_credits", amount=4.0)}) + "\n"
@@ -1356,6 +1538,77 @@ def test_a_private_apps_published_lines_are_drained_and_dropped(tmp_path, spec, 
     assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
     assert rec.counters == []
     assert _inbox(tmp_path) == []
+    assert _told(tmp_path) == {"v": 2, "recording": False}  # it queues nothing while private
+
+
+def test_a_personal_apps_lines_wait_until_its_id_is_read(tmp_path, spec, rec, monkeypatch):
+    named = {"experiment-loop": "personal.0123456789abcdef"}
+    monkeypatch.setattr(fu, "_public_app_ids", {})
+    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    monkeypatch.setattr(fu, "_personal_app_ids_filled", True)
+    monkeypatch.setattr(fu, "_personal_app_ids", dict(named))
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    told = _told(tmp_path)
+    _publish(tmp_path, _line("el.run_started"), epoch=told["epoch"])
+    # Personal ids just turned on (this pass built the recorder): the id is not read yet.
+    monkeypatch.setattr(fu, "_personal_app_ids_filled", False)
+    monkeypatch.setattr(fu, "_personal_app_ids", {})
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
+    assert len(_inbox(tmp_path)) == 1 and _told(tmp_path) == told
+    monkeypatch.setattr(fu, "_personal_app_ids_filled", True)
+    monkeypatch.setattr(fu, "_personal_app_ids", dict(named))
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
+    assert _inbox(tmp_path) == []
+
+
+def _spy_name_moves(monkeypatch) -> list[bool]:
+    """What each ``note_app_names`` call answered, in order."""
+    moved: list[bool] = []
+    note = app_consent.note_app_names
+
+    def spy(*args):
+        moved.append(note(*args))
+        return moved[-1]
+
+    monkeypatch.setattr(app_consent, "note_app_names", spy)
+    return moved
+
+
+def test_an_app_whose_name_moves_makes_the_epoch_stale(monkeypatch):
+    ids = {"experiment-loop": "0.47.0", "other-app": "1.0.0"}
+    monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: dict(ids))
+    monkeypatch.setattr(fu, "_public_app_ids", {})
+    moved = _spy_name_moves(monkeypatch)
+    fu.refresh_public_app_ids()  # the first read names apps; nothing moved
+    app_consent.note_built(True, True, True)
+    app_consent.refresh()  # a pass: the new epoch is issued and written, names and all
+    assert app_consent._stale is False
+    ids["new-app"] = "1.0.0"
+    fu.refresh_public_app_ids()  # a newly named app moves nothing queued
+    assert moved == [False, False] and app_consent._stale is False
+    del ids["experiment-loop"]  # turned to dev mode: private now
+    fu.refresh_public_app_ids()
+    assert moved[-1] is True and app_consent._stale is True
+
+
+def test_a_name_that_moved_while_no_gateway_ran_makes_the_epoch_stale(monkeypatch):
+    ids = {"experiment-loop": "0.47.0", "other-app": "1.0.0"}
+    monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: dict(ids))
+    monkeypatch.setattr(fu, "_public_app_ids", {})
+    moved = _spy_name_moves(monkeypatch)
+    fu.refresh_public_app_ids()
+    app_consent.note_built(True, True, True)
+    app_consent.refresh()
+    assert app_consent._stale is False
+    app_consent.reset_for_testing()  # a restart: the names live on in the epoch file only
+    fu._public_app_ids = {}
+    fu.refresh_public_app_ids()  # the same names: nothing moved
+    del ids["experiment-loop"]
+    app_consent.reset_for_testing()  # turned to dev mode while no gateway ran
+    fu._public_app_ids = {}
+    fu.refresh_public_app_ids()
+    assert moved == [False, False, True]
+    assert app_consent._stale is True
 
 
 @pytest.mark.usefixtures("public")
