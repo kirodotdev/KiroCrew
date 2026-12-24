@@ -453,6 +453,63 @@ def test_the_session_folder_decides_what_crew_reads(monkeypatch, kas_skill_home)
     assert readable_user_only_files(str(home.checkout), None) == {os.path.realpath(path)}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mapped_folder", ["other", "handoff"])
+async def test_a_skill_the_turn_leaves_out_stays_with_kas(
+    monkeypatch, kas_skill_home, tmp_path, mapped_folder  # noqa: F811
+):
+    """A mapped skill whose folder has the allowed skill's folder name keeps the turn from
+    adding the allowed one, so only KAS can load it."""
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    home.skill("handoff", FLAG, name="interview")
+    _create_skill(tmp_path / "own", mapped_folder, HELD.format("plain", ""))
+    allow = {"capability": "skill", "effect": "allow", "match": ["interview"]}
+    spec = {
+        "tools": ["*"],
+        "resources": [f"skill://{tmp_path}/own/*/SKILL.md"],
+        "permissions": {"rules": [allow]},
+    }
+    _kas_agent("mapped", spec)
+    reach = kas_skill_scope.session_reach(
+        "mapped",
+        {"name": "mapped", **spec},
+        agents_dir=paths_mod.kiro_agents_dir(),
+        work_dir=home.checkout,
+        session_dir=home.checkout,
+    )
+
+    served = reach.crew_loads(str(home.skills / "handoff" / "SKILL.md"))
+
+    assert served is (mapped_folder == "other")
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_skill_kas_refuses_does_not_free_the_name(
+    monkeypatch, kas_skill_home  # noqa: F811
+):
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    home.skill("shared", FLAG)
+    path = home.skills / ".local" / "SKILL.md"
+    path.parent.mkdir()
+    path.write_text(f"---\nname: shared\ndescription: {'d' * 1100}\n---\nb\n", encoding="utf-8")
+    _kas_agent("kirocrew-worker", {"tools": ["*"]})
+
+    [rule] = skill_rules(await home.entry("kirocrew-worker"))
+
+    assert rule["match"] == ["shared"]
+
+
+@pytest.mark.parametrize(("line", "times"), [("x", 99_500), ("x\n", 60_000)])
+def test_a_body_no_page_can_carry_is_not_delivered(tmp_path, line, times):
+    _create_skill(tmp_path / "own", "held", HELD.format("held", FLAG) + line * times)
+
+    files = readable_user_only_files(None, [str(tmp_path / "own" / "*" / "SKILL.md")])
+
+    assert bool(files) is (line == "x\n")
+
+
 def test_either_of_two_identical_copies_is_found_by_its_key(tmp_path):
     for key in ("a/held", "b/held"):
         _create_skill(tmp_path / "skills", key, HELD.format("held", FLAG))

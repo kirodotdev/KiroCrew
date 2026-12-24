@@ -8,11 +8,14 @@ A skill Crew cannot load gets no rule, because nothing else could load it.
 
 from __future__ import annotations
 
+import fnmatch
 import glob
+import json
 import os
 from collections.abc import Iterable, Iterator
 from functools import cached_property
 from pathlib import Path
+from typing import Any
 
 
 def is_user_only(text: str) -> bool:
@@ -45,8 +48,8 @@ class SkillReach:
     """Who can load a skill file of one KAS session: Crew for the user, or KAS under the
     file's own name. Each folder is walked once, when it is first asked about. Blocking.
 
-    *scope* is the session's skill scope as Crew reads it, ``None`` for the whole catalog,
-    and *project* the folder Crew reads it in. *workspaces* are the folders whose
+    *scope* is the session's mapped skills, ``None`` for the whole catalog, *project* the
+    folder Crew reads them in, and *agent*'s *spec* what the turn adds to them. *workspaces* are the folders whose
     ``.kiro/skills`` KAS may have been matched in, and *resources*
     the paths of the spec's ``skill://`` entries.
     """
@@ -56,11 +59,14 @@ class SkillReach:
         *,
         scope: list[str] | None,
         project: str | Path | None = None,
+        agent: str = "",
+        spec: dict[str, Any] | None = None,
         workspaces: Iterable[str | Path | None] = (),
         resources: Iterable[str] = (),
     ) -> None:
         self._scope = scope
         self._project = str(project) if project else None
+        self._agent, self._spec = agent, spec or {}
         self._workspaces = list(dict.fromkeys(str(w) for w in workspaces if w))
         self._resource_globs = list(resources)
 
@@ -71,21 +77,23 @@ class SkillReach:
         from kiro_crew.skill_runtime.served import readable_user_only_files
 
         scope = None if self._scope is None else tuple(self._scope)
+        spec = json.dumps(self._spec, sort_keys=True, default=str)
         return reuse(
-            ("skills-served", scope, self._project),
-            lambda: readable_user_only_files(self._project, self._scope),
-            weight=lambda files: sum(map(len, (*files, *(scope or ()), self._project or ""))),
+            ("skills-served", scope, self._project, self._agent, spec),
+            lambda: readable_user_only_files(
+                self._project, self._scope, agent=self._agent, spec=self._spec
+            ),
+            weight=lambda files: sum(
+                map(len, (*files, *(scope or ()), self._project or "", self._agent, spec))
+            ),
         )
 
     @cached_property
-    def _kas_files(self) -> tuple[set[Path], set[Path]]:
-        """The files KAS loads from a default tree, and those it loads as resources."""
-        from kiro_crew.acp import kas_skill_scope as scope
+    def _native_globs(self) -> list[str]:
+        """The default trees KAS loads by itself."""
+        from kiro_crew.acp.kas_skill_scope import _default_tree_globs
 
-        native: set[Path] = set()
-        for workspace in (*self._workspaces, None):
-            native.update(scope._kept_files(scope._default_tree_globs(workspace)))
-        return native, set(scope._kept_files(self._resource_globs))
+        return [g for w in (*self._workspaces, None) for g in _default_tree_globs(w)]
 
     def crew_loads(self, match: str) -> bool:
         """Whether Crew itself can load the user-only file at *match*, a path KAS matched.
@@ -110,11 +118,23 @@ class SkillReach:
         facts = scope._skill_facts(path)
         if facts is None:
             return True
-        native, resources = self._kas_files
-        # A file in neither set lies past the bound on their scan: the laxer check decides.
-        if path in native and path not in resources:
+        # Told by the patterns, not by a scan: one stops at a bound and skips hidden folders.
+        if _matches_any(match, self._native_globs) and not _matches_any(
+            match, self._resource_globs
+        ):
             return facts.loads_native
         return facts.loads_resource
+
+
+def _matches_any(path: str, globs: Iterable[str]) -> bool:
+    """Whether one of *globs* can name *path*. A ``*`` also spans folders and matches a
+    leading dot, so this can answer yes for a file ``glob`` would not list."""
+    path = os.path.normpath(path)
+    return any(
+        fnmatch.fnmatch(path, spelled)
+        for pattern in map(os.path.normpath, globs)
+        for spelled in (pattern, pattern.replace(f"{os.sep}**{os.sep}", os.sep))
+    )
 
 
 def _with_hidden(globs: list[str]) -> Iterator[tuple[str, bool]]:

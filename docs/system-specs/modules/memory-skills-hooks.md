@@ -9183,7 +9183,8 @@ not read the field, so `kas_skill_scope.skill_scope_rules` denies each such skil
 name (`kas_user_only_skills.user_only_names`) in every scope, except a name under
 which KAS also loads a skill the model may start (`SkillReach.kas_loads`). It denies one only
 where Crew's own catalog serves the file in the same scope (`SkillReach.crew_loads`,
-`skill_runtime.served.readable_user_only_files`, which reads each one): that catalog refuses a link that leaves the folders
+`skill_runtime.served.readable_user_only_files`, which widens the scope as the turn does
+and reads each one): that catalog refuses a link that leaves the folders
 it admits, and holds `~/.kiro/skills` for a whole-catalog agent only below an extra skill
 path, and a deny on a skill nothing else can load would take it from the user. `always: true` wins over the field.
 
