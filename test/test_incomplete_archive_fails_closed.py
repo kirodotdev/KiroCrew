@@ -502,8 +502,8 @@ def test_a_read_in_another_process_keeps_retentions_note(tmp_path, monkeypatch):
     assert unclear_archive(log, "chat-1") is False
 
 
-def test_a_record_is_synced_while_it_says_what_no_file_does(tmp_path, monkeypatch):
-    """A power loss after a later write must not take retention's note."""
+def test_a_rotation_syncs_the_record_and_a_read_only_when_it_must(tmp_path, monkeypatch):
+    """A record torn by a power loss is not rebuilt, and takes retention's note with it."""
     from kiro_crew import history_archive_text as archive
     from kiro_crew.history_archive_tail import unclear_archive
 
@@ -511,21 +511,40 @@ def test_a_record_is_synced_while_it_says_what_no_file_does(tmp_path, monkeypatc
     monkeypatch.setattr(history_mod, "_SESSION_KEEP_LINES", 1)
     log = history_mod.ConversationLog(base_dir=tmp_path)
     recent._worked(log)
+    path = log._path(recent._KEY)
+    record = archive._record_file(tmp_path, path.stem)
     write, synced = archive.atomic_write, []
 
-    def recorded(path, *args, **kwargs):
-        synced.append(kwargs["fsync"])
-        return write(path, *args, **kwargs)
+    def recorded(target, *args, **kwargs):
+        if target == record:
+            synced.append(kwargs["fsync"])
+        return write(target, *args, **kwargs)
 
     monkeypatch.setattr(archive, "atomic_write", recorded)
-    path = log._path(recent._KEY)
 
-    assert log._maybe_rotate(path, recent._KEY, drop_at_most=5) == 5
-    assert synced == [False]  # all it says can be read again from the segments
-    assert recent._expire(log, 1) == 1
-    synced.clear()
-    assert log._maybe_rotate(path, recent._KEY, drop_at_most=5) == 5
-    assert synced == [True]
+    def writes(act) -> list[bool]:
+        synced.clear()
+        act()
+        return list(synced)
+
+    def rotate() -> None:
+        assert log._maybe_rotate(path, recent._KEY, drop_at_most=5) == 5
+
+    def read_with_the_newest_segment_unknown() -> None:
+        head, known = archive._load_record(record)
+        newest = archive.rotated_segment_paths(tmp_path, path.stem)[-1].name
+        record.write_text(
+            json.dumps(
+                {"live_head": head, "segments": {k: v for k, v in known.items() if k != newest}}
+            )
+        )
+        history_mod.ConversationLog(base_dir=tmp_path).read_messages_chained_full(recent._KEY)
+
+    assert writes(rotate) == [True]
+    assert writes(read_with_the_newest_segment_unknown) == [False]
+    assert writes(lambda: recent._expire(log, 1)) == [True]
+    assert writes(rotate) == [True]
+    assert writes(read_with_the_newest_segment_unknown) == [True]
     assert unclear_archive(log, recent._KEY) is False
 
 

@@ -255,8 +255,14 @@ def _most_rows(entry: object) -> int:
     return most if type(most) is int else 0
 
 
-def _save_record(path: Path, head: str, segments: dict[str, list[int]]) -> None:
+def _save_record(
+    path: Path, head: str, segments: dict[str, list[int]], *, sync: bool = False
+) -> None:
     """Write the record at *path*. What it said of rows that are gone stays in it.
+
+    A record that a power loss tore counts as a lost segment from then on, so a rotation
+    asks for *sync*. A read does not wait for one, unless the record holds a number that
+    no file gives back (the fifth and sixth).
 
     A segment is never made shorter, so one that holds fewer rows than before, or none,
     lost them. Its entry then has both counts: the new one places the rows that are left,
@@ -289,9 +295,8 @@ def _save_record(path: Path, head: str, segments: dict[str, list[int]]) -> None:
                     _LOGGER.error("Archive segment %s lost rows: it had %d", name, most)
         if (current_head, current) == (head, segments) or not (current or segments):
             return
-        # The fifth and sixth numbers are read back from no file.
         kept = any(isinstance(entry, list) and len(entry) > 4 for entry in segments.values())
-        _write_record(path, head, segments, fsync=kept)
+        _write_record(path, head, segments, fsync=sync or kept)
 
 
 def _write_record(
@@ -622,7 +627,7 @@ def record_rotation(base_dir: Path, key: str, segment: Path, plan: tuple[int, in
     stamp = _stamp(segment)
     if stamp is not None:
         on_disk = {name: e for name, e in known.items() if (segment.parent / name).exists()}
-        _save_record(record, plan[2], {**on_disk, segment.name: [*stamp, *plan[:2]]})
+        _save_record(record, plan[2], {**on_disk, segment.name: [*stamp, *plan[:2]]}, sync=True)
 
 
 def record_full_read(
@@ -906,7 +911,7 @@ def retain_segments(base_dir: Path, key: str, paths: Sequence[Path]) -> None:
         if entry and counted and entry[:2] == before and after:
             moved[path.name] = [*after, *entry[2:4]]
     if moved:
-        _save_record(record, head, {**known, **moved})
+        _save_record(record, head, {**known, **moved}, sync=True)
     if paths:
         # Also when all were marked before: that call may have failed at this step.
         fsync_dir(record.parent.parent)

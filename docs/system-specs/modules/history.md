@@ -3368,8 +3368,8 @@ archived instead of being permanently deleted:
   number when retention removed the segment: 1 for clear, else 0. The entry of a
   segment that lost rows holds both counts, the rows it has now and the most it was
   recorded with. This, with the header's own count, detects missing rows, not edited
-  ones. No file holds those numbers, so a record that has one is synced before it
-  replaces the old one. A record that is
+  ones. A rotation syncs the record it writes; a read that writes one syncs it only
+  when it holds one of those numbers, which no file gives back. A record that is
   there but cannot be read counts as one that names a segment that is gone. Retention still applies: archives past
   `session.archive_retention_days` are deleted, and the history behind them
   becomes unreachable again — pageable-rotated-history is best-effort by design.
