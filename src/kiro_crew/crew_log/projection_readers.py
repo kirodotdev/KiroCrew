@@ -49,7 +49,6 @@ from kiro_crew.crew_log.projection_workstreams import _own_board_units, _workstr
 from kiro_crew.crew_log.schema import KIND_SESSION, Entry
 from kiro_crew.crew_log.session_tree import OpenedRecord, log_rank_of
 from kiro_crew.crew_log.store import (
-    session_units_by_slot,
     session_units_for_slot,
     unit_header_created_at,
     unit_header_slot,
@@ -469,9 +468,10 @@ def _read_workers_locked(slot: str, key: "tuple[str, str]", *, cold: bool = True
     )
     parts = [own_revision]
     workers: dict[str, Any] = {}
+    from kiro_crew.crew_log import store
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    by_slot = session_units_by_slot() if runtime_fabric_on() else None
+    by_slot = store.session_units_by_slot() if runtime_fabric_on() else None
     for child in workers_children(slot):
         if by_slot is None:
             units = worker_units(child, units_in_succession(child))
