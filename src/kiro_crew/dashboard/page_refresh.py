@@ -390,6 +390,10 @@ def applied_package(slug: str) -> tuple[int, dict[str, Any] | None]:
         # A record of another schema, or with no version, is damaged, not empty: it must
         # not read as "no package" and remove the jobs the owner turned on.
         raise PageUnreadable(f"{slug}'s page record is damaged: {record.state_reason}")
+    if getattr(record, "package_malformed", False):
+        # Read as released for the frame, but damage here: a sync must not remove the
+        # jobs the owner turned on because a pin was hand-edited.
+        raise PageUnreadable(f"{slug}'s page record pins a package it cannot name")
     if not record.package_slug or not record.package_digest:
         return record.instance_version, None
     pinned = instance_store.pinned_package(record)
@@ -642,6 +646,18 @@ def _bot_slugs() -> tuple[dict[str, str], set[str]]:
     return out, present
 
 
+def _script_folders() -> list[str]:
+    """The Bot folders under the scripts root; ``[]`` when there is none. Blocking IO."""
+    try:
+        with os.scandir(_scripts_root()) as listing:
+            return sorted(e.name for e in listing if e.is_dir(follow_symlinks=False))
+    except FileNotFoundError:
+        return []
+    except OSError:
+        logger.warning("page refresh: the scripts folder could not be listed", exc_info=True)
+        return []
+
+
 async def sync_all(crons: Any) -> None:
     """:func:`sync` for every Bot, and removal of refresh jobs whose Bot is gone.
 
@@ -690,6 +706,15 @@ async def sync_all(crons: Any) -> None:
                 )
                 continue
             await asyncio.to_thread(remove_scripts, slug)
+    # A gone Bot's folder with no job left (a `kirocrew agent delete` that raced an
+    # apply in the gateway) is found from the folder itself, under the same lock and
+    # decided again there.
+    for slug in await asyncio.to_thread(_script_folders):
+        if slug in present or slug in stray:
+            continue
+        async with locks.setdefault(slug, asyncio.Lock()):
+            if slug not in (await asyncio.to_thread(_bot_slugs))[1]:
+                await asyncio.to_thread(remove_scripts, slug)
     for slug, member in bots.items():
         try:
             await sync(crons, slug, member, member)

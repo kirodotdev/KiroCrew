@@ -255,6 +255,9 @@ class Instance:
     #: draw over it. False on a record written before packages could be applied,
     #: which keeps that record's older reading (see :func:`keeps_older_package_rule`).
     package_released: bool = False
+    #: True when the record carries a ``package`` pointer that is not well formed, read
+    #: as released above: damage, which a refresh sync must not take for a release.
+    package_malformed: bool = False
 
     def wire(self) -> dict[str, Any]:
         """The response body ``GET /api/members/{slug}/dashboard`` returns.
@@ -1023,6 +1026,7 @@ def _instance_from_raw(slug: str, raw: dict[str, Any] | None) -> Instance:
         package_version=package_version,
         package_digest=package_digest,
         package_released=package_released,
+        package_malformed=package_released and raw.get("package") is not None,
     )
 
 

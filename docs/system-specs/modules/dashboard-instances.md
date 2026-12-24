@@ -148,7 +148,7 @@ credential redactor would rewrite is refused too, since types are served to the 
 readers and name its jobs; the state read scrubs each type as it does the label. The sync is
 idempotent; the scheduler's start runs it for every Bot (`sync_all`) and removes the
 jobs of a Bot that is gone (its binding file absent; a binding that does not resolve
-right now keeps its jobs, and a pinned page that cannot be read changes no job; one Bot's failure is logged and the rest go on), and deleting a Bot removes its jobs with its goal
+right now keeps its jobs, and a pinned page that cannot be read, or a record whose `package` pin is not well formed (`Instance.package_malformed`), changes no job; one Bot's failure is logged and the rest go on; a gone Bot's scripts folder with no job left is removed too), and deleting a Bot removes its jobs with its goal
 check-ins. A failed sync does not undo the apply: the reply's `refresh` names it.
 
 The jobs run on their schedule, on each Heartbeat (`run_page_refresh`; a Heartbeat whose
@@ -161,7 +161,7 @@ bar links an off row straight to that job in Schedule (`/schedule?job=<id>`). Ea
 has its own row below the ages and the button. Both steps are the owner's, so the bar shows a teammate (or a viewer not yet
 known to be the owner, `useViewerIsNotOwner`) the ages with no button, and an off job as
 waiting for the Crew's owner. When the page in force, its records or its jobs cannot be read, the read and the press answer 503
-`refresh_state_unreadable` and the bar shows its read-failed notice, never "no scripts" or "no data"; it offers no hand-off, since the bar reads again on its next poll. A press that answers it after its scripts started (`started` in the body) spent its 30 s, so the bar holds the button and reads the state again rather than saying the press failed. A press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
+`refresh_state_unreadable` and the bar shows its read-failed notice, never "no scripts" or "no data"; it offers no hand-off, since the bar reads again on its next poll. A press that answers it after its scripts started (`started` in the body) spent its 30 s, so the bar holds the button and reads the state again rather than saying the press failed. A press on a cron store that cannot be read answers 503 `refresh_state_unreadable`; a press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
 spend the 30 s. The bar shows a failing script, a failed read and a refused press as
 error notices.
 

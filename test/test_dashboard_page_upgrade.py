@@ -154,8 +154,11 @@ def test_two_processes_writing_the_book_lose_no_row(page) -> None:
     dropper = ctx.Process(target=_mp_mark, args=("b", n, True))
     marker.start()
     dropper.start()
-    marker.join(timeout=120)
-    dropper.join(timeout=120)
+    for child in (marker, dropper):
+        child.join(timeout=120)
+        if child.is_alive():  # stopped by its own pid, never left running
+            child.terminate()
+            child.join(timeout=10)
     assert marker.exitcode == 0 and dropper.exitcode == 0
     book = page_upgrade._read_book()
     assert sorted(book) == sorted(f"a-{i}" for i in range(n))

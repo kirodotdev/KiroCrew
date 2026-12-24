@@ -864,3 +864,59 @@ def test_a_sync_that_fails_on_an_unreadable_store_leaves_no_job_on_unseen_bytes(
     monkeypatch.setattr(store, "raise_if_store_unreadable", lambda: None)
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))  # the retry
     assert path.read_text() == _SRC and store.jobs[0].enabled is False
+
+
+@pytest.mark.parametrize(
+    "pointer",
+    [{"slug": "ada-bot", "version": 2}, {"slug": "ada-bot", "version": 2, "digest": "short"}, "x"],
+    ids=["no-digest", "bad-digest", "not-an-object"],
+)
+def test_a_malformed_page_pin_reads_as_unreadable_not_as_released(monkeypatch, pointer) -> None:
+    """A pin that is not well formed is damage, not a template apply: the jobs stay."""
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    raw = {
+        "schema": instance_store.SCHEMA_VERSION,
+        "instance_version": 3,
+        "template": {"id": "project-report", "version": 1},
+        "package": pointer,
+    }
+    monkeypatch.setattr(instance_store, "_read_record", lambda _slug: raw)
+    # The template copy itself is sound: only the pin is damaged.
+    monkeypatch.setattr(instance_store, "_state_of", lambda *_a: (instance_store.STATE_LIVE, ""))
+    with pytest.raises(page_refresh.PageUnreadable):
+        page_refresh.applied_package("ada-bot")
+
+
+def test_an_explicit_release_still_reads_as_no_package(monkeypatch) -> None:
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    raw = {
+        "schema": instance_store.SCHEMA_VERSION,
+        "instance_version": 3,
+        "template": {"id": "project-report", "version": 1},
+        "package": None,
+    }
+    monkeypatch.setattr(instance_store, "_read_record", lambda _slug: raw)
+    monkeypatch.setattr(instance_store, "_state_of", lambda *_a: (instance_store.STATE_LIVE, ""))
+    assert page_refresh.applied_package("ada-bot") == (3, None)
+
+
+def test_the_start_up_sync_removes_a_gone_bots_folder_with_no_job(monkeypatch, tmp_path) -> None:
+    """A delete that raced an apply can leave a gone Bot's scripts with no job; the
+    start-up sync finds the folder itself, and a live or unresolved Bot's stays."""
+    home, _outside = _home(monkeypatch, tmp_path)
+    root = home / "crons" / "dashboard-refresh"
+    for slug in ("gone-bot", "ada-bot", "bea-bot"):
+        (root / slug).mkdir()
+        (root / slug / _DIGEST_NAME).write_text("x")
+    monkeypatch.setattr(
+        page_refresh, "_bot_slugs", lambda: ({"ada-bot": "ada"}, {"ada-bot", "bea-bot"})
+    )
+
+    async def fake_sync(*_a: Any, **_k: Any) -> dict:
+        return {}
+
+    monkeypatch.setattr(page_refresh, "sync", fake_sync)
+    asyncio.run(page_refresh.sync_all(_Store()))
+    assert sorted(p.name for p in root.iterdir()) == ["ada-bot", "bea-bot"]

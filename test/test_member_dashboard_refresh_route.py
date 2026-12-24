@@ -271,3 +271,22 @@ def test_an_unreadable_cron_store_listed_as_empty_reads_as_unreadable(monkeypatc
     )
     with pytest.raises(route.RefreshStateUnreadable):
         asyncio.run(route._job_types(request, "ada-bot"))
+
+
+def test_a_press_on_an_unreadable_cron_store_is_unreadable_not_off(monkeypatch) -> None:
+    """A store that cannot be read starts nothing, and that is not "each one is off"."""
+    _wire(monkeypatch)
+
+    async def none_started(*_a: Any) -> int:
+        return 0
+
+    class _UnreadableStore:
+        def raise_if_store_unreadable(self) -> None:
+            raise OSError("the cron store could not be read")
+
+    monkeypatch.setattr(page_refresh, "run_page_refresh", none_started)
+    status, body = _press({"state": SimpleNamespace(crons=_UnreadableStore())})
+    assert status == 503 and body["code"] == "refresh_state_unreadable"
+    # Not spent: nothing ran.
+    status, body = _press({"state": SimpleNamespace(crons=_UnreadableStore())})
+    assert status == 503

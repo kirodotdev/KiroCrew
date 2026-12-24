@@ -258,6 +258,16 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
         # Nothing ran (every script paused, or a run already in flight): the press is
         # not spent, and the person is told why the data did not move.
         presses.pop(slug, None)
+        # A store that cannot be read lists as empty and starts nothing: that is a
+        # failed read, not "each one is off".
+        unreadable_check = getattr(getattr(state, "crons", None), "raise_if_store_unreadable", None)
+        try:
+            if unreadable_check is not None:
+                unreadable_check()
+        except Exception:
+            return web.json_response(
+                {"error": _UNREADABLE_ERROR, "code": "refresh_state_unreadable"}, status=503
+            )
         return web.json_response(
             {
                 "error": (
