@@ -19,7 +19,6 @@ from session_control_helpers import (
 
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import session_control as sc
-from kiro_crew.dashboard.background_tasks import wake_mark_is_clean
 
 TEXT = "stop, the base moved; rebase before you push"
 #: How long a test awaits a task it expects to finish; only a hang ever waits it out.
@@ -32,15 +31,15 @@ def _running(slot):
     return slot
 
 
-async def _send(state, caller, target="chat-2", message=TEXT):
+async def _send(state, caller, target="chat-2", message=TEXT, **said):
+    """A steer from *caller*; *said* is what else its route tells ``send_to_target``."""
     return await sc.send_to_target(
         state,
         caller_session_key=_key(caller),
         target=target,
         message=message,
         steer=True,
-        # As the route reads it when the call arrives.
-        sender_clean=wake_mark_is_clean(state, caller.key),
+        **said,
     )
 
 

@@ -349,7 +349,8 @@ async def test_a_held_steer_the_turn_outlived_still_names_the_creator_that_sent_
     caller, target, _client = _loss_recovery_target(state)
     target._lineage_minted, target._created_by = True, caller.key if created_here else "chat-x"
     caller._wake_foreign_wrote = not clean_at_send
-    assert (await _send(state, caller)).get("pending_steer") is True
+    sent = await _send(state, caller, sender_clean=clean_at_send)
+    assert sent.get("pending_steer") is True
     # Trust picked on the sender while its text waits speaks for later sends only.
     caller._wake_foreign_wrote = False
     try:
@@ -373,7 +374,8 @@ async def test_a_held_steer_marks_the_worker_by_who_wrote_in_its_creator_at_the_
     target._lineage_minted, target._created_by = True, caller.key
     target._wake_foreign_wrote = False
     caller._wake_foreign_wrote = not clean_at_send
-    assert (await _send(state, caller)).get("pending_steer") is True
+    sent = await _send(state, caller, sender_clean=clean_at_send)
+    assert sent.get("pending_steer") is True
     caller._wake_foreign_wrote = False
     target._acp_client = _steerable(accepted=True)
     try:
