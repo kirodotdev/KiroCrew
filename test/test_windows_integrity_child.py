@@ -68,6 +68,59 @@ def _skip_a_blocked_app_container(kind):
         pytest.skip(blocked)
 
 
+@pytest.mark.parametrize(
+    ("sddl", "granted"),
+    [
+        ("D:AI(A;ID;0x1200a9;;;AC)(A;ID;FA;;;BA)", True),
+        ("D:(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)", False),
+        ("D:(D;;FA;;;AC)(A;;FA;;;BA)", False),
+        ("D:(A;OICIIO;GXGR;;;AC)", False),
+        ("D:(A;CIOI;0x1200a9;;;AC)", True),
+        ("D:(OA;;FR;;;AC)", True),
+        ('D:(XA;;FR;;;AC;(@User.Title == "x"))', True),
+        ("D:NO_ACCESS_CONTROL", True),
+        ("D:(A;;FA;;;BA)(Z", True),
+        ("D:", False),
+        ("D:(A;;FR;;;S-1-15-2-1)", True),
+        ("D:(A;;FR;;;S-1-15-2-2)", True),
+        ("D:(A;;FR;;;S-1-15-2-1111-2222-3333-4444-5555-6666-7777)", True),
+        ("D:(A;;FR;;;S-1-15-3-1)", True),
+        ("D:(OD;;FA;;;AC)(XD;;FA;;;AC;(@User.x == 1))(A;;FA;;;BA)", True),
+        ("D:(OD;;FA;;;AC)(A;;FA;;;BA)", False),
+        ("D:(D;;FA;;;AC)(A;;FR;;;AC)", True),
+    ],
+)
+def test_only_a_dacl_that_cannot_admit_app_packages_reads_as_no_grant(sddl, granted):
+    assert wic.grants_app_packages(sddl) is granted
+
+
+def test_the_dacl_of_a_file_reads_back_as_sddl(tmp_path):
+    target = tmp_path / "probe.dll"
+    target.write_bytes(b"")
+
+    assert wic._dacl_sddl(target).startswith("D:")
+
+
+def test_a_silent_dll_not_found_skips_only_when_app_packages_cannot_read_the_dll():
+    dll = r"C:\Python\python312.dll"
+    unreadable = "D:(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+
+    assert wic.appcontainer_verdict(0, [], dll, None) is None
+    assert "can grant an AppContainer" in wic.appcontainer_verdict(0xC0000135, [], dll, unreadable)
+    ctypes_failed = ["ImportError: DLL load failed while importing _ctypes: x"]
+    assert "cannot import _ctypes" in wic.appcontainer_verdict(
+        0xC0000135, ctypes_failed, dll, unreadable
+    )
+    for code, lines, sddl in (
+        (0xC0000135, [], "D:(A;ID;0x1200a9;;;AC)"),
+        (0xC0000135, [], None),
+        (0xC0000135, ["Fatal Python error"], unreadable),
+        (1, [], unreadable),
+    ):
+        with pytest.raises(RuntimeError, match="the AppContainer check failed"):
+            wic.appcontainer_verdict(code, lines, dll, sddl)
+
+
 @pytest.mark.parametrize("kind", wic.KINDS)
 def test_each_child_runs_with_the_token_it_was_asked_for(kind):
     _skip_a_blocked_app_container(kind)
