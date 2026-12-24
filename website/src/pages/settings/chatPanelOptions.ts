@@ -119,6 +119,13 @@ export const TITLE_REFRESH_MAX = 1000
  *  the length cap. */
 export const TITLE_INSTRUCTIONS_PATH = 'dashboard.title_instructions'
 
+/** `dashboard.file_preview_max_kb`: how much of a file the side panel opens, in
+ *  KB of 1,024 characters. The default is MIN, and the choices stay inside
+ *  config/sections_limits.py FILE_PREVIEW_MAX_KB_MIN / _MAX. */
+export const FILE_PREVIEW_MAX_KB_PATH = 'dashboard.file_preview_max_kb'
+export const FILE_PREVIEW_MAX_KB_DEFAULT = 500
+export const FILE_PREVIEW_MAX_KB_CHOICES: readonly number[] = [500, 1024, 2048, 5120, 10240]
+
 /** `session.max_per_creator` bounds and default, mirroring
  *  config/sections_limits.py MAX_PER_CREATOR_MIN / _MAX and the field default. */
 export const SESSIONS_PER_CREATOR_PATH = 'session.max_per_creator'
@@ -249,5 +256,5 @@ export type KirocrewConfigShape = {
     fallback_model?: string
     refusal_fallback_model?: string
   }
-  dashboard?: { user_role?: string; user_role_other?: string; user_technical_level?: string; prevent_sleep?: boolean; warm_task_brief?: boolean; title_refresh_enabled?: boolean; title_refresh_every_turns?: number; title_instructions?: string }
+  dashboard?: { user_role?: string; user_role_other?: string; user_technical_level?: string; prevent_sleep?: boolean; warm_task_brief?: boolean; title_refresh_enabled?: boolean; title_refresh_every_turns?: number; title_instructions?: string; file_preview_max_kb?: number }
 }

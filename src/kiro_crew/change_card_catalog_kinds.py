@@ -347,6 +347,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "dashboard.crewmate_threads",
         "dashboard.dynamic_dashboard_cards",
         "dashboard.expand_linked_items",
+        # How much of a file the owner's side panel opens: a bounded read and
+        # save size on the owner-only file routes, never a new path or file.
+        "dashboard.file_preview_max_kb",
         # A feature preview only decides whether the dashboard OFFERS an
         # unreleased page or menu entry; the feature's own routes and checks
         # are the same either way.

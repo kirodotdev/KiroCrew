@@ -224,6 +224,18 @@ COMPLETION_KEEP_CHARS_MAX = 512_000
 # higher one. Pinned by ``test_video_ceiling_stays_above_the_document_cap``.
 UPLOAD_MAX_MB_MIN = 1
 UPLOAD_MAX_MB_MAX = 512
+# ``dashboard.file_preview_max_kb``: how much of a file the side panel opens, in
+# units of 1,024 characters. MIN is the default and the cap the panel always had
+# (500 x 1,024 = 512,000 characters), so the setting only ever raises it. MAX
+# bounds memory: one ``/api/file-read`` reads a byte snapshot of up to four bytes
+# per character (``pinned_io._read_request_path``), so 10,240 keeps the read at
+# 40 MiB, under the 50 MB ``handlers.files._MAX_UPLOAD_BYTES`` that file-raw and
+# the office previews already read whole. The snapshot is decoded whole before
+# the cut, so one open briefly holds about twice that (about 80 MiB) with its
+# decoded text. ``/api/file-write`` takes the same cap, so a file the panel
+# opens whole can also be saved.
+FILE_PREVIEW_MAX_KB_MIN = 500
+FILE_PREVIEW_MAX_KB_MAX = 10240
 MCP_PROBE_TIMEOUT_MIN = 5
 MCP_PROBE_TIMEOUT_MAX = 120
 # ``dashboard.title_refresh_every_turns``: 0 is "built-in schedule"; any other

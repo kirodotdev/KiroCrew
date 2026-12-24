@@ -216,7 +216,11 @@ FILE_WRITE_SCHEMA = ToolSchema(
     tool_name="file_write",
     fields=[
         FieldSpec("path", str, required=True, max_len=4096, pattern=_FS_PATH_PATTERN),
-        FieldSpec("content", str, required=True, max_len=512000),
+        # The ceiling of dashboard.file_preview_max_kb (FILE_PREVIEW_MAX_KB_MAX x
+        # 1,024, spelled here because validation must not import config; pinned
+        # equal by test_file_preview_limit). api_file_write refuses past the cap
+        # in force, which defaults to 512,000.
+        FieldSpec("content", str, required=True, max_len=10240 * 1024),
     ],
     raw_validator=_refuse_verbatim_only_path,
 )

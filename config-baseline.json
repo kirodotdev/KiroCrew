@@ -12168,6 +12168,7 @@
         "title_ticket_prefix": false,
         "title_instructions": "",
         "upload_max_mb": 100,
+        "file_preview_max_kb": 500,
         "attachment_sheet_digest": false,
         "import_agent_files": false,
         "mcp_probe_timeout_secs": 15,
@@ -13288,6 +13289,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 100
+    },
+    {
+      "path": "dashboard.file_preview_max_kb",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "File Preview Size Limit (KB)",
+      "help": "How much of a file the side panel opens, in KB of 1,024 characters (500-10240). A longer file opens cut short, and a cut copy cannot be saved. The default, 500 (about 0.5 MB), is the limit the panel always had. Raise it to open and edit a large file, such as an HTML deck with embedded images. An open reads up to 4 bytes per character from disk and decodes them, so at 10240 one open can briefly hold about 80 MiB of gateway memory. Takes effect on the next open; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 500
     },
     {
       "path": "dashboard.attachment_sheet_digest",

@@ -430,7 +430,7 @@ class TestFileRead:
         """The decode is a TextIOWrapper over the checked descriptor, so the cap
         still counts CHARACTERS. Counting bytes would mark a multi-byte file
         truncated at a quarter of its real length."""
-        monkeypatch.setattr(f, "_FILE_READ_CAP", 8)
+        monkeypatch.setattr(f, "file_preview_max_chars", lambda: 8)
         wide = tmp_path / "wide.txt"
         wide.write_text("\u00e9" * 8, encoding="utf-8")  # 8 chars, 16 bytes
 

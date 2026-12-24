@@ -683,6 +683,19 @@ class DashboardConfig:
             "effect on the next upload; no restart.",
         ),
     )
+    file_preview_max_kb: int = field(
+        default=500,
+        metadata=_meta(
+            "File Preview Size Limit (KB)",
+            "How much of a file the side panel opens, in KB of 1,024 characters "
+            "(500-10240). A longer file opens cut short, and a cut copy cannot be "
+            "saved. The default, 500 (about 0.5 MB), is the limit the panel always "
+            "had. Raise it to open and edit a large file, such as an HTML deck with "
+            "embedded images. An open reads up to 4 bytes per character from disk "
+            "and decodes them, so at 10240 one open can briefly hold about 80 MiB "
+            "of gateway memory. Takes effect on the next open; no restart.",
+        ),
+    )
     attachment_sheet_digest: bool = field(
         default=False,
         metadata=_meta(

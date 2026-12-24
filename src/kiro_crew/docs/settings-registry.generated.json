@@ -1067,6 +1067,15 @@
       "guidable": true
     },
     {
+      "id": "chat.file-preview-size",
+      "label": "File Preview Size",
+      "tab": "chat",
+      "route": "/settings/chat/sidepanel?highlight=key%3Adashboard.file_preview_max_kb",
+      "hint": "The largest file the side panel opens whole. A longer file opens cut short and cannot be saved. Raise it to open and edit a large file, such as an HTML slide deck with embedded images.",
+      "configKey": "dashboard.file_preview_max_kb",
+      "guidable": true
+    },
+    {
       "id": "chat.folder-suggestions",
       "label": "Folder suggestions",
       "tab": "chat",

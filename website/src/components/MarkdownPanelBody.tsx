@@ -68,7 +68,7 @@ export function CommentHint({ image, isNew, onDismiss }: { image: boolean; isNew
  *  menu's Download fetches the path, which a gone file answers 404, so this
  *  Download hands the browser the text on screen under the file's name, and
  *  Copy content puts it on the clipboard. A PARTIAL buffer -- a read the
- *  gateway cut at 512 000 characters, redacted, or could not decode as UTF-8
+ *  gateway cut at its size cap (`dashboard.file_preview_max_kb`), redacted, or could not decode as UTF-8
  *  -- says so and which, and never calls itself the only remaining version.
  *  Same band and the same action styles as the unsaved-changes banner, so the
  *  two conditions the tab can be in read alike. */

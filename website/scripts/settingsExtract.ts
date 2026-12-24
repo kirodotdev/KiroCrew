@@ -366,6 +366,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'OptimizerInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'composer' } },
   // The Title instructions editor ChatPanel's Sessions page mounts.
   'TitleInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The File Preview Size select ChatPanel's Side Panel page mounts.
+  'FilePreviewLimitSetting.tsx': { tab: 'chat', params: { sub: 'sidepanel' } },
   // The all-bots Sessions list switch ChatPanel's Sessions page mounts.
   'ShowAllBotsSessionsRow.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Auto background row ChatPanel mounts in its Advanced > Turns card

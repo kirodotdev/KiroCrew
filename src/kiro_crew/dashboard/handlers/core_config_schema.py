@@ -66,6 +66,8 @@ from kiro_crew.config.sections import (
     DECISION_MODEL_ROUTE_TIERS,
     EXTERNAL_TERMINAL_APPS,
     FEATURE_PREVIEW_FLAGS,
+    FILE_PREVIEW_MAX_KB_MAX,
+    FILE_PREVIEW_MAX_KB_MIN,
     FOLDER_SORT_MODES,
     IDLE_COMPACTION_MIN_CONTEXT_PCT_MAX,
     IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN,
@@ -439,6 +441,15 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # The auto-title naming style (Settings -> Chat -> Sessions). Free text; ""
     # keeps the built-in style. The gate refuses what the loader would cut.
     "dashboard.title_instructions": {"type": "str", "max_len": TITLE_INSTRUCTIONS_MAX_CHARS},
+    # How much of a file the side panel opens (Settings -> Chat -> Side Panel), in
+    # KB of 1,024 characters. The same bounds the loader clamps a hand edit to;
+    # /api/file-read and /api/file-write read it per request, so a save applies
+    # to the next open.
+    "dashboard.file_preview_max_kb": {
+        "type": "int",
+        "min": FILE_PREVIEW_MAX_KB_MIN,
+        "max": FILE_PREVIEW_MAX_KB_MAX,
+    },
     "dashboard.title_refresh_enabled": {"type": "bool"},
     # The sidebar's folder sort mode. A view preference the sidebar menu writes and
     # the kirocrew-dashboard MCP server reads back, so the two draw the tree in

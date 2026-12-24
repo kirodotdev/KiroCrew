@@ -39,6 +39,7 @@ import { DefaultApprovalModeSetting } from './DefaultApprovalModeSetting'
 import { SessionsPerCreatorSetting } from './SessionsPerCreatorSetting'
 import { OptimizerInstructionsSetting } from './OptimizerInstructionsSetting'
 import { TitleInstructionsSetting } from './TitleInstructionsSetting'
+import { FilePreviewLimitSetting } from './FilePreviewLimitSetting'
 import { ShowAllBotsSessionsRow } from './ShowAllBotsSessionsRow'
 import { KasAutoBackgroundRow } from './KasAutoBackgroundRow'
 import { FeatureTipsList } from './FeatureTipsList'
@@ -1216,6 +1217,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           {crewModeOffered && (
             <SettingsToggle label={i18nT('pages.settings.chatPanel.auto_open_conductor_board')} hint={i18nT('pages.settings.chatPanel.auto_open_conductor_board_hint')} configKey="dashboard.auto_open_conductor_board" checked={dashCfg.auto_open_conductor_board ?? true} onChange={v => setDash({ auto_open_conductor_board: v })} disabled={dashDisabled} />
           )}
+          <FilePreviewLimitSetting />
         </SettingsCard>
           )
 
