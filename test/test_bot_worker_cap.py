@@ -509,3 +509,40 @@ def test_a_counted_key_made_again_on_an_ordinary_template_frees_the_seat(
     asyncio.run(remake())
     assert state._slots[child].agent == "kirocrew"
     _create(state, caller)
+
+
+@pytest.mark.parametrize(
+    ("record", "pushed"),
+    [("person's", 1), ("bot's", 0), ("unreadable", 0)],
+)
+def test_a_restored_session_that_becomes_a_teammates_publishes_its_row(
+    crewmate, monkeypatch, record, pushed  # noqa: F811
+):
+    """The row's ``teammate_session`` flag was sent while the record was unread: a scan
+    that makes the session one sends the rows once more, and only then."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from kiro_crew.dashboard import state as state_facade
+    from kiro_crew.dashboard.deny_override import is_teammate_session
+    from kiro_crew.dashboard.state import count_restored_workers
+
+    state, caller, execution = crewmate
+    restored = state.get_or_create_slot("chat-restored-session", agent="kirocrew")
+    restored._created_by = caller.key
+    restored.memory_store = caller.memory_store
+    assert is_teammate_session(restored) is False, "unread: not a session yet"
+    answer = {
+        "person's": SimpleNamespace(member_id=None),
+        "bot's": execution,
+        "unreadable": None,
+    }[record]
+    monkeypatch.setattr(state_facade, "read_worker_execution", lambda _key: answer)
+    state.push_slots_update = MagicMock()
+    asyncio.run(count_restored_workers(state))
+    assert state.push_slots_update.call_count == pushed
+    assert is_teammate_session(restored) is (record == "person's")
+    # A second scan reads nothing new and sends nothing.
+    state.push_slots_update.reset_mock()
+    asyncio.run(count_restored_workers(state))
+    assert state.push_slots_update.call_count == 0

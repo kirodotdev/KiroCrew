@@ -228,7 +228,9 @@ async def count_restored_workers(state: "DashboardState") -> None:
     which a script cron's chat carries) on a member store, and that is not counted
     yet, has its saved record read off the loop. A record read is not read again;
     an unreadable one leaves only its own slot uncounted and is read again at the
-    next pass. Both tables are first pruned to the live keys.
+    next pass. Both tables are first pruned to the live keys. A pass that makes a
+    slot a teammate's session (``deny_override.is_teammate_session``) sends the slot
+    rows once, as their ``teammate_session`` flag changed.
     """
     from kiro_crew.dashboard.chat_utils import slot_history_key
     from kiro_crew.mate_worker import note_worker_session
@@ -261,12 +263,20 @@ async def count_restored_workers(state: "DashboardState") -> None:
     # have counted its own child, or a slot closed or was made again under its key.
     # Apply a record only to the slot object it was read for.
     open_now = {slot_history_key(slot): slot for slot in list(state._slots.values())}
+    from kiro_crew.dashboard.deny_override import is_teammate_session
+
+    became_session = False
     for key, slot, execution in records:
         if execution is None or open_now.get(key) is not slot:
             continue
         _RECORDS_READ.add(_slot_part(key))
         if not crewmate_worker_member_id(key) and not note_worker_session(key, execution):
             note_bot_session(key, execution)
+        became_session = became_session or is_teammate_session(slot)
+    if became_session:
+        # Its row went out while the record was unread (``teammate_session`` false):
+        # send the rows again so a teammate's controls follow the session it now is.
+        state.push_slots_update()
 
 
 def note_new_worker(slot_key: str, execution: Any) -> None:

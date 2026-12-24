@@ -15,8 +15,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from teammate_caller import TEAMMATE_SUBJECT, enable_teammates
 
+import kiro_crew.dashboard.chat_turn.turn_entry as turn_entry
 from kiro_crew.dashboard import chat_runner as cr
-from kiro_crew.dashboard.chat_turn import turn_entry
 from kiro_crew.dashboard.chat_turn.kas_step_mode import _kas_turn_channel_reader
 from kiro_crew.kas_workflows.router_base import HeldOrigin, RunOrigin
 from kiro_crew.shared_crew import ssm_invites
