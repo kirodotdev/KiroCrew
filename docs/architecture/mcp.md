@@ -7889,7 +7889,9 @@ interpreted must not be a casualty of a length cut applied to the frame's prose.
 A marker is honoured at that gate ONLY if the emitter vouched for it on the same
 dispatch: `_emit_directive` is the one producer of a real marker, so it records a
 digest of what it built, `_call_tool` clears that record before every dispatch, and
-`refuse_if_markerless` defangs any marker nobody vouched for. "Does this look like a
+`refuse_if_markerless` defangs any marker nobody vouched for, including one split by a
+control or format character, which `build_tool_response`'s sanitizer would delete and
+so make whole again; `neutralize_markers` reads the text on that same view. "Does this look like a
 directive?" is not a safe question — a rejection echoing a model-chosen argument
 name can imitate one, and a rejected call would then apply the very arguments
 validation had refused. Every place `mcp_shared` builds an `"Error: …"` result also
