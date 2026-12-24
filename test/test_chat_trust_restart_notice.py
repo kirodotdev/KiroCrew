@@ -1622,6 +1622,6 @@ def test_only_a_mark_that_stops_being_clean_removes_the_record(monkeypatch) -> N
     [clean] = chat_trust_restart._held_or_pending(state, writer)
     writer.written, sampled = frozenset({clean}), writer.gen
     mark_wake_foreign(slot)
-    # Gone before the text runs, and a write sampled before it can no longer land.
+    # Gone before the text runs, and a write sampled before it never lands.
     assert removed == [kept_grants.CHATS_RECORD] and writer.gen > sampled
     assert scheduled == [target, target]
