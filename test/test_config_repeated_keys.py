@@ -2,14 +2,16 @@
 
 Contract under test:
 - ``syntax_report.repeated_keys`` names each member a JSON text gives more than
-  once, as a dotted key, and names nothing for a text with none, a text that does
-  not parse, or one nested too deep;
+  once, as a dotted key, at most eleven of them, and names nothing for a text with
+  none, one that does not parse, one nested too deep or one over its size cap;
 - a load that reads such a file from disk logs one WARNING per file that names the
-  file and the dotted key, cut short and as ``repr``;
-- the loaded settings are the ones the same file gives with only the last copy of
-  each member, which is what the loader gave before it reported anything;
-- a load served from the cache, a file with no repeat and a file that is not one
-  object log no such warning, and ``config.local.json`` is left as written.
+  file and the dotted key, cut short and as ``repr``, and never a value;
+- the load gives the settings, and writes the ``config.json``, that the same file
+  gives with only the last copy of each member, which is what it did before it
+  reported anything, and ``config.json.bak`` holds the text it replaced;
+- a scan that raises, a file over the cap, a load served from the cache, a file
+  with no repeat and one that is not one object log no such warning and load as
+  before, and ``config.local.json`` is left as written.
 """
 
 from __future__ import annotations
@@ -22,33 +24,47 @@ import pytest
 
 from kiro_crew.config import syntax_report
 from kiro_crew.config.loader import KiroCrewConfig, config_local_path, config_path
+from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 
 LOADER_LOG = "kiro_crew.config.loader"
 DENY = '"hooks": {"auto_deny_tools": ["Bash(rm*)"]}'
 CONFIRM = '"hooks": {"confirm_tools": ["x"]}'
+#: Value texts the cases below put in a repeated member; none may reach the log.
+VALUES = ("Bash(rm*)", "interactive", "99999999", SAMPLE_SLACK_BOT_TOKEN)
 
 
 def _repeat_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [
-        record.getMessage()
+    found = [
+        record
         for record in caplog.records
         if record.name == LOADER_LOG and "more than once" in record.getMessage()
     ]
+    for record in found:
+        logged = record.getMessage() + repr(record.args)
+        assert not [value for value in VALUES if value in logged]
+    return [record.getMessage() for record in found]
 
 
-def _settled_document() -> dict:
-    """A ``config.json`` document that a load has nothing left to migrate in."""
+def _object(*members: str) -> str:
+    return "{\n  " + ",\n  ".join(members) + "\n}\n"
+
+
+def _load_unmigrated(text: str) -> tuple[dict, dict]:
+    """Load *text* as ``config.json``: the settings, and the document the load wrote."""
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('{"dashboard": {"theme": "dark"}}\n', encoding="utf-8")
-    KiroCrewConfig.load()
-    return json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(text, encoding="utf-8")
+    settings = KiroCrewConfig.load().to_dict()
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["meta"].pop("lastTouchedAt")
+    return settings, written
 
 
-def _write_with_members(document: dict, *members: str) -> Path:
-    """Write *document* to ``config.json`` with the raw *members* added at its end."""
-    path = config_path()
+def _settled(*members: str) -> Path:
+    """A ``config.json`` a load has nothing left to migrate in, with *members* added."""
+    _settings, document = _load_unmigrated('{"dashboard": {"theme": "dark"}}\n')
     text = json.dumps(document, indent=2)
+    path = config_path()
     path.write_text(text[: text.rindex("}")] + "," + ",".join(members) + "}\n", encoding="utf-8")
     return path
 
@@ -56,16 +72,11 @@ def _write_with_members(document: dict, *members: str) -> Path:
 @pytest.mark.parametrize(
     ("text", "named"),
     [
-        pytest.param("{" + DENY + "," + CONFIRM + "}", ("hooks",), id="section"),
+        pytest.param(_object(DENY, CONFIRM), ("hooks",), id="section"),
         pytest.param(
             '{"hooks": {"auto_deny_tools": ["a"], "auto_deny_tools": []}}',
             ("hooks.auto_deny_tools",),
             id="key-in-section",
-        ),
-        pytest.param(
-            '{"agent": {"approval_mode": "interactive", "approval_mode": "auto"}}',
-            ("agent.approval_mode",),
-            id="scalar",
         ),
         pytest.param(
             '{"agents": {"a": {"avatar": {"x": 1, "x": 2}}}}',
@@ -73,13 +84,15 @@ def _write_with_members(document: dict, *members: str) -> Path:
             id="nested-object",
         ),
         pytest.param(
-            '{"agents": {"a": {"tags": [{"id": 1}, {"id": 1, "id": 2}]}}}',
-            ("agents.a.tags[1].id",),
-            id="inside-a-list",
+            '{"agents": {"a": {"tags": [[], [{"id": 1}, {"id": 1, "id": 2}]]}}}',
+            ("agents.a.tags[1][1].id",),
+            id="inside-lists",
         ),
         pytest.param('{"a": 1, "a": 2, "a": 3}', ("a",), id="three-copies-named-once"),
         pytest.param(
-            '{"b": {"y": 1, "y": 2}, "a": 1, "a": 2}', ("a", "b.y"), id="own-names-then-members"
+            '{"b": {"y": 1, "y": 2}, "a": 1, "a": 2, "c": 1, "c": 2}',
+            ("a", "c", "b.y"),
+            id="own-names-then-members",
         ),
         pytest.param(
             '{"hooks": {"k": 1, "k": 2}, "hooks": {"k": 3}}',
@@ -87,10 +100,21 @@ def _write_with_members(document: dict, *members: str) -> Path:
             id="repeat-inside-a-copy-that-lost",
         ),
         pytest.param('[{"a": 1, "a": 2}]', ("[0].a",), id="not-one-object"),
+        pytest.param(
+            "{" + ", ".join(f'"n{i}": 1, "n{i}": 2' for i in range(30)) + "}",
+            tuple(f"n{i}" for i in range(11)),
+            id="stops-at-eleven",
+        ),
+        pytest.param('{"a": NaN, "a": 1e999, "a": -0}', ("a",), id="odd-numbers"),
         pytest.param('{"a": 1, "b": {"a": 1}, "c": [{"a": 1}]}', (), id="same-name-other-object"),
-        pytest.param('{"a": 1,}', (), id="does-not-parse"),
+        pytest.param('{"a": 1, "a": 2,}', (), id="does-not-parse"),
         pytest.param("", (), id="empty"),
         pytest.param("[" * 200_000, (), id="too-deep-to-parse"),
+        pytest.param(
+            '{"a": 1, "a": 2, "pad": "%s"}' % ("x" * syntax_report.REPEAT_SCAN_MAX),
+            (),
+            id="over-the-size-cap",
+        ),
     ],
 )
 def test_repeated_keys_names_each_repeated_member(text: str, named: tuple[str, ...]) -> None:
@@ -105,26 +129,10 @@ def test_a_repeat_under_deep_nesting_is_named_without_recursion() -> None:
     assert syntax_report.repeated_keys(text) == ("n." * depth + "k",)
 
 
-def test_the_repro_two_hooks_sections_are_reported_and_the_last_one_loads(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    path = config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("{\n  " + DENY + ",\n  " + CONFIRM + "\n}\n", encoding="utf-8")
-
-    with caplog.at_level(logging.WARNING, logger=LOADER_LOG):
-        cfg = KiroCrewConfig.load()
-
-    (warning,) = _repeat_warnings(caplog)
-    assert "config.json names these keys more than once: 'hooks'." in warning
-    assert "config.local.json" not in warning
-    assert cfg.hooks == {"confirm_tools": ["x"]}
-
-
 @pytest.mark.parametrize(
     ("repeated", "last_only", "named"),
     [
-        pytest.param([DENY, CONFIRM], [CONFIRM], "'hooks'", id="section"),
+        pytest.param([DENY, CONFIRM], [CONFIRM], "'hooks'", id="the-reported-two-sections"),
         pytest.param(
             ['"hooks": {"auto_deny_tools": ["Bash(rm*)"], "auto_deny_tools": []}'],
             ['"hooks": {"auto_deny_tools": []}'],
@@ -153,35 +161,40 @@ def test_the_repro_two_hooks_sections_are_reported_and_the_last_one_loads(
             ['"resource_limits": {"max_memory_mb": 512, "max_memory_mb": 99999999}'],
             ['"resource_limits": {"max_memory_mb": 99999999}'],
             "'resource_limits.max_memory_mb'",
-            id="clamped-value",
+            id="resource-limit",
+        ),
+        pytest.param(
+            ['"slack": {"bot_token": "%s", "bot_token": ""}' % SAMPLE_SLACK_BOT_TOKEN],
+            ['"slack": {"bot_token": ""}'],
+            "'slack.bot_token'",
+            id="credential-value",
         ),
     ],
 )
-def test_a_repeat_loads_as_the_same_file_with_only_the_last_copy(
+def test_a_repeat_loads_and_is_written_as_the_same_file_with_only_the_last_copy(
     repeated: list[str], last_only: list[str], named: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    document = _settled_document()
-    for name in ("hooks", "agent", "resource_limits"):
-        document.pop(name, None)
+    # The first load of this home also writes its one-time markers; the two loads
+    # compared below both start after it, from a file with the default crew to seed.
+    _load_unmigrated("{}\n")
+    expected = _load_unmigrated(_object(*last_only))
 
-    _write_with_members(document, *last_only)
-    expected = KiroCrewConfig.load().to_dict()
-    _write_with_members(document, *repeated)
     with caplog.at_level(logging.WARNING, logger=LOADER_LOG):
-        loaded = KiroCrewConfig.load().to_dict()
+        loaded = _load_unmigrated(_object(*repeated))
 
     assert loaded == expected
     (warning,) = _repeat_warnings(caplog)
     assert f"config.json names these keys more than once: {named}." in warning
+    backup = Path(str(config_path()) + ".bak")
+    assert backup.read_text(encoding="utf-8") == _object(*repeated)
 
 
 def test_a_repeat_only_in_the_overlay_names_the_overlay_and_leaves_it_as_written(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    _write_with_members(_settled_document(), '"hooks": {"confirm_tools": ["base"]}')
+    _settled('"hooks": {"confirm_tools": ["base"]}')
     local = config_local_path()
-    written = "{\n  " + DENY + ",\n  " + CONFIRM + "\n}\n"
-    local.write_text(written, encoding="utf-8")
+    local.write_text(_object(DENY, CONFIRM), encoding="utf-8")
 
     with caplog.at_level(logging.WARNING, logger=LOADER_LOG):
         cfg = KiroCrewConfig.load()
@@ -189,13 +202,13 @@ def test_a_repeat_only_in_the_overlay_names_the_overlay_and_leaves_it_as_written
     (warning,) = _repeat_warnings(caplog)
     assert "config.local.json names these keys more than once: 'hooks'." in warning
     assert cfg.hooks == {"confirm_tools": ["x"]}
-    assert local.read_text(encoding="utf-8") == written
+    assert local.read_text(encoding="utf-8") == _object(DENY, CONFIRM)
 
 
 def test_a_repeat_in_both_files_is_reported_once_for_each(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    _write_with_members(_settled_document(), DENY, CONFIRM)
+    _settled(DENY, CONFIRM)
     config_local_path().write_text(
         '{"agent": {"approval_mode": "interactive", "approval_mode": "auto"}}', encoding="utf-8"
     )
@@ -208,31 +221,20 @@ def test_a_repeat_in_both_files_is_reported_once_for_each(
     assert "config.local.json names these keys more than once: 'agent.approval_mode'." in overlay
 
 
-def test_a_file_with_a_byte_order_mark_is_read_and_its_repeat_reported(
+def test_a_cached_load_does_not_warn_again_and_a_settled_file_is_not_written(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    path = _write_with_members(_settled_document(), DENY, CONFIRM)
+    path = _settled(DENY, CONFIRM)
+    # A byte order mark in front is dropped by the read, as for any config file.
     path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+    on_disk = path.read_bytes()
 
     with caplog.at_level(logging.WARNING, logger=LOADER_LOG):
-        cfg = KiroCrewConfig.load()
+        first = KiroCrewConfig.load()
+        second = KiroCrewConfig.load()
 
-    assert cfg.hooks == {"confirm_tools": ["x"]}
+    assert first.hooks == second.hooks == {"confirm_tools": ["x"]}
     assert len(_repeat_warnings(caplog)) == 1
-
-
-def test_a_load_served_from_the_cache_does_not_repeat_the_warning(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    path = _write_with_members(_settled_document(), DENY, CONFIRM)
-
-    with caplog.at_level(logging.WARNING, logger=LOADER_LOG):
-        KiroCrewConfig.load()
-        on_disk = path.read_bytes()
-        KiroCrewConfig.load()
-
-    assert len(_repeat_warnings(caplog)) == 1
-    # A settled document has nothing to migrate, so neither load wrote the file.
     assert path.read_bytes() == on_disk
 
 
@@ -258,30 +260,56 @@ def test_no_repeat_warning_for_a_file_without_one_or_one_the_loader_does_not_tak
     assert _repeat_warnings(caplog) == []
 
 
+@pytest.mark.parametrize("error", [RuntimeError("scan"), MemoryError(), RecursionError()])
+def test_a_scan_that_raises_reports_nothing_and_the_file_loads_as_before(
+    error: BaseException, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _load_unmigrated("{}\n")
+    expected = _load_unmigrated(_object(CONFIRM))
+
+    def _raise(_text: object) -> tuple[str, ...]:
+        raise error
+
+    monkeypatch.setattr(syntax_report, "repeated_keys", _raise)
+    with caplog.at_level(logging.WARNING, logger=LOADER_LOG):
+        loaded = _load_unmigrated(_object(DENY, CONFIRM))
+
+    assert loaded == expected
+    assert _repeat_warnings(caplog) == []
+
+
+def test_a_file_over_the_scan_cap_loads_as_before_and_is_not_scanned(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    padding = '"padding": "%s"' % ("x" * syntax_report.REPEAT_SCAN_MAX)
+    _load_unmigrated("{}\n")
+    expected = _load_unmigrated(_object(CONFIRM, padding))
+
+    with caplog.at_level(logging.WARNING, logger=LOADER_LOG):
+        loaded = _load_unmigrated(_object(DENY, CONFIRM, padding))
+
+    assert loaded == expected
+    assert loaded[0]["hooks"] == {"confirm_tools": ["x"]}
+    assert _repeat_warnings(caplog) == []
+
+
 def test_the_warning_cuts_names_short_and_lists_at_most_ten(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     long_name = "k" * 200
     members = ", ".join(f'"n{i}": 1, "n{i}": 2' for i in range(12))
-    text = '{"line\\nbreak": 1, "line\\nbreak": 2, "%s": 1, "%s": 2, %s}' % (
-        long_name,
-        long_name,
-        members,
+    text = (
+        f'{{"line\\nbreak": 1, "line\\nbreak": 2, "{long_name}": 1, "{long_name}": 2, {members}}}'
     )
 
     with caplog.at_level(logging.WARNING, logger="test.repeats"):
-        names = syntax_report.log_repeated_keys(
-            logging.getLogger("test.repeats"), "config.json", text
-        )
+        syntax_report.log_repeated_keys(logging.getLogger("test.repeats"), "config.json", text)
 
-    assert len(names) == 14
     (record,) = caplog.records
     message = record.getMessage()
     assert "\n" not in message
     assert "'line\\nbreak'" in message
     assert repr("k" * 80) in message
     assert "k" * 81 not in message
-    assert "'n7'" in message
+    assert "'n7' and more. The last copy" in message
     assert "'n8'" not in message
-    assert message.count("more than once") == 1
-    assert "'n7' and 4 more. The last copy" in message

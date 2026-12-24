@@ -243,20 +243,36 @@ def syntax_error_in(path: Path, *, overlay: bool = False) -> ConfigSyntaxError |
     )
 
 
+#: The longest text the repeat scan parses, in characters or bytes; a longer one is
+#: not scanned. A text this long of nothing but small arrays, the slowest shape,
+#: took the scan about 0.1 s where it was measured.
+REPEAT_SCAN_MAX = 256 * 1024
+#: How many repeated names one warning lists, and how much of each. The scan stops
+#: at one more, which is how the warning knows there are more.
+_REPEATS_NAMED = 10
+_REPEAT_NAME_CHARS = 80
+
+
 def repeated_keys(text: str | bytes) -> tuple[str, ...]:
     """The dotted names of the object members *text* gives more than once, in file order.
+
+    At most eleven: the scan stops there.
 
     A JSON object that names a member twice still parses: ``json.loads`` keeps the
     last copy and says nothing, so a section pasted twice into ``config.json`` loads
     as its second copy alone. This names each such member (``hooks``,
-    ``agent.approval_mode``, ``agents.a.tags[0].id``) so the loader can say so. A
-    repeat inside a copy that itself lost to a later copy is not named: the member
-    that holds it is.
+    ``agent.approval_mode``, ``agents.a.tags[0].id``) and never a value. A repeat
+    inside a copy that itself lost to a later copy is not named: the member that
+    holds it is.
 
     Reads *text* only and parses it a second time, so the document the loader
-    builds is never the one inspected here. A text that does not parse, or nests
-    too deep to walk, names nothing: that is the loader's own warning to give.
+    builds is never the one inspected here. The cost is one more parse of at most
+    :data:`REPEAT_SCAN_MAX` characters, and one walk of its objects when one of
+    them repeats a name. A longer text, one that does not parse and one nested too
+    deep name nothing.
     """
+    if len(text) > REPEAT_SCAN_MAX:
+        return ()
     # Each object that repeats a name, kept alive so its ``id`` stays its own.
     found: list[tuple[dict, list[str]]] = []
 
@@ -264,59 +280,62 @@ def repeated_keys(text: str | bytes) -> tuple[str, ...]:
         members = dict(pairs)
         if len(members) != len(pairs):
             seen: set[str] = set()
-            names: list[str] = []
+            names: dict[str, None] = {}
             for name, _value in pairs:
-                if name in seen and name not in names:
-                    names.append(name)
+                if name in seen:
+                    names[name] = None
                 seen.add(name)
-            found.append((members, names))
+            found.append((members, list(names)))
         return members
 
     try:
         root = json.loads(text, object_pairs_hook=_collect)
     except (ValueError, RecursionError):
         return ()
-    if not found:
+    if not found or not isinstance(root, (dict, list)):
         return ()
     repeats = {id(members): names for members, names in found}
     dotted: list[str] = []
-    # An explicit stack: a walk by recursion could fail on nesting the parser took.
-    stack: list[tuple[str, object]] = [("", root)]
-    while stack:
-        prefix, node = stack.pop()
-        if isinstance(node, dict):
-            dotted.extend(f"{prefix}{name}" for name in repeats.get(id(node), ()))
-            children = [(f"{prefix}{name}.", value) for name, value in node.items()]
-        elif isinstance(node, list):
-            children = [(f"{prefix[:-1]}[{i}].", value) for i, value in enumerate(node)]
-        else:
-            continue
-        stack.extend(reversed(children))
-    return tuple(dotted)
-
-
-#: How many repeated names one warning lists, and how much of each.
-_REPEATS_NAMED = 10
-_REPEAT_NAME_CHARS = 80
+    # An explicit stack, since a walk by recursion could fail on nesting the parser
+    # took. Only objects and arrays with members are walked, and each entry links to
+    # its parent's, so a path is built only for an object that repeats a name.
+    stack: list[tuple[dict | list, tuple | None]] = [(root, None)]
+    while stack and len(dotted) <= _REPEATS_NAMED:
+        node, link = stack.pop()
+        if id(node) in repeats:
+            parts = []
+            at = link
+            while at is not None:
+                at, part = at
+                parts.append(f"[{part}]" if isinstance(part, int) else f".{part}")
+            prefix = "".join(reversed(parts))
+            dotted.extend(f"{prefix}.{name}".removeprefix(".") for name in repeats[id(node)])
+        members = node.items() if isinstance(node, dict) else enumerate(node)
+        inner = [(value, (link, at)) for at, value in members if type(value) in (dict, list)]
+        stack.extend(reversed([entry for entry in inner if entry[0]]))
+    return tuple(dotted[: _REPEATS_NAMED + 1])
 
 
 def log_repeated_keys(log: logging.Logger, file_name: str, text: str | bytes) -> tuple[str, ...]:
     """Warn once on *log* that *file_name* repeats the members :func:`repeated_keys` finds.
 
-    The names are logged as ``repr`` and cut short, so a name that holds a line
+    Only names are logged, as ``repr`` and cut short, so a name that holds a line
     break cannot start a log line of its own. Returns the names; nothing is logged
-    for a text with none.
+    for a text with none. Never raises: the scan only reports, so a failure in it
+    reads as no repeat and the load that called it goes on.
     """
-    names = repeated_keys(text)
+    try:
+        names = repeated_keys(text)
+    except Exception:  # noqa: BLE001 - reporting must not fail the load
+        return ()
     if names:
         shown = ", ".join(repr(name[:_REPEAT_NAME_CHARS]) for name in names[:_REPEATS_NAMED])
-        more = len(names) - _REPEATS_NAMED
         log.warning(
             "Config: %s names these keys more than once: %s%s. The last copy of each is "
             "in effect and the earlier copies are ignored. Remove the copies you do not want.",
             file_name,
             shown,
-            f" and {more} more" if more > 0 else "",
+            " and more" if len(names) > _REPEATS_NAMED else "",
         )
     return names
 
