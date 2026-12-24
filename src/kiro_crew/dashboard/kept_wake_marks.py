@@ -76,13 +76,14 @@ async def withdraw() -> None:
 def take() -> frozenset[tuple[str, str]]:
     """The previous process's clean chats, as (key, session), once their record is ended.
 
-    Call off the event loop, before the open-tab restore and after
-    ``chat_trust_restart.arm``, which ends every kept record after a stop the user chose.
-    Never raises.
+    None after a stop the user chose. Call off the event loop, before the open-tab
+    restore. Never raises.
     """
     body = kept_grants.read_record(kept_grants.WAKE_MARKS_RECORD, _RECORD_KIND) or {}
     chats = body.get("chats")
-    if not _void() or not isinstance(chats, list):
+    # The disk may have kept the record through the clear after a stop the user chose.
+    kept = _void() and kept_grants.boot_verdict() == kept_grants.VERDICT_KEPT
+    if not kept or not isinstance(chats, list):
         return frozenset()
     named = {(c.get("key"), c.get("session")) for c in chats if isinstance(c, dict)}
     return frozenset((key, session) for key, session in named if key and session)

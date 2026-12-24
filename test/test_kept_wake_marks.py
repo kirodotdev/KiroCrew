@@ -23,6 +23,7 @@ from kiro_crew import kept_grants
 from kiro_crew.config.loader import config_dir
 from kiro_crew.dashboard import chat_persistence, chat_trust_restart, crash_dump_store
 from kiro_crew.dashboard.deny_override import mark_wake_foreign
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 #: One open chat with a transcript, and its own signing key.
 pytestmark = pytest.mark.usefixtures("home")
@@ -34,6 +35,12 @@ def kept_wake_marks():
     from kiro_crew.dashboard import kept_wake_marks as module
 
     return module
+
+
+@pytest.fixture(autouse=True)
+def _no_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slow runner never makes the exit give up on its write; a test that wants that says so."""
+    monkeypatch.setattr(crash_dump_store, "MARKER_STEP_BOUND_SECS", FALLBACK_TIMEOUT_SECS)
 
 
 def _record() -> Path:
@@ -156,10 +163,20 @@ async def test_a_record_the_disk_would_not_end_gives_nothing_back(
 
 
 @pytest.mark.asyncio
-async def test_a_stop_the_user_chose_ends_the_marks(kept_wake_marks) -> None:
+@pytest.mark.parametrize("cleared", [True, False], ids=["cleared", "first-delete-refused"])
+async def test_a_stop_the_user_chose_ends_the_marks(
+    kept_wake_marks, monkeypatch: pytest.MonkeyPatch, cleared: bool
+) -> None:
     before = await _clean()
     await _stop(before, kept_wake_marks)
     assert kept_grants.mark_user_stop("ctrl_c")
+    if not cleared:
+        remove = kept_grants.remove_record
+        monkeypatch.setattr(
+            kept_grants,
+            "remove_record",
+            lambda name, **k: name != kept_grants.WAKE_MARKS_RECORD and remove(name, **k),
+        )
     after = await _boot()
     assert after.get_slot(KEY)._wake_foreign_wrote is True
     assert not _record().exists()
@@ -199,20 +216,22 @@ async def test_a_chat_that_does_not_come_back_is_never_named_on_disk(kept_wake_m
     assert KEY not in _record().read_text(encoding="utf-8")
 
 
-class _SlowWrite:
+class _HeldWrite:
     """The exit's write, held on its thread until the test lets it go on."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, before=lambda: None) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.started, self.go_on = threading.Event(), threading.Event()
         write = kept_grants.write_record
 
         def _held(*args) -> bool:
-            before()
             self.started.set()
             assert self.go_on.wait(30)
             return write(*args)
 
         monkeypatch.setattr(kept_grants, "write_record", _held)
+
+    async def under_way(self) -> None:
+        await async_wait_until(self.started.is_set)
 
 
 @pytest.mark.asyncio
@@ -220,31 +239,37 @@ async def test_the_loop_runs_while_the_exit_writes_and_a_write_then_still_counts
     kept_wake_marks, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = await _clean()
-    slow = _SlowWrite(monkeypatch)
+    held = _HeldWrite(monkeypatch)
     saving = asyncio.create_task(kept_wake_marks.save_at_exit(state))
     try:
-        assert await asyncio.to_thread(slow.started.wait, 30)
+        await held.under_way()
         assert not saving.done()
         mark_wake_foreign(state.get_slot(KEY))
     finally:
-        slow.go_on.set()
+        held.go_on.set()
     await asyncio.wait_for(saving, timeout=30)
     assert not _record().exists()
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_disk_never_holds_the_exit_and_a_late_write_is_still_taken_back(
+async def test_a_write_the_exit_gave_up_on_is_still_taken_back(
     kept_wake_marks, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The deadline passes with the write under way, and someone wrote in the chat by then."""
     state = await _clean()
-    # The write outlasts any bound: only the test lets it go on.
-    monkeypatch.setattr(crash_dump_store, "MARKER_STEP_BOUND_SECS", 0.01)  # flake-ok: held write
-    slow = _SlowWrite(monkeypatch, before=lambda: mark_wake_foreign(state.get_slot(KEY)))
+    held = _HeldWrite(monkeypatch)
+    steps: list[asyncio.Task] = []
+
+    async def _deadline_passes(step, *args) -> None:
+        steps.append(asyncio.create_task(asyncio.to_thread(step, *args)))
+        await held.under_way()
+        mark_wake_foreign(state.get_slot(KEY))
+
+    monkeypatch.setattr(kept_wake_marks, "_off_loop_bounded", _deadline_passes)
     try:
-        # Both the write and the withdrawal behind it are given up on.
         await asyncio.wait_for(kept_wake_marks.save_at_exit(state), timeout=30)
-        assert slow.started.is_set() and not _record().exists()
+        assert len(steps) == 2 and not steps[0].done()
     finally:
-        slow.go_on.set()
-    await asyncio.get_running_loop().shutdown_default_executor()
+        held.go_on.set()
+    await asyncio.wait_for(asyncio.gather(*steps), timeout=30)
     assert not _record().exists()
