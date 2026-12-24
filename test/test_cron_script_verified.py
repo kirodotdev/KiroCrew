@@ -152,6 +152,26 @@ def test_a_pinned_file_the_resolver_refuses_is_a_refusal_not_a_failure(
     assert spawned == []
 
 
+def test_an_intact_pinned_file_the_resolver_refuses_keeps_the_resolvers_error(
+    spawned, monkeypatch
+) -> None:
+    """A refusal over bytes that still match (a stalled filesystem, say) is not a
+    changed script: no changed-script alert for a file nobody touched."""
+    path = _script(_GOOD)
+    named = path.with_name(f"probe_{_digest(_GOOD)}.py")
+    path.rename(named)
+
+    def refuse(_spec: str, **_kw: object) -> tuple[str, str]:
+        raise PermissionError("Script path could not be verified")
+
+    monkeypatch.setattr(cron_script, "resolve_script_path", refuse)
+    with pytest.raises(PermissionError):
+        run_script_sandboxed(
+            f"{named}:run", "job7", timeout=FALLBACK_TIMEOUT_SECS, expected_sha256=_digest(_GOOD)
+        )
+    assert spawned == []
+
+
 def test_an_unpinned_missing_file_still_raises(spawned) -> None:
     path = _script(_GOOD)
     path.unlink()
