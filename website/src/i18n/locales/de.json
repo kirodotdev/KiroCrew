@@ -3268,7 +3268,7 @@
       "earlier_conversation_show": "Neu anfangen um {{time}} · Frühere Nachrichten zeigen ({{count}})",
       "earlier_conversation_hide": "Neu anfangen um {{time}} · Frühere Nachrichten ausblenden (nicht mehr erinnert)",
       "preparing_catch_up": "Zusammenfassung wird vorbereitet…",
-      "read_only_kept_answer": "Nicht gesendeter Text in diesem Chat"
+      "read_only_kept_answer": "Nicht gesendeter Entwurf im Chat von {{name}}"
     },
     "cliPanel": {
       "copied": "Kopiert",

@@ -1667,7 +1667,7 @@ export default function ChatPane({
               tone="info"
               className="mx-4 mb-2 select-text max-h-[30vh] overflow-y-auto"
               testId="chat-pane-read-only-kept-answer"
-              message={readOnlyKept && hiddenDraft !== readOnlyKept ? `${i18nT('components.chatPane.read_only_kept_answer')}\n${readOnlyKept}` : null}
+              message={readOnlyKept && hiddenDraft !== readOnlyKept ? `${i18nT('components.chatPane.read_only_kept_answer', { name: crewmate?.label || crewmate?.name || '' })}\n${readOnlyKept}` : null}
               onDismiss={() => setHiddenDraft(readOnlyKept)}
             />
             {readOnlyFooter}

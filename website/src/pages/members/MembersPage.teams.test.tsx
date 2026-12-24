@@ -6,13 +6,14 @@
  * src/test/MembersPageTestUtils.tsx (their shared fixtures) carry the same api
  * mock and module stubs below, word for word: change them together. */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
+import { screen, fireEvent, waitFor, act, within, renderHook } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import { NavigationLeaveGuardProvider } from '../../components/NavigationLeaveGuard'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { sseConnected, sseDisconnected, sseSlots } from '../../store/dashboardSlice'
 import { sseSubagentQueued } from '../../store/chatSlice'
 import { __resetPaneDraftsForTests, readPaneDraft, writePaneDraft } from '../../utils/chatPaneDrafts'
+import { botMessagingView, useBotMessagingView } from './botMessaging/useBotMessaging'
 import { _resetViewedThreadForTests } from '../../lib/viewedThread'
 import {
   __resetErrorJournalForTests,
@@ -444,6 +445,9 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       files: ['/workspace/note.txt'],
       pastes: [],
     })
+    // With the Bot's home channel on, its page opens on its own chat, where the draft is.
+    expect(renderHook(() => useBotMessagingView()).result.current.ownChat).toBe('oncall')
+    act(() => { botMessagingView.endVisit() })
   })
 
   it('two answers render as two chips with no overflow menu', async () => {

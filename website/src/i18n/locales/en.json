@@ -1597,7 +1597,7 @@
       "split_right_d": "Split right ({{shortcut}})",
       "type_to_filter": "Type to filter…",
       "preparing_catch_up": "Preparing your catch-up…",
-      "read_only_kept_answer": "Unsent text in this chat"
+      "read_only_kept_answer": "Unsent draft in {{name}}'s chat"
     },
     "cliPanel": {
       "copy_selection": "Copy selection"

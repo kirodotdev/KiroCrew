@@ -22,6 +22,11 @@
  *                               plain sentence and Retry
  *   bot-home-ready              the open failed, then Retry opened it: radar's chat stays
  *                               under "radar's messages are ready." and Open
+ *   bot-home-own-chat-<theme>   a Dashboard prompt clicked: radar's own chat, editable,
+ *                               holding the draft, with Back to messages
+ *   bot-home-wide-team-top      the 2200px team stream scrolled to its top: the first
+ *                               date clears the header card
+ *   bot-home-transcript-top     the Working transcript at its top, the same check
  *   bot-home-kept-draft         the read-only transcript holding an unsent draft (an
  *                               answer handed back): its footer shows the text to copy
  *   bot-home-phone              a 390px window: the stream and its composer
@@ -310,6 +315,50 @@ for (const theme of ['light', 'dark']) {
   await page.getByTestId('bot-home-ready-open').click()
   await page.getByTestId('bot-home-stream').waitFor()
   check('ready open', true, 'Open shows the home stream')
+  await page.close()
+}
+
+// A Dashboard prompt clicked on radar's page: the page shows radar's own chat,
+// editable, with the draft in its composer and the way back to messages.
+for (const theme of ['light', 'dark']) {
+  const page = await newPage({ theme })
+  await page.getByTestId('bot-home-stream').getByText('Bump the version and push.').waitFor()
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('capture:frame', { detail: { kind: 'dashboard-prompt', slot: 'member-radar', text: 'Summarize this week\'s open PRs' } })))
+  await page.getByTestId('bot-home-own-chat').waitFor()
+  const stream = await page.getByTestId('bot-home-stream').count()
+  const box = page.getByTestId('member-thread-pane').locator('textarea').first()
+  await box.waitFor()
+  const draft = await box.inputValue()
+  check(`own chat ${theme}`, stream === 0 && draft.includes('Summarize this week'), `home stream=${stream} draft="${draft}"`)
+  await page.waitForTimeout(300)
+  await page.screenshot({ path: `${OUT}/bot-home-own-chat-${theme}.png` })
+  await page.getByTestId('bot-home-own-chat-back').click()
+  await page.getByTestId('bot-home-stream').waitFor()
+  check(`own chat back ${theme}`, true, 'home stream again')
+  await page.close()
+}
+
+// The frames a review read as clipped, at rest: the long team stream at
+// 2200px, light, scrolled to its top, and the Working transcript at its top.
+{
+  const page = await newPage({ theme: 'light', viewport: { width: 2200, height: 1000 } })
+  await page.getByTestId('bot-home-stream').getByText('Bump the version and push.').waitFor()
+  await page.getByTestId('bot-messaging-messages').evaluate(el => { el.scrollTop = 0 })
+  await page.waitForTimeout(300)
+  const card = await page.getByTestId('member-identity-pill').first().boundingBox()
+  const first = await page.getByTestId('bot-home-rows').locator(':scope > *').first().boundingBox()
+  const bottom = card ? Math.round(card.y + card.height) : 0
+  check('long stream top', !!first && first.y >= bottom, `card bottom=${bottom} first row top=${first && Math.round(first.y)}`)
+  await page.screenshot({ path: `${OUT}/bot-home-wide-team-top.png` })
+  await page.getByTestId('bot-home-transcript-toggle').click()
+  await page.getByTestId('bot-home-transcript-bar').waitFor()
+  await page.getByText('Pushed the version bump').first().waitFor()
+  const scroller = page.getByTestId('member-thread-pane').locator('[data-testid="message-list-scroller"], [data-virtuoso-scroller]').first()
+  if (await scroller.count()) await scroller.evaluate(el => { el.scrollTop = 0 })
+  await page.waitForTimeout(300)
+  const date = await page.getByTestId('member-thread-pane').getByText(/Dec 16/).first().boundingBox()
+  check('transcript top', !!date && date.y >= bottom, `card bottom=${bottom} first date top=${date && Math.round(date.y)}`)
+  await page.screenshot({ path: `${OUT}/bot-home-transcript-top.png` })
   await page.close()
 }
 

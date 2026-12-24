@@ -36,15 +36,17 @@ import { botMessagingView, useBotHome, useBotHomeOn, useBotMessagingUsers, useBo
  *  has stood in for a failed open this visit, it stays on screen until the
  *  reader presses Open (*ready*: the channel is there now): no Retry, refetch
  *  or later open swaps it out from under a draft. */
-export function useBotHomeStream(bot: string): { channel: string | null; pending: boolean; transcript: boolean; error: Error | null; ready: boolean; retry: () => void } {
+export function useBotHomeStream(bot: string): { channel: string | null; pending: boolean; transcript: boolean; error: Error | null; ready: boolean; ownChat: boolean; retry: () => void } {
   const home = useBotHome(bot)
   const on = useBotHomeOn()
-  const { transcript, fallback } = useBotMessagingView()
+  const { transcript, fallback, ownChat } = useBotMessagingView()
   const standIn = on && !!bot && !home.unsupported && !home.pending && !home.id
   useEffect(() => { if (standIn) botMessagingView.showFallback(bot) }, [standIn, bot])
-  if (home.unsupported) return { channel: null, pending: false, transcript: false, error: null, ready: false, retry: home.retry }
-  if (on && (standIn || fallback.includes(bot))) return { channel: null, pending: false, transcript: false, error: home.id ? null : home.error, ready: !!home.id, retry: home.retry }
-  return { channel: home.id, pending: home.pending, transcript: !!home.id && transcript === bot, error: home.error, ready: false, retry: home.retry }
+  if (home.unsupported) return { channel: null, pending: false, transcript: false, error: null, ready: false, ownChat: false, retry: home.retry }
+  if (on && (standIn || fallback.includes(bot))) return { channel: null, pending: false, transcript: false, error: home.id ? null : home.error, ready: !!home.id, ownChat: false, retry: home.retry }
+  // The Bot's own chat, editable, after the reader's click put a draft there.
+  if (on && home.id && ownChat === bot) return { channel: null, pending: false, transcript: false, error: null, ready: false, ownChat: true, retry: home.retry }
+  return { channel: home.id, pending: home.pending, transcript: !!home.id && transcript === bot, error: home.error, ready: false, ownChat: false, retry: home.retry }
 }
 
 /** The home channel could not be opened (not a missing route, for one the
@@ -76,6 +78,20 @@ export function BotHomeOpenFailed({ bot, error, ready, onRetry }: { bot: string;
       <HiddenWhileWaiting message={message}>
         <Btn onClick={onRetry} data-testid="bot-home-open-retry">{t('pages.botMessaging.retry')}</Btn>
       </HiddenWhileWaiting>
+    </div>
+  )
+}
+
+/** Above the Bot's own chat shown for a draft the reader's click put there:
+ *  the way back to the home channel, whose own draft is untouched. */
+export function BotOwnChatBar() {
+  const { t } = useTranslation()
+  return (
+    <div className="flex items-center gap-2 px-4 pb-2" data-testid="bot-home-own-chat">
+      <Btn onClick={() => botMessagingView.backToMessages()} data-testid="bot-home-own-chat-back">
+        <ScrollText className="lucide-inline" aria-hidden="true" />
+        {t('pages.botMessaging.back_to_messages')}
+      </Btn>
     </div>
   )
 }

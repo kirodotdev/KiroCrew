@@ -3392,7 +3392,7 @@
       "earlier_conversation_show": "Начать заново в {{time}} · Показать прошлые сообщения ({{count}})",
       "earlier_conversation_hide": "Начать заново в {{time}} · Скрыть прошлые сообщения (он их больше не помнит)",
       "preparing_catch_up": "Готовлю сводку...",
-      "read_only_kept_answer": "Неотправленный текст в этом чате"
+      "read_only_kept_answer": "Неотправленный черновик в чате {{name}}"
     },
     "cliPanel": {
       "copied": "Скопировано",

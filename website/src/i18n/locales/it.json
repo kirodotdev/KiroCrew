@@ -3330,7 +3330,7 @@
       "earlier_conversation_show": "Ricomincia da capo alle {{time}} · Mostra i messaggi precedenti ({{count}})",
       "earlier_conversation_hide": "Ricomincia da capo alle {{time}} · Nascondi i messaggi precedenti (non più ricordati)",
       "preparing_catch_up": "Preparo il tuo riepilogo…",
-      "read_only_kept_answer": "Testo non inviato in questa chat"
+      "read_only_kept_answer": "Bozza non inviata nella chat di {{name}}"
     },
     "cliPanel": {
       "copied": "Copiato",

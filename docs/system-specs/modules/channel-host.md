@@ -532,7 +532,13 @@ longer its parent.
   leaving a chat as on main: its draft stays parked in that chat, and its
   read-only transcript footer lists it (collapsed pastes spelled out, files
   named); a staged quote is dropped, as `useMessageQuote` drops it on any switch.
-  Nothing hands a draft from the Bot's chat to the home composer. The home composer's draft is kept
+  Nothing hands a draft from the Bot's chat to the home composer. A reader's click
+  that drafts into the Bot's own chat (a Dashboard prompt, Refresh or card
+  reply, `crewDashboardStage.ts`, or a team inbox answer) shows that chat,
+  editable, with "Back to messages" (`botMessagingView.ownChat`); the text stays
+  in that chat, never in the channel's draft. Only that click switches the
+  view; moving to another Bot, or the Working transcript switch, ends it. The
+  read-only footer names the draft: "Unsent draft in radar's chat". The home composer's draft is kept
   per channel in the tab's sessionStorage, so a reload keeps it. The header's
   switch is the only Working transcript control (the owner's call in review); the
   transcript's footer draws no label of its own. A post goes out as typed

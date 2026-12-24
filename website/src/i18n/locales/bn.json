@@ -3268,7 +3268,7 @@
       "earlier_conversation_show": "{{time}}-এ নতুন করে শুরু · আগের মেসেজ দেখাও ({{count}})",
       "earlier_conversation_hide": "{{time}}-এ নতুন করে শুরু · আগের মেসেজ লুকাও (আর মনে নেই)",
       "preparing_catch_up": "তোমার জন্য সারাংশ তৈরি হচ্ছে…",
-      "read_only_kept_answer": "এই চ্যাটে না পাঠানো লেখা"
+      "read_only_kept_answer": "{{name}}-এর চ্যাটে না পাঠানো খসড়া"
     },
     "cliPanel": {
       "copied": "কপি হয়েছে",

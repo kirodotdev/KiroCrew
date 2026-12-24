@@ -3206,7 +3206,7 @@
       "earlier_conversation_show": "{{time}}에 새로 시작 · 이전 메시지 보기 ({{count}})",
       "earlier_conversation_hide": "{{time}}에 새로 시작 · 이전 메시지 숨기기 (더 이상 기억하지 않음)",
       "preparing_catch_up": "요약을 준비하고 있어요…",
-      "read_only_kept_answer": "이 채팅에서 보내지 않은 글"
+      "read_only_kept_answer": "{{name}}의 채팅에서 보내지 않은 초안"
     },
     "cliPanel": {
       "copied": "복사됨",

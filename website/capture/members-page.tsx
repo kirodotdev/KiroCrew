@@ -33,6 +33,7 @@ import { sseSlots } from '../src/store/dashboardSlice'
 import { appendSlotMessage, selectSlotMessages, setQuestionCard, setSlotStatusDetail, sseChatMessage, sseSideResult } from '../src/store/chatSlice'
 import { memberProjectionStore } from '../src/state/memberProjectionStore'
 import { installScrollReveal } from '../src/lib/scrollReveal'
+import { stageDashboardDraft } from '../src/pages/members/crewDashboardStage'
 import '../src/index.css'
 
 /** The two store frames the capture script needs to fire AFTER the page is up
@@ -53,6 +54,9 @@ window.addEventListener('capture:frame', (e) => {
     seq?: number
   }>).detail
   if (d.kind === 'busy') store.dispatch(busyFrame(d.slot))
+  // A Dashboard prompt clicked for radar (the Dashboard tab's own path): the
+  // draft lands in radar's chat and the Bot page shows that chat.
+  if (d.kind === 'dashboard-prompt') stageDashboardDraft(d.slot, 'radar', d.text ?? '', false)
   // The live status a running tool call sets (the WebSocket's status frame):
   // its agent-written purpose is what the pill and the status lines read.
   // A blocked ask_question card for the slot (the WebSocket's question frame).

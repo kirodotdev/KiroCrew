@@ -3206,7 +3206,7 @@
       "earlier_conversation_show": "{{time}} にリセットして再開 · 以前のメッセージを表示 ({{count}})",
       "earlier_conversation_hide": "{{time}} にリセットして再開 · 以前のメッセージを隠す (もう覚えていません)",
       "preparing_catch_up": "まとめを準備しています…",
-      "read_only_kept_answer": "このチャットの未送信のテキスト"
+      "read_only_kept_answer": "{{name}} のチャットの未送信の下書き"
     },
     "cliPanel": {
       "copied": "コピーしました",

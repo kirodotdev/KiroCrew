@@ -3330,7 +3330,7 @@
       "earlier_conversation_show": "Começar do zero às {{time}} · Mostrar mensagens anteriores ({{count}})",
       "earlier_conversation_hide": "Começar do zero às {{time}} · Ocultar mensagens anteriores (não lembra mais)",
       "preparing_catch_up": "Preparando seu resumo…",
-      "read_only_kept_answer": "Texto não enviado neste chat"
+      "read_only_kept_answer": "Rascunho não enviado no chat de {{name}}"
     },
     "cliPanel": {
       "copied": "Copiado",

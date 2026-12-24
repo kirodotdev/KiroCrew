@@ -3571,7 +3571,7 @@
       "stop_failed_server": "Sunucu bir sorunla karşılaştı ve bu turu durduramadı. Durdur'a yeniden basın.",
       "stop_failed_signed_out": "Oturumunuz kapalı olduğu için hiçbir şey durdurulmadı. Yeniden oturum açın, ardından Durdur'a basın.",
       "type_to_filter": "Filtrelemek için yazın…",
-      "read_only_kept_answer": "Bu sohbette gönderilmemiş metin"
+      "read_only_kept_answer": "{{name}} sohbetinde gönderilmemiş taslak"
     },
     "cliPanel": {
       "at_limit_message": "Bu terminal açılmadı: sunucu terminal sınırına ulaştı. Başka bir terminali kapatın, ardından yeniden bağlanın.",

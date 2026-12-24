@@ -355,8 +355,12 @@ interface View {
   /** The Bots whose own chat stood in for a home channel that failed to open,
    *  this visit of the page: it stays until the reader presses Open. */
   fallback: readonly string[]
+  /** The Bot whose page shows its own chat, editable, because the reader's
+   *  click put a draft there (a Dashboard prompt, a card reply, a team inbox
+   *  answer), or null. The text stays in that chat; only the view changes. */
+  ownChat: string | null
 }
-let view: View = { open: null, newOpen: false, transcript: null, answer: false, fallback: [] }
+let view: View = { open: null, newOpen: false, transcript: null, answer: false, fallback: [], ownChat: null }
 const viewListeners = new Set<() => void>()
 const setView = (next: Partial<View>) => { view = { ...view, ...next }; viewListeners.forEach(l => l()) }
 const subscribeView = (l: () => void) => { viewListeners.add(l); return () => { viewListeners.delete(l) } }
@@ -369,7 +373,11 @@ export const botMessagingView = {
   openChannel(id: string) { setView({ open: id }) },
   close() { setView({ open: null }) },
   setNewOpen(newOpen: boolean) { setView({ newOpen }) },
-  setTranscript(bot: string | null) { setView({ transcript: bot, answer: false }) },
+  setTranscript(bot: string | null) { setView({ transcript: bot, answer: false, ...(bot ? { ownChat: null } : {}) }) },
+  /** The reader's click put a draft in *bot*'s own chat: show that chat. */
+  showOwnChat(bot: string) { setView({ ownChat: bot, transcript: view.transcript === bot ? null : view.transcript }) },
+  /** Back to *bot*'s home channel; the chat keeps its draft. */
+  backToMessages() { if (view.ownChat) setView({ ownChat: null }) },
   /** Open *bot*'s transcript at the card its turn waits on. */
   answerInTranscript(bot: string) { setView({ transcript: bot, answer: true }) },
   answered() { setView({ answer: false }) },
@@ -382,7 +390,18 @@ export const botMessagingView = {
     setView({ fallback: view.fallback.filter(b => b !== bot), ...(view.transcript === bot ? { transcript: null, answer: false } : {}) })
   },
   /** The page closed: the next visit opens each home channel as usual. */
-  endVisit() { if (view.fallback.length) setView({ fallback: [] }) },
+  endVisit() { if (view.fallback.length || view.ownChat) setView({ fallback: [], ownChat: null }) },
+}
+
+/** A Bot's own chat shown for a draft is that Bot's view only: moving from it
+ *  to another Bot goes back to messages. Arriving at a Bot is not a move away,
+ *  so a team inbox answer that opens the Bot keeps its chat on screen. */
+export function useOwnChatEndsOnBotSwitch(slug: string | undefined): void {
+  const prev = useRef(slug)
+  useEffect(() => {
+    if (prev.current && prev.current !== slug && view.ownChat === prev.current) botMessagingView.backToMessages()
+    prev.current = slug
+  }, [slug])
 }
 
 // ── Unsent drafts (view state too) ───────────────────────────────────────

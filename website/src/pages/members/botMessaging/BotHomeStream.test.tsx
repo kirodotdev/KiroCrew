@@ -22,8 +22,8 @@ import { KILLING_ESCAPE_MS } from '../../../hooks/useStopEscapeHatch'
 import { SOFT_STOP_DEBOUNCE_MS } from '../../chat/types'
 import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
 import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, useBotHomeStream } from './BotHomeStream'
-import { botMessagingView, setBotMessagingDraft } from './useBotMessaging'
-import { __resetPaneDraftsForTests, readPaneDraft, writePaneDraft } from '../../../utils/chatPaneDrafts'
+import { botMessagingView, setBotMessagingDraft, useBotMessagingView, useOwnChatEndsOnBotSwitch } from './useBotMessaging'
+import { __resetPaneDraftsForTests, mergePaneDraft, readPaneDraft, writePaneDraft } from '../../../utils/chatPaneDrafts'
 
 const HOME: Conversation = {
   id: 'home-momo', kind: 'channel', name: 'home-momo', homeOf: 'momo', members: ['owner', 'p-joe', 'momo'], unread: 0, listen: { momo: 'all' },
@@ -368,6 +368,44 @@ describe('Bot home stream', () => {
     await waitFor(() => expect(result.current.ready).toBe(true))
     act(() => { botMessagingView.openHome('momo') })
     expect(result.current).toMatchObject({ channel: 'home-momo', transcript: false })
+  })
+
+  it('the reader\'s draft click shows the Bot\'s own chat; Back returns to the channel with both drafts kept', async () => {
+    const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.channel).toBe('home-momo'))
+    setBotMessagingDraft('home-momo', 'channel draft')
+    writePaneDraft('member-momo', { text: 'private draft', files: [], pastes: [] })
+    act(() => { botMessagingView.showOwnChat('momo') })
+    expect(result.current).toMatchObject({ channel: null, ownChat: true, transcript: false })
+    act(() => { botMessagingView.backToMessages() })
+    expect(result.current).toMatchObject({ channel: 'home-momo', ownChat: false })
+    expect(readPaneDraft('member-momo').text).toBe('private draft')
+  })
+
+  it('a draft that was already there, or one a background recovery adds, never switches the view', async () => {
+    writePaneDraft('member-momo', { text: 'old draft', files: [], pastes: [] })
+    const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.channel).toBe('home-momo'))
+    act(() => { mergePaneDraft('member-momo', 'a refused send, put back', []) })
+    expect(result.current).toMatchObject({ channel: 'home-momo', ownChat: false })
+  })
+
+  it('moving to another Bot ends the own-chat view; arriving at one keeps it', () => {
+    act(() => { botMessagingView.showOwnChat('momo') })
+    const page = renderHook(({ slug }) => { useOwnChatEndsOnBotSwitch(slug); return useBotMessagingView().ownChat }, { initialProps: { slug: undefined as string | undefined } })
+    // Arriving at momo (a team inbox answer opens it): the view stays.
+    page.rerender({ slug: 'momo' })
+    expect(page.result.current).toBe('momo')
+    page.rerender({ slug: 'other' })
+    expect(page.result.current).toBeNull()
+  })
+
+  it('the Working transcript switch takes the own chat\'s place', async () => {
+    const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.channel).toBe('home-momo'))
+    act(() => { botMessagingView.showOwnChat('momo') })
+    act(() => { botMessagingView.setTranscript('momo') })
+    expect(result.current).toMatchObject({ channel: 'home-momo', ownChat: false, transcript: true })
   })
 
   it('says the channel is ready with Open, which leaves the Bot chat\'s parked draft where it is', async () => {

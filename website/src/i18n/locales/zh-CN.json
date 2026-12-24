@@ -3206,7 +3206,7 @@
       "earlier_conversation_show": "{{time}} 重新开始 · 显示之前的消息（{{count}}）",
       "earlier_conversation_hide": "{{time}} 重新开始 · 隐藏之前的消息（已不再记得）",
       "preparing_catch_up": "正在整理你的进展摘要…",
-      "read_only_kept_answer": "此聊天中未发送的文字"
+      "read_only_kept_answer": "{{name}} 的聊天中未发送的草稿"
     },
     "cliPanel": {
       "copied": "已复制",
