@@ -592,6 +592,37 @@ def test_a_saves_rotation_moves_the_consolidation_marker_down(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize(
+    ("drop_at_most", "stamped", "position"),
+    [
+        (300, 0, (50, 7)),  # a save's rotation: the partly read message stayed
+        (300, 5, (50, 0)),  # a position of another generation stays rejected
+        (None, 0, (0, 0)),  # an append's rotation starts the live file again
+    ],
+)
+def test_a_saves_rotation_keeps_the_place_in_a_partly_read_message(
+    tmp_path, monkeypatch, drop_at_most, stamped, position
+):
+    """Consolidation goes on inside a long message, so no slice of it is paid for twice."""
+    import kiro_crew.history as history
+
+    rows = _rows(500)
+    meta = {
+        "created_at": "x",
+        "last_consolidated": 350,
+        "consolidation_sub_offset": 7,
+        "consolidation_sub_offset_generation": stamped,
+    }
+    log, path = _transcript(tmp_path, meta, rows)
+    head = log.snapshot_for_consolidation("chat")[0][0]
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, "chat", drop_at_most=drop_at_most)
+    unread, _total, generation, sub_offset = log.snapshot_for_consolidation("chat")
+    assert generation == 1
+    assert (log._read_metadata("chat")["last_consolidated"], sub_offset) == position
+    assert (unread[0] == head) is (drop_at_most is not None)
+
+
+@pytest.mark.parametrize(
     ("meta", "left"),
     [
         ({"last_consolidated": 250}, 250),  # only the rows consolidation has read

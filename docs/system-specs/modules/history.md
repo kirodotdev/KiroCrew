@@ -4000,7 +4000,7 @@ a near-span head is prompted about `N` times (≈ 512 KB of one message) and
 content whose lines advance well under a span can take up to roughly `2 * N` — a
 small constant either way, far past any genuine conversation turn.
 
-**Every rewrite must drop a live sub-offset.** `consolidation_sub_offset`
+**A rewrite that changes the head must drop a live sub-offset.** `consolidation_sub_offset`
 describes a character position inside ONE specific message — the head at
 `last_consolidated`. Anything that changes which message sits there, or changes
 that message's content, makes the offset describe a different (or shifted)
@@ -4021,6 +4021,12 @@ mechanisms enforce the drop:
   and the stale sub-offset is dropped — the head is re-sliced from its start
   rather than resumed at a character position that now describes different
   content.
+
+A dashboard save's rotation is the one bump that keeps a live sub-offset. It
+drops only rows older than the marker and moves the marker down by their count,
+so the same unchanged message still sits there; `_maybe_rotate` writes the new
+generation into `consolidation_sub_offset_generation` in the same rewrite, and
+the next pass resumes instead of paying for the slices already extracted.
 
 **Draining.** One history pass consolidates one budget's worth, so a tail larger
 than the budget needs several. In the gateway a history trigger, the idle sweep

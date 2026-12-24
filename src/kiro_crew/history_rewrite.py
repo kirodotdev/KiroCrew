@@ -897,7 +897,18 @@ class HistoryRewriteCoordinator:
                     else 0
                 )
                 metadata["rotated_at"] = _history_facade().metadata_now_iso()
-                metadata["rotation_generation"] = _rotation_generation(metadata) + 1
+                generation = _rotation_generation(metadata)
+                metadata["rotation_generation"] = generation + 1
+                # The message at the marker stayed, so how far consolidation has
+                # read into it stays true: carry that position over to the new
+                # generation. A marker reset to 0 points at another message.
+                if (
+                    drop_at_most is not None
+                    and type(marker) is int
+                    and marker >= len(dropped)
+                    and metadata.get("consolidation_sub_offset_generation") == generation
+                ):
+                    metadata["consolidation_sub_offset_generation"] = generation + 1
                 stamp = _rows_before_window(metadata_line)
                 if stamp is not None:
                     metadata[ROWS_BEFORE_WINDOW_KEY] = max(0, stamp - len(dropped))
